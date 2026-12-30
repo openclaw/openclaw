@@ -1,8 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import {
-  classifyPlainTextToolCall,
-  findQuotingTextToolCallOpener,
-} from "../../../../packages/tool-call-repair/src/index.js";
+import { classifyPlainTextToolCall } from "../../../../packages/tool-call-repair/src/index.js";
 import { freezeDiagnosticTraceContext } from "../../../infra/diagnostic-trace-context.js";
 import { isTransientNetworkError } from "../../../infra/retryable-network-errors.js";
 import {
@@ -307,11 +304,6 @@ export function completeEmbeddedAttemptResult(
         /^<function=([^<>\s]+)>\s*(<parameter=(?![\s\S]*<\/function>)[\s\S]*)?$/.exec(inlineOpen);
       const name =
         input.preparedStreamRuntime.lastReplyScrubbedEndingToolName?.() ??
-        findQuotingTextToolCallOpener(
-          sourceText,
-          (candidate) => Boolean(resolveToolCallName(candidate, allowedToolNames, undefined, true)),
-          findCodeRegions,
-        )?.name ??
         (inlineCall !== null &&
         (inlineCall[2] !== undefined ||
           inlineOpen !== inlineTail ||

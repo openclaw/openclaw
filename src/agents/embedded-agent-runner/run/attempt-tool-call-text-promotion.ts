@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   createPromotedPlainTextToolCallEvents,
+  findEnclosingTextToolCallName,
   normalizePlainTextToolCallStreamEvents,
   parseStandalonePlainTextToolCallBlocks,
   projectScrubbedPlainTextToolCallMessage,
@@ -71,7 +72,9 @@ function wrapStreamPromoteStandaloneTextToolCalls(
           .exec(scrubbed.endingCall)
           ?.slice(1)
           .find(Boolean))
-      : undefined;
+      : scrubbed
+        ? undefined
+        : findEnclosingTextToolCallName(params.message, matcher, resolveProtectedRanges);
     if (scrubbed) {
       return { kind: "scrubbed", ...scrubbed };
     }

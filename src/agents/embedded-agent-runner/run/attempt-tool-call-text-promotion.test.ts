@@ -171,11 +171,6 @@ it.each([
   ["prose before a bare call", `Let me check.\n${readCall}`, true],
   ["prose before a bracket call", 'Let me check.\n[tool:read]\n{"path":"notes.txt"}', true],
   [
-    "a call whose argument quotes its closing tags",
-    "Let me check.\n<function=read>\n<parameter=path>\nnotes.txt <function=x></parameter></function> copy\n</parameter>\n</function>\n</tool_call>",
-    true,
-  ],
-  [
     "a call whose argument ends in adjacent quoted closing tags",
     "Let me check.\n<function=read>\n<parameter=path>\nnotes.txt <function=x></parameter></function>\n</parameter>\n</function>\n</tool_call>",
     true,
@@ -186,9 +181,44 @@ it.each([
     true,
   ],
   [
-    "a call that parses short before another offered call in its argument",
-    "Let me check.\n<function=read>\n<parameter=path>\nold </parameter></function> seen\n<function=write>\n<parameter=content>\nquoted </parameter></function> copy\n</parameter>\n</function>",
+    "a call whose argument holds another offered call through the end",
+    "Let me check.\n<function=read>\n<parameter=path>\nold </parameter> then\n<function=write>\n<parameter=content>\nquoted\n</parameter>\n</function>\n<tool_call>\n</tool_call>",
     true,
+  ],
+  [
+    "a call whose argument quotes spread call tags",
+    "Let me check.\n\n<function=read>\n<parameter=path>\nnotes <function=x> then </parameter> and </function> seen\n</parameter>\n</function>\n</tool_call>",
+    true,
+  ],
+  [
+    "a quoting call before an empty wrapper pair",
+    "<function=read>\n<parameter=path>\nnotes </parameter> and </function> seen\n</parameter>\n</function>\n<tool_call>\n</tool_call>",
+    true,
+  ],
+  [
+    "a call that quotes a complete offered call mid-line",
+    "<function=read>\n<parameter=path>\nnotes </parameter> then </function> and <function=write>\n<parameter=content>\nseen\n</parameter>\n</function>",
+    true,
+  ],
+  [
+    "an unknown opener before the call",
+    "<function=NO_REPLY>\n<parameter=x>\nquiet\n<function=read>\n<parameter=path>\nnotes </parameter> and </function> seen\n</parameter>\n</function>",
+    true,
+  ],
+  [
+    "a quoting call before prose",
+    "<function=read>\n<parameter=path>\nnotes </parameter> and </function> seen\n</parameter>\n</function>\nThat is what it printed.",
+    false,
+  ],
+  [
+    "a quoting call in an open fence",
+    "Example:\n```xml\n<function=read>\n<parameter=path>\nnotes </parameter> and </function> seen\n</parameter>\n</function>",
+    false,
+  ],
+  [
+    "a quoting call to an unknown tool",
+    "<function=other>\n<parameter=path>\nnotes </parameter> and </function> seen\n</parameter>\n</function>",
+    false,
   ],
   [
     "a wrapped call before an empty wrapper pair",
@@ -197,23 +227,18 @@ it.each([
   ],
   ["prose after the call", `Example:\n${readCall}\nThat is all.`, false],
   [
-    "a quoting call whose argument copies closing lines",
-    "Example:\n<function=read>\n<parameter=path>\nnotes <function=x></parameter></function> and\n</parameter>\n</function>\ncopied\n</parameter>\n</function>",
+    "a mixed-layout call before prose that lists closing tags",
+    "Example:\n<function=read>\n<parameter=path>\nnotes.txt</parameter></function>\nThe closing tags are\n</parameter>\n</function>",
     false,
   ],
   [
-    "a compact call before bare closing tags",
-    "Example:\n<function=read><parameter=path>notes.txt</parameter></function>\nThe closing tags are\n</parameter>\n</function>",
+    "a completed call before prose and a broken call",
+    `Example:\n${readCall}\nIt broke like this:\n<function=write>\n<parameter=content>\nold </parameter> then\n</parameter>\n</function>`,
     false,
   ],
   [
     "a mixed-layout call before fenced closing tags",
     "Example:\n<function=read>\n<parameter=path>\nnotes.txt</parameter></function>\nIt ends with:\n```xml\n</parameter>\n</function>",
-    false,
-  ],
-  [
-    "a mixed-layout call before prose that ends in closing tags",
-    "Example:\n<function=read>\n<parameter=path>\nnotes.txt</parameter></function>\nThe closing sequence is </parameter></function>",
     false,
   ],
   [

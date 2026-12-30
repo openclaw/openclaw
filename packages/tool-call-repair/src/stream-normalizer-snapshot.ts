@@ -1,6 +1,5 @@
 import { asNonNegativeInteger } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
-import { findQuotingTextToolCallOpener } from "./attempt.js";
 import {
   isOffsetInProtectedRanges,
   type PlainTextToolCallNameMatcher,
@@ -24,7 +23,12 @@ export type StandalonePlainTextToolCallCandidate = {
   parts: Array<{ contentIndex: number; end: number; start: number }>;
   text: string;
 };
-type ScannedCallSequence = TextRange & { activeStart?: number; overCap: boolean };
+type ScannedCallSequence = TextRange & {
+  activeStart?: number;
+  callCount: number;
+  overCap: boolean;
+};
+type RejectedCall = TextRange & { name: string };
 
 export function extractStandaloneCandidate(
   message: unknown,
@@ -102,6 +106,7 @@ function findUtf8OverCapOffset(text: string, start: number): number | null {
 export function findCandidateCallSequences(
   view: ReturnType<typeof createCandidateScanView>,
   matcher: PlainTextToolCallNameMatcher,
+  rejected?: RejectedCall[],
 ): ScannedCallSequence[] {
   const { text, boundaries: structuralBoundaries, structuralLineBreaks } = view;
   const sequences: ScannedCallSequence[] = [];
@@ -199,14 +204,79 @@ export function findCandidateCallSequences(
         start: sequenceStart,
         end: sequenceEnd,
         ...(activeStart === undefined ? {} : { activeStart }),
+        callCount,
         overCap: hasOverCap || aggregateOverCap,
       });
       index = Math.max(sequenceEnd, index + 1);
       continue;
     }
+    const { matches, xmlish } = first;
+    if (matches.xmlish && xmlish.kind === "invalid" && xmlish.candidate?.parameters.length) {
+      const { name } = xmlish.candidate;
+      rejected?.push({
+        start: callStart,
+        end: name.end + 1,
+        name: text.slice(name.start, name.end),
+      });
+    }
     index = Math.max(index + 1, first.next);
   }
   return sequences;
+}
+
+function scanReplyCalls(
+  candidate: StandalonePlainTextToolCallCandidate,
+  matcher: PlainTextToolCallNameMatcher,
+  resolveProtectedRanges?: PlainTextToolCallProtectedRangeResolver,
+) {
+  const { text } = candidate;
+  const rejected: RejectedCall[] = [];
+  const sequences = findCandidateCallSequences(
+    createCandidateScanView(candidate, resolveProtectedRanges),
+    matcher,
+    rejected,
+  );
+  let protectedRanges: ReturnType<PlainTextToolCallProtectedRangeResolver> | undefined;
+  const isProtected = (offset: number) =>
+    isOffsetInProtectedRanges(offset, (protectedRanges ??= resolveProtectedRanges?.(text) ?? []));
+  const startsFirstCall = (offset: number) => {
+    for (const opener of text.matchAll(/<function=([^<>\s]+)>/gi)) {
+      if (opener.index >= offset) {
+        return true;
+      }
+      if (matcher.hasExactName(opener[1] ?? "") && !isProtected(opener.index)) {
+        return false;
+      }
+    }
+    return true;
+  };
+  const [call] = rejected;
+  const enclosing =
+    call &&
+    sequences.every((sequence) => sequence.start > call.start) &&
+    startsFirstCall(call.start)
+      ? call
+      : undefined;
+  const close = enclosing && /<\/function>\s*(?:<\/?tool_calls?>\s*)*$/i.exec(text);
+  return {
+    enclosing,
+    enclosingClosed: Boolean(close && !isProtected(close.index)),
+    sequences,
+    startsFirstCall,
+  };
+}
+
+export function findEnclosingTextToolCallName(
+  message: unknown,
+  matcher: PlainTextToolCallNameMatcher,
+  resolveProtectedRanges?: PlainTextToolCallProtectedRangeResolver,
+): string | undefined {
+  const candidate = extractStandaloneCandidate(message);
+  if (!candidate) {
+    return undefined;
+  }
+  const { enclosing, enclosingClosed } = scanReplyCalls(candidate, matcher, resolveProtectedRanges);
+  return enclosingClosed ? enclosing?.name : undefined;
 }
 
 export function findTrailingCallPrefix(
@@ -364,9 +434,10 @@ export function projectScrubbedPlainTextToolCallMessage(params: {
   if (!record || !candidate) {
     return undefined;
   }
-  const sequences = findCandidateCallSequences(
-    createCandidateScanView(candidate, params.resolveProtectedRanges),
+  const { enclosing, enclosingClosed, sequences, startsFirstCall } = scanReplyCalls(
+    candidate,
     params.matcher,
+    params.resolveProtectedRanges,
   );
   const visibleOutsideCalls = Boolean(createRangeRemover(sequences)(candidate.text).trim());
   const ranges = sequences.filter(
@@ -380,24 +451,20 @@ export function projectScrubbedPlainTextToolCallMessage(params: {
   if (!last) {
     return undefined;
   }
-  const endsReply =
+  const rest = candidate.text
+    .slice(last.end)
+    .replace(/<\/?tool_calls?>/gi, "")
+    .trim();
+  const pending =
     last.activeStart !== undefined ||
-    !candidate.text
-      .slice(last.end)
-      .replace(/<\/?tool_calls?>/gi, "")
-      .trim();
-  const quoting = endsReply
-    ? undefined
-    : findQuotingTextToolCallOpener(
-        candidate.text,
-        (name) => params.matcher.hasExactName(name),
-        params.resolveProtectedRanges,
-      );
-  const endingCall = endsReply
-    ? candidate.text.slice(last.start, last.end)
-    : quoting
-      ? candidate.text.slice(quoting.start, quoting.end)
-      : undefined;
+    !rest ||
+    (sequences.length === 1 &&
+      last.callCount === 1 &&
+      startsFirstCall(last.start) &&
+      /^(?:<\/(?:parameter|function)>\s*)+$/i.test(rest)) ||
+    enclosingClosed;
+  const ending = enclosing ?? last;
+  const endingCall = pending ? candidate.text.slice(ending.start, ending.end) : undefined;
   return {
     ...projectRangesOntoMessage(record, candidate, ranges, params.preserveEmptyTextBlocks === true),
     ...(endingCall === undefined ? {} : { endingCall }),

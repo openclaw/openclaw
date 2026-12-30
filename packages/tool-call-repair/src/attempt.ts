@@ -2,12 +2,12 @@ import { extractBalancedJsonPrefix } from "@openclaw/normalization-core";
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString as readTrimmedString } from "@openclaw/normalization-core/string-coerce";
-import {
-  isOffsetInProtectedRanges,
-  type PlainTextToolCallNameMatcher,
-  type PlainTextToolCallProtectedRangeResolver,
+import type {
+  PlainTextToolCallNameMatcher,
+  PlainTextToolCallProtectedRangeResolver,
 } from "./contracts.js";
 import { parseStandalonePlainTextToolCallBlocks } from "./payload.js";
+import { findEnclosingTextToolCallName } from "./stream-normalizer-snapshot.js";
 
 type ToolCallShapedTextDetection = {
   kind: "json_tool_call" | "xml_tool_call" | "bracketed_tool_call" | "react_action";
@@ -149,34 +149,20 @@ function detectJsonToolCall(text: string): ToolCallShapedTextDetection | null {
   return null;
 }
 
-const XML_FUNCTION_OPEN_RE = /(?:^|\n)[^\S\n]*<function=([A-Za-z0-9_.:-]{1,120})>\s*<parameter=/gi;
-const XML_FUNCTION_TAIL_RE = /<\/function>\s*(?:<\/tool_call>)?$/i;
-
 function detectXmlToolCall(
   text: string,
   hasToolName?: PlainTextToolCallNameMatcher["hasExactName"],
   resolveProtectedRanges?: PlainTextToolCallProtectedRangeResolver,
 ): ToolCallShapedTextDetection | null {
   if (!/<\s*tool_call\b/i.test(text)) {
-    const tail = XML_FUNCTION_TAIL_RE.exec(text);
-    if (!tail || !hasToolName) {
-      return null;
-    }
-    const protectedRanges = resolveProtectedRanges?.(text) ?? [];
-    if (isOffsetInProtectedRanges(tail.index, protectedRanges)) {
-      return null;
-    }
-    for (const opener of text.matchAll(XML_FUNCTION_OPEN_RE)) {
-      const toolName = opener[1];
-      if (
-        toolName &&
-        hasToolName(toolName) &&
-        !isOffsetInProtectedRanges(opener.index + opener[0].indexOf("<"), protectedRanges)
-      ) {
-        return { kind: "xml_tool_call", toolName };
-      }
-    }
-    return null;
+    const toolName =
+      hasToolName &&
+      findEnclosingTextToolCallName(
+        { content: text },
+        { hasExactName: hasToolName, hasNamePrefix: () => false },
+        resolveProtectedRanges,
+      );
+    return toolName ? { kind: "xml_tool_call", toolName } : null;
   }
   if (!/<\s*function=/i.test(text) && !/["']name["']\s*:\s*["'][^"']{1,120}["']/i.test(text)) {
     return null;
@@ -266,44 +252,6 @@ export function detectToolCallShapedText(
     detectJsonToolCall(trimmed) ??
     detectReactAction(trimmed)
   );
-}
-
-const QUOTING_CALL_CLOSE_RE =
-  /(?<=\n)[^\S\n]*<\/parameter>[^\S\n]*\n[^\S\n]*<\/function>\s*(?:<\/?tool_calls?>\s*)*$/i;
-const LINE_CLOSE_PAIR_RE =
-  /\n[^\S\n]*<\/parameter>[^\S\n]*\n[^\S\n]*<\/function>[^\S\n]*(?:<\/tool_calls?>[^\S\n]*)?(?=\n|$)/gi;
-const TEMPLATE_CALL_OPEN_RE =
-  /^[^\S\n]*<function=([^<>\s]+)>[^\S\n]*\n[^\S\n]*<parameter=[^<>\n]+>[^\S\n]*\n/gm;
-
-export function findQuotingTextToolCallOpener(
-  text: string,
-  isOffered: (name: string) => boolean,
-  resolveProtectedRanges?: PlainTextToolCallProtectedRangeResolver,
-): { end: number; name: string; start: number } | undefined {
-  const close = QUOTING_CALL_CLOSE_RE.exec(text);
-  if (!close) {
-    return undefined;
-  }
-  const protectedRanges = resolveProtectedRanges?.(text) ?? [];
-  if (isOffsetInProtectedRanges(close.index, protectedRanges)) {
-    return undefined;
-  }
-  const lastClose =
-    Array.from(text.slice(0, close.index).matchAll(LINE_CLOSE_PAIR_RE)).findLast(
-      (match) => !isOffsetInProtectedRanges(match.index + 1, protectedRanges),
-    )?.index ?? -1;
-  for (const opener of text.matchAll(TEMPLATE_CALL_OPEN_RE)) {
-    const name = opener[1];
-    if (
-      name &&
-      opener.index > lastClose &&
-      isOffered(name) &&
-      !isOffsetInProtectedRanges(opener.index, protectedRanges)
-    ) {
-      return { end: opener.index + opener[0].length, name, start: opener.index };
-    }
-  }
-  return undefined;
 }
 
 function unwrapToolCallTag(text: string): string | undefined {

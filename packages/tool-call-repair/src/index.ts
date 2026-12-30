@@ -2,7 +2,6 @@ export {
   classifyPlainTextToolCall,
   detectToolCallShapedText,
   findPlainTextToolCallName,
-  findQuotingTextToolCallOpener,
 } from "./attempt.js";
 export {
   parseStandalonePlainTextToolCallBlocks,
@@ -22,6 +21,7 @@ export {
   type PlainTextToolCallMessageNormalization,
   type PlainTextToolCallStreamNormalizerOptions,
 } from "./stream-normalizer.js";
+export { findEnclosingTextToolCallName } from "./stream-normalizer-snapshot.js";
 export {
   createPromotedPlainTextToolCallBlock,
   createPromotedPlainTextToolCallEvents,
