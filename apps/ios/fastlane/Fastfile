@@ -444,6 +444,7 @@ def with_screenshot_simulator(template = nil, watch_name: nil, diagnostics: nil)
       started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       inventory_started = nil
       begin
+        sh("env", "SIMCTL_CHILD_OS_ACTIVITY_MODE=disable", "xcrun", "simctl", "boot", udid)
         sh("xcrun", "simctl", "bootstatus", udid, "-b")
         inventory_started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         require_exclusive_screenshot_simulator!(udid, diagnostics)

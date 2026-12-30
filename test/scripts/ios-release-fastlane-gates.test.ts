@@ -1394,6 +1394,7 @@ def sh(command, *arguments, **options)
     @owned[udid] = { "name" => args[3], "udid" => udid, "runtime" => args[5], "state" => "Shutdown" }
     return udid
   elsif args[0, 3] == ["xcrun", "simctl", "bootstatus"]
+    raise "simulator booted with system logging" unless @commands[-2] == ["env", "SIMCTL_CHILD_OS_ACTIVITY_MODE=disable", "xcrun", "simctl", "boot", args[3]]
     device = @owned.fetch(args[3])
     if device.fetch("name").include?("Apple Watch") &&
       ((@scenario == "watch-maintenance" && $runtime_maintenance_pending) || ($staging_scenario && !($watch_staged && $source_retired)))
