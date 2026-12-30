@@ -28,7 +28,11 @@ function OwnerAction(props: {
 
 export function OwnerDetails(props: CronProps & { job: CronJob }) {
   const owner = () => props.ownerOptions?.find(({ value }) => value === props.job.ownerProfileId);
-  const name = () => owner()?.label ?? props.job.ownerProfileId ?? t("cron.form.ownerUnassigned");
+  const name = () =>
+    owner()?.label ??
+    (lost() !== "removed" && props.job.ownerProfileId
+      ? props.job.ownerProfileId
+      : t("cron.form.ownerUnassigned"));
   const pending = () => props.job.pendingOwnerProfileId;
   const lost = () => cronLostAccess(props.job);
   const takeover = () => props.gateway && resolveCronTakeover(props.gateway, props.job);
@@ -83,7 +87,7 @@ export function OwnerDetails(props: CronProps & { job: CronJob }) {
               onClick={() => void props.onTakeOver(props.job)}
             />
           ) : takeover() ? (
-            t(`cron.owner.${takeover()}`)
+            `· ${t(`cron.owner.${takeover()}`)}`
           ) : !props.canManage && owner()?.email ? (
             <a class="btn btn--sm" href={`mailto:${owner()?.email}`}>
               {t("cron.owner.contact", { name: name() })}

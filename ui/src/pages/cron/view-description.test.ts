@@ -49,7 +49,7 @@ it("shows the saved description and creator’s permissions on a paused script c
   const detail = await renderCronView({
     editingJob: job,
     detailTab: "history",
-    ownerOptions: [{ value: "alex", label: "Alex" }],
+    ownerOptions: [{ value: "alex", label: "Alex", email: undefined }],
     form: { ...DEFAULT_CRON_FORM, description: "Unsaved description edit" },
   });
   const saved = text(detail, '[data-test-id="cron-detail-description"]');

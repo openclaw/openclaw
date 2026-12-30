@@ -506,10 +506,16 @@ async function updateCronJobDefinition(
     state.cronJobs = state.cronJobs.map((entry) =>
       entry.id === updatedJob.id ? updatedJob : entry,
     );
-    if (operation === "toggle" && state.cronEditingJob === job) {
-      replaceEditedCronJob(state, updatedJob);
-    } else if (ownsEditor()) {
-      startCronEdit(state, updatedJob);
+    if (operation === "save") {
+      if (ownsEditor()) {
+        startCronEdit(state, updatedJob);
+      }
+    } else if (
+      state.cronEditingJob?.id === job.id &&
+      state.cronEditingJob.configRevision === job.configRevision
+    ) {
+      const form = { ...state.cronForm, enabled: updatedJob.enabled };
+      setCronEditState(state, updatedJob, form, state.cronFormEdited);
     }
     if (warning) {
       reportFeedback(warning, "cronNotice");

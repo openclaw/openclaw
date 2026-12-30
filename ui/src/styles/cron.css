@@ -217,6 +217,10 @@
   overflow-wrap: anywhere;
 }
 
+.cron-detail-description .btn {
+  margin: var(--space-1);
+}
+
 .cron-detail-sub {
   color: var(--muted);
   font-size: var(--control-ui-text-sm);
