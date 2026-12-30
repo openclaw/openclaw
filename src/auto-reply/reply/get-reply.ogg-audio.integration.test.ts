@@ -36,6 +36,7 @@ const voiceNote = Buffer.concat([
 const recording = `data:audio/ogg;base64,${voiceNote.toString("base64")}`;
 
 type Options = {
+  restoredMixed?: boolean;
   ogg?: boolean;
   /** The chat's default model; a different one is then chosen with /model. */
   start?: "other";
@@ -197,7 +198,25 @@ async function requestsFor(options: Options): Promise<string[]> {
         }
         for (const [index, text] of (options.turns ?? ["listen to this"]).entries()) {
           const early = options.clipFirst ? [clips, [note]] : [[note, ...clips]];
-          if (options.quoteFirst !== undefined) {
+          if (options.restoredMixed !== undefined) {
+            const { buildPersistedUserTurnMessage } =
+              await import("../../sessions/user-turn-transcript.js");
+            const { buildPersistedUserTurnMediaInputsFromFields: restore } =
+              await import("../../sessions/user-turn-transcript.message.js");
+            const prior = buildPersistedUserTurnMessage({
+              text: "old",
+              media: [{ ...note, kind: "audio" as const }],
+            });
+            if (options.restoredMixed) {
+              Reflect.deleteProperty(prior["__openclaw"]!, "mediaSourceRecorded");
+            }
+            const restored = restore(prior);
+            expect(restored).toHaveLength(1);
+            await send(text, String(index), [
+              ...restored,
+              { kind: "video", contentType: "video/mp4", url: "media://inbound/fresh.mp4" },
+            ]);
+          } else if (options.quoteFirst !== undefined) {
             const quotedPath = path.join(inbound, "quoted.ogg");
             await fs.writeFile(quotedPath, Buffer.concat([voiceNote, Buffer.from("quoted")]));
             const quoted = { ...note, path: quotedPath, source: "quote" };
@@ -521,22 +540,40 @@ it("keeps a restored queued Chat upload transcript-only alongside a fresh note",
       requestHash: "restore",
       message: old,
     };
-    const create = (clientRunId: string) =>
-      createGatewayChatUserTurnController({
+    const { prepareChatAdmission } =
+      await import("../../gateway/server-methods/chat-send-admission.test-support.js");
+    const { createGatewayRequestContext } = await import("../../gateway/server-request-context.js");
+    const { makeContextParams } =
+      await import("../../gateway/server-request-context.test-support.js");
+    setRuntimeConfigSnapshot({});
+    const context = createGatewayRequestContext(makeContextParams());
+    const create = async (idempotencyKey: string) => {
+      const { request, session } = await prepareChatAdmission({
+        context,
         client: null,
-        admission: {
-          activeRunAbort: { controller: new AbortController() },
-          originatingRoute: { originatingChannel: "webchat", explicitDeliverRoute: false },
-        },
-        request: { p: {}, inboundMessage: "voice", rawMessage: "voice" },
-        session: { ...target, clientRunId, cfg: {}, now: 1 },
-        startedAt: 1,
-        warn: () => {},
-      } as Parameters<typeof createGatewayChatUserTurnController>[0]).recorder;
-    const recovered = queuedChatInputAdmission.run({ target, requestFingerprint: "restore" }, () =>
-      create("queued"),
+        params: { sessionKey: target.sessionKey, message: "voice", idempotencyKey },
+      });
+      try {
+        return createGatewayChatUserTurnController({
+          client: null,
+          admission: {
+            activeRunAbort: { controller: new AbortController() },
+            originatingRoute: { originatingChannel: "webchat", explicitDeliverRoute: false },
+          } as Parameters<typeof createGatewayChatUserTurnController>[0]["admission"],
+          request,
+          session,
+          startedAt: 1,
+          warn: () => {},
+        }).recorder;
+      } finally {
+        session.releaseSessionStorage?.();
+      }
+    };
+    const recovered = await queuedChatInputAdmission.run(
+      { target, requestFingerprint: "restore" },
+      () => create("queued"),
     );
-    const current = create("fresh");
+    const current = await create("fresh");
     expect(await recovered.resolveMessage()).toMatchObject({ content: old.content });
     const result = await materializeProviderContext({
       context: { messages: [old, fresh] },
@@ -599,5 +636,14 @@ it.each([true, false])(
       Buffer.concat([voiceNote, Buffer.from("quoted")]).toString("base64"),
     );
     expect(heard(request!)).toBe(1);
+  },
+);
+
+it.each([false, true])(
+  "mixed wire: original audio only with confirmed provenance (legacy: %s)",
+  async (restoredMixed) => {
+    const [request] = await requestsFor({ ogg: true, restoredMixed });
+    expect(read(request!)).toBe(1);
+    expect(heard(request!)).toBe(restoredMixed ? 0 : 1);
   },
 );

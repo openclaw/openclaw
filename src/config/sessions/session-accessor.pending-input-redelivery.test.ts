@@ -419,7 +419,7 @@ it.each(["none", "direct", "staged", "both"])(
     expect(storedRow()).toEqual(legacyReceipt);
     const facts = retryFacts(staged.fact);
     const retry = await answer(facts);
-    const restored = (await retry.recorder.resolveMessage())["__openclaw"]?.media;
+    const restored = (await retry.recorder.resolveMessage())?.["__openclaw"]?.media;
     assert(Array.isArray(restored));
     expect(restored.map((fact) => fact.source)).toEqual(facts.map((fact) => fact.source));
     expect(storedRow()).toEqual({ ...legacyReceipt, run_id: "ingress-attempt-2", state: "queued" });
@@ -528,7 +528,7 @@ it("reclaims a restaged attachment from before quote provenance and keeps it quo
   await original.remove();
   const retry = await download();
   const redelivery = await answer([{ ...retry.fact, source: "quote" }]);
-  expect((await redelivery.recorder.resolveMessage())["__openclaw"]?.media).toMatchObject([
+  expect((await redelivery.recorder.resolveMessage())?.["__openclaw"]?.media).toMatchObject([
     { source: "quote" },
   ]);
 });
@@ -556,7 +556,7 @@ it("preserves an exact quoted URL next to a verified file on legacy redelivery",
     ]).stage(),
   ).rejects.toThrow("idempotency key conflicts");
   const retry = await answer([direct.fact, retryQuote]);
-  expect((await retry.recorder.resolveMessage())["__openclaw"]?.media).toContainEqual(
+  expect((await retry.recorder.resolveMessage())?.["__openclaw"]?.media).toContainEqual(
     expect.objectContaining(retryQuote),
   );
   await retry.recorder.persistApproved();

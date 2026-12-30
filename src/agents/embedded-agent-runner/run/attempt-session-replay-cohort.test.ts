@@ -928,7 +928,7 @@ it("binds only the persisted input key on current transcript recovery", async ()
           inputs,
           undefined,
         );
-        expect([...expectDefined(resolved).keys()]).toEqual([1]);
+        expect([...expectDefined(resolved, "resolved input bindings").keys()]).toEqual([1]);
         const fs = await import("node:fs/promises");
         const { getMediaDir } = await import("../../../media/store.js");
         const { materializeProviderContext } = await import("./images.js");

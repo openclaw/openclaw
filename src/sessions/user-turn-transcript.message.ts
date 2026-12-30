@@ -10,6 +10,7 @@ import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import {
   isMediaKind,
   readPersistedMediaFacts,
+  resolveMediaFactKind,
   type MediaFact,
   type MediaFactInput,
 } from "../media/media-facts.js";
@@ -85,7 +86,7 @@ function normalizeStructuredMediaEntryForTranscript(
     ...(media.audioCaption ? { audioCaption: media.audioCaption } : {}),
     ...(media.transcribed === true ? { transcribed: true } : {}),
     ...(messageId ? { messageId } : {}),
-    ...(media.source === "quote" ? { source: media.source } : {}),
+    ...(media.source === "quote" || media.source === "unknown" ? { source: media.source } : {}),
     ...(workspaceDir ? { workspaceDir } : {}),
     ...(media.hydrationSuppressed === true ? { hydrationSuppressed: true } : {}),
   };
@@ -123,7 +124,15 @@ export function buildPersistedUserTurnMediaInputsFromFields(
     set("audioUpload", fact.audioUpload);
     set("audioCaption", fact.audioCaption);
     set("origin", fact.origin);
-    set("source", fact.source);
+    const kind = resolveMediaFactKind(fact);
+    set(
+      "source",
+      fact.source ??
+        ((kind === "audio" || kind === "video") &&
+        fields?.["__openclaw"]?.mediaSourceRecorded !== true
+          ? "unknown"
+          : undefined),
+    );
     set("sizeBytes", fact.sizeBytes);
     set("durationMs", fact.durationMs);
     set("width", fact.width);

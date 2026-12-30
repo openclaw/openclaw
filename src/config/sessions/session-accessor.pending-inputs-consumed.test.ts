@@ -1022,3 +1022,52 @@ it("rejects changed quote provenance for a new direct video after receipt retire
     "conflicts with the committed input",
   );
 });
+
+it.each([0, 1])(
+  "mixed origin: changing either source conflicts after retirement (%i)",
+  async (index) => {
+    const { buildPersistedUserTurnMessage } =
+      await import("../../sessions/user-turn-transcript.js");
+    const id = `mixed-${index}`;
+    const make = (changed: boolean) =>
+      buildPersistedUserTurnMessage({
+        text: "mixed",
+        idempotencyKey: id + ":user",
+        media: [
+          { kind: "audio" as const, contentType: "audio/ogg", url: "media://inbound/note.ogg" },
+          { kind: "video" as const, contentType: "video/mp4", url: "media://inbound/clip.mp4" },
+        ].map((m, i) =>
+          i === index && !changed ? m : Object.assign(m, { source: "quote" as const }),
+        ),
+      });
+    const source = await stage(id, { message: make(false) });
+    await promote(source);
+    await finish(source);
+    expect(pendingRows("input_id")).toEqual([]);
+    await expect(request(id, { trackCompletion: true, message: make(true) })).rejects.toThrow(
+      "conflicts with the committed input",
+    );
+  },
+);
+it.each([0, 1])(
+  "mixed origin: do not grant old media direct status after a new attachment is added (%i)",
+  async (index) => {
+    const { buildPersistedUserTurnMessage } =
+      await import("../../sessions/user-turn-transcript.js");
+    const { buildPersistedUserTurnMediaInputsFromFields: read } =
+      await import("../../sessions/user-turn-transcript.message.js");
+    const pair = [
+      { kind: "audio" as const, contentType: "audio/ogg", url: "media://inbound/note.ogg" },
+      { kind: "video" as const, contentType: "video/mp4", url: "media://inbound/clip.mp4" },
+    ] as const;
+    const old = buildPersistedUserTurnMessage({ text: "old", media: [pair[index === 0 ? 0 : 1]] });
+    Reflect.deleteProperty(old["__openclaw"]!, "mediaSourceRecorded");
+    const restored = read(old);
+    expect(restored).toHaveLength(1);
+    const next = buildPersistedUserTurnMessage({
+      text: "new",
+      media: [...restored, pair[index === 0 ? 1 : 0]],
+    });
+    expect(read(next).map((m) => m.source)).toEqual(["unknown", undefined]);
+  },
+);
