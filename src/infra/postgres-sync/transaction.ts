@@ -93,12 +93,14 @@ function runTransaction<T>(
     if (held && options?.maintenance) {
       throw new Error("Maintenance requires an exclusive PostgreSQL store transaction");
     }
-    if (
-      held &&
-      options?.postgresSessionKey &&
-      [...lockKeys(options.postgresSessionKey)].some((key) => !held.has(key))
-    ) {
-      throw new Error("Nested PostgreSQL write exceeds the reserved session keys");
+    if (held && options?.postgresSessionKey !== undefined) {
+      const keys = lockKeys(options.postgresSessionKey);
+      if (keys.size === 0) {
+        throw new Error("Nested PostgreSQL write requires the exclusive store lock");
+      }
+      if ([...keys].some((key) => !held.has(key))) {
+        throw new Error("Nested PostgreSQL write exceeds the reserved session keys");
+      }
     }
     let writeCommitted = false;
     let closeReadScope: (() => void) | undefined;
