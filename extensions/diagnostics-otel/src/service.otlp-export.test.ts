@@ -1167,13 +1167,23 @@ test("keeps label attempts on the requesting turn even after it ends", async () 
   const { service, ctx } = await startOtelService({
     endpoint: `http://127.0.0.1:${port}`,
     traces: true,
+    logs: true,
   });
   const turn = { ...runBase, trace: createDiagnosticTraceContext() };
   emit({ type: "run.started", ...turn });
-  const label = (owner = turn.trace) =>
-    runWithDiagnosticTraceContext(owner, () =>
-      runOtelBackgroundCompletion("conversation-label", undefined, true),
+  const expectedWarnings: Array<{ traceId: string; spanId?: string }> = [];
+  const label = (owner = turn.trace) => {
+    expectedWarnings.push({ traceId: owner.traceId, spanId: owner.spanId });
+    return runWithDiagnosticTraceContext(owner, () =>
+      runOtelBackgroundCompletion(
+        "conversation-label",
+        async () => {
+          emit({ type: "log.record", level: "WARN", message: "Synthetic label warning" });
+        },
+        true,
+      ),
     );
+  };
   await waitForDiagnosticEventsDrained();
   await label();
   await label(createChildDiagnosticTraceContext(turn.trace));
@@ -1193,6 +1203,7 @@ test("keeps label attempts on the requesting turn even after it ends", async () 
   await label(createChildDiagnosticTraceContext(http));
   await waitForDiagnosticEventsDrained();
   await service.stop?.(ctx);
+  expect(receiver.capturedLogRecords).toMatchObject(expectedWarnings);
   const spans = receiver.capturedSpans;
   const roots = spans.filter((span) => !span.parentSpanId);
   expect(roots.map((span) => span.name).toSorted()).toEqual([

@@ -137,7 +137,7 @@ export function runWithBackgroundCompletionTrace<T>(
         (active && bridge?.resolveTurnContext?.(active));
     } catch {}
     if (turn) {
-      return runWithDiagnosticTraceContext(turn, run);
+      return runWithDiagnosticSpanParent(turn, turn.traceFlags ?? "01", run);
     }
   }
   const trace = freezeDiagnosticTraceContext(createDiagnosticTraceContext());
