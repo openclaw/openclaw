@@ -207,7 +207,7 @@ function parseStoredDevicePreferences(raw: string | null): unknown {
     return undefined;
   }
   try {
-    return JSON.parse(raw) as unknown;
+    return JSON.parse(raw);
   } catch {
     return undefined;
   }

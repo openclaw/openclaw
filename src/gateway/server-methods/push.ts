@@ -117,8 +117,10 @@ type AuthorizedWebPushSubscription = {
   subscription: BoundWebPushSubscription;
   assertCurrent: () => string | undefined;
   deferMutation: <Result>(
-    write: (target: Parameters<typeof clearBoundWebPushSubscription>[0]) => Promise<Result>,
-    response: (result: Exclude<Result, false | null | undefined>) => unknown,
+    write: (
+      target: Parameters<typeof clearBoundWebPushSubscription>[0],
+    ) => Promise<Result | false | null | undefined>,
+    response: (result: Result) => unknown,
   ) => { start: () => Promise<void> };
 };
 
@@ -182,15 +184,11 @@ function withAuthorizedWebPushSubscription<T>(
             expectedUserProfileId: subscription.userProfileId,
             guard,
           }).then((result) => {
-            if (!result) {
+            if (result === false || result === null || result === undefined) {
               respondWebPushForbidden(respond, "subscription binding changed");
               return;
             }
-            respond(
-              true,
-              response(result as Exclude<typeof result, false | null | undefined>),
-              undefined,
-            );
+            respond(true, response(result), undefined);
           });
         },
       }),

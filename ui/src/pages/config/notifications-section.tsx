@@ -204,12 +204,16 @@ function NativeNotificationSection(props: {
 function toOptimisticDevicePreferences(
   value: WebPushDevicePreferencesInput,
 ): WebPushDevicePreferences {
-  if (value.categories?.scheduledTaskFinished !== null) {
-    return value as WebPushDevicePreferences;
-  }
   const { categories, ...rest } = value;
-  const { scheduledTaskFinished: _cleared, ...restCategories } = categories;
-  return Object.keys(restCategories).length > 0 ? { ...rest, categories: restCategories } : rest;
+  if (!categories) {
+    return rest;
+  }
+  const { scheduledTaskFinished, ...restCategories } = categories;
+  const nextCategories: NonNullable<WebPushDevicePreferences["categories"]> = {
+    ...restCategories,
+    ...(typeof scheduledTaskFinished === "boolean" ? { scheduledTaskFinished } : {}),
+  };
+  return Object.keys(nextCategories).length > 0 ? { ...rest, categories: nextCategories } : rest;
 }
 
 function WebPushSection(props: {
