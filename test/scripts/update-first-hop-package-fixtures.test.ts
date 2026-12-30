@@ -257,7 +257,9 @@ it("packs distinct self-update targets without changing the candidate artifact",
     const input = sequence === 0 ? candidate : path.join(root, `future-${sequence - 1}.tgz`);
     const receipt = pack(input, output, sequence);
     if (process.platform === "linux") {
-      expect(fs.readFileSync(output)[8], "gzip XFL must indicate fastest compression").toBe(4);
+      const gzip = fs.readFileSync(output);
+      expect(gzip[8], "gzip XFL must indicate fastest compression").toBe(4);
+      expect(gzip.readUInt32LE(gzip.length - 4) % (256 * 1024), "partial tar record").toBe(0);
     }
     const unpacked = path.join(root, `unpacked-${sequence}`);
     fs.mkdirSync(unpacked);
@@ -801,6 +803,39 @@ it.skipIf(process.platform === "win32")(
     assert.equal(check(undefined, [], "1").status, 0);
   },
 );
+
+it.skipIf(process.platform === "win32")("sets first-hop gateway options in one CLI call", () => {
+  const root = tempDirs.make("openclaw-first-hop-config-");
+  const source = fs.readFileSync(
+    "scripts/e2e/lib/upgrade-survivor/update-first-hop-compat.sh",
+    "utf8",
+  );
+  const setup = source.slice(
+    source.indexOf("  openclaw config set"),
+    source.indexOf('  case "$source_version" in'),
+  );
+  const calls = execFileSync(
+    "bash",
+    [
+      "-euc",
+      `exec 3>&1
+    openclaw() { printf '%s\\0' "$@" >&3; }
+    ${setup}`,
+    ],
+    {
+      encoding: "utf8",
+      env: { ...process.env, ARTIFACT_DIR: root, lane: "positive", port: "18793" },
+    },
+  );
+  const args = calls.split("\0").slice(0, -1);
+  expect(args.slice(0, 3)).toEqual(["config", "set", "--batch-json"]);
+  expect(args).toHaveLength(4);
+  expect(JSON.parse(args[3]!)).toEqual([
+    { path: "gateway.mode", value: "local" },
+    { path: "gateway.port", value: 18793 },
+    { path: "gateway.reload.mode", value: "off" },
+  ]);
+});
 
 it.skipIf(process.platform === "win32")(
   "reuses the second hop expectation but rechecks the installed build after refusal",

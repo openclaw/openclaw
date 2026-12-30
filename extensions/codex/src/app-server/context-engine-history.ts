@@ -23,6 +23,7 @@ import {
 } from "./context-engine-projection.js";
 import { joinPresentSections } from "./developer-instruction-sections.js";
 import type { CodexAttemptContext } from "./run-attempt-context.js";
+import { omitCodexAcceptedMessages } from "./run-attempt-prompt-continuity.js";
 import {
   hashCodexAppServerBindingFingerprint,
   type CodexAppServerBindingIdentity,
@@ -210,16 +211,21 @@ export async function prepareCodexContextEngineHistory(params: {
     configured && prepareSeed && !params.hasContinuation
       ? params.missedHistory?.(messages)
       : undefined;
+  const buildMissed = async (rows: AgentMessage[]) =>
+    (await buildSwitchSeed(rows)) ??
+    (await buildSeed(rows).catch((error: unknown) => {
+      if (error instanceof CodexContextAttachmentError) {
+        return undefined;
+      }
+      throw error;
+    })) ??
+    (await buildSwitchSeed(rows, false)) ??
+    (await buildSeed(rows, { attachments: false }));
   const historyDeltaItems = missed?.length
-    ? ((await buildSwitchSeed(missed)) ??
-      (await buildSeed(missed).catch((error: unknown) => {
-        if (error instanceof CodexContextAttachmentError) {
-          return undefined;
-        }
-        throw error;
-      })) ??
-      (await buildSwitchSeed(missed, false)) ??
-      (await buildSeed(missed, { attachments: false })))
+    ? async (omit: (rows: AgentMessage[]) => Promise<AgentMessage[]>) => {
+        const rows = await omit(missed);
+        return rows.length > 0 ? buildMissed(rows) : [];
+      }
     : configured && selection?.prefixLength !== undefined && !projectionDecision.project
       ? await buildSeed(messages.slice(selection.prefixLength))
       : undefined;
@@ -254,11 +260,16 @@ export async function injectCodexHistoryDelta(
     authority: CodexBindingAuthority;
   },
 ): Promise<void> {
-  const items = params.historyDeltaItems;
+  const { thread, context, bindingIdentity, authority } = options;
+  const { historyDeltaItems: delta, client, signal } = params;
+  const wait = { timeoutMs: params.appServer.requestTimeoutMs, signal };
+  const items =
+    typeof delta === "function"
+      ? await delta((rows) => omitCodexAcceptedMessages(rows, thread.threadId, wait, client))
+      : delta;
   if (!items?.length) {
     return;
   }
-  const { thread, context, bindingIdentity, authority } = options;
   const { contextEngineBinding, lifecycleTiming, throwIfAborted } = context;
   const assert = authority.assertCurrent;
   throwIfAborted();

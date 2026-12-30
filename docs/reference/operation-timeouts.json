@@ -582,7 +582,7 @@
     {"surface":"operation","key":"plugin.codex.turn.native-wait","unit":"ms","fallback":30000,"locations":["extensions/codex/src/app-server/run-attempt-notification-controller.ts:238"]},
     {"surface":"operation","key":"plugin.codex.turn.settlement","unit":"ms","fallback":120000,"locations":["extensions/codex/src/app-server/run-attempt-turn-state.ts:174"]},
     {"surface":"operation","key":"plugin.codex.turn.settlement-abort-grace","unit":"ms","fallback":5000,"locations":["extensions/codex/src/app-server/run-attempt-settlement.ts:48"]},
-    {"surface":"operation","key":"plugin.codex.turn.steering-drain","unit":"ms","fallback":1000,"locations":["extensions/codex/src/app-server/attempt-steering.ts:550"]},
+    {"surface":"operation","key":"plugin.codex.turn.steering-drain","unit":"ms","fallback":1000,"locations":["extensions/codex/src/app-server/attempt-steering.ts:555"]},
     {"surface":"operation","key":"plugin.codex.ultrafast.service-tier-probe","unit":"ms","fallback":2500,"locations":["extensions/codex/src/app-server/thread-lifecycle-preflight.ts:205"]},
     {"surface":"operation","key":"plugin.codex.usage.account-read","unit":"ms","fallback":4000,"locations":["extensions/codex/src/app-server/request.ts:313"]},
     {"surface":"operation","key":"plugin.codex.usage.exit","unit":"ms","fallback":300,"locations":["extensions/codex/src/app-server/request.ts:271"]},

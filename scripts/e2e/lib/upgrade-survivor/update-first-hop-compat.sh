@@ -322,9 +322,11 @@ setup_lane() {
 
 
   install_update_restart_systemctl_shim absent
-  openclaw config set gateway.mode local >"$ARTIFACT_DIR/$lane-config.log" 2>&1
-  openclaw config set gateway.port "$port" >>"$ARTIFACT_DIR/$lane-config.log" 2>&1
-  openclaw config set gateway.reload.mode off >>"$ARTIFACT_DIR/$lane-config.log" 2>&1
+  openclaw config set --batch-json '[
+    {"path":"gateway.mode","value":"local"},
+    {"path":"gateway.port","value":'"$port"'},
+    {"path":"gateway.reload.mode","value":"off"}
+  ]' >"$ARTIFACT_DIR/$lane-config.log" 2>&1
   case "$source_version" in
     2026.9.2 | 2026.9.3)
       node scripts/e2e/lib/release-scenarios/assertions.mjs configure-mock-openai 44212
