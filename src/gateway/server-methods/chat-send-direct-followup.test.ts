@@ -397,21 +397,22 @@ it.for(["completed", "failed", "cancelled"] as const)(
 it.for([
   { sender: "the same owner", delivery: "steered" },
   { sender: "another person", delivery: "queued" },
+  { sender: "a connection without admin", delivery: "queued" },
 ] as const)(
   "a no-login owner's turn: a message from $sender is $delivery",
   async (test, { signal }) => {
     const fixture = await createFixture({
       active: false,
-      sessionKey: `agent:main:dashboard:no-login-${test.delivery}`,
+      sessionKey: `agent:main:dashboard:no-login-${test.sender.replaceAll(" ", "-")}`,
       preserveContent: true,
     });
     setClientProfile(fixture.client, ensureGatewayOwnerProfile("Gateway Owner"));
     fixture.client.connect.scopes = ["operator.admin"];
-    fixture.params.idempotencyKey = `no-login-turn-${test.delivery}`;
+    fixture.params.idempotencyKey = `no-login-turn-${test.sender.replaceAll(" ", "-")}`;
     fixture.params.message = "Start the original work.";
     const steerParams = {
       ...fixture.params,
-      idempotencyKey: `no-login-followup-${test.delivery}`,
+      idempotencyKey: `no-login-followup-${test.sender.replaceAll(" ", "-")}`,
       message: "Use the revised request.",
       queueMode: "steer" as const,
     };
@@ -455,6 +456,8 @@ it.for([
       if (test.sender === "another person") {
         fixture.client.authenticatedUserProfile = undefined;
         fixture.client.authenticatedUserId = "another-person";
+      } else if (test.sender === "a connection without admin") {
+        fixture.client.connect.scopes = ["operator.read", "operator.write"];
       }
       steerSend = fixture.send(undefined, undefined, steerParams);
       void steerSend.catch(() => {});

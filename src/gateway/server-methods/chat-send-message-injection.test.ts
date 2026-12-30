@@ -1179,11 +1179,6 @@ describe("createChatSendMessageInjectionStarter", () => {
   it.each([
     { label: "names an unnamed caller", captured: {}, expected: "owner" },
     {
-      label: "a caller without owner rights is not named",
-      scopes: ["operator.write"],
-      captured: {},
-    },
-    {
       label: "keeps a named caller",
       named: "channel-user",
       captured: {},
@@ -1192,15 +1187,14 @@ describe("createChatSendMessageInjectionStarter", () => {
     { label: "another channel stays unnamed", captured: { messageProvider: "telegram" } },
     { label: "another account stays unnamed", captured: { agentAccountId: "second" } },
     { label: "a signed-in operator stays unnamed", captured: { operatorProfileId: "person" } },
-  ])("captured requester: $label", async ({ named, scopes, captured, expected }) => {
+  ])("captured requester: $label", async ({ named, captured, expected }) => {
     const params = makeSteerStarterParams({ body: "plain steer" });
     Object.assign(params.turn.ctx, {
       Provider: "webchat",
       OriginatingChannel: "webchat",
       SenderId: named,
-      GatewayClientScopes: scopes ?? ["operator.admin"],
     });
-    params.requesterOrigin = captureRequesterOrigin({
+    params.ownerRequesterOrigin = captureRequesterOrigin({
       sessionKey: params.session.sessionKey,
       messageProvider: "webchat",
       senderId: "owner",

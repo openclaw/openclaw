@@ -107,13 +107,12 @@ export async function prepareChatSendSteerDocumentContext(input: {
 
 function nameCapturedRequester(
   caller: ReplyToolAuthorityOverlay,
-  scopes: readonly string[] | undefined,
   requesterOrigin: RequesterOrigin | undefined,
 ): ReplyToolAuthorityOverlay {
   const principal = (overlay: ReplyToolAuthorityOverlay) =>
     resolveRequesterPrincipalKey({ ...overlay, messageChannel: overlay.originatingChannel });
   const requester = resolveRequesterPrincipalKey({ requesterOrigin });
-  if (!scopes?.includes("operator.admin") || !requester || principal(caller)) {
+  if (!requester || principal(caller)) {
     return caller;
   }
   const named = { ...caller, senderId: requesterOrigin?.senderId ?? undefined };
@@ -147,7 +146,7 @@ export function createChatSendMessageInjectionStarter(params: {
   logGateway: GatewayRequestContext["logGateway"];
   assertCurrent?: () => void;
   operatorAuthority?: AdmittedRunOperatorAuthority;
-  requesterOrigin?: RequesterOrigin;
+  ownerRequesterOrigin?: RequesterOrigin;
   diagnostics?: ChatSendDiagnostics;
 }) {
   const { p, rawMessage, supportsTaskSuggestions, activeSteer } = params.request;
@@ -308,11 +307,7 @@ export function createChatSendMessageInjectionStarter(params: {
         operatorAuthority: params.operatorAuthority,
         disableTools: false,
       });
-      const overlay = nameCapturedRequester(
-        inbound,
-        ctx.GatewayClientScopes,
-        params.requesterOrigin,
-      );
+      const overlay = nameCapturedRequester(inbound, params.ownerRequesterOrigin);
       const {
         traceAuthorized: _trace,
         allowCollaborativeSteering: _collaboration,
