@@ -1,6 +1,11 @@
-import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import { createHash } from "node:crypto";
+import {
+  createPluginStateKeyedStoreForTests,
+  resetPluginStateStoreForTests,
+} from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { resolveTelegramForumTopicMetadata } from "./forum-topic-metadata.js";
 import { setTelegramPluginStateRuntimeForTests } from "./runtime-state.test-support.js";
 import {
   clearTelegramRuntimeForTest,
@@ -9,6 +14,7 @@ import {
 import {
   getTopicCreatorUserId,
   getTopicName,
+  peekTopicName,
   resolveTelegramDirectTopicNameCacheScope,
   updateTopicName,
 } from "./topic-name-cache.js";
@@ -31,6 +37,53 @@ describe("topic-name-cache", () => {
     clearTelegramRuntimeForTest();
     resetPluginStateStoreForTests();
     await state.cleanup();
+  });
+
+  it("learns matching reply creation metadata on old rows without undoing manual edits", async () => {
+    const scope = "upgrade";
+    const namespace = `telegram.topic-name-cache.${createHash("sha256").update(scope).digest("hex").slice(0, 16)}`;
+    const store = createPluginStateKeyedStoreForTests("telegram", { namespace, maxEntries: 2048 });
+    await store.register("42:7", { name: "Review an i...", updatedAt: 1, creatorUserId: 42 });
+    resetPluginStateStoreForTests();
+    const chat = { id: 42, type: "private", first_name: "Test" } as const;
+    const replay = () =>
+      resolveTelegramForumTopicMetadata({
+        scope,
+        threadId: 7,
+        msg: {
+          chat,
+          date: 1,
+          message_id: 8,
+          text: "Review an invoice",
+          reply_to_message: {
+            chat,
+            date: 1,
+            message_id: 7,
+            reply_to_message: undefined,
+            forum_topic_created: {
+              name: "Review an i...",
+              icon_color: 7322096,
+              is_name_implicit: true,
+            },
+          },
+        },
+      });
+    await expect(getTopicName(42, 7, scope)).resolves.toBe("Review an i...");
+    await replay();
+    resetTelegramTopicNameCacheForTest();
+    resetPluginStateStoreForTests();
+    await expect(peekTopicName(42, 7, scope)).resolves.toMatchObject({
+      nameIsImplicit: true,
+      name: "Review an i...",
+    });
+    for (const name of ["Manual", "Review an i..."]) {
+      await updateTopicName(42, 7, { name }, scope);
+      await replay();
+      await expect(peekTopicName(42, 7, scope)).resolves.toMatchObject({
+        nameIsImplicit: false,
+        name,
+      });
+    }
   });
 
   it("preserves a renamed topic through status-only events without inventing unnamed topics", async () => {

@@ -33,7 +33,7 @@ describeTelegramDispatch("DM topic label recovery", () => {
   const http = useTelegramHttpFixture();
   it("names from the first task after a greeting and model selection, outside the closed turn scope", async () => {
     replyWith("Done");
-    generateTopicLabel.mockImplementation(async () => {
+    generateTopicLabel.mockResolvedValueOnce("NO_TOPIC").mockImplementation(async () => {
       await new Promise(setImmediate);
       getAsyncWorkSignal()?.throwIfAborted();
       return "Invoice review";
@@ -41,11 +41,18 @@ describeTelegramDispatch("DM topic label recovery", () => {
     const bot = createBot();
     const edit = vi.spyOn(bot.api, "editForumTopic");
     await dispatchWithContext({
-      context: topicContext("hey", "New Thread"),
+      context: topicContext("hello there!", "New Thread"),
       bot,
       streamMode: "off",
     });
-    expect(generateTopicLabel).not.toHaveBeenCalled();
+    expect(generateTopicLabel).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        userMessage: "hello there!",
+        prompt: expect.stringContaining("NO_TOPIC"),
+      }),
+    );
+    expect(edit).not.toHaveBeenCalled();
+    generateTopicLabel.mockClear();
     mockDefaultSessionEntry({ sessionId: "s1", systemSent: true });
     const command = topicContext("/model acp-antigravity/test-model", "New Thread", "default", {
       CommandSource: "text",

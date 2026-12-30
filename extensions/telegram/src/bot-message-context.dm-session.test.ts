@@ -415,6 +415,9 @@ describe("Telegram recorded session destinations", () => {
       const label = vi
         .spyOn(replyRuntime, "generateConversationLabel")
         .mockResolvedValue("Invoice review");
+      if (scenario === "implicit" || scenario === "missing" || scenario === "renamed") {
+        label.mockResolvedValueOnce("NO_TOPIC");
+      }
       onTestFinished(() => label.mockRestore());
       const bot = await createBot(false, true, cfg, true);
       const topic = { message_thread_id: 77, is_topic_message: true };
@@ -434,7 +437,14 @@ describe("Telegram recorded session destinations", () => {
       }
       if (scenario === "implicit" || scenario === "missing" || scenario === "renamed") {
         await text("hey");
-        expect(label).not.toHaveBeenCalled();
+        expect(label).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            userMessage: "hey",
+            prompt: expect.stringContaining("NO_TOPIC"),
+          }),
+        );
+        expect(apiCalls.mock.calls.some(([method]) => method === "editForumTopic")).toBe(false);
+        label.mockClear();
         const session = entry(privateTopicKey);
         if (!session) {
           throw new Error("Missing greeting session");
@@ -474,6 +484,65 @@ describe("Telegram recorded session destinations", () => {
           expect.objectContaining({ message_thread_id: 77, name: "Invoice review" }),
         ],
       ]);
+    },
+  );
+
+  it.each(["generated", "manual"])(
+    "respects a %s title across reset and model selection",
+    async (kind) => {
+      cfg.channels = { telegram: { ...cfg.channels?.telegram, autoTopicLabel: true } };
+      const label = vi
+        .spyOn(replyRuntime, "generateConversationLabel")
+        .mockResolvedValueOnce("Invoice review")
+        .mockResolvedValueOnce("NO_TOPIC")
+        .mockResolvedValue("Hiking trip");
+      onTestFinished(() => label.mockRestore());
+      const bot = await createBot(false, true, cfg, true);
+      const topic = { message_thread_id: 77, is_topic_message: true };
+      const text = (body: string) => receive(bot, { ...commandMessage(body), ...topic });
+      await text("Review an invoice");
+      await vi.waitFor(() => expect(entry(privateTopicKey)?.topicName).toBe("Invoice review"));
+      await text("Check the total");
+      expect(label).toHaveBeenCalledTimes(1);
+      if (kind === "manual") {
+        await receive(bot, serviceMessage({ ...topic, forum_topic_edited: { name: "Personal" } }));
+      }
+      await text("/reset");
+      const session = entry(privateTopicKey);
+      if (!session) {
+        throw new Error("Missing topic session");
+      }
+      // The fixture intercepts replies; apply the session rollover normally done by /reset.
+      await upsertSessionEntry({
+        storePath,
+        sessionKey: privateTopicKey,
+        entry: { ...session, lifecycleRevision: "after-reset", systemSent: false },
+      });
+      resetTelegramTopicNameCacheForTest();
+      await text("/model acp-antigravity/test-model");
+      expect(label).toHaveBeenCalledTimes(1);
+      await text("hello there!");
+      await text("Plan the hiking trip");
+      const edits = () =>
+        apiCalls.mock.calls
+          .filter(([method]) => method === "editForumTopic")
+          .map(([, fields]) => fields);
+      if (kind === "manual") {
+        expect(label).toHaveBeenCalledTimes(1);
+        expect(edits()).toHaveLength(1);
+        expect(entry(privateTopicKey)?.topicName).toBe("Personal");
+      } else {
+        await vi.waitFor(() => expect(entry(privateTopicKey)?.topicName).toBe("Hiking trip"));
+        expect(edits()).toEqual([
+          expect.objectContaining({ name: "Invoice review" }),
+          expect.objectContaining({ name: "Hiking trip" }),
+        ]);
+        expect(label.mock.calls.map(([input]) => input.userMessage)).toEqual([
+          "Review an invoice",
+          "hello there!",
+          "Plan the hiking trip",
+        ]);
+      }
     },
   );
 

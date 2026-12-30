@@ -317,9 +317,8 @@ export const dispatchTelegramMessage = async (
     },
   };
 
-  let shouldLabelDmTopic = false;
   let topicNameScope: string | undefined;
-  let topicNameBeforeLabel: string | undefined;
+  let initialTopic: Awaited<ReturnType<typeof peekTopicName>>;
   let turnDispatched: boolean | undefined;
   const isDmTopic =
     !dispatchContext.isGroup &&
@@ -330,22 +329,17 @@ export const dispatchTelegramMessage = async (
     try {
       const sessionKey = dispatchContext.ctxPayload.SessionKey;
       if (sessionKey) {
-        const { entry } = await loadFreshSessionEntry(dispatchContext.route.agentId, sessionKey);
-        topicNameScope = resolveTelegramTopicNameCacheScope({
+        const scope = resolveTelegramTopicNameCacheScope({
           cfg,
           accountId: dispatchContext.accountId,
           direct: true,
         });
-        const cached = await peekTopicName(
+        initialTopic = await peekTopicName(
           dispatchContext.chatId,
           dispatchContext.threadSpec.id!,
-          topicNameScope,
+          scope,
         );
-        topicNameBeforeLabel =
-          cached?.name ?? dispatchContext.ctxPayload.ThreadLabel ?? entry?.topicName;
-        shouldLabelDmTopic =
-          cached?.nameIsImplicit ??
-          (!topicNameBeforeLabel || topicNameBeforeLabel === "New Thread");
+        topicNameScope = scope;
       } else {
         logVerbose("auto-topic-label: SessionKey is absent, skipping first-turn detection");
       }
@@ -513,15 +507,13 @@ export const dispatchTelegramMessage = async (
     return { kind: "completed" };
   }
 
-  const scheduleDmTopicLabel = () => {
-    if (!isDmTopic || !shouldLabelDmTopic || dispatchContext.ctxPayload.CommandSource) {
+  const scheduleDmTopicLabel = async () => {
+    const sessionKey = dispatchContext.ctxPayload.SessionKey;
+    if (!topicNameScope || !sessionKey || dispatchContext.ctxPayload.CommandSource) {
       return;
     }
     const { RawBody, BodyForAgent, Body, media } = dispatchContext.ctxPayload;
     const labelSource = RawBody?.trim() || BodyForAgent?.trim();
-    if (!media?.length && labelSource && /^(?:hey|hi|hello)[.!?]*$/iu.test(labelSource)) {
-      return;
-    }
     const userMessage = truncateUtf16Safe(
       labelSource || formatMediaPlaceholderText(media ?? []) || Body || "",
       500,
@@ -536,34 +528,52 @@ export const dispatchTelegramMessage = async (
       return;
     }
     const topicThreadId = dispatchContext.threadSpec.id!;
+    const { entry } = await loadFreshSessionEntry(dispatchContext.route.agentId, sessionKey);
+    const topicNameBeforeLabel =
+      initialTopic?.name ?? dispatchContext.ctxPayload.ThreadLabel ?? entry?.topicName;
+    const topicSession = entry?.lifecycleRevision ?? entry?.sessionId;
+    const generatedForSession = initialTopic?.generatedForSession;
+    const eligible = generatedForSession
+      ? topicSession && generatedForSession !== topicSession
+      : (initialTopic?.nameIsImplicit ??
+        (!topicNameBeforeLabel || topicNameBeforeLabel === "New Thread"));
+    if (!eligible || entry?.label?.trim()) {
+      return;
+    }
     void runInDetachedAsyncContext(async () => {
       try {
         const label = await generateTopicLabel({
           userMessage,
-          prompt: autoTopicConfig.prompt,
+          prompt: media?.length
+            ? autoTopicConfig.prompt
+            : `${autoTopicConfig.prompt} If the message is only a greeting or small talk with no topic or task, return exactly NO_TOPIC instead. A greeting with a task should be labeled by its task.`,
           maxLength: 128,
           cfg,
           agentId: dispatchContext.route.agentId,
           agentDir: resolveAgentDir(cfg, dispatchContext.route.agentId),
         });
-        if (!label) {
-          logVerbose("auto-topic-label: LLM returned empty label");
+        if (!label || label === "NO_TOPIC") {
+          logVerbose("auto-topic-label: no topic to name");
           return;
         }
         logVerbose(`auto-topic-label: generated label (len=${label.length})`);
         const observed = await peekTopicName(dispatchContext.chatId, topicThreadId, topicNameScope);
         if (
           observed &&
-          (observed.name !== topicNameBeforeLabel || observed.nameIsImplicit === false)
+          (observed.name !== topicNameBeforeLabel ||
+            observed.generatedForSession !== generatedForSession ||
+            (observed.nameIsImplicit === false && !observed.generatedForSession))
         ) {
           logVerbose("auto-topic-label: topic name changed, skipping rename");
           return;
         }
-        await bot.api.editForumTopic(dispatchContext.chatId, topicThreadId, { name: label });
+        if (label !== topicNameBeforeLabel) {
+          await bot.api.editForumTopic(dispatchContext.chatId, topicThreadId, { name: label });
+        }
         await updateTopicName(
           dispatchContext.chatId,
           topicThreadId,
-          { name: label },
+          { name: label, generatedForSession: topicSession },
           topicNameScope,
         );
         await context.turn.recordInboundSession({
@@ -579,7 +589,9 @@ export const dispatchTelegramMessage = async (
       }
     });
   };
-  scheduleDmTopicLabel();
+  await scheduleDmTopicLabel().catch((err) => {
+    logVerbose(`auto-topic-label: session store error: ${String(err)}`);
+  });
   if (statusReactionController) {
     finalizeStatusInBackground(
       turn.agentRunFailed ||

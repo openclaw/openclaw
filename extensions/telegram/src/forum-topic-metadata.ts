@@ -2,6 +2,7 @@ import type { Message } from "grammy/types";
 import {
   getTopicCreatorUserId,
   getTopicName,
+  peekTopicName,
   recordTopicCreation,
   updateTopicName,
 } from "./topic-name-cache.js";
@@ -34,8 +35,17 @@ export async function resolveTelegramForumTopicMetadata(params: {
     await recordCreation(created, msg.from?.id);
   }
   const edited = msg.forum_topic_edited;
+  const editEcho =
+    edited?.name && msg.from?.is_bot && msg.chat.type === "private"
+      ? await peekTopicName(chatId, threadId, scope)
+      : undefined;
   const patch = edited?.name
-    ? { name: edited.name, iconCustomEmojiId: edited.icon_custom_emoji_id }
+    ? {
+        name: edited.name,
+        iconCustomEmojiId: edited.icon_custom_emoji_id,
+        generatedForSession:
+          editEcho?.name === edited.name ? editEcho.generatedForSession : undefined,
+      }
     : msg.forum_topic_closed || msg.forum_topic_reopened
       ? { closed: Boolean(msg.forum_topic_closed) }
       : undefined;
@@ -49,7 +59,15 @@ export async function resolveTelegramForumTopicMetadata(params: {
   const replyCreated = reply?.forum_topic_created;
   if (reply && replyCreated?.name) {
     const replyCreatorUserId = reply.message_id === threadId ? reply.from?.id : undefined;
-    if (!topicName || (creatorUserId === undefined && replyCreatorUserId !== undefined)) {
+    const matchingCreation =
+      reply.message_id === threadId &&
+      replyCreated.name === topicName &&
+      (await peekTopicName(chatId, threadId, scope))?.nameIsImplicit === undefined;
+    if (
+      !topicName ||
+      matchingCreation ||
+      (creatorUserId === undefined && replyCreatorUserId !== undefined)
+    ) {
       await recordCreation(replyCreated, replyCreatorUserId);
       topicName ??= replyCreated.name;
       creatorUserId ??= replyCreatorUserId;
