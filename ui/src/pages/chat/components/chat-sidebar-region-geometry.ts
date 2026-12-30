@@ -100,6 +100,41 @@ function splitPaneProjection(region: HTMLElement): {
   };
 }
 
+function readChatPanelReservation(
+  region: HTMLElement | undefined,
+  layout: RegionProps["layout"],
+  presentation: RegionProps["presentation"],
+) {
+  if (!region || region.clientWidth <= 0) {
+    return null;
+  }
+  const conversationWidth = sidebarConversationProjection(layout, presentation);
+  if (!conversationWidth) {
+    return null;
+  }
+  const pane = splitPaneProjection(region);
+  return {
+    paneWidth: pane.paneWidth,
+    paneKey: `${presentation}:${pane.key}`,
+    conversationWidth,
+    key: layout,
+  };
+}
+
+/** Lets the shell fit a restored panel before the lazy region measures itself. */
+export function reserveRestoredChatPanel(
+  elements: NonNullable<RegionProps["elements"]>,
+  layout: RegionProps["layout"],
+  presentation: RegionProps["presentation"],
+): () => void {
+  const primary = elements.primary;
+  const reservation = readChatPanelReservation(elements.shell, layout, presentation);
+  if (primary && reservation) {
+    reserveChatPanel(primary, reservation);
+  }
+  return () => primary && reserveChatPanel(primary, null);
+}
+
 export function createSidebarRegionGeometry(
   host: RegionElement,
   props: RegionProps,
@@ -135,24 +170,14 @@ export function createSidebarRegionGeometry(
       reserveChatPanel(primary, null);
     }
   };
-  const readReservation = () => {
-    const region = props.elements?.shell;
-    if (!region || region.clientWidth <= 0 || !presented()) {
-      return null;
-    }
-    const layout = preferredLayout(props.layout);
-    const conversationWidth = sidebarConversationProjection(layout, props.presentation);
-    if (!conversationWidth) {
-      return null;
-    }
-    const pane = splitPaneProjection(region);
-    return {
-      paneWidth: pane.paneWidth,
-      paneKey: `${props.presentation}:${pane.key}`,
-      conversationWidth,
-      key: layout,
-    };
-  };
+  const readReservation = () =>
+    presented()
+      ? readChatPanelReservation(
+          props.elements?.shell,
+          preferredLayout(props.layout),
+          props.presentation,
+        )
+      : null;
   const schedule = () => {
     if (!presented()) {
       cancelLayout(host);

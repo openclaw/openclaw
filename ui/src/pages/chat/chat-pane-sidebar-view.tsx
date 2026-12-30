@@ -15,6 +15,7 @@ import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.t
 import { elementRef } from "../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import type { ElementProperties } from "../../types/solid-elements.d.ts";
+import { reserveRestoredChatPanel } from "./components/chat-sidebar-region-geometry.ts";
 import type {
   RegionProps,
   SidebarRegionViewProps,
@@ -166,6 +167,18 @@ export function SidebarRegionView(props: SidebarRegionViewProps) {
       </Portal>
     );
   }
+  onSettled(() => {
+    if (props.visualPresentation?.isPresented() === false) {
+      return undefined;
+    }
+    const width = props.preferredWidth;
+    const [first] = props.layout.columns;
+    return reserveRestoredChatPanel(
+      elements,
+      width && first ? { ...props.layout, columns: [{ ...first, width }] } : props.layout,
+      props.presentation,
+    );
+  });
   function RegionRuntime() {
     const regionRefs = [
       elementRef((element: HTMLElementTagNameMap["openclaw-chat-sidebar-region"]) =>

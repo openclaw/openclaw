@@ -83,6 +83,8 @@ import {
   type NavigationAutoCollapse,
 } from "./navigation-auto-collapse.ts";
 import {
+  LANDSCAPE_TOUCH_NAV_WIDTH,
+  LANDSCAPE_TOUCH_QUERY,
   NAVIGATION_RAIL_WIDTH,
   dismissNavigationTransientSurfaces,
   handleNavDrawerKeydown,
@@ -398,7 +400,7 @@ export class ShellChromeOwner {
 
   private nextAutoCollapse(state: NavigationAutoCollapse, preferenceCollapsed: boolean) {
     const centerWidth = this.centerColumnWidth();
-    const navWidth = this.host.context?.navigation.snapshot.navWidth ?? 0;
+    const navWidth = this.renderedNavWidth();
     const shellWidth = this.hasShellDock() ? centerWidth : null;
     const chatWidth =
       centerWidth !== null && hasChatPanel()
@@ -427,7 +429,15 @@ export class ShellChromeOwner {
     const railWidth = host.shellElement?.classList.contains("shell--navigation-rail")
       ? NAVIGATION_RAIL_WIDTH
       : 0;
-    return this.contentWidth - railWidth - context.navigation.snapshot.navWidth;
+    return this.contentWidth - railWidth - this.renderedNavWidth();
+  }
+
+  private renderedNavWidth(): number {
+    const host = this.host;
+    return host.shellElement?.classList.contains("shell--navigation-rail") &&
+      window.matchMedia(LANDSCAPE_TOUCH_QUERY).matches
+      ? LANDSCAPE_TOUCH_NAV_WIDTH
+      : (host.context?.navigation.snapshot.navWidth ?? 0);
   }
 
   readonly handleNativeToggleSearch = (event: Event): void => {
