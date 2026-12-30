@@ -334,6 +334,11 @@ describe("resolvePluginSkillRoots", () => {
     ]);
   });
   it("keeps flat agents file scoped through discovery, preview and sandbox staging", async () => {
+    await fs.mkdir(path.join(f.p, ".claude-plugin"));
+    await fs.writeFile(
+      path.join(f.p, ".claude-plugin", "plugin.json"),
+      JSON.stringify({ name: "helper" }),
+    );
     const agents = path.join(f.p, "agents");
     await fs.mkdir(agents);
     const body = "---\nname: reviewer\ndescription: Review code\n---\nReview instructions.\n";
@@ -375,7 +380,11 @@ describe("resolvePluginSkillRoots", () => {
     const usage = await syncWorkspaceSkills({
       sourceWorkspaceDir: f.w,
       targetWorkspaceDir: target,
-      config: { ...f.config, skills: { load: { watch: false } } },
+      config: {
+        ...f.config,
+        plugins: { ...f.config.plugins, load: { paths: [f.p] } },
+        skills: { load: { watch: false } },
+      },
       skillFilter: ["reviewer"],
       managedSkillsDir: path.join(f.w, "empty-managed"),
       bundledSkillsDir: path.join(f.w, "empty-bundled"),
