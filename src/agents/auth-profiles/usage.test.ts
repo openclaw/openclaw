@@ -1,6 +1,7 @@
 import { MAX_DATE_TIMESTAMP_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { FILE_LOCK_TIMEOUT_ERROR_CODE } from "../../infra/file-lock.js";
 import { setLoggerOverride } from "../../logging/logger.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
@@ -8,10 +9,15 @@ import {
   createAuthProfileUsageStore as makeStore,
 } from "./credential-fixtures.test-support.js";
 import {
+  appendOAuthRefreshCleanupErrors,
   markOAuthRefreshFailureSettled,
+  OAuthManagerRefreshError,
   OAuthRefreshFailureError,
+  OAuthRefreshOwnerError,
 } from "./oauth-refresh-failure.js";
+import { buildRefreshContentionError } from "./oauth-refresh-lock-errors.js";
 import { createFailedOAuthRefreshFence, createOAuthRefreshFence } from "./oauth-refresh-marker.js";
+import { OAuthRefreshObserverTimeoutError } from "./oauth-refresh-observation.js";
 import * as oauth from "./oauth.js";
 import { prepareSharedAuthStoreOwnershipForNative } from "./path-resolve.native.js";
 import type { AuthProfileStore, ProfileUsageStats } from "./types.js";
@@ -100,10 +106,12 @@ function reprobe(
 }
 const fetchMock = vi.hoisted(() => vi.fn());
 const resolveApiKeyForProfileMock = vi.hoisted(() =>
-  vi.fn<typeof import("./oauth.js").resolveApiKeyForProfile>(),
+  vi.fn<typeof import("./oauth.js").resolveApiKeyForProfileInternal>(),
 );
 
-let resolveApiKeyForProfileSpy: MockInstance<typeof oauth.resolveApiKeyForProfile> | undefined;
+let resolveApiKeyForProfileSpy:
+  | MockInstance<typeof oauth.resolveApiKeyForProfileInternal>
+  | undefined;
 
 // mock-isolation: Exercise quota planning and the real reducer without persistence workers.
 vi.mock("./usage-write.js", async () => ({
@@ -125,7 +133,7 @@ beforeEach(() => {
   );
   resetAuthProfileUsageMocks();
   resolveApiKeyForProfileSpy = vi
-    .spyOn(oauth, "resolveApiKeyForProfile")
+    .spyOn(oauth, "resolveApiKeyForProfileInternal")
     .mockImplementation(resolveApiKeyForProfileMock);
   vi.stubGlobal("fetch", fetchMock);
   storeMocks.updateAuthProfileStoreWithLock.mockResolvedValue({ version: 1, profiles: {} });
@@ -382,6 +390,7 @@ describe("markAuthProfileFailure — WHAM-aware Codex cooldowns", () => {
             cfg: params.cfg,
             allowProfileFallback: false,
           }),
+          undefined,
         );
         expect(fetchMock).not.toHaveBeenCalled();
         expect(store.usageStats?.[codexId]?.blockedUntil).toBe(blockedUntil);
@@ -398,6 +407,240 @@ describe("markAuthProfileFailure — WHAM-aware Codex cooldowns", () => {
         expect(store.usageStats?.[codexId]?.blockedReason).toBe("subscription_limit");
         expect(store.usageStats?.[codexId]?.blockedUntil).toBeGreaterThan(now);
       }
+    },
+  );
+
+  it.each([
+    ["available", undefined],
+    ["limited", testNow + 3_600_000],
+    ["second 401", testNow + 86_400_000],
+    ["rotated", testNow + 86_400_000],
+  ] as const)(
+    "shares one forced refresh after WHAM rejects an unexpired token (%s)",
+    async (outcome, blockedUntil) => {
+      const store = codexStore(blockedStats(testNow));
+      const profile = oauthProfile(store);
+      const refreshed = { ...profile, access: "renewed" };
+      mockLockedUpdatesForStore(store);
+      mockWhamResponse(401);
+      resolveApiKeyForProfileMock.mockImplementationOnce(async () => {
+        store.profiles[codexId] = refreshed;
+        return resolvedCredential(refreshed);
+      });
+      fetchMock.mockImplementationOnce(async () => {
+        if (outcome === "rotated") {
+          store.profiles[codexId] = { ...refreshed, access: "newer" };
+        }
+        return outcome === "second 401"
+          ? new Response(null, { status: 401 })
+          : Response.json(
+              outcome === "limited"
+                ? whamResponse(true, whamWindow(100, 3600))
+                : whamResponse(false),
+            );
+      });
+
+      await atTime(testNow, async () => {
+        await Promise.all([reprobe(store), reprobe(store)]);
+      });
+      expect(resolveApiKeyForProfileMock).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          profileId: codexId,
+          forceRefresh: true,
+          allowProfileFallback: false,
+        }),
+        profile.access,
+      );
+      expect(fetchMock.mock.calls.map(([, init]) => init.headers.Authorization)).toEqual([
+        `Bearer ${profile.access}`,
+        "Bearer renewed",
+      ]);
+      const stats = store.usageStats?.[codexId];
+      expect(stats?.lastProbeAt).toBe(testNow);
+      expect(stats?.blockedReason).toBe(outcome === "available" ? undefined : "subscription_limit");
+      expect(stats?.blockedUntil).toBe(blockedUntil);
+      if (outcome === "rotated") {
+        expect(oauthProfile(store).access).toBe("newer");
+      }
+    },
+  );
+
+  it.each([true, false])(
+    "keeps a shared WHAM refresh live when one caller stops (peer signal: %s)",
+    async (withSignal) => {
+      const store = codexStore(blockedStats(Date.now()));
+      const stopped = new AbortController();
+      const pending = createDeferredCore<Response>();
+      const started = createDeferredCore();
+      mockLockedUpdatesForStore(store);
+      fetchMock.mockImplementationOnce(() => {
+        started.resolve();
+        return pending.promise;
+      });
+      mockWhamResponse(200, whamResponse(false));
+      resolveApiKeyForProfileMock.mockImplementationOnce(async ({ signal }) => {
+        signal?.throwIfAborted();
+        const refreshed = { ...oauthProfile(store), access: "renewed" };
+        store.profiles[codexId] = refreshed;
+        return resolvedCredential(refreshed);
+      });
+      const first = reprobe(store, { signal: stopped.signal });
+      const peer = reprobe(store, {
+        signal: withSignal ? new AbortController().signal : undefined,
+      });
+      await started.promise;
+      stopped.abort();
+      pending.resolve(new Response(null, { status: 401 }));
+      await expect(first).rejects.toMatchObject({ name: "AbortError" });
+      await peer;
+      expect(resolveApiKeyForProfileMock).toHaveBeenCalledOnce();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(store.usageStats?.[codexId]?.blockedUntil).toBeUndefined();
+    },
+  );
+
+  it("does not refresh twice when WHAM rejects the token renewed after local expiry", async () => {
+    const { store, refreshed } = expiredQuota(testNow);
+    mockLockedUpdatesForStore(store);
+    resolveApiKeyForProfileMock.mockImplementationOnce(async () => {
+      store.profiles[codexId] = refreshed;
+      return resolvedCredential(refreshed);
+    });
+    mockWhamResponse(401);
+
+    await atTime(testNow, async () => {
+      await reprobe(store);
+    });
+    expect(resolveApiKeyForProfileMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ profileId: codexId, forceRefresh: false }),
+      undefined,
+    );
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock.mock.calls[0]?.[1].headers.Authorization).toBe("Bearer refreshed-access");
+    expect(store.usageStats?.[codexId]).toEqual({ ...blockedStats(testNow), lastProbeAt: testNow });
+  });
+
+  it.each([
+    ["invalid_grant", 1],
+    ["owned by another process", 1],
+    ["pre-claim refresh lock timeout", 1],
+    ["settled refresh contention", 1],
+    ["unchanged", 1],
+    ["403", 0],
+    ["replaced before refresh", 0],
+  ] as const)(
+    "keeps the subscription block and five-minute backoff after %s",
+    async (outcome, refreshCalls) => {
+      const store = codexStore(blockedStats(testNow));
+      mockLockedUpdatesForStore(store);
+      fetchMock.mockImplementationOnce(async () => {
+        if (outcome === "replaced before refresh") {
+          store.profiles[codexId] = { ...oauthProfile(store), access: "replacement" };
+        }
+        return new Response(null, { status: outcome === "403" ? 403 : 401 });
+      });
+      if (outcome === "invalid_grant") {
+        const failure = new OAuthRefreshFailureError({ provider: "openai", message: outcome });
+        markOAuthRefreshFailureSettled(failure);
+        resolveApiKeyForProfileMock.mockRejectedValueOnce(failure);
+      } else if (outcome === "owned by another process") {
+        resolveApiKeyForProfileMock.mockRejectedValueOnce(
+          new OAuthRefreshOwnerError({ provider: "openai", profileId: codexId, message: outcome }),
+        );
+      } else if (
+        outcome === "pre-claim refresh lock timeout" ||
+        outcome === "settled refresh contention"
+      ) {
+        const profile = { provider: "openai", profileId: codexId };
+        const cause = new OAuthManagerRefreshError({
+          profileId: codexId,
+          credential: oauthProfile(store),
+          refreshedStore: store,
+          cause: buildRefreshContentionError({
+            ...profile,
+            cause: Object.assign(new Error(outcome), {
+              code: FILE_LOCK_TIMEOUT_ERROR_CODE,
+              lockPath: "oauth-refresh.lock",
+            }),
+          }),
+        });
+        const failure = new OAuthRefreshFailureError({ ...profile, message: cause.message, cause });
+        if (outcome === "settled refresh contention") {
+          markOAuthRefreshFailureSettled(failure);
+        }
+        resolveApiKeyForProfileMock.mockRejectedValueOnce(failure);
+      } else if (outcome === "unchanged") {
+        resolveApiKeyForProfileMock.mockResolvedValueOnce(resolvedCredential(oauthProfile(store)));
+      }
+      const result = await reprobe(store, { now: testNow });
+      expect(result).toEqual(
+        outcome === "invalid_grant" || outcome === "settled refresh contention"
+          ? { requiresAuthPreparation: true }
+          : undefined,
+      );
+      await reprobe(store, { now: testNow + 299_999 });
+      expect(fetchMock).toHaveBeenCalledOnce();
+      expect(resolveApiKeyForProfileMock).toHaveBeenCalledTimes(refreshCalls);
+      expect(store.usageStats?.[codexId]).toEqual({
+        ...blockedStats(testNow),
+        lastProbeAt: testNow,
+      });
+    },
+  );
+
+  it.each(["typed", "compound", "compound contention", "settled", "untyped"] as const)(
+    "only treats standalone, unsettled refresh timeouts as inconclusive (%s)",
+    async (kind) => {
+      const store = codexStore(blockedStats(testNow));
+      mockLockedUpdatesForStore(store);
+      mockWhamResponse(401);
+      const timeout =
+        kind === "compound contention"
+          ? buildRefreshContentionError({
+              provider: "openai",
+              profileId: codexId,
+              cause: new Error("lock timeout"),
+            })
+          : new OAuthRefreshObserverTimeoutError("observer deadline");
+      const compound = kind === "compound" || kind === "compound contention";
+      const cause = new OAuthManagerRefreshError({
+        credential: oauthProfile(store),
+        profileId: codexId,
+        refreshedStore: store,
+        cause: compound
+          ? appendOAuthRefreshCleanupErrors(timeout, [new Error("reload failed")])
+          : kind === "untyped"
+            ? new Error(timeout.message)
+            : timeout,
+      });
+      if (kind === "settled") {
+        markOAuthRefreshFailureSettled(cause);
+      }
+      const failure = new OAuthRefreshFailureError({
+        provider: "openai",
+        profileId: codexId,
+        message: cause.message,
+        cause,
+      });
+      if (kind === "settled") {
+        markOAuthRefreshFailureSettled(failure);
+      }
+      resolveApiKeyForProfileMock.mockRejectedValueOnce(failure);
+      const result = reprobe(store, { now: testNow });
+      if (compound || kind === "untyped") {
+        await expect(result).rejects.toBe(failure);
+      } else {
+        await expect(result).resolves.toEqual(
+          kind === "settled" ? { requiresAuthPreparation: true } : undefined,
+        );
+      }
+      await reprobe(store, { now: testNow + 299_999 });
+      expect(fetchMock).toHaveBeenCalledOnce();
+      expect(resolveApiKeyForProfileMock).toHaveBeenCalledOnce();
+      expect(store.usageStats?.[codexId]).toEqual({
+        ...blockedStats(testNow),
+        lastProbeAt: testNow,
+      });
     },
   );
 

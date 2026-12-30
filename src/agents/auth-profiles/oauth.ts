@@ -162,6 +162,7 @@ async function resolveOAuthProfileAccess(
   params: ResolveApiKeyForProfileParams,
   credential: OAuthCredential,
   personalStore?: PersonalAuthProfileStore,
+  rejectedAccessToken?: string,
 ): Promise<ResolveApiKeyForProfileResult | null> {
   const readCurrentCredential =
     !personalStore && credential.authFlow === "chatgpt-token-sharing"
@@ -175,6 +176,7 @@ async function resolveOAuthProfileAccess(
     agentDir: params.agentDir,
     cfg: params.cfg,
     forceRefresh: params.forceRefresh,
+    rejectedAccessToken,
     validateCredential: params.validateOAuthCredential,
     assertRefreshAdmission: params.assertRefreshAdmission,
     signal: params.signal,
@@ -223,16 +225,23 @@ async function tryResolveOAuthProfile(
   return resolved;
 }
 
-export async function resolveApiKeyForProfile(
+export function resolveApiKeyForProfile(
   params: ResolveApiKeyForProfileParams,
+): Promise<ResolveApiKeyForProfileResult | null> {
+  return resolveApiKeyForProfileInternal(params);
+}
+
+export async function resolveApiKeyForProfileInternal(
+  params: ResolveApiKeyForProfileParams,
+  rejectedAccessToken?: string,
 ): Promise<ResolveApiKeyForProfileResult | null> {
   const scopedParams = { ...params, agentDir: resolveRuntimeAuthProfileAgentDir(params.agentDir) };
   params.signal?.throwIfAborted();
   const resolved = isUserModelAuthProfileId(params.profileId)
     ? ((await withPersonalAuthProfileStore(params.profileId, (owner) =>
-        resolveApiKeyForProfileOwned(scopedParams, owner),
+        resolveApiKeyForProfileOwned(scopedParams, owner, rejectedAccessToken),
       )) ?? null)
-    : await resolveApiKeyForProfileOwned(scopedParams);
+    : await resolveApiKeyForProfileOwned(scopedParams, undefined, rejectedAccessToken);
   params.signal?.throwIfAborted();
   return resolved;
 }
@@ -240,6 +249,7 @@ export async function resolveApiKeyForProfile(
 async function resolveApiKeyForProfileOwned(
   params: ResolveApiKeyForProfileParams,
   personalStore?: PersonalAuthProfileStore,
+  rejectedAccessToken?: string,
 ): Promise<ResolveApiKeyForProfileResult | null> {
   params.signal?.throwIfAborted();
   const { cfg, store, profileId } = params;
@@ -356,7 +366,12 @@ async function resolveApiKeyForProfileOwned(
   }
 
   try {
-    const resolved = await resolveOAuthProfileAccess(params, cred, personalStore);
+    const resolved = await resolveOAuthProfileAccess(
+      params,
+      cred,
+      personalStore,
+      rejectedAccessToken,
+    );
     params.signal?.throwIfAborted();
     return resolved;
   } catch (error) {

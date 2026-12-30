@@ -46,6 +46,7 @@ import type { SessionForkRequester } from "./session-fork-requester.js";
 import { hasBillableUsage, toDiagnosticUsage, type NormalizedUsage } from "./usage.js";
 
 export async function prepareSideForkRuntimeAuth(params: {
+  abortSignal?: AbortSignal;
   cfg: OpenClawConfig;
   model: Model;
   agentId?: string;
@@ -88,7 +89,7 @@ export async function prepareSideForkRuntimeAuth(params: {
     harnessRuntime: params.harnessId,
     harnessAuthBootstrap: params.harnessAuthBootstrap,
   } satisfies Parameters<typeof prepareAgentRuntimeAuth>[0];
-  await reconcileAuthProfileQuotaBlocks(authParams);
+  await reconcileAuthProfileQuotaBlocks({ ...authParams, signal: params.abortSignal });
   return { store, preparation: prepareAgentRuntimeAuth(authParams) };
 }
 
@@ -255,6 +256,7 @@ export async function resolveRuntimeModel(params: {
   });
   const { store: authProfileStore, preparation: runtimeAuthPreparation } =
     await prepareSideForkRuntimeAuth({
+      abortSignal: params.abortSignal,
       cfg,
       model,
       agentId: params.agentId,

@@ -15,6 +15,7 @@ import {
   isOAuthRefreshFence,
   isPendingOAuthRefreshFence,
 } from "./oauth-refresh-marker.js";
+import { OAuthRefreshObserverTimeoutError } from "./oauth-refresh-observation.js";
 import { isSafeOAuthOwnerRefreshResult, isSafeOAuthPostClaimSettlement } from "./oauth-shared.js";
 import type { AuthProfileCredential, OAuthCredential } from "./types.js";
 
@@ -57,7 +58,9 @@ function hasUnexpiredOAuthCredential(credential: OAuthCredential | undefined): b
 }
 
 function createOAuthRefreshTimeoutError(label: string, timeoutMs: number): Error {
-  return new Error(`OAuth refresh call "${label}" exceeded hard timeout (${timeoutMs}ms)`);
+  return new OAuthRefreshObserverTimeoutError(
+    `OAuth refresh call "${label}" exceeded hard timeout (${timeoutMs}ms)`,
+  );
 }
 
 export async function observeOAuthRefreshFenceSettlement<TSnapshot, TResult>(params: {

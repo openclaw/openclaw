@@ -80,7 +80,7 @@ export async function prepareIsolatedHarnessAuth(params: {
     harnessRuntime: harness.id,
     harnessAuthBootstrap: harness.authBootstrap,
   } satisfies Parameters<typeof prepareAgentRuntimeAuth>[0];
-  await reconcileAuthProfileQuotaBlocks(authParams);
+  await reconcileAuthProfileQuotaBlocks({ ...authParams, signal: request.abortSignal });
   assertCurrent();
   const authAttempts = prepareAgentRuntimeAuth(authParams).attempts;
   return { model: runtimeModel, store: authProfileStore, attempts: authAttempts };
