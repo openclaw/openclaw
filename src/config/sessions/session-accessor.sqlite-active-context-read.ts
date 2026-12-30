@@ -678,7 +678,7 @@ export function createSessionTranscriptActiveContextReader(
     };
     const omitsReplaced =
       options.omitReplacedMessages &&
-      bounded.truncated &&
+      (bounded.truncated || fitted.truncated) &&
       !projection.hasUnindexedPrefix &&
       fitted.rows.some(isReplaced) &&
       !hasForkRowsStoredBeforeParents(projection, { orActiveLabel: true });
@@ -917,7 +917,7 @@ export function createSessionTranscriptActiveContextReader(
       transcriptMutationAt: version.updatedAt,
       truncated,
       ...(omittedAfterBoundary ? { omittedAfterBoundary: true as const } : {}),
-      ...(omitsReplaced
+      ...(contextRows.length < fitted.rows.length
         ? { omittedReplacedMessages: { beforeRawSeq: fence?.beforeRawSeq ?? version.rawSeq! + 1 } }
         : {}),
       ...(!truncated &&

@@ -878,6 +878,45 @@ it("omits replaced messages only after the background result is fitted", async (
   ]);
 });
 
+it.for([
+  { role: "user" as const, ids: ["result", "kept", "summary"] },
+  { role: "assistant" as const, ids: ["result", "replaced", "kept", "summary"] },
+])(
+  "omits only a replaced $role message that the background result pushes over the limit",
+  async ({ role, ids }, { scope }) => {
+    const result = storedMessage("result", null, "assistant", "x".repeat(1_500));
+    Object.assign(result.message, {
+      provider: "openclaw",
+      model: "automation-result",
+      excludeFromContext: true,
+      openclawModelPlacement: "pending",
+    });
+    const chat = [
+      result,
+      storedMessage("oldest", "result", "user", "z".repeat(1_000)),
+      storedMessage("replaced", "oldest", role, "y".repeat(1_000)),
+      storedMessage("kept", "replaced", "user", "kept"),
+      compaction("summary", "kept", "kept", "earlier work"),
+    ].map((event) => Object.assign(event, { timestamp: "2026-08-30T00:00:00.000Z" }));
+    const header = { type: "session", version: CURRENT_SESSION_VERSION, id: scope.sessionId };
+    await withTranscriptWriteSequence(scope, (writer) => writer.replaceEvents([header, ...chat]));
+    await waitProjection(scope);
+    const limits = { maxBytes: 3_600, maxEvents: 10 };
+    const whole = boundedContext(scope, limits);
+    expect(whole.truncated).toBe(true);
+    expect(eventIds(whole.events)).toEqual([
+      scope.sessionId,
+      "result",
+      "replaced",
+      "kept",
+      "summary",
+    ]);
+    const shorter = boundedContext(scope, { ...limits, omitReplacedMessages: true });
+    expect(eventIds(shorter.events)).toEqual([scope.sessionId, ...ids]);
+    expect(shorter.omittedReplacedMessages !== undefined).toBe(role === "user");
+  },
+);
+
 it("keeps a summary-only checkpoint restored at the event limit", async ({ scope }) => {
   await persist(scope, [user("old", null)]);
   await appendTranscriptEvent(scope, compaction("summary", "old", "summary", "earlier work"));
