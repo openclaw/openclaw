@@ -76,7 +76,9 @@ async function observe(kind: Kind, options: { listed: boolean; way?: Way }) {
     response.writeHead(400, { "content-type": "application/json" });
     response.end(JSON.stringify({ error: { message: "synthetic model stop" } }));
   });
-  await new Promise<void>((resolve) => model.listen(0, "127.0.0.1", resolve));
+  await new Promise<void>((resolve) => {
+    model.listen(0, "127.0.0.1", resolve);
+  });
   try {
     return await withOpenClawTestState(
       { scenario: "minimal", prepareProfileCatalog: true },
