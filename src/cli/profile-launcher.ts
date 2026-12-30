@@ -54,10 +54,12 @@ export async function resolveProfileLauncher(root: string, marker: string | null
   }
   const argv = rewriteUpdateFlagArgv(parsed.argv);
   const [command, action] = resolveCliArgvInvocation(argv).commandPath;
-  const usesInstalledPackage =
-    command === "update" ||
-    ((command === "gateway" || command === "daemon") &&
-      ["run", "status", "install", "start", "restart"].includes(action ?? "run"));
+  const gatewayAction =
+    command === "gateway" || command === "daemon" ? (action ?? "run") : undefined;
+  if (command === "update" || ["run", "status", "install"].includes(gatewayAction ?? "")) {
+    return null;
+  }
+  const startsService = gatewayAction === "start" || gatewayAction === "restart";
   const env = { ...process.env };
   applyCliProfileEnv({ env, profile });
   const prefix = resolveGitReleasePrefix(env);
@@ -67,7 +69,7 @@ export async function resolveProfileLauncher(root: string, marker: string | null
   if (marker === launcher || !statSync(entry, { throwIfNoEntry: false })?.isFile()) {
     return null;
   }
-  if (usesInstalledPackage || resolveShellPackageRoot() !== normalizePathForComparison(root)) {
+  if (startsService || resolveShellPackageRoot() !== normalizePathForComparison(root)) {
     if (!(await isOlderPackage(root, slot))) {
       return null;
     }
