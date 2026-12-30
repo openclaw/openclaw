@@ -7,6 +7,7 @@ import type {
   WebPushDevicePreferences,
   WebPushDevicePreferencesInput,
   WebPushNotificationPreferences,
+  WebPushNotificationPreferencesInput,
 } from "../../../../packages/gateway-protocol/src/schema/push.js";
 import { createDeferredCore } from "../../../../src/shared/deferred.ts";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
@@ -308,29 +309,22 @@ it("saves account mentions with pending gating and a per-browser override", asyn
   expect(finishedToggle.checked).toBe(false);
   finishedToggle.click();
   expect(onUserPreferences).toHaveBeenLastCalledWith({
-    ...userPreferences,
-    categories: { ...userPreferences.categories, scheduledTaskFinished: true },
+    categories: { scheduledTaskFinished: true },
   });
   const finishedOverride = select(container, "Scheduled task finished");
   expect(finishedOverride.value).toBe("inherit");
   change(finishedOverride, "on");
   expect(onDevicePreferences).toHaveBeenLastCalledWith({
-    enabled: true,
-    label: "phone",
     categories: { scheduledTaskFinished: true },
   });
   change(finishedOverride, "off");
   expect(onDevicePreferences).toHaveBeenLastCalledWith({
-    enabled: true,
-    label: "phone",
     categories: { scheduledTaskFinished: false },
   });
   const inheritCompletion = createDeferred();
   onDevicePreferences.mockReturnValueOnce(inheritCompletion.promise);
   change(finishedOverride, "inherit");
   expect(onDevicePreferences).toHaveBeenLastCalledWith({
-    enabled: true,
-    label: "phone",
     categories: { scheduledTaskFinished: null },
   });
   await waitForSolid(() => expect(finishedOverride.value).toBe("inherit"));
@@ -341,7 +335,7 @@ it("omits scheduledTaskFinished on unrelated account and browser preference edit
   const userSave = createDeferred();
   const deviceSave = createDeferred();
   const onUserPreferences = vi.fn(
-    (_value: WebPushNotificationPreferences, _field?: "agentIds") => userSave.promise,
+    (_value: WebPushNotificationPreferencesInput, _field?: "agentIds") => userSave.promise,
   );
   const onDevicePreferences = vi.fn(
     (_value: WebPushDevicePreferencesInput, _field?: "agentIds") => deviceSave.promise,
@@ -435,6 +429,21 @@ it("omits scheduledTaskFinished on unrelated account and browser preference edit
     "agentIds",
   );
   expect(onDevicePreferences.mock.calls.at(-1)?.[0]).not.toHaveProperty("categories");
+
+  const narrowCompletion = createDeferred();
+  onDevicePreferences.mockReturnValueOnce(narrowCompletion.promise);
+  change(finishedDeviceSelect, "on");
+  expect(onDevicePreferences).toHaveBeenLastCalledWith({
+    categories: { scheduledTaskFinished: true },
+  });
+  expect(onDevicePreferences.mock.calls.at(-1)?.[0]).not.toHaveProperty("enabled");
+  expect(onDevicePreferences.mock.calls.at(-1)?.[0]).not.toHaveProperty("label");
+  await waitForSolid(() => {
+    expect(finishedDeviceSelect.value).toBe("on");
+    expect(labelInput.value).toBe("phone");
+  });
+  narrowCompletion.resolve();
+  await waitForSolid(() => expect(finishedDeviceSelect.disabled).toBe(false));
 });
 
 it("shows a confirmed agent selection before an overlapping refresh finishes", () => {
@@ -623,9 +632,11 @@ it.each([
 
 it("chooses agent names, saves stable IDs, and reopens without changing other preferences", async () => {
   const [current, setCurrent] = createSignal(webPush());
-  const save = vi.fn(
-    async (user: WebPushNotificationPreferences) => void setCurrent(webPush(false, user)),
-  );
+  const save = vi.fn(async (user: WebPushNotificationPreferencesInput) => {
+    if ("detailLevel" in user) {
+      setCurrent(webPush(false, user));
+    }
+  });
   const view = renderSection({
     get webPush() {
       return current();
@@ -674,10 +685,21 @@ it("keeps inheritance, all agents, and a nonempty specific selection distinct", 
   const [current, setCurrent] = createSignal(
     webPush(false, { ...userPreferences, agentIds: ["research"] }),
   );
-  const save = vi.fn(
-    async (device: { enabled: boolean; label: string; agentIds?: string[] }) =>
-      void setCurrent(webPush(false, { ...userPreferences, agentIds: ["research"] }, device)),
-  );
+  const save = vi.fn(async (device: WebPushDevicePreferencesInput) => {
+    if ("enabled" in device) {
+      setCurrent(
+        webPush(
+          false,
+          { ...userPreferences, agentIds: ["research"] },
+          {
+            enabled: device.enabled,
+            label: device.label,
+            agentIds: device.agentIds,
+          },
+        ),
+      );
+    }
+  });
   const view = renderSection({
     get webPush() {
       return current();

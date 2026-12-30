@@ -623,6 +623,48 @@ describe("subscription CRUD", () => {
     expect((await findBound(endpoint))?.devicePreferences.categories).not.toHaveProperty(
       "scheduledTaskFinished",
     );
+
+    expect(
+      await setPreferences(endpoint, {
+        enabled: false,
+        label: "Muted Laptop",
+        detailLevel: "identified",
+        categories: { agentFinished: true },
+      }),
+    ).toEqual({
+      enabled: false,
+      label: "Muted Laptop",
+      detailLevel: "identified",
+      categories: { agentFinished: true },
+    });
+    expect(
+      await setPreferences(endpoint, {
+        categories: { scheduledTaskFinished: true },
+      }),
+    ).toEqual({
+      enabled: false,
+      label: "Muted Laptop",
+      detailLevel: "identified",
+      categories: { agentFinished: true, scheduledTaskFinished: true },
+    });
+    expect(await findBound(endpoint)).toMatchObject({
+      devicePreferences: {
+        enabled: false,
+        label: "Muted Laptop",
+        detailLevel: "identified",
+        categories: { agentFinished: true, scheduledTaskFinished: true },
+      },
+    });
+    expect(
+      await setPreferences(endpoint, {
+        categories: { scheduledTaskFinished: null },
+      }),
+    ).toEqual({
+      enabled: false,
+      label: "Muted Laptop",
+      detailLevel: "identified",
+      categories: { agentFinished: true },
+    });
   });
 
   it("deletes only the subscriptions of the OpenClaw ID devices that ended", async () => {

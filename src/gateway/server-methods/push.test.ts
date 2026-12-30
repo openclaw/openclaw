@@ -765,6 +765,80 @@ describe("bound Web Push handlers", () => {
       scope: "device",
       preferences: { enabled: true, label: "Renamed" },
     });
+
+    vi.mocked(setWebPushSubscriptionPreferences).mockResolvedValueOnce({
+      enabled: false,
+      label: "Muted",
+      categories: { scheduledTaskFinished: true },
+    });
+    const narrowDeviceRespond = await boundRequest("push.web.preferences.set", {
+      scope: "device",
+      preferences: { categories: { scheduledTaskFinished: true } },
+    });
+    expect(setWebPushSubscriptionPreferences).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        preferences: { categories: { scheduledTaskFinished: true } },
+      }),
+    );
+    expectSuccess(narrowDeviceRespond, {
+      scope: "device",
+      preferences: {
+        enabled: false,
+        label: "Muted",
+        categories: { scheduledTaskFinished: true },
+      },
+    });
+
+    vi.mocked(findBoundWebPushSubscriptionByEndpoint).mockResolvedValue(
+      boundSubscription("profile-owner"),
+    );
+    const storedUser = {
+      categories: {
+        approvalRequested: false,
+        agentFinished: true,
+        agentQuestion: false,
+        humanMentioned: true,
+        scheduledTaskFinished: false,
+        scheduledTaskFailed: true,
+        accountSecurity: true,
+      },
+      detailLevel: "detailed",
+      sessionScope: "all",
+      quietHours: { enabled: true, startMinute: 1200, endMinute: 420, timeZone: "UTC" },
+      agentIds: ["research"],
+    };
+    vi.mocked(getCanonicalUserPreferences).mockResolvedValueOnce({
+      profileId: "profile-owner",
+      entries: { "notifications.web.v1": storedUser },
+    });
+    const narrowUserRespond = await boundRequest(
+      "push.web.preferences.set",
+      {
+        scope: "user",
+        preferences: { categories: { scheduledTaskFinished: true } },
+      },
+      { userProfileId: "profile-owner" },
+    );
+    expect(setCanonicalUserPreferences).toHaveBeenLastCalledWith(
+      "profile-owner",
+      {
+        "notifications.web.v1": {
+          ...storedUser,
+          categories: { ...storedUser.categories, scheduledTaskFinished: true },
+        },
+      },
+      {
+        assertCurrent: expect.any(Function),
+        expectedEntries: { "notifications.web.v1": storedUser },
+      },
+    );
+    expectSuccess(narrowUserRespond, {
+      scope: "user",
+      preferences: {
+        ...storedUser,
+        categories: { ...storedUser.categories, scheduledTaskFinished: true },
+      },
+    });
   });
 
   it("fails closed when the subscription binding changes during the update", async () => {

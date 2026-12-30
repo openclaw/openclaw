@@ -15,6 +15,7 @@ import type {
   WebPushDevicePreferences,
   WebPushDevicePreferencesInput,
   WebPushNotificationPreferences,
+  WebPushNotificationPreferencesInput,
 } from "../../../../packages/gateway-protocol/src/schema/push.js";
 import { Icon } from "../../components/solid/icon.tsx";
 import {
@@ -211,9 +212,18 @@ function NativeNotificationSection(props: {
 }
 
 function toOptimisticUserPreferences(
-  value: WebPushNotificationPreferences,
+  value: WebPushNotificationPreferencesInput,
   previous: WebPushNotificationPreferences,
 ): WebPushNotificationPreferences {
+  if (!("detailLevel" in value)) {
+    return {
+      ...previous,
+      categories: {
+        ...previous.categories,
+        scheduledTaskFinished: value.categories.scheduledTaskFinished,
+      },
+    };
+  }
   if (
     Object.hasOwn(value.categories, "scheduledTaskFinished") &&
     value.categories.scheduledTaskFinished !== undefined
@@ -236,6 +246,21 @@ function toOptimisticDevicePreferences(
   value: WebPushDevicePreferencesInput,
   previous: WebPushDevicePreferences,
 ): WebPushDevicePreferences {
+  if (!("enabled" in value)) {
+    const { categories: previousCategories, ...restPrevious } = previous;
+    const nextCategories: NonNullable<WebPushDevicePreferences["categories"]> = {
+      ...previousCategories,
+    };
+    const nextScheduledTaskFinished = value.categories.scheduledTaskFinished;
+    if (typeof nextScheduledTaskFinished === "boolean") {
+      nextCategories.scheduledTaskFinished = nextScheduledTaskFinished;
+    } else {
+      delete nextCategories.scheduledTaskFinished;
+    }
+    return Object.keys(nextCategories).length > 0
+      ? { ...restPrevious, categories: nextCategories }
+      : restPrevious;
+  }
   const { categories, ...rest } = value;
   const hasScheduledTaskFinished =
     categories !== undefined &&
@@ -415,7 +440,7 @@ function WebPushSection(props: {
   const present = action(function* (
     completion: Promise<void>,
     edit?:
-      | { scope: "user"; value: WebPushNotificationPreferences }
+      | { scope: "user"; value: WebPushNotificationPreferencesInput }
       | { scope: "device"; value: WebPushDevicePreferencesInput },
   ) {
     setSaving(true);
@@ -434,7 +459,7 @@ function WebPushSection(props: {
   const submit = (
     completion: Promise<void> | undefined,
     edit?:
-      | { scope: "user"; value: WebPushNotificationPreferences }
+      | { scope: "user"; value: WebPushNotificationPreferencesInput }
       | { scope: "device"; value: WebPushDevicePreferencesInput },
   ) => {
     if (completion) {

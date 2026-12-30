@@ -2900,6 +2900,27 @@ describe("buildGatewayCronService", () => {
           delivery: { mode: "none" },
         });
         await state.cron.run(clippedHeartbeatCommand.id, "force");
+
+        const clippedBlankLinesTableCommand = await state.cron.add({
+          name: "clipped-blank-lines-heartbeat-table-command",
+          agentId: "main",
+          enabled: true,
+          deleteAfterRun: false,
+          schedule: { kind: "every", everyMs: 60_000 },
+          sessionTarget: "isolated",
+          wakeMode: "now",
+          payload: {
+            kind: "command",
+            argv: [
+              process.execPath,
+              "-e",
+              'process.stdout.write("\\n".repeat(70000) + "| HEARTBEAT_OK |\\n| --- |\\n")',
+            ],
+            outputMaxBytes: 64,
+          },
+          delivery: { mode: "none" },
+        });
+        await state.cron.run(clippedBlankLinesTableCommand.id, "force");
       },
       {
         broadcast: (event, payload, opts) => {
@@ -2915,7 +2936,7 @@ describe("buildGatewayCronService", () => {
         entry.payload !== null &&
         (entry.payload as { action?: string }).action === "finished",
     );
-    expect(finished).toHaveLength(20);
+    expect(finished).toHaveLength(21);
     expect(finished[0]?.payload).not.toHaveProperty("summary");
     expect(finished[0]?.opts).toMatchObject({
       cronNotification: {
@@ -3036,6 +3057,12 @@ describe("buildGatewayCronService", () => {
     });
     expect(
       (finished[19]?.opts as { cronNotification?: Record<string, unknown> })?.cronNotification,
+    ).not.toHaveProperty("hasOutput");
+    expect(finished[20]?.opts).toMatchObject({
+      cronNotification: { suppressed: true },
+    });
+    expect(
+      (finished[20]?.opts as { cronNotification?: Record<string, unknown> })?.cronNotification,
     ).not.toHaveProperty("hasOutput");
   });
 

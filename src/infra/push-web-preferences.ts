@@ -137,12 +137,42 @@ export function normalizeWebPushNotificationPreferences(
   };
 }
 
+function isDeviceScheduledTaskFinishedPatch(source: Record<string, unknown>): boolean {
+  return (
+    !Object.hasOwn(source, "enabled") &&
+    !Object.hasOwn(source, "label") &&
+    !Object.hasOwn(source, "detailLevel") &&
+    !Object.hasOwn(source, "sessionScope") &&
+    !Object.hasOwn(source, "quietHours") &&
+    !Object.hasOwn(source, "agentIds") &&
+    isRecord(source.categories) &&
+    Object.hasOwn(source.categories, "scheduledTaskFinished") &&
+    Object.keys(source.categories).every((key) => key === "scheduledTaskFinished")
+  );
+}
+
 export function normalizeWebPushDevicePreferences(
   value: unknown,
   existing?: unknown,
 ): WebPushDevicePreferences {
   const source = isRecord(value) ? value : {};
   const categorySource = isRecord(source.categories) ? source.categories : undefined;
+  if (categorySource && isDeviceScheduledTaskFinishedPatch(source)) {
+    const base = normalizeWebPushDevicePreferences(existing);
+    const { categories: baseCategories, ...restBase } = base;
+    const mergedCategories: NonNullable<WebPushDevicePreferences["categories"]> = {
+      ...baseCategories,
+    };
+    const nextScheduledTaskFinished = categorySource.scheduledTaskFinished;
+    if (typeof nextScheduledTaskFinished === "boolean") {
+      mergedCategories.scheduledTaskFinished = nextScheduledTaskFinished;
+    } else if (nextScheduledTaskFinished === null) {
+      delete mergedCategories.scheduledTaskFinished;
+    }
+    return Object.keys(mergedCategories).length > 0
+      ? { ...restBase, categories: mergedCategories }
+      : restBase;
+  }
   const existingSource = isRecord(existing) ? existing : undefined;
   const existingCategories = isRecord(existingSource?.categories)
     ? normalizeCategories(existingSource.categories)

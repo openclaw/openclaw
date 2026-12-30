@@ -536,6 +536,66 @@ it.each([
     expectedTruncated: true,
   },
   {
+    label: "over-64KiB blank lines followed by header-only HEARTBEAT_OK table stay silent",
+    script: 'process.stdout.write("\\n".repeat(70000) + "| HEARTBEAT_OK |\\n| --- |\\n");',
+    outputMaxBytes: 64,
+    expectedSummary: "| HEARTBEAT_OK |\n| --- |",
+    expectedHasFinalOutput: false,
+    expectedTruncated: true,
+  },
+  {
+    label: "over-64KiB blank lines followed by visible table header stay eligible",
+    script: 'process.stdout.write("\\n".repeat(70000) + "| Backup complete |\\n| --- |\\n");',
+    outputMaxBytes: 64,
+    expectedSummary: "| Backup complete |\n| --- |",
+    expectedHasFinalOutput: true,
+    expectedTruncated: true,
+  },
+  {
+    label: "over-64KiB HEARTBEAT_OK lines immediately before HEARTBEAT_OK table stay silent",
+    script:
+      'process.stdout.write("HEARTBEAT_OK\\n".repeat(6000) + "| HEARTBEAT_OK |\\n| --- |\\n");',
+    outputMaxBytes: 64,
+    expectedSummary: "HEARTBEAT_OK\nHEARTBEAT_OK\nHEARTBEAT_OK\n| HEARTBEAT_OK |\n| --- |",
+    expectedHasFinalOutput: false,
+    expectedTruncated: true,
+  },
+  {
+    label: "over-64KiB HEARTBEAT_OK Markdown table stays silent",
+    script:
+      'process.stdout.write("| HEARTBEAT_OK |\\n| --- |\\n" + "| HEARTBEAT_OK |\\n".repeat(6000));',
+    outputMaxBytes: 64,
+    expectedSummary: "ARTBEAT_OK |\n| HEARTBEAT_OK |\n| HEARTBEAT_OK |\n| HEARTBEAT_OK |",
+    expectedHasFinalOutput: false,
+    expectedTruncated: true,
+  },
+  {
+    label: "over-64KiB HEARTBEAT_OK Markdown table ending in report row stays eligible",
+    script:
+      'process.stdout.write("| HEARTBEAT_OK |\\n| --- |\\n" + "| HEARTBEAT_OK |\\n".repeat(6000) + "| Backup complete |\\n");',
+    outputMaxBytes: 64,
+    expectedSummary: "BEAT_OK |\n| HEARTBEAT_OK |\n| HEARTBEAT_OK |\n| Backup complete |",
+    expectedHasFinalOutput: true,
+    expectedTruncated: true,
+  },
+  {
+    label: "over-64KiB fenced block with blank lines and HEARTBEAT_OK stays silent",
+    script: 'process.stdout.write("```txt\\n" + "\\n".repeat(70000) + "HEARTBEAT_OK\\n```\\n");',
+    outputMaxBytes: 64,
+    expectedSummary: "HEARTBEAT_OK\n```",
+    expectedHasFinalOutput: false,
+    expectedTruncated: true,
+  },
+  {
+    label: "reference-style image separated by over-64KiB blank lines stays eligible",
+    script:
+      'process.stdout.write("[chart]: https://example.test/chart.png\\n" + "\\n".repeat(70000) + "![][chart]\\n");',
+    outputMaxBytes: 64,
+    expectedSummary: "![][chart]",
+    expectedHasFinalOutput: true,
+    expectedTruncated: true,
+  },
+  {
     label: "clipped action-critical stdout line followed by whitespace stays eligible",
     script:
       'process.stdout.write("Visit https://example.com/device and enter code ABCD-EFGH\\n" + " ".repeat(128));',

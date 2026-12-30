@@ -386,7 +386,11 @@ export const pushHandlers = {
       const { params, respond, context } = options;
       await withAuthorizedWebPushSubscription(params.endpoint, options, async (authorized) => {
         const currentProfileId = authorized.assertCurrent();
-        if (!hasValidWebPushQuietHoursTimeZone(params.preferences)) {
+        if (
+          !hasValidWebPushQuietHoursTimeZone(
+            "quietHours" in params.preferences ? params.preferences : {},
+          )
+        ) {
           respondError(
             respond,
             ErrorCodes.INVALID_REQUEST,
@@ -405,14 +409,17 @@ export const pushHandlers = {
           }
           const recipients = await prepareUserProfileCatalog();
           try {
+            const isScheduledTaskFinishedPatch = !("detailLevel" in params.preferences);
             const omitScheduledTaskFinished =
+              !isScheduledTaskFinishedPatch &&
               params.preferences.categories.scheduledTaskFinished === undefined;
-            const maxAttempts = omitScheduledTaskFinished ? 5 : 1;
+            const needsStoredMerge = isScheduledTaskFinishedPatch || omitScheduledTaskFinished;
+            const maxAttempts = needsStoredMerge ? 5 : 1;
             let preferences = normalizeWebPushNotificationPreferences(params.preferences);
             let result: Awaited<ReturnType<typeof setCanonicalUserPreferences>>;
             for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
               let expectedEntries: Record<string, unknown> | undefined;
-              if (omitScheduledTaskFinished) {
+              if (needsStoredMerge) {
                 authorized.assertCurrent();
                 const storedUser = await getCanonicalUserPreferences(currentProfileId, [
                   WEB_PUSH_USER_PREFERENCES_KEY,
@@ -427,10 +434,21 @@ export const pushHandlers = {
                 const storedValue = hasStored
                   ? storedUser.entries[WEB_PUSH_USER_PREFERENCES_KEY]
                   : undefined;
-                preferences = normalizeWebPushNotificationPreferences(
-                  params.preferences,
-                  storedValue,
-                );
+                if (isScheduledTaskFinishedPatch) {
+                  const current = normalizeWebPushNotificationPreferences(storedValue);
+                  preferences = {
+                    ...current,
+                    categories: {
+                      ...current.categories,
+                      scheduledTaskFinished: params.preferences.categories.scheduledTaskFinished,
+                    },
+                  };
+                } else {
+                  preferences = normalizeWebPushNotificationPreferences(
+                    params.preferences,
+                    storedValue,
+                  );
+                }
                 expectedEntries = {
                   [WEB_PUSH_USER_PREFERENCES_KEY]: hasStored ? storedValue : null,
                 };
@@ -445,12 +463,7 @@ export const pushHandlers = {
                 },
               );
               authorized.assertCurrent();
-              if (
-                !omitScheduledTaskFinished ||
-                !result ||
-                result.ok ||
-                result.error.code !== "conflict"
-              ) {
+              if (!needsStoredMerge || !result || result.ok || result.error.code !== "conflict") {
                 break;
               }
             }

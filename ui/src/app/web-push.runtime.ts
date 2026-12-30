@@ -3,6 +3,7 @@ import type {
   WebPushDevicePreferences,
   WebPushDevicePreferencesInput,
   WebPushNotificationPreferences,
+  WebPushNotificationPreferencesInput,
 } from "../../../packages/gateway-protocol/src/schema/push.ts";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { readErrorDisplayOverride, UserFacingError } from "../lib/connection-error.ts";
@@ -41,7 +42,7 @@ export type WebPushCapabilityAction =
       kind: "set";
       scope: PreferenceScope;
       field?: "agentIds";
-      preferences: WebPushNotificationPreferences | WebPushDevicePreferencesInput;
+      preferences: WebPushNotificationPreferencesInput | WebPushDevicePreferencesInput;
     };
 
 export type WebPushCapabilityPatch = Partial<WebPushAccess> & {
@@ -310,7 +311,11 @@ export function createWebPushCapabilityRuntime(params: {
         action.kind === "set" && action.field === "agentIds"
           ? {
               scope: action.scope,
-              attempt: { state: "pending" as const, agentIds: action.preferences.agentIds },
+              attempt: {
+                state: "pending" as const,
+                agentIds:
+                  "agentIds" in action.preferences ? action.preferences.agentIds : undefined,
+              },
             }
           : undefined;
       if (selection) {
