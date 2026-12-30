@@ -86,6 +86,10 @@ export const telegramChannelConfigUiHints = {
     label: "Telegram Dangerously Allow Private Network",
     help: "Dangerous opt-in for trusted fake-IP or transparent-proxy environments where Telegram media downloads resolve api.telegram.org to private/internal/special-use addresses.",
   },
+  beforeChannelIngress: {
+    label: "Telegram Before Channel Ingress",
+    help: "Enable the plugin ingress hook before Telegram sender access checks. Default: false.",
+  },
   silentErrorReplies: {
     label: "Telegram Silent Error Replies",
     help: "When true, Telegram bot replies marked as errors are sent silently (no notification sound). Default: false.",

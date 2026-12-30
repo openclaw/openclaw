@@ -13,7 +13,16 @@ import {
   closeOpenClawStateDatabaseForTest,
   executeSqliteQuerySync,
 } from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import {
+  createMockPluginRegistry,
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
 import { resolveRuntimeWorkerUrl } from "openclaw/plugin-sdk/process-runtime";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { resolveRuntimeWorkerThreadExecArgv } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
@@ -463,7 +472,7 @@ async function withListeningWatchdog(
   }) => Promise<void>,
   options: Pick<
     Parameters<typeof startIsolatedIngressSession>[0],
-    "stallThresholdMs" | "drainIntervalMs"
+    "stallThresholdMs" | "drainIntervalMs" | "stateDir"
   > = {},
 ) {
   const abort = new AbortController();
@@ -1317,6 +1326,109 @@ describe("TelegramPollingSession", () => {
       },
       { stallThresholdMs: 30_000, drainIntervalMs: 500 },
     );
+  });
+
+  it("keeps polling through twenty sequential ten-second policy checks before one ack", async () => {
+    setRuntimeConfigSnapshot({
+      channels: {
+        telegram: { allowFrom: ["111"], dmPolicy: "allowlist", beforeChannelIngress: true },
+      },
+    });
+    try {
+      await withTempSpool((stateDir) =>
+        withListeningWatchdog(
+          async ({ worker, harness, watchdog, log }) => {
+            let checked = 0;
+            initializeGlobalHookRunner(
+              createMockPluginRegistry([
+                {
+                  hookName: "before_channel_ingress",
+                  handler: async () => {
+                    checked += 1;
+                    harness.setNow(checked * 10_000);
+                    watchdog?.();
+                  },
+                },
+              ]),
+            );
+            worker.emit({ type: "poll-start", offset: 100, startedAt: 0 });
+            const updates = Array.from({ length: 20 }, (_, i) =>
+              directUpdate(101 + i, 111, "hello"),
+            );
+            worker.emit({ type: "updates", requestId: "slow", updates, queued: updates.length });
+            await worker.firstAck;
+            expect(checked).toBe(20);
+            expect(worker.workerStop).not.toHaveBeenCalled();
+            expectLogExcludes(log, "Polling stall detected");
+            expect(worker.ackSpooledUpdate).toHaveBeenCalledExactlyOnceWith("slow", {
+              ok: true,
+              updateId: 120,
+            });
+          },
+          { stateDir, stallThresholdMs: 120_000, drainIntervalMs: 500 },
+        ),
+      );
+    } finally {
+      resetGlobalHookRunner();
+      clearRuntimeConfigSnapshot();
+    }
+  });
+
+  it("reports a batch admission stall separately from the finished network poll", async () => {
+    setRuntimeConfigSnapshot({
+      channels: {
+        telegram: { allowFrom: ["111"], dmPolicy: "allowlist", beforeChannelIngress: true },
+      },
+    });
+    const policyEntered = createDeferred<void>();
+    const policyRelease = createDeferred<void>();
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([
+        {
+          hookName: "before_channel_ingress",
+          handler: async () => {
+            policyEntered.resolve();
+            await policyRelease.promise;
+          },
+        },
+      ]),
+    );
+
+    try {
+      await withTempSpool((stateDir) =>
+        withListeningWatchdog(
+          async ({ worker, harness, watchdog, log }) => {
+            try {
+              worker.emit({ type: "poll-start", offset: 100, startedAt: 0 });
+              worker.emit({
+                type: "updates",
+                requestId: "admission",
+                updates: [directUpdate(101, 111, "hello")],
+                queued: 1,
+              });
+              await policyEntered.promise;
+              harness.setNow(29_000);
+              watchdog?.();
+              expect(worker.workerStop).not.toHaveBeenCalled();
+              expectLogExcludes(log, "Polling stall detected");
+              harness.setNow(31_000);
+              watchdog?.();
+            } finally {
+              policyRelease.resolve();
+            }
+
+            expect(worker.workerStop).toHaveBeenCalledTimes(1);
+            expectLogIncludes(log, "Polling stall detected (batch admission stalled");
+            expectLogIncludes(log, "inFlight=0 outcome=ok:1 admission=0/1");
+            expectLogExcludes(log, "active getUpdates stuck");
+          },
+          { stateDir, stallThresholdMs: 30_000, drainIntervalMs: 500 },
+        ),
+      );
+    } finally {
+      resetGlobalHookRunner();
+      clearRuntimeConfigSnapshot();
+    }
   });
 
   it("lets isolated ingress control updates bypass an active spooled turn", async (context) => {

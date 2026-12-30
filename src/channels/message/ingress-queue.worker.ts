@@ -90,6 +90,18 @@ export const channelIngressOperations = {
       ? (withExistingOpenClawStateDatabaseArtifactPreservingReadOnly(read, stateOptions()) ?? [])
       : read(open());
   },
+  "channelIngress.findStoredAdmissions": (
+    input: Parameters<typeof kernel.findStoredChannelIngressRowsInDatabase>[1] & {
+      readOnly: boolean;
+    },
+    { open, stateOptions },
+  ) => {
+    const read = ({ db }: Pick<OpenClawStateDatabase, "db">) =>
+      kernel.findStoredChannelIngressRowsInDatabase(db, input);
+    return input.readOnly
+      ? (withExistingOpenClawStateDatabaseArtifactPreservingReadOnly(read, stateOptions()) ?? [])
+      : read(open());
+  },
   "channelIngress.claimSnapshot": (
     input: Parameters<typeof kernel.readChannelIngressClaimSnapshotInDatabase>[1],
     { open },

@@ -342,17 +342,9 @@ export function createChannelIngressQueue<
   };
 
   type Queue = ChannelIngressQueue<TPayload, TMetadata, TCompletedMetadata>;
-  const enqueueResult = (
-    result: ChannelIngressWorkerOperations["channelIngress.enqueue"]["output"][number],
-  ): Awaited<ReturnType<Queue["enqueue"]>> => {
-    const row = result.row;
-    if (result.accepted) {
-      return {
-        kind: "accepted",
-        duplicate: false,
-        record: requiredRecord<TPayload, TMetadata>(row),
-      };
-    }
+  const duplicateResult = (
+    row: ChannelIngressRow,
+  ): Extract<Awaited<ReturnType<Queue["enqueue"]>>, { duplicate: true }> => {
     if (row.status === "completed") {
       return {
         kind: "completed",
@@ -371,6 +363,19 @@ export function createChannelIngressQueue<
       return { kind: "claimed", duplicate: true, record };
     }
     return { kind: "pending", duplicate: true, record: requiredRecord<TPayload, TMetadata>(row) };
+  };
+  const enqueueResult = (
+    result: ChannelIngressWorkerOperations["channelIngress.enqueue"]["output"][number],
+  ): Awaited<ReturnType<Queue["enqueue"]>> => {
+    const row = result.row;
+    if (result.accepted) {
+      return {
+        kind: "accepted",
+        duplicate: false,
+        record: requiredRecord<TPayload, TMetadata>(row),
+      };
+    }
+    return duplicateResult(row);
   };
   const serializeEvent = (event: Parameters<NonNullable<Queue["enqueueBatch"]>>[0][number]) => ({
     id: idFrom(event.id),
@@ -449,6 +454,23 @@ export function createChannelIngressQueue<
       }
       const { assertCurrent: assertOperationCurrent, ...enqueueOptions } = authorizedOptions;
       return enqueue(id, payload, enqueueOptions, assertOperationCurrent);
+    },
+    async findStoredAdmissions(ids) {
+      if (ids.length === 0) {
+        return [];
+      }
+      const context = capture();
+      const stored = await runOpenClawStateWorkerOperation(
+        context,
+        (worker) =>
+          worker.execute({
+            type: "channelIngress.findStoredAdmissions",
+            input: { ids: ids.map(idFrom), queueName, readOnly },
+          }),
+        { existingOnly: readOnly, assertCurrent },
+      );
+      assertQueueCurrent(context);
+      return (stored ?? []).map(duplicateResult);
     },
     async listPending(listOptions) {
       return (await readRows({ status: "pending", ...listOptions })).map((row) =>

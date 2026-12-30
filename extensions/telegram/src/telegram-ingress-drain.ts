@@ -1,5 +1,9 @@
 import type { Message } from "grammy/types";
 import {
+  hasChannelIngressPolicy,
+  prepareChannelIngressEvent,
+} from "openclaw/plugin-sdk/channel-ingress-runtime";
+import {
   createChannelIngressMonitor,
   DEFAULT_INGRESS_ADOPTION_STALL_MS,
   type ChannelIngressMonitorLifecycle,
@@ -42,6 +46,8 @@ import {
 import { hasTelegramQuestionCallbackPrefix } from "./question-callback-data.js";
 import { getTelegramSequentialKey } from "./sequential-key.js";
 import { normalizeTelegramStateAccountId } from "./state-account-id.js";
+import { isTelegramIngressPolicyEnabled } from "./telegram-ingress-account-policy.js";
+import { restoreTelegramProviderIdentity } from "./telegram-ingress-identity.js";
 import { isTelegramIngressLegacyControlText } from "./telegram-ingress-legacy-control.js";
 import {
   resolveTelegramIngressNonRetryableFailure,
@@ -327,6 +333,7 @@ type CreateTelegramIngressMonitorParams = {
   adoptionStallTimeoutMs?: number;
   pollIntervalMs?: number;
   dispatch: TelegramIngressDrainDispatch;
+  onPreparationSettled?: () => void;
   onDurableAdmission?: (update: unknown, context: { isNew: boolean }) => void | Promise<void>;
   onLog?: (message: string) => void;
   onError?: (error: unknown) => void;
@@ -349,7 +356,9 @@ export function createTelegramIngressMonitor(params: CreateTelegramIngressMonito
   return createChannelIngressMonitor<
     unknown,
     TelegramSpooledUpdatePayload,
-    TelegramSpooledUpdatePayload
+    TelegramSpooledUpdatePayload,
+    unknown,
+    { kind: "refused" }
   >({
     queue: params.queue,
     inspect,
@@ -364,6 +373,37 @@ export function createTelegramIngressMonitor(params: CreateTelegramIngressMonito
         await prepareTelegramWidgetQueryContextAsync({ update, accountId: params.accountId });
       }
       return inspect(update, context);
+    },
+    isPreparationActive: async () =>
+      (await hasChannelIngressPolicy()) &&
+      isTelegramIngressPolicyEnabled(params.getConfig(), params.accountId),
+    onPreparationRefused: (_update, reason, error) => {
+      const category =
+        error instanceof TelegramIngressPayloadError ? "invalid-replacement" : reason;
+      params.onLog?.(
+        `[telegram][diag] before_channel_ingress refused an update (${category}); not stored. Check the receiving account's beforeChannelIngress setting and the plugin's policy and replacement fields.`,
+      );
+      return { kind: "refused" };
+    },
+    prepareAdmission: async (update, { signal }) => {
+      try {
+        const prepared = await prepareChannelIngressEvent(update, {
+          channelId: "telegram",
+          accountId: params.accountId,
+          signal,
+        });
+        if (!prepared) {
+          return undefined;
+        }
+        const raw =
+          prepared.event === update
+            ? update
+            : restoreTelegramProviderIdentity(update, prepared.event);
+        requireTelegramSpooledUpdateId(raw);
+        return { raw, assertCurrent: prepared.assertCurrent };
+      } finally {
+        params.onPreparationSettled?.();
+      }
     },
     reuseAdmissionFactsForFreshClaims: true,
     payload: {

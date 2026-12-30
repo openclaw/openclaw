@@ -1,5 +1,10 @@
 import type { PluginHookBeforeChannelIngressContext } from "../../plugins/hook-message.types.js";
 
+export async function hasChannelIngressPolicy(): Promise<boolean> {
+  const { hasGlobalHooks } = await import("../../plugins/hook-runner-global.js");
+  return hasGlobalHooks("before_channel_ingress");
+}
+
 export async function prepareChannelIngressEvent(
   event: unknown,
   context: PluginHookBeforeChannelIngressContext,

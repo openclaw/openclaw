@@ -298,6 +298,7 @@ export class TelegramPollingSession {
     const ingressAbortSignal = this.opts.abortSignal
       ? AbortSignal.any([cycleAbortController.signal, this.opts.abortSignal])
       : cycleAbortController.signal;
+    const liveness = new TelegramPollingLivenessTracker();
     const ingressMonitor = createTelegramTransportIngressMonitor({
       stateDir: ingress.stateDir,
       bot,
@@ -306,6 +307,7 @@ export class TelegramPollingSession {
       adoptionStallTimeoutMs: this.#spooledUpdateHandlerTimeoutMs,
       pollIntervalMs: drainIntervalMs,
       ...(ingressAbortSignal ? { abortSignal: ingressAbortSignal } : {}),
+      onPreparationSettled: () => liveness.noteAdmissionProgress(),
       onLog: (message) => this.opts.log(message),
       onError: (error) =>
         this.opts.log(
@@ -344,7 +346,6 @@ export class TelegramPollingSession {
       outcome: "not-started",
       errorCode: null,
     };
-    const liveness = new TelegramPollingLivenessTracker();
     let restartRequested = false;
     let stopTimedOut = false;
     let forceCycleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -399,22 +400,33 @@ export class TelegramPollingSession {
         this.opts.log(
           `[telegram][diag] isolated polling worker batch received queued=${message.queued}`,
         );
+        liveness.noteBatchAdmissionStarted(message.updates.length, Date.now());
         void (async () => {
           let updateId = -1;
-          for (const update of message.updates) {
-            const id = resolveTelegramUpdateId(update);
-            if (id === null) {
-              ackSpooledUpdate(message.requestId, {
-                ok: false,
-                message: "Telegram update missing numeric update_id.",
-              });
-              return;
-            }
-            updateId = Math.max(updateId, id);
-          }
           try {
+            for (const update of message.updates) {
+              const id = resolveTelegramUpdateId(update);
+              if (id === null) {
+                ackSpooledUpdate(message.requestId, {
+                  ok: false,
+                  message: "Telegram update missing numeric update_id.",
+                });
+                return;
+              }
+              updateId = Math.max(updateId, id);
+            }
             await ingressMonitor.admitBatch(message.updates);
             this.opts.log(`[telegram][diag] isolated polling batch spooled updateId=${updateId}`);
+            const offsetPersistence = this.opts.persistUpdateId(updateId);
+            void Promise.resolve(offsetPersistence).catch((err: unknown) => {
+              if (!this.opts.abortSignal?.aborted) {
+                this.opts.log(
+                  `[telegram] isolated polling offset persist failed updateId=${updateId}: ${formatErrorMessage(err)}`,
+                );
+              }
+            });
+            this.opts.log(`[telegram][diag] isolated polling offset queued updateId=${updateId}`);
+            ackSpooledUpdate(message.requestId, { ok: true, updateId });
           } catch (err: unknown) {
             this.opts.log(
               `[telegram] isolated polling batch spool failed updateId=${updateId}: ${formatErrorMessage(err)}`,
@@ -423,19 +435,9 @@ export class TelegramPollingSession {
               ok: false,
               message: formatErrorMessage(err),
             });
-            return;
+          } finally {
+            liveness.noteBatchAdmissionFinished();
           }
-
-          const offsetPersistence = this.opts.persistUpdateId(updateId);
-          void Promise.resolve(offsetPersistence).catch((err: unknown) => {
-            if (!this.opts.abortSignal?.aborted) {
-              this.opts.log(
-                `[telegram] isolated polling offset persist failed updateId=${updateId}: ${formatErrorMessage(err)}`,
-              );
-            }
-          });
-          this.opts.log(`[telegram][diag] isolated polling offset queued updateId=${updateId}`);
-          ackSpooledUpdate(message.requestId, { ok: true, updateId });
         })();
         return;
       }

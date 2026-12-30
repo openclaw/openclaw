@@ -156,6 +156,16 @@ export type ChannelIngressQueue<TPayload, TMetadata = unknown, TCompletedMetadat
     orderBy?: "received" | "id";
   }): Promise<Array<ChannelIngressQueueRecord<TPayload, TMetadata>>>;
   listClaims(): Promise<Array<ChannelIngressQueueClaim<TPayload, TMetadata>>>;
+  findStoredAdmissions?(
+    ids: readonly string[],
+  ): Promise<
+    Array<
+      Extract<
+        ChannelIngressQueueEnqueueResult<TPayload, TMetadata, TCompletedMetadata>,
+        { duplicate: true }
+      >
+    >
+  >;
   listUnsettled?(options?: {
     orderBy?: "received" | "id";
     laneKey?: string;

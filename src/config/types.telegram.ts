@@ -83,6 +83,8 @@ export type TelegramAccountConfig = CommonChannelMessagingConfig<
     threadBindings?: TelegramThreadBindingsConfig;
     linkPreview?: boolean;
     silentErrorReplies?: boolean;
+    /** Enable the raw ingress policy hook before sender access checks (default: false). */
+    beforeChannelIngress?: boolean;
     errorPolicy?: "always" | "once" | "silent";
     apiRoot?: string;
     trustedLocalFileRoots?: string[];

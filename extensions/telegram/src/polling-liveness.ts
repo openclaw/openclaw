@@ -9,6 +9,9 @@ type TelegramPollingStall = {
   message: string;
 };
 
+const normalizeUpdateCount = (count: number) =>
+  Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
+
 export class TelegramPollingLivenessTracker {
   #lastGetUpdatesActivityMonotonicAt: number;
   #lastGetUpdatesStartedAt: number | null = null;
@@ -22,6 +25,7 @@ export class TelegramPollingLivenessTracker {
   #stallDiagLoggedMonotonicAt = 0;
   #lastStallCheckMonotonicAt: number;
   #retryAfterUntilMonotonicAt: number | null = null;
+  #admission?: { settled: number; total: number };
 
   constructor(private readonly options: TelegramPollingLivenessTrackerOptions = {}) {
     const monotonicNow = this.#monotonicNow();
@@ -45,8 +49,7 @@ export class TelegramPollingLivenessTracker {
 
   noteGetUpdatesSuccessCount(count: number, at: number) {
     this.#noteGetUpdatesCompleted(at);
-    const normalizedCount = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
-    this.#lastGetUpdatesOutcome = `ok:${normalizedCount}`;
+    this.#lastGetUpdatesOutcome = `ok:${normalizeUpdateCount(count)}`;
   }
 
   noteGetUpdatesError(err: unknown, at: number, retryAfterMs?: number) {
@@ -64,6 +67,24 @@ export class TelegramPollingLivenessTracker {
 
   noteGetUpdatesActivity() {
     this.#lastGetUpdatesActivityMonotonicAt = this.#monotonicNow();
+  }
+
+  noteBatchAdmissionStarted(count: number, at: number) {
+    this.noteGetUpdatesSuccessCount(count, at);
+    this.noteGetUpdatesFinished();
+    this.#admission = { settled: 0, total: normalizeUpdateCount(count) };
+  }
+
+  noteAdmissionProgress() {
+    if (this.#admission) {
+      this.#admission.settled += 1;
+      this.noteGetUpdatesActivity();
+    }
+  }
+
+  noteBatchAdmissionFinished() {
+    this.#admission = undefined;
+    this.noteGetUpdatesActivity();
   }
 
   detectStall(params: { thresholdMs: number }): TelegramPollingStall | null {
@@ -85,26 +106,43 @@ export class TelegramPollingLivenessTracker {
     if (elapsed <= params.thresholdMs) {
       return null;
     }
-    if (
-      this.#stallDiagLoggedMonotonicAt &&
-      monotonicNow - this.#stallDiagLoggedMonotonicAt < params.thresholdMs / 2
-    ) {
-      return null;
+    if (this.#admission) {
+      return this.#reportStall(
+        monotonicNow,
+        params.thresholdMs,
+        `batch admission stalled for ${formatDurationPrecise(elapsed)} (${this.#admission.settled}/${this.#admission.total} policies settled)`,
+      );
     }
-    this.#stallDiagLoggedMonotonicAt = monotonicNow;
-
     const elapsedLabel =
       this.#inFlightGetUpdates > 0
         ? `active getUpdates stuck for ${formatDurationPrecise(elapsed)}`
         : `no completed getUpdates for ${formatDurationPrecise(elapsed)}`;
-    return {
-      message: `Polling stall detected (${elapsedLabel}); forcing restart. [diag ${this.formatDiagnosticFields()}]`,
-    };
+    return this.#reportStall(monotonicNow, params.thresholdMs, elapsedLabel);
   }
 
   formatDiagnosticFields(): string {
     const error = this.#lastGetUpdatesError ? ` error=${this.#lastGetUpdatesError}` : "";
-    return `inFlight=${this.#inFlightGetUpdates} outcome=${this.#lastGetUpdatesOutcome} startedAt=${this.#lastGetUpdatesStartedAt ?? "n/a"} finishedAt=${this.#lastGetUpdatesFinishedAt ?? "n/a"} durationMs=${this.#lastGetUpdatesDurationMs ?? "n/a"} offset=${this.#lastGetUpdatesOffset ?? "n/a"}${error}`;
+    const admission = this.#admission
+      ? `${this.#admission.settled}/${this.#admission.total}`
+      : "idle";
+    return `inFlight=${this.#inFlightGetUpdates} outcome=${this.#lastGetUpdatesOutcome} admission=${admission} startedAt=${this.#lastGetUpdatesStartedAt ?? "n/a"} finishedAt=${this.#lastGetUpdatesFinishedAt ?? "n/a"} durationMs=${this.#lastGetUpdatesDurationMs ?? "n/a"} offset=${this.#lastGetUpdatesOffset ?? "n/a"}${error}`;
+  }
+
+  #reportStall(
+    monotonicNow: number,
+    thresholdMs: number,
+    elapsedLabel: string,
+  ): TelegramPollingStall | null {
+    if (
+      this.#stallDiagLoggedMonotonicAt &&
+      monotonicNow - this.#stallDiagLoggedMonotonicAt < thresholdMs / 2
+    ) {
+      return null;
+    }
+    this.#stallDiagLoggedMonotonicAt = monotonicNow;
+    return {
+      message: `Polling stall detected (${elapsedLabel}); forcing restart. [diag ${this.formatDiagnosticFields()}]`,
+    };
   }
 
   #monotonicNow(): number {

@@ -19,14 +19,22 @@ type AdmissionDrain<TStoredPayload, TMetadata> = ReturnType<
   typeof createChannelIngressDrainOwner<TStoredPayload, TMetadata>
 >;
 
-type ChannelIngressAdmissionOptions<TRaw, TBody, TStoredPayload, TMetadata> = Pick<
-  CreateChannelIngressMonitorOptions<TRaw, TBody, TStoredPayload, TMetadata>,
+type ChannelIngressAdmissionOptions<
+  TRaw,
+  TBody,
+  TStoredPayload,
+  TMetadata,
+  TRefusal extends { kind: "refused" },
+> = Pick<
+  CreateChannelIngressMonitorOptions<TRaw, TBody, TStoredPayload, TMetadata, TRefusal>,
   | "payload"
   | "appendRetryDelaysMs"
   | "onDurableAdmission"
   | "onAdmissionFailure"
   | "reuseAdmissionFactsForFreshClaims"
   | "prepareAdmission"
+  | "isPreparationActive"
+  | "onPreparationRefused"
 > & {
   signal: AbortSignal;
   inspect: (
@@ -39,51 +47,111 @@ type ChannelIngressAdmissionOptions<TRaw, TBody, TStoredPayload, TMetadata> = Pi
   scheduleDrainIdleWake: (drain: AdmissionDrain<TStoredPayload, TMetadata>) => void;
 };
 
-export function createChannelIngressAdmission<TRaw, TBody, TStoredPayload, TMetadata>(
-  options: ChannelIngressAdmissionOptions<TRaw, TBody, TStoredPayload, TMetadata>,
-) {
+export function createChannelIngressAdmission<
+  TRaw,
+  TBody,
+  TStoredPayload,
+  TMetadata,
+  TRefusal extends { kind: "refused" } = never,
+>(options: ChannelIngressAdmissionOptions<TRaw, TBody, TStoredPayload, TMetadata, TRefusal>) {
   type Queue = ChannelIngressQueue<TStoredPayload, TMetadata>;
   return async (rawEvents: readonly TRaw[], admitOptions: ChannelIngressAdmissionContext) => {
-    const prepared: Array<{
-      raw: TRaw;
-      facts: ChannelIngressMonitorFacts;
-      payload: TStoredPayload;
-      index: number;
-      assertCurrent?: () => void;
-    }> = [];
-    const results: ChannelIngressMonitorAdmissionResult<Awaited<ReturnType<Queue["enqueue"]>>>[] =
-      [];
+    type Receipt = Awaited<ReturnType<Queue["enqueue"]>>;
+    type Entry = { raw: TRaw; facts: ChannelIngressMonitorFacts; index: number };
+    type Pending = Entry & { payload: TStoredPayload; assertCurrent?: () => void };
+    const entries: Array<Pending | (Entry & { duplicate: Receipt })> = [];
+    const results: Array<ChannelIngressMonitorAdmissionResult<Receipt> | TRefusal> = [];
     const { receivedAt } = admitOptions;
-    for (const raw of rawEvents) {
+    const inspect = async (raw: TRaw) => {
       try {
-        const facts = admitOptions.facts ?? (await options.inspect(raw));
-        if (!facts) {
-          results.push({ kind: "ignored" });
+        return admitOptions.facts ?? (await options.inspect(raw));
+      } catch (error) {
+        await options.onAdmissionFailure?.(raw, error);
+        throw error;
+      }
+    };
+    let inspected: Array<ChannelIngressMonitorFacts | null> | undefined;
+    let stored: Map<string, Receipt> | undefined;
+    const prepare =
+      options.prepareAdmission &&
+      rawEvents.length > 0 &&
+      (!options.isPreparationActive || (await options.isPreparationActive()))
+        ? options.prepareAdmission
+        : undefined;
+    if (prepare && options.isPreparationActive) {
+      const queue = options.getQueue();
+      if (queue.findStoredAdmissions) {
+        inspected = [];
+        for (const raw of rawEvents) {
+          inspected.push(await inspect(raw));
+        }
+        const ids = [...new Set(inspected.flatMap((facts) => (facts ? [facts.eventId] : [])))];
+        if (ids.length > 0) {
+          try {
+            await options.pruneBeforeAdmission();
+            const existing = await queue.findStoredAdmissions(ids);
+            stored = new Map(existing.map((receipt) => [receipt.record.id, receipt]));
+          } catch (error) {
+            for (const [index, raw] of rawEvents.entries()) {
+              if (inspected[index]) {
+                await options.onAdmissionFailure?.(raw, error);
+              }
+            }
+            throw error;
+          }
+        }
+      }
+    }
+    for (const [index, raw] of rawEvents.entries()) {
+      const facts = inspected ? inspected[index] : await inspect(raw);
+      if (!facts) {
+        results.push({ kind: "ignored" });
+        continue;
+      }
+      const duplicate = stored?.get(facts.eventId.trim());
+      if (duplicate) {
+        entries.push({ raw, facts, index, duplicate });
+        results.push({ kind: "durable", queueResult: duplicate });
+        continue;
+      }
+      let transformed: Awaited<ReturnType<NonNullable<typeof prepare>>>;
+      if (prepare) {
+        try {
+          transformed = await prepare(raw, { facts, receivedAt, signal: options.signal });
+        } catch (error) {
+          await options.onAdmissionFailure?.(raw, error);
+          if (!options.onPreparationRefused || options.signal.aborted) {
+            throw error;
+          }
+          results.push(options.onPreparationRefused(raw, "policy", error));
           continue;
         }
-        const transformed = await options.prepareAdmission?.(raw, {
-          facts,
-          receivedAt,
-          signal: options.signal,
-        });
-        const preparedRaw = transformed ? transformed.raw : raw;
+      }
+      try {
         if (transformed) {
-          const currentFacts = await options.inspect(preparedRaw);
-          transformed.assertCurrent();
+          const currentFacts = await options.inspect(transformed.raw);
           if (
             !currentFacts ||
             currentFacts.eventId !== facts.eventId ||
             currentFacts.laneKey !== facts.laneKey
           ) {
-            throw new Error("Channel ingress transform changed event identity or lane");
+            const error = new Error("Channel ingress transform changed event identity or lane");
+            if (!options.onPreparationRefused || options.signal.aborted) {
+              throw error;
+            }
+            await options.onAdmissionFailure?.(raw, error);
+            results.push(options.onPreparationRefused(raw, "invalid-replacement", error));
+            continue;
           }
         }
+        transformed?.assertCurrent();
+        const preparedRaw = transformed ? transformed.raw : raw;
         const body = options.payload.serialize(preparedRaw, { facts, receivedAt });
         const payload =
           options.payload.storage === "raw-event"
             ? ({ version: options.payload.version, rawEvent: body } as TStoredPayload) // SAFETY: raw-event codecs use this envelope.
             : options.payload.encode({ version: options.payload.version, body });
-        prepared.push({
+        entries.push({
           raw: preparedRaw,
           facts,
           payload,
@@ -96,9 +164,10 @@ export function createChannelIngressAdmission<TRaw, TBody, TStoredPayload, TMeta
         throw error;
       }
     }
-    if (prepared.length === 0) {
+    if (entries.length === 0) {
       return results;
     }
+    const prepared = entries.filter((entry): entry is Pending => !("duplicate" in entry));
     let admissionQueue: Queue;
     let queueResults: Array<Awaited<ReturnType<Queue["enqueue"]>>> | undefined;
     let releaseDispatch: (() => void) | undefined;
@@ -106,12 +175,16 @@ export function createChannelIngressAdmission<TRaw, TBody, TStoredPayload, TMeta
     const assertCurrent = () => prepared.forEach((entry) => entry.assertCurrent?.());
     try {
       admissionQueue = options.getQueue();
-      await options.pruneBeforeAdmission();
+      if (!stored) {
+        await options.pruneBeforeAdmission();
+      }
       assertCurrent();
       const enqueueBatch = admissionQueue.enqueueBatch?.bind(admissionQueue);
       const enqueueAndClaim = admissionQueue.enqueueAndClaim?.bind(admissionQueue);
       const idleDrain =
-        !hasPolicy && prepared.length === 1 && enqueueAndClaim ? options.getIdleDrain() : undefined;
+        !hasPolicy && entries.length === 1 && prepared.length === 1 && enqueueAndClaim
+          ? options.getIdleDrain()
+          : undefined;
       const ownerId = idleDrain?.idleOwnerId();
       if (idleDrain && ownerId && enqueueAndClaim) {
         const { facts, payload } = prepared[0]!;
@@ -189,9 +262,11 @@ export function createChannelIngressAdmission<TRaw, TBody, TStoredPayload, TMeta
       }
       throw error;
     }
-    for (const [index, { raw, facts, payload, index: resultIndex }] of prepared.entries()) {
+    let nextResult = 0;
+    for (const entry of entries) {
+      const { raw, facts, index: resultIndex } = entry;
       try {
-        const enqueue = () => {
+        const enqueue = ({ payload }: Pending) => {
           if (hasPolicy) {
             if (!admissionQueue.enqueueAuthorized) {
               throw new Error("Channel ingress policy requires an authorized queue");
@@ -207,9 +282,12 @@ export function createChannelIngressAdmission<TRaw, TBody, TStoredPayload, TMeta
             laneKey: facts.laneKey,
           });
         };
-        const queueResult = queueResults
-          ? queueResults[index]!
-          : await appendIngressWithRetry(enqueue, options.appendRetryDelaysMs);
+        const queueResult =
+          "duplicate" in entry
+            ? entry.duplicate
+            : queueResults
+              ? queueResults[nextResult++]!
+              : await appendIngressWithRetry(() => enqueue(entry), options.appendRetryDelaysMs);
         admitOptions.onDurablyAdmitted(Boolean(releaseDispatch));
         results[resultIndex] = { kind: "durable", queueResult };
         await options.onDurableAdmission?.(raw, {

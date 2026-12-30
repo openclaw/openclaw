@@ -64,7 +64,13 @@ export type ChannelIngressMonitorDrainOptions<TStoredPayload, TMetadata> = Omit<
   "queue" | "dispatchClaimedEvent" | "abortSignal" | "now" | "ownerId" | "claimLeaseMs"
 >;
 
-export type CreateChannelIngressMonitorOptions<TRaw, TBody, TStoredPayload, TMetadata> = {
+export type CreateChannelIngressMonitorOptions<
+  TRaw,
+  TBody,
+  TStoredPayload,
+  TMetadata,
+  TRefusal extends { kind: "refused" } = never,
+> = {
   queue:
     | ChannelIngressQueue<TStoredPayload, TMetadata>
     | (() => ChannelIngressQueue<TStoredPayload, TMetadata>);
@@ -76,6 +82,12 @@ export type CreateChannelIngressMonitorOptions<TRaw, TBody, TStoredPayload, TMet
     raw: TRaw,
     context: ChannelIngressMonitorInspectionContext,
   ) => Promise<ChannelIngressMonitorFacts | null>;
+  isPreparationActive?: () => boolean | Promise<boolean>;
+  onPreparationRefused?: (
+    raw: TRaw,
+    reason: "policy" | "invalid-replacement",
+    error: unknown,
+  ) => TRefusal;
   prepareAdmission?: (
     raw: TRaw,
     context: { facts: ChannelIngressMonitorFacts; receivedAt: number; signal: AbortSignal },

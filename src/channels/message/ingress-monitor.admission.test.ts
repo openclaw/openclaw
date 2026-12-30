@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
+import { createStandardRawEventIngressMonitor } from "../../plugin-sdk/channel-ingress-runtime.js";
 import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db.js";
 import {
   createChannelIngressMonitor,
@@ -28,11 +29,16 @@ function createQueue() {
   });
 }
 
-function createMonitor(
+function createMonitor<TRefusal extends { kind: "refused" } = never>(
   queue: ChannelIngressQueue<StoredEvent>,
-  options: Partial<Omit<MonitorOptions, "queue" | "payload">>,
+  options: Partial<
+    Omit<
+      CreateChannelIngressMonitorOptions<RawEvent, string, StoredEvent, unknown, TRefusal>,
+      "queue" | "payload"
+    >
+  >,
 ) {
-  return createChannelIngressMonitor<RawEvent, string, StoredEvent>({
+  return createChannelIngressMonitor<RawEvent, string, StoredEvent, unknown, TRefusal>({
     queue,
     inspect: (raw) => ({ eventId: raw.id, laneKey: raw.lane ?? "lane:a" }),
     payload: {
@@ -63,6 +69,197 @@ function holdClaimInspection() {
 }
 
 describe("channel ingress monitor admission", () => {
+  it("rejects SDK receive on policy failure without acknowledging a durable receipt", async () => {
+    const error = new Error("policy refused");
+    const monitor = createStandardRawEventIngressMonitor({
+      queue: createQueue(),
+      inspect: (id: string) => ({ eventId: id, laneKey: "lane:a" }),
+      prepareAdmission: async (id) => {
+        if (id === "refused") {
+          throw error;
+        }
+      },
+      classifyAdmissionError: () => undefined,
+      payload: {
+        serialize: (id) => id,
+        deserialize: (id) => id,
+        createClaimError: (kind) => new Error(kind),
+      },
+      deliver: vi.fn(),
+    });
+    monitor.start();
+    try {
+      await expect(monitor.receive("refused")).rejects.toBe(error);
+      await expect(monitor.receive("accepted")).resolves.toEqual({ kind: "durable" });
+    } finally {
+      await monitor.stop();
+    }
+  });
+
+  const refuse = (_raw: RawEvent, _reason: string, error: unknown) =>
+    ({ kind: "refused", error }) as const;
+
+  it("admits the rest of a batch when one policy refuses", async () => {
+    const queue = createQueue();
+    const error = new Error("policy refused");
+    const onAdmissionFailure = vi.fn();
+    const onDurableAdmission = vi.fn();
+    const monitor = createMonitor(queue, {
+      onPreparationRefused: refuse,
+      prepareAdmission: async (raw) => {
+        if (raw.id === "second") {
+          throw error;
+        }
+        return { raw, assertCurrent: () => undefined };
+      },
+      onAdmissionFailure,
+      onDurableAdmission,
+    });
+    const events = [{ id: "first" }, { id: "second" }, { id: "third" }];
+    try {
+      expect(await monitor.admitBatch(events)).toMatchObject([
+        { kind: "durable" },
+        { kind: "refused", error },
+        { kind: "durable" },
+      ]);
+      expect((await queue.listPending()).map(({ id }) => id)).toEqual(["first", "third"]);
+      expect(onAdmissionFailure).toHaveBeenCalledExactlyOnceWith(events[1], error);
+      expect(onDurableAdmission.mock.calls.map(([raw]) => raw)).toEqual([events[0], events[2]]);
+      await expect(monitor.admit(events[1]!)).resolves.toEqual({ kind: "refused", error });
+    } finally {
+      await monitor.stop();
+    }
+  });
+
+  it.each([{ id: "replacement" }, { lane: "lane:b" }])(
+    "refuses replacements that change routing facts: %o",
+    async (change) => {
+      const queue = createQueue();
+      const monitor = createMonitor(queue, {
+        onPreparationRefused: refuse,
+        prepareAdmission: async (raw) =>
+          raw.id === "second" ? { raw: { ...raw, ...change }, assertCurrent: () => {} } : undefined,
+      });
+      try {
+        const results = await monitor.admitBatch([
+          { id: "first" },
+          { id: "second" },
+          { id: "third" },
+        ]);
+        expect(results).toMatchObject([
+          { kind: "durable" },
+          {
+            kind: "refused",
+            error: new Error("Channel ingress transform changed event identity or lane"),
+          },
+          { kind: "durable" },
+        ]);
+        expect((await queue.listPending()).map(({ id }) => id)).toEqual(["first", "third"]);
+      } finally {
+        await monitor.stop();
+      }
+    },
+  );
+
+  it("skips policy for stored ids and preserves the duplicate enqueue result", async () => {
+    const queue = createQueue();
+    const findStoredAdmissions = vi.spyOn(queue, "findStoredAdmissions");
+    const prepareAdmission = vi.fn(async (raw: RawEvent) => ({
+      raw: { ...raw, text: "transformed" },
+      assertCurrent: () => {},
+    }));
+    const onDurableAdmission = vi.fn();
+    const monitor = createMonitor(queue, {
+      isPreparationActive: () => true,
+      prepareAdmission,
+      onDurableAdmission,
+    });
+    const raw = { id: "first", text: "original" };
+    try {
+      const first = await monitor.admit(raw);
+      expect(first.kind).toBe("durable");
+      if (first.kind !== "durable") {
+        throw new Error("Expected a durable admission");
+      }
+      expect(prepareAdmission).toHaveBeenCalledOnce();
+      prepareAdmission.mockClear();
+      findStoredAdmissions.mockClear();
+      const enqueue = vi.spyOn(queue, "enqueue");
+      const enqueueAndClaim = vi.spyOn(queue, "enqueueAndClaim");
+      await expect(monitor.admit(raw)).resolves.toEqual({
+        kind: "durable",
+        queueResult: { ...first.queueResult, kind: "pending", duplicate: true },
+      });
+      expect(findStoredAdmissions).toHaveBeenCalledExactlyOnceWith([raw.id]);
+      expect(prepareAdmission).not.toHaveBeenCalled();
+      expect(enqueue).not.toHaveBeenCalled();
+      expect(enqueueAndClaim).not.toHaveBeenCalled();
+      expect(onDurableAdmission).toHaveBeenLastCalledWith(
+        raw,
+        expect.objectContaining({ isNew: false }),
+      );
+    } finally {
+      await monitor.stop();
+    }
+  });
+
+  it("rejects cancellation without consuming the update as a policy refusal", async () => {
+    const queue = createQueue();
+    const controller = new AbortController();
+    const failure = new Error("policy interrupted");
+    const onPreparationRefused = vi.fn(refuse);
+    const monitor = createMonitor(queue, {
+      abortSignal: controller.signal,
+      prepareAdmission: async () => {
+        controller.abort(failure);
+        throw failure;
+      },
+      onPreparationRefused,
+    });
+    try {
+      await expect(monitor.admit({ id: "first" })).rejects.toBe(failure);
+      expect(onPreparationRefused).not.toHaveBeenCalled();
+      expect(await queue.listPending()).toEqual([]);
+    } finally {
+      await monitor.stop();
+    }
+  });
+
+  it("uses the normal append path with no duplicate lookup for inactive preparation", async () => {
+    const queue = createQueue();
+    const lookup = vi.spyOn(queue, "findStoredAdmissions");
+    const prepareAdmission = vi.fn(async () => undefined);
+    const monitor = createMonitor(queue, { isPreparationActive: () => false, prepareAdmission });
+    try {
+      const result = await monitor.admit({ id: "first" });
+      expect(result.queueResult?.kind).toBe("accepted");
+      expect(prepareAdmission).not.toHaveBeenCalled();
+      expect(lookup).not.toHaveBeenCalled();
+    } finally {
+      await monitor.stop();
+    }
+  });
+
+  it("still rejects the batch when the authorized enqueue fails", async () => {
+    const queue = createQueue();
+    const error = new Error("append failed");
+    vi.spyOn(queue, "enqueueBatchAuthorized").mockRejectedValue(error);
+    const onAdmissionFailure = vi.fn();
+    const monitor = createMonitor(queue, {
+      prepareAdmission: async (raw) => ({ raw, assertCurrent: () => {} }),
+      appendRetryDelaysMs: [0],
+      onAdmissionFailure,
+    });
+    const events = [{ id: "first" }, { id: "second" }];
+    try {
+      await expect(monitor.admitBatch(events)).rejects.toBe(error);
+      expect(onAdmissionFailure.mock.calls).toEqual(events.map((raw) => [raw, error]));
+      expect(await queue.listPending()).toEqual([]);
+    } finally {
+      await monitor.stop();
+    }
+  });
+
   it.each([
     [false, false],
     [false, true],
