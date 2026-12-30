@@ -244,6 +244,8 @@ function* skillYamlTokens(source) {
   let consumed = 0;
   let fed = 0;
   let literal = false;
+  let scanBatch = true;
+  let prefix = "";
   while (fed < source.length) {
     let chunk = "";
     let original;
@@ -254,7 +256,7 @@ function* skillYamlTokens(source) {
       // quote escaping and document boundaries in the YAML library.
       original = firstQuotedScalar(source.slice(consumed));
       const end = consumed + original.length;
-      if (end <= fed || !original.endsWith(quote)) {
+      if (end <= fed || firstQuotedScalar(original + " ") !== original) {
         throw new Error("Invalid YAML in frontmatter: Missing closing quote");
       }
       // Finish the buffered token in its original collection. The parser receives
@@ -265,9 +267,20 @@ function* skillYamlTokens(source) {
     }
     // Feed ordinary documents as one chunk. Line-by-line buffering would
     // repeatedly rescan large literal blocks while waiting for their terminator.
-    const newline = fed === 0 ? firstSplitQuote(source) - 1 : source.indexOf("\n", fed);
-    const end = newline < 0 ? source.length : newline + 1;
+    let end;
+    if (scanBatch) {
+      // Keep an explicit-indent block in a single lexer call, including when a
+      // recovered quote precedes it. Replaying the lexical prefix preserves
+      // nesting without calculating block boundaries ourselves.
+      const before = prefix + chunk;
+      end = fed + firstSplitQuote(before + source.slice(fed)) - before.length;
+      scanBatch = false;
+    } else {
+      const newline = source.indexOf("\n", fed);
+      end = newline < 0 ? source.length : newline + 1;
+    }
     chunk += source.slice(fed, end);
+    prefix += chunk;
     fed = end;
     for (const token of lexer.lex(chunk, fed < source.length)) {
       const lexeme = original ?? token;
@@ -283,6 +296,8 @@ function* skillYamlTokens(source) {
       ) {
         throw new Error("Invalid YAML in frontmatter: Missing closing quote");
       }
+      if (!literal && CST.tokenType(lexeme) === "block-scalar-header") scanBatch = true;
+      if (literal) scanBatch = false;
       literal = lexeme === CST.SCALAR;
       yield* parser.next(lexeme);
     }
