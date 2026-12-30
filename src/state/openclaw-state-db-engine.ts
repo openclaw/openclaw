@@ -451,7 +451,17 @@ export const stateEngineSchema: StoreSchema & {
   version: OPENCLAW_STATE_SCHEMA_VERSION,
   postgresWithdrawal: {
     version: WITHDRAWN_STATE_SCHEMA_VERSION,
+    minReader: OPENCLAW_STATE_SCHEMA_VERSION,
     sql: `${withdrawnStatePostgresIndexes} ${statePostgresVersionSql(OPENCLAW_STATE_SCHEMA_VERSION)}`,
+    get fromSchema() {
+      return {
+        postgres: withdrawnStatePostgresIndexes
+          .trim()
+          .split("\n")
+          .reduce((sql, index) => sql.replace(index, ""), stateEngineSchema.postgres),
+        postgresFragments: stateEngineSchema.postgresFragments,
+      };
+    },
   },
   sqlite: "",
   get postgres() {
