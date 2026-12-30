@@ -6,20 +6,15 @@ export async function hydrateConfiguredExternalCliAuth(params: {
   getConfig: () => OpenClawConfig;
   log: { warn: (msg: string) => void };
 }): Promise<OpenClawConfig> {
-  const [scope, configured, store, external, deletions] = await Promise.all([
+  const [scope, configured, store, external] = await Promise.all([
     import("../agents/agent-scope.js"),
     import("../agents/prepared-model-runtime.configured.js"),
     import("../agents/auth-profiles/store-runtime.js"),
     import("../agents/auth-profiles/external-cli-discovery.js"),
-    import("../state/agent-deletion-journal.read.js"),
   ]);
   const cfg = params.getConfig();
   const hydratedDirs = new Set<string>();
   for (const agentId of scope.listAgentIds(cfg)) {
-    // Model preparation skips agents being deleted only once this status is loaded.
-    if ((await deletions.readAgentDeletionJournalStatusInWorker(agentId)) !== "absent") {
-      continue;
-    }
     const providers = configured
       .collectPreparedModelRuntimeConfiguredRefs(cfg, agentId)
       .flatMap(({ value }) => {

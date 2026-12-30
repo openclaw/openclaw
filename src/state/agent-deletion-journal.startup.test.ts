@@ -327,11 +327,12 @@ it("denies cold authority and publishes completion and recreation only on commit
     expect(await roster()).toEqual(["main"]);
     invalidateAgentDeletionJournalStatus(fixture.database.db, input.agentId);
     fixture.blocked(true);
-    seedAgentDeletionDiscovery(fixture.database.path, {
+    const retainedDeletions = {
       status: "unavailable",
       cause: "unreadable",
       reason: "synthetic unavailable read",
-    });
+    } as const;
+    seedAgentDeletionDiscovery(fixture.database.path, { retainedDeletions, deletedAgents: [] });
     expect(getPreparedAgentDeletionDiscovery(fixture.database.path)).toBeUndefined();
     expect(await fixture.read()).toBe("complete");
     expect(() =>
@@ -345,6 +346,10 @@ it("denies cold authority and publishes completion and recreation only on commit
     writeState((database) => {
       deleteInDatabase(database, input.agentId, input.operationId, true);
     }, fixture.options);
+    seedAgentDeletionDiscovery(fixture.database.path, {
+      retainedDeletions,
+      deletedAgents: [{ agentId: input.agentId, status: "complete" }],
+    });
     expect(await fixture.read()).toBe("absent");
     expect(await roster()).toEqual(["main", "doomed"]);
     expect(

@@ -11,6 +11,7 @@ import {
 import { normalizeAgentId } from "../routing/session-key.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type {
+  AgentDatabaseDeletionWorkerSnapshot,
   AgentDeletionJournalDisposition,
   AgentDeletionJournalStatus,
   RetainedAgentDeletion,
@@ -42,10 +43,16 @@ export function invalidateAgentDeletionDiscovery(database: EngineConnection): vo
 
 export function seedAgentDeletionDiscovery(
   statePath: string,
-  disposition: AgentDeletionJournalDisposition,
+  {
+    retainedDeletions,
+    deletedAgents,
+  }: Pick<AgentDatabaseDeletionWorkerSnapshot, "retainedDeletions" | "deletedAgents">,
 ): void {
-  if (disposition.status !== "unavailable") {
-    getOrLoadSqliteDatabaseAdmissionForPath(statePath, discoveryKey, () => disposition);
+  if (retainedDeletions.status !== "unavailable") {
+    getOrLoadSqliteDatabaseAdmissionForPath(statePath, discoveryKey, () => retainedDeletions);
+  }
+  for (const { agentId, status } of deletedAgents) {
+    getOrLoadAgentDeletionJournalStatus(statePath, agentId, () => status);
   }
 }
 

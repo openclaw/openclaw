@@ -291,7 +291,7 @@ export function prepareAgentDatabaseDeletionSnapshotRead(
     );
     assertReadCurrent();
     if (purpose === "runtime-discovery" && reply) {
-      seedAgentDeletionDiscovery(options.path, reply.snapshot.retainedDeletions);
+      seedAgentDeletionDiscovery(options.path, reply.snapshot);
     }
     return { snapshot: reply?.snapshot, assertCurrent: assertReadCurrent };
   };
