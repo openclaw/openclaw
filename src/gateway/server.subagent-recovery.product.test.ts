@@ -124,7 +124,15 @@ it.each(["resume", "takeover", "retry", "refused"] as const)(
       await gateway.client.request("agent.wait", { runId, timeoutMs: 30000 }, { timeoutMs: 35000 });
       if (retry) {
         await expect
-          .poll(() => subagentRuns.get(runId)?.execution.outcome?.status, { timeout: 10000 })
+          .poll(
+            () => {
+              const row = subagentRuns.get(runId);
+              return row?.cleanupCompletedAt !== undefined && !row.requesterSettleWake
+                ? row.execution.outcome?.status
+                : undefined;
+            },
+            { timeout: 10000 },
+          )
           .toBe("error");
       } else {
         await expect.poll(() => subagentRuns.get(runId)?.pauseReason).toBe("sessions_yield");

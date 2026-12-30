@@ -118,6 +118,10 @@ it("retains one original task and an unconfirmed claim across repeated SQLite op
   const rows = [
     failed("legacy", { recovery: undefined }),
     failed("unconsumed"),
+    failed("settling", {
+      cleanupCompletedAt: 202,
+      requesterSettleWake: { status: "pending", attemptCount: 0 },
+    }),
     failed("claimed", { recovery: "retrying", recoveryAttempt: attempt }),
     failed("exhausted", { recovery: "exhausted" }),
     failed("cancelled", { endedReason: "subagent-killed" }),

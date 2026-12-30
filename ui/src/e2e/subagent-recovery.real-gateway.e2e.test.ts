@@ -201,7 +201,11 @@ suite.define(() => {
             .poll(
               () =>
                 [...subagentRuns.values()].some(
-                  (run) => run.recovery === "undispatched" && run.execution.status === "terminal",
+                  (run) =>
+                    run.recovery === "undispatched" &&
+                    run.execution.status === "terminal" &&
+                    run.cleanupCompletedAt !== undefined &&
+                    !run.requesterSettleWake,
                 ),
               { timeout: 30000 },
             )
