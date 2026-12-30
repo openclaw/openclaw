@@ -671,7 +671,12 @@ fn saved_registration(
         }
     }
     let stale_target = installed && xdg == generated && gio != generated && !*installed_xdg;
-    if !selected && (offline_choice || (!others.is_empty() && !stale_target)) {
+    // Generic XDG scans desktop files without an index. GIO needs the
+    // association indexed even if XDG already found the stock package.
+    let unindexed_package =
+        gio.is_empty() && xdg == package && matches!(launcher, PackageLauncher::ForwardsUrl);
+    if !selected && (offline_choice || (!others.is_empty() && !stale_target && !unindexed_package))
+    {
         query?;
         return Ok(Registration::Keep);
     }
@@ -909,9 +914,11 @@ pub(crate) fn register_linux(
     // Even replacing a missing package in the user's generic default can
     // shadow a working system preference on another desktop.
     if matches!(action, Registration::SetDefault) && !has_conflicting_default(&mime, &generated)? {
-        // Indexing alone is often sufficient on first launch. Persisting
-        // a default then would outlive an opt-out in the launcher.
-        if !drops_url && !lookup()?.is_empty() {
+        // The old package can still win within the same data directory.
+        // If indexing already fixed delivery, saving a default would
+        // outlive a later opt-out in the launcher.
+        let effective = lookup()?;
+        if !effective.is_empty() && (effective != launcher || !drops_url) {
             return Ok(());
         }
         let status = Command::new("xdg-mime")

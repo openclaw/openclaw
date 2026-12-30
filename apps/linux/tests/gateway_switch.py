@@ -431,14 +431,29 @@ class GatewaySwitchFixture(GatewayFixture):
                 f"[Desktop Entry]\nType=Application\nName=OpenClaw\nExec={command}\nMimeType={mime};\n"
             )
 
-        write_launcher(binary.name)
+        # Generic XDG can discover a URL-capable package by scanning
+        # desktop files while GIO has no handler until the first index.
+        os.environ["XDG_DATA_DIRS"] = f"{installed}:{system_data}"
+        write_launcher(f"{binary.name} %u")
+        generated.unlink()
+        cache.unlink()
+        if self.chrome.command("xdg-mime", "query", "default", mime) != launcher.name:
+            raise RuntimeError("XDG failed to discover the unindexed package")
+        if not self.chrome.command("gio", "mime", mime).startswith("No default applications"):
+            raise RuntimeError("GIO unexpectedly found the unindexed package")
+        app = restart()
+        wait("Studio Gateway", "heading")
+        wait("Selected: Studio Gateway")
+        expect_current_handler()
+        if preferences.exists():
+            raise RuntimeError("Restoring GIO created an explicit default")
+        record("restart restores GIO beside a package discovered only by XDG")
 
         # A failed first write can also leave GIO using a system launcher
         # that advertises the scheme but discards the URL.
-        os.environ["XDG_DATA_DIRS"] = f"{installed}:{system_data}"
+        write_launcher(binary.name)
         launcher.with_name("mimeinfo.cache").write_text(f"[MIME Cache]\n{mime}={launcher.name};\n")
         for stale_cache in (False, True):
-            preferences.unlink(missing_ok=True)
             if stale_cache:
                 generated.unlink()
                 cache.write_text(f"[MIME Cache]\n{mime}=old-router.desktop;\n")
@@ -451,6 +466,8 @@ class GatewaySwitchFixture(GatewayFixture):
             wait("Studio Gateway", "heading")
             wait("Selected: Studio Gateway")
             expect_current_handler()
+            if preferences.exists():
+                raise RuntimeError("Index repair beside an old package persisted a default")
         record("restart recovers a missing or unindexed handler beside a package that drops URLs")
         registered = generated.read_text().splitlines(keepends=True)
 
