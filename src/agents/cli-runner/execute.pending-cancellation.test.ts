@@ -345,6 +345,10 @@ describe("CLI execution cancellation", () => {
     const together = row("combined", [search, result]);
     const split = [row("mcp-call", [mcp]), row("mcp-result", [mcpResult])];
     const splitSearch = [row("search-call", [search]), row("search-result", [result])];
+    const read = [
+      row("read-call", [{ type: "tool_use", id: "read", name: "Read", input: {} }]),
+      row("read-result", [{ type: "tool_result", tool_use_id: "read", content: "done" }], "user"),
+    ];
     const previews = [
       { type: "content_block_start", index: 0, content_block: search },
       { type: "content_block_stop", index: 0 },
@@ -362,6 +366,18 @@ describe("CLI execution cancellation", () => {
       { name: "split server search", frames: splitSearch, disk: splitSearch, bind: true },
       { name: "split MCP", frames: split, disk: split, bind: true },
       { name: "stream only", frames: previews, disk: [together], bind: false },
+      {
+        name: "completed Read then a search with only a result preview",
+        frames: [...read, ...previews],
+        disk: [...read, splitSearch[0]],
+        bind: false,
+      },
+      {
+        name: "completed Read then a search with the previewed result saved",
+        frames: [...read, ...previews],
+        disk: [...read, ...splitSearch],
+        bind: true,
+      },
       {
         name: "result before the call on disk",
         frames: [together],

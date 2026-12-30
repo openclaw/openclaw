@@ -79,7 +79,10 @@ import { prepareCliRunTerminalReply } from "./cli-runner/terminal-reply.js";
 import { settlePreparedCliRunWithTrajectory } from "./cli-runner/trajectory.js";
 import { runWithCliTurn } from "./cli-runner/turn-admission.js";
 import type { PreparedCliRunContext, RunCliAgentParams } from "./cli-runner/types.js";
-import { claudeCliSessionTranscriptHasContent } from "./command/attempt-execution.helpers.js";
+import {
+  claudeCliSessionTranscriptHasContent,
+  claudeCliSessionTranscriptHasOrphanedToolUse,
+} from "./command/attempt-execution.helpers.js";
 import type { EmbeddedAgentMeta, EmbeddedAgentRunResult } from "./embedded-agent-runner.js";
 import {
   hasVisibleOutboundDeliveryEvidence,
@@ -137,19 +140,21 @@ export async function isCliBindingFlushed(
   if (options?.skipTranscriptProbe) {
     return true;
   }
+  const transcript = { sessionId, workspaceDir, env: options?.env };
   for (const delayMs of options?.requiredToolResult ? [0] : [0, 50, 150]) {
     if (delayMs > 0) {
       await sleep(delayMs);
     }
     if (
       await claudeCliSessionTranscriptHasContent({
-        sessionId,
-        workspaceDir,
-        env: options?.env,
+        ...transcript,
         requiredToolResult: options?.requiredToolResult,
       })
     ) {
-      return true;
+      return (
+        !options?.requiredToolResult ||
+        !(await claudeCliSessionTranscriptHasOrphanedToolUse(transcript))
+      );
     }
   }
   return false;
