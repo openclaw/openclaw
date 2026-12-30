@@ -63,6 +63,7 @@ export async function createResponsesLoopbackServer(
   await once(server, "listening");
   const address = server.address();
   assert(address && typeof address !== "string", "Expected a loopback TCP address");
+  const origin = `http://127.0.0.1:${address.port}`;
   // oxlint-disable-next-line typescript/unbound-method
   const buildURL = OpenAI.prototype.buildURL;
   const route = vi.spyOn(OpenAI.prototype, "buildURL").mockImplementation(function (
@@ -70,13 +71,16 @@ export async function createResponsesLoopbackServer(
     ...args
   ) {
     const url = new URL(buildURL.apply(this, args));
-    expect(url.origin).toBe("https://api.openai.com");
     expect(url.pathname).toBe("/v1/responses");
-    url.protocol = "http:";
-    url.host = `127.0.0.1:${address.port}`;
+    if (url.origin !== origin) {
+      expect(url.origin).toBe("https://api.openai.com");
+      url.protocol = "http:";
+      url.host = `127.0.0.1:${address.port}`;
+    }
     return url.href;
   });
   return {
+    baseUrl: `${origin}/v1`,
     requests,
     rawRequests,
     authorization,

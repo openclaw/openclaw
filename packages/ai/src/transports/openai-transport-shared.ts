@@ -17,6 +17,7 @@ import type { BaseOpenAIStreamOptions } from "../provider-options.js";
 import { resolveOpenAICacheSplit } from "../providers/openai-cache-split.js";
 import { clampOpenAIPromptCacheKey } from "../providers/openai-prompt-cache.js";
 import { headersToRecord } from "../utils/headers.js";
+import { toOpenAIResponsesAudioUrlPart } from "./openai-responses-audio-internal.js";
 import { notifyProviderHttpResponse } from "./transport-stream-shared.js";
 
 export { sortPromptCacheToolsByName as sortTransportToolsByName } from "../utils/prompt-cache-stability.js";
@@ -574,8 +575,7 @@ export function inlineOpenAIResponsesAudio(payload: unknown, replacement: unknow
         continue;
       }
       content ??= [...message.content];
-      const mime = audio.format === "wav" ? "audio/wav" : "audio/mpeg";
-      content[offset] = { type: "input_audio", audio_url: `data:${mime};base64,${audio.data}` };
+      content[offset] = toOpenAIResponsesAudioUrlPart(audio.data, audio.format);
     }
     if (content) {
       input ??= [...body.input];

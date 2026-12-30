@@ -56,6 +56,7 @@ export const ModelCompatSchema = z
     supportsStore: z.boolean().optional(),
     supportsPromptCacheKey: z.boolean().optional(),
     supportsResponsesContinuation: z.boolean().optional(),
+    requiresAudioUrl: z.boolean().optional(),
     supportsDeveloperRole: z.boolean().optional(),
     supportsReasoningEffort: z.boolean().optional(),
     supportsTemperature: z.boolean().optional(),

@@ -87,6 +87,76 @@ it.each([
 
 it.each([
   ["direct", streamOpenAIResponses],
+  ["simple", streamSimpleOpenAIResponses],
+  ["managed", transport],
+] as const)(
+  "sends %s user and tool-result recordings in the shape the custom endpoint declares",
+  async (_, stream) => {
+    const server = await loopback();
+    const context = { messages: [userMessage("canonical")] };
+    // Read-tool recordings reach the request as a user message after their tool result.
+    const projected: ProviderContext = {
+      messages: [
+        { ...userMessage(""), content: [wav] },
+        {
+          role: "assistant",
+          content: [{ type: "toolCall", id: "call_read|fc_read", name: "read", arguments: {} }],
+          api: model.api,
+          provider: model.provider,
+          model: model.id,
+          usage: {
+            input: 0,
+            output: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 0,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          stopReason: "toolUse",
+          timestamp: 2,
+        },
+        {
+          role: "toolResult",
+          toolCallId: "call_read|fc_read",
+          toolName: "read",
+          content: [text("Read audio file")],
+          isError: false,
+          timestamp: 3,
+        },
+        {
+          role: "user",
+          synthetic: true,
+          readAudio: true,
+          content: [text("Recording from tool result call_read|fc_read:"), mp3],
+          timestamp: 3,
+        },
+      ],
+    };
+    const requestOptions = { ...options, [PROVIDER_CONTEXT_HANDOFF]: async () => projected };
+    for (const compat of [undefined, { requiresAudioUrl: true }]) {
+      const custom = { ...model, baseUrl: server.baseUrl, compat };
+      const result = await (await stream(custom, context, requestOptions)).result();
+      expect(result.stopReason).toBe("stop");
+    }
+    const audioParts = server.requests.map((request) =>
+      (request.input as { content?: { type: string }[] }[]).flatMap((item) =>
+        Array.isArray(item.content)
+          ? item.content.filter((part) => part.type === "input_audio")
+          : [],
+      ),
+    );
+    expect(audioParts).toEqual([
+      [wireWav, wireMp3],
+      [
+        { type: "input_audio", audio_url: `data:audio/wav;base64,${wav.data}` },
+        { type: "input_audio", audio_url: `data:audio/mpeg;base64,${mp3.data}` },
+      ],
+    ]);
+  },
+);
+
+it.each([
+  ["direct", streamOpenAIResponses],
   ["managed", transport],
 ] as const)("keeps %s unsupported media out of requests", async (_, stream) => {
   const server = await loopback();

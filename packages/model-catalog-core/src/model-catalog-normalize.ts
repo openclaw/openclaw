@@ -298,6 +298,7 @@ function normalizeModelCatalogCompat(value: unknown): ModelCatalogCompatConfig |
     "supportsEagerToolInputStreaming",
     "supportsLongCacheRetention",
     "supportsResponsesContinuation",
+    "requiresAudioUrl",
     "requiresOpenAiAnthropicToolPayload",
     "adaptiveThinking",
     "thinkingRequired",

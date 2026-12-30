@@ -13,6 +13,22 @@ describe("config schema regressions", () => {
     expect(MarkdownConfigSchema.parse({ tables: "block" })).toEqual({ tables: "block" });
   });
 
+  it("accepts a per-model Responses audio URL compatibility flag", () => {
+    const models = {
+      providers: {
+        relay: {
+          baseUrl: "https://relay.example/v1",
+          api: "openai-responses",
+          models: [{ id: "m", name: "M", compat: { requiresAudioUrl: true } }],
+        },
+      },
+    };
+
+    expect(OpenClawSchema.parse({ models }).models?.providers?.relay?.models?.[0]?.compat).toEqual({
+      requiresAudioUrl: true,
+    });
+  });
+
   it("accepts string-array media provider options", () => {
     const providerOptions = { deepgram: { keyterm: ["OpenClaw", "Deepgram"] } };
     const media = {

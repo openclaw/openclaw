@@ -199,6 +199,12 @@ it("normalizes model selections, lists, prices and safe headers", () => {
   ]);
 });
 
+it("keeps the Responses audio URL compatibility flag", () => {
+  expect(normalizeModels({ id: "m", compat: { requiresAudioUrl: true } })).toEqual([
+    { id: "m", compat: { requiresAudioUrl: true } },
+  ]);
+});
+
 it("normalizes routing and drops malformed compatibility fields", () => {
   const routing = {
     allow_fallbacks: false,
