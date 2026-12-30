@@ -226,6 +226,7 @@ function armActor(
   jobs: CronJob[],
   nowMs: number,
   refreshOnly: boolean,
+  maintenanceRetryAtMs?: number,
 ): number | undefined {
   clearTimeout(actor.timer);
   actor.timer = undefined;
@@ -261,10 +262,13 @@ function armActor(
       nextWakeAtMs = Math.min(nextWakeAtMs ?? Infinity, cronTimerWakeAtMs(dueAtMs, nowMs));
     }
   }
-  if (!enabled) {
+  if (!enabled && maintenanceRetryAtMs === undefined) {
     return undefined;
   }
-  const wakeAtMs = nextWakeAtMs ?? nowMs + MAX_CRON_TIMER_DELAY_MS;
+  let wakeAtMs = nextWakeAtMs ?? nowMs + MAX_CRON_TIMER_DELAY_MS;
+  if (maintenanceRetryAtMs !== undefined) {
+    wakeAtMs = Math.min(wakeAtMs, Math.max(nowMs, maintenanceRetryAtMs));
+  }
   actor.wakeAtMs = wakeAtMs;
   scheduleWake(storeKey, actor, Math.min(wakeAtMs - nowMs, MAX_CRON_TIMER_DELAY_MS), wakeAtMs);
   return wakeAtMs;
@@ -505,6 +509,7 @@ export function runCronSchedulerInWorker(
     }
     return [...jobs.values()];
   };
+  let maintenanceRetryAtMs: number | undefined;
   if (
     snapshot.config.cronEnabled &&
     (command.type === "cron.schedulerRefresh" ||
@@ -654,14 +659,24 @@ export function runCronSchedulerInWorker(
       ...(command.type === "cron.schedulerRefresh" ? command.input.options : undefined),
     };
     if (currentJobs().some((job) => needsCronTimerMaintenance(job, nowMs, options))) {
-      collectChanges(
-        result,
-        scheduleUnownedCronJobsInWorker(database, {
-          storeKey: input.storeKey,
-          options,
-          snapshot: { nowMs },
-        }).outcome,
-      );
+      try {
+        collectChanges(
+          result,
+          scheduleUnownedCronJobsInWorker(database, {
+            storeKey: input.storeKey,
+            options,
+            snapshot: { nowMs },
+          }).outcome,
+        );
+      } catch (error) {
+        maintenanceRetryAtMs = cronTimerWakeAtMs(nowMs, nowMs);
+        result.logs.push({
+          level: "warn",
+          fields: { err: String(error) },
+          message:
+            "cron: timer maintenance failed after run claims committed; retrying on the next wake",
+        });
+      }
     }
   }
   result.jobs = [...new Map(result.jobs.map((job) => [job.id, job])).values()];
@@ -672,6 +687,7 @@ export function runCronSchedulerInWorker(
     currentJobs(),
     nowMs,
     command.type === "cron.schedulerRefresh",
+    maintenanceRetryAtMs,
   );
   if (
     jobs.size === 0 &&

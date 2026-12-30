@@ -7,6 +7,7 @@ import {
 } from "../state/openclaw-state-db.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { makeCronJob } from "./delivery.test-helpers.js";
+import { MIN_REFIRE_GAP_MS } from "./service/timer-constants.js";
 import { loadCronStoreFromDatabase } from "./store/load.kernel.js";
 import { ensureCronRunReceiptSchema } from "./store/run-receipt-store.js";
 import { saveCronStoreInDatabase } from "./store/save.kernel.js";
@@ -64,7 +65,10 @@ function withinWorker<T>(run: () => T): T {
 function createScheduler(jobs: CronJob[]) {
   const storeKey = fixture.statePath("cron", `case-${caseId++}.json`);
   const channelName = `cron-maintenance-test:${storeKey}`;
-  const send = (type: "cron.schedulerStart" | "cron.schedulerTick") =>
+  const send = (
+    type: "cron.schedulerStart" | "cron.schedulerTick",
+    at = { nowMs: NOW, monotonicMs: 0 },
+  ) =>
     withinWorker(() =>
       runCronSchedulerInWorker(database, {
         type,
@@ -74,8 +78,8 @@ function createScheduler(jobs: CronJob[]) {
           snapshot: {
             config: { cronEnabled: type === "cron.schedulerTick", defaultAgentId: "main" },
           },
-          nowMs: NOW,
-          monotonicMs: 0,
+          nowMs: at.nowMs,
+          monotonicMs: at.monotonicMs,
         },
       }),
     );
@@ -89,7 +93,8 @@ function createScheduler(jobs: CronJob[]) {
   actors.set(channelName, storeKey);
   return {
     read: () => loadCronStoreFromDatabase(database.db, storeKey).store,
-    tick: () => send("cron.schedulerTick"),
+    tick: (nowMs = NOW, monotonicMs = 0) =>
+      send("cron.schedulerTick", { nowMs, monotonicMs }),
   };
 }
 
@@ -106,6 +111,52 @@ it("uses the claimed job postimage for maintenance and the next wake", () => {
   expect(scheduler.read().jobs[0]?.state.runningAtMs).toBe(NOW);
   expect(result.nextWakeAtMs).toBeGreaterThan(NOW);
   expect(scheduler.tick().accepted).toEqual([]);
+});
+
+it("returns committed launches and retries maintenance when the post-claim write fails", () => {
+  const staleRepair = NOW + 7 * 24 * 60 * 60_000 + 30_000;
+  const scheduler = createScheduler([
+    job("due", { state: { nextRunAtMs: NOW } }),
+    job("repair", {
+      schedule: CRON_SCHEDULE,
+      state: { nextRunAtMs: staleRepair },
+      payload: { kind: "systemEvent", text: "repair stale future slot" },
+    }),
+  ]);
+  database.db.exec(`
+    CREATE TRIGGER fail_repair_maintenance
+    BEFORE UPDATE ON cron_jobs
+    WHEN OLD.job_id = 'repair'
+    BEGIN
+      SELECT RAISE(ABORT, 'simulated maintenance write failure');
+    END;
+  `);
+  try {
+    const result = scheduler.tick();
+    expect(result.accepted).toHaveLength(1);
+    expect(result.accepted[0]?.job.id).toBe("due");
+    expect(result.launches).toHaveLength(1);
+    expect(result.nextWakeAtMs).toBe(NOW + MIN_REFIRE_GAP_MS);
+    expect(result.logs).toContainEqual(
+      expect.objectContaining({
+        level: "warn",
+        message:
+          "cron: timer maintenance failed after run claims committed; retrying on the next wake",
+      }),
+    );
+    const jobs = new Map(scheduler.read().jobs.map((entry) => [entry.id, entry]));
+    expect(jobs.get("due")?.state.runningAtMs).toBe(NOW);
+    expect(jobs.get("repair")?.state.nextRunAtMs).toBe(staleRepair);
+  } finally {
+    database.db.exec("DROP TRIGGER IF EXISTS fail_repair_maintenance");
+  }
+
+  const retry = scheduler.tick(NOW + MIN_REFIRE_GAP_MS, MIN_REFIRE_GAP_MS);
+  expect(retry.accepted).toEqual([]);
+  expect(retry.launches).toEqual([]);
+  const jobs = new Map(scheduler.read().jobs.map((entry) => [entry.id, entry]));
+  expect(jobs.get("repair")?.state.nextRunAtMs).toBe(NOW + 60_000);
+  expect(jobs.get("due")?.state.runningAtMs).toBe(NOW);
 });
 
 it("skips a write sweep for an active due schedule", () => {
