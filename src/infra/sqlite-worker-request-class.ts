@@ -425,6 +425,7 @@ export const workerTaskKinds: ReadonlySet<string> = new Set([
   "transcript-visible-delta",
   "transcript-replay-groups",
   "transcript-latest-assistant",
+  "session-fork-plan",
   "board-snapshot",
   "board-widget-document",
   "session-pending-archives",
