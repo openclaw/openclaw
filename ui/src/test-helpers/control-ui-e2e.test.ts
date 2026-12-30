@@ -644,6 +644,33 @@ describe("shared proof capture", () => {
           error: { message: "private-error" },
         },
       );
+      const historyId = "private-history-request";
+      sendFrame("framesent", {
+        type: "req",
+        id: historyId,
+        method: "sessions.messages.subscribe",
+        params: { key: "private-session", initialHistory: {} },
+      });
+      const historyReply = JSON.stringify({
+        type: "res",
+        id: historyId,
+        ok: true,
+        payload: {
+          initialHistory: {
+            ok: true,
+            payload: { messages: [{ content: "private-history-content".repeat(600) }] },
+          },
+        },
+      });
+      for (let offset = 0; offset < historyReply.length; offset += 8192) {
+        sendFrame("framereceived", [
+          "session-reply-parts-v1",
+          historyId,
+          offset,
+          historyReply.length,
+          historyReply.slice(offset, offset + 8192),
+        ]);
+      }
       for (const ok of [true, false]) {
         rpc(
           "canvas.document.view",
@@ -691,6 +718,8 @@ describe("shared proof capture", () => {
           gatewayRpc: [
             { method: "agents.files.get", outcome: "sent" },
             { method: "agents.files.get", outcome: "error" },
+            { method: "sessions.messages.subscribe", outcome: "sent" },
+            { method: "sessions.messages.subscribe", outcome: "ok" },
             { method: "canvas.document.view", outcome: "sent" },
             { method: "canvas.document.view", outcome: "ok" },
             { method: "canvas.document.view", outcome: "sent" },

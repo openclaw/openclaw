@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core";
 import {
   afterAll,
   afterEach,
@@ -28,7 +29,8 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import type { InternalSessionEntry as SessionEntry } from "../../config/sessions.js";
-import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
+import { loadSessionEntry, loadTranscriptEvents } from "../../config/sessions/session-accessor.js";
+import { replaceTranscriptEvents } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { projectCompactionAccountingPatch } from "../../config/sessions/session-entry-projection.js";
 import * as transcriptAccounting from "../../config/sessions/session-transcript-accounting.js";
 import {
@@ -38,6 +40,7 @@ import {
 } from "../../plugins/memory-state.test-fixtures.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
+import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import type { ReplyOperation } from "../../sessions/session-controller.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
 import { runMemoryFlushIfNeeded as runMemoryFlushIfNeededRaw } from "./agent-runner-memory.js";
@@ -429,6 +432,33 @@ describe("runMemoryFlushIfNeeded", () => {
     },
   );
 
+  it("saves a switched chat's notes on the previous model and account only", async () => {
+    const storePath = path.join(rootDir, "sessions.json");
+    const sessionEntry = createFlushSessionEntry();
+    await writeTestSessionStore(storePath, "main", sessionEntry);
+    const result = await runDefaultMemoryFlush(sessionEntry, {
+      storePath,
+      replyOperation: undefined,
+      followupRun: createTestFollowupRun({
+        authProfileId: "anthropic:work",
+        authProfileIdSource: "user",
+      }),
+      recoveryContextTokenBudget: Number.POSITIVE_INFINITY,
+      onlyAccount: { authProfileId: "anthropic:work" },
+    });
+    expect(result.outcome).toBe("completed");
+    expect(runWithModelFallbackMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ fallbacksOverride: [] }),
+    );
+    expect(runEmbeddedAgentMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        authProfileId: "anthropic:work",
+        allowAuthProfileFallback: false,
+        modelSelectionLocked: true,
+      }),
+    );
+  });
+
   it.each([false, true])(
     "flushes below the threshold only for a pending idle compaction (pending=%s)",
     async (pending) => {
@@ -519,6 +549,82 @@ describe("runMemoryFlushIfNeeded", () => {
     },
   );
 
+  it("lets a background save finish after 30 seconds with a 20-second silence window", async () => {
+    const scope = sessionScope();
+    const entry = createFlushSessionEntry();
+    await writeTestSessionStore(scope.storePath, scope.sessionKey, entry);
+    runEmbeddedAgentMock.mockImplementationOnce(
+      async (run: { abortSignal: AbortSignal; onMemoryFlushModelProgress: () => void }) => {
+        vi.advanceTimersByTime(15_000);
+        run.onMemoryFlushModelProgress();
+        vi.advanceTimersByTime(15_000);
+        run.abortSignal.throwIfAborted();
+        return { payloads: [], meta: {} };
+      },
+    );
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    try {
+      const result = await runDefaultMemoryFlush(entry, {
+        cfg: compactionConfig({ timeoutSeconds: 20, memoryFlush: {} }),
+        backgroundMaintenance: true,
+        storePath: scope.storePath,
+      });
+      expect(result.outcome).toBe("completed");
+      expect(loadMainSessionEntry(scope.storePath).memoryFlush).toEqual({
+        kind: "succeeded",
+        compactionCount: 1,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("counts a busy background flush timeout and admits the next turn", async () => {
+    const scope = sessionScope();
+    const entry = createFlushSessionEntry();
+    await writeTestSessionStore(scope.storePath, scope.sessionKey, entry);
+    const events: string[] = [];
+    let flushSignal: AbortSignal | undefined;
+    let abortedBeforeLimit: boolean | undefined;
+    runEmbeddedAgentMock.mockImplementationOnce(
+      async (run: { abortSignal: AbortSignal; onMemoryFlushModelProgress: () => void }) => {
+        flushSignal = run.abortSignal;
+        for (let elapsed = 1; elapsed < 15; elapsed++) {
+          vi.advanceTimersByTime(1_000);
+          run.onMemoryFlushModelProgress();
+        }
+        abortedBeforeLimit = run.abortSignal.aborted;
+        vi.advanceTimersByTime(1_000);
+        return { payloads: [], meta: {} };
+      },
+    );
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    try {
+      const maintenance = withSessionTurn(scope, async (replyOperation) => {
+        const result = await runDefaultMemoryFlush(entry, {
+          cfg: compactionConfig({ timeoutSeconds: 5, memoryFlush: {} }),
+          backgroundMaintenance: true,
+          replyOperation,
+        });
+        expect(replyOperation?.abortSignal.aborted).toBe(false);
+        events.push(result.outcome);
+      });
+      const nextTurn = withSessionTurn(scope, async () => {
+        events.push("next");
+      });
+      await Promise.all([maintenance, nextTurn]);
+      expect(abortedBeforeLimit).toBe(false);
+      expect(flushSignal?.aborted).toBe(true);
+      expect(events).toEqual(["failed", "next"]);
+      expect(loadMainSessionEntry(scope.storePath).memoryFlush).toEqual({
+        kind: "failed",
+        failureCount: 1,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("cancels without counting a failure when the owning attempt times out mid-flush", async () => {
     const storePath = path.join(rootDir, "sessions.json");
     const sessionEntry = createFlushSessionEntry();
@@ -541,6 +647,130 @@ describe("runMemoryFlushIfNeeded", () => {
     expect(replyOperation.abortSignal.aborted).toBe(false);
     expect(result.outcome).toBe("failed");
     expect(loadMainSessionEntry(storePath).memoryFlush).toBeUndefined();
+  });
+
+  async function createCheckpointChat(saved: number, flushedAt: number, summaries: number) {
+    const scope = sessionScope("agent:main:main");
+    const { sessionKey, storePath } = scope;
+    await writeTestSessionStore(
+      storePath,
+      sessionKey,
+      createFlushSessionEntry({
+        compactionCount: saved,
+        memoryFlush: { kind: "succeeded", compactionCount: flushedAt },
+      }),
+    );
+    let timestamp = 0;
+    const summarize = () => {
+      const transcript = SessionManager.open(scope, rootDir);
+      const kept = transcript.appendMessage(makeUserMessage("More work", ++timestamp));
+      transcript.appendCompaction("Summary", kept, 120);
+    };
+    for (let index = 0; index < summaries; index += 1) {
+      summarize();
+    }
+    const readEntry = () => expectDefined(loadSessionEntry({ sessionKey, storePath }), "session");
+    return {
+      scope,
+      readEntry,
+      summarize,
+      setSavedCount: async (compactionCount: number) =>
+        await writeTestSessionStore(storePath, sessionKey, { ...readEntry(), compactionCount }),
+      checkpoint: async () =>
+        (
+          await runDefaultMemoryFlush(readEntry(), {
+            followupRun: createTestFollowupRun({
+              workspaceDir: rootDir,
+              sessionId: "session",
+              sessionKey,
+            }),
+            recoveryContextTokenBudget: 8_192,
+            sessionKey,
+            storePath,
+          })
+        ).outcome,
+    };
+  }
+
+  it.each([
+    { label: "saved count below the summaries", saved: 1, summaries: 2 },
+    { label: "saved count equal to the summaries", saved: 2, summaries: 2 },
+    { label: "saved count above the summaries", saved: 5, summaries: 2 },
+  ])("saves notes for every later summary with the $label", async ({ saved, summaries }) => {
+    const chat = await createCheckpointChat(saved, saved, summaries);
+    expect(await chat.checkpoint()).toBe("completed");
+    expect(await chat.checkpoint()).toBe("skipped");
+    chat.summarize();
+    expect(await chat.checkpoint()).toBe("completed");
+    chat.summarize();
+    expect(await chat.checkpoint()).toBe("completed");
+    expect(await chat.checkpoint()).toBe("skipped");
+  });
+
+  it("does not cover a summary that lands while notes are being saved", async () => {
+    const chat = await createCheckpointChat(1, 1, 1);
+    runWithModelFallbackMock.mockImplementationOnce(async (params: ModelFallbackParams) => {
+      chat.summarize();
+      return await runSelectedMemoryModel(params);
+    });
+    expect(await chat.checkpoint()).toBe("completed");
+    const first = expectDefined(chat.readEntry().memoryFlush?.compactionCount, "first cycle");
+    expect(await chat.checkpoint()).toBe("completed");
+    const second = expectDefined(chat.readEntry().memoryFlush?.compactionCount, "second cycle");
+    expect(second).not.toBe(first);
+    expect(await chat.checkpoint()).toBe("skipped");
+    for (const cycle of [first, second]) {
+      expect(Number.isSafeInteger(cycle)).toBe(true);
+      expect(cycle).toBeGreaterThanOrEqual(2 ** 48);
+    }
+  });
+
+  it("gives up on the current cycle when planning keeps failing", async () => {
+    const chat = await createCheckpointChat(1, 1, 1);
+    const plan = vi.fn<MemoryFlushPlanResolver>(createMemoryFlushPlan);
+    for (let failure = 0; failure < 3; failure += 1) {
+      plan.mockImplementationOnce(() => {
+        throw new Error("plan resolution failed");
+      });
+    }
+    registerMemoryFlushPlanResolverForTest(plan);
+    expect(await chat.checkpoint()).toBe("failed");
+    expect(await chat.checkpoint()).toBe("failed");
+    expect(await chat.checkpoint()).toBe("exhausted");
+    expect(await chat.checkpoint()).toBe("skipped");
+    expect(await chat.checkpoint()).toBe("skipped");
+    expect(runWithModelFallbackMock).not.toHaveBeenCalled();
+    chat.summarize();
+    expect(await chat.checkpoint()).toBe("completed");
+  });
+
+  it("follows the saved count when the engine writes no summaries", async () => {
+    const chat = await createCheckpointChat(3, 2, 0);
+    expect(await chat.checkpoint()).toBe("completed");
+    expect(await chat.checkpoint()).toBe("skipped");
+    await chat.setSavedCount(4);
+    expect(await chat.checkpoint()).toBe("completed");
+  });
+
+  it("does not match an old flush after a reset or a rewritten history", async () => {
+    const chat = await createCheckpointChat(1, 1, 1);
+    expect(await chat.checkpoint()).toBe("completed");
+    SessionManager.open(chat.scope, rootDir).appendResetBoundary("new");
+    await chat.setSavedCount(0);
+    expect(await chat.checkpoint()).toBe("completed");
+    chat.summarize();
+    await chat.setSavedCount(1);
+    expect(await chat.checkpoint()).toBe("completed");
+    expect(await chat.checkpoint()).toBe("skipped");
+
+    const events = await loadTranscriptEvents(chat.scope);
+    const last = expectDefined(events.at(-1), "latest summary");
+    expect(last).toMatchObject({ type: "compaction" });
+    await replaceTranscriptEvents(chat.scope, [
+      ...events.slice(0, -1),
+      { ...(last as Record<string, unknown>), id: "summary-after-rewrite" },
+    ]);
+    expect(await chat.checkpoint()).toBe("completed");
   });
 
   it.each(["initial plan resolution", "target validation"])(

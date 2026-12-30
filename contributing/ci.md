@@ -34,7 +34,10 @@ for runs already deferred by older workflow revisions.
 
 On Boat, [scheduled main validation](ci/scheduled-workflows.md#nightly-full-release-validation)
 runs at 06:07 and 18:07 UTC. Use manual dispatch to validate `main` again
-between those times.
+between those times. Scheduled runs request `ubuntu-24.04` for all nine npm
+build and check jobs. If `OPENCLAW_RELEASE_RUNNER_GROUP` is set, the runner
+must also belong to that group. See the [runner guide](ci/runners.md) for
+manual job sizes and the hosted override.
 
 The protected dependency publisher rebuilds a new hosted Linux pnpm store before
 saving it, preserving authenticated bootstrap archives and the full dependency
@@ -365,6 +368,11 @@ Full `main` CI and cache warming are [hourly by default](ci/scheduled-workflows.
 
 Hourly iOS retains `ios-build (tests)` with Rust, voice, native Access, and focused lifecycle coverage. Successful current iOS builds run SwiftLint and SwiftFormat once through their required Xcode prebuild phases; a standalone fallback retains both checks after failed or skipped builds and for historical or frozen targets. Debug builds select their simulator before compiling, then boot it with SimSlim applied after compilation finishes. Either focused simulator test group runs only after that step succeeds. A failed or timed-out boot fails the job; test selection and build settings stay unchanged. Current smoke builds prepare testing products once with `build-for-testing`; the voice cleanup and lifecycle groups separately reuse those products with `test-without-building`. Historical targets and other phases retain their existing build actions. Managed attachment UI/export, Watch operation, and Watch delivery UI suites retain every assertion in full manual/release validation. Main-tier simulator builds use the native architecture without indexing or verbose test diagnostics; logs and xcresult bundles remain available. A coalesced scheduled iOS cancellation can leave `openclaw/ci-gate` green with a notice delegating iOS proof to a later scheduled job; it does not validate the canceled revision, and the workflow can still be canceled. Genuine failures remain red. Screenshot capture runs for its own changed inputs and full manual/release validation. See [scope selection](ci/scope-and-routing/selection.md) and [capacity](ci/capacity.md#owner-path-and-release-coverage) for the coverage trade-off.
 
+Adding or editing only Swift files in the iOS, Watch, OpenClawKit, Swabble and
+ESPProvision unit test targets keeps their [native CI scope](ci/scope-and-routing/selection.md)
+and skips screenshot capture. Deleting or renaming a test still selects capture
+because XcodeGen checks required sources before building the UI scheme.
+
 iOS Store Release reuses its locked Fastlane gems through `ruby/setup-ruby`'s
 Bundler cache for trusted `main` upload jobs. The action keys gems by runner
 OS and architecture, Ruby, bundle configuration, and the lockfile; it still runs
@@ -564,6 +572,9 @@ Short hybrid jobs use a [40-row base threshold and 45-row hosted admission limit
 Additional hybrid check offloads require [fresh hosted assignment evidence](ci/runners.md#hybrid-hosted-assignment-guard). Eligible PRs can move dependency, core type and topology checks; main pushes can also move lint and central types within the same hosted row limit. Artifact builds retain Blacksmith because their measured hosted tail leaves no room for the [15-minute routing objective](ci/routing-costs.md).
 
 Windows keeps its complete explicit test inventory in five [measured project-aligned shards](ci/runners.md#runner-backend-modes) for main and release validation. Windows-owner PRs retain the complete family; unrelated PRs omit it.
+
+On Boat, the full Node Gateway build and its four release test shards each use
+[8 vCPUs and 16 GiB](ci/release-validation/install-smoke-and-docker-e2e.md#reusable-livee2e-workflow). Gateway’s Bun jobs stay on XL.
 
 Real-Gateway browser checks use [job budgets matched to their selected runner](ci/runners.md#blacksmith-runner-capacity).
 They restore the protected full-build cache and still run private-QA preparation.

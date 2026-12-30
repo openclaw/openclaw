@@ -448,6 +448,7 @@ export function buildKieVideoGenerationProvider(): VideoGenerationProvider {
             defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
             fetchFn: fetch,
             provider: "kie",
+            taskId,
             label: "Kie AI generated video download",
             requestFailedMessage: "Kie AI generated video download failed",
             index,

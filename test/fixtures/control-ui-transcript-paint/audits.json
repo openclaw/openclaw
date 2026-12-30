@@ -1,0 +1,3900 @@
+{
+  "invalid-calibration.transcript-layout.json": {
+    "timeOrigin": 0,
+    "images": [
+      {
+        "file": "frame-0000.jpg",
+        "timestamp": 0.01
+      }
+    ],
+    "frames": [
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 100,
+        "at": 0,
+        "rows": [
+          {
+            "id": 1,
+            "top": 100
+          }
+        ]
+      },
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 110,
+        "at": 20,
+        "rows": [
+          {
+            "id": 1,
+            "top": 90
+          }
+        ]
+      },
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 120,
+        "at": 70,
+        "rows": [
+          {
+            "id": 1,
+            "top": 80
+          }
+        ]
+      }
+    ],
+    "input": [
+      {
+        "type": "wheel",
+        "trusted": true,
+        "at": 1,
+        "deltaY": 10,
+        "deltaMode": 0
+      },
+      {
+        "type": "wheel",
+        "trusted": true,
+        "at": 35,
+        "deltaY": -10,
+        "deltaMode": 0
+      }
+    ],
+    "scrollWrites": [
+      {
+        "api": "scrollTop",
+        "at": 30
+      }
+    ],
+    "droppedImages": 0,
+    "droppedFrames": 0,
+    "errors": [],
+    "paintProbe": {
+      "version": 1,
+      "width": 1440,
+      "height": 1000,
+      "top": 24,
+      "bottom": 824,
+      "left": 12,
+      "bits": 18,
+      "stripWidth": 6,
+      "quantum": 4
+    },
+    "samples": [
+      {
+        "committed": true,
+        "scrollTop": 100,
+        "scrollHeight": 20000,
+        "viewport": {
+          "left": 0,
+          "top": 24,
+          "right": 1400.5,
+          "bottom": 824
+        },
+        "ancestors": [],
+        "modelOrigin": 0,
+        "rangeModel": {
+          "first": {
+            "start": 120,
+            "index": 0
+          },
+          "last": {
+            "end": 170,
+            "index": 0
+          }
+        },
+        "rows": [
+          {
+            "key": "synthetic-row",
+            "index": 0,
+            "left": 200,
+            "top": 120,
+            "width": 500,
+            "height": 50,
+            "model": {
+              "start": 120,
+              "end": 170,
+              "size": 50
+            },
+            "style": {
+              "display": "block",
+              "visibility": "visible",
+              "opacity": "1",
+              "clip": "auto",
+              "clipPath": "none"
+            },
+            "textRects": [
+              [
+                200,
+                120,
+                300,
+                20
+              ]
+            ]
+          }
+        ],
+        "id": 1,
+        "at": 1,
+        "markerPublishedAt": 1.5
+      },
+      {
+        "committed": true,
+        "scrollTop": 100,
+        "scrollHeight": 20000,
+        "viewport": {
+          "left": 0,
+          "top": 24,
+          "right": 1400.5,
+          "bottom": 824
+        },
+        "ancestors": [],
+        "modelOrigin": 0,
+        "rangeModel": {
+          "first": {
+            "start": 120,
+            "index": 0
+          },
+          "last": {
+            "end": 170,
+            "index": 0
+          }
+        },
+        "rows": [
+          {
+            "key": "synthetic-row",
+            "index": 0,
+            "left": 200,
+            "top": 120,
+            "width": 500,
+            "height": 50,
+            "model": {
+              "start": 120,
+              "end": 170,
+              "size": 50
+            },
+            "style": {
+              "display": "block",
+              "visibility": "visible",
+              "opacity": "1",
+              "clip": "auto",
+              "clipPath": "none"
+            },
+            "textRects": [
+              [
+                200,
+                120,
+                300,
+                20
+              ]
+            ]
+          }
+        ],
+        "id": 2,
+        "at": 2,
+        "markerPublishedAt": 2.5
+      },
+      {
+        "committed": true,
+        "scrollTop": 100,
+        "scrollHeight": 20000,
+        "viewport": {
+          "left": 0,
+          "top": 24,
+          "right": 1400.5,
+          "bottom": 824
+        },
+        "ancestors": [],
+        "modelOrigin": 0,
+        "rangeModel": {
+          "first": {
+            "start": 120,
+            "index": 0
+          },
+          "last": {
+            "end": 170,
+            "index": 0
+          }
+        },
+        "rows": [
+          {
+            "key": "synthetic-row",
+            "index": 0,
+            "left": 200,
+            "top": 120,
+            "width": 500,
+            "height": 50,
+            "model": {
+              "start": 120,
+              "end": 170,
+              "size": 50
+            },
+            "style": {
+              "display": "block",
+              "visibility": "visible",
+              "opacity": "1",
+              "clip": "auto",
+              "clipPath": "none"
+            },
+            "textRects": [
+              [
+                200,
+                120,
+                300,
+                20
+              ]
+            ]
+          }
+        ],
+        "id": 3,
+        "at": 3,
+        "markerPublishedAt": 3.5
+      }
+    ],
+    "paintCalibrations": [
+      {
+        "file": "calibration-0.jpg",
+        "before": {
+          "scrollTop": 0,
+          "scrollHeight": 20000,
+          "stable": false
+        },
+        "after": {
+          "scrollTop": 0,
+          "scrollHeight": 20000
+        }
+      },
+      {
+        "file": "calibration-8191.jpg",
+        "before": {
+          "scrollTop": 8191,
+          "scrollHeight": 20000,
+          "stable": true
+        },
+        "after": {
+          "scrollTop": 8191,
+          "scrollHeight": 20000
+        }
+      },
+      {
+        "file": "calibration-13979.jpg",
+        "before": {
+          "scrollTop": 13979,
+          "scrollHeight": 20000,
+          "stable": true
+        },
+        "after": {
+          "scrollTop": 13979,
+          "scrollHeight": 20000
+        }
+      }
+    ]
+  },
+  "invalid-marker.transcript-layout.json": {
+    "timeOrigin": 0,
+    "images": [
+      {
+        "file": "frame-0000.jpg",
+        "timestamp": 0.01
+      }
+    ],
+    "frames": [
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 100,
+        "at": 0,
+        "rows": [
+          {
+            "id": 1,
+            "top": 100
+          }
+        ]
+      },
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 110,
+        "at": 20,
+        "rows": [
+          {
+            "id": 1,
+            "top": 90
+          }
+        ]
+      },
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 120,
+        "at": 70,
+        "rows": [
+          {
+            "id": 1,
+            "top": 80
+          }
+        ]
+      }
+    ],
+    "input": [
+      {
+        "type": "wheel",
+        "trusted": true,
+        "at": 1,
+        "deltaY": 10,
+        "deltaMode": 0
+      },
+      {
+        "type": "wheel",
+        "trusted": true,
+        "at": 35,
+        "deltaY": -10,
+        "deltaMode": 0
+      }
+    ],
+    "scrollWrites": [
+      {
+        "api": "scrollTop",
+        "at": 30
+      }
+    ],
+    "droppedImages": 0,
+    "droppedFrames": 0,
+    "errors": [],
+    "paintProbe": {
+      "version": 1,
+      "width": 1440,
+      "height": 1000,
+      "top": 24,
+      "bottom": 824,
+      "left": 12,
+      "bits": 18,
+      "stripWidth": 6,
+      "quantum": 4
+    },
+    "samples": [
+      {
+        "committed": true,
+        "scrollTop": 100,
+        "scrollHeight": 20000,
+        "viewport": {
+          "left": 0,
+          "top": 24,
+          "right": 1400.5,
+          "bottom": 824
+        },
+        "ancestors": [],
+        "modelOrigin": 0,
+        "rangeModel": {
+          "first": {
+            "start": 120,
+            "index": 0
+          },
+          "last": {
+            "end": 170,
+            "index": 0
+          }
+        },
+        "rows": [
+          {
+            "key": "synthetic-row",
+            "index": 0,
+            "left": 200,
+            "top": 120,
+            "width": 500,
+            "height": 50,
+            "model": {
+              "start": 120,
+              "end": 170,
+              "size": 50
+            },
+            "style": {
+              "display": "block",
+              "visibility": "visible",
+              "opacity": "1",
+              "clip": "auto",
+              "clipPath": "none"
+            },
+            "textRects": [
+              [
+                200,
+                120,
+                300,
+                20
+              ]
+            ]
+          }
+        ],
+        "id": 1,
+        "at": 1,
+        "markerPublishedAt": 1.5
+      },
+      {
+        "committed": true,
+        "scrollTop": 100,
+        "scrollHeight": 20000,
+        "viewport": {
+          "left": 0,
+          "top": 24,
+          "right": 1400.5,
+          "bottom": 824
+        },
+        "ancestors": [],
+        "modelOrigin": 0,
+        "rangeModel": {
+          "first": {
+            "start": 120,
+            "index": 0
+          },
+          "last": {
+            "end": 170,
+            "index": 0
+          }
+        },
+        "rows": [
+          {
+            "key": "synthetic-row",
+            "index": 0,
+            "left": 200,
+            "top": 120,
+            "width": 500,
+            "height": 50,
+            "model": {
+              "start": 120,
+              "end": 170,
+              "size": 50
+            },
+            "style": {
+              "display": "block",
+              "visibility": "visible",
+              "opacity": "1",
+              "clip": "auto",
+              "clipPath": "none"
+            },
+            "textRects": [
+              [
+                200,
+                120,
+                300,
+                20
+              ]
+            ]
+          }
+        ],
+        "id": 2,
+        "at": 2,
+        "markerPublishedAt": 2.5
+      },
+      {
+        "committed": true,
+        "scrollTop": 100,
+        "scrollHeight": 20000,
+        "viewport": {
+          "left": 0,
+          "top": 24,
+          "right": 1400.5,
+          "bottom": 824
+        },
+        "ancestors": [],
+        "modelOrigin": 0,
+        "rangeModel": {
+          "first": {
+            "start": 120,
+            "index": 0
+          },
+          "last": {
+            "end": 170,
+            "index": 0
+          }
+        },
+        "rows": [
+          {
+            "key": "synthetic-row",
+            "index": 0,
+            "left": 200,
+            "top": 120,
+            "width": 500,
+            "height": 50,
+            "model": {
+              "start": 120,
+              "end": 170,
+              "size": 50
+            },
+            "style": {
+              "display": "block",
+              "visibility": "visible",
+              "opacity": "1",
+              "clip": "auto",
+              "clipPath": "none"
+            },
+            "textRects": [
+              [
+                200,
+                120,
+                300,
+                20
+              ]
+            ]
+          }
+        ],
+        "id": 3,
+        "at": 3,
+        "markerPublishedAt": 3.5
+      }
+    ],
+    "paintCalibrations": [
+      {
+        "file": "calibration-0.jpg",
+        "before": {
+          "scrollTop": 0,
+          "scrollHeight": 20000,
+          "stable": true
+        },
+        "after": {
+          "scrollTop": 0,
+          "scrollHeight": 20000
+        }
+      },
+      {
+        "file": "calibration-8191.jpg",
+        "before": {
+          "scrollTop": 8191,
+          "scrollHeight": 20000,
+          "stable": true
+        },
+        "after": {
+          "scrollTop": 8191,
+          "scrollHeight": 20000
+        }
+      },
+      {
+        "file": "calibration-13979.jpg",
+        "before": {
+          "scrollTop": 13979,
+          "scrollHeight": 20000,
+          "stable": true
+        },
+        "after": {
+          "scrollTop": 13979,
+          "scrollHeight": 20000
+        }
+      }
+    ]
+  },
+  "marked-a.transcript-layout.json": {
+    "timeOrigin": 0,
+    "images": [
+      {
+        "file": "frame-0000.jpg",
+        "timestamp": 0.01
+      }
+    ],
+    "frames": [
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 100,
+        "at": 0,
+        "rows": [
+          {
+            "id": 1,
+            "top": 100
+          }
+        ]
+      },
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 110,
+        "at": 20,
+        "rows": [
+          {
+            "id": 1,
+            "top": 90
+          }
+        ]
+      },
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 120,
+        "at": 70,
+        "rows": [
+          {
+            "id": 1,
+            "top": 80
+          }
+        ]
+      }
+    ],
+    "input": [
+      {
+        "type": "wheel",
+        "trusted": true,
+        "at": 1,
+        "deltaY": 10,
+        "deltaMode": 0
+      },
+      {
+        "type": "wheel",
+        "trusted": true,
+        "at": 35,
+        "deltaY": -10,
+        "deltaMode": 0
+      }
+    ],
+    "scrollWrites": [
+      {
+        "api": "scrollTop",
+        "at": 30
+      }
+    ],
+    "droppedImages": 0,
+    "droppedFrames": 0,
+    "errors": [],
+    "paintProbe": {
+      "version": 1,
+      "width": 1440,
+      "height": 1000,
+      "top": 24,
+      "bottom": 824,
+      "left": 12,
+      "bits": 18,
+      "stripWidth": 6,
+      "quantum": 4
+    },
+    "samples": [
+      {
+        "committed": true,
+        "scrollTop": 100,
+        "scrollHeight": 20000,
+        "viewport": {
+          "left": 0,
+          "top": 24,
+          "right": 1400.5,
+          "bottom": 824
+        },
+        "ancestors": [],
+        "modelOrigin": 0,
+        "rangeModel": {
+          "first": {
+            "start": 5000
+          },
+          "last": {
+            "end": 5100
+          }
+        },
+        "rows": [],
+        "id": 1,
+        "at": 1,
+        "markerPublishedAt": 1.5
+      },
+      {
+        "committed": true,
+        "scrollTop": 100,
+        "scrollHeight": 20000,
+        "viewport": {
+          "left": 0,
+          "top": 24,
+          "right": 1400.5,
+          "bottom": 824
+        },
+        "ancestors": [],
+        "modelOrigin": 0,
+        "rangeModel": {
+          "first": {
+            "start": 5000
+          },
+          "last": {
+            "end": 5100
+          }
+        },
+        "rows": [],
+        "id": 2,
+        "at": 2,
+        "markerPublishedAt": 2.5
+      },
+      {
+        "committed": true,
+        "scrollTop": 100,
+        "scrollHeight": 20000,
+        "viewport": {
+          "left": 0,
+          "top": 24,
+          "right": 1400.5,
+          "bottom": 824
+        },
+        "ancestors": [],
+        "modelOrigin": 0,
+        "rangeModel": {
+          "first": {
+            "start": 5000
+          },
+          "last": {
+            "end": 5100
+          }
+        },
+        "rows": [],
+        "id": 3,
+        "at": 3,
+        "markerPublishedAt": 3.5
+      }
+    ],
+    "paintCalibrations": [
+      {
+        "file": "calibration-0.jpg",
+        "before": {
+          "scrollTop": 0,
+          "scrollHeight": 20000,
+          "stable": true
+        },
+        "after": {
+          "scrollTop": 0,
+          "scrollHeight": 20000
+        }
+      },
+      {
+        "file": "calibration-8191.jpg",
+        "before": {
+          "scrollTop": 8191,
+          "scrollHeight": 20000,
+          "stable": true
+        },
+        "after": {
+          "scrollTop": 8191,
+          "scrollHeight": 20000
+        }
+      },
+      {
+        "file": "calibration-13979.jpg",
+        "before": {
+          "scrollTop": 13979,
+          "scrollHeight": 20000,
+          "stable": true
+        },
+        "after": {
+          "scrollTop": 13979,
+          "scrollHeight": 20000
+        }
+      }
+    ]
+  },
+  "marked-b.transcript-layout.json": {
+    "timeOrigin": 0,
+    "images": [
+      {
+        "file": "frame-0000.jpg",
+        "timestamp": 0.01
+      }
+    ],
+    "frames": [
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 100,
+        "at": 0,
+        "rows": [
+          {
+            "id": 1,
+            "top": 100
+          }
+        ]
+      },
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 110,
+        "at": 20,
+        "rows": [
+          {
+            "id": 1,
+            "top": 90
+          }
+        ]
+      },
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 120,
+        "at": 70,
+        "rows": [
+          {
+            "id": 1,
+            "top": 80
+          }
+        ]
+      }
+    ],
+    "input": [
+      {
+        "type": "wheel",
+        "trusted": true,
+        "at": 1,
+        "deltaY": 10,
+        "deltaMode": 0
+      },
+      {
+        "type": "wheel",
+        "trusted": true,
+        "at": 35,
+        "deltaY": -10,
+        "deltaMode": 0
+      }
+    ],
+    "scrollWrites": [
+      {
+        "api": "scrollTop",
+        "at": 30
+      }
+    ],
+    "droppedImages": 0,
+    "droppedFrames": 0,
+    "errors": [],
+    "paintProbe": {
+      "version": 1,
+      "width": 1440,
+      "height": 1000,
+      "top": 24,
+      "bottom": 824,
+      "left": 12,
+      "bits": 18,
+      "stripWidth": 6,
+      "quantum": 4
+    },
+    "samples": [
+      {
+        "committed": true,
+        "scrollTop": 100,
+        "scrollHeight": 20000,
+        "viewport": {
+          "left": 0,
+          "top": 24,
+          "right": 1400.5,
+          "bottom": 824
+        },
+        "ancestors": [],
+        "modelOrigin": 0,
+        "rangeModel": {
+          "first": {
+            "start": 120,
+            "index": 0
+          },
+          "last": {
+            "end": 170,
+            "index": 0
+          }
+        },
+        "rows": [
+          {
+            "key": "synthetic-row",
+            "index": 0,
+            "left": 200,
+            "top": 120,
+            "width": 500,
+            "height": 50,
+            "model": {
+              "start": 120,
+              "end": 170,
+              "size": 50
+            },
+            "style": {
+              "display": "block",
+              "visibility": "visible",
+              "opacity": "0",
+              "clip": "auto",
+              "clipPath": "none"
+            },
+            "textRects": [
+              [
+                200,
+                120,
+                300,
+                20
+              ]
+            ]
+          }
+        ],
+        "id": 1,
+        "at": 1,
+        "markerPublishedAt": 1.5
+      },
+      {
+        "committed": true,
+        "scrollTop": 100,
+        "scrollHeight": 20000,
+        "viewport": {
+          "left": 0,
+          "top": 24,
+          "right": 1400.5,
+          "bottom": 824
+        },
+        "ancestors": [],
+        "modelOrigin": 0,
+        "rangeModel": {
+          "first": {
+            "start": 120,
+            "index": 0
+          },
+          "last": {
+            "end": 170,
+            "index": 0
+          }
+        },
+        "rows": [
+          {
+            "key": "synthetic-row",
+            "index": 0,
+            "left": 200,
+            "top": 120,
+            "width": 500,
+            "height": 50,
+            "model": {
+              "start": 120,
+              "end": 170,
+              "size": 50
+            },
+            "style": {
+              "display": "block",
+              "visibility": "visible",
+              "opacity": "0",
+              "clip": "auto",
+              "clipPath": "none"
+            },
+            "textRects": [
+              [
+                200,
+                120,
+                300,
+                20
+              ]
+            ]
+          }
+        ],
+        "id": 2,
+        "at": 2,
+        "markerPublishedAt": 2.5
+      },
+      {
+        "committed": true,
+        "scrollTop": 100,
+        "scrollHeight": 20000,
+        "viewport": {
+          "left": 0,
+          "top": 24,
+          "right": 1400.5,
+          "bottom": 824
+        },
+        "ancestors": [],
+        "modelOrigin": 0,
+        "rangeModel": {
+          "first": {
+            "start": 120,
+            "index": 0
+          },
+          "last": {
+            "end": 170,
+            "index": 0
+          }
+        },
+        "rows": [
+          {
+            "key": "synthetic-row",
+            "index": 0,
+            "left": 200,
+            "top": 120,
+            "width": 500,
+            "height": 50,
+            "model": {
+              "start": 120,
+              "end": 170,
+              "size": 50
+            },
+            "style": {
+              "display": "block",
+              "visibility": "visible",
+              "opacity": "0",
+              "clip": "auto",
+              "clipPath": "none"
+            },
+            "textRects": [
+              [
+                200,
+                120,
+                300,
+                20
+              ]
+            ]
+          }
+        ],
+        "id": 3,
+        "at": 3,
+        "markerPublishedAt": 3.5
+      }
+    ],
+    "paintCalibrations": [
+      {
+        "file": "calibration-0.jpg",
+        "before": {
+          "scrollTop": 0,
+          "scrollHeight": 20000,
+          "stable": true
+        },
+        "after": {
+          "scrollTop": 0,
+          "scrollHeight": 20000
+        }
+      },
+      {
+        "file": "calibration-8191.jpg",
+        "before": {
+          "scrollTop": 8191,
+          "scrollHeight": 20000,
+          "stable": true
+        },
+        "after": {
+          "scrollTop": 8191,
+          "scrollHeight": 20000
+        }
+      },
+      {
+        "file": "calibration-13979.jpg",
+        "before": {
+          "scrollTop": 13979,
+          "scrollHeight": 20000,
+          "stable": true
+        },
+        "after": {
+          "scrollTop": 13979,
+          "scrollHeight": 20000
+        }
+      }
+    ]
+  },
+  "marked-c.transcript-layout.json": {
+    "timeOrigin": 0,
+    "images": [
+      {
+        "file": "frame-0000.jpg",
+        "timestamp": 0.01
+      }
+    ],
+    "frames": [
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 100,
+        "at": 0,
+        "rows": [
+          {
+            "id": 1,
+            "top": 100
+          }
+        ]
+      },
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 110,
+        "at": 20,
+        "rows": [
+          {
+            "id": 1,
+            "top": 90
+          }
+        ]
+      },
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 120,
+        "at": 70,
+        "rows": [
+          {
+            "id": 1,
+            "top": 80
+          }
+        ]
+      }
+    ],
+    "input": [
+      {
+        "type": "wheel",
+        "trusted": true,
+        "at": 1,
+        "deltaY": 10,
+        "deltaMode": 0
+      },
+      {
+        "type": "wheel",
+        "trusted": true,
+        "at": 35,
+        "deltaY": -10,
+        "deltaMode": 0
+      }
+    ],
+    "scrollWrites": [
+      {
+        "api": "scrollTop",
+        "at": 30
+      }
+    ],
+    "droppedImages": 0,
+    "droppedFrames": 0,
+    "errors": [],
+    "paintProbe": {
+      "version": 1,
+      "width": 1440,
+      "height": 1000,
+      "top": 24,
+      "bottom": 824,
+      "left": 12,
+      "bits": 18,
+      "stripWidth": 6,
+      "quantum": 4
+    },
+    "samples": [
+      {
+        "committed": true,
+        "scrollTop": 100,
+        "scrollHeight": 20000,
+        "viewport": {
+          "left": 0,
+          "top": 24,
+          "right": 1400.5,
+          "bottom": 824
+        },
+        "ancestors": [],
+        "modelOrigin": 0,
+        "rangeModel": {
+          "first": {
+            "start": 120,
+            "index": 0
+          },
+          "last": {
+            "end": 170,
+            "index": 0
+          }
+        },
+        "rows": [
+          {
+            "key": "",
+            "index": 0,
+            "left": 200,
+            "top": 120,
+            "width": 500,
+            "height": 50,
+            "model": {
+              "start": 120,
+              "end": 170,
+              "size": 50
+            },
+            "style": {
+              "display": "block",
+              "visibility": "visible",
+              "opacity": "1",
+              "clip": "auto",
+              "clipPath": "none"
+            },
+            "textRects": [
+              [
+                200.125,
+                120.125,
+                300,
+                20
+              ]
+            ]
+          },
+          {
+            "key": "😀",
+            "index": 0,
+            "left": 200,
+            "top": 120,
+            "width": 500,
+            "height": 50,
+            "model": {
+              "start": 120,
+              "end": 170,
+              "size": 50
+            },
+            "style": {
+              "display": "block",
+              "visibility": "visible",
+              "opacity": "1",
+              "clip": "auto",
+              "clipPath": "none"
+            },
+            "textRects": [
+              [
+                200.125,
+                120.125,
+                300,
+                20
+              ]
+            ]
+          }
+        ],
+        "id": 1,
+        "at": 1,
+        "markerPublishedAt": 1.5
+      },
+      {
+        "committed": true,
+        "scrollTop": 100,
+        "scrollHeight": 20000,
+        "viewport": {
+          "left": 0,
+          "top": 24,
+          "right": 1400.5,
+          "bottom": 824
+        },
+        "ancestors": [],
+        "modelOrigin": 0,
+        "rangeModel": {
+          "first": {
+            "start": 120,
+            "index": 0
+          },
+          "last": {
+            "end": 170,
+            "index": 0
+          }
+        },
+        "rows": [
+          {
+            "key": "",
+            "index": 0,
+            "left": 200,
+            "top": 120,
+            "width": 500,
+            "height": 50,
+            "model": {
+              "start": 120,
+              "end": 170,
+              "size": 50
+            },
+            "style": {
+              "display": "block",
+              "visibility": "visible",
+              "opacity": "1",
+              "clip": "auto",
+              "clipPath": "none"
+            },
+            "textRects": [
+              [
+                200.125,
+                120.125,
+                300,
+                20
+              ]
+            ]
+          },
+          {
+            "key": "😀",
+            "index": 0,
+            "left": 200,
+            "top": 120,
+            "width": 500,
+            "height": 50,
+            "model": {
+              "start": 120,
+              "end": 170,
+              "size": 50
+            },
+            "style": {
+              "display": "block",
+              "visibility": "visible",
+              "opacity": "1",
+              "clip": "auto",
+              "clipPath": "none"
+            },
+            "textRects": [
+              [
+                200.125,
+                120.125,
+                300,
+                20
+              ]
+            ]
+          }
+        ],
+        "id": 2,
+        "at": 2,
+        "markerPublishedAt": 2.5
+      },
+      {
+        "committed": true,
+        "scrollTop": 100,
+        "scrollHeight": 20000,
+        "viewport": {
+          "left": 0,
+          "top": 24,
+          "right": 1400.5,
+          "bottom": 824
+        },
+        "ancestors": [],
+        "modelOrigin": 0,
+        "rangeModel": {
+          "first": {
+            "start": 120,
+            "index": 0
+          },
+          "last": {
+            "end": 170,
+            "index": 0
+          }
+        },
+        "rows": [
+          {
+            "key": "",
+            "index": 0,
+            "left": 200,
+            "top": 120,
+            "width": 500,
+            "height": 50,
+            "model": {
+              "start": 120,
+              "end": 170,
+              "size": 50
+            },
+            "style": {
+              "display": "block",
+              "visibility": "visible",
+              "opacity": "1",
+              "clip": "auto",
+              "clipPath": "none"
+            },
+            "textRects": [
+              [
+                200.125,
+                120.125,
+                300,
+                20
+              ]
+            ]
+          },
+          {
+            "key": "😀",
+            "index": 0,
+            "left": 200,
+            "top": 120,
+            "width": 500,
+            "height": 50,
+            "model": {
+              "start": 120,
+              "end": 170,
+              "size": 50
+            },
+            "style": {
+              "display": "block",
+              "visibility": "visible",
+              "opacity": "1",
+              "clip": "auto",
+              "clipPath": "none"
+            },
+            "textRects": [
+              [
+                200.125,
+                120.125,
+                300,
+                20
+              ]
+            ]
+          }
+        ],
+        "id": 3,
+        "at": 3,
+        "markerPublishedAt": 3.5
+      }
+    ],
+    "paintCalibrations": [
+      {
+        "file": "calibration-0.jpg",
+        "before": {
+          "scrollTop": 0,
+          "scrollHeight": 20000,
+          "stable": true
+        },
+        "after": {
+          "scrollTop": 0,
+          "scrollHeight": 20000
+        }
+      },
+      {
+        "file": "calibration-8191.jpg",
+        "before": {
+          "scrollTop": 8191,
+          "scrollHeight": 20000,
+          "stable": true
+        },
+        "after": {
+          "scrollTop": 8191,
+          "scrollHeight": 20000
+        }
+      },
+      {
+        "file": "calibration-13979.jpg",
+        "before": {
+          "scrollTop": 13979,
+          "scrollHeight": 20000,
+          "stable": true
+        },
+        "after": {
+          "scrollTop": 13979,
+          "scrollHeight": 20000
+        }
+      }
+    ]
+  },
+  "mean-0.transcript-layout.json": {
+    "timeOrigin": 0,
+    "images": [
+      {
+        "file": "frame-0000.jpg",
+        "timestamp": 0.01
+      },
+      {
+        "file": "frame-0001.jpg",
+        "timestamp": 0.02
+      }
+    ],
+    "frames": [
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 100,
+        "at": 0,
+        "rows": [
+          {
+            "id": 1,
+            "top": 100
+          }
+        ]
+      },
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 110,
+        "at": 20,
+        "rows": [
+          {
+            "id": 1,
+            "top": 90
+          }
+        ]
+      },
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 120,
+        "at": 70,
+        "rows": [
+          {
+            "id": 1,
+            "top": 80
+          }
+        ]
+      }
+    ],
+    "input": [
+      {
+        "type": "wheel",
+        "trusted": true,
+        "at": 1,
+        "deltaY": 10,
+        "deltaMode": 0
+      },
+      {
+        "type": "wheel",
+        "trusted": true,
+        "at": 35,
+        "deltaY": -10,
+        "deltaMode": 0
+      }
+    ],
+    "scrollWrites": [
+      {
+        "api": "scrollTop",
+        "at": 30
+      }
+    ],
+    "droppedImages": 0,
+    "droppedFrames": 0,
+    "errors": []
+  },
+  "mean-1.transcript-layout.json": {
+    "timeOrigin": 0,
+    "images": [
+      {
+        "file": "frame-0000.jpg",
+        "timestamp": 0.01
+      },
+      {
+        "file": "frame-0001.jpg",
+        "timestamp": 0.02
+      }
+    ],
+    "frames": [
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 100,
+        "at": 0,
+        "rows": [
+          {
+            "id": 1,
+            "top": 100
+          }
+        ]
+      },
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 110,
+        "at": 20,
+        "rows": [
+          {
+            "id": 1,
+            "top": 90
+          }
+        ]
+      },
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 120,
+        "at": 70,
+        "rows": [
+          {
+            "id": 1,
+            "top": 80
+          }
+        ]
+      }
+    ],
+    "input": [
+      {
+        "type": "wheel",
+        "trusted": true,
+        "at": 1,
+        "deltaY": 10,
+        "deltaMode": 0
+      },
+      {
+        "type": "wheel",
+        "trusted": true,
+        "at": 35,
+        "deltaY": -10,
+        "deltaMode": 0
+      }
+    ],
+    "scrollWrites": [
+      {
+        "api": "scrollTop",
+        "at": 30
+      }
+    ],
+    "droppedImages": 0,
+    "droppedFrames": 0,
+    "errors": []
+  },
+  "mean-2.transcript-layout.json": {
+    "timeOrigin": 0,
+    "images": [
+      {
+        "file": "frame-0000.jpg",
+        "timestamp": 0.01
+      },
+      {
+        "file": "frame-0001.jpg",
+        "timestamp": 0.02
+      },
+      {
+        "file": "frame-0002.jpg",
+        "timestamp": 0.03
+      },
+      {
+        "file": "frame-0003.jpg",
+        "timestamp": 0.04
+      },
+      {
+        "file": "frame-0004.jpg",
+        "timestamp": 0.05
+      }
+    ],
+    "frames": [
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 100,
+        "at": 0,
+        "rows": [
+          {
+            "id": 1,
+            "top": 100
+          }
+        ]
+      },
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 110,
+        "at": 20,
+        "rows": [
+          {
+            "id": 1,
+            "top": 90
+          }
+        ]
+      },
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 120,
+        "at": 70,
+        "rows": [
+          {
+            "id": 1,
+            "top": 80
+          }
+        ]
+      }
+    ],
+    "input": [
+      {
+        "type": "wheel",
+        "trusted": true,
+        "at": 1,
+        "deltaY": 10,
+        "deltaMode": 0
+      },
+      {
+        "type": "wheel",
+        "trusted": true,
+        "at": 35,
+        "deltaY": -10,
+        "deltaMode": 0
+      }
+    ],
+    "scrollWrites": [
+      {
+        "api": "scrollTop",
+        "at": 30
+      }
+    ],
+    "droppedImages": 0,
+    "droppedFrames": 0,
+    "errors": []
+  },
+  "missing-previous.transcript-layout.json": {
+    "timeOrigin": 0,
+    "images": [
+      {
+        "file": "frame-0000.jpg",
+        "timestamp": 0.01
+      }
+    ],
+    "frames": [
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 100,
+        "at": 0,
+        "rows": [
+          {
+            "id": 1,
+            "top": 100
+          }
+        ]
+      },
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 110,
+        "at": 20,
+        "rows": [
+          {
+            "id": 1,
+            "top": 90
+          }
+        ]
+      },
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 120,
+        "at": 70,
+        "rows": [
+          {
+            "id": 1,
+            "top": 80
+          }
+        ]
+      }
+    ],
+    "input": [
+      {
+        "type": "wheel",
+        "trusted": true,
+        "at": 1,
+        "deltaY": 10,
+        "deltaMode": 0
+      },
+      {
+        "type": "wheel",
+        "trusted": true,
+        "at": 35,
+        "deltaY": -10,
+        "deltaMode": 0
+      }
+    ],
+    "scrollWrites": [
+      {
+        "api": "scrollTop",
+        "at": 30
+      }
+    ],
+    "droppedImages": 0,
+    "droppedFrames": 0,
+    "errors": [],
+    "paintProbe": {
+      "version": 1,
+      "width": 1440,
+      "height": 1000,
+      "top": 24,
+      "bottom": 824,
+      "left": 12,
+      "bits": 18,
+      "stripWidth": 6,
+      "quantum": 4
+    },
+    "samples": [
+      {
+        "committed": true,
+        "scrollTop": 100,
+        "scrollHeight": 20000,
+        "viewport": {
+          "left": 0,
+          "top": 24,
+          "right": 1400.5,
+          "bottom": 824
+        },
+        "ancestors": [],
+        "modelOrigin": 0,
+        "rangeModel": {
+          "first": {
+            "start": 120,
+            "index": 0
+          },
+          "last": {
+            "end": 170,
+            "index": 0
+          }
+        },
+        "rows": [
+          {
+            "key": "synthetic-row",
+            "index": 0,
+            "left": 200,
+            "top": 120,
+            "width": 500,
+            "height": 50,
+            "model": {
+              "start": 120,
+              "end": 170,
+              "size": 50
+            },
+            "style": {
+              "display": "block",
+              "visibility": "visible",
+              "opacity": "1",
+              "clip": "auto",
+              "clipPath": "none"
+            },
+            "textRects": [
+              [
+                200,
+                120,
+                300,
+                20
+              ]
+            ]
+          }
+        ],
+        "id": 2,
+        "at": 2,
+        "markerPublishedAt": 2.5
+      },
+      {
+        "committed": true,
+        "scrollTop": 100,
+        "scrollHeight": 20000,
+        "viewport": {
+          "left": 0,
+          "top": 24,
+          "right": 1400.5,
+          "bottom": 824
+        },
+        "ancestors": [],
+        "modelOrigin": 0,
+        "rangeModel": {
+          "first": {
+            "start": 120,
+            "index": 0
+          },
+          "last": {
+            "end": 170,
+            "index": 0
+          }
+        },
+        "rows": [
+          {
+            "key": "synthetic-row",
+            "index": 0,
+            "left": 200,
+            "top": 120,
+            "width": 500,
+            "height": 50,
+            "model": {
+              "start": 120,
+              "end": 170,
+              "size": 50
+            },
+            "style": {
+              "display": "block",
+              "visibility": "visible",
+              "opacity": "1",
+              "clip": "auto",
+              "clipPath": "none"
+            },
+            "textRects": [
+              [
+                200,
+                120,
+                300,
+                20
+              ]
+            ]
+          }
+        ],
+        "id": 3,
+        "at": 3,
+        "markerPublishedAt": 3.5
+      }
+    ],
+    "paintCalibrations": [
+      {
+        "file": "calibration-0.jpg",
+        "before": {
+          "scrollTop": 0,
+          "scrollHeight": 20000,
+          "stable": true
+        },
+        "after": {
+          "scrollTop": 0,
+          "scrollHeight": 20000
+        }
+      },
+      {
+        "file": "calibration-8191.jpg",
+        "before": {
+          "scrollTop": 8191,
+          "scrollHeight": 20000,
+          "stable": true
+        },
+        "after": {
+          "scrollTop": 8191,
+          "scrollHeight": 20000
+        }
+      },
+      {
+        "file": "calibration-13979.jpg",
+        "before": {
+          "scrollTop": 13979,
+          "scrollHeight": 20000,
+          "stable": true
+        },
+        "after": {
+          "scrollTop": 13979,
+          "scrollHeight": 20000
+        }
+      }
+    ]
+  },
+  "pair-0.transcript-layout.json": {
+    "timeOrigin": 0,
+    "images": [
+      {
+        "file": "frame-0000.jpg",
+        "timestamp": 0.01
+      },
+      {
+        "file": "frame-0001.jpg",
+        "timestamp": 0.02
+      },
+      {
+        "file": "frame-0002.jpg",
+        "timestamp": 0.03
+      }
+    ],
+    "frames": [
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 100,
+        "at": 0,
+        "rows": [
+          {
+            "id": 1,
+            "top": 100
+          }
+        ]
+      },
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 110,
+        "at": 20,
+        "rows": [
+          {
+            "id": 1,
+            "top": 90
+          }
+        ]
+      },
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 120,
+        "at": 70,
+        "rows": [
+          {
+            "id": 1,
+            "top": 80
+          }
+        ]
+      }
+    ],
+    "input": [
+      {
+        "type": "wheel",
+        "trusted": true,
+        "at": 1,
+        "deltaY": 10,
+        "deltaMode": 0
+      },
+      {
+        "type": "wheel",
+        "trusted": true,
+        "at": 35,
+        "deltaY": -10,
+        "deltaMode": 0
+      }
+    ],
+    "scrollWrites": [
+      {
+        "api": "scrollTop",
+        "at": 30
+      }
+    ],
+    "droppedImages": 0,
+    "droppedFrames": 0,
+    "errors": []
+  },
+  "pair-1.transcript-layout.json": {
+    "timeOrigin": 0,
+    "images": [
+      {
+        "file": "frame-0000.jpg",
+        "timestamp": 0.01
+      },
+      {
+        "file": "frame-0001.jpg",
+        "timestamp": 0.02
+      },
+      {
+        "file": "frame-0002.jpg",
+        "timestamp": 0.03
+      }
+    ],
+    "frames": [
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 100,
+        "at": 0,
+        "rows": [
+          {
+            "id": 1,
+            "top": 100
+          }
+        ]
+      },
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 110,
+        "at": 20,
+        "rows": [
+          {
+            "id": 1,
+            "top": 90
+          }
+        ]
+      },
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 120,
+        "at": 70,
+        "rows": [
+          {
+            "id": 1,
+            "top": 80
+          }
+        ]
+      }
+    ],
+    "input": [
+      {
+        "type": "wheel",
+        "trusted": true,
+        "at": 1,
+        "deltaY": 10,
+        "deltaMode": 0
+      },
+      {
+        "type": "wheel",
+        "trusted": true,
+        "at": 35,
+        "deltaY": -10,
+        "deltaMode": 0
+      }
+    ],
+    "scrollWrites": [
+      {
+        "api": "scrollTop",
+        "at": 30
+      }
+    ],
+    "droppedImages": 0,
+    "droppedFrames": 0,
+    "errors": []
+  },
+  "pair-2.transcript-layout.json": {
+    "timeOrigin": 0,
+    "images": [
+      {
+        "file": "frame-0000.jpg",
+        "timestamp": 0.01
+      }
+    ],
+    "frames": [
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 100,
+        "at": 0,
+        "rows": [
+          {
+            "id": 1,
+            "top": 100
+          }
+        ]
+      },
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 110,
+        "at": 20,
+        "rows": [
+          {
+            "id": 1,
+            "top": 90
+          }
+        ]
+      },
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 120,
+        "at": 70,
+        "rows": [
+          {
+            "id": 1,
+            "top": 80
+          }
+        ]
+      }
+    ],
+    "input": [
+      {
+        "type": "wheel",
+        "trusted": true,
+        "at": 1,
+        "deltaY": 10,
+        "deltaMode": 0
+      },
+      {
+        "type": "wheel",
+        "trusted": true,
+        "at": 35,
+        "deltaY": -10,
+        "deltaMode": 0
+      }
+    ],
+    "scrollWrites": [
+      {
+        "api": "scrollTop",
+        "at": 30
+      }
+    ],
+    "droppedImages": 0,
+    "droppedFrames": 0,
+    "errors": []
+  },
+  "partial-text.transcript-layout.json": {
+    "timeOrigin": 0,
+    "images": [
+      {
+        "file": "frame-0000.jpg",
+        "timestamp": 0.01
+      }
+    ],
+    "frames": [
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 100,
+        "at": 0,
+        "rows": [
+          {
+            "id": 1,
+            "top": 100
+          }
+        ]
+      },
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 110,
+        "at": 20,
+        "rows": [
+          {
+            "id": 1,
+            "top": 90
+          }
+        ]
+      },
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 120,
+        "at": 70,
+        "rows": [
+          {
+            "id": 1,
+            "top": 80
+          }
+        ]
+      }
+    ],
+    "input": [
+      {
+        "type": "wheel",
+        "trusted": true,
+        "at": 1,
+        "deltaY": 10,
+        "deltaMode": 0
+      },
+      {
+        "type": "wheel",
+        "trusted": true,
+        "at": 35,
+        "deltaY": -10,
+        "deltaMode": 0
+      }
+    ],
+    "scrollWrites": [
+      {
+        "api": "scrollTop",
+        "at": 30
+      }
+    ],
+    "droppedImages": 0,
+    "droppedFrames": 0,
+    "errors": [],
+    "paintProbe": {
+      "version": 1,
+      "width": 1440,
+      "height": 1000,
+      "top": 24,
+      "bottom": 824,
+      "left": 12,
+      "bits": 18,
+      "stripWidth": 6,
+      "quantum": 4
+    },
+    "samples": [
+      {
+        "committed": true,
+        "scrollTop": 100,
+        "scrollHeight": 20000,
+        "viewport": {
+          "left": 0,
+          "top": 24,
+          "right": 1400.5,
+          "bottom": 824
+        },
+        "ancestors": [],
+        "modelOrigin": 0,
+        "rangeModel": {
+          "first": {
+            "start": 120,
+            "index": 0
+          },
+          "last": {
+            "end": 170,
+            "index": 0
+          }
+        },
+        "rows": [
+          {
+            "key": "synthetic-row",
+            "index": 0,
+            "left": 200,
+            "top": 120,
+            "width": 500,
+            "height": 50,
+            "model": {
+              "start": 120,
+              "end": 170,
+              "size": 50
+            },
+            "style": {
+              "display": "block",
+              "visibility": "visible",
+              "opacity": "1",
+              "clip": "auto",
+              "clipPath": "none"
+            },
+            "textRects": [
+              [
+                200,
+                120,
+                20,
+                10
+              ]
+            ]
+          }
+        ],
+        "id": 1,
+        "at": 1,
+        "markerPublishedAt": 1.5
+      },
+      {
+        "committed": true,
+        "scrollTop": 100,
+        "scrollHeight": 20000,
+        "viewport": {
+          "left": 0,
+          "top": 24,
+          "right": 1400.5,
+          "bottom": 824
+        },
+        "ancestors": [],
+        "modelOrigin": 0,
+        "rangeModel": {
+          "first": {
+            "start": 120,
+            "index": 0
+          },
+          "last": {
+            "end": 170,
+            "index": 0
+          }
+        },
+        "rows": [
+          {
+            "key": "synthetic-row",
+            "index": 0,
+            "left": 200,
+            "top": 120,
+            "width": 500,
+            "height": 50,
+            "model": {
+              "start": 120,
+              "end": 170,
+              "size": 50
+            },
+            "style": {
+              "display": "block",
+              "visibility": "visible",
+              "opacity": "1",
+              "clip": "auto",
+              "clipPath": "none"
+            },
+            "textRects": [
+              [
+                200,
+                120,
+                20,
+                10
+              ]
+            ]
+          }
+        ],
+        "id": 2,
+        "at": 2,
+        "markerPublishedAt": 2.5
+      },
+      {
+        "committed": true,
+        "scrollTop": 100,
+        "scrollHeight": 20000,
+        "viewport": {
+          "left": 0,
+          "top": 24,
+          "right": 1400.5,
+          "bottom": 824
+        },
+        "ancestors": [],
+        "modelOrigin": 0,
+        "rangeModel": {
+          "first": {
+            "start": 120,
+            "index": 0
+          },
+          "last": {
+            "end": 170,
+            "index": 0
+          }
+        },
+        "rows": [
+          {
+            "key": "synthetic-row",
+            "index": 0,
+            "left": 200,
+            "top": 120,
+            "width": 500,
+            "height": 50,
+            "model": {
+              "start": 120,
+              "end": 170,
+              "size": 50
+            },
+            "style": {
+              "display": "block",
+              "visibility": "visible",
+              "opacity": "1",
+              "clip": "auto",
+              "clipPath": "none"
+            },
+            "textRects": [
+              [
+                200,
+                120,
+                20,
+                10
+              ]
+            ]
+          }
+        ],
+        "id": 3,
+        "at": 3,
+        "markerPublishedAt": 3.5
+      }
+    ],
+    "paintCalibrations": [
+      {
+        "file": "calibration-0.jpg",
+        "before": {
+          "scrollTop": 0,
+          "scrollHeight": 20000,
+          "stable": true
+        },
+        "after": {
+          "scrollTop": 0,
+          "scrollHeight": 20000
+        }
+      },
+      {
+        "file": "calibration-8191.jpg",
+        "before": {
+          "scrollTop": 8191,
+          "scrollHeight": 20000,
+          "stable": true
+        },
+        "after": {
+          "scrollTop": 8191,
+          "scrollHeight": 20000
+        }
+      },
+      {
+        "file": "calibration-13979.jpg",
+        "before": {
+          "scrollTop": 13979,
+          "scrollHeight": 20000,
+          "stable": true
+        },
+        "after": {
+          "scrollTop": 13979,
+          "scrollHeight": 20000
+        }
+      }
+    ]
+  },
+  "pixels-scroll.transcript-layout.json": {
+    "timeOrigin": 0,
+    "images": [
+      {
+        "file": "frame-0000.jpg",
+        "timestamp": 0.01
+      },
+      {
+        "file": "frame-0001.jpg",
+        "timestamp": 0.02
+      },
+      {
+        "file": "frame-0002.jpg",
+        "timestamp": 0.03
+      },
+      {
+        "file": "frame-0003.jpg",
+        "timestamp": 0.04
+      },
+      {
+        "file": "frame-0004.jpg",
+        "timestamp": 0.05
+      },
+      {
+        "file": "frame-0005.jpg",
+        "timestamp": 0.06
+      }
+    ],
+    "frames": [
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 980,
+        "scrollTop": 100,
+        "at": 0,
+        "rows": [
+          {
+            "id": 1,
+            "top": 100
+          }
+        ]
+      },
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 980,
+        "scrollTop": 110,
+        "at": 20,
+        "rows": [
+          {
+            "id": 1,
+            "top": 90
+          }
+        ]
+      },
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 980,
+        "scrollTop": 120,
+        "at": 70,
+        "rows": [
+          {
+            "id": 1,
+            "top": 80
+          }
+        ]
+      }
+    ],
+    "input": [
+      {
+        "type": "wheel",
+        "trusted": true,
+        "at": 1,
+        "deltaY": 10,
+        "deltaMode": 0
+      },
+      {
+        "type": "wheel",
+        "trusted": true,
+        "at": 35,
+        "deltaY": -10,
+        "deltaMode": 0
+      }
+    ],
+    "scrollWrites": [
+      {
+        "api": "scrollTop",
+        "at": 30
+      }
+    ],
+    "droppedImages": 0,
+    "droppedFrames": 0,
+    "errors": []
+  },
+  "shifted-model.transcript-layout.json": {
+    "timeOrigin": 0,
+    "images": [
+      {
+        "file": "frame-0000.jpg",
+        "timestamp": 0.01
+      }
+    ],
+    "frames": [
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 100,
+        "at": 0,
+        "rows": [
+          {
+            "id": 1,
+            "top": 100
+          }
+        ]
+      },
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 110,
+        "at": 20,
+        "rows": [
+          {
+            "id": 1,
+            "top": 90
+          }
+        ]
+      },
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 120,
+        "at": 70,
+        "rows": [
+          {
+            "id": 1,
+            "top": 80
+          }
+        ]
+      }
+    ],
+    "input": [
+      {
+        "type": "wheel",
+        "trusted": true,
+        "at": 1,
+        "deltaY": 10,
+        "deltaMode": 0
+      },
+      {
+        "type": "wheel",
+        "trusted": true,
+        "at": 35,
+        "deltaY": -10,
+        "deltaMode": 0
+      }
+    ],
+    "scrollWrites": [
+      {
+        "api": "scrollTop",
+        "at": 30
+      }
+    ],
+    "droppedImages": 0,
+    "droppedFrames": 0,
+    "errors": [],
+    "paintProbe": {
+      "version": 1,
+      "width": 1440,
+      "height": 1000,
+      "top": 24,
+      "bottom": 824,
+      "left": 12,
+      "bits": 18,
+      "stripWidth": 6,
+      "quantum": 4
+    },
+    "samples": [
+      {
+        "committed": true,
+        "scrollTop": 100,
+        "scrollHeight": 20000,
+        "viewport": {
+          "left": 0,
+          "top": 24,
+          "right": 1400.5,
+          "bottom": 824
+        },
+        "ancestors": [],
+        "modelOrigin": 0,
+        "rangeModel": {
+          "first": {
+            "start": 120,
+            "index": 0
+          },
+          "last": {
+            "end": 170,
+            "index": 0
+          }
+        },
+        "rows": [
+          {
+            "key": "synthetic-row",
+            "index": 0,
+            "left": 200,
+            "top": 5000,
+            "width": 500,
+            "height": 50,
+            "model": {
+              "start": 120,
+              "end": 170,
+              "size": 50
+            },
+            "style": {
+              "display": "block",
+              "visibility": "visible",
+              "opacity": "1",
+              "clip": "auto",
+              "clipPath": "none"
+            },
+            "textRects": []
+          }
+        ],
+        "id": 1,
+        "at": 1,
+        "markerPublishedAt": 1.5
+      },
+      {
+        "committed": true,
+        "scrollTop": 100,
+        "scrollHeight": 20000,
+        "viewport": {
+          "left": 0,
+          "top": 24,
+          "right": 1400.5,
+          "bottom": 824
+        },
+        "ancestors": [],
+        "modelOrigin": 0,
+        "rangeModel": {
+          "first": {
+            "start": 120,
+            "index": 0
+          },
+          "last": {
+            "end": 170,
+            "index": 0
+          }
+        },
+        "rows": [
+          {
+            "key": "synthetic-row",
+            "index": 0,
+            "left": 200,
+            "top": 5000,
+            "width": 500,
+            "height": 50,
+            "model": {
+              "start": 120,
+              "end": 170,
+              "size": 50
+            },
+            "style": {
+              "display": "block",
+              "visibility": "visible",
+              "opacity": "1",
+              "clip": "auto",
+              "clipPath": "none"
+            },
+            "textRects": []
+          }
+        ],
+        "id": 2,
+        "at": 2,
+        "markerPublishedAt": 2.5
+      },
+      {
+        "committed": true,
+        "scrollTop": 100,
+        "scrollHeight": 20000,
+        "viewport": {
+          "left": 0,
+          "top": 24,
+          "right": 1400.5,
+          "bottom": 824
+        },
+        "ancestors": [],
+        "modelOrigin": 0,
+        "rangeModel": {
+          "first": {
+            "start": 120,
+            "index": 0
+          },
+          "last": {
+            "end": 170,
+            "index": 0
+          }
+        },
+        "rows": [
+          {
+            "key": "synthetic-row",
+            "index": 0,
+            "left": 200,
+            "top": 5000,
+            "width": 500,
+            "height": 50,
+            "model": {
+              "start": 120,
+              "end": 170,
+              "size": 50
+            },
+            "style": {
+              "display": "block",
+              "visibility": "visible",
+              "opacity": "1",
+              "clip": "auto",
+              "clipPath": "none"
+            },
+            "textRects": []
+          }
+        ],
+        "id": 3,
+        "at": 3,
+        "markerPublishedAt": 3.5
+      }
+    ],
+    "paintCalibrations": [
+      {
+        "file": "calibration-0.jpg",
+        "before": {
+          "scrollTop": 0,
+          "scrollHeight": 20000,
+          "stable": true
+        },
+        "after": {
+          "scrollTop": 0,
+          "scrollHeight": 20000
+        }
+      },
+      {
+        "file": "calibration-8191.jpg",
+        "before": {
+          "scrollTop": 8191,
+          "scrollHeight": 20000,
+          "stable": true
+        },
+        "after": {
+          "scrollTop": 8191,
+          "scrollHeight": 20000
+        }
+      },
+      {
+        "file": "calibration-13979.jpg",
+        "before": {
+          "scrollTop": 13979,
+          "scrollHeight": 20000,
+          "stable": true
+        },
+        "after": {
+          "scrollTop": 13979,
+          "scrollHeight": 20000
+        }
+      }
+    ]
+  },
+  "sticky-c.transcript-layout.json": {
+    "timeOrigin": 0,
+    "images": [
+      {
+        "file": "frame-0000.jpg",
+        "timestamp": 0.01
+      }
+    ],
+    "frames": [
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 100,
+        "at": 0,
+        "rows": [
+          {
+            "id": 1,
+            "top": 100
+          }
+        ]
+      },
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 110,
+        "at": 20,
+        "rows": [
+          {
+            "id": 1,
+            "top": 90
+          }
+        ]
+      },
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 120,
+        "at": 70,
+        "rows": [
+          {
+            "id": 1,
+            "top": 80
+          }
+        ]
+      }
+    ],
+    "input": [
+      {
+        "type": "wheel",
+        "trusted": true,
+        "at": 1,
+        "deltaY": 10,
+        "deltaMode": 0
+      },
+      {
+        "type": "wheel",
+        "trusted": true,
+        "at": 35,
+        "deltaY": -10,
+        "deltaMode": 0
+      }
+    ],
+    "scrollWrites": [
+      {
+        "api": "scrollTop",
+        "at": 30
+      }
+    ],
+    "droppedImages": 0,
+    "droppedFrames": 0,
+    "errors": [],
+    "paintProbe": {
+      "version": 1,
+      "width": 1440,
+      "height": 1000,
+      "top": 24,
+      "bottom": 824,
+      "left": 12,
+      "bits": 18,
+      "stripWidth": 6,
+      "quantum": 4
+    },
+    "samples": [
+      {
+        "committed": true,
+        "scrollTop": 100,
+        "scrollHeight": 20000,
+        "viewport": {
+          "left": 0,
+          "top": 24,
+          "right": 1400.5,
+          "bottom": 824
+        },
+        "ancestors": [],
+        "modelOrigin": 0,
+        "rangeModel": {
+          "first": {
+            "start": 120,
+            "index": 0
+          },
+          "last": {
+            "end": 170,
+            "index": 0
+          }
+        },
+        "rows": [
+          {
+            "key": "synthetic-row",
+            "index": 0,
+            "left": 200,
+            "top": 120,
+            "width": 500,
+            "height": 50,
+            "model": {
+              "start": 120,
+              "end": 170,
+              "size": 50
+            },
+            "style": {
+              "display": "block",
+              "visibility": "visible",
+              "opacity": "1",
+              "clip": "auto",
+              "clipPath": "none"
+            },
+            "textRects": [
+              [
+                200,
+                120,
+                300,
+                20
+              ]
+            ]
+          }
+        ],
+        "id": 1,
+        "at": 1,
+        "markerPublishedAt": 1.5,
+        "sticky": {
+          "top": 0,
+          "height": 3000,
+          "viewTop": 0,
+          "viewBottom": 800,
+          "insetTop": 0,
+          "insetBottom": -2000,
+          "shift": 100
+        },
+        "clip": {
+          "top": 0,
+          "bottom": 20000,
+          "margin": 0
+        }
+      },
+      {
+        "committed": true,
+        "scrollTop": 100,
+        "scrollHeight": 20000,
+        "viewport": {
+          "left": 0,
+          "top": 24,
+          "right": 1400.5,
+          "bottom": 824
+        },
+        "ancestors": [],
+        "modelOrigin": 0,
+        "rangeModel": {
+          "first": {
+            "start": 120,
+            "index": 0
+          },
+          "last": {
+            "end": 170,
+            "index": 0
+          }
+        },
+        "rows": [
+          {
+            "key": "synthetic-row",
+            "index": 0,
+            "left": 200,
+            "top": 120,
+            "width": 500,
+            "height": 50,
+            "model": {
+              "start": 120,
+              "end": 170,
+              "size": 50
+            },
+            "style": {
+              "display": "block",
+              "visibility": "visible",
+              "opacity": "1",
+              "clip": "auto",
+              "clipPath": "none"
+            },
+            "textRects": [
+              [
+                200,
+                120,
+                300,
+                20
+              ]
+            ]
+          }
+        ],
+        "id": 2,
+        "at": 2,
+        "markerPublishedAt": 2.5,
+        "sticky": {
+          "top": 0,
+          "height": 3000,
+          "viewTop": 0,
+          "viewBottom": 800,
+          "insetTop": 0,
+          "insetBottom": -2000,
+          "shift": 100
+        },
+        "clip": {
+          "top": 0,
+          "bottom": 20000,
+          "margin": 0
+        }
+      },
+      {
+        "committed": true,
+        "scrollTop": 100,
+        "scrollHeight": 20000,
+        "viewport": {
+          "left": 0,
+          "top": 24,
+          "right": 1400.5,
+          "bottom": 824
+        },
+        "ancestors": [],
+        "modelOrigin": 0,
+        "rangeModel": {
+          "first": {
+            "start": 120,
+            "index": 0
+          },
+          "last": {
+            "end": 170,
+            "index": 0
+          }
+        },
+        "rows": [
+          {
+            "key": "synthetic-row",
+            "index": 0,
+            "left": 200,
+            "top": 120,
+            "width": 500,
+            "height": 50,
+            "model": {
+              "start": 120,
+              "end": 170,
+              "size": 50
+            },
+            "style": {
+              "display": "block",
+              "visibility": "visible",
+              "opacity": "1",
+              "clip": "auto",
+              "clipPath": "none"
+            },
+            "textRects": [
+              [
+                200,
+                120,
+                300,
+                20
+              ]
+            ]
+          }
+        ],
+        "id": 3,
+        "at": 3,
+        "markerPublishedAt": 3.5,
+        "sticky": {
+          "top": 0,
+          "height": 3000,
+          "viewTop": 0,
+          "viewBottom": 800,
+          "insetTop": 0,
+          "insetBottom": -2000,
+          "shift": 100
+        },
+        "clip": {
+          "top": 0,
+          "bottom": 20000,
+          "margin": 0
+        }
+      }
+    ],
+    "paintCalibrations": [
+      {
+        "file": "calibration-0.jpg",
+        "before": {
+          "scrollTop": 0,
+          "scrollHeight": 20000,
+          "stable": true
+        },
+        "after": {
+          "scrollTop": 0,
+          "scrollHeight": 20000
+        }
+      },
+      {
+        "file": "calibration-8191.jpg",
+        "before": {
+          "scrollTop": 8191,
+          "scrollHeight": 20000,
+          "stable": true
+        },
+        "after": {
+          "scrollTop": 8191,
+          "scrollHeight": 20000
+        }
+      },
+      {
+        "file": "calibration-13979.jpg",
+        "before": {
+          "scrollTop": 13979,
+          "scrollHeight": 20000,
+          "stable": true
+        },
+        "after": {
+          "scrollTop": 13979,
+          "scrollHeight": 20000
+        }
+      }
+    ]
+  },
+  "sticky-clipped.transcript-layout.json": {
+    "timeOrigin": 0,
+    "images": [
+      {
+        "file": "frame-0000.jpg",
+        "timestamp": 0.01
+      }
+    ],
+    "frames": [
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 100,
+        "at": 0,
+        "rows": [
+          {
+            "id": 1,
+            "top": 100
+          }
+        ]
+      },
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 110,
+        "at": 20,
+        "rows": [
+          {
+            "id": 1,
+            "top": 90
+          }
+        ]
+      },
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 120,
+        "at": 70,
+        "rows": [
+          {
+            "id": 1,
+            "top": 80
+          }
+        ]
+      }
+    ],
+    "input": [
+      {
+        "type": "wheel",
+        "trusted": true,
+        "at": 1,
+        "deltaY": 10,
+        "deltaMode": 0
+      },
+      {
+        "type": "wheel",
+        "trusted": true,
+        "at": 35,
+        "deltaY": -10,
+        "deltaMode": 0
+      }
+    ],
+    "scrollWrites": [
+      {
+        "api": "scrollTop",
+        "at": 30
+      }
+    ],
+    "droppedImages": 0,
+    "droppedFrames": 0,
+    "errors": [],
+    "paintProbe": {
+      "version": 1,
+      "width": 1440,
+      "height": 1000,
+      "top": 24,
+      "bottom": 824,
+      "left": 12,
+      "bits": 18,
+      "stripWidth": 6,
+      "quantum": 4
+    },
+    "samples": [
+      {
+        "committed": true,
+        "scrollTop": 100,
+        "scrollHeight": 20000,
+        "viewport": {
+          "left": 0,
+          "top": 24,
+          "right": 1400.5,
+          "bottom": 824
+        },
+        "ancestors": [],
+        "modelOrigin": 0,
+        "rangeModel": {
+          "first": {
+            "start": 120,
+            "index": 0
+          },
+          "last": {
+            "end": 170,
+            "index": 0
+          }
+        },
+        "rows": [
+          {
+            "key": "synthetic-row",
+            "index": 0,
+            "left": 200,
+            "top": 120,
+            "width": 500,
+            "height": 50,
+            "model": {
+              "start": 120,
+              "end": 170,
+              "size": 50
+            },
+            "style": {
+              "display": "block",
+              "visibility": "visible",
+              "opacity": "1",
+              "clip": "auto",
+              "clipPath": "none"
+            },
+            "textRects": [
+              [
+                200,
+                120,
+                300,
+                20
+              ]
+            ]
+          }
+        ],
+        "id": 1,
+        "at": 1,
+        "markerPublishedAt": 1.5,
+        "sticky": {
+          "top": 0,
+          "height": 3000,
+          "viewTop": 0,
+          "viewBottom": 800,
+          "insetTop": 0,
+          "insetBottom": -2000,
+          "shift": 100
+        },
+        "clip": {
+          "top": 150,
+          "bottom": 20000,
+          "margin": 0
+        }
+      },
+      {
+        "committed": true,
+        "scrollTop": 100,
+        "scrollHeight": 20000,
+        "viewport": {
+          "left": 0,
+          "top": 24,
+          "right": 1400.5,
+          "bottom": 824
+        },
+        "ancestors": [],
+        "modelOrigin": 0,
+        "rangeModel": {
+          "first": {
+            "start": 120,
+            "index": 0
+          },
+          "last": {
+            "end": 170,
+            "index": 0
+          }
+        },
+        "rows": [
+          {
+            "key": "synthetic-row",
+            "index": 0,
+            "left": 200,
+            "top": 120,
+            "width": 500,
+            "height": 50,
+            "model": {
+              "start": 120,
+              "end": 170,
+              "size": 50
+            },
+            "style": {
+              "display": "block",
+              "visibility": "visible",
+              "opacity": "1",
+              "clip": "auto",
+              "clipPath": "none"
+            },
+            "textRects": [
+              [
+                200,
+                120,
+                300,
+                20
+              ]
+            ]
+          }
+        ],
+        "id": 2,
+        "at": 2,
+        "markerPublishedAt": 2.5,
+        "sticky": {
+          "top": 0,
+          "height": 3000,
+          "viewTop": 0,
+          "viewBottom": 800,
+          "insetTop": 0,
+          "insetBottom": -2000,
+          "shift": 100
+        },
+        "clip": {
+          "top": 150,
+          "bottom": 20000,
+          "margin": 0
+        }
+      },
+      {
+        "committed": true,
+        "scrollTop": 100,
+        "scrollHeight": 20000,
+        "viewport": {
+          "left": 0,
+          "top": 24,
+          "right": 1400.5,
+          "bottom": 824
+        },
+        "ancestors": [],
+        "modelOrigin": 0,
+        "rangeModel": {
+          "first": {
+            "start": 120,
+            "index": 0
+          },
+          "last": {
+            "end": 170,
+            "index": 0
+          }
+        },
+        "rows": [
+          {
+            "key": "synthetic-row",
+            "index": 0,
+            "left": 200,
+            "top": 120,
+            "width": 500,
+            "height": 50,
+            "model": {
+              "start": 120,
+              "end": 170,
+              "size": 50
+            },
+            "style": {
+              "display": "block",
+              "visibility": "visible",
+              "opacity": "1",
+              "clip": "auto",
+              "clipPath": "none"
+            },
+            "textRects": [
+              [
+                200,
+                120,
+                300,
+                20
+              ]
+            ]
+          }
+        ],
+        "id": 3,
+        "at": 3,
+        "markerPublishedAt": 3.5,
+        "sticky": {
+          "top": 0,
+          "height": 3000,
+          "viewTop": 0,
+          "viewBottom": 800,
+          "insetTop": 0,
+          "insetBottom": -2000,
+          "shift": 100
+        },
+        "clip": {
+          "top": 150,
+          "bottom": 20000,
+          "margin": 0
+        }
+      }
+    ],
+    "paintCalibrations": [
+      {
+        "file": "calibration-0.jpg",
+        "before": {
+          "scrollTop": 0,
+          "scrollHeight": 20000,
+          "stable": true
+        },
+        "after": {
+          "scrollTop": 0,
+          "scrollHeight": 20000
+        }
+      },
+      {
+        "file": "calibration-8191.jpg",
+        "before": {
+          "scrollTop": 8191,
+          "scrollHeight": 20000,
+          "stable": true
+        },
+        "after": {
+          "scrollTop": 8191,
+          "scrollHeight": 20000
+        }
+      },
+      {
+        "file": "calibration-13979.jpg",
+        "before": {
+          "scrollTop": 13979,
+          "scrollHeight": 20000,
+          "stable": true
+        },
+        "after": {
+          "scrollTop": 13979,
+          "scrollHeight": 20000
+        }
+      }
+    ]
+  },
+  "sticky-missing-clip.transcript-layout.json": {
+    "timeOrigin": 0,
+    "images": [
+      {
+        "file": "frame-0000.jpg",
+        "timestamp": 0.01
+      }
+    ],
+    "frames": [
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 100,
+        "at": 0,
+        "rows": [
+          {
+            "id": 1,
+            "top": 100
+          }
+        ]
+      },
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 110,
+        "at": 20,
+        "rows": [
+          {
+            "id": 1,
+            "top": 90
+          }
+        ]
+      },
+      {
+        "viewportLeft": 0,
+        "viewportTop": 24,
+        "viewportRight": 1400.5,
+        "viewportBottom": 824,
+        "scrollTop": 120,
+        "at": 70,
+        "rows": [
+          {
+            "id": 1,
+            "top": 80
+          }
+        ]
+      }
+    ],
+    "input": [
+      {
+        "type": "wheel",
+        "trusted": true,
+        "at": 1,
+        "deltaY": 10,
+        "deltaMode": 0
+      },
+      {
+        "type": "wheel",
+        "trusted": true,
+        "at": 35,
+        "deltaY": -10,
+        "deltaMode": 0
+      }
+    ],
+    "scrollWrites": [
+      {
+        "api": "scrollTop",
+        "at": 30
+      }
+    ],
+    "droppedImages": 0,
+    "droppedFrames": 0,
+    "errors": [],
+    "paintProbe": {
+      "version": 1,
+      "width": 1440,
+      "height": 1000,
+      "top": 24,
+      "bottom": 824,
+      "left": 12,
+      "bits": 18,
+      "stripWidth": 6,
+      "quantum": 4
+    },
+    "samples": [
+      {
+        "committed": true,
+        "scrollTop": 100,
+        "scrollHeight": 20000,
+        "viewport": {
+          "left": 0,
+          "top": 24,
+          "right": 1400.5,
+          "bottom": 824
+        },
+        "ancestors": [],
+        "modelOrigin": 0,
+        "rangeModel": {
+          "first": {
+            "start": 120,
+            "index": 0
+          },
+          "last": {
+            "end": 170,
+            "index": 0
+          }
+        },
+        "rows": [
+          {
+            "key": "synthetic-row",
+            "index": 0,
+            "left": 200,
+            "top": 120,
+            "width": 500,
+            "height": 50,
+            "model": {
+              "start": 120,
+              "end": 170,
+              "size": 50
+            },
+            "style": {
+              "display": "block",
+              "visibility": "visible",
+              "opacity": "1",
+              "clip": "auto",
+              "clipPath": "none"
+            },
+            "textRects": [
+              [
+                200,
+                120,
+                300,
+                20
+              ]
+            ]
+          }
+        ],
+        "id": 1,
+        "at": 1,
+        "markerPublishedAt": 1.5,
+        "sticky": {
+          "top": 0,
+          "height": 1000,
+          "viewTop": 0,
+          "viewBottom": 800,
+          "insetTop": -1000,
+          "insetBottom": -1000,
+          "shift": 0
+        }
+      },
+      {
+        "committed": true,
+        "scrollTop": 100,
+        "scrollHeight": 20000,
+        "viewport": {
+          "left": 0,
+          "top": 24,
+          "right": 1400.5,
+          "bottom": 824
+        },
+        "ancestors": [],
+        "modelOrigin": 0,
+        "rangeModel": {
+          "first": {
+            "start": 120,
+            "index": 0
+          },
+          "last": {
+            "end": 170,
+            "index": 0
+          }
+        },
+        "rows": [
+          {
+            "key": "synthetic-row",
+            "index": 0,
+            "left": 200,
+            "top": 120,
+            "width": 500,
+            "height": 50,
+            "model": {
+              "start": 120,
+              "end": 170,
+              "size": 50
+            },
+            "style": {
+              "display": "block",
+              "visibility": "visible",
+              "opacity": "1",
+              "clip": "auto",
+              "clipPath": "none"
+            },
+            "textRects": [
+              [
+                200,
+                120,
+                300,
+                20
+              ]
+            ]
+          }
+        ],
+        "id": 2,
+        "at": 2,
+        "markerPublishedAt": 2.5,
+        "sticky": {
+          "top": 0,
+          "height": 1000,
+          "viewTop": 0,
+          "viewBottom": 800,
+          "insetTop": -1000,
+          "insetBottom": -1000,
+          "shift": 0
+        }
+      },
+      {
+        "committed": true,
+        "scrollTop": 100,
+        "scrollHeight": 20000,
+        "viewport": {
+          "left": 0,
+          "top": 24,
+          "right": 1400.5,
+          "bottom": 824
+        },
+        "ancestors": [],
+        "modelOrigin": 0,
+        "rangeModel": {
+          "first": {
+            "start": 120,
+            "index": 0
+          },
+          "last": {
+            "end": 170,
+            "index": 0
+          }
+        },
+        "rows": [
+          {
+            "key": "synthetic-row",
+            "index": 0,
+            "left": 200,
+            "top": 120,
+            "width": 500,
+            "height": 50,
+            "model": {
+              "start": 120,
+              "end": 170,
+              "size": 50
+            },
+            "style": {
+              "display": "block",
+              "visibility": "visible",
+              "opacity": "1",
+              "clip": "auto",
+              "clipPath": "none"
+            },
+            "textRects": [
+              [
+                200,
+                120,
+                300,
+                20
+              ]
+            ]
+          }
+        ],
+        "id": 3,
+        "at": 3,
+        "markerPublishedAt": 3.5,
+        "sticky": {
+          "top": 0,
+          "height": 1000,
+          "viewTop": 0,
+          "viewBottom": 800,
+          "insetTop": -1000,
+          "insetBottom": -1000,
+          "shift": 0
+        }
+      }
+    ],
+    "paintCalibrations": [
+      {
+        "file": "calibration-0.jpg",
+        "before": {
+          "scrollTop": 0,
+          "scrollHeight": 20000,
+          "stable": true
+        },
+        "after": {
+          "scrollTop": 0,
+          "scrollHeight": 20000
+        }
+      },
+      {
+        "file": "calibration-8191.jpg",
+        "before": {
+          "scrollTop": 8191,
+          "scrollHeight": 20000,
+          "stable": true
+        },
+        "after": {
+          "scrollTop": 8191,
+          "scrollHeight": 20000
+        }
+      },
+      {
+        "file": "calibration-13979.jpg",
+        "before": {
+          "scrollTop": 13979,
+          "scrollHeight": 20000,
+          "stable": true
+        },
+        "after": {
+          "scrollTop": 13979,
+          "scrollHeight": 20000
+        }
+      }
+    ]
+  }
+}

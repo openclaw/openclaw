@@ -71,6 +71,7 @@ import {
   formatNoChangedTestTargetLines,
   isTestFileTarget,
   listFullExtensionVitestProjectConfigs,
+  listUnrunnableVitestConfigTargets,
   orderFullSuiteSpecsForParallelRun,
   parseTestProjectsArgs,
   resolveParallelFullSuiteConcurrency,
@@ -384,14 +385,24 @@ export async function runTestProjects(
     process.cwd(),
   );
   const unmatchedExplicitTargets = findUnmatchedExplicitTestTargets(args, process.cwd());
-  if (unmatchedExplicitTargets.length > 0) {
+  const unrunnableConfigs = listUnrunnableVitestConfigTargets(targetArgs, process.cwd());
+  if (unmatchedExplicitTargets.length > 0 || unrunnableConfigs.length > 0) {
     for (const unmatched of unmatchedExplicitTargets) {
       const suffix = unmatched.includePattern ? ` (tried: ${unmatched.includePattern})` : "";
       console.error(
         `[test] explicit test target matched no test files: ${unmatched.target}${suffix}`,
       );
     }
-    printTestSummary("failed", 1, performance.now() - suiteStartedAt);
+    for (const config of unrunnableConfigs) {
+      console.error(
+        `[test] ${config} cannot run through test-projects; no tests were started. If it is a standalone config, use \`node scripts/run-vitest.mjs ${nativeCommand === "list" ? "list" : "run"} --config <config>\` with the working directory, build and environment it needs.`,
+      );
+    }
+    printTestSummary(
+      "failed",
+      unmatchedExplicitTargets.length > 0 ? 1 : 0,
+      performance.now() - suiteStartedAt,
+    );
     process.exitCode = 1;
     return;
   }
@@ -443,7 +454,9 @@ export async function runTestProjects(
   );
 
   if (runSpecs.length === 0) {
-    printNoChangedTestTargets(changedTargetPlan?.skippedBroadFallbackPaths ?? []);
+    if (targetArgs.length === 0) {
+      printNoChangedTestTargets(changedTargetPlan?.skippedBroadFallbackPaths ?? []);
+    }
     const listingCode = await writeEmptyVitestListing(forwardedArgs, process.cwd());
     if (listingCode !== null) {
       process.exitCode = listingCode;
@@ -452,6 +465,14 @@ export async function runTestProjects(
         0,
         performance.now() - suiteStartedAt,
       );
+      return;
+    }
+    if (targetArgs.length > 0) {
+      const files = loadPatternListFromEnv("OPENCLAW_VITEST_INCLUDE_FILE", baseEnv);
+      const selection = files ? ` (files: ${files.join(", ") || "none"})` : "";
+      console.error(`[test] planned 0 test runs for ${targetArgs.join(", ")}${selection}`);
+      process.exitCode = 1;
+      printTestSummary("failed", 0, performance.now() - suiteStartedAt);
       return;
     }
     printTestSummary("skipped", 0, performance.now() - suiteStartedAt);

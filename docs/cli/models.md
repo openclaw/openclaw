@@ -24,7 +24,7 @@ openclaw models set-image <model-or-alias>
 openclaw models scan
 ```
 
-Bare `openclaw models` runs `openclaw models status`, with or without `--json`.
+`models [--json|--status-json|--status-plain] [--agent <id>]` runs `status`.
 
 `status`, `list`, and `auth` subcommands accept `--agent <id>`. Without it, status and list use `agents.defaults.systemAgent.agentId`, or the only configured agent. Commands that change credentials require `--agent <id>` when you have multiple agents.
 
@@ -82,6 +82,8 @@ Status does not show a chat session's model override. Use [`/model status`](/con
 A command failure also exits nonzero, and can return an error instead of the JSON status object. Check the exit code before you parse the output.
 
 #### Live checks
+
+Omit `--probe-provider` and `--probe-profile` to check all profiles. An empty value for either flag stops the command before it sends any requests.
 
 `--probe` refuses while a Gateway is running. Stop it first with `openclaw gateway stop`. To check one saved Anthropic OAuth account without stopping the Gateway:
 

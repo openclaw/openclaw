@@ -31,7 +31,7 @@ Operator scopes limit what a client can do after it signs in. Roles limit each p
 | `operator.questions`                                          | Listing, reading, answering, and resolving interactive questions.                                                                           | none                                                                   |
 | `operator.talk`                                               | Creating, steering, and closing Talk sessions without general Gateway write access.                                                         | none                                                                   |
 | `operator.talk.secrets`                                       | Reading Talk configuration, including secrets.                                                                                              | none                                                                   |
-| `operator.talk.context`                                       | Sending [session context](/nodes/talk/realtime-sessions#session-context-grant) to relay calls.                                              | none                                                                   |
+| `operator.talk.context`                                       | [Session context](/nodes/talk/realtime-sessions#session-context-grant) for relay calls.                                                     | none                                                                   |
 | `operator.session-share.read`, `operator.session-share.steer` | Restricted [Session Share](/plugins/session-share) device transports. Each must be the paired device's only scope and needs its own opt-in. | none                                                                   |
 
 When an agent tool needs a scope that the person's role lacks, the result names the tool and the Gateway log names the scope.
@@ -181,7 +181,7 @@ Set `accessPolicyPlugin` to a plugin that must confirm each person's current acc
 
 ### Live reload
 
-Changes to `gateway.roles` and `gateway.auth.identityScopes` apply without a restart, and affected clients reconnect. Work already running continues. Reduced access applies from the person's next message or run.
+Changes to `gateway.roles` and `gateway.auth.identityScopes` apply without restarting. Affected clients reconnect, and running work continues. Reduced access applies from the next message or run, except to [automations without roles](/automation/cron-jobs/how-it-works#who-a-job-runs-as).
 
 ### Other people's sessions
 

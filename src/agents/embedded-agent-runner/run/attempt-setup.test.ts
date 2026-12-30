@@ -27,6 +27,11 @@ const resolveProviderRuntimePluginHandle = vi.hoisted(() => vi.fn());
 const resolveSandboxContext = vi.hoisted(() =>
   vi.fn<typeof import("../../sandbox/context.js").resolveSandboxContext>(async () => null),
 );
+const resolveSandboxContextBeforeStart = vi.hoisted(() =>
+  vi.fn<typeof import("../../sandbox/context.js").resolveSandboxContextBeforeStart>(
+    async () => null,
+  ),
+);
 
 vi.mock("../../../plugins/provider-hook-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../plugins/provider-hook-runtime.js")>()),
@@ -36,6 +41,7 @@ vi.mock("../../../plugins/provider-hook-runtime.js", async (importOriginal) => (
 vi.mock("../../sandbox/context.js", async () => ({
   ...(await vi.importActual<typeof import("../../sandbox/context.js")>("../../sandbox/context.js")),
   resolveSandboxContext,
+  resolveSandboxContextBeforeStart,
 }));
 
 import {
@@ -120,6 +126,31 @@ describe("prepareEmbeddedAttemptSetup", () => {
       resolveSandboxContext.mockReset();
     },
   );
+
+  it.each([
+    { label: "a user's text", trigger: "user", background: true },
+    { label: "media attached after the send", trigger: "user", media: true, background: false },
+    { label: "a scheduled turn", trigger: "cron", background: false },
+  ] as const)("waits for the container before $label: background=$background", async (turn) => {
+    resolveSandboxContextBeforeStart.mockClear();
+    await prepareEmbeddedAttemptSetup({
+      ...attemptDefaults,
+      trigger: turn.trigger,
+      config: { agents: { defaults: { sandbox: { mode: "all" } } } },
+      sessionKey: "agent:main:background-start",
+      workspaceDir: tempDirs.make("openclaw-setup-background-"),
+      userTurnTranscriptRecorder: {
+        message: { role: "user", content: "read this" },
+        resolveMessage: async () => ({
+          role: "user",
+          content: "read this",
+          ...("media" in turn ? { __openclaw: { media: [{ path: "/tmp/notes.txt" }] } } : {}),
+        }),
+      },
+    } as unknown as EmbeddedRunAttemptParams);
+    expect(resolveSandboxContextBeforeStart).toHaveBeenCalledTimes(turn.background ? 1 : 0);
+    expect(resolveSandboxContext).toHaveBeenCalledTimes(turn.background ? 0 : 1);
+  });
 
   it.each([undefined, "agent:main:policy"])(
     "prepares a detached global workspace with policy %s",

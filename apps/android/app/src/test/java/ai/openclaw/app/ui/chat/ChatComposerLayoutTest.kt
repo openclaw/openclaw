@@ -110,6 +110,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MonotonicFrameClock
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCompositionContext
 import androidx.compose.ui.AbsoluteAlignment
@@ -1828,6 +1829,75 @@ class ChatComposerLayoutTest {
   }
 
   @Test
+  fun helperActivityStaysVisibleAfterTheParentFinishesAndClearsWhenItSettles() {
+    val viewModel = showChat(viewportHeight = { 640.dp })
+    val waiting = composeRule.onNodeWithText(nativeString("Waiting for subagents"))
+    composeRule.runOnIdle {
+      controller.handleGatewayEvent(
+        "sessions.changed",
+        """{"reason":"swarm","session":{"key":"${AndroidScreenshotFixture.mainSessionKey}","hasActiveSubagentRun":true,"subagentRunState":"active"}}""",
+      )
+    }
+    waiting.assertDoesNotExist()
+    composeRule.runOnIdle {
+      controller.handleGatewayEvent(
+        "agent",
+        """{"sessionKey":"${AndroidScreenshotFixture.mainSessionKey}","runId":"android-screenshot-active-run","seq":1,"stream":"lifecycle","data":{"phase":"end"}}""",
+      )
+    }
+    waiting.assertIsDisplayed()
+    assertComposerControlsVisible(primaryAction = "Start Talk")
+    composeRule.runOnIdle {
+      controller.handleGatewayEvent(
+        "sessions.changed",
+        """{"reason":"swarm","session":{"key":"${AndroidScreenshotFixture.mainSessionKey}","hasActiveRun":false,"activeRunIds":[],"hasActiveSubagentRun":false}}""",
+      )
+    }
+    waiting.assertDoesNotExist()
+    assertComposerControlsVisible(primaryAction = "Start Talk")
+    composeRule.runOnIdle {
+      controller.handleGatewayEvent(
+        "sessions.changed",
+        """{"reason":"swarm","session":{"key":"${AndroidScreenshotFixture.mainSessionKey}","hasActiveSubagentRun":true,"subagentRunState":"active"}}""",
+      )
+    }
+    waiting.assertIsDisplayed()
+    val operatorSession = ReflectionHelpers.getField<GatewaySession>(runtime, "operatorSession")
+    val onDisconnected = ReflectionHelpers.getField<(String) -> Unit>(operatorSession, "onDisconnected")
+    composeRule.runOnIdle { onDisconnected("Offline") }
+    composeRule.runOnIdle {
+      assertEquals(AndroidScreenshotFixture.mainSessionKey, viewModel.chatSessionKey.value)
+      assertTrue(
+        viewModel.chatSessions.value
+          .single { it.key == AndroidScreenshotFixture.mainSessionKey }
+          .hasActiveSubagentRun == true,
+      )
+      assertFalse(runtime.gatewayConnectionDisplay.value.isConnected)
+    }
+    waiting.assertDoesNotExist()
+    composeRule.runOnIdle {
+      ReflectionHelpers.callInstanceMethod<Unit>(runtime, "completeOperatorConnection")
+      assertTrue(runtime.gatewayConnectionDisplay.value.isConnected)
+      assertFalse(viewModel.chatHealthOk.value)
+      assertEquals(AndroidScreenshotFixture.mainSessionKey, viewModel.chatSessionKey.value)
+      assertTrue(
+        viewModel.chatSessions.value
+          .single { it.key == AndroidScreenshotFixture.mainSessionKey }
+          .hasActiveSubagentRun == true,
+      )
+    }
+    waiting.assertDoesNotExist()
+    composeRule.runOnIdle {
+      controller.handleGatewayEvent(
+        "sessions.changed",
+        """{"reason":"swarm","session":{"key":"${AndroidScreenshotFixture.mainSessionKey}","hasActiveSubagentRun":true,"subagentRunState":"active"}}""",
+      )
+      controllerFlow<Boolean>("_healthOk").value = true
+    }
+    waiting.assertIsDisplayed()
+  }
+
+  @Test
   fun dictationShowsPlatformProgressAndCommitsOnlyTheFinalTranscript() {
     val permission = Manifest.permission.RECORD_AUDIO
     val permissionWasGranted = app.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
@@ -1891,6 +1961,9 @@ class ChatComposerLayoutTest {
 
   @Test
   fun unavailableDictationOffersExplicitVoiceNoteRecoveryWithoutChangingTheDraft() {
+    val height = mutableStateOf(640.dp)
+    val permission = Manifest.permission.RECORD_AUDIO
+    val permissionWasGranted = app.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
     prefs.gatewayRegistry.upsert(
       GatewayRegistryEntry(
         stableId = AndroidScreenshotFixture.gatewayId,
@@ -1902,7 +1975,7 @@ class ChatComposerLayoutTest {
     val recognitionAvailable = SpeechRecognizer.isOnDeviceRecognitionAvailable(app)
     ShadowSpeechRecognizer.setIsOnDeviceRecognitionAvailable(false)
     try {
-      val viewModel = showChat(viewportWidth = 320.dp)
+      val viewModel = showChat(viewportWidth = 320.dp, viewportHeight = { height.value }, useChatShell = true)
       composeRule.runOnIdle {
         controller.handleGatewayEvent(
           "agent",
@@ -1926,12 +1999,41 @@ class ChatComposerLayoutTest {
       editor.assertTextEquals("Existing draft")
 
       val recovery = composeRule.onNodeWithText(nativeString("Record voice note")).assertIsDisplayed().assertHasClickAction()
-      recovery.performClick()
+      applyChatImeInsets()
+      composeRule.runOnIdle { height.value = 360.dp }
+      composeRule.onNodeWithContentDescription(nativeString("Details")).assertIsDisplayed().performClick()
+      recovery.performScrollTo().assertIsDisplayed().performClick()
 
       composeRule.onNodeWithText("Microphone permission is required to record a voice note.").assertIsDisplayed()
       composeRule.onNodeWithText(nativeString("On-device speech recognition is unavailable.")).assertDoesNotExist()
       composeRule.onNodeWithText(nativeString("Record voice note")).assertDoesNotExist()
+      composeRule.onNodeWithContentDescription(nativeString("Close")).performClick()
+      composeRule.runOnIdle { height.value = 640.dp }
       editor.assertTextEquals("Existing draft")
+
+      shadowOf(app).grantPermissions(permission)
+      val lifecycleOwner =
+        object : LifecycleOwner {
+          override val lifecycle = LifecycleRegistry(this).apply { currentState = Lifecycle.State.RESUMED }
+        }
+      composeRule.runOnIdle { viewModel.attachRuntimeUi(lifecycleOwner, app.permissionRequester) }
+      dictation.performClick()
+      composeRule.runOnIdle { height.value = 360.dp }
+      composeRule.onNodeWithContentDescription(nativeString("Details")).assertIsDisplayed().performClick()
+      composeRule
+        .onNodeWithText(nativeString("Record voice note"))
+        .performScrollTo()
+        .assertIsDisplayed()
+        .performClick()
+      composeRule.onNodeWithContentDescription(nativeString("Finish voice note")).assertIsDisplayed().assertIsEnabled()
+      composeRule
+        .onNodeWithContentDescription(nativeString("Cancel voice note"))
+        .assertIsDisplayed()
+        .assertIsEnabled()
+        .performClick()
+      composeRule.onNodeWithContentDescription(nativeString("Cancel voice note")).assertDoesNotExist()
+      composeRule.runOnIdle { height.value = 640.dp }
+      editor.assertIsDisplayed().assertTextEquals("Existing draft")
 
       composeRule.runOnIdle { viewModel.forgetGateway(AndroidScreenshotFixture.gatewayId) }
       composeRule.waitUntil {
@@ -1950,6 +2052,7 @@ class ChatComposerLayoutTest {
       editor.assertTextEquals("Draft after forgetting")
     } finally {
       ShadowSpeechRecognizer.setIsOnDeviceRecognitionAvailable(recognitionAvailable)
+      if (!permissionWasGranted) shadowOf(app).denyPermissions(permission)
     }
   }
 
@@ -2726,6 +2829,7 @@ class ChatComposerLayoutTest {
             Box(Modifier.size(720.dp)) {
               ChatScreen(
                 viewModel = model,
+                offlineNotice = ChatOfflineNoticeKind.None,
                 talkActive = false,
                 showSidebarButton = true,
                 onOpenSidebar = {},
@@ -6741,6 +6845,32 @@ class ChatComposerLayoutTest {
   }
 
   @Test
+  @Config(qualifiers = "w800dp-h800dp-mdpi")
+  fun shortComposerShowsRetryWithDetailsClosedAndKeepsDraftAndSendVisible() {
+    val height = mutableStateOf(720.dp)
+    val notice = mutableStateOf(ChatOfflineNoticeKind.Reconnecting)
+    val model = showChat(viewportWidth = 720.dp, viewportHeight = { height.value }, useChatShell = true, shellOfflineNotice = { notice.value })
+    val editor = composerEditor()
+    editor.performClick().performTextReplacement("Draft during retry")
+    applyChatImeInsets()
+    composeRule.runOnIdle { height.value = 360.dp }
+    composeRule.runOnUiThread { model.disconnect() }
+    composeRule.waitUntil { composeRule.runOnIdle { !model.chatHealthOk.value } }
+    composeRule.onNodeWithContentDescription(nativeString("Details")).assertIsDisplayed()
+    composeRule.onNodeWithText(nativeString("Reconnecting…")).assertIsDisplayed()
+    editor.assertIsDisplayed().assertTextEquals("Draft during retry")
+    composeRule.onNodeWithContentDescription("Send").assertIsDisplayed()
+
+    composeRule.runOnIdle { notice.value = ChatOfflineNoticeKind.Panel }
+    composeRule.onNodeWithText(nativeString("Reconnecting…")).assertDoesNotExist()
+    editor.assertIsDisplayed().assertTextEquals("Draft during retry")
+    composeRule.onNodeWithContentDescription("Send").assertIsDisplayed()
+    composeRule.onNode(hasText(nativeString("Gateway offline")) and hasClickAction()).assertIsDisplayed().performClick()
+    composeRule.onNodeWithText(nativeString("Fix connection")).performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithText(nativeString("Copy diagnostics")).performScrollTo().assertIsDisplayed()
+  }
+
+  @Test
   fun connectedEmptyChatDoesNotClaimGatewayOfflineWhileHealthIsPending() =
     withConnectedUnreadyEmptyChat(rejectHealth = false) { _, _, _ ->
       composeRule.onNodeWithText(nativeString("Gateway offline")).assertDoesNotExist()
@@ -7492,6 +7622,7 @@ class ChatComposerLayoutTest {
     restorationTester: StateRestorationTester? = null,
     scene: AndroidScreenshotScene = AndroidScreenshotScene.Chat,
     savedStateHandle: SavedStateHandle = SavedStateHandle(),
+    shellOfflineNotice: () -> ChatOfflineNoticeKind? = { null },
   ): MainViewModel {
     val viewModel = MainViewModel(app, prefs, savedStateHandle)
     viewModelStore.put("chat", viewModel)
@@ -7541,6 +7672,7 @@ class ChatComposerLayoutTest {
                   .clipToBounds()
                   .testTag("chat-viewport"),
               ) {
+                val notice = shellOfflineNotice() ?: resolveChatOfflineNotice(viewModel.gatewayConnectionDisplay.collectAsState().value, null)
                 if (useChatShell) {
                   val features = displayFeatures?.invoke().orEmpty()
                   val shell: @Composable (TabletopPaneBounds?) -> Unit = { panes ->
@@ -7553,6 +7685,7 @@ class ChatComposerLayoutTest {
                       onOpenProvidersModels = onOpenProvidersModels,
                       allowDesktopHandoffPresentation = true,
                       tabletopPanes = panes,
+                      offlineNotice = notice,
                       features = features,
                     )
                   }
@@ -7564,6 +7697,7 @@ class ChatComposerLayoutTest {
                 } else {
                   ChatScreen(
                     viewModel = viewModel,
+                    offlineNotice = notice,
                     talkActive = talkActive,
                     showSidebarButton = true,
                     onOpenSidebar = onOpenSidebar,

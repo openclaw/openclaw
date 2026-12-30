@@ -50,7 +50,9 @@ describe("retired plugin state admission", () => {
       changes: [],
       warnings: detection?.preview,
     });
-    await expect(migration.assertSupportedState(input())).rejects.toThrow("back it up");
+    await expect(migration.assertSupportedState(input())).rejects.toThrow(
+      "Move them to another folder, then try again.",
+    );
     await expect(fs.readFile(source, "utf8")).resolves.toBe("invalid JSON\n");
     await fs.rename(source, `${source}.saved`);
     await expect(migration.detectLegacyState(input())).resolves.toBeNull();

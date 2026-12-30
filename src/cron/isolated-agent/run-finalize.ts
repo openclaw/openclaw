@@ -16,6 +16,7 @@ import {
 } from "../../config/sessions/context-token-provenance.js";
 import { reduceSessionBookkeeping } from "../../config/sessions/session-entry-patch-operation.js";
 import type { AutomationResult } from "../../infra/agent-run-registry.types.js";
+import { runWithExportedDiagnosticTraceContext } from "../../infra/diagnostic-trace-propagation.js";
 import { resolveSourceDeliveryOutcome } from "../../infra/outbound/source-delivery-plan.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { readSessionWatchdogFailure } from "../../sessions/session-controller.watchdog-error.js";
@@ -90,6 +91,11 @@ export async function finalizeCronRun(params: {
 }): Promise<RunCronAgentTurnResult> {
   const { prepared, execution, recoveryClassification, recoveryError } = params;
   const finalRunResult = execution.runResult;
+  // A denial from another attempt belongs in diagnostics, not ahead of the selected failure.
+  const failureSignal = finalRunResult.meta?.failureSignal ?? execution.carriedExecDenial;
+  const diagnosticResult = execution.carriedExecDenial
+    ? { ...finalRunResult, meta: { ...finalRunResult.meta, failureSignal } }
+    : finalRunResult;
   const replyDisposition = finalRunResult.meta?.terminalReply?.disposition ?? "empty";
   const pendingContinuation = hasPendingAutomationContinuation(finalRunResult.meta);
   const includeReasoning = prepared.agentPayload?.includeReasoning === true;
@@ -234,7 +240,7 @@ export async function finalizeCronRun(params: {
       replyDisposition,
       diagnostics: mergeCronRunDiagnostics(
         prepared.preflightDiagnostics,
-        createCronRunDiagnosticsFromAgentResult(finalRunResult, { finalStatus: "error" }),
+        createCronRunDiagnosticsFromAgentResult(diagnosticResult, { finalStatus: "error" }),
         createCronRunDiagnosticsFromError("cron-setup", params.abortReason()),
       ),
       ...telemetry,
@@ -245,7 +251,10 @@ export async function finalizeCronRun(params: {
     notices,
     terminalReplyDisposition: replyDisposition,
     runLevelError: finalRunResult.meta?.error,
-    failureSignal: finalRunResult.meta?.failureSignal,
+    failureSignal:
+      finalRunResult.meta?.error || finalRunResult.meta?.aborted
+        ? finalRunResult.meta.failureSignal
+        : failureSignal,
     finalAssistantVisibleText:
       replyDisposition === "visible" ? finalRunResult.meta?.finalAssistantVisibleText : undefined,
     preferFinalAssistantVisibleText: (
@@ -269,7 +278,7 @@ export async function finalizeCronRun(params: {
       replyDisposition,
       diagnostics: mergeCronRunDiagnostics(
         prepared.preflightDiagnostics,
-        createCronRunDiagnosticsFromAgentResult(finalRunResult, { finalStatus: "error" }),
+        createCronRunDiagnosticsFromAgentResult(diagnosticResult, { finalStatus: "error" }),
         createCronRunDiagnosticsFromError("agent-run", error),
       ),
       ...telemetry,
@@ -309,7 +318,7 @@ export async function finalizeCronRun(params: {
       deliveryPayloads = [{ text: error }];
     }
   }
-  const agentDiagnostics = createCronRunDiagnosticsFromAgentResult(finalRunResult, {
+  const agentDiagnostics = createCronRunDiagnosticsFromAgentResult(diagnosticResult, {
     finalStatus: hasFatalErrorPayload ? "error" : "ok",
   });
   const runningCommandIds = listChatRunningSessions({
@@ -459,12 +468,13 @@ export async function finalizeCronRun(params: {
   }
   params.markCronRunSessionCleanupHandled();
   const { dispatchCronDelivery } = await loadCronDeliveryRuntime();
-  const deliveryResult = await dispatchCronDelivery({
+  const deliveryParams: Parameters<typeof dispatchCronDelivery>[0] = {
     cfgWithAgentDefaults: prepared.cfgWithAgentDefaults,
     deps: prepared.input.deps,
     job: prepared.input.job,
     deliveryAttemptFence: prepared.input.deliveryAttemptFence,
     agentId: prepared.agentId,
+    workspaceDir: prepared.workspaceDir,
     agentSessionKey: prepared.agentSessionKey,
     sourceSessionKey: prepared.sourceSessionKey,
     sourceSessionGeneration: prepared.sourceSessionGeneration,
@@ -504,7 +514,11 @@ export async function finalizeCronRun(params: {
     abortSignal: prepared.input.abortSignal ?? prepared.input.signal,
     isAborted: params.isAborted,
     abortReason: params.abortReason,
-  });
+  };
+  const deliveryResult = await runWithExportedDiagnosticTraceContext(
+    finalRunResult.diagnosticTrace,
+    () => dispatchCronDelivery(deliveryParams),
+  );
   const deliveryTrace = buildCronDeliveryTrace({
     deliveryPlan: prepared.deliveryPlan,
     resolvedDelivery: prepared.resolvedDelivery,

@@ -736,6 +736,71 @@ function expectRejected(result: Result, message: string) {
 }
 
 describe.skipIf(process.platform === "win32")("immutable release artifact CLI", () => {
+  it("keeps Docker receipt and same-run publication attempts bound to their own jobs", () => {
+    const prepare = parse(readFileSync(".github/workflows/docker-release-prepare.yml", "utf8"));
+    const publish = parse(readFileSync(".github/workflows/docker-release.yml", "utf8"));
+    const receipt = parse(readFileSync(WORKFLOW, "utf8")).jobs.receipt.steps.find(
+      (step: { id?: string }) => step.id === "receipt",
+    );
+    const evaluate = (expression: string, context: object) =>
+      runInNewContext(expression.slice(3, -2), context);
+    const seal = Object.fromEntries(
+      Object.entries<string>(prepare.jobs.seal.outputs).map(([name, expression]) => [
+        name,
+        evaluate(expression, {
+          github: { run_attempt: "1" },
+          steps: { manifest: { outputs: { manifest_sha256: "d".repeat(64) } } },
+        }),
+      ]),
+    );
+    const outputs = Object.fromEntries(
+      Object.entries<{ value: string }>(prepare.on.workflow_call.outputs).map(([name, output]) => [
+        name,
+        evaluate(output.value, {
+          github: { run_id: "81", run_attempt: "2" },
+          jobs: {
+            resolve: {
+              outputs: {
+                version: "2026.8.1",
+                include_browser: "false",
+                artifact_name: `docker-release-${SOURCE_SHA}-1`,
+              },
+            },
+            seal: { outputs: seal },
+          },
+        }),
+      ]),
+    );
+    const result = expectSuccess(
+      fixture().run("receipt", {
+        ARTIFACT_STAGE: "docker",
+        ARTIFACT_DISPATCH_ID: "full-release-validation-51-1-artifacts-docker",
+        GITHUB_RUN_ID: "81",
+        GITHUB_RUN_ATTEMPT: "2",
+        ARTIFACT_OUTPUTS_JSON: evaluate(receipt.env.ARTIFACT_OUTPUTS_JSON, {
+          inputs: { stage: "docker" },
+          needs: { docker: { outputs } },
+          toJSON: JSON.stringify,
+        }),
+      }),
+    );
+    expect(readJson(join(result.outputs.directory!, "artifact-receipt.json"))).toMatchObject({
+      runAttempt: "2",
+      outputs: { prepared_run_attempt: "2" },
+    });
+    for (const [providedAttempt, expectedAttempt] of [
+      ["", "1"],
+      ["7", "7"],
+    ]) {
+      expect(
+        evaluate(publish.jobs.publish.env.PREPARED_RUN_ATTEMPT, {
+          inputs: { prepared_run_attempt: providedAttempt },
+          needs: { prepare: { outputs } },
+        }),
+      ).toBe(expectedAttempt);
+    }
+  });
+
   it.each([
     { label: "brief visibility lag", output: "raw", statuses: [404, 200], reads: 2, ok: true },
     {
