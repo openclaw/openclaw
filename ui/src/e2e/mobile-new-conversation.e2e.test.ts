@@ -147,35 +147,45 @@ suite.define(() => {
     );
   });
 
-  it.each(["header", "history"] as const)(
+  it.each(["header", "sessions", "history"] as const)(
     "retires iPad shortcut focus on %s navigation during a cold draft load",
     async (action) => {
       await suite.withPage(
-        { ...mobile, viewport: { width: 768, height: 1024 }, isMobile: true, userAgent: "iPad" },
+        {
+          ...mobile,
+          viewport:
+            action === "sessions" ? { width: 951, height: 585 } : { width: 768, height: 1024 },
+          isMobile: true,
+          userAgent: "iPad",
+        },
         async ({ page }) => {
           await page.addInitScript(() => {
             Object.defineProperty(navigator, "platform", { value: "MacIntel" });
           });
           await installScenario(page, undefined, true);
           const entry = /\/new-session-page-entry[.-]/;
+          const requested = Promise.withResolvers<void>();
           const release = Promise.withResolvers<void>();
           await page.route(entry, async (route) => {
+            requested.resolve();
             await release.promise;
             await route.continue();
           });
           await page.goto(suite.server.baseUrl + "sessions");
           await waitForControlUiGatewayReady(page);
-          const link = page.locator(".header-new-session");
+          const link = page.locator(
+            action === "sessions" ? ".sessions-new-session" : ".header-new-session",
+          );
           await link.waitFor();
-          if (action === "header") {
+          if (action !== "history") {
             await link.focus();
           }
           try {
-            await Promise.all([page.waitForRequest(entry), page.keyboard.press("Meta+Shift+o")]);
-            expect(await link.evaluate((element: HTMLAnchorElement) => element.href)).toBe(
-              page.url(),
+            await Promise.all([requested.promise, page.keyboard.press("Meta+Shift+o")]);
+            await page.waitForURL(
+              await link.evaluate((element: HTMLAnchorElement) => element.href),
             );
-            if (action === "header") {
+            if (action !== "history") {
               expect(await link.evaluate((element) => element === document.activeElement)).toBe(
                 true,
               );
@@ -191,7 +201,7 @@ suite.define(() => {
             release.resolve();
           }
           await page.locator(".new-session-page__message").waitFor();
-          if (action === "header") {
+          if (action !== "history") {
             await page.locator("#control-ui-main:focus").waitFor();
           } else {
             await waitForLayoutSettled(page, ".new-session-page__composer");

@@ -295,7 +295,15 @@ export class ShellOwner
             !this.navDrawerOpen &&
             activeElement(this.element) !== document.body
           ) {
-            context.newSessionFocus ??= this.contentElement;
+            context.newSessionFocus ??= () => {
+              if (
+                !this.navDrawerOpen &&
+                !document.openClawModalLayers?.size &&
+                activeElement(this.element) === document.body
+              ) {
+                this.shellChrome.restoreFocusTo(this.contentElement);
+              }
+            };
           }
           this.shellNavigation.updateRouteState(next);
         } else if (this.routeState.sessionUrlPending !== next.sessionUrlPending) {

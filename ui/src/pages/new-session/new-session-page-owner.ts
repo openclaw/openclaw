@@ -389,12 +389,8 @@ export class NewSessionPageOwner {
       }
       if (focus === "composer" || !isMobileBrowserPlatform()) {
         this.focusComposer();
-      } else if (
-        !this.host.navDrawerOpen &&
-        !document.openClawModalLayers?.size &&
-        document.activeElement === document.body
-      ) {
-        focus?.focus({ preventScroll: true });
+      } else {
+        focus?.();
       }
       return;
     }
