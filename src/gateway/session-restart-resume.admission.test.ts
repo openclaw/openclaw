@@ -5,6 +5,7 @@ import {
   createAdmittedRunOperatorAuthority,
   prepareAgentRunAdmission,
 } from "../agents/admitted-run-context.js";
+import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import { createOperationalRunInstanceRef } from "../agents/operational-run-instance.js";
 import { resolveSenderToolPolicy } from "../agents/sender-tool-policy.js";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
@@ -326,90 +327,100 @@ it.each(["interrupted", "earlier"] as const)(
     }),
 );
 
-it("saves the sender's access when an approved opening message is committed by its recorder", () =>
-  withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
-    const cfg = restartConfig();
-    setRuntimeConfigSnapshot(cfg);
-    const registry = createEmptyPluginRegistry();
-    registry.typedHooks.push({
-      pluginId: "policy-gate",
-      hookName: "before_agent_run",
-      handler: async () => ({ outcome: "pass" }),
-      source: "test",
-    });
-    initializeGlobalHookRunner(registry);
-    const target = {
-      agentId: "main",
-      sessionKey: "agent:main:dashboard:opening",
-      sessionId: "opening",
-      storePath: resolveDefaultSessionStorePath("main"),
-    };
-    const { sourceAuthority } = await recoveryFixture(
-      stateDir,
-      ensureGatewayOwnerProfile(null).id,
-      { config: cfg },
-    );
-    const entry = {
-      sessionId: target.sessionId,
-      updatedAt: Date.now(),
-      createdVia: "spawn" as const,
-      createdIndependently: true as const,
-    };
-    replaceSessionEntrySync(target, entry);
-    const runId = "opening-run";
-    const recorder = createUserTurnTranscriptRecorder({
-      input: {
-        text: "Do the work",
-        idempotencyKey: `${runId}:user`,
-        provenance: { kind: "inter_session", sourceTool: "sessions_create" },
-      },
-      target: { ...target, sessionEntry: entry },
-    });
-    await recorder.stageApproved!({ runId, assertCurrent() {} });
-    await using actor = createReplyActorFixture({
-      ...target,
-      getSessionId: () => target.sessionId,
-    });
-    const { operation } = await actor.bind();
-    const rpc = registerChatAbortController({
-      ...target,
-      runId,
-      kind: "chat-send",
-      timeoutMs: 30_000,
-      target: captureSessionTarget({
-        ...target,
-        storeScope: target.storePath,
-        physicalStorePath: target.storePath,
-        incarnation: target.sessionId,
-      }),
-    });
-    try {
-      const followupRun = createTestFollowupRun({
-        ...target,
-        config: cfg,
-        inputProvenance: { kind: "inter_session", sourceTool: "sessions_create" },
+it.each(["gateway", "channel-owner"] as const)(
+  "saves a %s sender's access when an approved opening message is committed by its recorder",
+  (kind) =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const cfg = restartConfig();
+      setRuntimeConfigSnapshot(cfg);
+      const registry = createEmptyPluginRegistry();
+      registry.typedHooks.push({
+        pluginId: "policy-gate",
+        hookName: "before_agent_run",
+        handler: async () => ({ outcome: "pass" }),
+        source: "test",
       });
-      followupRun.controllerInput = rpc.entry!.input;
-      followupRun.operatorAuthority = sourceAuthority;
-      followupRun.originatingChannel = "webchat";
-      await createReplyInputAdmission({
+      initializeGlobalHookRunner(registry);
+      const target = {
+        agentId: "main",
+        sessionKey: "agent:main:dashboard:opening",
+        sessionId: "opening",
+        storePath: resolveDefaultSessionStorePath("main"),
+      };
+      const { sourceAuthority } = await recoveryFixture(
+        stateDir,
+        ensureGatewayOwnerProfile(null).id,
+        { config: cfg },
+      );
+      const entry = {
+        sessionId: target.sessionId,
+        updatedAt: Date.now(),
+        createdVia: "spawn" as const,
+        createdIndependently: true as const,
+      };
+      replaceSessionEntrySync(target, entry);
+      const runId = "opening-run";
+      const recorder = createUserTurnTranscriptRecorder({
+        input: {
+          text: "Do the work",
+          idempotencyKey: `${runId}:user`,
+          provenance: { kind: "inter_session", sourceTool: "sessions_create" },
+        },
+        target: { ...target, sessionEntry: entry },
+      });
+      await recorder.stageApproved!({ runId, assertCurrent() {} });
+      await using actor = createReplyActorFixture({
         ...target,
-        followupRun,
-        replyOperation: operation,
+        getSessionId: () => target.sessionId,
+      });
+      const { operation } = await actor.bind();
+      const rpc = registerChatAbortController({
+        ...target,
         runId,
-        setEntry() {},
-      }).admitUserTurn(recorder);
-      expect(recorder.hasPersisted()).toBe(false);
-      await recorder.persistApproved();
-      expect(loadExactSessionEntry(target)?.entry).toMatchObject({
-        lifecycleRunId: runId,
-        resumeAfterRestart: { sourceRunId: runId, admittedSource: { kind: "gateway" } },
+        kind: "chat-send",
+        timeoutMs: 30_000,
+        target: captureSessionTarget({
+          ...target,
+          storeScope: target.storePath,
+          physicalStorePath: target.storePath,
+          incarnation: target.sessionId,
+        }),
       });
-    } finally {
-      rpc.cleanup();
-      resetGlobalHookRunner();
-    }
-  }));
+      try {
+        const followupRun = createTestFollowupRun({
+          ...target,
+          config: cfg,
+          inputProvenance: { kind: "inter_session", sourceTool: "sessions_create" },
+        });
+        followupRun.controllerInput = rpc.entry!.input;
+        followupRun.operatorAuthority =
+          kind === "gateway"
+            ? sourceAuthority
+            : createTestOperatorAuthority({
+                profileId: "gateway-owner",
+                scopes: ["operator.admin"],
+                channelOwner: { channelId: "telegram", accountId: "default", senderId: "owner" },
+              });
+        followupRun.originatingChannel = "webchat";
+        await createReplyInputAdmission({
+          ...target,
+          followupRun,
+          replyOperation: operation,
+          runId,
+          setEntry() {},
+        }).admitUserTurn(recorder);
+        expect(recorder.hasPersisted()).toBe(false);
+        await recorder.persistApproved();
+        expect(loadExactSessionEntry(target)?.entry).toMatchObject({
+          lifecycleRunId: runId,
+          resumeAfterRestart: { sourceRunId: runId, admittedSource: { kind } },
+        });
+      } finally {
+        rpc.cleanup();
+        resetGlobalHookRunner();
+      }
+    }),
+);
 
 it("recovers an interrupted run after one transient discovery worker exit", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {

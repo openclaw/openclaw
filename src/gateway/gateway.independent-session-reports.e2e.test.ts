@@ -3,10 +3,13 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, expect, it, vi } from "vitest";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
+import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { RUNTIME_EVENT_USER_PROMPT } from "../agents/internal-runtime-context.js";
 import { enqueueSessionEventForHost } from "../auto-reply/reply/session-event-handoff.js";
+import { bindRequesterProfile } from "../auto-reply/requester-profile.js";
 import { loadSessionEntry, updateSessionEntry } from "../config/sessions/session-accessor.js";
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
@@ -754,7 +757,13 @@ it("lets the trusted agent create and message workers as the owner however its t
   expect(refusal).not.toHaveProperty("sessionKey");
 }, 60_000);
 
-it.for(["opening", "approved opening", "followup", "approved followup"] as const)(
+it.for([
+  "opening",
+  "channel opening",
+  "approved opening",
+  "followup",
+  "approved followup",
+] as const)(
   "saves the sender's access for a crash while an independent session works (%s)",
   async (kind, { signal }) => {
     const slug = kind.replace(" ", "-");
@@ -804,7 +813,23 @@ it.for(["opening", "approved opening", "followup", "approved followup"] as const
       agentId: "main",
       permissionMode: "guarded",
     });
-    await start(sender, `${marker}_START`, signal);
+    const channelOwner = { channelId: "telegram", accountId: "default", senderId: "channel-owner" };
+    if (kind === "channel opening") {
+      const input = channelInput(sender, `${marker}_START`, channelOwner.senderId);
+      bindRequesterProfile(input, {
+        id: GATEWAY_OWNER_PROFILE_ID,
+        displayName: null,
+        operatorAuthority: createTestOperatorAuthority({
+          profileId: GATEWAY_OWNER_PROFILE_ID,
+          scopes: ["operator.admin"],
+          channelOwner,
+        }),
+        isCurrent: () => true,
+      });
+      await dispatchProofHuman(input, channelOwner.senderId, "followup", signal);
+    } else {
+      await start(sender, `${marker}_START`, signal);
+    }
     const running = await checked.promise;
     expect(running).toMatchObject({
       createdIndependently: true,
@@ -812,10 +837,10 @@ it.for(["opening", "approved opening", "followup", "approved followup"] as const
     });
     expect(running?.resumeAfterRestart).toMatchObject({
       sourceRunId: running?.lifecycleRunId,
-      admittedSource: {
-        kind: "gateway",
-        ...(followup ? { permissionCeiling: "guarded" } : {}),
-      },
+      admittedSource:
+        kind === "channel opening"
+          ? { kind: "channel-owner", sender: channelOwner }
+          : { kind: "gateway", ...(followup ? { permissionCeiling: "guarded" } : {}) },
     });
     await expectProofIdle();
     const sessionKey = await created.promise;

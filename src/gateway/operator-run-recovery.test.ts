@@ -4,6 +4,7 @@ import {
   createOperationalRunInstanceRef,
   prepareAgentRunAdmission,
 } from "../agents/admitted-run-context.js";
+import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import { getCommandOwnerAuthority } from "../auto-reply/command-owner-authority.js";
 import { withAdminIngress } from "../channels/message-access/operator-authority.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
@@ -19,6 +20,7 @@ import { ensureDeviceToken, rotateDeviceToken } from "../infra/device-pairing-to
 import { getPairedDevice, updatePairedDeviceMetadata } from "../infra/device-pairing.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
+import type { InputProvenance } from "../sessions/input-provenance.js";
 import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
@@ -53,6 +55,7 @@ import {
 } from "./operator-run-recovery-source.codec.js";
 import {
   captureChatRunRecoveryStart,
+  captureOrdinaryOperatorRecoverySource,
   captureQueuedOperatorRecoverySource,
 } from "./operator-run-recovery-source.js";
 import {
@@ -1017,6 +1020,55 @@ it.each([
     }
   }),
 );
+
+const testSender = { channelId: "telegram", accountId: "default", senderId: "owner" };
+it.each([
+  ["channel-owner", { channelOwner: testSender }],
+  [
+    "channel",
+    {
+      channelRecoverySource: {
+        reference: { version: 1, id: "11111111-1111-4111-8111-111111111111" },
+      },
+    },
+  ],
+  ["local-owner", { localOwner: true }],
+  ["unavailable", {}],
+] as const)("saves a %s requester only for work another session handed over", (kind, source) => {
+  const authority = createTestOperatorAuthority({
+    profileId: "requester",
+    scopes: ["operator.write"],
+    ...source,
+  });
+  const admittedSource = captureOrdinaryOperatorRecoverySource(authority);
+  expect(admittedSource?.kind).toBe(kind);
+  const save = (inputProvenance?: InputProvenance) =>
+    captureChatRunRecoveryStart({
+      runId: "handover",
+      sessionKey: "agent:main:dashboard:handover",
+      entry: {
+        sessionId: "handover",
+        updatedAt: 1,
+        createdVia: "spawn",
+        createdIndependently: true,
+      },
+      authority,
+      permissionCeiling: "guarded",
+      inputProvenance,
+      originatingChannel: "webchat",
+    })?.resumeAfterRestart;
+  const handedOver = save({ kind: "inter_session", sourceTool: "sessions_create" });
+  if (kind === "unavailable") {
+    expect(handedOver).toBeUndefined();
+  } else {
+    expect(handedOver).toMatchObject({
+      sourceRunId: "handover",
+      admittedSource: { ...admittedSource, permissionCeiling: "guarded" },
+    });
+  }
+  expect(save()).toBeUndefined();
+  expect(save({ kind: "external_user" })).toBeUndefined();
+});
 
 it.each(["connection", "stop", "revocation"] as const)(
   "checks queued recovery start after original socket closure (%s)",

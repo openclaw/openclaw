@@ -498,6 +498,7 @@ beforeAll(async () => {
       load: { paths: [sinkPlugin] },
       slots: { memory: "none" },
     },
+    ...(sessionOrchestrator && { commands: { ownerAllowFrom: ["telegram:channel-owner"] } }),
     channels: {
       telegram: {
         enabled: true,
