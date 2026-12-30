@@ -30,12 +30,12 @@ import {
   readSessionBranchSummariesInWorker,
 } from "./session-accessor.sqlite-branches.worker.js";
 import { recordSessionParticipant } from "./session-accessor.sqlite-participants.native.js";
+import { loadTranscriptEventsSync } from "./session-accessor.sqlite-read.js";
 import { getSessionKysely, resolveSqliteTranscriptScope } from "./session-accessor.sqlite-scope.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import { readSessionTranscriptHotWatermark } from "./session-accessor.sqlite-transcript-watermark-read.js";
-import { replaceTranscriptEventsSync } from "./session-accessor.sqlite-transcript-write.test-support.js";
-import { loadTranscriptEventsSync } from "./session-accessor.sqlite-read.js";
 import { replaceTranscriptSuffixEventsSync } from "./session-accessor.sqlite-transcript-write.js";
+import { replaceTranscriptEventsSync } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import type { SessionBranchSummary } from "./session-accessor.types.js";
 import type { SessionBranchSummarySnapshot } from "./session-history-read.types.js";
 import { createTranscriptEventInserter, prepareTranscriptPayload } from "./transcript-payload.js";
@@ -430,7 +430,7 @@ it.each(["unchanged", "extended", "rewritten", "truncated"] as const)(
       previous = { ...first, generation };
     }
     let result = read(previous);
-    while (result.status === "partial" && parts < 8) {
+    for (let tries = 0; result.status === "partial" && tries < 8; tries++) {
       previous = advance(previous, result);
       result = read(previous);
     }
