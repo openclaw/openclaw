@@ -108,7 +108,8 @@ export function followSteeredRelayRun(session: RelaySession, followUpCallId?: st
     }
     followUps.clear();
   };
-  registration.onSteeredLineSent = () => settleFollowUps(buildAlreadyDeliveredToolResult());
+  registration.onSteeredLineSent = () =>
+    settleFollowUps({ ...buildAlreadyDeliveredToolResult(), reason: "steered_follow_up" });
   const deliver = (text: string, sentReply = false) => {
     if (text.trim()) {
       void submitRelayResult(

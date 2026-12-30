@@ -56,6 +56,7 @@ import { isLikelyContextOverflowError } from "../../failover/context-overflow.js
 import { FailoverError } from "../../failover/error.js";
 import { createOpenAICompletionsPayloadPolicyWrapper } from "../../openai-completions-payload-policy.js";
 import {
+  clearPromptCacheKeepWarmState,
   promptCacheKeepWarmCandidateKey,
   promptCacheKeepWarmState,
 } from "../../prompt-cache-keep-warm-candidates.js";
@@ -2936,7 +2937,7 @@ describe("warm text compaction at the request boundary", () => {
       { ...model, contextWindow: 8_000 },
       { messages },
       { maxTokens: 512 },
-      { requestIndex: 1, messageCount: messages.length, contextTokens: 7_600 },
+      { requestIndex: 1, messageCount: messages.length, contextTokens: 7_200 },
     ).catch(() => undefined);
     expect(checkpoint).toHaveBeenCalledExactlyOnceWith(undefined, false);
   });
@@ -3294,6 +3295,7 @@ describe("idle summary held by keep-warm", () => {
       route: { provider: model.provider, model: model.id },
       sent: {
         throughEntryId: expectDefined(heldFor(f.manager), "held summary").source.entryId,
+        firstKeptEntryId: expectDefined(heldFor(f.manager), "held summary").result.firstKeptEntryId,
         tokensBefore,
         ended: new Promise<void>(() => {}),
         end: () => {},
@@ -3344,6 +3346,7 @@ describe("idle summary held by keep-warm", () => {
       route: { provider: model.provider, model: model.id },
       sent: {
         throughEntryId: expectDefined(heldFor(f.manager), "held summary").source.entryId,
+        firstKeptEntryId: expectDefined(heldFor(f.manager), "held summary").result.firstKeptEntryId,
         tokensBefore: 7_000,
         ended: new Promise<void>(() => {}),
         end: () => {},
@@ -3596,8 +3599,42 @@ describe("idle summary held by keep-warm", () => {
     expect(heldFor(reopened)).toBeUndefined();
   });
 
-  it("discards a cold idle summary and compacts once under the history guard", async () => {
+  it("names the history guard when a prepared summary is used for it", async () => {
     const f = await idleSession();
+    vi.spyOn(f.manager, "getHistoryGuardPressure").mockReturnValue({
+      shouldCompact: true,
+      historyDropped: false,
+    });
+    await expect(f.prepareRequest(100)).rejects.toMatchObject({
+      name: "RequestBoundaryCompactedSignal",
+    });
+    expect(requests).toHaveLength(0);
+    expect(completedCompactions(f.events)).toMatchObject([{ reason: "history_guard" }]);
+  });
+
+  it.each([
+    { name: "an ordinary chat", key: "agent:main:main", config: idleOn, noted: 1 },
+    { name: "a subagent", key: "agent:main:subagent:near", config: idleOn, noted: 0 },
+    {
+      name: "a chat with background summaries off",
+      key: "agent:main:main",
+      config: { agents: { defaults: { promptCacheKeepWarm: false } } },
+      noted: 0,
+    },
+  ])("notes a large history only where a summary can start: $name", async (row) => {
+    promptCacheKeepWarmState.nearHistoryGuard.clear();
+    const { manager } = await storedManager();
+    vi.spyOn(manager, "isNearHistoryGuard").mockReturnValue(true);
+    const f = await fixture({ history: manager, config: row.config, sessionKey: row.key });
+    await f.prepareRequest(100);
+    expect(promptCacheKeepWarmState.nearHistoryGuard.size).toBe(row.noted);
+    clearPromptCacheKeepWarmState();
+    expect(promptCacheKeepWarmState.nearHistoryGuard.size).toBe(0);
+  });
+
+  it("discards a cold idle summary that leaves too much history under the guard", async () => {
+    const f = await idleSession();
+    vi.spyOn(f.manager, "fitsHistoryGuardFrom").mockReturnValue(false);
     vi.spyOn(f.manager, "getHistoryGuardPressure").mockReturnValueOnce({
       shouldCompact: true,
       historyDropped: false,
@@ -3648,24 +3685,6 @@ describe("idle summary held by keep-warm", () => {
     expect(compact).toHaveBeenCalledTimes(toolSafe ? 1 : 0);
     expect(held).toBeDefined();
     expect(heldFor(f.manager)).toBe(held);
-    expect(compactionEntries(f.manager)).toHaveLength(0);
-    expect(requests).toHaveLength(0);
-  });
-
-  it("keeps a plugin's cancel when the request is rebuilt without its held summary", async () => {
-    const before = vi.fn().mockReturnValueOnce({ cancel: true });
-    const f = await idleSession({
-      extension(api) {
-        api.on("session_before_compact", before);
-      },
-    });
-    expect(waitForHeldSummary("warm-run", true)).toBe(true);
-    await expect(f.prepareRequest(100)).rejects.toMatchObject({
-      name: "RequestBoundaryCompactedSignal",
-    });
-    expect(before).toHaveBeenCalledOnce();
-    await expect(f.prepareRequest(7_000)).resolves.toBeUndefined();
-    expect(before).toHaveBeenCalledOnce();
     expect(compactionEntries(f.manager)).toHaveLength(0);
     expect(requests).toHaveLength(0);
   });

@@ -30,7 +30,10 @@ export type ParentForkEntryPreparation = {
   parentEntry?: SessionEntry;
   base?: SessionEntry;
 };
-export type ParentForkCommit =
+export type PreparedSharedFork = NonNullable<
+  ReturnType<typeof import("./session-shared-fork-plan.js").prepareSharedSessionFork>
+> & { targetSessionId: string };
+export type ParentForkCommit = { shared?: PreparedSharedFork } & (
   | {
       kind: "entry";
       agentId: string;
@@ -44,17 +47,37 @@ export type ParentForkCommit =
       params: Omit<ForkSessionFromParentTranscriptParams, "commitGuard">;
       source?: ParentForkSourceTranscript | null;
       parentSessionFile?: string;
-    };
+    }
+);
 export type ParentForkCandidate = {
   kind: "session-parent-fork";
   result: ForkSessionEntryFromParentTargetResult | ForkSessionFromParentTranscriptResult;
   publication?: SessionEntryReplacementPublication;
 };
 
+type SharedMessageCutPath = ReturnType<
+  typeof import("./session-shared-fork-plan.js").readSharedMessageCutPath
+>;
+
 export type SessionForkMessageCutCommit = {
   agentId: string;
   intent: SessionMessageCutIntent & { mode: "fork" };
   sourceRepositoryWorkspaceId?: string;
+  sharedPath?: SharedMessageCutPath;
+};
+
+export type SharedParentForkLimit = { parentEntry: SessionEntry; maxTokens?: number };
+
+export type SharedParentForkRequest = Parameters<
+  typeof import("./session-shared-fork-plan.js").prepareSharedSessionFork
+>[1] & { limit?: SharedParentForkLimit };
+
+export type SessionForkPlanRequest =
+  | { parent: SharedParentForkRequest }
+  | { message: { sessionId: string; entryId: string } };
+export type SessionForkPlan = {
+  parent?: ReturnType<typeof import("./session-shared-fork-plan.js").readSharedParentFork>;
+  message?: SharedMessageCutPath;
 };
 
 export type SessionForkOperations = {
