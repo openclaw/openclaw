@@ -122,8 +122,12 @@ const separateGateway = [
   "This CLI may reach a different Gateway, which reads its own settings. Set up the channel where that Gateway runs, then check it there, using the same --profile or --container as that Gateway:",
   "openclaw channels status --probe",
 ];
-const overrideHint =
-  "OPENCLAW_GATEWAY_URL is set, so this CLI uses that address. The check may need OPENCLAW_GATEWAY_TOKEN or OPENCLAW_GATEWAY_PASSWORD for that Gateway.";
+const overrideCheck = [
+  "OPENCLAW_GATEWAY_URL is set, so this CLI uses that address. If that Gateway reads the settings you just saved, check the channel from here. The check may need OPENCLAW_GATEWAY_TOKEN or OPENCLAW_GATEWAY_PASSWORD:",
+  "openclaw --profile work channels status --probe",
+  "If that Gateway reads separate settings, set up the channel where it runs, then check it there, using the same --profile or --container as that Gateway:",
+  "openclaw channels status --probe",
+];
 
 async function runTerminalSetup(config: OpenClawConfig, prompter = createTerminalPrompter()) {
   await runChannelsAddWizardFlow({
@@ -209,7 +213,7 @@ it.each([
     try {
       const prompter = await runTerminalSetup(config);
 
-      expect(prompter.plain).toHaveBeenCalledWith([...separateGateway, overrideHint].join("\n"));
+      expect(prompter.plain).toHaveBeenCalledWith(overrideCheck.join("\n"));
       expect(prompter.outro).toHaveBeenCalledWith("Channel settings saved on this computer.");
     } finally {
       vi.unstubAllEnvs();
@@ -264,7 +268,8 @@ it("says the remote Gateway address is missing and offers the local check", asyn
 
     expect(prompter.plain).toHaveBeenCalledWith(
       [
-        "gateway.mode is remote, but gateway.remote.url is not set. To use this computer's Gateway, switch gateway.mode to local and run openclaw --profile work channels status --probe.",
+        "gateway.mode is remote, but gateway.remote.url is not set. To use this computer's Gateway, switch gateway.mode to local, then run:",
+        "openclaw --profile work channels status --probe",
         ...separateGateway,
       ].join("\n"),
     );
