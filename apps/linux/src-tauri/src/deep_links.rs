@@ -49,22 +49,20 @@ fn generated_target(
         return None;
     }
     let name = path.file_name()?;
-    if (name == binary || name == product || Some(name) == target.file_name())
-        && same_or_missing(&path, target)
-    {
+    let image = name.to_str()?.strip_suffix(".AppImage");
+    if name == binary || name == product || image == Some(product) {
+        return same_or_missing(&path, target).then_some(path);
+    }
+    if Some(name) == target.file_name() && same_or_missing(&path, target) {
         return Some(path);
     }
-    // Shipped AppImages may both exist during a version upgrade.
-    let image = name.to_str()?.strip_suffix(".AppImage")?;
-    if image == product {
-        return Some(path);
-    }
-    let version = image.strip_prefix(product)?.strip_prefix(['-', '_'])?;
+    let version = image?.strip_prefix(product)?.strip_prefix(['-', '_'])?;
     let version = ["-amd64", "-arm64", "_amd64", "_arm64"]
         .iter()
         .find_map(|arch| version.strip_suffix(arch))
         .unwrap_or(version);
-    crate::updater::calendar_release_key(version).map(|_| path)
+    crate::updater::calendar_release_key(version)?;
+    (same_or_missing(&path, target) || is_release_image(&path)).then_some(path)
 }
 
 #[cfg(target_os = "linux")]
@@ -76,11 +74,32 @@ fn same_or_missing(previous: &Path, target: &Path) -> bool {
     if previous == target {
         return true;
     }
-    match std::fs::symlink_metadata(previous) {
+    match std::fs::metadata(previous) {
         Ok(old) => std::fs::metadata(target)
             .is_ok_and(|new| (old.dev(), old.ino()) == (new.dev(), new.ino())),
-        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound && !previous.is_symlink(),
     }
+}
+
+#[cfg(target_os = "linux")]
+fn is_release_image(path: &Path) -> bool {
+    use std::{io::Read, os::unix::fs::OpenOptionsExt};
+
+    // Both versions can be installed during an upgrade. Check the Type 2
+    // AppImage header to distinguish a release from a same-named script.
+    if !path.is_file() {
+        return false;
+    }
+    let mut header = [0; 11];
+    std::fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_NOFOLLOW)
+        .open(path)
+        .is_ok_and(|mut file| {
+            file.read_exact(&mut header).is_ok()
+                && header.starts_with(b"\x7fELF")
+                && header.ends_with(b"AI\x02")
+        })
 }
 
 #[cfg(target_os = "linux")]
@@ -133,7 +152,10 @@ fn mime_directories() -> impl Iterator<Item = (PathBuf, Option<&'static str>)> {
 }
 
 #[cfg(target_os = "linux")]
-fn has_desktop_default(mime: &str) -> Result<bool, Box<dyn std::error::Error>> {
+fn has_conflicting_default(
+    mime: &str,
+    generated: &str,
+) -> Result<bool, Box<dyn std::error::Error>> {
     for (dir, _) in mime_directories() {
         if !dir.is_dir() {
             continue;
@@ -149,9 +171,14 @@ fn has_desktop_default(mime: &str) -> Result<bool, Box<dyn std::error::Error>> {
             if entry
                 .load_from_file(item.path(), KeyFileFlags::NONE)
                 .is_err()
-                || (entry.has_group(DEFAULTS) && entry.has_key(DEFAULTS, mime)?)
             {
                 return Ok(true);
+            }
+            if entry.has_group(DEFAULTS) && entry.has_key(DEFAULTS, mime)? {
+                let ids = entry.string_list(DEFAULTS, mime)?;
+                if ids.len() != 1 || ids[0].as_str() != generated {
+                    return Ok(true);
+                }
             }
         }
     }
@@ -248,16 +275,25 @@ pub(crate) fn register_linux(
     // Tauri sets the default unconditionally. Its is_registered() cannot
     // distinguish an unassigned scheme from another app's selection.
     let mime = format!("x-scheme-handler/{scheme}");
-    let output = Command::new("xdg-mime")
+    let query = Command::new("xdg-mime")
         .args(["query", "default", &mime])
-        .output()?;
-    let default = std::str::from_utf8(&output.stdout)?.trim();
-    // Some xdg-utils versions exit with 4 when no handler exists.
-    let unassigned =
-        output.status.code() == Some(4) && default.is_empty() && output.stderr.is_empty();
-    if !output.status.success() && !unassigned {
-        return Err(format!("xdg-mime query failed: {}", output.status).into());
-    }
+        .output();
+    let default = match &query {
+        Ok(output) => {
+            let id = std::str::from_utf8(&output.stdout)?.trim();
+            // Some xdg-utils versions exit with 4 when no handler exists.
+            let unassigned =
+                output.status.code() == Some(4) && id.is_empty() && output.stderr.is_empty();
+            if !output.status.success() && !unassigned {
+                return Err(format!("xdg-mime query failed: {}", output.status).into());
+            }
+            id
+        }
+        // GIO can still use the indexed launcher. Keep the missing utility
+        // error for the default write, which requires a successful query.
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => "",
+        Err(err) => return Err(format!("xdg-mime query failed: {err}").into()),
+    };
     // Older xdg-utils can miss a valid quoted Exec. GIO can skip a missing
     // AppImage that is still in the xdg-mime cache. Respect both lookups.
     let current = AppInfo::default_for_uri_scheme(scheme);
@@ -404,7 +440,8 @@ pub(crate) fn register_linux(
         || (!indexed && matches!(action, Registration::IfUnindexed));
     // Even replacing a missing package in the user's generic default can
     // shadow a working system preference on another desktop.
-    if assign && !has_desktop_default(&mime)? {
+    if assign && !has_conflicting_default(&mime, &generated)? {
+        query?;
         let status = Command::new("xdg-mime")
             .args(["default", &generated, &mime])
             .status()?;
@@ -527,6 +564,32 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn versioned_upgrade_requires_an_appimage_when_the_old_file_is_live() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let image = dir.join("OpenClaw-2026.12.23-amd64.AppImage");
+        let current = dir.join("OpenClaw-2026.12.24-amd64.AppImage");
+        let command = desktop_exec(&image).unwrap();
+        let resolve = || {
+            generated_target(
+                &command,
+                OsStr::new("openclaw-desktop"),
+                "OpenClaw",
+                &current,
+            )
+        };
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(&image, b"\x7fELF\x02\x01\x01\0\0\0\0").unwrap();
+        let other_program = resolve();
+        std::fs::write(&image, b"\x7fELF\x02\x01\x01\0AI\x02").unwrap();
+        let previous_release = resolve();
+        std::fs::remove_file(&image).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+        assert_eq!(other_program, None);
+        assert_eq!(previous_release, Some(image));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn generated_targets_exclude_custom_commands_under_the_same_desktop_id() {
         let binary = OsStr::new("openclaw-desktop");
         let current = Path::new("/apps/My custom name");
@@ -565,12 +628,18 @@ mod tests {
         ] {
             assert_eq!(generated_target(command, binary, "OpenClaw", current), None);
         }
+        let image = missing.join("OpenClaw.AppImage");
         assert_eq!(
-            generated_target("/opt/OpenClaw.AppImage %u", binary, "OpenClaw", current).as_deref(),
-            Some(Path::new("/opt/OpenClaw.AppImage"))
+            generated_target(
+                &format!("{} %u", image.display()),
+                binary,
+                "OpenClaw",
+                current
+            ),
+            Some(image)
         );
         for directory in ["$archive", "My Files", "a\"b", "a\\b", "a`b"] {
-            let target = Path::new("/opt").join(directory).join("OpenClaw.AppImage");
+            let target = missing.join(directory).join("OpenClaw.AppImage");
             let command = desktop_exec(&target).unwrap();
             assert_eq!(
                 generated_target(&command, binary, "OpenClaw", current),

@@ -329,7 +329,7 @@ class GatewaySwitchFixture(GatewayFixture):
         wait("Selected: Studio Gateway")
         if not generated.is_file() or preferences.exists():
             raise RuntimeError("An unreadable inactive desktop should block only a global default")
-        inactive.unlink()
+        inactive.write_bytes(single_default)
         cache.unlink(missing_ok=True)
         record("restart creates a launcher without overriding an unreadable desktop preference")
 
@@ -340,6 +340,9 @@ class GatewaySwitchFixture(GatewayFixture):
         wait("Studio Gateway", "heading")
         wait("Selected: Studio Gateway")
         expect_current_handler()
+        if inactive.read_bytes() != single_default:
+            raise RuntimeError("First registration modified a matching desktop preference")
+        inactive.unlink()
         record("restart recovers a first registration missing its preference and index")
 
         # A moved AppImage leaves its registration in the user cache. GIO
@@ -419,13 +422,14 @@ class GatewaySwitchFixture(GatewayFixture):
 
         # A user can edit the generated entry to launch a wrapper with the
         # original executable's name. Its file identity is different.
-        wrapper = installed / binary.name
-        receiver.rename(wrapper)
-        generated.write_text(old_entry.replace(f'"{previous}"', str(wrapper)))
         preferences.write_bytes(single_default)
-        app = restart_with_receiver(generated.name)
-        wrapper.unlink()
-        wrapper.symlink_to(binary)
+        for name in (binary.name, "OpenClaw.AppImage", "OpenClaw-2026.12.23-amd64.AppImage"):
+            wrapper = installed / name
+            receiver.rename(wrapper)
+            generated.write_text(old_entry.replace(f'"{previous}"', str(wrapper)))
+            app = restart_with_receiver(generated.name)
+            wrapper.rename(receiver)
+        (installed / binary.name).symlink_to(binary)
         record("restart keeps a user wrapper with the same executable name")
 
         def stale_registration():
