@@ -664,6 +664,37 @@ describe("setOcPath", () => {
     },
   );
 
+  it("puts an indexed item below a detached header and above the comment attached to the comma", () => {
+    const wrap = (lines: readonly string[]) =>
+      ["{", '  "items": [', ...lines, "  ]", "}", ""].join("\n");
+    const body = [
+      "    1",
+      "    // Remaining entries are optional",
+      "",
+      "    /* Default fallback */,",
+      "    2",
+    ];
+    expect(edit(parseJsonc(wrap(body)), "oc://c.jsonc/items/+1", "3").raw).toBe(
+      wrap([
+        "    1,",
+        "    // Remaining entries are optional",
+        "",
+        "    3",
+        "    /* Default fallback */,",
+        "    2",
+      ]),
+    );
+  });
+
+  it("keeps the previous trailing comment when the displaced item has an inline block comment", () => {
+    const wrap = (lines: readonly string[]) =>
+      ["{", '  "items": [', ...lines, "  ]", "}", ""].join("\n");
+    const body = ["    1, // describes 1", "    /* describes 2 */ 2"];
+    expect(edit(parseJsonc(wrap(body)), "oc://c.jsonc/items/+1", "3").raw).toBe(
+      wrap(["    1, // describes 1", "    3,", "    /* describes 2 */ 2"]),
+    );
+  });
+
   it("moves an attached separator comment group down with the next entry", () => {
     const wrap = (lines: readonly string[]) =>
       ["{", '  "items": [', ...lines, "  ]", "}", ""].join("\n");

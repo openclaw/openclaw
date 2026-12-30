@@ -126,17 +126,6 @@ function lineStartBefore(raw: string, offset: number): number {
 
 const BLANK_LINE = /(?:\r\n|\r(?!\n)|\n)[ \t]*(?:\r\n|\r(?!\n)|\n)/;
 
-function hasBlankLineBetweenComments(raw: string, from: number, to: number): boolean {
-  let gapStart = from;
-  for (const [start, end] of commentRanges(raw, from, to)) {
-    if (BLANK_LINE.test(raw.slice(gapStart, start))) {
-      return true;
-    }
-    gapStart = end;
-  }
-  return BLANK_LINE.test(raw.slice(gapStart, to));
-}
-
 function isLineBreak(char: string | undefined): boolean {
   return char === "\n" || char === "\r";
 }
@@ -209,6 +198,7 @@ function findSeparator(
   let lineBreak = false;
   let gapBreak = false;
   let nextGroup: number | undefined;
+  let gapStart = from;
   for (;;) {
     const char = raw[index];
     if (char === ",") {
@@ -224,11 +214,14 @@ function findSeparator(
       return null;
     }
     if (gapBreak) {
-      nextGroup ??= index;
+      if (nextGroup === undefined || BLANK_LINE.test(raw.slice(gapStart, index))) {
+        nextGroup = index;
+      }
     } else {
       lineBreak ||= /[\r\n]/.test(raw.slice(index, end));
     }
     index = end;
+    gapStart = end;
   }
 }
 
@@ -278,6 +271,23 @@ function separatorGroupEnd(
   }
 }
 
+function indentBeforeComments(raw: string, lineStart: number, offset: number): string | undefined {
+  const indent = /^[ \t]*/.exec(raw.slice(lineStart, offset))?.[0] ?? "";
+  const comments = new Map(commentRanges(raw, lineStart, offset));
+  let index = lineStart + indent.length;
+  while (index < offset) {
+    const end = comments.get(index);
+    if (end === undefined) {
+      return undefined;
+    }
+    index = end;
+    while (raw[index] === " " || raw[index] === "\t") {
+      index += 1;
+    }
+  }
+  return indent;
+}
+
 function insertEntryOnOwnLine(
   raw: string,
   container: JsoncParserNode,
@@ -291,11 +301,11 @@ function insertEntryOnOwnLine(
     return undefined;
   }
   const lineStart = lineStartBefore(raw, anchor.offset);
-  const indent = raw.slice(lineStart, anchor.offset);
+  const indent = indentBeforeComments(raw, lineStart, anchor.offset);
   const anchorEnd = anchor.offset + anchor.length;
   const newline = raw.slice(anchorEnd).search(/[\r\n]/);
   const eolAt = newline < 0 ? lineStart - 1 : anchorEnd + newline;
-  if (!/^[ \t]*$/.test(indent) || eolAt < 0) {
+  if (indent === undefined || eolAt < 0) {
     return undefined;
   }
   const eol = lineBreakAt(raw, eolAt);
@@ -311,10 +321,7 @@ function insertEntryOnOwnLine(
     if (
       previous &&
       separator?.nextGroup !== undefined &&
-      !(
-        !hasBlankLineBetweenComments(raw, separator.nextGroup, separator.index) &&
-        separatorGroupEnd(raw, separator.index + 1)?.detached
-      )
+      !separatorGroupEnd(raw, separator.index + 1)?.detached
     ) {
       const groupLine = lineStartBefore(raw, separator.nextGroup);
       if (!/^[ \t]*$/.test(raw.slice(groupLine, separator.nextGroup))) {
