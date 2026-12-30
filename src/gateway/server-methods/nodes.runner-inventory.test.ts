@@ -47,7 +47,7 @@ vi.mock("../../infra/device-pairing-store-readonly.js", async (importOriginal) =
 
 vi.mock("../../plugins/worker-profile-suggestions.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../plugins/worker-profile-suggestions.js")>()),
-  resolveSuggestedWorkerProfile: vi.fn(async () => undefined),
+  resolveSuggestedWorkerProfiles: vi.fn(async () => []),
 }));
 
 const AVAILABLE_CAPACITY = { total: 2, available: 2 } as const;

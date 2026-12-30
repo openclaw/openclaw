@@ -2,6 +2,7 @@ import type {
   ProviderDefaultThinkingPolicyContext,
   ProviderThinkingProfile,
 } from "openclaw/plugin-sdk/plugin-entry";
+import { listMappedAdvancedThinkingLevels } from "openclaw/plugin-sdk/provider-thinking-runtime";
 import { normalizeLowercaseStringOrEmpty as normalizeModelId } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   OPENAI_GPT_53_CODEX_SPARK_MODEL_ID,
@@ -77,9 +78,24 @@ export function resolveUnifiedOpenAIThinkingProfile(
   compat?: OpenAIThinkingCompat,
   api?: OpenAIThinkingApi,
   thinkingLevelMap?: ProviderDefaultThinkingPolicyContext["thinkingLevelMap"],
+  preparedDefault?: ProviderDefaultThinkingPolicyContext["modelProfileDefaultThinkingLevel"],
 ): ProviderThinkingProfile {
   const modelId = normalizeModelId(rawModelId);
   const agentRuntime = normalizeModelId(rawAgentRuntime ?? "");
+  const requested =
+    agentRuntime === "openclaw" &&
+    preparedDefault !== undefined &&
+    preparedDefault !== "adaptive" &&
+    thinkingLevelMap?.[preparedDefault] !== null
+      ? preparedDefault
+      : undefined;
+  const withPreparedDefault = (profile: ProviderThinkingProfile): ProviderThinkingProfile =>
+    requested !== undefined &&
+    (profile.levels.some(({ id }) => id === requested) ||
+      (profile.levels.length > 0 &&
+        listMappedAdvancedThinkingLevels({ api, compat }).some((level) => level === requested)))
+      ? { ...profile, requestedDefaultLevel: requested }
+      : profile;
   const codexEfforts = compat?.supportedReasoningEfforts?.map(normalizeModelId);
   if (compat?.supportsReasoningEffort === false || codexEfforts?.length === 0) {
     const hostRuntime = !agentRuntime || agentRuntime === "auto" || agentRuntime === "openclaw";
@@ -89,7 +105,7 @@ export function resolveUnifiedOpenAIThinkingProfile(
       ["qwen", "qwen-chat-template", "zai", "deepseek", "together"].includes(
         compat?.thinkingFormat ?? "",
       );
-    return { levels: binaryThinking ? OPENAI_THINKING_BASE_LEVELS : [] };
+    return withPreparedDefault({ levels: binaryThinking ? OPENAI_THINKING_BASE_LEVELS : [] });
   }
   const canSynthesizeUltra = thinkingLevelMap?.max !== null;
   const knownCodexEfforts = resolveOpenAICodexReasoningEfforts(modelId, undefined);
@@ -117,10 +133,10 @@ export function resolveUnifiedOpenAIThinkingProfile(
       : efforts.includes("low")
         ? "low"
         : undefined;
-    return {
+    return withPreparedDefault({
       levels: buildCodexLevels(supportsUltra ? [...efforts, "ultra"] : efforts),
       ...(defaultLevel ? { defaultLevel } : {}),
-    };
+    });
   }
   const resolvedCodexEfforts =
     api === undefined || api === "openai-chatgpt-responses"
@@ -158,8 +174,8 @@ export function resolveUnifiedOpenAIThinkingProfile(
       ? buildCodexLevels(resolvedCodexEfforts)
       : fallbackLevels;
   const supportedDefault = defaultLevel && levels.some((level) => level.id === defaultLevel);
-  return {
+  return withPreparedDefault({
     levels,
     ...(supportedDefault ? { defaultLevel } : {}),
-  };
+  });
 }

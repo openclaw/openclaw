@@ -14,7 +14,7 @@ import type { TemplateCronGateway } from "./cron.js";
 
 type TemplateCronCreatorCapture = CronAddOptions & {
   assertPersonalModelSelectionCurrent?: () => void;
-  disposeOperatorSource?: () => void;
+  release?: () => void;
 };
 
 export function createTemplateCronGateway(
@@ -76,7 +76,7 @@ export function createTemplateCronGateway(
           },
         );
       } finally {
-        creator?.disposeOperatorSource?.();
+        creator?.release?.();
       }
     },
     get: async (id) => {
