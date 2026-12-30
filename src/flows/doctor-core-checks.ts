@@ -596,14 +596,18 @@ const workspaceSuggestionsCheck: CoreHealthCheck = {
     "Workspace backup and memory-system suggestions are captured as structured findings.",
   defaultEnabled: false,
   async detect(ctx) {
-    const scopes = resolveDoctorWorkspaceSuggestionScopes(ctx.cfg);
+    const scopes = resolveDoctorWorkspaceSuggestionScopes(ctx.cfg, ctx.env);
     const { collectWorkspaceSuggestionNotes } =
       await import("../commands/doctor-workspace-suggestions.js");
     const findings = await Promise.all(
       scopes.map(async ({ agentId, workspaceDir, labelAgent }) => {
         const prefix = labelAgent ? `Agent "${agentId}": ` : "";
         const notes: string[] = [];
-        for await (const text of collectWorkspaceSuggestionNotes(workspaceDir)) {
+        for await (const text of collectWorkspaceSuggestionNotes(workspaceDir, {
+          cfg: ctx.cfg,
+          env: ctx.env,
+          agentId,
+        })) {
           notes.push(text);
         }
         return notes.map((text) =>
