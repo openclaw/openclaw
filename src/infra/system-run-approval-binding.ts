@@ -457,9 +457,16 @@ function bindingCommand(segment: ExecCommandSegment): BindingCommand {
   };
 }
 
-function isCapturedDirectory(dir: string | undefined, cwd?: string): boolean {
+function preservesEnvLookup(name: string, value: string | undefined, cwd?: string): boolean {
+  if (!value) {
+    return false;
+  }
+  if (name === "-u" || name === "--unset") {
+    return !/^PATH(?:EXT)?$/iu.test(value);
+  }
   return (
-    dir !== undefined && (/^\.(?:\/+\.)*\/*$/u.test(dir) || (dir === cwd && path.isAbsolute(dir)))
+    (name === "-C" || name === "--chdir") &&
+    (/^\.(?:\/+\.)*\/*$/u.test(value) || (value === cwd && path.isAbsolute(value)))
   );
 }
 
@@ -479,6 +486,25 @@ function redirectedLoginCommand(
     return [];
   }
   const argv = words.slice(first);
+  if (SHELL_BUILTIN_DISPATCHERS.has(argv[0]) || argv[0] === "exec") {
+    for (;;) {
+      const plan = resolveExecWrapperTrustPlan(argv);
+      if (plan.blockedWrapper !== "env") {
+        break;
+      }
+      const prelude = parseEnvInvocationPrelude(plan.argv);
+      if (
+        !prelude ||
+        prelude.splitArgv ||
+        prelude.assignmentKeys.length ||
+        !prelude.options.length ||
+        !prelude.options.every(({ name, value }) => preservesEnvLookup(name, value, cwd))
+      ) {
+        return null;
+      }
+      argv.splice(argv.length - plan.argv.length + 1, prelude.commandIndex - 1);
+    }
+  }
   const env = parseEnvInvocationPrelude(argv);
   const assignments = words.slice(0, first);
   const prefixChangesLookup = !assignments.every(isLookupPreservingAssignment);
@@ -496,11 +522,18 @@ function redirectedLoginCommand(
     assignments.push(...argv.slice(1, env.commandIndex).filter(isEnvAssignmentToken), ...entries);
     child = argv.slice(index);
     for (const { name, value } of env.options) {
-      if (name === "-u" || name === "--unset") {
-        needsAbsolutePath ||= !value || /^PATH(?:EXT)?$/iu.test(value);
-      } else if (name === "-" || name === "--ignore-environment" || name === "-i") {
+      if (preservesEnvLookup(name, value, cwd)) {
+        continue;
+      }
+      if (
+        name === "-u" ||
+        name === "--unset" ||
+        name === "-" ||
+        name === "--ignore-environment" ||
+        name === "-i"
+      ) {
         needsAbsolutePath = true;
-      } else if ((name !== "-C" && name !== "--chdir") || !isCapturedDirectory(value, cwd)) {
+      } else {
         child = [...argv.slice(0, env.commandIndex), ...entries, ...child];
         break;
       }
@@ -794,21 +827,21 @@ async function prepareMutableFileBindingsForArgv(params: {
       let bindingArgv = payloadArgv;
       if (SHELL_BUILTIN_DISPATCHERS.has(payloadArgv[0] ?? "") || payloadArgv[0] === "exec") {
         const plan = resolveExecWrapperTrustPlan(payloadArgv);
-        const last = plan.wrapperInvocations.at(-1);
-        const env = redirectedLogin && last?.wrapper === "env" ? last : undefined;
-        if (
-          plan.policyBlocked ||
-          !plan.wrapperInvocations.every(
-            (step) =>
-              step === env ||
-              SHELL_BUILTIN_DISPATCHERS.has(step.wrapper) ||
-              (step.wrapper === "exec" &&
-                (!env || !resolveOptionCarrier(step.sourceArgv)?.clearsEnvironment)),
-          )
-        ) {
+        if (plan.policyBlocked) {
           return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
         }
-        bindingArgv = env?.sourceArgv ?? plan.argv;
+        let env: string[] | undefined;
+        let cleared = false;
+        for (const { wrapper, sourceArgv: invocation } of plan.wrapperInvocations) {
+          if (redirectedLogin && wrapper === "env" && !cleared) {
+            env ??= invocation;
+          } else if (!env && wrapper === "exec") {
+            cleared ||= Boolean(resolveOptionCarrier(invocation)?.clearsEnvironment);
+          } else if (env || !SHELL_BUILTIN_DISPATCHERS.has(wrapper)) {
+            return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
+          }
+        }
+        bindingArgv = env ?? plan.argv;
       }
       const offset = redirectedLogin && sourceArgv ? sourceArgv.length - bindingArgv.length : 0;
       const payload = bindingArgv.length

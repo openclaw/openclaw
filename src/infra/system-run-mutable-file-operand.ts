@@ -93,13 +93,44 @@ const NODE_RUNTIME_VALUE_OPTIONS = new Set([
   "--trace-require-module",
   "--v8-pool-size",
 ]);
-const NODE_DIAGNOSTIC_FLAGS = new Set([
+const NODE_RUNTIME_FLAGS = new Set([
   "--trace-events-enabled",
   ...[
+    "abort-on-uncaught-exception",
+    "disallow-code-generation-from-strings",
+    "expose-gc",
+    "harmony",
+    "interpreted-frames-native-stack",
+    "jitless",
+    "lazy",
+    "opt",
+    "predictable",
+    "trace-gc",
+    "turbo-inlining",
+    "use-strict",
+    "wasm-lazy-compilation",
+  ].flatMap((name) => ["--" + name, "--no-" + name, "--no" + name]),
+  ...[
+    "addons",
+    "async-context-frame",
     "cpu-prof",
     "deprecation",
+    "disable-sigusr1",
+    "disable-wasm-trap-handler",
+    "enable-network-family-autoselection",
     "enable-source-maps",
+    "experimental-detect-module",
+    "experimental-global-navigator",
+    "experimental-require-module",
+    "experimental-strip-types",
+    "experimental-webstorage",
+    "extra-info-on-fatal-exception",
+    "force-context-aware",
+    "frozen-intrinsics",
+    "global-search-paths",
     "heap-prof",
+    "node-snapshot",
+    "openssl-legacy-provider",
     "pending-deprecation",
     "prof",
     "report-compact",
@@ -108,7 +139,10 @@ const NODE_DIAGNOSTIC_FLAGS = new Set([
     "report-on-fatalerror",
     "report-on-signal",
     "report-uncaught-exception",
+    "require-module",
+    "strip-types",
     "throw-deprecation",
+    "tls-min-v1.2",
     "trace-deprecation",
     "trace-env",
     "trace-env-js-stack",
@@ -121,7 +155,13 @@ const NODE_DIAGNOSTIC_FLAGS = new Set([
     "trace-uncaught",
     "trace-warnings",
     "track-heap-objects",
+    "use-bundled-ca",
+    "use-env-proxy",
+    "use-system-ca",
+    "verify-base-objects",
     "warnings",
+    "worker-snapshot",
+    "zero-fill-buffers",
   ].flatMap((name) => ["--" + name, "--no-" + name]),
 ]);
 const INTERPRETER_INFO_FLAGS = new Set(["--help", "--version", "-h", "-v"]);
@@ -889,7 +929,7 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
         } else if (
           option.hasInlineValue
             ? NODE_V8_INLINE_LIMITS.has(name) && /^\d+$/u.test(option.inlineValue)
-            : NODE_DIAGNOSTIC_FLAGS.has(name)
+            : NODE_RUNTIME_FLAGS.has(name)
         ) {
           index++;
         } else {
