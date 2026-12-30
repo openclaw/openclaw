@@ -156,9 +156,12 @@ describe("CronService restart catch-up with dynamic cadence", () => {
       hadPotentialSideEffects: false,
     };
   }
-  async function runLearning(runIsolatedAgentJob: CronServiceDeps["runIsolatedAgentJob"]) {
+  async function runLearning(
+    runIsolatedAgentJob: CronServiceDeps["runIsolatedAgentJob"],
+    overrides: Partial<CronServiceDeps> = {},
+  ) {
     const { storePath } = await makeStorePath();
-    const cron = restartService(storePath, { runIsolatedAgentJob });
+    const cron = restartService(storePath, { runIsolatedAgentJob, ...overrides });
     onTestFinished(() => cron.stop());
     await cron.start();
     const { id } = await cron.add(learning);
@@ -167,7 +170,7 @@ describe("CronService restart catch-up with dynamic cadence", () => {
     return { cron, id, storePath };
   }
 
-  it("backs off learning across throughput refusals and restart, then resumes verified progress", async () => {
+  it.each([1, 2])("alerts after %i learning failures across restart", async (after) => {
     const run = vi
       .fn<CronServiceDeps["runIsolatedAgentJob"]>()
       .mockImplementationOnce(async () => ({
@@ -181,17 +184,18 @@ describe("CronService restart catch-up with dynamic cadence", () => {
       .mockImplementationOnce(async () => throttle(tpm.split(" Please")[0]))
       .mockImplementationOnce(async () => throttle())
       .mockImplementationOnce(productiveRun());
-    const { cron, id, storePath } = await runLearning(run);
-    expect((await cron.readJob(id))?.enabled).toBe(true);
-    cron.stop();
     const sendCronFailureAlert = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(
       async () => undefined,
     );
-    const restarted = restartService(storePath, {
-      runIsolatedAgentJob: run,
-      cronConfig: { failureAlert: { enabled: true, after: 2, cooldownMs: 0 } },
+    const alerts = {
+      cronConfig: { failureAlert: { enabled: true, after, cooldownMs: 0 } },
       sendCronFailureAlert,
-    });
+    };
+    const { cron, id, storePath } = await runLearning(run, alerts);
+    expect((await cron.readJob(id))?.enabled).toBe(true);
+    expect(sendCronFailureAlert).toHaveBeenCalledTimes(after === 1 ? 1 : 0);
+    cron.stop();
+    const restarted = restartService(storePath, { runIsolatedAgentJob: run, ...alerts });
     onTestFinished(() => restarted.stop());
     vi.setSystemTime(FIRST_RUN_AT + MINUTE);
     await restarted.start();
@@ -202,7 +206,9 @@ describe("CronService restart catch-up with dynamic cadence", () => {
       expect((await restarted.readJob(id))?.state.nextRunAtMs).toBe(due);
       vi.setSystemTime(due);
       await restarted.run(id, "due");
-      expect(sendCronFailureAlert).toHaveBeenCalledTimes(minutes < 16 ? 0 : 1);
+      expect(sendCronFailureAlert).toHaveBeenCalledWith(
+        expect.objectContaining({ consecutiveErrors: after }),
+      );
     }
     expect(run).toHaveBeenCalledTimes(5);
     expect((await restarted.readJob(id))?.state).toMatchObject({
