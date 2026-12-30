@@ -85,7 +85,9 @@ import {
 import { buildBedrockSystemPrompt } from "./prompt-cache.runtime.js";
 import {
   isAmazonErgoModel,
+  resolveBedrockGptEffort,
   resolveBedrockThinkingProfile,
+  resolveOpenAiGptConverseModel,
   supportsBedrockNativeMaxEffort,
 } from "./thinking-policy.js";
 
@@ -815,21 +817,24 @@ function convertMessages(
               break;
             case "thinking": {
               if (c.redacted) {
-                if (!isAnthropicClaudeModel(model)) {
+                const claude = isAnthropicClaudeModel(model);
+                if (!claude && !resolveOpenAiGptConverseModel(model.id, model.params)) {
                   continue;
                 }
-                if (!c.thinkingSignature) {
+                const signature = c.thinkingSignature;
+                const encoded = signature && canonicalizeBase64(signature);
+                if (!encoded) {
+                  if (!claude) {
+                    continue;
+                  }
                   throw new Error(
-                    "Bedrock redacted reasoning block is missing its opaque signature",
+                    signature
+                      ? "Bedrock redacted reasoning block has a malformed opaque signature"
+                      : "Bedrock redacted reasoning block is missing its opaque signature",
                   );
                 }
                 contentBlocks.push({
-                  reasoningContent: {
-                    redactedContent: decodeBedrockBase64(
-                      c.thinkingSignature,
-                      "Bedrock redacted reasoning block has a malformed opaque signature",
-                    ),
-                  },
+                  reasoningContent: { redactedContent: decodeCanonicalBase64(encoded) },
                 });
                 break;
               }
@@ -1007,6 +1012,10 @@ function buildAdditionalModelRequestFields(
       ? { reasoning_config: effort === "off" || effort === "minimal" ? "low" : effort }
       : undefined;
   }
+  const gptEffort = resolveBedrockGptEffort(model, options.reasoning);
+  if (gptEffort !== undefined) {
+    return { reasoning: { effort: gptEffort } };
+  }
   const mandatoryAdaptiveThinking = requiresMandatoryAdaptiveThinking(model);
   const reasoning =
     options.reasoning === "off"
@@ -1089,6 +1098,10 @@ function decodeBedrockBase64(data: string, errorMessage: string): Uint8Array {
   if (!canonicalBase64) {
     throw new Error(errorMessage);
   }
+  return decodeCanonicalBase64(canonicalBase64);
+}
+
+function decodeCanonicalBase64(canonicalBase64: string): Uint8Array {
   const binaryString = atob(canonicalBase64);
   const bytes = new Uint8Array(binaryString.length);
   for (let i = 0; i < binaryString.length; i++) {

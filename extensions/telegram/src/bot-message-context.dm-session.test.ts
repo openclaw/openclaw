@@ -408,25 +408,74 @@ describe("Telegram recorded session destinations", () => {
     expect(harness.replySpy).not.toHaveBeenCalled();
   });
 
-  it("titles a private topic session with its auto label, which Telegram never echoes", async () => {
-    cfg.channels = { telegram: { ...cfg.channels?.telegram, autoTopicLabel: true } };
-    const label = vi
-      .spyOn(replyRuntime, "generateConversationLabel")
-      .mockResolvedValue("Invoice review");
-    onTestFinished(() => label.mockRestore());
-    const bot = await createBot(false, true, cfg, true);
-    const topic = { message_thread_id: 77, is_topic_message: true };
-    await receive(
-      bot,
-      serviceMessage({
-        ...topic,
-        forum_topic_created: { name: "Review an i...", icon_color: 7322096 },
-      }),
-    );
-    await receive(bot, { ...commandMessage("Review an invoice"), chat, ...topic });
-    await vi.waitFor(() => expect(entry(privateTopicKey)?.topicName).toBe("Invoice review"));
-    expect(apiCalls.mock.calls.filter(([method]) => method === "editForumTopic")).toHaveLength(1);
-  });
+  it.each(["implicit", "missing", "renamed", "explicit", "media", "first task"] as const)(
+    "respects Telegram DM topic naming through native ingress: %s",
+    async (scenario) => {
+      cfg.channels = { telegram: { ...cfg.channels?.telegram, autoTopicLabel: true } };
+      const label = vi
+        .spyOn(replyRuntime, "generateConversationLabel")
+        .mockResolvedValue("Invoice review");
+      onTestFinished(() => label.mockRestore());
+      const bot = await createBot(false, true, cfg, true);
+      const topic = { message_thread_id: 77, is_topic_message: true };
+      const text = (body: string) => receive(bot, { ...commandMessage(body), ...topic });
+      if (scenario !== "missing") {
+        await receive(
+          bot,
+          serviceMessage({
+            ...topic,
+            forum_topic_created: {
+              name: scenario === "first task" ? "Review an i..." : "hey",
+              icon_color: 7322096,
+              is_name_implicit: scenario === "explicit" ? undefined : true,
+            },
+          }),
+        );
+      }
+      if (scenario === "implicit" || scenario === "missing" || scenario === "renamed") {
+        await text("hey");
+        expect(label).not.toHaveBeenCalled();
+        const session = entry(privateTopicKey);
+        if (!session) {
+          throw new Error("Missing greeting session");
+        }
+        await upsertSessionEntry({
+          storePath,
+          sessionKey: privateTopicKey,
+          entry: { ...session, systemSent: true },
+        });
+        await text("/model acp-antigravity/test-model");
+        expect(label).not.toHaveBeenCalled();
+        if (scenario === "renamed") {
+          await receive(bot, serviceMessage({ ...topic, forum_topic_edited: { name: "Manual" } }));
+        }
+      }
+      if (scenario === "media") {
+        await receive(bot, serviceMessage({ ...topic, photo, caption: "hey" }));
+      } else {
+        await text("Review an invoice");
+      }
+      const edits = () => apiCalls.mock.calls.filter(([method]) => method === "editForumTopic");
+      if (scenario === "renamed" || scenario === "explicit") {
+        expect(label).not.toHaveBeenCalled();
+        expect(edits()).toHaveLength(0);
+        expect(entry(privateTopicKey)?.topicName).toBe(scenario === "renamed" ? "Manual" : "hey");
+        return;
+      }
+      await vi.waitFor(() => expect(entry(privateTopicKey)?.topicName).toBe("Invoice review"));
+      expect(label).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          userMessage: scenario === "media" ? "hey" : "Review an invoice",
+        }),
+      );
+      expect(edits()).toEqual([
+        [
+          "editForumTopic",
+          expect.objectContaining({ message_thread_id: 77, name: "Invoice review" }),
+        ],
+      ]);
+    },
+  );
 
   it("learns reply topic names and restores them after plugin-state reopen", async () => {
     const bot = await createBot(false, true, cfg);

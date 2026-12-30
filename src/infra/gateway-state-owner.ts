@@ -14,6 +14,7 @@ import { resolveOpenClawStateDirForDatabasePath } from "../state/openclaw-state-
 import type { acquireFileLockSync } from "./file-lock-manager.js";
 import { describeGatewayLockHolder, type LockPayload } from "./gateway-lock-payload.js";
 import {
+  assertAfterStateMaintenance,
   createColdAdmissionBudget,
   type ColdAdmissionOptions,
 } from "./gateway-state-owner-cold-admission.js";
@@ -684,11 +685,13 @@ function assertStateDatabaseAccessAtOwnerPath(
     }
     return;
   }
-  assertPersistedStateDatabaseAccessAllowed({
-    databasePath,
-    ownerPath: identity.ownerPath,
-    assertMaintenance,
-  });
+  assertAfterStateMaintenance(() =>
+    assertPersistedStateDatabaseAccessAllowed({
+      databasePath,
+      ownerPath: identity.ownerPath,
+      assertMaintenance,
+    }),
+  );
 }
 
 export function tryAcquireGatewayStateOwner(databasePath: string): StateDatabaseSchemaLease | null {

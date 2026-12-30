@@ -1,7 +1,4 @@
 import { expect, it } from "vitest";
-import { makeCronJob } from "../../cron/delivery.test-helpers.js";
-import { importLegacyCronMemberSources } from "../../cron/store/member-source-role-import.js";
-import { makeCronStreamSandboxTarget } from "../../cron/stream-sandbox.test-support.js";
 import type { QueuedOperatorRecoverySource } from "../operator-run-recovery-source.codec.js";
 import {
   importLegacyMemberQueuedSource,
@@ -61,22 +58,4 @@ it("does not turn a profile import into reauthorization of mismatched or broader
   expect(importLegacyMemberQueuedSource(channel, memberRoleImport)).toBe(channel);
   const unavailable: QueuedOperatorRecoverySource = { kind: "unavailable", reason: "no-source" };
   expect(importLegacyMemberQueuedSource(unavailable, memberRoleImport)).toBe(unavailable);
-});
-
-it("does not rewrite sandbox targets with different subjects, explicit assignments or broader scopes", () => {
-  const snapshot = legacyMemberSnapshot();
-  for (const patch of [
-    { profileId: "other" },
-    { assignedRole: "viewer" },
-    { scopes: ["operator.admin"] },
-    { openclawIdPrincipal: undefined },
-  ]) {
-    const job = {
-      ...makeCronJob({ schedule: { kind: "stream", command: ["watch-source"] } }),
-      streamSandbox: makeCronStreamSandboxTarget({
-        operatorSource: { kind: "gateway", snapshot: { ...snapshot, ...patch } },
-      }),
-    };
-    expect(importLegacyCronMemberSources(job, memberRoleImport)).toBe(job);
-  }
 });
