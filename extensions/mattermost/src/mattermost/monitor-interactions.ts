@@ -37,6 +37,7 @@ export function registerMattermostInteractions(params: {
     senderId: string,
     senderName: string,
     turn?: MattermostCommandTurn,
+    channelInfo?: MattermostEventPlan["channelInfo"],
   ) =>
     await authorizeMattermostCommandInvocation({
       account,
@@ -44,7 +45,7 @@ export function registerMattermostInteractions(params: {
       senderId,
       senderName,
       channelId,
-      channelInfo: await resolveChannelInfo(channelId),
+      channelInfo: channelInfo === undefined ? await resolveChannelInfo(channelId) : channelInfo,
       readStoreAllowFrom: pairing.readAllowFromStore,
       allowTextCommands: core.channel.commands.shouldHandleTextCommands({
         cfg,
@@ -119,13 +120,20 @@ export function registerMattermostInteractions(params: {
         return response;
       },
       authorizeButtonClick: async ({ payload, post, actionId }) => {
-        const eventPlan = await buildMattermostEventPlan(monitor, {
-          channelId: payload.channel_id,
-          senderId: payload.user_id,
-          postId: post.id || payload.post_id,
-          threadRootId: post.root_id,
-          dropLabel: "interaction dispatch",
-        });
+        const routingCfg = monitor.readConfig?.() ?? cfg;
+        const channelInfo = await resolveChannelInfo(payload.channel_id);
+        const eventPlan = await buildMattermostEventPlan(
+          monitor,
+          {
+            channelId: payload.channel_id,
+            senderId: payload.user_id,
+            postId: post.id || payload.post_id,
+            threadRootId: post.root_id,
+            channelInfo,
+            dropLabel: "interaction dispatch",
+          },
+          routingCfg,
+        );
         const messageId = buildMattermostButtonInteractionMessageSid({
           postId: payload.post_id,
           actionId,
@@ -135,6 +143,7 @@ export function registerMattermostInteractions(params: {
           payload.user_id,
           payload.user_name ?? "",
           eventPlan?.turn(messageId),
+          eventPlan?.channelInfo ?? null,
         );
         if (decision.ok) {
           return {
