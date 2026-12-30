@@ -56,6 +56,23 @@ const unfenced = (chunks: string[], marker: string) =>
   chunks.flatMap((chunk) => chunk.split("\n").filter((line) => !line.startsWith(marker))).join("");
 
 describe("fenced block streaming", () => {
+  it("does not complete a split final tag across omitted commentary", async () => {
+    const { emit, subscription, chunks } = fenceHarness(true);
+    const message = textAssistant("<fin");
+    message.content.push(
+      {
+        type: "text",
+        text: "Checking.",
+        textSignature: JSON.stringify({ v: 1, id: "note", phase: "commentary" }),
+      },
+      { type: "text", text: "al>Done</final>" },
+    );
+    emit({ type: "message_start", message: { role: "assistant" } });
+    emit({ type: "message_end", message: { ...message, openclawSplitAnswer: true } });
+    await subscription.waitForPendingEvents();
+    expect(chunks()).toEqual([]);
+  });
+
   it.each(
     ["~~~", "~~~~~", "```", "`````"].flatMap((marker) =>
       Array.from({ length: marker.length - 1 }, (_, i) => [

@@ -48,7 +48,7 @@ function scanHistoricalContext(
   return { text, pending };
 }
 
-const TOOL_RESULT_HEADER = /\[Tool Result for ID[^\]]*\]/gi;
+const TOOL_RESULT_HEADER = /\[Tool Result for ID[^\x5b\x5d\r\n]*(?:\]|(?=\r?\n\[|$))/gi;
 const NEXT_TOOL_HEADER = /\r?\n(?=\[Tool (?:Call:|Result for ID)[^\]]*\])/i;
 
 function structuredResultEnd(input: string, headerEnd: number): number | null {
@@ -68,16 +68,24 @@ function structuredResultEnd(input: string, headerEnd: number): number | null {
   }
 }
 
-function resultEnd(input: string, headerEnd: number, end: number): number {
-  const structured = structuredResultEnd(input, headerEnd);
+function resultEnd(
+  input: string,
+  headerEnd: number,
+  end: number,
+  structured = structuredResultEnd(input, headerEnd),
+): number {
+  if (input[headerEnd - 1] !== "]") {
+    return headerEnd;
+  }
   if (
     structured !== null &&
     (structured >= end || /^[ \t]*(?:[\r\n<]|$)/.test(input.slice(structured, end)))
   ) {
     return structured;
   }
-  const next = input.slice(headerEnd, end).search(NEXT_TOOL_HEADER);
-  return next < 0 ? end : headerEnd + next;
+  const after = structured ?? headerEnd;
+  const next = input.slice(after, end).search(NEXT_TOOL_HEADER);
+  return next < 0 ? end : after + next;
 }
 
 function scanToolResults(text: string, regions?: ReturnType<typeof findCodeRegions>) {
@@ -193,10 +201,12 @@ export function stripBlockToolResults(
       continue;
     }
     const headerEnd = start + match[0].length;
-    while (index + 1 < ends.length && (ends[index] ?? 0) < headerEnd) {
+    const structured = structuredResultEnd(source, headerEnd);
+    const through = structured ?? headerEnd;
+    while (index + 1 < ends.length && (ends[index] ?? 0) < through) {
       index++;
     }
-    hidden.push({ start, end: resultEnd(source, headerEnd, ends[index] ?? headerEnd) });
+    hidden.push({ start, end: resultEnd(source, headerEnd, ends[index] ?? through, structured) });
   }
   if (!hidden.length) {
     return blocks;

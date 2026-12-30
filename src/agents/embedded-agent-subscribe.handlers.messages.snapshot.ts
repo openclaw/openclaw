@@ -72,8 +72,14 @@ export function extractAssistantStreamSnapshot<T extends AssistantHistoryMessage
   const renderText = prepareAssistantVisibleText(
     observedMessage,
     (part, final, phase, index, remaining, original) => {
-      const separator = protocol.sourceText ? replyBlockSeparator(state, part, remaining) : "";
       const previousIndex = parts.at(-1)?.index;
+      const contiguous =
+        previousIndex === undefined || index === undefined || index === previousIndex + 1;
+      const separator = !contiguous
+        ? "\n"
+        : protocol.sourceText
+          ? replyBlockSeparator(state, part, remaining)
+          : "";
       parts.push({ separator, index });
       rawText += original ?? part;
       const preparedStart = protocol.sourceText.length;
@@ -98,8 +104,9 @@ export function extractAssistantStreamSnapshot<T extends AssistantHistoryMessage
       const previous = blockSources.at(-1);
       if (
         previous &&
+        contiguous &&
         previousIndex !== undefined &&
-        index === previousIndex + 1 &&
+        index !== undefined &&
         previous.finalAnswer === preparedFinal
       ) {
         previous.text += visible;

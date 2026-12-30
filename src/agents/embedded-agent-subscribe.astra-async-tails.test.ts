@@ -1354,6 +1354,18 @@ it.each<{
   { text: "<final></final>", recover: true, delivered: [answer] },
   { text: "<final>NO_REPLY</final>", recover: false, delivered: [] },
   { text: "NO_REPLY", recover: false, delivered: [] },
+  {
+    text: ['[Tool Result for ID lookup]\n{"count":', "1} internal output", "NO_REPLY"],
+    enforce: false,
+    recover: false,
+    delivered: [],
+  },
+  {
+    text: ["[Tool Result for ID lookup", "[Read the report](report.pdf)"],
+    enforce: false,
+    recover: false,
+    delivered: ["[Read the report](report.pdf)"],
+  },
   ...["[INFO] internal output", "[2026-01-01] internal output", "{status} internal output"].map(
     (log) => ({
       text: ["[Tool Result for ID lookup]\n" + log, "NO_REPLY"],
