@@ -208,6 +208,49 @@ export async function inspectGatewayTlsCertificate(
   }
 }
 
+async function inspectGatewayTlsFiles(cfg: GatewayTlsConfig) {
+  const baseDir = path.join(CONFIG_DIR, "gateway", "tls");
+  const certPath = resolveGatewayTlsCertPath(cfg.certPath);
+  const keyPath = resolveUserPath(
+    typeof cfg.keyPath === "string" && cfg.keyPath.trim()
+      ? cfg.keyPath
+      : path.join(baseDir, "gateway-key.pem"),
+  );
+  const hasCert = await pathExists(certPath);
+  const hasKey = await pathExists(keyPath);
+  return {
+    certPath,
+    keyPath,
+    hasCert,
+    hasKey,
+    canGenerate: !hasCert && !hasKey && cfg.autoGenerate !== false,
+  };
+}
+
+// Diagnostics must not generate certificates or read private key contents.
+export async function getGatewayTlsStartupError(
+  cfg: GatewayTlsConfig,
+  certificateOk?: boolean,
+): Promise<string | undefined> {
+  if (!cfg.enabled) {
+    return undefined;
+  }
+  const { hasCert, hasKey, canGenerate } = await inspectGatewayTlsFiles(cfg);
+  if (cfg.caPath && !(await pathExists(resolveUserPath(cfg.caPath)))) {
+    return "Gateway TLS CA file is missing. Check gateway.tls.caPath.";
+  }
+  if (canGenerate) {
+    return undefined;
+  }
+  if (!hasCert || !hasKey) {
+    return "Gateway TLS certificate or key is missing. Check gateway.tls.certPath and gateway.tls.keyPath.";
+  }
+  if (!(certificateOk ?? (await inspectGatewayTlsCertificate(cfg)).ok)) {
+    return "Gateway TLS certificate could not be loaded. Check gateway.tls.certPath.";
+  }
+  return undefined;
+}
+
 export async function loadGatewayTlsServerRuntime(
   cfg: GatewayTlsConfig | undefined,
   log?: GatewayTlsLog,
@@ -222,21 +265,11 @@ export async function loadGatewayTlsServerRuntime(
     return { enabled: false };
   }
 
-  const autoGenerate = cfg.autoGenerate !== false;
-  const baseDir = path.join(CONFIG_DIR, "gateway", "tls");
-  const certPath = resolveGatewayTlsCertPath(cfg.certPath);
-  const keyPath = resolveUserPath(
-    typeof cfg.keyPath === "string" && cfg.keyPath.trim()
-      ? cfg.keyPath
-      : path.join(baseDir, "gateway-key.pem"),
-  );
+  const { certPath, keyPath, canGenerate } = await inspectGatewayTlsFiles(cfg);
   const caPath = cfg.caPath ? resolveUserPath(cfg.caPath) : undefined;
   const runtime = { enabled: false, certPath, keyPath } as const;
 
-  const hasCert = await pathExists(certPath);
-  const hasKey = await pathExists(keyPath);
-
-  if (!hasCert && !hasKey && autoGenerate) {
+  if (canGenerate) {
     try {
       await generateSelfSignedCert({ certPath, keyPath, log });
     } catch (error) {

@@ -52,7 +52,7 @@ import { resolveGatewayLocalPortOverride } from "../gateway-port-option.js";
 import {
   checkGatewayForegroundStartup,
   checkGatewayServiceStartup,
-  isLoopbackGatewayStartupEligible,
+  checkLoopbackGatewayStartup,
   isStoppedGatewayServiceTarget,
 } from "../gateway-start-hint.js";
 import { parseTimeoutMsWithFallback } from "../parse-timeout.js";
@@ -441,7 +441,8 @@ async function gatherDaemonStatusImpl(
       hasUrlOverride ||
       configMismatch ||
       !cliConfigSummary.valid ||
-      !daemonConfigSummary.valid ||
+      // A stopped service applies its trusted dotenv before validating the launch config.
+      (!stoppedService && !daemonConfigSummary.valid) ||
       cliCfg.gateway?.mode !== "local" ||
       (serviceTargetsProbe &&
         (runtime?.systemd?.startRefusal ||
@@ -453,7 +454,7 @@ async function gatherDaemonStatusImpl(
     }
     if (!stoppedService) {
       return opts.deep
-        ? isLoopbackGatewayStartupEligible(cliCfg)
+        ? checkLoopbackGatewayStartup(cliCfg, undefined, signal)
         : checkGatewayForegroundStartup({
             signal,
             env: process.env,

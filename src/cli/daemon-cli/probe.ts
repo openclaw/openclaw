@@ -149,6 +149,7 @@ export async function probeGatewayStatus(opts: {
     };
     if (
       !localTarget ||
+      !opts.checkLocalStartup ||
       code !== "ECONNREFUSED" ||
       reached ||
       dispatched ||
@@ -156,9 +157,6 @@ export async function probeGatewayStatus(opts: {
       opts.signal?.aborted ||
       performance.now() >= deadlineMs
     ) {
-      return failure;
-    }
-    if (!opts.checkLocalStartup && resolveGatewayProbeTarget(opts.config ?? {}).mode === "remote") {
       return failure;
     }
     const checked = await checkGatewayStartup({

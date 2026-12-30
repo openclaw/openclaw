@@ -1,9 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { terminalText } from "../../../packages/terminal-core/src/safe-text.js";
-import {
-  formatLocalGatewayStartHint,
-  isLoopbackGatewayStartupEligible,
-} from "../../cli/gateway-start-hint.js";
+import { formatLocalGatewayStartHint } from "../../cli/gateway-start-hint.js";
 import { resolveGatewayPort } from "../../config/config.js";
 import type { BestEffortConfigSnapshot } from "../../config/io.js";
 import type { OpenClawConfig } from "../../config/types.js";
@@ -200,19 +197,15 @@ export function buildStatusOverviewSurfaceRows(params: {
     !params.configDiagnostics &&
     !params.gatewayProbe?.startupPhase &&
     params.gatewayConnection.urlSource === "local loopback";
-  const startHint =
-    canShowStartupAdvice && params.gatewayProbe?.startupRecovery
-      ? params.gatewayProbe.startupRecovery
-      : canShowStartupAdvice &&
-          startupCommand &&
-          (startupCommand === "start"
-            ? params.cfg.gateway?.mode === "local"
-            : isLoopbackGatewayStartupEligible(params.cfg))
+  const startHint = canShowStartupAdvice
+    ? (params.gatewayProbe?.startupRecovery ??
+      (startupCommand
         ? formatLocalGatewayStartHint({
             stoppedService: startupCommand === "start",
             lastTouchedVersion: params.cfg.meta?.lastTouchedVersion,
           })
-        : null;
+        : null))
+    : null;
   const modeLabel = `${params.gatewayMode}${params.remoteUrlMissing ? " (remote.url missing)" : ""}`;
   const gatewaySelfValue = formatGatewaySelfSummary(params.gatewaySelf);
   const gatewayServiceValue = formatStatusServiceValue(params.gatewayService);

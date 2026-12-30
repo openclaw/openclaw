@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { baseStatusOverviewSurface, getStatusOverviewRowValue } from "../status.test-support.ts";
 import { createMacosAppInstallOwner } from "../test-runtime-config-helpers.js";
 import {
@@ -6,11 +6,6 @@ import {
   buildStatusUpdateSurface,
   redactStatusSecrets,
 } from "./format.js";
-
-vi.mock("../../infra/container-environment.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../infra/container-environment.js")>()),
-  isContainerEnvironment: () => true,
-}));
 
 function row(item: string, overrides: Parameters<typeof getStatusOverviewRowValue>[1]) {
   return expect(getStatusOverviewRowValue(item, overrides));
@@ -259,16 +254,21 @@ describe("status-all format", () => {
     }).toContain("Start it with `openclaw gateway start`.");
   });
 
-  it("uses the verified service credentials only for the service command", () => {
-    const params = {
-      ...refusedLocalGateway,
-      cfg: { gateway: { ...refusedLocalGateway.cfg.gateway, auth: { mode: "password" as const } } },
-    };
-    row("Gateway", params).not.toContain("Start it with");
-    row("Gateway", { ...params, gatewayProbe: { startupCommand: "start" as const } }).toContain(
-      "Start it with `openclaw gateway start`.",
-    );
-  });
+  it.each([
+    { mode: "local" as const, bind: "lan" as const },
+    { mode: "local" as const, auth: { mode: "password" as const } },
+    {},
+  ])(
+    "renders the verified foreground decision independently of the overview config %j",
+    (gateway) => {
+      const params = { ...refusedLocalGateway, cfg: { gateway } };
+      row("Gateway", params).toContain("Start it with `openclaw gateway run`.");
+      row("Gateway", {
+        ...params,
+        gatewayProbe: { error: refusedLocalGateway.gatewayProbe.error },
+      }).not.toContain("Start it with");
+    },
+  );
 
   it("uses the caller version for foreground runs and honors a verified service decision", () => {
     const params = {
@@ -286,10 +286,6 @@ describe("status-all format", () => {
     {
       name: "invalid local config",
       overrides: { configDiagnostics: { path: "config.json", issues: [] } },
-    },
-    {
-      name: "default container bind",
-      overrides: { cfg: { gateway: { mode: "local" as const } } },
     },
     {
       name: "remote target",
@@ -310,15 +306,8 @@ describe("status-all format", () => {
         gatewayProbe: { startupPhase: "plugins", error: null, startupCommand: "run" as const },
       },
     },
-    {
-      name: "only loopback checked for a foreground LAN bind",
-      overrides: {
-        cfg: { gateway: { mode: "local" as const, bind: "lan" as const } },
-        gatewayProbe: { startupCommand: "run" as const },
-      },
-    },
     { name: "missing remote url", overrides: { remoteUrlMissing: true } },
-    { name: "unset gateway mode", overrides: { cfg: { gateway: {} } } },
+    { name: "successful probe", overrides: { gatewayReachable: true } },
   ])("does not suggest a local start for $name", ({ overrides }) => {
     row("Gateway", { ...refusedLocalGateway, ...overrides }).not.toContain("Start it with");
   });

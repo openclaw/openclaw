@@ -486,6 +486,25 @@ describe("printDaemonStatus", () => {
     expect(output(runtime.error)).not.toContain("Start it with");
   });
 
+  it("renders a verified service start despite a stale daemon inspection error", () => {
+    const file = { path: "openclaw.json", exists: true };
+    printDaemonStatus({
+      gateway,
+      rpc: refusedRpc,
+      service: { targetRole: "target", runtime: { status: "stopped" } },
+      config: {
+        cli: { ...file, valid: true },
+        daemon: {
+          ...file,
+          valid: false,
+          issues: [{ path: "gateway.mode", message: "invalid mode" }],
+        },
+      },
+    });
+    expect(output(runtime.error)).toContain("Start it with `openclaw gateway start`.");
+    expect(output() + output(runtime.error)).toContain("gateway.mode");
+  });
+
   it("renders the service version refusal even with a caller downgrade override", () => {
     withEnv({ OPENCLAW_ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS: "1" }, () => {
       printDaemonStatus({

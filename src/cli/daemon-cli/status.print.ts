@@ -427,7 +427,7 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
         (stoppedService || status.gateway.bindMode === "loopback") &&
         !status.config?.mismatch &&
         status.config?.cli.valid !== false &&
-        status.config?.daemon?.valid !== false &&
+        (stoppedService || status.config?.daemon?.valid !== false) &&
         (!status.portCli || status.gateway.portSource === "cli")
       ) {
         const { port, portSource } = status.gateway;

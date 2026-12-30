@@ -91,9 +91,10 @@ export async function checkGatewayForegroundStartup(params: {
   if ("recovery" in result) {
     return result;
   }
-  return isLoopbackGatewayStartupEligible(
+  return checkLoopbackGatewayStartup(
     result.cfg,
     createConfigRuntimeEnv(result.cfg, params.env),
+    params.signal,
   );
 }
 
@@ -183,7 +184,30 @@ export async function checkGatewayServiceStartup(params: {
     return false;
   }
   const launchPort = parseTcpPortFromArgs(command.programArguments) ?? resolveGatewayPort(cfg, env);
-  return launchPort === port && isLoopbackGatewayStartupEligible(cfg, env);
+  return launchPort === port && checkLoopbackGatewayStartup(cfg, env, params.signal);
+}
+
+export async function checkLoopbackGatewayStartup(
+  cfg: OpenClawConfig,
+  env?: NodeJS.ProcessEnv,
+  signal?: AbortSignal,
+): Promise<GatewayStartupCheck> {
+  return isLoopbackGatewayStartupEligible(cfg, env) && checkGatewayTlsStartup(cfg, signal);
+}
+
+export async function checkGatewayTlsStartup(
+  cfg: OpenClawConfig,
+  signal?: AbortSignal,
+  certificateOk?: boolean,
+): Promise<GatewayStartupCheck> {
+  const tls = cfg.gateway?.tls;
+  if (!tls?.enabled) {
+    return true;
+  }
+  const { getGatewayTlsStartupError } = await import("../infra/tls/gateway.js");
+  signal?.throwIfAborted();
+  const recovery = await getGatewayTlsStartupError(tls, certificateOk);
+  return recovery ? { recovery } : true;
 }
 
 export function isLoopbackGatewayStartupEligible(

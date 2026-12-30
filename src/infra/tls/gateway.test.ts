@@ -56,6 +56,7 @@ vi.mock("../resolve-system-bin.js", async (importOriginal) => ({
 }));
 
 import {
+  getGatewayTlsStartupError,
   inspectGatewayTlsCertificate as inspectTls,
   loadGatewayTlsServerRuntime as loadTls,
 } from "./gateway.js";
@@ -128,6 +129,28 @@ it("disables tls when config is absent or disabled", async () => {
   const disabled = { enabled: false };
   await expect(loadTls(undefined)).resolves.toEqual(disabled);
   await expect(loadTls({ enabled: false })).resolves.toEqual(disabled);
+});
+
+it("checks TLS startup without creating files or opening the private key", async () => {
+  const config = await createConfig();
+  await expect(getGatewayTlsStartupError(config)).resolves.toBeUndefined();
+  expect(exec).not.toHaveBeenCalled();
+  expect(await fs.readdir(path.dirname(config.certPath))).toEqual([]);
+  await expect(getGatewayTlsStartupError({ ...config, autoGenerate: false })).resolves.toContain(
+    "missing",
+  );
+  await fs.writeFile(config.certPath, CERT_PEM);
+  await expect(getGatewayTlsStartupError(config)).resolves.toContain("missing");
+  await fs.writeFile(config.keyPath, KEY_PEM);
+  const opened: string[] = [];
+  observeOpen((_handle, file) => opened.push(file));
+  await expect(getGatewayTlsStartupError(config)).resolves.toBeUndefined();
+  await expect(getGatewayTlsStartupError(config, false)).resolves.toContain("could not be loaded");
+  await expect(
+    getGatewayTlsStartupError({ ...config, caPath: config.certPath + ".ca" }),
+  ).resolves.toContain("caPath");
+  expect(opened).toEqual([config.certPath]);
+  expect(exec).not.toHaveBeenCalled();
 });
 
 it("generates a self-signed RSA-3072 certificate signed with SHA-384", async (context) => {

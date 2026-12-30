@@ -226,7 +226,10 @@ vi.mock("../../config/io.runtime.js", () => ({
       readConfigFileSnapshot: async () => {
         readConfigFileSnapshotCalls(configPath);
         const issues =
-          pluginValidation === "full" ? [...configIssues, ...pluginIssues] : configIssues;
+          pluginValidation === "full" ? [...configIssues, ...pluginIssues] : [...configIssues];
+        if (env.GATEWAY_MODE === "invalid") {
+          issues.push({ path: "gateway.mode", message: "invalid mode" });
+        }
         if (pluginValidation === "full" && env.TEST_TELEGRAM_POLICY === "not-a-policy") {
           issues.push({ path: "channels.telegram.dmPolicy", message: "invalid value" });
         }
@@ -366,7 +369,8 @@ vi.mock("../../infra/tailnet.js", () => ({
   pickPrimaryTailnetIPv4: () => pickPrimaryTailnetIPv4(),
 }));
 
-vi.mock("../../infra/tls/gateway.js", () => ({
+vi.mock("../../infra/tls/gateway.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/tls/gateway.js")>()),
   inspectGatewayTlsCertificate: (cfg: unknown) => inspectGatewayTlsCertificate(cfg),
 }));
 
@@ -661,6 +665,62 @@ describe("gatherDaemonStatus", () => {
       expect(await probeInput().checkLocalStartup?.()).toBe(expected);
     },
   );
+  it.each([false, true])("checks TLS on the selected launch config (deep=%s)", async (deep) => {
+    const dir = tempDirs.make("gateway-start-tls-");
+    setTestEnvValue("OPENCLAW_STATE_DIR", daemonEnvironment.OPENCLAW_STATE_DIR);
+    setTestEnvValue("OPENCLAW_CONFIG_PATH", daemonEnvironment.OPENCLAW_CONFIG_PATH);
+    daemonLoadedConfig = {
+      gateway: {
+        mode: "local",
+        bind: "loopback",
+        tls: {
+          enabled: true,
+          autoGenerate: false,
+          certPath: path.join(dir, "absent.pem"),
+          keyPath: path.join(dir, "absent.key"),
+        },
+      },
+    };
+    serviceReadRuntime.mockResolvedValueOnce({ status: "stopped" });
+    serviceReadCommand.mockResolvedValueOnce({
+      programArguments: ["gateway", "--port", "18789"],
+      environment: daemonEnvironment,
+    });
+    await gatherStatus({ deep });
+    expect(await probeInput().checkLocalStartup?.()).toEqual({
+      recovery: expect.stringContaining("gateway.tls.certPath"),
+    });
+  });
+
+  it.runIf(process.platform === "linux").each([false, true])(
+    "checks trusted service mode despite a stale inspection value (deep=%s)",
+    async (deep) => {
+      const state = path.join(tempDirs.make("gateway-managed-mode-"), "openclaw-daemon");
+      await fs.mkdir(state);
+      const configPath = path.join(state, "openclaw.json");
+      daemonLoadedConfig = { gateway: { mode: "${GATEWAY_MODE}", bind: "loopback" } };
+      await fs.writeFile(configPath, JSON.stringify(daemonLoadedConfig));
+      await fs.writeFile(path.join(state, ".env"), "GATEWAY_MODE=local\n");
+      setTestEnvValue("OPENCLAW_STATE_DIR", state);
+      setTestEnvValue("OPENCLAW_CONFIG_PATH", configPath);
+      setTestEnvValue("GATEWAY_MODE", "local");
+      serviceReadRuntime.mockResolvedValueOnce({ status: "stopped" });
+      serviceReadCommand.mockResolvedValueOnce({
+        programArguments: ["gateway", "--port", "18789"],
+        environment: {
+          OPENCLAW_CONFIG_PATH: configPath,
+          OPENCLAW_STATE_DIR: state,
+          OPENCLAW_SYSTEMD_UNIT: "openclaw-gateway.service",
+          OPENCLAW_SERVICE_MANAGED_ENV_KEYS: "GATEWAY_MODE",
+          GATEWAY_MODE: "invalid",
+        },
+      });
+      const status = await gatherStatus({ deep });
+      expect(status.config?.daemon?.valid).toBe(false);
+      expect(await probeInput().checkLocalStartup?.()).toBe(true);
+    },
+  );
+
   it.each([undefined, "local", "remote"])(
     "resolves the installed mode independently of the shell (unit value: %s)",
     async (mode) => {

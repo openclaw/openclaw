@@ -2,10 +2,8 @@ import {
   isDefaultInstallIdentity,
   resolveConfigPath,
   resolveGatewayPort,
-  resolveStateDir,
 } from "../../config/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { mergeGatewayServiceEnv } from "../../daemon/service-env-merge.js";
 import type { GatewayService, GatewayServiceCommandConfig } from "../../daemon/service-types.js";
 import { resolveGatewayService } from "../../daemon/service.js";
 import { isImplicitLocalGatewayTarget } from "../../gateway/call.js";
@@ -14,11 +12,11 @@ import { readActiveGatewayLockIdentity } from "../../infra/gateway-lock.js";
 import { readGatewayOwnerLeaseAsync } from "../../infra/gateway-owner-lease.js";
 import { inspectPortUsage } from "../../infra/ports-inspect.js";
 import { LOOPBACK_PORT_PROBE_HOSTS } from "../../infra/ports-probe.js";
-import { parseTcpPortFromArgs } from "../../infra/tcp-port.js";
 import { ignoreNonCleanupCommandError } from "../../process/exec-result.js";
 import { withCommandProcessScope } from "../../process/exec-spawn.js";
 import { checkGatewayServiceStartup, hasGatewayReadinessAuth } from "../gateway-start-hint.js";
 import { createCliProgress } from "../progress.js";
+import { matchesGatewayServiceTarget } from "./diagnostic-service.js";
 import {
   createGatewayRestartDeadline,
   type GatewayRestartDeadline,
@@ -152,16 +150,7 @@ export async function waitForGatewayDiagnosticReadiness(opts: {
         deadline.read("diagnostic:native-runtime", () =>
           nativeService.readRuntime(env, remainingReadOptions()),
         );
-      const serviceEnv = mergeGatewayServiceEnv(env, command);
-      const servicePort =
-        parseTcpPortFromArgs(command?.programArguments) ??
-        resolveGatewayPort(probeContext.config, serviceEnv);
-      if (
-        !command ||
-        servicePort !== port ||
-        resolveStateDir(serviceEnv) !== resolveStateDir(env) ||
-        resolveConfigPath(serviceEnv) !== resolveConfigPath(env)
-      ) {
+      if (!command || !matchesGatewayServiceTarget(env, command, probeContext.config, port)) {
         const legacyOwner = await deadline.read("diagnostic:legacy-owner", () =>
           readActiveGatewayLockIdentity({
             env,

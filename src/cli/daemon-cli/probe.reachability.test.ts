@@ -290,12 +290,26 @@ describe("Gateway reachability over real sockets", () => {
     }
   });
 
+  it("skips startup inspection for reachability-only callers on a refused socket", async () => {
+    await createState();
+    const url = await closedLoopbackUrl();
+    readOwner.mockClear();
+    const rpc = await probeGatewayStatus({
+      url,
+      config: { gateway: { mode: "local" } },
+      timeoutMs: 2000,
+    });
+    expect(rpc).toMatchObject({ ok: false, connectSocketCode: "ECONNREFUSED", localTarget: false });
+    expect(readOwner).not.toHaveBeenCalled();
+  });
+
   it("withholds startup advice while a foreground owner holds the refused port", async () => {
     await createState();
     const url = await closedLoopbackUrl();
     readOwner.mockReturnValueOnce({ state: "live", mode: "foreground" });
     const rpc = await probeGatewayStatus({
       url,
+      checkLocalStartup: async () => true,
       config: { gateway: { mode: "local" } },
       timeoutMs: 2000,
       token: "synthetic-token",
