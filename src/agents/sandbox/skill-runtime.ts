@@ -7,6 +7,7 @@ import {
   type LinuxNodeRuntimeArch,
 } from "../../shared/node-runtime-release.js";
 import {
+  SANDBOX_BUN_FLAGS,
   SANDBOX_NODE_DIRECTORY,
   sandboxNodeGeneration,
   type SandboxSkillRuntimeInvocation,
@@ -58,9 +59,11 @@ export type SandboxSkillRuntimeAdmission =
     }
   | { kind: "pending"; reason: string };
 
+const MINIMUM_BUN_VERSION = "1.3.3";
+const INSTALLED_RUNTIME = `Node or Bun ${MINIMUM_BUN_VERSION} or later`;
 const RUNTIME_PENDING =
   "Bundled skill runtime is pending sandbox admission. Resume a sandboxed turn to qualify it. " +
-  "For a custom image, provide Node or Bun; preserve needed data before using openclaw sandbox recreate.";
+  `For a custom image, provide ${INSTALLED_RUNTIME}; preserve needed data before using openclaw sandbox recreate.`;
 
 export async function admitSandboxSkillRuntime(params: {
   backend?: SandboxBackendHandle;
@@ -131,7 +134,9 @@ export async function admitSandboxSkillRuntime(params: {
     // over an older Node without changing the guest's PATH.
     const installedProbe = [
       'let fatal=false;try{new TextDecoder("utf-8",{fatal:true}).decode(Uint8Array.of(255))}catch{fatal=true}',
-      'const family=process.versions.bun?"bun":"node";const supported=family===process.argv[2]&&fatal&&typeof TextDecoder==="function"&&typeof Buffer==="function"&&typeof require("node:util").parseArgs==="function"&&typeof Object.hasOwn==="function"&&typeof [].at==="function"&&typeof [].toSorted==="function";',
+      // Bun ignores unknown flags in eval mode. Qualify the first release with --no-env-file.
+      `const family=process.versions.bun?"bun":"node";const isolated=family!=="bun"||globalThis.Bun?.semver?.order(process.versions.bun,"${MINIMUM_BUN_VERSION}")>=0`,
+      'const supported=family===process.argv[2]&&isolated&&fatal&&typeof TextDecoder==="function"&&typeof Buffer==="function"&&typeof require("node:util").parseArgs==="function"&&typeof Object.hasOwn==="function"&&typeof [].at==="function"&&typeof [].toSorted==="function";',
       "process.stdout.write(JSON.stringify({platform:process.platform,supported,family,executable:process.argv[1]}));if(!supported)process.exitCode=3;",
     ].join(";");
     // Report the invoked wrapper, not its inner process.execPath: wrappers may
@@ -140,8 +145,8 @@ export async function admitSandboxSkillRuntime(params: {
     // cannot qualify those bytes, even when it can execute the same helper API.
     const installed = await backend.runShellCommand({
       script: params.requiredRuntime
-        ? `unset NODE_OPTIONS NODE_PATH; exec "$1" ${params.requiredRuntime.family === "bun" ? "--no-install " : ""}-e '${installedProbe}' "$1" '${params.requiredRuntime.family}'`
-        : `unset NODE_OPTIONS NODE_PATH; for name in node bun; do runtime=$(command -v "$name") || continue; case "$runtime" in /*) ;; */*) runtime="$PWD/$runtime" ;; *) continue ;; esac; for family in node bun; do set --; [ "$family" != bun ] || set -- --no-install; result=$("$runtime" "$@" -e '${installedProbe}' "$runtime" "$family" 2>/dev/null) && { printf '%s' "$result"; exit 0; }; done; done; exit 3`,
+        ? `unset NODE_OPTIONS NODE_PATH; exec "$1" ${params.requiredRuntime.family === "bun" ? SANDBOX_BUN_FLAGS + " " : ""}-e '${installedProbe}' "$1" '${params.requiredRuntime.family}'`
+        : `unset NODE_OPTIONS NODE_PATH; for name in node bun; do runtime=$(command -v "$name") || continue; case "$runtime" in /*) ;; */*) runtime="$PWD/$runtime" ;; *) continue ;; esac; for family in node bun; do set --; [ "$family" != bun ] || set -- ${SANDBOX_BUN_FLAGS}; result=$("$runtime" "$@" -e '${installedProbe}' "$runtime" "$family" 2>/dev/null) && { printf '%s' "$result"; exit 0; }; done; done; exit 3`,
       args: params.requiredRuntime ? [params.requiredRuntime.executable] : undefined,
       allowFailure: true,
       signal,
@@ -190,8 +195,7 @@ export async function admitSandboxSkillRuntime(params: {
   if (os !== "linux" || !arch) {
     return {
       kind: "pending",
-      reason:
-        "This sandbox platform has no packaged helper runtime. Provide Node or Bun in the configured image.",
+      reason: `This sandbox platform has no packaged helper runtime. Provide ${INSTALLED_RUNTIME} in the configured image.`,
     };
   }
   const protectingBind = owner.mountPlan.binds
@@ -257,8 +261,7 @@ export async function admitSandboxSkillRuntime(params: {
   if (probe.code !== 0) {
     return {
       kind: "pending",
-      reason:
-        "The packaged helper runtime could not execute in this sandbox. Preserve its data, then rebuild the default image and use openclaw sandbox recreate; custom images must provide Node or Bun.",
+      reason: `The packaged helper runtime could not execute in this sandbox. Preserve its data, then rebuild the default image and use openclaw sandbox recreate; custom images must provide ${INSTALLED_RUNTIME}.`,
     };
   }
   const actual = parseReply(probe.stdout);
