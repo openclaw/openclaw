@@ -1018,7 +1018,12 @@ async function drainQueuedEntry(
       ...payloadOutcomes.flatMap((outcome) => (outcome.status === "failed" ? [outcome.error] : [])),
     ];
     const permanentPlatformRejection = findTerminalBatchRejection(failureErrors);
-    if (permanentPlatformRejection || failureErrors.every(isPermanentDeliveryError)) {
+    if (
+      permanentPlatformRejection ||
+      failureErrors.every((error) =>
+        isPermanentDeliveryError(replay === "blind" ? formatErrorMessage(error) : error),
+      )
+    ) {
       if (replay === "blind") {
         return await settleUnconfirmedFinal(errMsg);
       }
