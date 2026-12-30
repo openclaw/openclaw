@@ -125,14 +125,15 @@ export function createSessionEventReplyDelivery(params: {
         replies.filter((reply) => reply.finals.length).map((reply) => reply.send()),
       );
       const failed = results.find((result) => result.status === "rejected");
-      const taken = new Set(
-        results.flatMap((result) => (result.status === "fulfilled" ? result.value : [])),
+      const settled = results.map((result) =>
+        result.status === "fulfilled" ? result.value : undefined,
       );
+      const taken = new Set(settled.flatMap((payloads) => payloads ?? []));
       state.delivered ||= taken.size > 0;
       if (failed) {
         state.deliveryError = formatErrorMessage(failed.reason);
       }
-      if (taken.size) {
+      if (taken.size || (settled.length && settled.every(Boolean))) {
         for (const payload of new Set(replies.flatMap((reply) => reply.finals))) {
           try {
             await settleReplyPendingFinalDelivery(
@@ -144,7 +145,7 @@ export function createSessionEventReplyDelivery(params: {
             state.deliveryError = formatErrorMessage(error);
           }
         }
-        if (state.answerConfirmed === false) {
+        if (taken.size && state.answerConfirmed === false) {
           state.answerConfirmed = true;
           params.onDelivered?.();
         }

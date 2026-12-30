@@ -244,6 +244,41 @@ it("records only the payloads that the request took as delivered", async () => {
   ]);
 });
 
+it("records a file as suppressed when the request took no text", async () => {
+  const source = request();
+  const command = startCommand("file-only", "file-run");
+  await yieldFor("file-run", source, [command]);
+  const { delivery, onDelivered } = wakeDelivery(command);
+  const file = { mediaUrl: "file:///chart.png" };
+  await delivery.deliver(file, "final");
+  await delivery.confirmSources();
+  expect(source).toHaveBeenCalledOnce();
+  expect(vi.mocked(settleReplyPendingFinalDelivery).mock.lastCall).toEqual([
+    file,
+    "suppressed",
+    ["unknown"],
+  ]);
+  expect(delivery.delivered).toBe(false);
+  expect(onDelivered).not.toHaveBeenCalled();
+});
+
+it.each(["rejects it", "still waits"])(
+  "leaves the record open when the request %s",
+  async (reason) => {
+    const source = request();
+    source.mockRejectedValue(new Error("store is full"));
+    const command = startCommand(`open-${reason}`, `run-${reason}`);
+    const other = startCommand(`other-${reason}`, `run-${reason}`);
+    const waits = reason === "still waits";
+    await yieldFor(`run-${reason}`, source, waits ? [command, other] : [command]);
+    const { delivery } = wakeDelivery(command);
+    vi.mocked(settleReplyPendingFinalDelivery).mockClear();
+    await delivery.deliver(waits ? { mediaUrl: "file:///a.png" } : { text: "answer" }, "final");
+    await delivery.confirmSources();
+    expect(settleReplyPendingFinalDelivery).not.toHaveBeenCalled();
+  },
+);
+
 it("ends the request when its own command is stopped while an earlier one runs", async () => {
   const source = request();
   const earlier = startCommand("still-running", "closed-run");

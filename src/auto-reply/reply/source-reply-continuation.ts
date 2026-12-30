@@ -112,13 +112,13 @@ export function prepareSourceReplyContinuation(
       );
     const deliver = async (batch: QueuedFollowupReplyBatch) => {
       if (batch.completion.kind === "progress" || answered) {
-        return [];
+        return undefined;
       }
       answered = true;
       using resources = new DisposableStack();
       resources.defer(() => releaseCallbacks?.());
       if (signal.aborted) {
-        return [];
+        return undefined;
       }
       const payloads = select(batch.payloads);
       await source.deliver({ ...batch, payloads });
@@ -137,7 +137,7 @@ export function prepareSourceReplyContinuation(
       hasAnswer: () => answersIn(select(reply.finals)).length > 0,
       send: async () => {
         if (handover.signal.aborted || (!reply.hasAnswer() && reply.awaitsOtherCommands?.())) {
-          return [];
+          return undefined;
         }
         return deliverAnswer({ kind: "completed" });
       },
@@ -145,7 +145,7 @@ export function prepareSourceReplyContinuation(
         async (batch: QueuedFollowupReplyBatch) => {
           const taken = await deliver(batch);
           if (
-            !taken.length &&
+            !taken?.length &&
             batch.completion.kind === "completed" &&
             answersIn(batch.payloads).length
           ) {
