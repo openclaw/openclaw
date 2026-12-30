@@ -162,7 +162,6 @@ function resolveDynamicLeastPrivilegeOperatorScopesForMethod(
     return record?.includeSecrets === true ? [READ_SCOPE, TALK_SECRETS_SCOPE] : [READ_SCOPE];
   }
   if (method === "talk.session.create") {
-    // Per-call context becomes provider system text, so Talk access alone does not admit it.
     return record?.sessionContext === undefined ? [TALK_SCOPE] : [TALK_SCOPE, TALK_CONTEXT_SCOPE];
   }
   if (method === "environments.list") {

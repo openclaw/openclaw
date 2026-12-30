@@ -1993,7 +1993,7 @@ describe("talk.session unified handlers", () => {
     expect(input.instructions.endsWith("</shared_session_history>")).toBe(true);
   });
 
-  it("rejects session context for a realtime model that takes no assistant instructions", async () => {
+  it("accepts session context only for realtime models that take assistant instructions", async () => {
     const provider = {
       id: "google",
       label: "Google Live",
@@ -2006,6 +2006,7 @@ describe("talk.session unified handlers", () => {
       capabilities: {
         transports: ["gateway-relay"],
         supportsAgentConsult: false,
+        supportsInstructions: false,
         supportsToolCalls: false,
       },
     } as never);
@@ -2032,6 +2033,20 @@ describe("talk.session unified handlers", () => {
     expect(mocks.createTalkRealtimeRelaySession).not.toHaveBeenCalled();
 
     expectRespondOk(await create(), { relaySessionId: "relay-translate" });
+
+    providerMocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
+      provider,
+      providerConfig: { model: "direct-voice-test" },
+      capabilities: {
+        transports: ["gateway-relay"],
+        supportsAgentConsult: false,
+        supportsToolCalls: false,
+      },
+    } as never);
+    expectRespondOk(await create("Outbound call."), { relaySessionId: "relay-translate" });
+    expect(mocks.createTalkRealtimeRelaySession).toHaveBeenLastCalledWith(
+      expect.objectContaining({ instructions: expect.stringContaining("Outbound call.") }),
+    );
   });
 
   it.each([

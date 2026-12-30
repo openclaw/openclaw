@@ -357,7 +357,7 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
             "This realtime provider does not support forced agent consult routing",
           );
         }
-        if (params.sessionContext !== undefined && capabilities?.supportsAgentConsult === false) {
+        if (params.sessionContext !== undefined && capabilities?.supportsInstructions === false) {
           return respondInvalidRequest(
             respond,
             "This realtime model does not accept session context; omit sessionContext and retry to use this model",
