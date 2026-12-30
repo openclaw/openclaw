@@ -8,6 +8,7 @@ import {
   createSubagentRunRecord,
   type SubagentRunRecordOverrides,
 } from "../../agents/subagent-test-fixtures.test-helpers.js";
+import { buildActiveSubagentRuntimeContext } from "../../agents/subagents/registry/subagent-active-context.js";
 import * as controlScope from "../../agents/subagents/registry/subagent-control-scope.js";
 import { SUBAGENT_ENDED_REASON_KILLED } from "../../agents/subagents/registry/subagent-lifecycle-events.js";
 import { captureSubagentListReadContext } from "../../agents/subagents/registry/subagent-list.js";
@@ -407,6 +408,39 @@ describe("subagents info", () => {
   }
 
   beforeEach(() => setRuntimeConfigSnapshot(infoConfig));
+
+  it("reports rejected collector results consistently and keeps successful collectors done", async () => {
+    const now = Date.now();
+    for (const status of ["failed", "done"] as const) {
+      const run = timedRun(`collector-${status}`, `collector ${status}`, now - 2_000, {
+        endedAt: now - 1_000,
+        outcome: { status: "ok" },
+        collect: true,
+        expectsCompletionMessage: false,
+        collectorCompletion:
+          status === "failed"
+            ? { status, schemaError: "result/verdict must be equal to one of the allowed values" }
+            : { status, structured: { verdict: "approved" } },
+      });
+      seedSubagentRunForReadTest(run);
+      const context = buildInfoContext([run], [run.runId]);
+      expect(await replyText(handleSubagentsListAction(context))).toContain(`) ${status}`);
+      const info = await replyText(handleSubagentsInfoAction(context));
+      expectText(info, [`Status: ${status}`, `Outcome: ${status === "failed" ? "error" : "ok"}`]);
+      if (status === "failed") {
+        expect(info).toContain(
+          "Task error: result/verdict must be equal to one of the allowed values",
+        );
+      } else {
+        expect(info).not.toContain("Task error:");
+      }
+      const prompt = await buildActiveSubagentRuntimeContext({
+        cfg: infoConfig,
+        controllerSessionKey: "agent:main:main",
+      });
+      expect(prompt).toContain(`run=${run.runId}; status=${status};`);
+    }
+  });
 
   it("reads a raw child's session id from its recorded agent", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {

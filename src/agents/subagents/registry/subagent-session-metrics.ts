@@ -10,6 +10,7 @@ type SubagentSessionRuntimeRecord = Pick<SubagentRunRecord, "accumulatedRuntimeM
   execution: Pick<SubagentRunRecord["execution"], "startedAt" | "endedAt">;
 };
 type SubagentSessionStatusRecord = Pick<SubagentRunRecord, "endedReason" | "pauseReason"> & {
+  collectorCompletion?: Pick<NonNullable<SubagentRunRecord["collectorCompletion"]>, "status">;
   delivery?: Pick<NonNullable<SubagentRunRecord["delivery"]>, "status" | "disposition">;
   execution: Pick<SubagentRunRecord["execution"], "status" | "endedAt" | "outcome">;
 };
@@ -50,6 +51,9 @@ export function resolveSubagentSessionStatus(
       return "interrupted";
     }
     return entry.execution.status === "queued" ? "queued" : "running";
+  }
+  if (entry.collectorCompletion) {
+    return entry.collectorCompletion.status;
   }
   const ended = subagentWorkerOutcomeStatus(entry.endedReason, entry.execution.outcome);
   return ended === "killed" || ended === "interrupted" || ended === "timeout"

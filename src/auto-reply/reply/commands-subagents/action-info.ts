@@ -72,13 +72,24 @@ export async function handleSubagentsInfoAction(
               (run.execution.endedAt ?? Date.now()) - run.execution.startedAt,
             ) ?? "n/a")
           : "n/a";
-      const ended = subagentWorkerOutcomeStatus(run.endedReason, run.execution.outcome);
+      const completion = run.collectorCompletion;
+      const ended = completion
+        ? completion.status === "done"
+          ? "ok"
+          : completion.status === "failed"
+            ? "error"
+            : completion.status
+        : subagentWorkerOutcomeStatus(run.endedReason, run.execution.outcome);
       const outcomeError =
         ended === "killed"
           ? ""
-          : sanitizeRunStatusText(run.execution.outcome?.error, { errorContext: true });
+          : sanitizeRunStatusText(
+              run.execution.outcome?.error ??
+                (completion?.status === "failed" ? completion.schemaError : undefined),
+              { errorContext: true },
+            );
       const outcome =
-        run.execution.outcome || run.endedReason
+        completion || run.execution.outcome || run.endedReason
           ? `${ended}${outcomeError ? ` (${outcomeError})` : ""}`
           : "n/a";
       const taskText = sanitizeRunStatusText(run.task) || "n/a";
