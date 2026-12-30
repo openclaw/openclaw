@@ -110,6 +110,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MonotonicFrameClock
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCompositionContext
 import androidx.compose.ui.AbsoluteAlignment
@@ -2828,6 +2829,7 @@ class ChatComposerLayoutTest {
             Box(Modifier.size(720.dp)) {
               ChatScreen(
                 viewModel = model,
+                offlineNotice = ChatOfflineNoticeKind.None,
                 talkActive = false,
                 showSidebarButton = true,
                 onOpenSidebar = {},
@@ -6843,6 +6845,32 @@ class ChatComposerLayoutTest {
   }
 
   @Test
+  @Config(qualifiers = "w800dp-h800dp-mdpi")
+  fun shortComposerShowsRetryWithDetailsClosedAndKeepsDraftAndSendVisible() {
+    val height = mutableStateOf(720.dp)
+    val notice = mutableStateOf(ChatOfflineNoticeKind.Reconnecting)
+    val model = showChat(viewportWidth = 720.dp, viewportHeight = { height.value }, useChatShell = true, shellOfflineNotice = { notice.value })
+    val editor = composerEditor()
+    editor.performClick().performTextReplacement("Draft during retry")
+    applyChatImeInsets()
+    composeRule.runOnIdle { height.value = 360.dp }
+    composeRule.runOnUiThread { model.disconnect() }
+    composeRule.waitUntil { composeRule.runOnIdle { !model.chatHealthOk.value } }
+    composeRule.onNodeWithContentDescription(nativeString("Details")).assertIsDisplayed()
+    composeRule.onNodeWithText(nativeString("Reconnecting…")).assertIsDisplayed()
+    editor.assertIsDisplayed().assertTextEquals("Draft during retry")
+    composeRule.onNodeWithContentDescription("Send").assertIsDisplayed()
+
+    composeRule.runOnIdle { notice.value = ChatOfflineNoticeKind.Panel }
+    composeRule.onNodeWithText(nativeString("Reconnecting…")).assertDoesNotExist()
+    editor.assertIsDisplayed().assertTextEquals("Draft during retry")
+    composeRule.onNodeWithContentDescription("Send").assertIsDisplayed()
+    composeRule.onNode(hasText(nativeString("Gateway offline")) and hasClickAction()).assertIsDisplayed().performClick()
+    composeRule.onNodeWithText(nativeString("Fix connection")).performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithText(nativeString("Copy diagnostics")).performScrollTo().assertIsDisplayed()
+  }
+
+  @Test
   fun connectedEmptyChatDoesNotClaimGatewayOfflineWhileHealthIsPending() =
     withConnectedUnreadyEmptyChat(rejectHealth = false) { _, _, _ ->
       composeRule.onNodeWithText(nativeString("Gateway offline")).assertDoesNotExist()
@@ -7594,6 +7622,7 @@ class ChatComposerLayoutTest {
     restorationTester: StateRestorationTester? = null,
     scene: AndroidScreenshotScene = AndroidScreenshotScene.Chat,
     savedStateHandle: SavedStateHandle = SavedStateHandle(),
+    shellOfflineNotice: () -> ChatOfflineNoticeKind? = { null },
   ): MainViewModel {
     val viewModel = MainViewModel(app, prefs, savedStateHandle)
     viewModelStore.put("chat", viewModel)
@@ -7643,6 +7672,7 @@ class ChatComposerLayoutTest {
                   .clipToBounds()
                   .testTag("chat-viewport"),
               ) {
+                val notice = shellOfflineNotice() ?: resolveChatOfflineNotice(viewModel.gatewayConnectionDisplay.collectAsState().value, null)
                 if (useChatShell) {
                   val features = displayFeatures?.invoke().orEmpty()
                   val shell: @Composable (TabletopPaneBounds?) -> Unit = { panes ->
@@ -7655,6 +7685,7 @@ class ChatComposerLayoutTest {
                       onOpenProvidersModels = onOpenProvidersModels,
                       allowDesktopHandoffPresentation = true,
                       tabletopPanes = panes,
+                      offlineNotice = notice,
                       features = features,
                     )
                   }
@@ -7666,6 +7697,7 @@ class ChatComposerLayoutTest {
                 } else {
                   ChatScreen(
                     viewModel = viewModel,
+                    offlineNotice = notice,
                     talkActive = talkActive,
                     showSidebarButton = true,
                     onOpenSidebar = onOpenSidebar,
