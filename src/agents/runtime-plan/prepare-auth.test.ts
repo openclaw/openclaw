@@ -795,10 +795,11 @@ it.each(["runtime", "live subscription", "renewable", "token sharing", "expired 
     const key = "openai:platform";
     const shared = scenario === "token sharing";
     const other = scenario === "live subscription";
-    const plan = preparePlan({
+    const backup = "openai:other";
+    const { plan, attempts } = prepare({
       profiles: {
         [key]: apiKey(),
-        ...(other || scenario === "runtime" ? { "openai:other": oauth() } : {}),
+        [backup]: oauth(),
         [profileId]: oauth({
           expires: shared ? Date.now() + 3_600_000 : 1,
           ...(shared ? { authFlow: "chatgpt-token-sharing" } : {}),
@@ -807,12 +808,16 @@ it.each(["runtime", "live subscription", "renewable", "token sharing", "expired 
       },
       ...(scenario === "runtime"
         ? { routeIntent: { runtimeId: "openclaw", source: "explicit" as const } }
-        : { order: { openai: other ? ["openai:other", key, profileId] : [key, profileId] } }),
+        : { order: { openai: other ? [backup, key, profileId] : [key, backup, profileId] } }),
       savedSubscription: { profileId, authRequirement: shared ? "api-key" : "subscription" },
     });
-    const expected = scenario === "expired grant" ? key : other ? "openai:other" : profileId;
+    const expected = scenario === "expired grant" ? key : other ? backup : profileId;
     expect(plan.forwardedAuthProfileId).toBe(expected);
     expect(plan.forwardedAuthProfileSource).toBe("auto");
+    if (scenario === "renewable") {
+      expect(attempts.map((attempt) => attempt.profileId)).toEqual([profileId, key, backup]);
+      expect(plan.forwardedAuthProfileCandidateIds).toEqual([profileId]);
+    }
   },
 );
 

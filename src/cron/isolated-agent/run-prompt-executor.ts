@@ -527,6 +527,8 @@ export function createCronPromptExecutor(
                   : storedBinding;
                 const authProfileId = allowCliAuthProfileForwarding
                   ? await resolveCliExecutionAuthProfileId({
+                      signal: cliAbortSignal,
+                      assertRefreshAdmission: assertSettlementCurrent,
                       cliExecutionProvider: executionProvider,
                       authProfileProvider: providerOverride,
                       config: params.cfgWithAgentDefaults,

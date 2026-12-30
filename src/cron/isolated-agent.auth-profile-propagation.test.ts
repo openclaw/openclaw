@@ -54,12 +54,18 @@ const makeAuthJob = (
     inferenceBinding: overrides.inferenceBinding ?? undefined,
   });
 
-function runWithConfig(cfg: OpenClawConfig, job = makeAuthJob(), trigger?: "cron" | "event") {
+function runWithConfig(
+  cfg: OpenClawConfig,
+  job = makeAuthJob(),
+  trigger?: "cron" | "event",
+  abortSignal?: AbortSignal,
+) {
   return runCronIsolatedAgentTurn(
     makeIsolatedAgentParamsFixture({
       cfg,
       job,
       trigger,
+      abortSignal,
       message: "check status",
       sessionKey: "cron:job-1",
       lane: "cron",
@@ -323,16 +329,27 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     return cfg;
   };
 
-  it.each(["saved", "pinned", "named backup", "renewed", "refused"])(
+  it.each(["saved", "pinned", "named backup", "renewed", "refused", "unavailable", "stopped"])(
     "upgrade account choice for Claude CLI forwarding (%s)",
     async (scenario) => {
       const key = "claude-cli:metered";
       const model = scenario === "pinned" ? `${claudeRef}@${claudeProfile}` : undefined;
-      const renew = scenario === "renewed" || scenario === "refused";
-      const cfg = await claudeCliConfig(renew ? oauth("anthropic", 1) : claudeToken());
+      const stop = scenario === "stopped" ? new AbortController() : undefined;
+      const renew = ["renewed", "refused", "stopped"].includes(scenario);
+      const unavailable: AuthProfileCredential = {
+        type: "token",
+        provider: "anthropic",
+        tokenRef: { source: "env", provider: "default", id: "MISSING_CLAUDE_TOKEN" },
+      };
+      const cfg = await claudeCliConfig(
+        scenario === "unavailable" ? unavailable : renew ? oauth("anthropic", 1) : claudeToken(),
+      );
       await saveProfiles({ [key]: { ...apiKey(), provider: "claude-cli" } });
       const provider = await import("../agents/auth-profiles/oauth-provider-operations.js");
-      using _ = vi.spyOn(provider, "canRefreshOAuthCredential").mockResolvedValue(true);
+      using _ = vi.spyOn(provider, "canRefreshOAuthCredential").mockImplementation(async () => {
+        stop?.abort("cron: job execution timed out");
+        return true;
+      });
       using refresh = vi.spyOn(provider, "refreshOAuthCredential");
       if (scenario === "refused") {
         refresh.mockRejectedValue(new Error("invalid_grant"));
@@ -375,13 +392,23 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
                 authRequirement: "subscription",
               },
         }),
+        undefined,
+        stop?.signal,
       );
 
+      if (stop) {
+        expect(stop.signal.aborted).toBe(true);
+        expect(refresh).not.toHaveBeenCalled();
+        expect(h.runCliAgentMock).not.toHaveBeenCalled();
+        expect(result.status).toBe("error");
+        return;
+      }
+      const keepKey = ["refused", "unavailable", "named backup"].includes(scenario);
       expect(result.status, result.error).toBe("ok");
       expect(h.runCliAgentMock).toHaveBeenCalledOnce();
       expect(h.runCliAgentMock.mock.lastCall?.[0]).toMatchObject({
         provider: "claude-cli",
-        authProfileId: scenario === "refused" || scenario === "named backup" ? key : claudeProfile,
+        authProfileId: keepKey ? key : claudeProfile,
       });
       expect(refresh).toHaveBeenCalledTimes(renew ? 1 : 0);
       expect(h.runEmbeddedAgentMock).not.toHaveBeenCalled();

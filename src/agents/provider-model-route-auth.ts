@@ -467,20 +467,17 @@ export function selectProviderModelRouteAuth(params: {
       ...routeProfileAttempts.filter(({ route }) => route.authRequirement !== preference),
     ];
   }
-  if (sourceDecision.kind === "selected") {
-    preferSavedSubscription(routeProfileAttempts, params.savedSubscription);
-  }
-  const winner = routeProfileAttempts[0];
+  const liveRequirement = routeProfileAttempts[0]?.route.authRequirement;
   const orderedProfileAttempts = [
-    ...routeProfileAttempts.filter(
-      (attempt) => attempt.route.authRequirement === winner?.route.authRequirement,
-    ),
+    ...routeProfileAttempts.filter((attempt) => attempt.route.authRequirement === liveRequirement),
     ...(!fencedPlan
-      ? routeProfileAttempts.filter(
-          (attempt) => attempt.route.authRequirement !== winner?.route.authRequirement,
-        )
+      ? routeProfileAttempts.filter((attempt) => attempt.route.authRequirement !== liveRequirement)
       : []),
   ];
+  if (sourceDecision.kind === "selected") {
+    preferSavedSubscription(orderedProfileAttempts, params.savedSubscription);
+  }
+  const winner = orderedProfileAttempts[0];
   if (sourceDecision.kind === "rejected") {
     return reject(sourceDecision.reason, explainProfileMismatch(sourceDecision.message), {
       source: sourceDecision.source,
@@ -604,10 +601,13 @@ export function selectProviderModelRouteAuth(params: {
       kind: "profile",
       source: attempt.source,
       route: attempt.route,
-      sameRouteProfileIds: orderedProfileAttempts
-        .slice(index)
-        .filter((candidate) => candidate.route.authRequirement === attempt.route.authRequirement)
-        .map((candidate) => candidate.source.profileId),
+      sameRouteProfileIds:
+        index === 0 && attempt.route.authRequirement !== liveRequirement
+          ? [attempt.source.profileId]
+          : orderedProfileAttempts
+              .slice(index)
+              .filter(({ route }) => route.authRequirement === attempt.route.authRequirement)
+              .map((candidate) => candidate.source.profileId),
     }),
   );
   if (

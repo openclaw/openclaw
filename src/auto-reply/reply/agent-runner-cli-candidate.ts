@@ -252,6 +252,8 @@ export async function runCliFallbackCandidate(
           resolveCollapsedSessionAuthPinSource(sessionEntry) === "user";
         const authProfileId = allowCliAuthProfileForwarding
           ? await resolveCliExecutionAuthProfileId({
+              signal: params.runAbortSignal,
+              assertRefreshAdmission: assertSettlementCurrent,
               cliExecutionProvider: params.cliExecutionProvider,
               authProfileProvider: params.provider,
               config: params.runtimeConfig,
