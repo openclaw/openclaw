@@ -122,6 +122,7 @@ export function noteDashboardHarnessTrace(
 export function runWithBackgroundCompletionTrace<T>(
   purpose: BackgroundOperation,
   run: () => Promise<T>,
+  isFailure?: (result: T) => boolean,
 ): Promise<T> {
   const bridge = tracePropagationState.activeBridge;
   const observer = purpose === "session-observer" || purpose === "session-activity-summary";
@@ -160,7 +161,7 @@ export function runWithBackgroundCompletionTrace<T>(
     let failed = true;
     try {
       const result = await run();
-      failed = false;
+      failed = isFailure?.(result) ?? false;
       return result;
     } finally {
       try {

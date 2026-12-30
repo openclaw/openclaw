@@ -86,17 +86,24 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("forks the finished turn with only skill_workshop and the agent's run timeout", async () => {
-  const start = vi.fn(() => vi.fn());
+function captureReviewTrace() {
+  const end = vi.fn();
+  const start = vi.fn(() => end);
   const stop = registerDiagnosticTracePropagationBridge({
     resolveTraceContext: () => undefined,
     startBackgroundCompletion: start,
   });
+  return { start, end, stop };
+}
+
+it("forks the finished turn with only skill_workshop and the agent's run timeout", async () => {
+  const { start, end, stop } = captureReviewTrace();
   try {
     await runSkillExperienceReview(candidate);
   } finally {
     stop();
   }
+  expect(end).toHaveBeenCalledExactlyOnceWith(false);
   expect(forkParent).toBeDefined();
   expect(start).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({ spanId: forkParent }),
@@ -197,10 +204,17 @@ it.each(["off", "replaced", "refused"] as const)("runs nothing visible when %s",
   } else {
     outcome = "refused";
   }
+  const { end, stop } = captureReviewTrace();
   try {
-    await runSkillExperienceReview(candidate);
+    await expect(runSkillExperienceReview(candidate)).resolves.toBeUndefined();
   } finally {
+    stop();
     generation.sessionId = "session-1";
+  }
+  if (cause === "refused") {
+    expect(end).toHaveBeenCalledExactlyOnceWith(true);
+  } else {
+    expect(end).not.toHaveBeenCalled();
   }
   expect(forks).toHaveLength(cause === "refused" ? 1 : 0);
   expect(mocks.postWorkshopChangeNotice).not.toHaveBeenCalled();

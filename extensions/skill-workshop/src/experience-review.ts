@@ -111,7 +111,12 @@ export async function runSkillExperienceReview(
       },
     });
   try {
-    await runWithWorkshopTrace(config, "skill-workshop-review", review);
+    await runWithWorkshopTrace(
+      config,
+      "skill-workshop-review",
+      review,
+      (result) => result.status === "refused",
+    );
   } finally {
     clearInterval(pollLearningMode);
   }

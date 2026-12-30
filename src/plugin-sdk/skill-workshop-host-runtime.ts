@@ -46,8 +46,11 @@ export function runWithWorkshopTrace<T>(
   config: OpenClawConfig,
   purpose: "skill-diet" | "skill-workshop-review",
   run: () => Promise<T>,
+  isFailure?: (result: T) => boolean,
 ): Promise<T> {
-  return isDiagnosticsEnabled(config) ? runWithBackgroundCompletionTrace(purpose, run) : run();
+  return isDiagnosticsEnabled(config)
+    ? runWithBackgroundCompletionTrace(purpose, run, isFailure)
+    : run();
 }
 
 export async function loadUtilityCompletion() {
