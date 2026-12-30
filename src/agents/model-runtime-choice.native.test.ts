@@ -460,6 +460,70 @@ it("keeps the configured Claude CLI runtime when switching models with saved set
   }
 });
 
+it.each([
+  { runtime: "claude-cli", login: "native", allowed: true },
+  { runtime: "claude-cli", login: "missing", allowed: false },
+  { runtime: "claude-cli", login: "stored", allowed: false },
+  { runtime: "openclaw", login: "native", allowed: false },
+] as const)(
+  "requires a prepared native account for the Claude CLI pin ($runtime, $login)",
+  async ({ runtime, login, allowed }) => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "");
+    cliBackendsTesting.setDepsForTest({ resolveRuntimeCliBackends: createClaudeCliBackends });
+    const entry: ModelCatalogEntry = {
+      provider: "anthropic",
+      id: "claude-fixture",
+      name: "Claude Fixture",
+      api: "anthropic-messages",
+    };
+    const cfg: OpenClawConfig = {
+      agents: { defaults: { models: { "anthropic/*": { agentRuntime: { id: runtime } } } } },
+    };
+    let current = true;
+    const owner = createModelRuntimeChoiceOwnerFixture(cfg, () => current, {
+      modelCatalog: { entries: [entry], routeVariants: [entry] },
+      authModes:
+        login === "missing"
+          ? {}
+          : { "claude-cli": login === "native" ? { source: "native", mode: "oauth" } : "oauth" },
+      metadataSnapshot: createPluginMetadataSnapshotFixture({
+        plugins: [{ id: "anthropic", providers: ["anthropic"], cliBackends: ["claude-cli"] }],
+      }),
+    });
+    bindPreparedModelRuntimeAuth(owner, {
+      store: {
+        version: 1,
+        profiles: { "anthropic:manual": { type: "api_key", provider: "anthropic", key: "test" } },
+      },
+    });
+    published.owner = owner;
+    const profileId = "anthropic:claude-cli";
+    const choice = await preparePublishedModelRuntimeChoice({
+      cfg,
+      agentId: "main",
+      provider: entry.provider,
+      model: entry.id,
+      runtimeId: runtime,
+      sessionEntry: {
+        authProfileOverride: profileId,
+        authProfileOverrideSource: "user",
+        modelProvider: entry.provider,
+      },
+      requiredAuthProfileId: profileId,
+    });
+    if (allowed) {
+      expect(choice.kind).toBe("ready");
+      if (choice.kind === "ready") {
+        expect(choice.validate()).toBeUndefined();
+        current = false;
+        expect(choice.validate()).toBeTruthy();
+      }
+    } else if (choice.kind === "ready") {
+      expect(choice.validate()).toBeTruthy();
+    }
+  },
+);
+
 it("points a signed-out Claude CLI route at claude auth login", async () => {
   vi.stubEnv("ANTHROPIC_API_KEY", "");
   cliBackendsTesting.setDepsForTest({ resolveRuntimeCliBackends: createClaudeCliBackends });

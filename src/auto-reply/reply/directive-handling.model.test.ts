@@ -866,6 +866,47 @@ describe("/model chat UX", () => {
     }
   });
 
+  it.each([true, false])(
+    "switches from a saved key to native Claude CLI (directive only: %s)",
+    async (directiveOnly) => {
+      const { sessionEntry } = await persistModelDirectiveForTest({
+        command: "/model anthropic/claude-opus-4-6@anthropic:claude-cli -s",
+        directiveOnly,
+        cfg: {
+          agents: {
+            defaults: { models: { "anthropic/*": { agentRuntime: { id: "claude-cli" } } } },
+          },
+        },
+        profiles: { "anthropic:manual": { type: "api_key", provider: "anthropic", key: "test" } },
+        sessionEntry: createSessionEntry({
+          authProfileOverride: "anthropic:manual",
+          authProfileOverrideSource: "user",
+        }),
+      });
+      expect(preparePublishedModelRuntimeChoice).toHaveBeenCalledWith(
+        expect.objectContaining({ requiredAuthProfileId: "anthropic:claude-cli" }),
+      );
+      expect(sessionEntry.authProfileOverride).toBe("anthropic:claude-cli");
+      expect(sessionEntry.authProfileOverrideSource).toBe("user");
+    },
+  );
+
+  it.each(["openai/gpt-4o@anthropic:claude-cli", "anthropic/claude-opus-4-6@anthropic:missing"])(
+    "leaves the saved account in place when rejecting %s",
+    async (selection) => {
+      const { sessionEntry, result } = await persistModelDirectiveForTest({
+        command: `/model ${selection} -s`,
+        directiveOnly: true,
+        sessionEntry: createSessionEntry({
+          authProfileOverride: "anthropic:manual",
+          authProfileOverrideSource: "user",
+        }),
+      });
+      expect(result).toMatchObject({ kind: "reply", reply: { isError: true } });
+      expect(sessionEntry.authProfileOverride).toBe("anthropic:manual");
+    },
+  );
+
   it("rejects account-only switches that would leave the current CLI runtime", async () => {
     const execution = vi.spyOn(runtimeAliases, "resolveCliRuntimeExecutionProvider");
     execution.mockImplementation(({ authProfileId }) =>

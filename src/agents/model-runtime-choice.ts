@@ -12,6 +12,7 @@ import {
 } from "../shared/model-runtime-route.js";
 import { isUserModelAuthProfileId } from "../state/user-model-account-id.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
+import { resolveBundledCliBackendForNativeProfile } from "./cli-runner/cli-backend-auth-policy.js";
 import { DEFAULT_PROVIDER } from "./defaults.js";
 import { FailoverError, isTimeoutError, MODEL_CHAT_UNSUPPORTED_TEXT } from "./failover/error.js";
 import { normalizeProviderFailoverReason } from "./failover/signal.js";
@@ -504,6 +505,28 @@ export async function preparePublishedModelRuntimeChoice(params: {
   if (!authStore) {
     return { kind: "unavailable", message: unavailable };
   }
+  const matchesRequiredAccount = (
+    evaluation: ModelAuthAvailabilityEvaluation,
+    runtimeId?: string,
+  ) => {
+    const required = params.requiredAuthProfileId;
+    if (!required) {
+      return true;
+    }
+    if (evaluation.selectedProfileId !== undefined) {
+      return evaluation.selectedProfileId === required;
+    }
+    const native = resolveBundledCliBackendForNativeProfile(required);
+    const mode = native && owner.authModes?.[native];
+    return (
+      native !== undefined &&
+      runtimeId === native &&
+      evaluation.runtimeAuth?.id === native &&
+      evaluation.availability === true &&
+      typeof mode === "object" &&
+      mode?.source === "native"
+    );
+  };
   const decisionParams = (candidate: typeof owner, store: AuthProfileStore) => ({
     cfg: candidate.config,
     agentId: candidate.agentId ?? params.agentId,
@@ -595,10 +618,7 @@ export async function preparePublishedModelRuntimeChoice(params: {
         ? params.preferredRuntimeId
         : undefined);
     const selectedAuth = decisions.evaluateEntry(requestedEntry, undefined, materializationRuntime);
-    if (
-      params.requiredAuthProfileId &&
-      selectedAuth.selectedProfileId !== params.requiredAuthProfileId
-    ) {
+    if (!matchesRequiredAccount(selectedAuth, materializationRuntime)) {
       return { kind: "unavailable", message: incompatibleAccount };
     }
     const authProfileMode = resolveProviderModelMaterializationAuthMode(
@@ -737,10 +757,7 @@ export async function preparePublishedModelRuntimeChoice(params: {
   const validate = () => {
     if (decisions.isCurrent()) {
       const evaluation = decisions.evaluateNative(entry, host, runtimeId);
-      if (
-        params.requiredAuthProfileId &&
-        evaluation.selectedProfileId !== params.requiredAuthProfileId
-      ) {
+      if (!matchesRequiredAccount(evaluation, runtimeId)) {
         return incompatibleAccount;
       }
       return evaluation.availability === true ? undefined : unavailable;

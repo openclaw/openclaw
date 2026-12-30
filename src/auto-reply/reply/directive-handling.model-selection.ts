@@ -9,6 +9,8 @@ import {
   ensureAuthProfileStoreAsync,
   findPersistedAuthProfileCredentialAsync,
 } from "../../agents/auth-profiles/store-runtime.js";
+import { resolveCliRuntimeCanonicalProvider } from "../../agents/cli-backends.js";
+import { resolveBundledCliBackendForNativeProfile } from "../../agents/cli-runner/cli-backend-auth-policy.js";
 import { resolveModelProviderAuthConfig } from "../../agents/model-auth-provider-route.js";
 import type { ModelAliasIndex, ModelRef } from "../../agents/model-selection.js";
 import {
@@ -263,10 +265,17 @@ async function validateModelAndProfile(
           (await ensureAuthProfileStoreAsync(agentDir, { allowKeychainPrompt: false })).profiles[
             profileId
           ];
-        if (!profile) {
+        if (profile) {
+          profileProvider = profile.provider;
+        } else if (
+          resolveCliRuntimeCanonicalProvider({
+            runtime: resolveBundledCliBackendForNativeProfile(profileId),
+          }) === provider
+        ) {
+          profileProvider = provider;
+        } else {
           return { errorText: `Auth profile "${profileId}" not found.` };
         }
-        profileProvider = profile.provider;
       }
       const compatible = personal
         ? profileProvider === provider
