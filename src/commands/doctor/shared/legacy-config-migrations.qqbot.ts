@@ -2,7 +2,6 @@ import {
   normalizeUniqueStringEntries,
   uniqueStrings,
 } from "@openclaw/normalization-core/string-normalization";
-import { parseAccessGroupAllowFromEntry } from "../../../channels/allow-from.js";
 import {
   getRecord,
   type LegacyConfigMigrationSpec,
@@ -142,7 +141,7 @@ function resolveLegacyGroupAccess(
   }
   const ids = normalizeIds(ownList ? groupAllowFrom : entry.allowFrom);
   const list = ids.flatMap((id) =>
-    parseAccessGroupAllowFromEntry(id) ? id : normalizeLegacyAllowFrom([id]),
+    id.startsWith("accessGroup:") ? id : normalizeLegacyAllowFrom([id]),
   );
   if (list.includes("*")) {
     return ownList ? undefined : "open";
