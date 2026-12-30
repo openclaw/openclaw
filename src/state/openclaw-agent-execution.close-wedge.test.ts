@@ -47,6 +47,7 @@ import { sessionStoreLane } from "../config/sessions/session-transcript-worker-r
 import { withOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context.js";
 import * as backoff from "../infra/backoff.js";
 import { formatErrorMessageWithCode } from "../infra/errors.js";
+import * as databaseAdmission from "../infra/sqlite-database-admission.js";
 import { classifyGatewayStorageFailure } from "../infra/sqlite-error-diagnostics.js";
 import {
   hasSqliteWorkerOutcomeUnknown,
@@ -694,7 +695,7 @@ async function replaceRetainedWorker(execution: ReturnType<typeof capture>, sess
   expect(execution.captureGenerationClaim().incarnation).not.toBe(current.incarnation);
 }
 
-it("rejects skill persistence when the sandbox worker retires before the write", async () => {
+it("guards skill persistence until commit and publishes the acknowledged write after retirement", async () => {
   await using cleanup = new AsyncDisposableStack();
   const { session, execution, reader } = await retainSessionReader(cleanup);
   vi.stubEnv("OPENCLAW_STATE_DIR", session.env.OPENCLAW_STATE_DIR);
@@ -727,21 +728,104 @@ it("rejects skill persistence when the sandbox worker retires before the write",
       assertCurrent: composeSessionSourceAssertion([]),
     });
   const apply = entryOperations.applySessionEntryOperation;
-  vi.spyOn(entryOperations, "applySessionEntryOperation").mockImplementationOnce(
-    async (...args) => {
+  const writes = vi
+    .spyOn(entryOperations, "applySessionEntryOperation")
+    .mockImplementationOnce(async (...args) => {
       await replaceRetainedWorker(execution, session.sessionKey);
       return apply(...args);
-    },
-  );
+    });
   await expect(prepare()).rejects.toMatchObject({ code: "unavailable" });
   expect(sessionEntryHandle.getCurrent()).toEqual(sessionEntry);
   expect(await read()).toEqual(sessionEntry);
+  writes.mockImplementationOnce(async (...args) => {
+    const committed = await apply(...args);
+    expect(committed).toMatchObject({ skillsSnapshot: snapshot, systemSent: true });
+    await replaceRetainedWorker(execution, session.sessionKey);
+    return committed;
+  });
   await expect(prepare()).resolves.toMatchObject({ skillsSnapshot: snapshot, systemSent: true });
+  expect(writes).toHaveBeenCalledTimes(2);
   expect(sessionEntryHandle.getCurrent()).toMatchObject({
     skillsSnapshot: snapshot,
     systemSent: true,
   });
   expect(await read()).toMatchObject({ skillsSnapshot: snapshot, systemSent: true });
+});
+
+it("shares bounded hydration without sharing a released reader's failure", async ({ signal }) => {
+  await using cleanup = new AsyncDisposableStack();
+  const { session, reader, admission } = await retainSessionReader(cleanup);
+  const { databaseClaim: other } = await loadSessionEntryForAdmission(session);
+  cleanup.use(releaseOnExit(other));
+  const peer = "reader" in other && other.reader;
+  assert(peer);
+  const scope = { ...session, storePath: reader.database.path, sessionId: "retained" };
+  const hydrate = (sessionReader: typeof reader) =>
+    withOwnedSessionTranscriptWrites(
+      {
+        sessionTarget: scope,
+        sessionReader,
+        withTranscriptWrite: async (write) => write(),
+      },
+      () => prepareSessionTranscriptHydration(scope, { maxBytes: 4096, maxEvents: 10 }).read(),
+    );
+  const entered = createDeferred();
+  const resume = createDeferred();
+  const joined = createDeferred();
+  const create = historyReaders.createSessionHistoryWorkerReaders;
+  let loads = 0;
+  vi.spyOn(historyReaders, "createSessionHistoryWorkerReaders").mockImplementation((run) => {
+    const owner = create(run);
+    const original = owner.readTranscript.bind(owner);
+    vi.spyOn(owner, "readTranscript").mockImplementation(async (...args) => {
+      loads++;
+      const result = await original(...args);
+      entered.resolve();
+      await resume.promise;
+      return result;
+    });
+    return owner;
+  });
+  const first = hydrate(reader);
+  try {
+    await withinTest(
+      awaitGateBeforeSettlement(entered.promise, first, "first read did not start"),
+      signal,
+    );
+    const revision = databaseAdmission.readSqliteDatabaseScopedWriteTokenForPath;
+    vi.spyOn(databaseAdmission, "readSqliteDatabaseScopedWriteTokenForPath").mockImplementationOnce(
+      (...args) => {
+        const token = revision(...args);
+        joined.resolve();
+        return token;
+      },
+    );
+    const second = hydrate(peer);
+    try {
+      await withinTest(
+        awaitGateBeforeSettlement(joined.promise, second, "peer did not join"),
+        signal,
+      );
+      await admission.release();
+      resume.resolve();
+      const [expired, fresh] = await Promise.allSettled([first, second]);
+      expect(expired).toMatchObject({
+        status: "rejected",
+        reason: expect.objectContaining({ message: expect.stringMatching(/released/u) }),
+      });
+      expect(fresh).toMatchObject({
+        status: "fulfilled",
+        value: { kind: "bounded", snapshot: { events: [] } },
+      });
+      expect(loads).toBe(1);
+    } finally {
+      resume.resolve();
+      await Promise.allSettled([second]);
+    }
+  } finally {
+    resume.resolve();
+    await Promise.allSettled([first]);
+  }
 });
 
 it("rejects retired transcript metadata before restore and hydrates on a fresh read", async () => {

@@ -406,11 +406,12 @@ export function prepareSessionTranscriptHydration(
         held ? { ...input, held: held.entries } : input,
         signal,
       );
+      return held && read.kind === "bounded" ? restoreHeldTranscriptEntries(read, held.rows) : read;
+    };
+    const consume = (prepared: PreparedSessionTranscriptHydration) => {
       assertCurrent();
-      const prepared =
-        held && read.kind === "bounded" ? restoreHeldTranscriptEntries(read, held.rows) : read;
       retainRead(prepared, resolved);
-      return ownHydration(prepared);
+      return ownHydration({ ...prepared });
     };
     const admittedSource = getSqliteDatabaseAdmissionSourceForPath(databasePath);
     const preparedSource = await prepareSqliteDatabaseAdmissionAsync({
@@ -423,7 +424,7 @@ export function prepareSessionTranscriptHydration(
       assertCurrent,
     });
     if (!preparedSource?.key.startsWith("file:")) {
-      return load();
+      return consume(await load());
     }
     const revision = readSqliteDatabaseScopedWriteTokenForPath(
       databasePath,
@@ -434,7 +435,7 @@ export function prepareSessionTranscriptHydration(
       preparedSource,
     );
     if (!revision) {
-      return load();
+      return consume(await load());
     }
     const pending = pendingHydrations.get(readerLane) ?? new Map<string, PendingHydration>();
     pendingHydrations.set(readerLane, pending);
@@ -447,14 +448,13 @@ export function prepareSessionTranscriptHydration(
       const forget = () => pending.delete(key);
       void promise.then(forget, forget);
     }
+    let prepared: PreparedSessionTranscriptHydration;
     try {
-      const prepared = await racePromiseWithAbortSignal(
+      prepared = await racePromiseWithAbortSignal(
         shared.promise,
         signal,
         (aborted) => aborted.reason,
       );
-      signal?.throwIfAborted();
-      return prepared;
     } catch (error) {
       signal?.throwIfAborted();
       if (shared.signal?.aborted && shared.signal !== signal) {
@@ -462,6 +462,7 @@ export function prepareSessionTranscriptHydration(
       }
       throw error;
     }
+    return consume(prepared);
   };
   const read: SessionTranscriptHydrationReader["read"] = async (options) => {
     signal?.throwIfAborted();

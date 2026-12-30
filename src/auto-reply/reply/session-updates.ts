@@ -33,6 +33,7 @@ async function persistSkillSnapshot(params: {
   skillsSnapshot: SessionEntry["skillsSnapshot"];
   isFirstTurnInSession: boolean;
   assertCurrent?: SessionSourceAssertion;
+  assertGenerationCurrent?: () => void;
 }): Promise<SessionEntry | undefined> {
   params.assertCurrent?.();
   const updates = {
@@ -47,13 +48,16 @@ async function persistSkillSnapshot(params: {
     publishReplySessionEntry(params, nextEntry);
     return nextEntry;
   }
+  const commitGuard = params.assertGenerationCurrent
+    ? composeSessionSourceAssertion([params.assertCurrent, params.assertGenerationCurrent])
+    : params.assertCurrent;
   const persistedEntry = await applySessionEntryOperation(
     {
       storePath: params.storePath,
       sessionKey: params.sessionKey,
     },
     { kind: "fields", patch: updates },
-    { ...sessionEntryCommitGuardOptions(params.assertCurrent), preserveActivity: true },
+    { ...sessionEntryCommitGuardOptions(commitGuard), preserveActivity: true },
   );
   params.assertCurrent?.();
   publishReplySessionEntry(params, persistedEntry ?? undefined);
@@ -161,9 +165,7 @@ export async function ensureSkillSnapshot(params: {
   ) {
     nextEntry = await persistSkillSnapshot({
       ...params,
-      assertCurrent: assertGenerationCurrent
-        ? composeSessionSourceAssertion([params.assertCurrent, assertGenerationCurrent])
-        : params.assertCurrent,
+      assertGenerationCurrent,
       sessionKey,
       currentEntry: nextEntry ?? {
         sessionId: sessionId ?? crypto.randomUUID(),
