@@ -356,7 +356,7 @@ fn has_other_entry(dir: &Path, id: &str, candidate: Option<&Path>) -> std::io::R
 enum Registration {
     Keep,
     Repair,
-    Reindex,
+    Reindex(String),
     SetDefault,
 }
 
@@ -544,14 +544,16 @@ fn saved_registration(
         && !active(xdg)
     {
         others.retain(|id| *id != xdg);
-        Registration::Reindex
+        Registration::Reindex(xdg.to_owned())
     } else {
         Registration::Repair
     };
     let mut selected = false;
     let mut check_association = true;
     let mut offline_choice = false;
-    let mut assign = query.is_ok() && others.is_empty();
+    let mut assign = query.is_ok()
+        && others.is_empty()
+        && (bare.is_some() || !matches!(repair, Registration::Reindex(_)));
     let mut replace_bare = false;
     let user_default = glib::user_config_dir().join("mimeapps.list");
     let mut names: Vec<_> = std::env::var("XDG_CURRENT_DESKTOP")
@@ -758,7 +760,13 @@ pub(crate) fn register_linux(
         {
             PackageLauncher::Other
         } else if exec == Some(name) {
-            PackageLauncher::DropsUrl
+            // Only a runnable legacy package can consume and drop a link.
+            // During removal its desktop file may outlive the command.
+            if glib::find_program_in_path(name).is_some() {
+                PackageLauncher::DropsUrl
+            } else {
+                PackageLauncher::Missing
+            }
         } else if command.as_deref() == Some(&format!("{} %u", name.to_string_lossy())) {
             PackageLauncher::ForwardsUrl
         } else {
@@ -878,8 +886,20 @@ pub(crate) fn register_linux(
         }
         entry.save_to_file(&file)?;
     }
-    if !cached || matches!(action, Registration::Reindex) {
+    if !cached || matches!(action, Registration::Reindex(_)) {
         refresh_association(&applications, &mime, &generated, true)?;
+    }
+    if let Registration::Reindex(stale) = &action {
+        // The indexer reads declarations, not executable availability.
+        // An offline router can therefore survive a successful rebuild.
+        if is_indexed(&applications, &mime, stale) && lookup()? == *stale {
+            update_cached_handler(
+                &applications.join("mimeinfo.cache"),
+                &mime,
+                &generated,
+                true,
+            )?;
+        }
     }
     // Even replacing a missing package in the user's generic default can
     // shadow a working system preference on another desktop.

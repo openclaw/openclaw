@@ -323,8 +323,12 @@ class GatewaySwitchFixture(GatewayFixture):
         cache = applications / "mimeinfo.cache"
         # A generic XDG lookup can get stuck on the first stale entry
         # even though GIO already finds the next usable handler.
-        cache.write_text(f"[MIME Cache]\n{mime}=missing.desktop;{generated.name};\n")
-        if self.chrome.command("xdg-mime", "query", "default", mime) != "missing.desktop":
+        offline = applications / "a-offline.desktop"
+        offline.write_text(
+            f"[Desktop Entry]\nType=Application\nName=Offline Router\nExec=/missing/router %u\nMimeType={mime};\n"
+        )
+        cache.write_text(f"[MIME Cache]\n{mime}={offline.name};{generated.name};\n")
+        if self.chrome.command("xdg-mime", "query", "default", mime) != offline.name:
             raise RuntimeError("The stale handler did not take precedence in the test cache")
         app = restart()
         wait("Studio Gateway", "heading")
@@ -332,6 +336,9 @@ class GatewaySwitchFixture(GatewayFixture):
         expect_current_handler()
         if preferences.exists() or self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
             raise RuntimeError("Repair left XDG pointing at a missing first handler")
+        if offline.name not in cache.read_text():
+            raise RuntimeError("Repair dropped the offline router")
+        offline.unlink()
         record("restart repairs a stale first handler without persisting a default")
         preferences.write_text(f"[Default Applications]\n{mime}=\n")
         cache.unlink(missing_ok=True)
@@ -358,7 +365,8 @@ class GatewaySwitchFixture(GatewayFixture):
             raise RuntimeError("Restart restored an explicitly removed MIME type")
         if not self.chrome.command("gio", "mime", mime).startswith("No default applications"):
             raise RuntimeError("GIO still delivers links through the stale association")
-        if self.chrome.command("xdg-mime", "query", "default", mime) == generated.name:
+        lookup = subprocess.run(["xdg-mime", "query", "default", mime], capture_output=True, timeout=10)
+        if lookup.stdout.strip() or lookup.returncode not in (0, 4):
             raise RuntimeError("XDG still resolves the opted-out handler")
         record("restart respects a removed URL scheme even at the same path")
 
@@ -781,38 +789,40 @@ class GatewaySwitchFixture(GatewayFixture):
         del os.environ["XDG_CURRENT_DESKTOP"]
         gnome.unlink()
 
-        # A full uninstall also removes the desktop file. Keep its saved ID
-        # ahead of an indexed fallback so a reinstall can handle links again.
-        launcher.unlink()
+        # A stale launcher can survive the package binary. A full uninstall
+        # removes both. In either case the saved ID must win on reinstall.
         package_cache = launcher.with_name("mimeinfo.cache")
         package_defaults = launcher.with_name("mimeapps.list")
-        package_cache.unlink()
-        package_defaults.unlink()
         hidden = handler.with_suffix(".offline")
         handler.rename(hidden)
-        generated.unlink()
-        cache.unlink(missing_ok=True)
-        app = restart()
-        wait("Studio Gateway", "heading")
-        wait("Selected: Studio Gateway")
-        expect_current_handler()
-        main = self.chrome.until(lambda: next(iter(self.windows(app)), None), "fallback window")
-        self.chrome.command("xdotool", "windowminimize", "--sync", main)
-        self.chrome.until(lambda: "_NET_WM_STATE_HIDDEN" in self.chrome.state(main), "minimized dashboard")
-        self.chrome.command("gio", "open", "openclaw://dashboard")
-        self.chrome.until(lambda: "_NET_WM_STATE_HIDDEN" not in self.chrome.state(main), "dashboard link on fallback")
-        if preferences.read_bytes() != packaged:
-            raise RuntimeError("The fallback replaced the saved package selection")
-        (installed / binary.name).symlink_to(receiver)
-        write_launcher(f"{binary.name} %u")
-        expect_handler(launcher.name)
-        self.chrome.command("gio", "open", "openclaw://dashboard")
-        self.chrome.until(lambda: received.exists() and received.read_text() == "openclaw://dashboard\n",
-                          "dashboard link delivered to the reinstalled package")
-        received.unlink()
-        if preferences.read_bytes() != packaged:
-            raise RuntimeError("Reinstall changed the saved package selection")
-        (installed / binary.name).unlink()
+        for removed in (False, True):
+            if removed:
+                launcher.unlink()
+                package_cache.unlink()
+                package_defaults.unlink()
+            generated.unlink()
+            cache.unlink(missing_ok=True)
+            app = restart()
+            wait("Studio Gateway", "heading")
+            wait("Selected: Studio Gateway")
+            expect_current_handler()
+            main = self.chrome.until(lambda: next(iter(self.windows(app)), None), "fallback window")
+            self.chrome.command("xdotool", "windowminimize", "--sync", main)
+            self.chrome.until(lambda: "_NET_WM_STATE_HIDDEN" in self.chrome.state(main), "minimized dashboard")
+            self.chrome.command("gio", "open", "openclaw://dashboard")
+            self.chrome.until(lambda: "_NET_WM_STATE_HIDDEN" not in self.chrome.state(main), "dashboard link on fallback")
+            if preferences.read_bytes() != packaged:
+                raise RuntimeError("The fallback replaced the saved package selection")
+            (installed / binary.name).symlink_to(receiver)
+            write_launcher(f"{binary.name} %u")
+            expect_handler(launcher.name)
+            self.chrome.command("gio", "open", "openclaw://dashboard")
+            self.chrome.until(lambda: received.exists() and received.read_text() == "openclaw://dashboard\n",
+                              "dashboard link delivered to the reinstalled package")
+            received.unlink()
+            if preferences.read_bytes() != packaged:
+                raise RuntimeError("Reinstall changed the saved package selection")
+            (installed / binary.name).unlink()
         hidden.rename(handler)
         package_cache.write_text(f"[MIME Cache]\n{mime}={launcher.name};\n")
         package_defaults.write_bytes(packaged)
