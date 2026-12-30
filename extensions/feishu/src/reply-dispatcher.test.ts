@@ -6,6 +6,7 @@ import {
   isChannelPartialDeliveryError,
 } from "openclaw/plugin-sdk/channel-inbound";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { setReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload-testing";
 import { createReplyDispatcher } from "openclaw/plugin-sdk/reply-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { afterAll, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
@@ -354,6 +355,35 @@ describe("createFeishuReplyDispatcher streaming behavior", () => {
       await Promise.all([idle, settled]);
       expect(early).toBe(false);
       expect(done).toBe(true);
+    });
+
+    it.each(["block", "final"] as const)(
+      "does not confirm a host notice delivered as a %s",
+      async (kind) => {
+        const { options, reply, step } = progressTurn({}, "auto", true);
+        await step("Started");
+        const payload = setReplyPayloadMetadata({ text: "Session started" }, { hostNotice: true });
+        const result = await options[kind](payload);
+        expect(result?.visibleReplySent).toBe(true);
+        await options.onDelivered?.(payload, { kind }, result);
+        reply.onAgentRunTerminalOutcome?.("completed");
+        await options.onSettled?.();
+        expectCardEdit("om_card", "💬 Started\n\nProgress ended.");
+      },
+    );
+
+    it("keeps progress open after a host notice and confirms the subsequent answer", async () => {
+      const { options, step } = progressTurn();
+      await step("Started");
+      const notice = setReplyPayloadMetadata({ text: "Session started" }, { hostNotice: true });
+      await options.onDelivered?.(notice, { kind: "final" }, await options.final(notice));
+      await step("Checked");
+      const answer = { text: "Report" };
+      await options.onDelivered?.(answer, { kind: "final" }, await options.final(answer));
+      await options.onSettled?.();
+      expect(editMessageFeishuMock.mock.calls.at(-1)?.[0].card.body.elements[0].content).toBe(
+        "💬 Started\n💬 Checked\n\n✅ Reply sent separately.",
+      );
     });
 
     it("recognizes an accepted answer block when core deduplicates the final", async () => {

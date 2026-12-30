@@ -559,11 +559,24 @@ export function createStreamRendering({
   };
 
   const flushBlockReplyBuffer: EmbeddedAgentSubscribeContext["flushBlockReplyBuffer"] = (
-    options,
+    requested,
   ) => {
     flushAssistantStream();
     if (!params.onBlockReply) {
       return undefined;
+    }
+    let options = requested;
+    const toolBlock = state.pendingToolBlock;
+    if (toolBlock) {
+      state.pendingToolBlock = undefined;
+      const text = options?.preambleVisible ? toolBlock.afterTool : toolBlock.reply.text;
+      blockChunker.reset();
+      blockChunker.append(text);
+      options = {
+        assistantMessageIndex: toolBlock.assistantMessageIndex,
+        final: true,
+        finalReply: { ...toolBlock.reply, text },
+      };
     }
     let pendingChunk: ({ text: string } & Partial<BlockChunkMetadata>) | undefined;
     if (blockChunker.hasBuffered()) {

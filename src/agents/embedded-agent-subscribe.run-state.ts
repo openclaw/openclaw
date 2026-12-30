@@ -181,6 +181,11 @@ export class EmbeddedAgentSubscribeState {
   assistantMessageIndex = 0;
   assistantMessageStartIndex = 0;
   commentaryMessageStartIndex = -1;
+  pendingToolBlock?: {
+    assistantMessageIndex: number;
+    reply: ReplyDirectiveParseResult;
+    afterTool: string;
+  };
   declare assistantReplyToId?: string;
   lastAssistantStreamContentIndex?: number = undefined;
   lastAssistantStreamItemId?: string = undefined;

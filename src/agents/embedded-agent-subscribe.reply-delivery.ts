@@ -558,6 +558,7 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
     }
   };
   const clearDeferredBlockReplies = () => {
+    state.pendingToolBlock = undefined;
     state.deferredBlockReplies.length = 0;
   };
 

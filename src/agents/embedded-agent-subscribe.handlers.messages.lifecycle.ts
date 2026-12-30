@@ -78,6 +78,9 @@ export function handleMessageStart(
     return;
   }
 
+  if (ctx.state.pendingToolBlock) {
+    void ctx.flushBlockReplyBuffer();
+  }
   ctx.state.lastReasoningSent = undefined;
   ctx.resetAssistantMessageState(ctx.state.assistantTexts.length);
   ctx.state.assistantMessageStartIndex = ctx.state.assistantMessageIndex;
@@ -378,29 +381,31 @@ export function handleMessageEnd(
   emitPersistentReasoning(ctx, rawThinking);
 
   if (canEmitReply() && onBlockReply) {
-    let blockText = cleanedText;
-    if (
+    const assistantMessageIndex = ctx.state.assistantMessageIndex;
+    const finalReply = { ...parsedText, text: cleanedText };
+    const firstTool =
       ctx.params.draftOwnsCommentaryProgress &&
       ctx.params.onCommentaryText &&
       !assistantPhase &&
-      assistantMessage.stopReason === "toolUse"
-    ) {
-      const firstTool = assistantMessage.content.findIndex((block) => block.type === "toolCall");
-      if (firstTool >= 0) {
-        const tail = {
-          ...assistantMessage,
-          content: assistantMessage.content.slice(firstTool + 1),
-        };
-        blockText = extractAssistantStreamSnapshot(ctx, tail).blockText;
-        ctx.blockChunker.reset();
-        ctx.blockChunker.append(blockText);
-      }
+      assistantMessage.stopReason === "toolUse" &&
+      cleanedText.trim()
+        ? assistantMessage.content.findIndex((block) => block.type === "toolCall")
+        : -1;
+    if (firstTool > 0) {
+      const tail = { ...assistantMessage, content: assistantMessage.content.slice(firstTool + 1) };
+      ctx.state.pendingToolBlock = {
+        assistantMessageIndex,
+        reply: finalReply,
+        afterTool: extractAssistantStreamSnapshot(ctx, tail).blockText,
+      };
     }
-    const pending = ctx.flushBlockReplyBuffer({
-      assistantMessageIndex: ctx.state.assistantMessageIndex,
-      final: true,
-      finalReply: { ...parsedText, text: blockText },
-    });
+    const pending = ctx.state.pendingToolBlock
+      ? undefined
+      : ctx.flushBlockReplyBuffer({
+          assistantMessageIndex,
+          final: true,
+          finalReply,
+        });
     if (pending) {
       void pending.catch((err: unknown) => {
         ctx.log.debug(`message_end block reply flush failed: ${String(err)}`);
@@ -426,6 +431,7 @@ export function handleMessageEnd(
 
   if (
     !ctx.params.silentExpected &&
+    !ctx.state.pendingToolBlock &&
     ctx.state.blockReplyBreak === "message_end" &&
     ctx.params.onBlockReplyFlush
   ) {

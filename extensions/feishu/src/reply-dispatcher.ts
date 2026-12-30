@@ -17,6 +17,7 @@ import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outboun
 import { getGlobalHookRunner } from "openclaw/plugin-sdk/plugin-runtime";
 import {
   getReplyPayloadTtsSupplement,
+  isHostNoticePayload,
   isReplyPayloadTerminalContent,
   resolveSendableOutboundReplyParts,
   resolveTextChunksWithFallback,
@@ -999,7 +1000,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
           (info.kind === "final" || info.kind === "block") &&
           isReplyPayloadTerminalContent(payload)
         ) {
-          answerSent = true;
+          answerSent ||= !isHostNoticePayload(payload);
           if (payload.isError && progressOutcome !== "aborted") {
             progressOutcome = "failed";
           }
@@ -1020,7 +1021,12 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
       }
     },
     deliver: async (inputPayload: ReplyPayload, info) => {
-      if (progress && info.kind === "final" && isReplyPayloadTerminalContent(inputPayload)) {
+      if (
+        progress &&
+        info.kind === "final" &&
+        isReplyPayloadTerminalContent(inputPayload) &&
+        (inputPayload.isError || !isHostNoticePayload(inputPayload))
+      ) {
         progress.stop();
       }
       const prepared = await renderFeishuReplyPayload(inputPayload, {

@@ -67,6 +67,7 @@ export type EmbeddedAgentSubscribeContext = {
     },
   ) => void;
   flushBlockReplyBuffer: (options?: {
+    preambleVisible?: boolean;
     assistantMessageIndex?: number;
     final?: boolean;
     finalReply?: ReplyDirectiveParseResult;

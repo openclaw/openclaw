@@ -132,19 +132,26 @@ describe("commentary preambles", () => {
     },
   );
 
-  it.each(["text_end", "message_end"] as const)(
-    "keeps pre-tool narration out of %s answer blocks while retaining attachments and the next answer",
-    async (blockReplyBreak) => {
+  it.each([
+    { blockReplyBreak: "text_end", hidden: false },
+    { blockReplyBreak: "message_end", hidden: false },
+    { blockReplyBreak: "text_end", hidden: true },
+    { blockReplyBreak: "message_end", hidden: true },
+  ] as const)(
+    "routes pre-tool text once, retaining the file and next answer ($blockReplyBreak, hidden=$hidden)",
+    async ({ blockReplyBreak, hidden }) => {
       const onBlockReply = vi.fn();
       const onCommentaryText = vi.fn();
       const { emit, subscription } = commentaryHarness({
         onBlockReply,
+        onBlockReplyFlush: vi.fn(),
         onCommentaryText,
         draftOwnsCommentaryProgress: true,
         blockReplyBreak,
       });
       const api = "anthropic-messages";
-      const line = "Checking.\nMEDIA:/tmp/report.txt";
+      const prefix = hidden ? "The total is 48." : "Checking.";
+      const line = prefix + "\nMEDIA:/tmp/report.txt";
       emit({ type: "message_start", message: textMessage("", api) });
       update(emit, textMessage(line, api), { type: "text_delta", delta: line });
       update(emit, textMessage(line, api), { type: "text_end", content: line });
@@ -156,7 +163,13 @@ describe("commentary preambles", () => {
           content: [{ type: "text", text: line }, toolBlock("q", "exec")],
         },
       });
-      emit({ type: "tool_execution_start", toolName: "exec", toolCallId: "q", args: {} });
+      emit({
+        type: "tool_execution_start",
+        toolName: "exec",
+        toolCallId: "q",
+        args: {},
+        hideFromChannelProgress: hidden,
+      });
       emit({
         type: "tool_execution_end",
         toolName: "exec",
@@ -168,13 +181,13 @@ describe("commentary preambles", () => {
       update(emit, textMessage("Done.", api), { type: "text_delta", delta: "Done." });
       emit({ type: "message_end", message: { ...textMessage("Done.", api), stopReason: "stop" } });
       await subscription.waitForPendingEvents();
-      expect(onCommentaryText).toHaveBeenCalledTimes(1);
+      expect(onCommentaryText).toHaveBeenCalledTimes(hidden ? 0 : 1);
       expect(onBlockReply).toHaveBeenCalledTimes(2);
       const media = onBlockReply.mock.calls[0]?.[0];
       const answer = onBlockReply.mock.calls[1]?.[0];
       expect(media.mediaUrls).toEqual(["/tmp/report.txt"]);
-      expect(media.text).toBeFalsy();
-      expect(isReplyPayloadTerminalContent(media)).toBe(false);
+      expect(media.text ?? "").toBe(hidden ? prefix : "");
+      expect(isReplyPayloadTerminalContent(media)).toBe(hidden);
       expect(answer.text).toBe("Done.");
       expect(isReplyPayloadTerminalContent(answer)).toBe(true);
     },
