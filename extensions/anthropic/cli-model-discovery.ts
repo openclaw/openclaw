@@ -1,4 +1,5 @@
 import { addAbortListener } from "node:events";
+import type { ProviderCatalogContext } from "openclaw/plugin-sdk/provider-catalog-shared";
 import type { ModelDefinitionConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
@@ -11,10 +12,9 @@ import { createClaudeCliTransport, type ClaudeCliTransport } from "./cli-transpo
 const INITIALIZE_TIMEOUT_MS = 30_000;
 const NATIVE_EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
 
-export async function discoverClaudeCliModels(params: {
-  env: NodeJS.ProcessEnv;
-  signal?: AbortSignal;
-}): Promise<ModelDefinitionConfig[]> {
+export async function discoverClaudeCliModels(
+  params: Pick<ProviderCatalogContext, "env" | "signal" | "deferCleanup">,
+): Promise<ModelDefinitionConfig[]> {
   params.signal?.throwIfAborted();
   const env = Object.fromEntries(
     Object.entries(params.env).filter((entry): entry is [string, string] => entry[1] !== undefined),
@@ -65,6 +65,7 @@ export async function discoverClaudeCliModels(params: {
   };
   let transport: ClaudeCliTransport | undefined;
   let abortListener: Disposable | undefined;
+  let finishing: Promise<void> | undefined;
   try {
     transport = await createClaudeCliTransport({
       context,
@@ -83,6 +84,7 @@ export async function discoverClaudeCliModels(params: {
     if (!Array.isArray(response.models)) {
       throw new Error("Claude CLI initialization did not return a model menu.");
     }
+    finishing = transport.finishDiscovery();
     const models = new Map<string, ModelDefinitionConfig>();
     const defaultAliasIds = new Set<string>();
     const nativeAliases = new Map<string, Set<string>>();
@@ -142,8 +144,18 @@ export async function discoverClaudeCliModels(params: {
     return [...models.values()];
   } finally {
     clearTimeout(timeout);
-    abortListener?.[Symbol.dispose]();
-    transport?.close();
-    await transport?.waitForExit();
+    const cleanup = async () => {
+      try {
+        await finishing;
+      } finally {
+        abortListener?.[Symbol.dispose]();
+        transport?.close();
+        await transport?.waitForExit();
+      }
+      params.signal?.throwIfAborted();
+    };
+    if (!finishing || !params.deferCleanup?.(cleanup)) {
+      await cleanup();
+    }
   }
 }

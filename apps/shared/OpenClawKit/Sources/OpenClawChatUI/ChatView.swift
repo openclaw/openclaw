@@ -625,6 +625,11 @@ extension OpenClawChatView {
             #if os(iOS)
             ScrollViewReader { proxy in
                 List {
+                    Color.clear
+                        .frame(height: 0)
+                        .listRowInsets(EdgeInsets())
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
                     if !self.hidesSideContext {
                         ChatOlderHistoryBoundaryRow(viewModel: self.viewModel, load: self.loadOlderHistory)
                     }
@@ -1012,7 +1017,8 @@ extension OpenClawChatView {
         } else {
             cells[...]
         }
-        ForEach(shown.dropLast(ungroupedLiveCell == nil ? 0 : 1)) { cell in
+        let split = self.scroll.firstNewestRow(in: shown) ?? shown.startIndex
+        let row = { (cell: ChatAssistantListCell) in
             ChatDeferredContent {
                 VStack(alignment: .leading, spacing: 0) {
                     ChatTranscriptCell(
@@ -1031,6 +1037,10 @@ extension OpenClawChatView {
                     }
                 }
             }
+        }
+        ForEach(shown[..<split]) { row($0) }
+        Section {
+            ForEach(shown[split...].dropLast(ungroupedLiveCell == nil ? 0 : 1)) { row($0) }
         }
         if let ungroupedLiveCell {
             ChatTranscriptCell(
@@ -1056,7 +1066,7 @@ extension OpenClawChatView {
                     part,
                     metadata: transcript.metadata,
                     inputs: inputs,
-                    desktopActionGroup: group.runID == nil ? nil : group)
+                    desktopActionGroup: group.desktopActionGroup(for: part))
             }
             if group.runID != nil {
                 ChatAssistantRunFrame(showsAssistantAvatar: self.showsAssistantAvatars) {
@@ -1101,6 +1111,7 @@ extension OpenClawChatView {
             key: key,
             owner: self.scroll.readingPosition,
             isLiveAnswer: cell.id == .live,
+            showsOnlyWorking: cell.id == .live && !self.hasVisibleStreamingAssistantText,
             listID: cell.id))
         .environment(\.openClawReadingAnswerRun, key.answerRun)
     }

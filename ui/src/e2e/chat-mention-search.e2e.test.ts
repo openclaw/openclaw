@@ -1,5 +1,6 @@
 import type { Page, Locator } from "playwright";
 import { expect, it } from "vitest";
+import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { defaultControlUiFeatureMethods } from "../test-helpers/control-ui-e2e.ts";
 import {
   captureUiProof,
@@ -81,6 +82,7 @@ suite.define(() => {
       async (mode) => {
         const deferred = mode === "prose";
         await withMentions({ route, deferred }, async ({ input, rawValue, menu, gateway }) => {
+          await waitForControlUiGatewayReady(input.page());
           await input.waitFor();
           const prefix = "Please review ";
           const suffix = "the project plan";

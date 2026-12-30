@@ -31,8 +31,8 @@ Terminal (`pty`) commands are tracked less completely; for long work with child 
 
 ## Host I/O isolation
 
-On Linux, commands also share a disk I/O limit when the Gateway service has CPU, I/O, and memory delegation. If it does not, startup shows
-a warning with instructions. On file systems such as ZFS, only the I/O limit is skipped.
+On Linux, systemd CPU delegation alone lets the Gateway lower CPU weight for ordinary host commands.
+The Gateway warns when it cannot [limit disk I/O](/platforms/linux#agent-exec-resource-isolation).
 
 Commands on a Linux host need `prlimit` from util-linux. They do not write core dumps. Docker sandboxes also default to no core dumps;
 change this with `docker.ulimits`.
@@ -80,7 +80,7 @@ On Linux, processes of the same user can read the service's environment with `sy
 </ParamField>
 
 <ParamField path="replyOnExit" type="boolean" default="false">
-After a private worker handoff, deliver the final answer about this command to the original messaging channel. Other commands and WebChat-only sessions stay private. A changed or removed route leaves the answer unsent. Ordinary chats, commands awaiting approval and node commands ignore this setting.
+After a private worker handoff, send this command's final answer to the original messaging channel, unless its route changed. WebChat-only sessions stay private. In chats, queued messages wait for this result; leave unset for long-running services. Commands awaiting approval and node commands ignore this.
 </ParamField>
 
 <ParamField path="timeoutSeconds" type="number" default="tools.exec.timeoutSeconds">
@@ -247,17 +247,17 @@ These modes do not apply to ACP harnesses started with `sessions_spawn`. To bloc
 To require approval for one run, send `/exec ask=always` with your message. For a whole session, use
 [session permission modes](/gateway/permission-modes).
 
-In `auto` mode, a reviewer model decides on each command that the allowlist does not cover:
+In `auto` mode, a reviewer model decides on commands the allowlist misses:
 
 - `allow` runs a low- or medium-risk command once.
 - `deny` gives the agent a reason. It must choose something safer or ask you.
-- `ask` asks a human. This also happens when the reviewer fails or times out.
+- `ask` asks a human, as does a reviewer failure or timeout. Collector subagents and plugin forks can't ask, so the command is denied.
 
 The reviewer sees the command and the names of environment variables, but not their values and not the conversation. Some commands always go to
 a human, such as `bash -lc ...`, `env` with assignments, and Codex app-server commands. See
 [Interpreter/runtime commands](/tools/exec-approvals#interpreter%2Fruntime-commands).
 
-Revoking the host policy blocks a command that has not started. It does not stop a running one.
+Revoking the host policy blocks commands that haven't started, not running ones.
 
 ### Inline eval (`strictInlineEval`)
 

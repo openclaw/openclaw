@@ -480,52 +480,35 @@ it.each([undefined, "/remote/node/workspace"])(
 );
 
 it.each([
-  [{ timeout: 0 }, { timeoutSeconds: 0 }, "timeout 0 was read as 0 s"],
-  [{ timeout: 999 }, { timeoutSeconds: 999 }, "timeout 999 was read as 999 s"],
-  [{ timeout: 10_000 }, { timeoutSeconds: 10 }, "timeout 10000 was read as 10 s"],
-  [{ timeout: 120_000 }, { timeoutSeconds: 120 }, "timeout 120000 was read as 120 s"],
-  [{ timeout: "300000" }, { timeoutSeconds: 300 }, "timeout 300000 was read as 300 s"],
-  [{ timeout: 5_000, timeoutSeconds: 7 }, { timeoutSeconds: 7 }, undefined],
-  [{ cwd: process.cwd() }, { workdir: process.cwd() }, undefined],
-  [{ cwd: process.cwd(), workdir: process.cwd() }, { workdir: process.cwd() }, undefined],
-])("shows hooks only the supported exec names for %o", async (sent, expected, note) => {
+  [{ timeout: 5 }, {}, true],
+  [{ timeout: 120_000 }, {}, true],
+  [{ timeout: "2m" }, {}, true],
+  [{ timeout: 5_000, timeoutSeconds: 7 }, { timeoutSeconds: 7 }, false],
+  [{ cwd: process.cwd() }, { workdir: process.cwd() }, false],
+  [{ cwd: process.cwd(), workdir: process.cwd() }, { workdir: process.cwd() }, false],
+])("shows hooks only the supported exec names for %o", async (sent, expected, ignored) => {
   const hooks = installWrappedHooks();
   const result = await executeWrapped(createTestExecTool({ host: "gateway" }), sent);
   expect(hooks.runBeforeToolCall.mock.calls[0]?.[0]).toMatchObject({ params: expected });
   const seen = hooks.runBeforeToolCall.mock.calls[0]?.[0].params;
   expect(Object.keys(seen).toSorted()).toEqual(["command", ...Object.keys(expected)].toSorted());
   const text = JSON.stringify(result.content);
-  if (note) {
-    expect(text).toContain(`${note}; use timeoutSeconds.`);
-  } else {
-    expect(text).not.toContain("was read as");
-  }
+  expect(text.includes("timeout was ignored; use timeoutSeconds (in seconds).")).toBe(ignored);
 });
 
-it.each([
-  { timeout: 1_000 },
-  { timeout: 5_000 },
-  { timeout: 9_999 },
-  { timeout: 10_800 },
-  { timeout: -1 },
-  { timeout: "" },
-  { timeout: "2m" },
-  { timeout: null },
-  { timeout: [0] },
-  { timeout: "9".repeat(400) },
-  { timeout: Number.POSITIVE_INFINITY },
-  { cwd: "/", workdir: process.cwd() },
-  { cwd: 5 },
-])("refuses unclear exec names before hooks run for %o", async (sent) => {
-  const hooks = installWrappedHooks();
-  const outcome = await executeWrapped(createTestExecTool({ host: "gateway" }), sent).then(
-    (result) => JSON.stringify(result.content),
-    String,
-  );
-  expect(outcome).toContain("is unsupported");
-  expect(hooks.runBeforeToolCall).not.toHaveBeenCalled();
-  expectNoExecution();
-});
+it.each([{ cwd: "/", workdir: process.cwd() }, { cwd: 5 }])(
+  "refuses an unclear cwd before hooks run for %o",
+  async (sent) => {
+    const hooks = installWrappedHooks();
+    const outcome = await executeWrapped(createTestExecTool({ host: "gateway" }), sent).then(
+      (result) => JSON.stringify(result.content),
+      String,
+    );
+    expect(outcome).toContain("is unsupported");
+    expect(hooks.runBeforeToolCall).not.toHaveBeenCalled();
+    expectNoExecution();
+  },
+);
 
 it("runs a node-pinned command in the folder named by cwd", async () => {
   installWrappedHooks();
@@ -537,8 +520,8 @@ it("runs a node-pinned command in the folder named by cwd", async () => {
   expect(vi.mocked(executeNodeHostCommand)).toHaveBeenLastCalledWith(
     expect.objectContaining({
       workdir: "/srv/project",
-      timeoutSec: 20,
-      warnings: ["timeout 20000 was read as 20 s; use timeoutSeconds."],
+      timeoutSec: undefined,
+      warnings: ["timeout was ignored; use timeoutSeconds (in seconds)."],
     }),
   );
 });
@@ -549,8 +532,10 @@ it("keeps the timeout note on a gateway-pinned command", async () => {
     host: "gateway",
   });
   const result = await executeWrapped(tool, { timeout: "20000" });
-  expect(JSON.stringify(result.content)).toContain("timeout 20000 was read as 20 s");
+  expect(JSON.stringify(result.content)).toContain(
+    "timeout was ignored; use timeoutSeconds (in seconds).",
+  );
   expect(result.details).toMatchObject({
-    warningText: "timeout 20000 was read as 20 s; use timeoutSeconds.",
+    warningText: "timeout was ignored; use timeoutSeconds (in seconds).",
   });
 });

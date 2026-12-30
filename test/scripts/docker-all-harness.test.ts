@@ -311,14 +311,12 @@ function startOwnedScheduler(
   const result = withinTest(closed, signal);
   void result.catch(() => undefined);
   const fileReady = (file: string, expected?: string) => {
-    const matches = () =>
-      existsSync(file) &&
-      readFileSync(file, "utf8").length > 0 &&
-      (expected === undefined || readFileSync(file, "utf8") === expected);
     const published = Promise.race([receipts.waitFor(file, "published"), closed]).then(() => {
-      if (!matches()) {
+      const contents = existsSync(file) ? readFileSync(file, "utf8") : "";
+      if (!contents || (expected !== undefined && contents !== expected)) {
         throw new Error(`Child exited before writing ${file}`);
       }
+      return contents;
     });
     return withinTest(published, signal);
   };
@@ -362,8 +360,7 @@ function startOwnedScheduler(
     fileReady,
     async ready(file: string) {
       try {
-        await fileReady(file);
-        const pid = Number(readFileSync(file, "utf8"));
+        const pid = Number(await fileReady(file));
         expect(Number.isInteger(pid) && pid > 0).toBe(true);
         return pid;
       } catch (error) {
@@ -457,8 +454,7 @@ function observeCleanupClock() {
     step: number,
   ) {
     const file = path.join(path.dirname(owner.events), `cleanup-clock-${event}-${step}.json`);
-    await owner.fileReady(file);
-    const receipt = readJson(file);
+    const receipt = JSON.parse(await owner.fileReady(file));
     expect(receipt).toEqual({ event, pid: receipt.pid, step, advances: advances.slice(0, step) });
     expect(owner.children()).toContainEqual({ owner: owner.shim.pid, pid: receipt.pid });
     return receipt;
@@ -660,8 +656,7 @@ describe("Docker scheduler trusted harness execution", () => {
         if (order === "exit-first") {
           process.kill(leaderPid, "SIGUSR1");
           const exitFile = path.join(owner.events, `${group}.exit`);
-          await owner.fileReady(exitFile);
-          expect(readJson(exitFile)).toEqual({ code: 3, signal: null });
+          expect(JSON.parse(await owner.fileReady(exitFile))).toEqual({ code: 3, signal: null });
           if (phase === "version") {
             expect(existsSync(path.join(owner.events, `${group}.close`))).toBe(false);
           } else {
@@ -873,8 +868,8 @@ describe("Docker scheduler trusted harness execution", () => {
         owner.shim.kill(signal);
         const schedulerPid = await owner.ready(path.join(owner.events, signal));
         expect(owner.children()).toContainEqual({ owner: owner.shim.pid, pid: schedulerPid });
-        await owner.fileReady(path.join(owner.events, `${firstGroup}.exit`));
-        expect(readJson(path.join(owner.events, `${firstGroup}.exit`))).toEqual({
+        const exitFile = path.join(owner.events, `${firstGroup}.exit`);
+        expect(JSON.parse(await owner.fileReady(exitFile))).toEqual({
           code: order === "success-first" ? 0 : 3,
           signal: null,
         });

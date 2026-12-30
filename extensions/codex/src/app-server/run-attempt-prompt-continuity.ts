@@ -1,6 +1,7 @@
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import { isSilentReplyText } from "openclaw/plugin-sdk/reply-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import type { CodexAppServerClient } from "./client.js";
 import { isCodexDurableCustomMessage } from "./context-engine-projection.js";
 import { readMirrorIdentity } from "./upstream-prompt-provenance.js";
 
@@ -146,4 +147,30 @@ export function selectCodexStaleBindingDelta(
     }
     return missed;
   });
+}
+
+export function codexUserMessageId(message?: AgentMessage) {
+  const key = message?.role === "user" && Reflect.get(message, "idempotencyKey");
+  return key ? JSON.stringify(key) : undefined;
+}
+
+export async function omitCodexAcceptedMessages(
+  messages: AgentMessage[],
+  threadId: string,
+  options: { timeoutMs: number; signal?: AbortSignal },
+  client?: Pick<CodexAppServerClient, "request">,
+) {
+  if (!client || !messages.some(codexUserMessageId)) {
+    return messages;
+  }
+  const list = async (itemsView: "summary" | "full", limit: number) => {
+    const query = { threadId, sortDirection: "desc", itemsView, limit } as const;
+    const page = await client.request("thread/turns/list", query, options).catch(() => undefined);
+    return page?.data.flatMap((turn) => turn.items) ?? [];
+  };
+  const items = (await Promise.all([list("summary", 100), list("full", 5)])).flat();
+  const accepted = new Set<string | undefined>(
+    items.flatMap(({ clientId }) => String(clientId).split("\n")),
+  );
+  return messages.filter((message) => !accepted.has(codexUserMessageId(message)));
 }
