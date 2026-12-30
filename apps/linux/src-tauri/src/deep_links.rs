@@ -49,28 +49,35 @@ fn generated_target(
         return None;
     }
     let name = path.file_name()?;
-    let image = name.to_str()?.strip_suffix(".AppImage");
-    if name == binary || name == product || image == Some(product) {
-        return same_or_missing(&path, target).then_some(path);
-    }
-    if Some(name) == target.file_name() && same_or_missing(&path, target) {
-        return Some(path);
-    }
-    let version = image?.strip_prefix(product)?.strip_prefix(['-', '_'])?;
+    (name == binary
+        || name == product
+        || Some(name) == target.file_name()
+        || name.to_str()?.strip_suffix(".AppImage") == Some(product)
+        || release_filename(&path, product).is_some())
+    .then_some(path)
+}
+
+#[cfg(target_os = "linux")]
+fn release_filename<'a>(path: &'a Path, product: &str) -> Option<&'a str> {
+    let version = path
+        .file_name()?
+        .to_str()?
+        .strip_suffix(".AppImage")?
+        .strip_prefix(product)?
+        .strip_prefix(['-', '_'])?;
     let version = ["-amd64", "-arm64", "_amd64", "_arm64"]
         .iter()
         .find_map(|arch| version.strip_suffix(arch))
         .unwrap_or(version);
     crate::updater::calendar_release_key(version)?;
-    (same_or_missing(&path, target) || is_release_image(&path)).then_some(path)
+    Some(version)
 }
 
 #[cfg(target_os = "linux")]
 fn same_or_missing(previous: &Path, target: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
 
-    // A live wrapper can have our exact executable name. Leave it alone,
-    // including dangling symlinks, without reading or executing the target.
+    // A missing file can move. A dangling symlink is still a user command.
     if previous == target {
         return true;
     }
@@ -79,6 +86,47 @@ fn same_or_missing(previous: &Path, target: &Path) -> bool {
             .is_ok_and(|new| (old.dev(), old.ino()) == (new.dev(), new.ino())),
         Err(error) => error.kind() == std::io::ErrorKind::NotFound && !previous.is_symlink(),
     }
+}
+
+#[cfg(target_os = "linux")]
+const IMAGE_VERSION: &str = "X-AppImage-Version";
+
+#[cfg(target_os = "linux")]
+fn upgrades_image(
+    entry: &KeyFile,
+    previous: &Path,
+    product: &str,
+    mime: &str,
+    running: &str,
+) -> bool {
+    use crate::updater::calendar_release_key;
+
+    if previous.extension() != Some(OsStr::new("AppImage")) || !is_release_image(previous) {
+        return false;
+    }
+    // In-place updates can leave an old version in the filename. Never
+    // replace a live image unless we are newer than both sources.
+    let recorded = entry.value("Desktop Entry", IMAGE_VERSION).ok();
+    let named = release_filename(previous, product);
+    if recorded.is_some() || named.is_some() {
+        let Some(current) = calendar_release_key(running) else {
+            return false;
+        };
+        return named
+            .into_iter()
+            .chain(recorded.as_deref())
+            .all(|version| calendar_release_key(version).is_some_and(|old| old < current));
+    }
+    // Tauri's original unversioned launcher predates this registrar. Its
+    // quoted Exec and single unterminated MIME type identify that first move.
+    entry
+        .value("Desktop Entry", "Exec")
+        .is_ok_and(|v| v.starts_with('"'))
+        && entry
+            .value("Desktop Entry", "MimeType")
+            .is_ok_and(|v| v.as_str() == mime)
+        && entry.boolean("Desktop Entry", "NoDisplay").unwrap_or(false)
+        && matches!(entry.boolean("Desktop Entry", "Terminal"), Ok(false))
 }
 
 #[cfg(target_os = "linux")]
@@ -366,6 +414,7 @@ pub(crate) fn register_linux(
     }
     let entry = KeyFile::new();
     let appimage = app.env().appimage;
+    let version = app.package_info().version.to_string();
     let target = appimage.as_deref().map(Path::new).unwrap_or(&exe);
     let Some(exec) = desktop_exec(target) else {
         return Ok(());
@@ -376,10 +425,14 @@ pub(crate) fn register_linux(
             KeyFileFlags::KEEP_COMMENTS | KeyFileFlags::KEEP_TRANSLATIONS,
         )?;
         let command = entry.string("Desktop Entry", "Exec")?;
+        let Some(previous) = generated_target(&command, name, product, target) else {
+            return Ok(());
+        };
         if entry.value("Desktop Entry", "Name")?.as_str() != product
             || entry.boolean("Desktop Entry", "Hidden").unwrap_or(false)
             || !owns_entry(&generated, &file, Some(OsStr::new(command.as_str())))?
-            || generated_target(&command, name, product, target).is_none()
+            || (!same_or_missing(&previous, target)
+                && !upgrades_image(&entry, &previous, product, &mime, &version))
         {
             return Ok(());
         }
@@ -399,7 +452,11 @@ pub(crate) fn register_linux(
     // which older Tauri entries omitted. Preserve any other advertised types.
     let types = entry.value("Desktop Entry", "MimeType").unwrap_or_default();
     let needs_type = !types.split(';').any(|value| value == mime);
-    let changed = moved || needs_type || !types.ends_with(';');
+    // Preserve the package version even if a user renames the AppImage.
+    let image_version = appimage.as_ref().map(|_| version.as_str());
+    let recorded = entry.value("Desktop Entry", IMAGE_VERSION).ok();
+    let changed =
+        moved || needs_type || !types.ends_with(';') || recorded.as_deref() != image_version;
     if changed {
         let mut list = types.to_string();
         if !list.is_empty() && !list.ends_with(';') {
@@ -411,6 +468,11 @@ pub(crate) fn register_linux(
         }
         entry.set_value("Desktop Entry", "MimeType", &list);
         entry.set_string("Desktop Entry", "Exec", &exec);
+        if let Some(version) = image_version {
+            entry.set_string("Desktop Entry", IMAGE_VERSION, version);
+        } else if recorded.is_some() {
+            entry.remove_key("Desktop Entry", IMAGE_VERSION)?;
+        }
         entry.save_to_file(&file)?;
     }
     // A previous run may have saved the command without an indexer installed.
@@ -564,28 +626,32 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn versioned_upgrade_requires_an_appimage_when_the_old_file_is_live() {
+    fn live_images_only_move_forward_even_after_an_in_place_update_or_rename() {
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         let image = dir.join("OpenClaw-2026.12.23-amd64.AppImage");
-        let current = dir.join("OpenClaw-2026.12.24-amd64.AppImage");
-        let command = desktop_exec(&image).unwrap();
-        let resolve = || {
-            generated_target(
-                &command,
-                OsStr::new("openclaw-desktop"),
-                "OpenClaw",
-                &current,
-            )
-        };
+        let renamed = dir.join("OpenClaw.AppImage");
+        let entry = KeyFile::new();
+        let mime = "x-scheme-handler/openclaw";
+        let upgrade =
+            |file: &Path, version| upgrades_image(&entry, file, "OpenClaw", mime, version);
         std::fs::create_dir(&dir).unwrap();
         std::fs::write(&image, b"\x7fELF\x02\x01\x01\0\0\0\0").unwrap();
-        let other_program = resolve();
+        let other_program = upgrade(&image, "2026.12.24");
         std::fs::write(&image, b"\x7fELF\x02\x01\x01\0AI\x02").unwrap();
-        let previous_release = resolve();
-        std::fs::remove_file(&image).unwrap();
+        let versions = ["2026.12.22", "2026.12.23", "2026.12.23-1", "2026.12.24"];
+        let named = versions.map(|v| upgrade(&image, v));
+        entry.set_string("Desktop Entry", IMAGE_VERSION, "2026.12.23-1");
+        let updated = versions.map(|v| upgrade(&image, v));
+        std::fs::rename(&image, &renamed).unwrap();
+        let moved = versions.map(|v| upgrade(&renamed, v));
+        entry.set_string("Desktop Entry", IMAGE_VERSION, "unknown");
+        let unknown = upgrade(&renamed, "2026.12.24");
+        std::fs::remove_file(&renamed).unwrap();
         std::fs::remove_dir(dir).unwrap();
-        assert_eq!(other_program, None);
-        assert_eq!(previous_release, Some(image));
+        assert!(!other_program && !unknown);
+        assert_eq!(named, [false, false, true, true]);
+        assert_eq!(updated, [false, false, false, true]);
+        assert_eq!(moved, updated);
     }
 
     #[cfg(target_os = "linux")]

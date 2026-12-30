@@ -499,10 +499,19 @@ class GatewaySwitchFixture(GatewayFixture):
         )
         mixed = f"[Default Applications]\n{mime}={generated.name};{handler.name};\n".encode()
         preferences.write_bytes(mixed)
-        previous.symlink_to(binary)
+        # A separate echo receiver lets GIO show exactly where the URL went.
+        # Only the private fixture copy has the Type 2 marker in ELF padding.
+        echo = bytearray(Path("/usr/bin/echo").read_bytes())
+        if echo[:4] != b"\x7fELF" or echo[8:11] != bytes(3):
+            raise RuntimeError("Expected an ELF echo with unused AppImage marker bytes")
+        echo[8:11] = b"AI\x02"
+        previous.write_bytes(echo)
+        previous.chmod(0o700)
         generated.write_text(old_entry)
         (launcher.parent / "mimeapps.list").write_text(f"[Default Applications]\n{mime}={launcher.name};\n")
         expect_handler(generated.name)
+        if self.chrome.command("gio", "open", "openclaw://dashboard") != "openclaw://dashboard":
+            raise RuntimeError("The separate old image did not receive the dashboard link")
         cli = Path.home() / ".openclaw/bin/openclaw"
         disabled_cli = cli.with_name("openclaw-disabled")
         primary_config = Path.home() / ".openclaw/openclaw.json"
@@ -524,6 +533,8 @@ class GatewaySwitchFixture(GatewayFixture):
         expect_current_handler()
         if preferences.read_bytes() != mixed:
             raise RuntimeError("Repair changed the fallback to another app")
+        if self.chrome.command("gio", "open", "openclaw://dashboard") == "openclaw://dashboard":
+            raise RuntimeError("The old image still received the link after the upgrade")
         record("restart refreshes a working old copy and retains the third-party fallback")
 
         # A generic user default created in one session would mask a
