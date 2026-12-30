@@ -432,6 +432,17 @@ describe("chat.history cursor catch-up", () => {
       replies: ["```ts\nconst n=1;\n```\n\nAfter"],
     },
     { text: "", followUp: "Checking again.", enforce: true, replies: [] },
+    ...["alone", "before", "after"].map((order) => {
+      const note = {
+        type: "text" as const,
+        text: "Checking.",
+        textSignature: JSON.stringify({ v: 1, id: "progress", phase: "commentary" }),
+      };
+      const draft = { type: "text" as const, text: "Unconfirmed." };
+      const followUp =
+        order === "alone" ? [note] : order === "before" ? [note, draft] : [draft, note];
+      return { text: "", followUp, enforce: true, progress: note.text, replies: [] };
+    }),
     { text: "", followUp: "Counter B.", enforce: false, replies: ["Counter B."] },
     { text: "Checking again. <final>Counter B.</final>", enforce: true, replies: ["Counter B."] },
     {
@@ -518,6 +529,19 @@ describe("chat.history cursor catch-up", () => {
         expect(requests).toHaveLength(2);
       }
       const saved = (await SessionManager.openAsync(scope)).getBranch();
+      if (Array.isArray(followUp)) {
+        expect(requests).toHaveLength(3);
+        expect(saved).toContainEqual(
+          expect.objectContaining({
+            type: "message",
+            message: expect.objectContaining({
+              role: "assistant",
+              content: followUp,
+              openclawDisplayContent: followUp.filter((part) => part.text === progress),
+            }),
+          }),
+        );
+      }
       if (progress && enforce && Array.isArray(text)) {
         const original = text.map((part) =>
           typeof part === "string" ? { type: "text", text: part } : part,

@@ -1,6 +1,6 @@
 import { isResponsesOutputLimitToolCallError } from "@openclaw/ai/diagnostics";
 import {
-  resolvePostToolAnswer,
+  resolvePostToolReply,
   hasFinalAnswerAfterToolCalls,
   hasUnphasedAnswerBesideCommentary,
   isUnphasedText,
@@ -570,7 +570,7 @@ export async function streamAgentResponse(
                 !("display" in message && message.display === false) &&
                 hasFinalAnswerAfterToolCalls(message, config.enforceFinalTag) &&
                 (message.content.length === 1 ||
-                  (resolvePostToolAnswer(
+                  (resolvePostToolReply(
                     {
                       stopReason: message.stopReason,
                       content: [block],
@@ -884,10 +884,11 @@ export async function streamAgentResponse(
             );
           const successful =
             finalMessage.stopReason === "stop" || finalMessage.stopReason === "toolUse";
-          const answer =
+          const projection =
             recoveryEnabled && successful
-              ? resolvePostToolAnswer(finalMessage, config.enforceFinalTag)
+              ? resolvePostToolReply(finalMessage, config.enforceFinalTag)
               : undefined;
+          const answer = projection?.kind;
           const split =
             recoveryEnabled &&
             (successful || finalMessage.stopReason === "length") &&
@@ -916,7 +917,7 @@ export async function streamAgentResponse(
           }
           const settleReply = (message: AssistantMessage & { display?: boolean }) => {
             if (
-              (!answer && !(recoveryEnabled && config.enforceFinalTag)) ||
+              !projection ||
               message.endTurn === false ||
               message.stopReason !== "stop" ||
               signal?.aborted ||
@@ -925,17 +926,13 @@ export async function streamAgentResponse(
             ) {
               return message;
             }
-            if (answer?.kind === "silent") {
+            if (answer === "silent") {
               return { ...message, display: false };
             }
-            if (answer && !answer.displayContent) {
+            if (!projection.displayContent) {
               return message;
             }
-            return {
-              ...message,
-              openclawDisplayContent:
-                answer?.displayContent ?? message.content.filter((block) => block.type !== "text"),
-            };
+            return { ...message, openclawDisplayContent: projection.displayContent };
           };
           if (split) {
             commitAnswer = (message) => {
@@ -949,12 +946,7 @@ export async function streamAgentResponse(
               }
               return commitFragment(settleReply(message));
             };
-            if (
-              partialIndex === undefined &&
-              !signal?.aborted &&
-              answer &&
-              answer.kind !== "silent"
-            ) {
+            if (partialIndex === undefined && !signal?.aborted && answer && answer !== "silent") {
               if (repeatDecision && shouldHoldForSettlement(result.content)) {
                 await repeatDecision;
               }

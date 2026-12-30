@@ -34,12 +34,12 @@ export function hasUnphasedAnswerBesideCommentary(message: AssistantMessage): bo
   return commentary && answer;
 }
 
-export function resolvePostToolAnswer(
+export function resolvePostToolReply(
   message: Pick<AssistantMessage, "content" | "stopReason" | "endTurn" | "openclawDelivery">,
   enforceFinalTag = false,
 ):
   | {
-      kind: "final_answer" | "unphased" | "silent" | "media";
+      kind?: "final_answer" | "unphased" | "silent" | "media";
       displayContent?: AssistantMessage["content"];
     }
   | undefined {
@@ -95,12 +95,15 @@ export function resolvePostToolAnswer(
   if (message.openclawDelivery?.mediaUrls?.some((url) => url.trim())) {
     return { kind: "media" };
   }
-  return reply.disposition === "silent" ? { kind: "silent" } : undefined;
+  if (reply.disposition === "silent") {
+    return { kind: "silent" };
+  }
+  return display ? { displayContent: display } : undefined;
 }
 
 export function hasFinalAnswerAfterToolCalls(
   message: Pick<AssistantMessage, "content" | "stopReason" | "endTurn" | "openclawDelivery">,
   enforceFinalTag = false,
 ): boolean {
-  return resolvePostToolAnswer(message, enforceFinalTag) !== undefined;
+  return resolvePostToolReply(message, enforceFinalTag)?.kind !== undefined;
 }

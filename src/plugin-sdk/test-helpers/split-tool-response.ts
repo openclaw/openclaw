@@ -12,7 +12,7 @@ export function captureBlockedReply(
   text: string | (string | TextContent)[],
   enforceFinalTag: boolean,
   answer: string,
-  followUp?: string,
+  followUp?: string | TextContent[],
 ) {
   const reads: string[] = [];
   const { agent, requests } = captureAgent([makeTool("read", reads)], {}, [
@@ -23,12 +23,14 @@ export function captureBlockedReply(
         typeof part === "string" ? { type: "text", text: part } : part,
       ),
     ],
-    [
-      {
-        type: "text",
-        text: followUp ?? (enforceFinalTag ? "<final>" + answer + "</final>" : answer),
-      },
-    ],
+    Array.isArray(followUp)
+      ? followUp
+      : [
+          {
+            type: "text",
+            text: followUp ?? (enforceFinalTag ? "<final>" + answer + "</final>" : answer),
+          },
+        ],
   ]);
   setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1, enforceFinalTag });
   return { agent, requests, reads };
