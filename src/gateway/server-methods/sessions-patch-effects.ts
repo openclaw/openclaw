@@ -1,4 +1,7 @@
-import type { SessionsPatchParams } from "../../../packages/gateway-protocol/src/index.js";
+import type {
+  SessionsPatchParams,
+  SessionsPatchResult,
+} from "../../../packages/gateway-protocol/src/index.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import type { SessionEntryCommitContext } from "../../config/sessions/session-accessor.types.js";
 import { archiveSubagentDescendants } from "../../config/sessions/session-subagent-archive.js";
@@ -6,19 +9,21 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { disableCronJobsBoundToSessions } from "../../cron/job-session-bindings.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { triggerSessionPatchHook } from "../session-patch-hooks.js";
+import { prepareSessionMutationFacts } from "../session-sharing-preparation.js";
 import { emitSessionsChanged } from "./session-change-event.js";
 import { registerCommittedSessionCategory } from "./session-create-category.js";
 import type { SessionPatchDiagnostics } from "./sessions-patch-diagnostics.js";
 import { persistSessionPatchModelSelection } from "./sessions-patch-model-selection.js";
 import type { GroupAdmissionResult } from "./sessions-patch-types.js";
 import { sessionLog } from "./sessions-shared.js";
-import type { GatewayRequestContext } from "./types.js";
+import type { GatewayRequestContext, SessionMutationAuthorization } from "./types.js";
 
 export async function publishSessionPatchEffects(params: {
   cfg: OpenClawConfig;
   context: GatewayRequestContext;
   callerScopes: readonly string[];
   callerCanManageCron: boolean;
+  readSessionSharing?: SessionMutationAuthorization["readTargetSharing"];
   requesterProfileId?: string;
   diagnostics?: SessionPatchDiagnostics;
   targets: Array<{
@@ -35,9 +40,10 @@ export async function publishSessionPatchEffects(params: {
       accessProgramChange?: { previous: SessionEntry["cyberAccessProgram"] };
     };
   }>;
-}): Promise<boolean> {
-  const archivedSessionKeys = new Set<string>();
-  for (const { target, entry, accessChanged, assertCurrent } of params.targets) {
+}) {
+  const archivedSessions = new Map<string, (typeof params.targets)[number]>();
+  for (const item of params.targets) {
+    const { target, entry, accessChanged, assertCurrent } = item;
     triggerSessionPatchHook({
       cfg: params.cfg,
       sessionEntry: entry,
@@ -94,7 +100,7 @@ export async function publishSessionPatchEffects(params: {
       });
     }
     if (target.fullPatch.archived === true) {
-      archivedSessionKeys.add(target.canonicalKey);
+      archivedSessions.set(target.canonicalKey, item);
       if (entry.archivedAt !== undefined && target.initialEntry?.archivedAt === undefined) {
         try {
           await archiveSubagentDescendants({
@@ -116,35 +122,83 @@ export async function publishSessionPatchEffects(params: {
     }
   }
 
-  if (params.callerCanManageCron && archivedSessionKeys.size > 0) {
+  let automationPause: SessionsPatchResult["automationPause"];
+  if (archivedSessions.size && !params.callerCanManageCron) {
+    automationPause = { status: "skipped", reason: "requires-admin" };
+  } else if (archivedSessions.size) {
     const timing = params.diagnostics?.scope("cronEffects");
+    const releases: Array<() => void> = [];
     try {
-      const disabledBySession = await disableCronJobsBoundToSessions({
+      const guards = new Map<string, () => void>();
+      const prepareGuard = async (sessionKey: string) => {
+        const cached = guards.get(sessionKey);
+        if (cached) {
+          return cached;
+        }
+        const { target, entry, assertCurrent } = archivedSessions.get(sessionKey)!;
+        const address = { sessionKey, agentId: target.targetAgentId };
+        const admitted = params.readSessionSharing;
+        const fallback = admitted
+          ? undefined
+          : await prepareSessionMutationFacts({ cfg: params.cfg, ...address, allowMissing: true });
+        if (fallback) {
+          releases.push(fallback.release);
+        }
+        const { sessionId, lifecycleRevision, archivedAt } = entry;
+        const guard = () => {
+          assertCurrent();
+          const current = admitted
+            ? admitted(address).target
+            : fallback?.readCurrent(params.context.getRuntimeConfig()).target;
+          if (
+            !current ||
+            current.canonicalKey !== sessionKey ||
+            current.agentId !== target.targetAgentId ||
+            current.storePath !== target.storePath ||
+            current.entry.sessionId !== sessionId ||
+            current.entry.lifecycleRevision !== lifecycleRevision ||
+            archivedAt === undefined ||
+            current.entry.archivedAt !== archivedAt
+          ) {
+            throw new Error("Session changed during automation pause");
+          }
+        };
+        guards.set(sessionKey, guard);
+        return guard;
+      };
+      const { paused, skipped, failures } = await disableCronJobsBoundToSessions({
         cron: params.context.cron,
         cfg: params.cfg,
-        sessionKeys: [...archivedSessionKeys],
+        sessionKeys: [...archivedSessions.keys()],
+        prepareGuard,
       });
-      for (const [sessionKey, disabledJobIds] of disabledBySession) {
-        if (disabledJobIds.length > 0) {
-          sessionLog.info(
-            `sessions.patch: disabled cron jobs bound to archived session ${sessionKey}: ${disabledJobIds.join(", ")}`,
-          );
-        }
+      if (failures) {
+        automationPause = { status: "failed", reason: "update", paused, skipped, failures };
+        sessionLog.warn(
+          `sessions.patch: failed to pause ${failures.enabled + failures.disabled + failures.unknown} automation(s)`,
+        );
+      } else if (skipped) {
+        automationPause = { status: "skipped", reason: "changed", paused, skipped };
+      } else {
+        automationPause = { status: "completed", paused };
       }
-    } catch (error) {
-      sessionLog.warn(
-        `sessions.patch: failed to disable cron jobs for archived sessions: ${formatErrorMessage(error)}`,
-      );
+    } catch {
+      automationPause = { status: "failed", reason: "list" };
+      sessionLog.warn("sessions.patch: failed to list automations for archived sessions");
     } finally {
+      for (const release of releases) {
+        release();
+      }
       timing?.finish();
     }
   }
-  return params.targets.some(
+  const archivedSessionsCommitted = params.targets.some(
     ({ target, entry }) =>
       target.fullPatch.archived === true &&
       entry.worktree &&
       target.initialEntry?.archivedAt === undefined,
   );
+  return { archivedSessionsCommitted, automationPause };
 }
 
 export function createSessionPatchCategoryRegistration(params: {

@@ -4,6 +4,7 @@ export type SessionsPatchResult = {
   key: string;
   entry: Record<string, unknown>;
   archiveUndoToken?: string;
+  automationPause?: import("./schema/sessions-patch.js").AutomationPause;
   resolved?: {
     modelProvider?: string;
     model?: string;
