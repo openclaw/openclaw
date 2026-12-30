@@ -928,6 +928,7 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
           nodeSession.connectedAtMs,
           undefined,
           nodePairingGeneration,
+          nodeSession,
         ).catch((error: unknown) =>
           options.onError?.("watch node last-connect metadata update failed", error),
         );
