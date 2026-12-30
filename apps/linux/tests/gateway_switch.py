@@ -327,8 +327,8 @@ class GatewaySwitchFixture(GatewayFixture):
         offline.write_text(
             f"[Desktop Entry]\nType=Application\nName=Offline Router\nExec=/missing/router %u\nMimeType={mime};\n"
         )
-        cache.write_text(f"[MIME Cache]\n{mime}={offline.name};{generated.name};\n")
-        if self.chrome.command("xdg-mime", "query", "default", mime) != offline.name:
+        cache.write_text(f"[MIME Cache]\n{mime}=deleted.desktop;{offline.name};{generated.name};\n")
+        if self.chrome.command("xdg-mime", "query", "default", mime) != "deleted.desktop":
             raise RuntimeError("The stale handler did not take precedence in the test cache")
         app = restart()
         wait("Studio Gateway", "heading")
@@ -617,6 +617,18 @@ class GatewaySwitchFixture(GatewayFixture):
                 raise RuntimeError("The desktop cache did not retain the offline handler")
             expect_handler(launcher.name)
 
+        # The native package can be a fallback even without a saved choice.
+        preferences.unlink(missing_ok=True)
+        write_launcher(f"{binary.name} %u")
+        stale_registration()
+        app = restart()
+        wait("Studio Gateway", "heading")
+        wait("Selected: Studio Gateway")
+        expect_current_handler()
+        if preferences.exists() or self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
+            raise RuntimeError("Repair with an implicit package fallback changed the default")
+        record("restart repairs the moved command beside a URL-capable package")
+        write_launcher(binary.name)
         ordered = f"[Default Applications]\n{mime}={generated.name};{launcher.name};\n".encode()
         preferences.write_bytes(ordered)
         stale_registration()

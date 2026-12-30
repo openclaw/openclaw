@@ -356,7 +356,7 @@ fn has_other_entry(dir: &Path, id: &str, candidate: Option<&Path>) -> std::io::R
 enum Registration {
     Keep,
     Repair,
-    Reindex(String),
+    Reindex,
     SetDefault,
 }
 
@@ -509,6 +509,17 @@ enum PackageLauncher {
 }
 
 #[cfg(target_os = "linux")]
+fn installed_handler(id: &str) -> bool {
+    use gtk::gio::{prelude::AppInfoExt, AppInfo};
+
+    // A working router need not advertise the scheme. A MIME-filtered
+    // lookup would mistake its cache entry for an unavailable command.
+    AppInfo::all()
+        .iter()
+        .any(|app| app.id().as_deref() == Some(id))
+}
+
+#[cfg(target_os = "linux")]
 fn saved_registration(
     mime: &str,
     generated: &str,
@@ -518,18 +529,9 @@ fn saved_registration(
     gio: &str,
     installed: bool,
 ) -> Result<Registration, Box<dyn std::error::Error>> {
-    use gtk::gio::{prelude::AppInfoExt, AppInfo};
-
     let bare = matches!(launcher, PackageLauncher::DropsUrl).then_some(package);
-    // Generic xdg-mime can return an offline ID straight from mimeinfo.cache.
-    // Check that ID only when resolvers disagree. A working router need
-    // not advertise the scheme, so a MIME-filtered lookup would miss it.
     let xdg = query.as_deref().unwrap_or_default();
-    let installed_xdg = std::cell::LazyCell::new(|| {
-        AppInfo::all()
-            .iter()
-            .any(|app| app.id().as_deref() == Some(xdg))
-    });
+    let installed_xdg = std::cell::LazyCell::new(|| installed_handler(xdg));
     let active = |id: &str| !id.is_empty() && (id == gio || (id == xdg && *installed_xdg));
     let mut others: Vec<_> = [xdg, gio]
         .into_iter()
@@ -544,7 +546,7 @@ fn saved_registration(
         && !active(xdg)
     {
         others.retain(|id| *id != xdg);
-        Registration::Reindex(xdg.to_owned())
+        Registration::Reindex
     } else {
         Registration::Repair
     };
@@ -553,7 +555,7 @@ fn saved_registration(
     let mut offline_choice = false;
     let mut assign = query.is_ok()
         && others.is_empty()
-        && (bare.is_some() || !matches!(repair, Registration::Reindex(_)));
+        && (bare.is_some() || !matches!(repair, Registration::Reindex));
     let mut replace_bare = false;
     let user_default = glib::user_config_dir().join("mimeapps.list");
     let mut names: Vec<_> = std::env::var("XDG_CURRENT_DESKTOP")
@@ -671,7 +673,14 @@ fn saved_registration(
             return Ok(repair);
         }
     }
-    if !selected && (offline_choice || !others.is_empty()) {
+    // When an indexed image moves, GIO can fall back to an installed
+    // package while XDG still opens the old path. Only a saved choice
+    // should prevent us from repairing our own launcher in that case.
+    let implicit_package = installed
+        && xdg == generated
+        && gio == package
+        && matches!(launcher, PackageLauncher::ForwardsUrl);
+    if !selected && (offline_choice || (!others.is_empty() && !implicit_package)) {
         query?;
         return Ok(Registration::Keep);
     }
@@ -886,13 +895,18 @@ pub(crate) fn register_linux(
         }
         entry.save_to_file(&file)?;
     }
-    if !cached || matches!(action, Registration::Reindex(_)) {
+    if !cached || matches!(action, Registration::Reindex) {
         refresh_association(&applications, &mime, &generated, true)?;
     }
-    if let Registration::Reindex(stale) = &action {
-        // The indexer reads declarations, not executable availability.
-        // An offline router can therefore survive a successful rebuild.
-        if is_indexed(&applications, &mime, stale) && lookup()? == *stale {
+    if matches!(action, Registration::Reindex) {
+        // A rebuild drops deleted entries but can promote a second
+        // router whose executable is offline. Check the new winner.
+        let winner = lookup()?;
+        if winner != generated
+            && !winner.is_empty()
+            && is_indexed(&applications, &mime, &winner)
+            && !installed_handler(&winner)
+        {
             update_cached_handler(
                 &applications.join("mimeinfo.cache"),
                 &mime,
