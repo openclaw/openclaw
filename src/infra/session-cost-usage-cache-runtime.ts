@@ -346,13 +346,19 @@ async function flushPendingUsageCostRefresh(
   function join(requests: Set<string> | typeof lost | undefined, source?: UsageCostRefreshState) {
     for (const [owner, refreshes] of usageCostRefreshes) {
       const state = refreshes.get(key);
-      if (!state || state === source || owner?.aborted) {
+      if (!state || owner?.aborted) {
         continue;
       }
       for (const requested of requests?.keys() ?? state.dirtySessionFiles) {
         const equivalents = aliases(requested);
         const files = requests
-          ? equivalents.filter((file) => hasUsagePublication(state, file))
+          ? equivalents.filter((file) =>
+              // A replacement can queue on the publisher reporting the loss.
+              // Join its next batch, never the batch that just failed.
+              state === source
+                ? state.pendingSessionFiles.has(file)
+                : hasUsagePublication(state, file),
+            )
           : hasUsagePublication(state, requested)
             ? [requested]
             : [];

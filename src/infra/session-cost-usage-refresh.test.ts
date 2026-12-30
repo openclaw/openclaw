@@ -871,6 +871,67 @@ it.for([false, true])(
   },
 );
 
+test.for(["published", "missing"] as const)(
+  "keeps aggregate readers with a queued replacement on the same publisher (%s)",
+  async (
+    outcome,
+    {
+      usage: {
+        agentId,
+        files: [first, other],
+        scope,
+        event,
+        refresh,
+        request,
+        dirty,
+      },
+    },
+  ) => {
+    const params = { config, agentId, startMs: 0, endMs: Date.now() };
+    await expectStale(params);
+    const selected = event();
+    const replacement = event();
+    refresh
+      .mockImplementationOnce(async (batch) => {
+        await selected.promise;
+        batch.onMissingTranscripts?.([other]);
+        return "refreshed";
+      })
+      .mockImplementationOnce(async (batch) => {
+        if (batch.sessionFiles?.includes(other)) {
+          batch.onRemaining?.([{ sessionFile: other, rollupId: other }]);
+        }
+        return "refreshed";
+      })
+      .mockImplementationOnce(async (batch) => {
+        await replacement.promise;
+        if (outcome === "missing") {
+          batch.onMissingTranscripts?.([other]);
+        }
+        return "refreshed";
+      })
+      .mockResolvedValue("refreshed");
+
+    request({ sessionFiles: [other] });
+    await tick(0, 1);
+    dirty(first);
+    const report = scope.track(() => loadSummary({ ...params, requestRefresh: false }));
+    const settled = vi.fn();
+    void report.then(settled, settled);
+    await tick(0, 1);
+    request({ sessionFiles: [other] });
+    selected.resolve();
+    await tick(1, 3);
+    expect(refresh.mock.calls[1]?.[0].sessionFiles).toEqual([first, other]);
+    expect(settled).not.toHaveBeenCalled();
+    replacement.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    const result = await report;
+    expect(result.cacheStatus?.status === "partial").toBe(outcome === "missing");
+    expect(refresh.mock.calls[2]?.[0].sessionFiles).toEqual([other]);
+  },
+);
+
 test.for(["completes", "slow", "cancelled", "rollback", "publisher closes"] as const)(
   "keeps reader and publisher lifetimes separate during a bounded wait (%s)",
   async (phase, { usage: { agentId, files, refresh, hold, dirty, read, newScope } }) => {
