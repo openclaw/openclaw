@@ -3,6 +3,7 @@ import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/help
 import { publishSystemEventStoreResolver } from "../../../infra/system-event-ownership.js";
 import type { SessionControllerInput } from "../../../sessions/session-controller.contracts.js";
 import { retireSessionControllerInput } from "../../../sessions/session-controller.mailbox-source.js";
+import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import { settleRequesterTurnAfterSessionSpawns } from "../registry/subagent-registry-requester-yield.js";
 import {
   createRequesterInitialTransferFixture,
@@ -14,6 +15,11 @@ import type {
 } from "../registry/subagent-registry.types.js";
 import { holdLiveRequesterTurns } from "../registry/subagent-requester-turn-liveness.test-support.js";
 import { copySubagentRunRuntimeOwner } from "../registry/subagent-run-generation.js";
+import {
+  prepareSubagentTaskLaunch,
+  registerSubagentTask,
+  resolveSubagentTaskExecution,
+} from "../registry/subagent-task-capacity.js";
 import * as deliveryRuntime from "./subagent-announce-delivery.runtime.js";
 import type { SubagentAnnounceDeliveryResult } from "./subagent-announce-dispatch.js";
 import * as announceOutput from "./subagent-announce-output.js";
@@ -387,14 +393,43 @@ it("releases requester currentness guards immediately on already-adopted retries
     };
   });
 
-  const child = makeSettledChild({
-    delivery: { status: "pending" },
-    completion: { required: true, resultText: "queued child result" },
-  });
+  const root = {
+    sessionKey: "agent:main:dashboard:root",
+    operationalRunInstance: { runId: "root", instanceId: "root" },
+  };
+  const parent = {
+    sessionKey: REQUESTER,
+    operationalRunInstance: { runId: "parent", instanceId: "parent" },
+  };
+  using launch = prepareSubagentTaskLaunch(1, root.sessionKey, root);
+  launch?.bind("parent", REQUESTER, "sess-main");
+  const previous = resolveSubagentTaskExecution(
+    parent.operationalRunInstance,
+    REQUESTER,
+    "sess-main",
+  );
+  expect(previous).toBeDefined();
+  const child = makeSettledChild(
+    {
+      controllerSessionKey: REQUESTER,
+      delivery: { status: "pending" },
+      completion: { required: true, resultText: "queued child result" },
+    },
+    { requesterYieldBatch: true, requesterRunId: "parent" },
+  );
+  using childLaunch = prepareSubagentTaskLaunch(1, REQUESTER, parent);
+  childLaunch?.bind(child.runId, child.childSessionKey);
+  subagentRuns.set(child.runId, child);
+  registerSubagentTask(child);
   registryRuntimeMock.listSubagentRunsForRequester.mockReturnValue([child]);
 
+  let wakeRunId = "";
+  const wakeBudget = (instanceId: string) =>
+    resolveSubagentTaskExecution({ runId: wakeRunId, instanceId }, REQUESTER, "sess-main")
+      ?.capacity;
   let adoptedInput: SessionControllerInput | undefined;
   deliverSpy.mockImplementationOnce(async (params) => {
+    wakeRunId = String(params.directIdempotencyKey);
     const input = params.controllerInput as SessionControllerInput | undefined;
     if (input) {
       input.custody.rpcAdopted = true;
@@ -411,14 +446,17 @@ it("releases requester currentness guards immediately on already-adopted retries
 
     for (let i = 0; i < 3; i++) {
       expect(await maybeWakeRequesterAfterAllChildrenSettled(wakeParams())).toBe(false);
+      expect(wakeBudget("before-retirement-" + i)).toBe(previous?.capacity);
     }
     expect(activeRetained).toBe(retainedAfterInitial);
     expect(deliverSpy).toHaveBeenCalledOnce();
 
     expect(adoptedInput).toBeDefined();
+    expect(wakeBudget("admitted")).toBe(previous?.capacity);
     retireSessionControllerInput(adoptedInput!);
     await Promise.resolve();
     expect(activeRetained).toBe(0);
+    expect(wakeBudget("late")).toBeUndefined();
 
     deliverSpy.mockImplementationOnce(async (params) => {
       unadoptedInput = params.controllerInput as SessionControllerInput | undefined;
@@ -428,8 +466,10 @@ it("releases requester currentness guards immediately on already-adopted retries
     expect(deliverSpy).toHaveBeenCalledTimes(2);
     expect(unadoptedInput).toBeDefined();
     expect(unadoptedInput?.custody.rpcAdopted).toBeFalsy();
+    expect(wakeBudget("abandoned")).toBeUndefined();
     expect(activeRetained).toBe(0);
   } finally {
+    subagentRuns.delete(child.runId);
     if (adoptedInput) {
       retireSessionControllerInput(adoptedInput);
     }

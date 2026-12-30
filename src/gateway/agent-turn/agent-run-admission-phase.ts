@@ -20,6 +20,7 @@ import type {
   SubagentRunRecord,
   SubagentAdmissionRejection,
 } from "../../agents/subagents/registry/subagent-registry.types.js";
+import { resolveSubagentTaskExecution } from "../../agents/subagents/registry/subagent-task-capacity.js";
 import { resolveAgentTimeoutMs } from "../../agents/timeout.js";
 import { resolveSessionLimitSource } from "../../config/sessions/session-entry-provenance.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
@@ -798,6 +799,13 @@ export async function prepareAgentRunDispatch(
       },
       activeRunAbort.controller.signal,
     );
+    if ((params.cfgForAgent ?? params.cfg).agents?.defaults?.subagents?.maxConcurrentPerTask) {
+      resolveSubagentTaskExecution(
+        operationalRunInstance,
+        params.resolvedSessionKey,
+        params.getAdmittedSessionId(),
+      );
+    }
     followupCompletion?.markAccepted(params.runId);
     params.markAgentRunAccepted(true);
     unstartedParentResume = undefined;

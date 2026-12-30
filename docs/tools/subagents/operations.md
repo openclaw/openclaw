@@ -10,20 +10,60 @@ read_when:
 
 ## Concurrency
 
-Limits apply to each spawning session, not to the whole Gateway. Runs above
-`maxConcurrent` wait for a free slot.
+Each spawning session has its own `maxConcurrent` limit. You can also limit how
+many ordinary sub-agents one task runs across all levels of its tree.
 
-| Key                                             | Default | Limit                                                                             |
-| ----------------------------------------------- | ------- | --------------------------------------------------------------------------------- |
-| `agents.defaults.subagents.maxConcurrent`       | `8`     | Concurrent ordinary child runs per spawning session.                              |
-| `agents.defaults.subagents.maxChildrenPerAgent` | `5`     | Active children per session (range `1-100`). Separate from execution concurrency. |
-| `agents.defaults.subagents.maxSpawnDepth`       | `5`     | Recursive spawn depth (range `1-5`).                                              |
-| `tools.swarm.maxConcurrent`                     | `32`    | Concurrent [Swarm](/tools/swarm) collectors per group.                            |
-| `tools.swarm.maxChildrenPerGroup`               | `50`    | Live collector children per group.                                                |
-| `tools.swarm.maxTotalPerGroup`                  | `200`   | Lifetime collector spawns per group.                                              |
+| Key                                              | Default | Limit                                                                             |
+| ------------------------------------------------ | ------- | --------------------------------------------------------------------------------- |
+| `agents.defaults.subagents.maxConcurrent`        | `8`     | Concurrent ordinary child runs per spawning session.                              |
+| `agents.defaults.subagents.maxConcurrentPerTask` | unset   | Concurrent ordinary descendants of one task. Use a positive integer.              |
+| `agents.defaults.subagents.maxChildrenPerAgent`  | `5`     | Active children per session (range `1-100`). Separate from execution concurrency. |
+| `agents.defaults.subagents.maxSpawnDepth`        | `5`     | Recursive spawn depth (range `1-5`).                                              |
+| `tools.swarm.maxConcurrent`                      | `32`    | Concurrent [Swarm](/tools/swarm) collectors per group.                            |
+| `tools.swarm.maxChildrenPerGroup`                | `50`    | Live collector children per group.                                                |
+| `tools.swarm.maxTotalPerGroup`                   | `200`   | Lifetime collector spawns per group.                                              |
 
 Swarm collectors and ordinary children do not use each other's slots.
 [Codex-native subagents](/plugins/codex-harness) use Codex's own limits.
+
+### Limit a whole task
+
+With `maxConcurrent: 2`, two child orchestrators can each run two helpers at once.
+Add `maxConcurrentPerTask: 2` to let the task run at most two sub-agents in total,
+including the orchestrators while they execute. The initiating turn doesn't use a
+slot. Both limits apply. Waiting for a slot doesn't consume one, and finishing a
+run makes its slot available for more work. This isn't a limit on total launches.
+
+Visible and hidden native children share the task limit. It doesn't replace the
+usual queue limits. For example, the first chat turn of a visible child still
+waits for a slot under `agents.defaults.maxConcurrent`. A later independent turn in
+the same chat starts a new task. Use [sessions_yield](/tools/subagents/tool-reference#tool-sessions_yield)
+to wait for child results: the turn ends, releasing its slot, and its continuation
+queues again under the same task. If you yield for a background command whose
+exit wakes the conversation, helpers you start on that wake still share the
+original task's limit.
+
+A sub-agent with `sessions_send` can steer a running child in place. It can also
+wait for a new turn in an authorized sibling session, even if that sibling's
+current turn shares its limit. If the sibling needs a slot the sender holds in
+the same task or queue, the message queues and the send returns without waiting
+for a reply. End the current turn to free the slot. Don't resend the message.
+
+A new turn for the sender's own child needs a slot in the same task. OpenClaw
+refuses a synchronous wait for that turn before sending.
+
+Use `timeoutSeconds: 0` and check how the result will arrive:
+
+- `delivery.status: "pending"`: use `sessions_yield` for pending child results.
+- `delivery.status: "skipped"`: there is no automatic reply. If the child can
+  use `sessions_send`, ask it in your request to send its result back to your
+  session. End your turn to free the slot. A supervised child's report doesn't
+  start a new turn. Arrange to read it on your next turn, or use
+  `sessions_history` later if you have access. Don't repeat an accepted request.
+
+The limit applies within one running Gateway process. It doesn't coordinate
+separate processes or carry task budgets across restarts. ACP runs, Swarm
+collectors and Codex-native subagents keep their own scheduling.
 
 ### Delivery backlog
 

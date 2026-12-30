@@ -54,10 +54,14 @@ type ReadRestoredCompletion = (
   lifecycleGeneration: string,
 ) => Promise<AgentJobObservation | undefined> | undefined;
 
-export function prepareExactAgentTurnWait(context: AgentWaitContext, params: AgentWaitParams) {
+export function prepareExactAgentTurnWait(
+  context: AgentWaitContext,
+  params: AgentWaitParams,
+  signal?: AbortSignal,
+) {
   return params.resumed
     ? prepareResumedAgentTurnWait(context, params)
-    : prepareAgentWaitForTurn(context, params, { exactTurnSource: true });
+    : prepareAgentWaitForTurn(context, params, { exactTurnSource: true, signal });
 }
 
 function prepareResumedAgentTurnWait(context: AgentWaitContext, params: AgentWaitParams) {
@@ -189,7 +193,7 @@ async function waitForResume(runId: string, sessionKey: string | undefined, time
 export function prepareAgentWaitForTurn(
   context: AgentWaitContext,
   params: AgentWaitParams,
-  options: { exactTurnSource?: boolean } = {},
+  options: { exactTurnSource?: boolean; signal?: AbortSignal } = {},
 ) {
   const runId = options.exactTurnSource ? params.runId : params.runId.trim();
   const timeoutMs = params.timeoutMs ?? AGENT_WAIT_DEFAULT_TIMEOUT_MS;
@@ -232,6 +236,7 @@ export function prepareAgentWaitForTurn(
       runId,
       timeoutMs,
       source,
+      signal: options.signal,
       canRestoreCompletion: () =>
         readRestoredCompletion !== undefined &&
         !source &&

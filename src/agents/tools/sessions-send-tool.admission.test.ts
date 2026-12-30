@@ -1,9 +1,10 @@
 import { validateAgentParams, formatValidationErrors } from "@openclaw/gateway-protocol";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Value } from "typebox/value";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
+import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import {
   appendTranscriptMessage,
   replaceSessionEntry,
@@ -22,6 +23,7 @@ import {
 } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { bindSessionRowProjection } from "../../gateway/session-row-projection-access.js";
 import { createSessionRowProjection } from "../../gateway/session-row-projection.js";
+import { createRpcSourceForTest } from "../../gateway/test-helpers.rpc-source.js";
 import { createDiagnosticToolExecutionLiveness } from "../../infra/diagnostic-tool-execution-liveness.js";
 import {
   drainSystemEvents,
@@ -36,13 +38,17 @@ import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
+import { enqueueCommandInLane } from "../../process/command-queue.js";
 import {
   getActiveGatewayRootWorkCount,
   resetGatewayWorkAdmission,
 } from "../../process/gateway-work-admission.js";
 import { stripInterSessionPromptPrefixForDisplay } from "../../sessions/input-provenance.js";
+import { withSessionTurn } from "../../sessions/session-controller.admission.js";
+import { registerRpcSource } from "../../sessions/session-controller.rpc-sources.js";
 import * as controllerSteer from "../../sessions/session-controller.steer.js";
 import { createReplyTurnParticipants } from "../../sessions/session-controller.tool-authority.js";
+import { onSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
   createOpenClawTestState,
@@ -50,9 +56,12 @@ import {
 } from "../../test-utils/openclaw-test-state.js";
 import { createSessionConversationTestRegistry } from "../../test-utils/session-conversation-registry.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
+import { createTestPreparedRunAdmission } from "../admitted-run-context.test-support.js";
+import { createLaneControllerFixture } from "../embedded-agent-runner/run/lane-controller.test-support.js";
 import { createOpenClawTools } from "../openclaw-tools.js";
 import {
   createDurableSessionsSendTestRun,
+  createSessionsSendTestCaller,
   setSessionsSendTestActiveRun,
 } from "../openclaw-tools.sessions-steering.test-support.js";
 import { captureRequesterOrigin } from "../requester-origin.js";
@@ -61,7 +70,14 @@ import {
   readFollowupRequest,
   SessionFollowupCompletion,
 } from "../subagents/completion/session-followup-completion.js";
+import { subagentRuns } from "../subagents/registry/subagent-registry-memory.js";
 import * as subagentRegistry from "../subagents/registry/subagent-registry.js";
+import type { SubagentRunRecord } from "../subagents/registry/subagent-registry.types.js";
+import {
+  prepareSubagentTaskLaunch,
+  registerSubagentTask,
+  resolveSubagentTaskExecution,
+} from "../subagents/registry/subagent-task-capacity.js";
 import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import * as inProcessGateway from "./in-process-gateway.js";
 import type { AgentToolGatewayRequestCaller } from "./in-process-gateway.js";
@@ -151,6 +167,30 @@ function execute(
 }
 function putSession(sessionKey: string, entry: Parameters<typeof replaceSessionEntry>[1]) {
   return replaceSessionEntry({ agentId: "main", sessionKey }, entry);
+}
+function prepareTaskSender(maxConcurrentPerTask: number) {
+  const root = {
+    sessionKey: "agent:main:dashboard:root",
+    operationalRunInstance: { runId: "root", instanceId: "root" },
+  };
+  const caller = {
+    ...createSessionsSendTestCaller(requesterSessionKey),
+    operationalRunInstance: { runId: "parent", instanceId: "parent" },
+  };
+  using admission = prepareSubagentTaskLaunch(maxConcurrentPerTask, root.sessionKey, root);
+  admission?.bind("parent", requesterSessionKey, "requester-session");
+  expect(
+    resolveSubagentTaskExecution(
+      caller.operationalRunInstance,
+      requesterSessionKey,
+      "requester-session",
+    ),
+  ).toBeDefined();
+  const cfg = {
+    ...config,
+    agents: { ...config.agents, defaults: { subagents: { maxConcurrentPerTask } } },
+  };
+  return { cfg, root, caller };
 }
 function interceptGateway(callGateway: AgentToolGatewayRequestCaller) {
   const gateway = vi
@@ -324,6 +364,617 @@ describe("sessions_send dispatch admission", () => {
       }
     },
   );
+
+  it.each([
+    { mode: undefined, available: true, expected: "steered" },
+    { mode: "steer", available: true, expected: "steered" },
+    { mode: undefined, available: false, expected: "forbidden" },
+    { mode: "steer", available: false, expected: "queued" },
+    { mode: "followup", available: true, expected: "forbidden" },
+    { mode: "followup", available: "idle-pinned", expected: "forbidden" },
+  ] as const)(
+    "routes positive-timeout task sends once (mode=$mode, injection=$available)",
+    async ({ mode, available, expected }) => {
+      const { cfg, caller } = prepareTaskSender(2);
+      await putSession(targetSessionKey, {
+        sessionId: "target-session",
+        updatedAt: Date.now(),
+        spawnedBy: requesterSessionKey,
+        parentSessionId: "requester-session",
+        spawnDepth: 1,
+      });
+      const pinned = available === "idle-pinned";
+      using child = pinned ? undefined : prepareSubagentTaskLaunch(2, requesterSessionKey, caller);
+      child?.bind("active-child", targetSessionKey, "target-session");
+      const { handle, queueMessage } = createDurableSessionsSendTestRun("active-child");
+      if (!available) {
+        handle.messageInjectionV2 = undefined;
+      }
+      const close = pinned
+        ? undefined
+        : await setSessionsSendTestActiveRun(
+            "target-session",
+            handle,
+            targetSessionKey,
+            requesterSessionKey,
+            cfg,
+          );
+      const callGateway = mockAgentGateway(async () => ({ runId }));
+      try {
+        const result = await withGatewayToolCallerIdentity(caller, () =>
+          execute(
+            createTool({
+              config: cfg,
+              callGateway,
+              completionOwner: "caller",
+              ...(pinned ? { expectedTargetSessionId: "target-session" } : {}),
+            }),
+            "steer-task",
+            { mode, timeoutSeconds: 2 },
+          ),
+        );
+        expect(result.details).toMatchObject(
+          expected === "forbidden"
+            ? { status: expected, error: expect.stringContaining("timeoutSeconds: 0") }
+            : { status: "accepted", targetDisposition: expected },
+        );
+        if (expected === "steered") {
+          expect(result.details).toMatchObject({ delivery: { status: "skipped" } });
+        }
+        expect(queueMessage).toHaveBeenCalledTimes(expected === "steered" ? 1 : 0);
+        expect(requestParams(callGateway, "agent")).toHaveLength(expected === "queued" ? 1 : 0);
+        expect(requestParams(callGateway, "agent.wait")).toHaveLength(0);
+      } finally {
+        await close?.();
+      }
+    },
+  );
+
+  it.for([
+    { relation: "sibling", cap: 1, timeoutSeconds: 0, shared: true },
+    { relation: "sibling", cap: 1, timeoutSeconds: 4, shared: true },
+    { relation: "sibling", cap: 2, timeoutSeconds: 4, shared: true },
+    { relation: "other branch", cap: 1, timeoutSeconds: 0, shared: true },
+    { relation: "different task", cap: 1, timeoutSeconds: 4, shared: false },
+    { relation: "new transcript", cap: 1, timeoutSeconds: 0, shared: false },
+    { relation: "new lifecycle", cap: 1, timeoutSeconds: 0, shared: false },
+    { relation: "unset", cap: 1, timeoutSeconds: 0, shared: false },
+  ] as const)(
+    "admits a retained peer followup ($relation, cap $cap, wait $timeoutSeconds)",
+    async ({ relation, cap, timeoutSeconds, shared }, { onTestFinished }) => {
+      const { cfg, caller, root } = prepareTaskSender(cap);
+      const effectiveConfig = relation === "unset" ? config : cfg;
+      const sender = resolveSubagentTaskExecution(
+        caller.operationalRunInstance,
+        requesterSessionKey,
+        "requester-session",
+      );
+      assert(sender);
+      await putSession(root.sessionKey, { sessionId: "origin", updatedAt: 1 });
+      const parent =
+        relation === "other branch"
+          ? {
+              sessionKey: "agent:main:dashboard:branch",
+              operationalRunInstance:
+                createTestPreparedRunAdmission("branch").operationalRunInstance,
+            }
+          : relation === "different task"
+            ? {
+                ...root,
+                operationalRunInstance:
+                  createTestPreparedRunAdmission("independent").operationalRunInstance,
+              }
+            : root;
+      if (relation === "other branch") {
+        using branch = prepareSubagentTaskLaunch(cap, root.sessionKey, root);
+        branch?.bind("branch", parent.sessionKey, "branch-session");
+        assert(
+          resolveSubagentTaskExecution(
+            parent.operationalRunInstance,
+            parent.sessionKey,
+            "branch-session",
+          )?.capacity === sender.capacity,
+        );
+        await putSession(parent.sessionKey, {
+          sessionId: "branch-session",
+          updatedAt: 1,
+          spawnedBy: root.sessionKey,
+          parentSessionId: "origin",
+          spawnDepth: 1,
+        });
+      }
+      const session = await putSession(targetSessionKey, {
+        sessionId: "target-session",
+        lifecycleRevision: "current",
+        updatedAt: 1,
+        spawnedBy: parent.sessionKey,
+        parentSessionKey: parent.sessionKey,
+        parentSessionId: relation === "other branch" ? "branch-session" : "origin",
+        spawnDepth: relation === "other branch" ? 2 : 1,
+      });
+      assert(session);
+      const retained: SubagentRunRecord = {
+        runId: "retained",
+        childSessionKey: targetSessionKey,
+        childSessionIdentity: {
+          sessionId: relation === "new transcript" ? "old" : session.sessionId,
+          lifecycleRevision: relation === "new lifecycle" ? "old" : session.lifecycleRevision,
+        },
+        controllerSessionKey: parent.sessionKey,
+        requesterSessionKey: parent.sessionKey,
+        requesterDisplayKey: "controller",
+        createdAt: 1,
+        task: "earlier",
+        cleanup: "keep",
+        execution: { status: "terminal", endedAt: 2 },
+      };
+      {
+        using launch = prepareSubagentTaskLaunch(cap, parent.sessionKey, parent);
+        launch?.bind(retained.runId, targetSessionKey, retained.childSessionIdentity?.sessionId);
+        subagentRuns.set(retained.runId, retained);
+        onTestFinished(() => {
+          subagentRuns.delete(retained.runId);
+        });
+        registerSubagentTask(retained);
+      }
+      const target = {
+        agentId: "main",
+        sessionKey: targetSessionKey,
+        sessionId: session.sessionId,
+        storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+      };
+      const preparedRunAdmission = createTestPreparedRunAdmission(runId);
+      let starts = 0,
+        response: Promise<unknown> | undefined;
+      const callGateway = mockGateway(async (request) => {
+        if (request.method === "agent.wait") {
+          return { status: "ok", terminalReply: { disposition: "visible", text: "fresh reply" } };
+        }
+        if (request.method !== "agent") {
+          return unexpectedRequest(request);
+        }
+        const rpc = createRpcSourceForTest(
+          { kind: "agent" },
+          { ...target, storeScope: target.storePath, runId },
+        );
+        registerRpcSource(runId, rpc);
+        const queued = createDeferredCore();
+        response = withSessionTurn(
+          { ...target, controllerInput: rpc.input },
+          async (replyOperation) => {
+            const { controller } = createLaneControllerFixture(
+              {
+                ...target,
+                sessionPersistence: "detached",
+                replyOperation,
+                runId,
+                preparedRunAdmission,
+                sessionFile: target.sessionId,
+                workspaceDir: ".",
+                prompt: "followup",
+                timeoutMs: 15000,
+                config: effectiveConfig,
+              },
+              { globalLane: "nested:" + targetSessionKey, configureRuntime: false },
+            );
+            return controller.enqueueGlobal(
+              async () => {
+                starts++;
+                return { meta: { durationMs: 1 } };
+              },
+              { onQueued: () => queued.resolve() },
+            );
+          },
+        );
+        await Promise.race([response, queued.promise]);
+        return { runId, status: "accepted" };
+      });
+      const tool = createTool({
+        config: effectiveConfig,
+        callGateway,
+        completionOwner: "caller",
+        requesterTurnRunId: caller.operationalRunInstance.runId,
+      });
+      const held = await enqueueCommandInLane(
+        sender.lane,
+        async () => {
+          const result = await withGatewayToolCallerIdentity(caller, () =>
+            execute(tool, "peer", { timeoutSeconds }),
+          );
+          return { details: result.details, starts };
+        },
+        {
+          maxConcurrent: 2,
+          subagentTask: sender.capacity,
+          subagentTaskOwner: caller.operationalRunInstance,
+        },
+      );
+      await response;
+      const blocked = shared && cap === 1;
+      expect(held.starts).toBe(blocked ? 0 : 1);
+      expect(starts).toBe(1);
+      expect(held.details).toMatchObject({
+        delivery: { status: "skipped" },
+        ...(timeoutSeconds && !blocked
+          ? { status: "ok", reply: "fresh reply" }
+          : { status: "accepted", targetDisposition: "queued" }),
+      });
+      if (timeoutSeconds && blocked) {
+        expect(held.details).toMatchObject({ note: expect.stringContaining("slot") });
+      }
+      expect(requestParams(callGateway, "agent")).toHaveLength(1);
+      expect(requestParams(callGateway, "agent.wait")).toHaveLength(
+        timeoutSeconds && !blocked ? 1 : 0,
+      );
+      expect(subagentRuns.has(runId)).toBe(false);
+      const bound = resolveSubagentTaskExecution(
+        preparedRunAdmission.operationalRunInstance,
+        targetSessionKey,
+        session.sessionId,
+      );
+      if (shared) {
+        expect(bound?.capacity).toBe(sender.capacity);
+        expect(bound?.lane).toBe("subagent:" + parent.sessionKey);
+      } else {
+        expect(bound).toBeUndefined();
+      }
+      expect(sender.capacity).toMatchObject({ active: 0, waiting: new Map() });
+    },
+  );
+
+  it.each([
+    { relation: "sibling", title: "waits for the new sibling turn, not the running sibling" },
+    { relation: "later", title: "returns the completed reply despite a later claimant blocking" },
+    { relation: "fresh", title: "ends a fresh sender's wait when it owns the only Main slot" },
+    {
+      relation: "blocked",
+      title: "returns a queued receipt behind a sibling waiting for the sender's slot",
+    },
+    {
+      relation: "late",
+      title: "stops the reply wait if the sibling later queues for the sender's slot",
+    },
+    {
+      relation: "lane",
+      title: "returns a queued receipt when the sender holds the last spawner slot",
+    },
+    {
+      relation: "late-lane",
+      title: "stops a pending sibling reply when the sender's spawner slot blocks it",
+    },
+    {
+      relation: "unbound",
+      title: "ends a sender-blocked lane wait for a turn without task membership",
+    },
+    {
+      relation: "transition",
+      title: "stops an existing lane wait when the task fills after dispatch",
+    },
+    { relation: "fill-lane", title: "stops an existing task wait when the sender lane fills" },
+    {
+      relation: "other-lane",
+      title: "keeps the reply observation when a different turn holds the spawner slot",
+    },
+    {
+      relation: "child",
+      title: "gives a pinned caller a supported way to request a return message",
+    },
+    { relation: "supervised", title: "explains passive reports to a pinned caller" },
+  ] as const)("$title", async ({ relation }) => {
+    const late = relation === "late" || relation === "late-lane";
+    const sameLane = relation === "lane" || relation === "late-lane" || relation === "unbound";
+    const fillLane = relation === "fill-lane";
+    const transition = relation === "transition" || fillLane;
+    const other = relation === "other-lane";
+    const cap = relation === "blocked" || relation === "late" ? 1 : 2;
+    const fresh = relation === "fresh";
+    const later = relation === "later";
+    const blocked = cap === 1 || sameLane || transition || fresh;
+    const { root, caller, cfg } = prepareTaskSender(cap);
+    const sibling = relation === "sibling" || blocked || other || later;
+    const acting = fresh
+      ? {
+          ...caller,
+          operationalRunInstance: createTestPreparedRunAdmission("fresh").operationalRunInstance,
+        }
+      : caller;
+    const parent = sibling ? root.sessionKey : requesterSessionKey;
+    await putSession(root.sessionKey, { sessionId: "origin-session", updatedAt: Date.now() });
+    await putSession(requesterSessionKey, {
+      sessionId: "requester-session",
+      updatedAt: Date.now(),
+      spawnedBy: root.sessionKey,
+      parentSessionKey: root.sessionKey,
+      parentSessionId: "origin-session",
+      spawnDepth: 1,
+    });
+    await putSession(targetSessionKey, {
+      sessionId: "target-session",
+      updatedAt: Date.now(),
+      spawnedBy: parent,
+      parentSessionKey: parent,
+      parentSessionId: sibling ? "origin-session" : "requester-session",
+      spawnDepth: sibling ? 1 : 2,
+      ...(relation === "supervised" ? { completionOwnerSessionKey: requesterSessionKey } : {}),
+    });
+    const sender = resolveSubagentTaskExecution(
+      caller.operationalRunInstance,
+      requesterSessionKey,
+      "requester-session",
+    );
+    if (!sender) {
+      throw new Error("missing sender task");
+    }
+    const target = {
+      agentId: "main",
+      sessionId: "target-session",
+      sessionKey: targetSessionKey,
+      storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+    };
+    const release = createDeferredCore(),
+      ready = createDeferredCore();
+    const maintenance = createDeferredCore(),
+      waiting = createDeferredCore();
+    let stopped = false;
+    const releaseLane = createDeferredCore();
+    let occupying: Promise<unknown> | undefined, additional: Promise<unknown> | undefined;
+    const starts: string[] = [];
+    let response: Promise<string> | undefined;
+    let queued = false;
+    const callGateway = mockGateway(async (request) => {
+      if (request.method === "agent") {
+        const rpc = createRpcSourceForTest(
+          { kind: "agent" },
+          { ...target, storeScope: target.storePath, runId },
+        );
+        registerRpcSource(runId, rpc);
+        response = withSessionTurn({ ...target, controllerInput: rpc.input }, async () => {
+          starts.push("new");
+          return "new reply";
+        });
+        return { runId, status: "accepted" };
+      }
+      if (request.method === "agent.wait") {
+        if (transition) {
+          expect(request.signal?.aborted).toBe(false);
+          additional = enqueueCommandInLane(
+            fillLane ? sender.lane : "subagent:another",
+            () => release.promise,
+            fillLane ? undefined : { subagentTask: sender.capacity },
+          );
+          releaseLane.resolve();
+          await occupying;
+          expect(sender.capacity.active).toBe(fillLane ? 1 : 2);
+          stopped = request.signal?.aborted === true;
+        }
+        if (late) {
+          maintenance.resolve();
+          await waiting.promise;
+          stopped = request.signal?.aborted === true;
+        }
+        if (blocked) {
+          return { status: "timeout" };
+        }
+        release.resolve();
+        const text = await response;
+        if (later) {
+          const parked = createDeferredCore();
+          additional = withSessionTurn(target, async (replyOperation) => {
+            const { controller } = createLaneControllerFixture(
+              {
+                ...target,
+                sessionPersistence: "detached",
+                replyOperation,
+                runId: "unrelated-later",
+                preparedRunAdmission: createTestPreparedRunAdmission("unrelated-later"),
+                sessionFile: target.sessionId,
+                workspaceDir: ".",
+                prompt: "next",
+                timeoutMs: 15000,
+                config: cfg,
+              },
+              { globalLane: "subagent:test-sender", configureRuntime: false },
+            );
+            return controller.enqueueGlobal(
+              async () => {
+                starts.push("later");
+                return { meta: { durationMs: 1 } };
+              },
+              { onQueued: () => parked.resolve() },
+            );
+          });
+          await awaitGateBeforeSettlement(parked.promise, additional, "later turn did not queue");
+          stopped = request.signal?.aborted === true;
+        }
+        return { status: "ok", terminalReply: { disposition: "visible", text } };
+      }
+      return unexpectedRequest(request);
+    });
+    const tool = createTool({
+      config: cfg,
+      callGateway,
+      completionOwner: "caller",
+      expectedTargetSessionId: "target-session",
+    });
+    const send = () =>
+      withGatewayToolCallerIdentity(acting, () =>
+        execute(tool, "pinned", { mode: undefined, timeoutSeconds: 4 }),
+      );
+    if (sibling) {
+      const sponsor = fillLane
+        ? {
+            ...root,
+            operationalRunInstance:
+              createTestPreparedRunAdmission("separate").operationalRunInstance,
+          }
+        : root;
+      using incumbent =
+        relation === "unbound"
+          ? undefined
+          : prepareSubagentTaskLaunch(fillLane ? 1 : cap, root.sessionKey, sponsor);
+      incumbent?.bind("earlier-run", targetSessionKey, target.sessionId);
+      let earlier: Promise<unknown> | undefined;
+      const unlisten = onSessionLifecycleEvent((event) => {
+        if (event.reason === "agent.input.queued" && event.sessionKey === targetSessionKey) {
+          queued = true;
+        }
+      });
+      const preparedRunAdmission = createTestPreparedRunAdmission("earlier-run");
+      const targetLane =
+        sameLane || other || fillLane ? sender.lane : transition ? "subagent:contended" : "main";
+      if (fillLane) {
+        const targetTask = resolveSubagentTaskExecution(
+          preparedRunAdmission.operationalRunInstance,
+          targetSessionKey,
+          target.sessionId,
+        );
+        if (!targetTask) {
+          throw new Error("missing incumbent task");
+        }
+        occupying = enqueueCommandInLane("subagent:contended", () => releaseLane.promise, {
+          subagentTask: targetTask.capacity,
+        });
+      } else if (other || transition) {
+        occupying = enqueueCommandInLane(
+          targetLane,
+          () => (transition ? releaseLane.promise : release.promise),
+          { maxConcurrent: 1 },
+        );
+      }
+      const ticket = {
+        subagentTask: fresh ? undefined : sender.capacity,
+        subagentTaskOwner: acting.operationalRunInstance,
+        maxConcurrent: fillLane ? 2 : 1,
+      };
+      try {
+        const result = await enqueueCommandInLane(
+          fresh ? "main" : sameLane || fillLane ? sender.lane : "subagent:test-sender",
+          async () => {
+            earlier = withSessionTurn(target, async (replyOperation) => {
+              if (late) {
+                replyOperation?.markWaitingForDeferredMaintenance();
+                ready.resolve();
+                await maintenance.promise;
+                replyOperation?.markDeferredMaintenanceWaitEnded();
+              }
+              const { controller } = createLaneControllerFixture(
+                {
+                  ...target,
+                  sessionPersistence: "detached",
+                  replyOperation,
+                  runId: "earlier-run",
+                  preparedRunAdmission,
+                  sessionFile: target.sessionId,
+                  workspaceDir: ".",
+                  prompt: "previous",
+                  timeoutMs: 15000,
+                  config: cfg,
+                },
+                { globalLane: targetLane, configureRuntime: false },
+              );
+              return controller.enqueueGlobal(
+                async () => {
+                  starts.push("earlier");
+                  ready.resolve();
+                  await release.promise;
+                  return { meta: { durationMs: 1 } };
+                },
+                {
+                  onQueued: () => {
+                    ready.resolve();
+                    waiting.resolve();
+                  },
+                },
+              );
+            });
+            await awaitGateBeforeSettlement(
+              ready.promise,
+              earlier,
+              "incumbent ended before taking its mailbox",
+            );
+            expect(starts).toEqual(blocked || other ? [] : ["earlier"]);
+            if (sameLane || other) {
+              expect(sender.capacity.active).toBe(1);
+            }
+            return send();
+          },
+          ticket,
+        );
+        release.resolve();
+        expect(queued).toBe(true);
+        expect(result.details).toMatchObject(
+          blocked
+            ? {
+                status: "accepted",
+                targetDisposition: "queued",
+                delivery: { status: "skipped" },
+                note: expect.stringContaining("slot"),
+              }
+            : { status: "ok", runId, reply: "new reply", delivery: { status: "skipped" } },
+        );
+        expect(requestParams(callGateway, "agent")).toMatchObject([
+          { idempotencyKey: runId, expectedExistingSessionId: target.sessionId },
+        ]);
+        expect(requestParams(callGateway, "agent.wait")).toMatchObject(
+          blocked && !late && !transition ? [] : [{ runId }],
+        );
+        expect(stopped).toBe(late || transition);
+        await Promise.all([earlier, response, additional]);
+        expect(starts).toEqual(later ? ["earlier", "new", "later"] : ["earlier", "new"]);
+        expect(sender.capacity).toMatchObject({ active: 0, waiting: new Map() });
+      } finally {
+        maintenance.resolve();
+        release.resolve();
+        unlisten();
+        releaseLane.resolve();
+        await Promise.allSettled([earlier, response, occupying, additional]);
+      }
+    } else {
+      const result = await send();
+      expect(result.details).toMatchObject({
+        status: "forbidden",
+        error: expect.stringContaining("timeoutSeconds: 0"),
+      });
+      expect(result.details).toMatchObject({ error: expect.stringContaining("sessions_send") });
+      if (relation === "supervised") {
+        expect(result.details).toMatchObject({
+          error: expect.stringMatching(/won't wake.*next turn/u),
+        });
+      }
+      expect(result.details).not.toMatchObject({
+        error: expect.stringContaining("sessions_yield"),
+      });
+      expect(requestParams(callGateway, "agent")).toHaveLength(0);
+      expect(requestParams(callGateway, "agent.wait")).toHaveLength(0);
+    }
+  });
+
+  it("refuses a blocking send inside a shared task before dispatch but allows zero-wait delivery", async () => {
+    const { cfg, caller } = prepareTaskSender(1);
+    await putSession(targetSessionKey, {
+      sessionId: "target-session",
+      updatedAt: Date.now(),
+      spawnedBy: requesterSessionKey,
+      parentSessionId: "requester-session",
+      spawnDepth: 2,
+    });
+    const callGateway = mockAgentGateway(async () => ({ runId }));
+    const tool = createTool({
+      callGateway,
+      completionOwner: "caller",
+      config: cfg,
+    });
+    await withGatewayToolCallerIdentity(caller, async () => {
+      const denied = await execute(tool, "blocking", { timeoutSeconds: 2 });
+      expect(denied.details).toMatchObject({
+        status: "forbidden",
+        error: expect.stringContaining("timeoutSeconds: 0"),
+      });
+      expect(requestParams(callGateway, "agent")).toHaveLength(0);
+      expect((await execute(tool, "send")).details).toMatchObject({ status: "accepted" });
+      expect(requestParams(callGateway, "agent")).toHaveLength(1);
+    });
+  });
 
   it("flattens a 280-character description without reformatting the original peer message", async () => {
     const description = "Verification\r\nis\nready.\u2028🦞\u2029" + "x".repeat(254);

@@ -28,7 +28,15 @@ export type CommandQueueWait = {
   activeAheadAtEnqueue: number;
 };
 
+export type SubagentTaskCapacity = {
+  readonly maxConcurrent: number;
+  readonly waiting: Map<string, number>;
+  active: number;
+};
+
 export type CommandQueueAdmissionOptions = {
+  subagentTask?: SubagentTaskCapacity;
+  subagentTaskOwner?: object;
   sessionTarget?: Readonly<{ agentId?: string; sessionKey?: string; sessionId: string }>;
   taskIdentity?: Readonly<{
     taskKind: string;

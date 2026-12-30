@@ -337,7 +337,7 @@ To message a child instead, use `sessions_send`:
 
 | Mode        | Effect                                                                                                                                        |
 | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `steer`     | Injects guidance into an active supported run; rejects an idle target.                                                                        |
+| `steer`     | Steers a supported active run in place. Otherwise it can queue a new turn for your child. Does not wait for a reply.                          |
 | `followup`  | Starts or queues another turn without steering.                                                                                               |
 | `notify`    | Queues context for the target's next turn. Returns `status: "queued"`, `durability: "process"`, `runStarted: false`. Lost on Gateway restart. |
 | _(omitted)_ | Automatic routing.                                                                                                                            |

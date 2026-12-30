@@ -312,6 +312,11 @@ export function createEmbeddedRunLaneController<
     task: () => Promise<EmbeddedAgentRunResult>,
     opts?: CommandQueueEnqueueOptions,
   ) => {
+    let releaseTaskWait: (() => void) | undefined;
+    const endTaskWait = () => {
+      releaseTaskWait?.();
+      releaseTaskWait = undefined;
+    };
     let capacityHeld = false;
     let waitingForGlobalLaneAdmission = true;
     const waitingWatchdog = options.getParams().replyOperation?.watchdog ?? executionWatchdog;
@@ -456,7 +461,23 @@ export function createEmbeddedRunLaneController<
         );
       return await laneExecution.finally(() => releaseTerminalProducerFence?.());
     };
+    const current = options.getParams();
+    const taskAdmission =
+      !current.swarmExecutionLane &&
+      current.config?.agents?.defaults?.subagents?.maxConcurrentPerTask
+        ? await import("../../subagents/registry/subagent-task-capacity.js")
+        : undefined;
+    const instance = (current.preparedRunAdmission ?? current.admittedRunContext)
+      ?.operationalRunInstance;
+    const taskExecution = taskAdmission?.resolveSubagentTaskExecution(
+      instance,
+      current.sessionKey,
+      current.sessionId,
+    );
     const queueOptions: CommandQueueAdmissionOptions & AdmissionDiagnostics = {
+      ...(taskAdmission
+        ? { subagentTask: taskExecution?.capacity, subagentTaskOwner: instance }
+        : {}),
       taskIdentity,
       abortSignal,
       maxConcurrent: options.getParams().swarmExecutionLane?.maxConcurrent,
@@ -464,6 +485,11 @@ export function createEmbeddedRunLaneController<
         ? "background"
         : sessionLanePolicy.priority,
       onQueued: (wait) => {
+        releaseTaskWait = taskAdmission?.trackSubagentLaneWait(
+          options.getParams().replyOperation,
+          wait,
+          taskExecution?.capacity,
+        );
         beginCapacityWait();
         noteCapacityWait();
         options
@@ -487,6 +513,7 @@ export function createEmbeddedRunLaneController<
         (ticket) => {
           waitingForGlobalLaneAdmission = true;
           const runTicket = async () => {
+            endTaskWait();
             capacityHeld = true;
             activeGlobalCapacityTickets += 1;
             noteLaneTaskProgress();
@@ -521,6 +548,7 @@ export function createEmbeddedRunLaneController<
     } catch (error) {
       throw (abortSignal.aborted && resolveLaneTimeoutError()) || error;
     } finally {
+      endTaskWait();
       finishGlobalLaneAdmission();
     }
   };

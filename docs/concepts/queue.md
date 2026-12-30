@@ -181,11 +181,12 @@ The chat shows where a message came from when it was not the Web UI, for example
 
 ## Concurrency limits
 
-| Work                             | Limit                                     | Default                                 |
-| -------------------------------- | ----------------------------------------- | --------------------------------------- |
-| Turns across all sessions        | `agents.defaults.maxConcurrent`           | `max(8, available CPU parallelism * 4)` |
-| Subagents                        | `agents.defaults.subagents.maxConcurrent` | `8` per spawning session                |
-| [Swarm](/tools/swarm) collectors | `tools.swarm.maxConcurrent`               | `32` per group                          |
+| Work                                                                    | Limit                                            | Default                                 |
+| ----------------------------------------------------------------------- | ------------------------------------------------ | --------------------------------------- |
+| Turns across all sessions                                               | `agents.defaults.maxConcurrent`                  | `max(8, available CPU parallelism * 4)` |
+| Subagents                                                               | `agents.defaults.subagents.maxConcurrent`        | `8` per spawning session                |
+| [Subagents in one task](/tools/subagents/operations#limit-a-whole-task) | `agents.defaults.subagents.maxConcurrentPerTask` | unset                                   |
+| [Swarm](/tools/swarm) collectors                                        | `tools.swarm.maxConcurrent`                      | `32` per group                          |
 
 - `maxChildrenPerAgent`, `maxChildrenPerGroup`, and `maxTotalPerGroup` limit how many children can exist. They are separate from these limits.
 - Cron jobs and heartbeats use their own capacity, so slow background work does not block replies.

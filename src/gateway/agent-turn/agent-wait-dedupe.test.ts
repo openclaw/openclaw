@@ -697,6 +697,37 @@ it("observes later queue admission without completing terminal or another Gatewa
   }
 });
 
+it("retires a single exact reply wait without cancelling the job or its other observers", async () => {
+  const dedupe = new Map<string, DedupeEntry>();
+  const { runId, complete, job } = runFixture(dedupe);
+  const stop = new AbortController();
+  const scope = new AsyncWorkScope();
+  const observed = vi.fn();
+  const other = vi.fn();
+  const request = { runId, timeoutMs: 60_000 };
+  const detached = scope
+    .track(() => prepareExactAgentTurnWait({ dedupe }, request, stop.signal).wait())
+    .then(observed);
+  const remaining = scope
+    .track(() => prepareExactAgentTurnWait({ dedupe }, request).wait())
+    .then(other);
+  try {
+    stop.abort();
+    await nextTurn();
+    expect(observed).toHaveBeenCalledOnce();
+    expect(other).not.toHaveBeenCalled();
+    expect(await job()).toBeNull();
+    complete();
+    await remaining;
+    expect(other).toHaveBeenCalledWith(
+      expect.objectContaining({ result: expect.objectContaining({ status: "ok", runId }) }),
+    );
+  } finally {
+    scope.beginClose();
+    await Promise.all([detached, remaining, scope.drain()]);
+  }
+});
+
 it("retires only its scope's observer without ending the shared run", async () => {
   const { runId, complete, job } = runFixture();
   const observer = () => {

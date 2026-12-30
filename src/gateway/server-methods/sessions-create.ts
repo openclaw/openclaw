@@ -772,6 +772,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
           scheduleCreatedDashboardSessionTitle(session, cfg, context, p.titleSource);
           return;
         }
+        sessionCreation.bindSubagentTask?.(initialRunId, session.key, session.entry.sessionId);
         await dispatchSessionCreateInitialTurn(options, {
           opening: prepareSessionCreateOpening({
             client,

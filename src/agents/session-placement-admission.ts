@@ -14,7 +14,10 @@ import {
   assertAgentRunLifecycleGenerationCurrent,
   captureAgentRunLifecycleGeneration,
 } from "../infra/agent-events.js";
+import { registerAgentRunCapacityWait } from "../infra/agent-run-capacity-wait.js";
 import { retainQueuedAgentRunContext } from "../infra/agent-run-registry.js";
+import { enqueueCommandInLane } from "../process/command-queue.js";
+import { CommandLane } from "../process/lanes.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 import { registerReplyOperationSuccessorBarrier } from "../sessions/session-controller.js";
@@ -25,6 +28,8 @@ import {
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { resolveAdmittedRunActiveAssertion } from "./admitted-run-context.js";
 import { resolveSessionAgentIds } from "./agent-scope.js";
+import { resolveGlobalLane } from "./embedded-agent-runner/lanes.js";
+import { withReleasableExecutionCapacity } from "./embedded-agent-runner/run/execution-capacity.js";
 import type { RunEmbeddedAgentInternalParams } from "./embedded-agent-runner/run/internal-params.js";
 import { resolveEmbeddedRunSessionLanePolicy } from "./embedded-agent-runner/run/lane-runtime.js";
 import type { RunEmbeddedAgentParams } from "./embedded-agent-runner/run/params.js";
@@ -357,6 +362,7 @@ export async function withLocalSessionPlacementTurnSettlement(
     | "abortSignal"
     | "lifecycleGeneration"
     | "trigger"
+    | "lane"
     | "inputProvenance"
     | "admittedRunContext"
     | "preparedRunAdmission"
@@ -442,13 +448,74 @@ export async function withLocalSessionPlacementTurnSettlement(
             open = false;
           }
         };
-        const result = await withPlacementTurnCallerScope(options, () =>
-          withoutSessionPlacementForcedTerminalSettlement(() =>
-            provider
-              ? provider.executeLocalTurn(claim, runLocal, assertAdmissionCurrent)
-              : runLocal(),
-          ),
+        const execute = () =>
+          withPlacementTurnCallerScope(options, () =>
+            withoutSessionPlacementForcedTerminalSettlement(() =>
+              provider
+                ? provider.executeLocalTurn(claim, runLocal, assertAdmissionCurrent)
+                : runLocal(),
+            ),
+          );
+        const taskAdmission = getRuntimeConfig().agents?.defaults?.subagents?.maxConcurrentPerTask
+          ? await import("./subagents/registry/subagent-task-capacity.js")
+          : undefined;
+        const taskExecution = taskAdmission?.resolveSubagentTaskExecution(
+          (options.preparedRunAdmission ?? options.admittedRunContext)?.operationalRunInstance,
+          claim.sessionKey,
+          claim.sessionId,
         );
+        let releaseWait: (() => void) | undefined;
+        const endWait = () => {
+          if (releaseWait) {
+            releaseWait();
+            releaseWait = undefined;
+            operation?.markGlobalLaneWaitEnded();
+          }
+        };
+        const result = taskExecution
+          ? await withReleasableExecutionCapacity(
+              (ticket, admission) =>
+                enqueueCommandInLane(
+                  options.lane?.trim() === CommandLane.Subagent
+                    ? taskExecution.lane
+                    : resolveGlobalLane(options.lane),
+                  () => {
+                    endWait();
+                    assertAdmissionCurrent();
+                    return ticket();
+                  },
+                  {
+                    subagentTask: taskExecution.capacity,
+                    subagentTaskOwner: taskExecution.owner,
+                    abortSignal: admission?.abortSignal
+                      ? AbortSignal.any([signal, admission.abortSignal])
+                      : signal,
+                    priority: resolveEmbeddedRunSessionLanePolicy(
+                      options.trigger,
+                      options.inputProvenance,
+                    ).priority,
+                    onQueued: (wait) => {
+                      operation?.markWaitingForGlobalLane();
+                      const releaseTask = taskAdmission?.trackSubagentLaneWait(
+                        operation,
+                        wait,
+                        taskExecution.capacity,
+                      );
+                      const releaseRun = registerAgentRunCapacityWait(
+                        claim.runId,
+                        lifecycleGeneration,
+                      );
+                      releaseWait = () => {
+                        releaseTask?.();
+                        releaseRun?.();
+                      };
+                    },
+                  },
+                ),
+              execute,
+              taskExecution.owner,
+            ).finally(endWait)
+          : await execute();
         if (options.isFinalFallbackAttempt === undefined) {
           await settleRequesterRun({ ...options, ...claim }, result, () => {
             assertCurrent();

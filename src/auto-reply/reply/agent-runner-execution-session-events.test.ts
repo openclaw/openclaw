@@ -1,9 +1,19 @@
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
+import { createTestPreparedRunAdmission } from "../../agents/admitted-run-context.test-support.js";
+import { retireExecExitWakes, type ProcessSession } from "../../agents/bash-process-registry.js";
+import { createProcessSessionFixture } from "../../agents/bash-process-registry.test-helpers.js";
+import { awaitExecsForYield } from "../../agents/bash-tools.exec-notify.js";
 import type { RunCliAgentParams } from "../../agents/cli-runner/types.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import { buildSourceReplyPayloadState } from "../../agents/embedded-agent-runner/run/source-reply-payloads.js";
 import { createEnteredGate, createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
+import {
+  prepareSubagentTaskLaunch,
+  resolveSubagentTaskExecution,
+} from "../../agents/subagents/registry/subagent-task-capacity.js";
+import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../../cron/scheduled-occurrence.test-support.js";
 import type { CronAgentExecutionPhaseUpdate } from "../../cron/types.js";
 import { resolveMessageActionTurnAuthorization } from "../../gateway/message-action-turn-capability.js";
@@ -15,6 +25,9 @@ import {
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import {
   captureExecRequestOwners,
+  createExecRequestOwner,
+  withExecRequestOwners,
+  withExecRequestTurn,
   setExecRequestOwnersUnansweredUserReply,
   type ExecRequestOwner,
 } from "../../infra/exec-request-context.js";
@@ -32,6 +45,7 @@ import {
   type FallbackRunnerParams,
   setupAgentRunnerExecutionTestState,
 } from "./agent-runner-execution.test-support.js";
+import { prepareReplySubagentContinuation } from "./agent-runner-subagent.js";
 import { createReplyTurnLedger } from "./dispatch-from-config.turn-ledger.js";
 import { createQueueCase } from "./queue.case.test-support.js";
 import { clearFollowupQueue, getExistingFollowupQueue } from "./queue/state.js";
@@ -91,6 +105,116 @@ function useCliFallback(followupRun: ReturnType<typeof createFollowupRun>) {
 const completionEvidence = expect.objectContaining({ payloads: [{ text: "done" }] });
 
 describe("ordinary session event execution", () => {
+  it.each(["before", "after", "pinned"])("keeps the task for exec wakes (%s)", async (mode) => {
+    const key = "agent:main:dashboard:root";
+    const sessionId = "origin";
+    const agentId = "main";
+    const cfg = { agents: { defaults: { subagents: { maxConcurrentPerTask: 1 } } } };
+    const root = createTestPreparedRunAdmission("source");
+    const target = { agentId, sessionKey: key, sessionId };
+    const owner = createExecRequestOwner({ ...target, runId: "source" });
+    const jobs: ProcessSession[] = [];
+    const arm = async (admission: typeof root) => {
+      const instance = admission.operationalRunInstance;
+      const job = withExecRequestOwners(
+        createProcessSessionFixture({ id: instance.runId, backgrounded: true }),
+        [owner],
+      );
+      jobs.push(job);
+      await withGatewayToolCallerIdentity(
+        { agentId, sessionKey: key, operationalRunInstance: instance },
+        () => awaitExecsForYield([job], instance.runId),
+      );
+      expect(job.resumeOwnerRunId).toBe(instance.runId);
+    };
+    const childBudget = (admission: typeof root) => {
+      const instance = admission.operationalRunInstance;
+      const child = createOperationalRunInstanceRef("helper-" + instance.runId);
+      using launch = prepareSubagentTaskLaunch(
+        1,
+        key,
+        { sessionKey: key, operationalRunInstance: instance },
+        instance.runId,
+      );
+      launch?.bind(child.runId, "agent:main:subagent:child", "child");
+      return resolveSubagentTaskExecution(child, "agent:main:subagent:child", "child")?.capacity;
+    };
+    const resume = async (
+      id: string,
+      resumesRunId?: string,
+      owners = [owner],
+      incarnation = sessionId,
+    ) => {
+      const admission = createTestPreparedRunAdmission(id);
+      const followupRun = createFollowupRun({
+        ...target,
+        sessionId: incarnation,
+        inputProvenance: { kind: "internal_system", sourceTool: "exec" },
+        internalEventExecution: {
+          ...createEventExecution(),
+          resumesRunId,
+          execRequestOwners: owners,
+        },
+      });
+      await prepareReplySubagentContinuation(
+        { ...createMinimalRunAgentTurnParams({ followupRun }), sessionKey: key },
+        id,
+        cfg,
+        admission,
+      );
+      return admission;
+    };
+    try {
+      let before: ReturnType<typeof childBudget>;
+      if (mode === "pinned") {
+        const controller = {
+          sessionKey: "agent:main:dashboard:controller",
+          operationalRunInstance: createOperationalRunInstanceRef("controller"),
+        };
+        using launch = prepareSubagentTaskLaunch(1, controller.sessionKey, controller);
+        launch?.bind(root.operationalRunInstance.runId, key, sessionId);
+        before = resolveSubagentTaskExecution(
+          root.operationalRunInstance,
+          key,
+          sessionId,
+        )?.capacity;
+        expect(before).toBeDefined();
+      } else if (mode === "before") {
+        before = childBudget(root);
+      }
+      await arm(root);
+      const wake = await resume("first-wake", "source");
+      const initial = childBudget(wake);
+      expect(initial).toBeDefined();
+      if (mode !== "after") {
+        expect(initial).toBe(before);
+      }
+      if (mode === "pinned") {
+        expect(
+          resolveSubagentTaskExecution(wake.operationalRunInstance, key, sessionId)?.capacity,
+        ).toBe(before);
+      }
+      expect(childBudget(await resume("other-exit", "source"))).toBe(initial);
+      await withExecRequestTurn(
+        { identity: { ...target, runId: "first-wake" }, owners: [owner], continues: true },
+        () => arm(wake),
+      );
+      expect(childBudget(await resume("second-wake", "first-wake"))).toBe(initial);
+      expect(childBudget(await resume("late-wake", "source"))).toBe(initial);
+      expect(childBudget(await resume("fresh"))).not.toBe(initial);
+      expect(childBudget(await resume("unrelated", "different"))).not.toBe(initial);
+      expect(childBudget(await resume("replaced", "source", [owner], "replacement"))).not.toBe(
+        initial,
+      );
+      const lookalike = createExecRequestOwner({ ...owner.identity });
+      expect(childBudget(await resume("other", "source", [lookalike]))).not.toBe(initial);
+      owner.controller.abort();
+      expect(childBudget(await resume("cancelled", "source"))).not.toBe(initial);
+    } finally {
+      await Promise.all(retireExecExitWakes(jobs));
+    }
+  });
+
   it.for([
     ["user turn", "main", () => ({})],
     ["internal event", "main", () => ({ internalEventExecution: createEventExecution() })],

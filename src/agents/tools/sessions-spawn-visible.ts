@@ -41,6 +41,7 @@ import { resolveRequesterDeliveryThreadId } from "../spawn-requester-origin.js";
 import { resolveSpawnedWorkspaceInheritance } from "../spawned-context.js";
 import { prepareSubagentSessionListReadCache } from "../subagents/registry/subagent-registry-state.js";
 import { registerSubagentRun } from "../subagents/registry/subagent-registry.js";
+import { prepareSubagentTaskLaunch } from "../subagents/registry/subagent-task-capacity.js";
 import { getSubagentDepthFromSessionStoreInWorker } from "../subagents/spawn/subagent-depth.js";
 import { resolveSpawnBillingRoute } from "../subagents/spawn/subagent-spawn-billing-route.js";
 import { terminateAcceptedCollectorRun } from "../subagents/spawn/subagent-spawn-cleanup.js";
@@ -401,6 +402,15 @@ export async function maybeSpawnVisibleSession(
   params.options?.onSpawnEffectsStart?.();
   try {
     const caller = getGatewayToolCallerIdentity();
+    using taskLaunch =
+      independent || params.runtime !== "subagent"
+        ? undefined
+        : prepareSubagentTaskLaunch(
+            cfg.agents?.defaults?.subagents?.maxConcurrentPerTask,
+            requesterKey,
+            caller,
+            params.options?.requesterTurnRunId,
+          );
     const childSessionPublication = readChildSessionPublication(caller?.operationalRunInstance);
     if (childSessionPublication) {
       childSessionPublication.assertCurrent();
@@ -426,6 +436,7 @@ export async function maybeSpawnVisibleSession(
               creatorProfileId,
             ),
             requesterSessionKey: requesterKey,
+            ...(taskLaunch ? { bindSubagentTask: taskLaunch.bind } : {}),
             ...(childSessionPublication ? { childSessionPublication } : {}),
             requesterSenderIsOwner: params.options?.senderIsOwner === true,
             gitContributorProfileId: params.options?.gitContributorProfileId,
@@ -510,7 +521,11 @@ export async function maybeSpawnVisibleSession(
                 requesterCommitGuard: assertActive,
                 timeoutMs: null,
               })
-            : createGatewayCall("sessions.create", createParams),
+            : taskLaunch && params.options?.callGateway
+              ? createGatewayCall("sessions.create", createParams, {
+                  bindSubagentTask: taskLaunch.bind,
+                })
+              : createGatewayCall("sessions.create", createParams),
       );
     } catch (error) {
       const missingScope = readMissingScopeErrorDetails(
@@ -575,6 +590,7 @@ export async function maybeSpawnVisibleSession(
           runTimeoutSeconds,
           callGateway: cloudGatewayCall,
           launchAgent: async (request, assertDispatchCurrent) => {
+            taskLaunch?.bind(String(request.idempotencyKey), childSessionKey, sessionId);
             if (params.options?.callGateway) {
               assertDispatchCurrent();
               return await runWithAgentToolSourceExecutionScope(assertActive, () =>

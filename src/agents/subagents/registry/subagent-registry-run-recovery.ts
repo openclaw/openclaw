@@ -62,6 +62,7 @@ import {
   getSubagentSessionStartedAt,
 } from "./subagent-session-metrics.js";
 import { isSubagentResumeStopped } from "./subagent-stop-mark.js";
+import { transferSubagentTask } from "./subagent-task-capacity.js";
 
 const log = createSubsystemLogger("agents/subagent-registry");
 
@@ -692,6 +693,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
             );
             if (!preserveCompletedRun) {
               subagentRuns.transferCompletionAuthority(value.source, next);
+              transferSubagentTask(value.source, next);
               if (
                 replaceParams.preserveRequesterSettleWake &&
                 isSubagentPausedByYield(value.source)

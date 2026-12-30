@@ -11,6 +11,8 @@ import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
 import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { annotateInterSessionPromptText } from "../../sessions/input-provenance.js";
+import { getRpcSourceForGateway } from "../../sessions/session-controller.rpc-sources.js";
+import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { recordSessionParticipantBestEffort } from "../../sessions/session-participant-recording.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
@@ -19,6 +21,7 @@ import { isTerminalAgentWaitTimeout, waitForAgentRunReply } from "../run-wait.js
 import { wrapPromptDataBlock } from "../sanitize-for-prompt.js";
 import { resolveSubagentAnnounceTimeoutMs } from "../subagents/announce/subagent-announce-delivery-retry.js";
 import type { FollowupRequest } from "../subagents/completion/session-followup-completion.types.js";
+import { watchSubagentTaskMailbox } from "../subagents/registry/subagent-task-capacity.js";
 import {
   getGatewayToolCallerIdentity,
   readRetainedRequesterToolCaller,
@@ -354,6 +357,29 @@ export async function finishSessionsSendReply(params: {
     log.warn("failed to record session participant", { error });
   }
   const runId = start.runId;
+  const caller =
+    timeoutSeconds > 0 &&
+    start.targetDisposition === "queued" &&
+    cfg.agents?.defaults?.subagents?.maxConcurrentPerTask
+      ? getGatewayToolCallerIdentity()
+      : undefined;
+  const sessionId = caller && targetSession.store[acceptedTargetSessionKey]?.sessionId;
+  using wait =
+    caller?.operationalRunInstance && sessionId
+      ? watchSubagentTaskMailbox(
+          caller.operationalRunInstance,
+          getRpcSourceForGateway(
+            runId,
+            caller.gatewayContextResolver,
+            captureSessionTarget({
+              storeScope: targetSession.storePath,
+              agentId: replyContext.targetAgentId,
+              sessionKey: acceptedTargetSessionKey,
+            }),
+          ),
+          sessionId,
+        )
+      : undefined;
   const accepted = () =>
     jsonResult({
       runId,
@@ -361,6 +387,11 @@ export async function finishSessionsSendReply(params: {
       sessionKey: replyContext.displayKey,
       targetDisposition: start.targetDisposition,
       delivery: delayedDelivery,
+      ...(wait?.signal.aborted
+        ? {
+            note: "The message is queued behind work waiting for an execution slot this turn holds. End this turn to free the slot. Do not resend.",
+          }
+        : {}),
     });
   const startReplyFlow = (
     notifyRequesterOnWaitFailure: boolean,
@@ -377,17 +408,22 @@ export async function finishSessionsSendReply(params: {
       notifyRequesterOnWaitFailure: notifyRequesterOnWaitFailure && !isIsolatedCronRequester,
     });
   const remainingMs = Math.max(0, params.deadlineAtMs - Date.now());
+  const gateway = replyContext.callGateway;
   const result =
-    timeoutSeconds === 0 || start.targetDisposition === "steered" || remainingMs === 0
+    timeoutSeconds === 0 ||
+    start.targetDisposition === "steered" ||
+    remainingMs === 0 ||
+    wait?.signal.aborted
       ? undefined
       : completion
         ? await completion.take(remainingMs)
         : await waitForAgentRunReply({
             runId,
             timeoutMs: remainingMs,
-            callGateway: replyContext.callGateway,
+            callGateway:
+              wait && gateway ? (request) => gateway({ ...request, signal: wait.signal }) : gateway,
           });
-  if (!result || result.yielded === true || result.status === "pending") {
+  if (wait?.signal.aborted || !result || result.yielded === true || result.status === "pending") {
     await startReplyFlow(true);
     return accepted();
   }

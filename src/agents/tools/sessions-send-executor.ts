@@ -802,6 +802,7 @@ export async function executeSessionsSend(
           replyContext,
           {
             message,
+            waitForReply: timeoutSeconds > 0,
             ownChild,
             persistentChildAccess,
             nativeChild,

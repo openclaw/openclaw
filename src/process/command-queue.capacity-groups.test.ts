@@ -50,6 +50,37 @@ afterEach(() => {
 });
 
 describe("command lane capacity groups", () => {
+  test.each(["reservation", "older sibling"] as const)(
+    "does not strand a released task slot behind a group %s",
+    async (reason) => {
+      const competing = reason === "older sibling";
+      configure(1, competing ? undefined : { [HOOK]: 1 });
+      const subagentTask = { maxConcurrent: 1, active: 0, waiting: new Map<string, number>() };
+      const gate = createDeferred(),
+        ready = createDeferred();
+      const held = enqueueCommandInLane(competing ? CRON : "subagent:held", () => gate.promise, {
+        subagentTask,
+      });
+      const contender = competing ? enqueueCommandInLane(HOOK, () => ready.promise) : undefined;
+      const reserved = enqueueCommandInLane(CRON, async () => {}, { subagentTask });
+      const other = enqueueCommandInLane(DELIVERY, () => ready.promise, { subagentTask });
+      try {
+        expectCounts(DELIVERY, 0, 1);
+        gate.resolve();
+        await held;
+        expectCounts(CRON, 0, 1);
+        expectCounts(DELIVERY, 1, 0);
+        expect(subagentTask.active).toBe(1);
+      } finally {
+        gate.resolve();
+        ready.resolve();
+        clearCommandLaneGroup(GROUP);
+        await Promise.all([held, reserved, other, contender]);
+      }
+      expect(subagentTask).toMatchObject({ active: 0, waiting: new Map() });
+    },
+  );
+
   test("a reserved lane starts under sibling saturation", async () => {
     configure(8, { [HOOK]: 1 });
     const gates = Array.from({ length: 7 }, () => createDeferred());

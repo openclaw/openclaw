@@ -26,6 +26,7 @@ import { resolveCliExecutableIdentity } from "../cli-executable-identity.js";
 import { openingCliForks, type LiveCliForkRequester } from "../cli-fork-requester.js";
 import { hashCliImageTurnEntryId } from "../cli-image-turn-correlation.js";
 import type { CliNativeReplyCallbacks, CliOutput } from "../cli-output-contracts.js";
+import { suspendQueuedExecutionCapacity } from "../embedded-agent-runner/run/execution-capacity.js";
 import {
   detectImageReferences,
   hasHydratableMediaImages,
@@ -825,9 +826,19 @@ export async function executePreparedCliRun(
     });
   };
   try {
-    completedOutput = await enqueueCommandInLane(
+    const taskAdmission = (params.config ?? context.contextEngineConfig)?.agents?.defaults
+      ?.subagents?.maxConcurrentPerTask
+      ? await import("../subagents/registry/subagent-task-capacity.js")
+      : undefined;
+    let finishWait: (() => Promise<void> | undefined) | undefined;
+    const queued = enqueueCommandInLane(
       `cli:${queueKey}`,
-      () => {
+      async () => {
+        if (finishWait) {
+          const resume = finishWait;
+          finishWait = undefined;
+          await resume();
+        }
         const runQueuedAttempt = async () => {
           params.assertCurrent?.();
           assertAdmitted();
@@ -886,8 +897,26 @@ export async function executePreparedCliRun(
         const consumer = context.pluginExecutionConsumer;
         return consumer ? consumer.run(runQueuedAttempt) : runQueuedAttempt();
       },
-      { abortSignal: params.abortSignal },
+      {
+        abortSignal: params.abortSignal,
+        subagentTaskOwner: taskAdmission ? run : undefined,
+        onQueued: (wait) => {
+          const releaseWait = taskAdmission?.trackSubagentLaneWait(
+            params.replyOperation,
+            wait,
+            undefined,
+          );
+          const reacquire = suspendQueuedExecutionCapacity(run, params.abortSignal);
+          if (releaseWait || reacquire) {
+            finishWait = () => {
+              releaseWait?.();
+              return reacquire?.();
+            };
+          }
+        },
+      },
     );
+    completedOutput = await (finishWait ? queued.finally(() => finishWait?.()) : queued);
     const checkpointId =
       completedOutput.sourceReplyCheckpoint?.resultId ?? completedOutput.resumeCheckpointId;
     if (!params.controlOperation && !nodePlacement && completedOutput.sessionId && checkpointId) {

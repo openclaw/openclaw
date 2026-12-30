@@ -311,6 +311,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
           runId: params.runId,
         },
         admission: {
+          lane: params.opts.lane,
           preparedRunAdmission: params.preparedRunAdmission,
           lifecycleGeneration: params.lifecycleGeneration,
           isFinalFallbackAttempt: params.isFinalFallbackAttempt,

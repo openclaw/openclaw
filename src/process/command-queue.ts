@@ -18,6 +18,7 @@ import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import {
   applyCommandLaneCapacity,
   canAdmitInGroup,
+  canDrainHeadInGroup,
   type CommandLaneGroupSpec,
   drainCommandLaneGroup,
   getLaneGroup,
@@ -25,16 +26,21 @@ import {
   validateCommandLaneGroupSpec,
 } from "./command-queue.capacity-groups.js";
 import {
+  compareQueueEntries,
   dequeueLaneQueue,
   enqueueLaneQueue,
   getDefaultLaneConcurrency,
   getLaneState,
   getQueueState,
+  holdSubagentSlot,
   type LaneState,
   normalizeLane,
+  notifySubagentSlotObservers,
+  peekLaneQueue,
   removeLaneQueueEntry,
   type QueueEntry,
   type QueuePriority,
+  trackSubagentReadmission,
 } from "./command-queue.state.js";
 import type { CommandLaneSnapshot, CommandQueueAdmissionOptions } from "./command-queue.types.js";
 import { isExpectedRunCancellation } from "./expected-run-cancellation.js";
@@ -175,6 +181,34 @@ function resolveQueuePriority(priority: CommandQueueAdmissionOptions["priority"]
   }
 }
 
+function drainSubagentTask(task: NonNullable<QueueEntry["subagentTask"]>): void {
+  let next: QueueEntry | undefined;
+  for (const lane of task.waiting.keys()) {
+    const state = getQueueState().lanes.get(lane);
+    if (
+      !state ||
+      state.draining ||
+      state.activeTasks.size >= state.maxConcurrent ||
+      !canDrainHeadInGroup(lane)
+    ) {
+      continue;
+    }
+    const head = peekLaneQueue(state.queue);
+    if (head?.subagentTask === task && (!next || compareQueueEntries(head, next) < 0)) {
+      next = head;
+    }
+  }
+  if (next) {
+    drainReadyCommandLane(next.lane);
+  }
+}
+
+function notifyFullLane(state: LaneState) {
+  if (state.queue.length && state.activeTasks.size >= state.maxConcurrent) {
+    notifySubagentSlotObservers(state);
+  }
+}
+
 function drainLane(
   lane: string,
   maxStarts = Number.POSITIVE_INFINITY,
@@ -197,7 +231,13 @@ function drainLane(
       state.queue.length > 0 &&
       canAdmitInGroup(lane)
     ) {
-      const entry = dequeueLaneQueue(state.queue) as QueueEntry;
+      const entry = dequeueLaneQueue(state.queue);
+      if (!entry) {
+        break;
+      }
+      if (entry.subagentTask) {
+        entry.subagentTask.active += 1;
+      }
       const waitedMs = Math.floor(performance.now()) - entry.enqueuedAt;
       const activeBeforeStart = state.activeTasks.size;
       const taskId = getQueueState().nextTaskId++;
@@ -205,6 +245,12 @@ function drainLane(
       const startTime = Date.now();
       entry.startedAt = startTime;
       state.activeTasks.set(taskId, entry);
+      const releaseSlot = holdSubagentSlot(entry, taskId);
+      notifyFullLane(state);
+      const capacity = entry.subagentTask;
+      if (capacity && capacity.waiting.size && capacity.active === capacity.maxConcurrent) {
+        notifySubagentSlotObservers(capacity);
+      }
       started += 1;
       void (async () => {
         try {
@@ -223,8 +269,16 @@ function drainLane(
           logLaneDequeue(lane, waitedMs, state.queue.length);
           return await Promise.resolve().then(() => entry.task());
         } finally {
-          if (taskGeneration === state.generation) {
+          const current = taskGeneration === state.generation;
+          if (current) {
             state.activeTasks.delete(taskId);
+          }
+          releaseSlot?.();
+          if (entry.subagentTask) {
+            entry.subagentTask.active -= 1;
+            drainSubagentTask(entry.subagentTask);
+          }
+          if (current) {
             drainReadyCommandLane(lane, state);
           }
         }
@@ -307,6 +361,9 @@ function updateLaneConcurrency(lane: string, maxConcurrent: number): LaneState[]
         updated.push(scoped);
       }
     }
+  }
+  for (const laneState of updated) {
+    notifyFullLane(laneState);
   }
   return updated;
 }
@@ -391,10 +448,14 @@ export function enqueueCommandInLane<T>(
   const state = getLaneState(cleaned);
   if (opts?.maxConcurrent !== undefined) {
     state.maxConcurrent = Math.max(0, Math.floor(opts.maxConcurrent));
+    notifyFullLane(state);
   }
   return new Promise<T>((resolve, reject) => {
+    const swarm = cleaned.startsWith(SWARM_LANE_PREFIX);
     const entry: QueueEntry = {
       lane: cleaned,
+      subagentTask: swarm ? undefined : opts?.subagentTask,
+      subagentTaskOwner: swarm ? undefined : opts?.subagentTaskOwner,
       task: () =>
         runInAsyncContext(() =>
           runningLaneTask.run(entry, runWithGatewayRootWorkReadmission, task),
@@ -433,6 +494,7 @@ export function enqueueCommandInLane<T>(
     logLaneEnqueue(cleaned, getLaneDepth(state));
     drainReadyCommandLane(cleaned);
     if (entry.queued) {
+      trackSubagentReadmission(state, entry);
       try {
         opts?.onQueued?.(entry);
       } catch (err) {

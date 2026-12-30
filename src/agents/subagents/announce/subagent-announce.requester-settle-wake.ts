@@ -48,6 +48,7 @@ import {
 import { isClaimedByLiveRequesterTurn } from "../registry/subagent-requester-turn-liveness.js";
 import { isSameSubagentRunOwner } from "../registry/subagent-run-generation.js";
 import { isRequesterSettleMemberReady } from "../registry/subagent-run-liveness.js";
+import { prepareSubagentTaskWake } from "../registry/subagent-task-capacity.js";
 import { captureRequesterContinuationCaller } from "../requester-cron-authority.js";
 import { transferRequesterFinalAttachment } from "../requester-final-attachment.js";
 import { getSubagentDepthFromSessionStoreInWorker } from "../spawn/subagent-depth.js";
@@ -385,6 +386,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     requesterAgentId,
   );
   let controllerInput: SessionControllerInput | undefined;
+  let taskWake: Disposable | undefined;
   try {
     const requester = await loadRequesterSessionEntry(requesterSessionKey, requesterAgentId);
     const requesterEntry = requester.entry;
@@ -724,6 +726,12 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
               : deliver(requesterCwd),
         );
       };
+      taskWake = prepareSubagentTaskWake(
+        settledBatch,
+        directIdempotencyKey,
+        requesterSessionKey,
+        requesterEntry.sessionId,
+      );
       try {
         delivery = await deliverGoalCommandResult(
           { sessionKey: requesterSessionKey, runId: directIdempotencyKey, input: reservedInput },
@@ -790,13 +798,14 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     if (controllerInput) {
       settleRetiredSubagentControllerInput(controllerInput);
     }
-    if (controllerInput?.custody.rpcAdopted) {
-      void controllerInput.settlement.promise.then(
-        requesterCurrent.release,
-        requesterCurrent.release,
-      );
-    } else {
+    const release = () => {
+      taskWake?.[Symbol.dispose]();
       requesterCurrent.release();
+    };
+    if (controllerInput?.custody.rpcAdopted) {
+      void controllerInput.settlement.promise.then(release, release);
+    } else {
+      release();
     }
   }
 }

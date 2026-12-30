@@ -1,5 +1,10 @@
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
-import type { CommandQueueAdmissionOptions, CommandQueueWait } from "./command-queue.types.js";
+import { notifyListeners } from "../shared/listeners.js";
+import type {
+  CommandQueueAdmissionOptions,
+  CommandQueueWait,
+  SubagentTaskCapacity,
+} from "./command-queue.types.js";
 import { CommandLane, SUBAGENT_LANE_PREFIX, SWARM_LANE_PREFIX } from "./lanes.js";
 
 export function getDefaultLaneConcurrency(lane: string): number {
@@ -16,6 +21,8 @@ export type QueuePriority = -1 | 0 | 1;
 const PRIORITY_HEAD_START_MS = 15_000;
 
 export type QueueEntry = CommandQueueWait & {
+  subagentTask?: CommandQueueAdmissionOptions["subagentTask"];
+  subagentTaskOwner?: object;
   startedAt?: number;
   previous?: QueueEntry;
   next?: QueueEntry;
@@ -104,6 +111,8 @@ function getPriorityFifo(queue: LaneQueue, priority: QueuePriority): QueueFifo {
 }
 
 export function enqueueLaneQueue(queue: LaneQueue, entry: QueueEntry): number {
+  const waiting = entry.subagentTask?.waiting;
+  waiting?.set(entry.lane, (waiting.get(entry.lane) ?? 0) + 1);
   const fifo = getPriorityFifo(queue, entry.priority);
   const queuedAhead = queue.length;
   entry.queued = true;
@@ -119,9 +128,17 @@ export function enqueueLaneQueue(queue: LaneQueue, entry: QueueEntry): number {
   return queuedAhead;
 }
 
+function firstReady(head: QueueEntry | undefined) {
+  let ready = head;
+  while (ready?.subagentTask && ready.subagentTask.active >= ready.subagentTask.maxConcurrent) {
+    ready = ready.next;
+  }
+  return ready;
+}
+
 export function peekLaneQueue(queue: LaneQueue): QueueEntry | undefined {
-  let selected = queue.foreground.head;
-  for (const head of [queue.normal.head, queue.background.head]) {
+  let selected = firstReady(queue.foreground.head);
+  for (const head of [firstReady(queue.normal.head), firstReady(queue.background.head)]) {
     if (head && (!selected || compareQueueEntries(head, selected) < 0)) {
       selected = head;
     }
@@ -162,6 +179,19 @@ export function removeLaneQueueEntry(queue: LaneQueue, entry: QueueEntry): boole
   }
   entry.queued = undefined;
   queue.length -= 1;
+  const owner = entry.subagentTaskOwner;
+  if (owner && queueState.subagentReadmissions.get(owner) === entry) {
+    queueState.subagentReadmissions.delete(owner);
+  }
+  const waiting = entry.subagentTask?.waiting;
+  if (waiting) {
+    const remaining = (waiting.get(entry.lane) ?? 1) - 1;
+    if (remaining) {
+      waiting.set(entry.lane, remaining);
+    } else {
+      waiting.delete(entry.lane);
+    }
+  }
   const releaseQueuedAbort = entry.releaseQueuedAbort;
   entry.previous = undefined;
   entry.next = undefined;
@@ -173,6 +203,9 @@ export function removeLaneQueueEntry(queue: LaneQueue, entry: QueueEntry): boole
 const COMMAND_QUEUE_STATE_KEY = Symbol.for("openclaw.commandQueueState");
 const queueState = resolveGlobalSingleton(COMMAND_QUEUE_STATE_KEY, () => ({
   lanes: new Map<string, LaneState>(),
+  subagentHolders: new WeakMap<object, Map<QueueEntry, number>>(),
+  subagentReadmissions: new WeakMap<object, QueueEntry>(),
+  slotChanges: new WeakMap<LaneState | SubagentTaskCapacity, Set<() => void>>(),
   nextTaskId: 1,
   nextQueueSequence: 1,
   laneGroups: new Map<string, LaneGroupState>(),
@@ -181,6 +214,111 @@ const queueState = resolveGlobalSingleton(COMMAND_QUEUE_STATE_KEY, () => ({
 
 export function getQueueState() {
   return queueState;
+}
+
+export function holdSubagentSlot(entry: QueueEntry, taskId: number) {
+  const owner = entry.subagentTaskOwner;
+  if (!owner) {
+    return undefined;
+  }
+  const held = queueState.subagentHolders.get(owner) ?? new Map<QueueEntry, number>();
+  held.set(entry, taskId);
+  queueState.subagentHolders.set(owner, held);
+  return () => {
+    held.delete(entry);
+    if (!held.size) {
+      queueState.subagentHolders.delete(owner);
+    }
+  };
+}
+
+export function onHeldSubagentSlotChange(owner: object, listener: () => void) {
+  const held = queueState.subagentHolders.get(owner);
+  if (!held) {
+    return undefined;
+  }
+  const resources = new Set<LaneState | SubagentTaskCapacity>();
+  for (const entry of held.keys()) {
+    const lane = queueState.lanes.get(entry.lane);
+    if (lane) {
+      resources.add(lane);
+    }
+    if (entry.subagentTask) {
+      resources.add(entry.subagentTask);
+    }
+  }
+  for (const resource of resources) {
+    const listeners = queueState.slotChanges.get(resource) ?? new Set<() => void>();
+    listeners.add(listener);
+    queueState.slotChanges.set(resource, listeners);
+  }
+  return () => {
+    for (const resource of resources) {
+      queueState.slotChanges.get(resource)?.delete(listener);
+    }
+  };
+}
+
+export function notifySubagentSlotObservers(resource: LaneState | SubagentTaskCapacity) {
+  const listeners = queueState.slotChanges.get(resource);
+  if (listeners?.size) {
+    notifyListeners(listeners, undefined);
+  }
+}
+
+export function trackSubagentReadmission(lane: LaneState, entry: QueueEntry) {
+  const owner = entry.subagentTaskOwner;
+  if (!owner || !entry.subagentTask || !queueState.subagentHolders.has(owner)) {
+    return;
+  }
+  queueState.subagentReadmissions.set(owner, entry);
+  notifySubagentSlotObservers(lane);
+  notifySubagentSlotObservers(entry.subagentTask);
+}
+
+function holdsBlockingSlot(
+  held: ReadonlyMap<QueueEntry, number>,
+  lane: LaneState | undefined,
+  capacity: QueueEntry["subagentTask"],
+) {
+  for (const [entry, taskId] of held) {
+    if (capacity && entry.subagentTask === capacity && capacity.active >= capacity.maxConcurrent) {
+      return true;
+    }
+    if (
+      lane &&
+      lane.activeTasks.size >= lane.maxConcurrent &&
+      lane.activeTasks.get(taskId) === entry
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function isSubagentWaitBlockedBy(
+  owner: object,
+  wait: Readonly<CommandQueueWait>,
+  capacity: QueueEntry["subagentTask"],
+) {
+  const held = queueState.subagentHolders.get(owner);
+  if (!held || !wait.queued) {
+    return false;
+  }
+  const lane = queueState.lanes.get(wait.lane);
+  if (holdsBlockingSlot(held, lane, capacity)) {
+    return true;
+  }
+  if (lane?.maxConcurrent !== 1 || lane.activeTasks.size !== 1) {
+    return false;
+  }
+  const [serializer] = lane.activeTasks.values();
+  const holder = serializer?.subagentTaskOwner;
+  const resume = holder && queueState.subagentReadmissions.get(holder);
+  return Boolean(
+    resume?.queued &&
+    holdsBlockingSlot(held, queueState.lanes.get(resume.lane), resume.subagentTask),
+  );
 }
 
 export function normalizeLane(lane: string): string {

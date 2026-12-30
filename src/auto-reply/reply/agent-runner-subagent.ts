@@ -16,6 +16,24 @@ export async function prepareReplySubagentContinuation(
 ): Promise<void> {
   const entry = turn.getActiveSessionEntry();
   const provenance = turn.followupRun.run.inputProvenance;
+  const wake = turn.followupRun.run.internalEventExecution;
+  const taskLimit = cfg.agents?.defaults?.subagents?.maxConcurrentPerTask;
+  if (turn.sessionKey && wake?.resumesRunId && taskLimit) {
+    const { inheritSubagentTaskExecWake } =
+      await import("../../agents/subagents/registry/subagent-task-capacity.js");
+    admission.assertSourceCurrent();
+    inheritSubagentTaskExecWake(
+      admission.operationalRunInstance,
+      {
+        sessionKey: turn.sessionKey,
+        sessionId: turn.followupRun.run.sessionId,
+        agentId: turn.followupRun.run.agentId,
+      },
+      wake.resumesRunId,
+      wake.execRequestOwners,
+      taskLimit,
+    );
+  }
   const handoff =
     provenance?.kind === "internal_system" &&
     (provenance.sourceTool === "tool_handoff" || provenance.sourceTool === "exec");

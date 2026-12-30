@@ -1,19 +1,20 @@
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { isCronRunSessionKey } from "../../sessions/session-key-utils.js";
-import {
-  mergeAcceptedSessionSpawnsForRun,
-  type AcceptedSessionSpawn,
-} from "../accepted-session-spawn.js";
+import { mergeAcceptedSessionSpawnsForRun } from "../accepted-session-spawn.js";
 import { withFollowupRequest } from "../subagents/completion/session-followup-completion.js";
 import type { FollowupRequest } from "../subagents/completion/session-followup-completion.types.js";
 import { subagentRuns } from "../subagents/registry/subagent-registry-memory.js";
-import { getLatestLiveSubagentRunByChildSessionKey } from "../subagents/registry/subagent-registry-read.js";
+import {
+  prepareSubagentTaskLaunch,
+  stageSubagentTaskPeerFollowup,
+} from "../subagents/registry/subagent-task-capacity.js";
 import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import {
   getInProcessGatewayToolContext,
   runWithGatewayToolCleanupContext,
 } from "./in-process-gateway.js";
 import { prepareSessionsSendFollowup } from "./sessions-send-followup-custody.js";
+import { sendFailure } from "./sessions-send-helpers.js";
 import { startSessionsSendReplyFlow } from "./sessions-send-reply-flow.js";
 import {
   startSessionsSendAgentRun,
@@ -94,6 +95,7 @@ export async function dispatchSessionsSendFollowup(
   replyContext: Parameters<typeof startSessionsSendFollowup>[2],
   options: {
     message: string;
+    waitForReply?: boolean;
     ownChild: boolean;
     persistentChildAccess?: boolean;
     nativeChild: boolean;
@@ -108,26 +110,67 @@ export async function dispatchSessionsSendFollowup(
   const instance = caller?.operationalRunInstance;
   const sameRequester = replyContext.requesterSessionKey === options.requesterSessionKey;
   const isCronRequester = isCronRunSessionKey(options.requesterSessionKey);
-  const requesterTurn =
-    (!params.expectedSessionId || options.persistentChildAccess) &&
-    options.nativeChild &&
-    sameRequester &&
-    options.ownChild
+  const nativeFollowup = options.nativeChild && sameRequester;
+  const ownedNativeChild = nativeFollowup && options.ownChild;
+  const registryTurn =
+    ownedNativeChild && (!params.expectedSessionId || options.persistentChildAccess)
       ? options.requesterTurnRunId
       : undefined;
-  if (requesterTurn && !replyContext.requesterSession) {
+  if (registryTurn && !replyContext.requesterSession) {
     throw new Error("Child followup completion requires its original requester session.");
   }
   const active = await trySessionsSendActiveRunDelivery(params, options.ownChild);
-  const registryTurn = options.ownChild && !("ok" in active) ? requesterTurn : undefined;
+  if ("ok" in active) {
+    return { start: active, completion: undefined, registryCompletion: false };
+  }
+  const limit = params.cfg.agents?.defaults?.subagents?.maxConcurrentPerTask;
+  const target = params.sessionStoreTarget;
+  using launch =
+    ownedNativeChild && instance
+      ? prepareSubagentTaskLaunch(
+          limit,
+          options.requesterSessionKey,
+          caller,
+          options.requesterTurnRunId,
+        )
+      : undefined;
   const completionTurn = isCronRequester ? undefined : registryTurn;
+  if (options.waitForReply && launch?.callerUsesTaskSlot) {
+    let guidance = "Send with timeoutSeconds: 0 and use sessions_yield for pending child results.";
+    if (!completionTurn) {
+      guidance =
+        "No automatic reply is scheduled. If the child can use sessions_send, retry with timeoutSeconds: 0 and ask it to send its result back to this session. End this turn to free the slot.";
+      if (params.targetSessionEntry?.completionOwnerSessionKey === options.requesterSessionKey) {
+        guidance +=
+          " This child's report won't wake you. Arrange to read it on your next turn, or check the child's history if authorized.";
+      }
+    }
+    return {
+      start: {
+        ok: false as const,
+        selfHeld: undefined,
+        result: sendFailure(
+          "forbidden",
+          `Cannot wait synchronously for a child turn sharing this task's execution limit. Nothing was sent. ${guidance}`,
+          replyContext.displayKey,
+          params.runId,
+        ),
+      },
+      completion: undefined,
+      registryCompletion: false,
+    };
+  }
+  launch?.bind(params.runId, target.canonicalKey, params.preparedTargetSessionId);
+  using _ =
+    limit && nativeFollowup && !options.ownChild && !active.fallbackSessionKey
+      ? stageSubagentTaskPeerFollowup(caller, options, target, params.runId)
+      : undefined;
   const ownSessionCompletion =
     replyContext.replyMode === "self" &&
-    options.requesterSessionKey === params.sessionStoreTarget.canonicalKey &&
+    options.requesterSessionKey === target.canonicalKey &&
     options.requesterAgentId === params.sendParams.agentId &&
     getInProcessGatewayToolContext()?.lifecycleRuntime !== undefined;
   const request =
-    !("ok" in active) &&
     (registryTurn ||
       ownSessionCompletion ||
       (replyContext.replyMode === "one-way" && options.ownChild)) &&
@@ -139,115 +182,83 @@ export async function dispatchSessionsSendFollowup(
           requesterAgentId: options.requesterAgentId,
           requesterSessionKey: options.requesterSessionKey,
           targetAgentId: params.sendParams.agentId,
-          targetSessionKey: params.sessionStoreTarget.canonicalKey,
+          targetSessionKey: target.canonicalKey,
         })
       : undefined;
   const assertCurrent = () => request?.custody.assertCurrent();
   const admission = registryTurn
     ? openChildFollowupAdmission(assertCurrent, params.assertDispatchCurrent)
     : undefined;
-  const { start, completion } =
-    "ok" in active
-      ? { start: active, completion: undefined }
-      : await startSessionsSendFollowup(
-          registryTurn ? undefined : request,
-          {
-            ...params,
-            ...active,
-            ...(admission
-              ? { retainAcceptance: true, assertDispatchCurrent: admission.assertDispatchCurrent }
-              : {}),
-          },
-          replyContext,
-        );
+  const { start, completion } = await startSessionsSendFollowup(
+    registryTurn ? undefined : request,
+    {
+      ...params,
+      ...active,
+      ...(admission
+        ? { retainAcceptance: true, assertDispatchCurrent: admission.assertDispatchCurrent }
+        : {}),
+    },
+    replyContext,
+  );
   try {
     if (start.ok && registryTurn) {
-      const { registerSubagentRun, adoptSubagentRunForRequesterTurn } =
-        await import("../subagents/registry/subagent-registry.js");
+      const { registerSubagentRun } = await import("../subagents/registry/subagent-registry.js");
+      const childSessionKey = start.a2aSessionKey ?? target.canonicalKey;
       const claim = async () => {
         assertCurrent();
-        const childSessionKey = start.a2aSessionKey ?? params.sessionStoreTarget.canonicalKey;
-        let accepted: AcceptedSessionSpawn | undefined;
-        if (start.targetDisposition === "steered") {
-          const expected = start.steeredRunId
-            ? getLatestLiveSubagentRunByChildSessionKey(
-                childSessionKey,
-                (entry) => entry.runId === start.steeredRunId,
-                params.sessionStoreTarget.agentId,
-              )
-            : undefined;
-          if (expected) {
-            accepted = await adoptSubagentRunForRequesterTurn({
-              expected,
-              requesterSessionKey: options.requesterSessionKey,
-              requesterAgentId: options.requesterAgentId,
-              requesterTurnRunId: registryTurn,
-              requesterRunInstance: instance,
-              assertCurrent,
-            });
-          }
-          if (!accepted) {
-            throw new Error(
-              "Steering was admitted, but its completion could not be claimed. Inspect the target before retrying.",
-            );
-          }
-        } else {
-          await registerSubagentRun(
-            {
-              runId: start.runId,
-              gatewayContextResolver: caller?.gatewayContextResolver,
-              childSessionKey,
-              sessionEntry: options.targetSession,
-              childAgentId: params.sessionStoreTarget.agentId,
-              requesterSessionKey: options.requesterSessionKey,
-              requesterDisplayKey: options.requesterSessionKey,
-              requesterAgentId: options.requesterAgentId,
-              requesterTurnRunId: registryTurn,
-              requesterOrigin: replyContext.requesterOrigin,
-              task: options.message,
-              label: options.targetSession?.label,
-              cleanup: "keep",
-              spawnMode: "session",
-              expectsCompletionMessage: Boolean(completionTurn),
-              completionTarget: completionTurn ? "parent" : undefined,
-              completionRequesterSessionId: replyContext.requesterSession?.sessionId,
-              completionRequesterLifecycleRevision:
-                replyContext.requesterSession?.lifecycleRevision,
-            },
-            {
-              assertCurrent,
-              assertPublicationCurrent: () => request?.custody.assertCurrent(),
-              acceptedRunReplay: true,
-              requesterRunInstance: instance,
-            },
-          );
-          accepted = {
+        await registerSubagentRun(
+          {
             runId: start.runId,
+            gatewayContextResolver: caller?.gatewayContextResolver,
             childSessionKey,
+            sessionEntry: options.targetSession,
+            childAgentId: target.agentId,
+            requesterSessionKey: options.requesterSessionKey,
+            requesterDisplayKey: options.requesterSessionKey,
+            requesterAgentId: options.requesterAgentId,
+            requesterTurnRunId: registryTurn,
+            requesterOrigin: replyContext.requesterOrigin,
+            task: options.message,
+            label: options.targetSession?.label,
+            cleanup: "keep",
+            spawnMode: "session",
             expectsCompletionMessage: Boolean(completionTurn),
-          };
-        }
+            completionTarget: completionTurn ? "parent" : undefined,
+            completionRequesterSessionId: replyContext.requesterSession?.sessionId,
+            completionRequesterLifecycleRevision: replyContext.requesterSession?.lifecycleRevision,
+          },
+          {
+            assertCurrent,
+            assertPublicationCurrent: () => request?.custody.assertCurrent(),
+            acceptedRunReplay: true,
+            requesterRunInstance: instance,
+          },
+        );
         if (completionTurn && request?.requesterAuthority) {
-          const runId = start.targetDisposition === "steered" ? start.steeredRunId : start.runId;
-          const entry = runId ? subagentRuns.get(runId) : undefined;
+          const entry = subagentRuns.get(start.runId);
           if (!entry) {
             throw new Error("Accepted child followup has no registry owner.");
           }
           request.requesterAuthority.bind({ entry, runs: subagentRuns });
         }
-        return accepted;
       };
-      const accepted = await (request ? request.custody.runWithRequester(claim) : claim());
+      await (request ? request.custody.runWithRequester(claim) : claim());
       assertCurrent();
       if (instance) {
-        mergeAcceptedSessionSpawnsForRun(instance, [accepted]);
+        mergeAcceptedSessionSpawnsForRun(instance, [
+          {
+            runId: start.runId,
+            childSessionKey,
+            expectsCompletionMessage: Boolean(completionTurn),
+          },
+        ]);
       }
     }
   } catch (error) {
     let failure = error;
     if (start.ok && completionTurn) {
-      const runId = start.targetDisposition === "steered" ? start.steeredRunId : start.runId;
-      if (runId && instance) {
+      const runId = start.runId;
+      if (instance) {
         try {
           const { reconcileRequesterTurnClaimForRun } =
             await import("../subagents/registry/subagent-registry-requester-claim.js");
