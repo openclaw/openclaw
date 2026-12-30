@@ -131,18 +131,19 @@ describe("operator browser chat document navigation", () => {
   );
 
   it.each([
-    { basePath: "/control", proxySessionEntry: true, routes: 1 },
-    { basePath: "", proxySessionEntry: false, routes: 0 },
+    { basePath: "/control", proxySessionEntry: true, routes: 1, pathname: "/control/chat/*" },
+    { basePath: "/ops(v2)", proxySessionEntry: true, routes: 1, pathname: "/ops\\(v2\\)/chat/*" },
+    { basePath: "", proxySessionEntry: false, routes: 0, pathname: "" },
   ])(
-    "stops the browser's own chat page request only with the protected entry ($proxySessionEntry)",
-    async ({ basePath, proxySessionEntry, routes }) => {
+    "stops the browser's own chat page request only with the protected entry ($basePath, $proxySessionEntry)",
+    async ({ basePath, proxySessionEntry, routes, pathname }) => {
       const worker = navigationWorker(basePath, proxySessionEntry);
       const addRoutes = vi.fn(async () => {});
       await worker.install(addRoutes);
       expect(addRoutes).toHaveBeenCalledTimes(routes);
       if (routes) {
         expect(addRoutes).toHaveBeenCalledWith({
-          condition: { requestMode: "navigate", urlPattern: { pathname: "/control/chat/*" } },
+          condition: { requestMode: "navigate", urlPattern: { pathname } },
           source: "fetch-event",
         });
       }

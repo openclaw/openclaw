@@ -376,14 +376,15 @@ async function precacheOfflineShell(signal) {
 
 self.addEventListener("install", (event) => {
   if (SESSION_ENTRY) {
-    event.waitUntil(
+    const scopePattern = SCOPE_PATH.replace(/[\\*?+{}():]/g, "\\$&");
+    try {
       event
         .addRoutes?.({
-          condition: { requestMode: "navigate", urlPattern: { pathname: `${SCOPE_PATH}chat/*` } },
+          condition: { requestMode: "navigate", urlPattern: { pathname: `${scopePattern}chat/*` } },
           source: "fetch-event",
         })
-        .catch(() => {}),
-    );
+        ?.catch(() => {});
+    } catch {}
   }
   event.waitUntil(prepareOfflineShell().then(() => self.skipWaiting()));
 });
