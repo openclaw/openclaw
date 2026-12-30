@@ -1250,7 +1250,7 @@ check_local_prefetch() {
 }
 worktree_destination() {
   case $global_count:$1 in 0:*) worktree_base= ;; 2:-C) worktree_base=$2 ;; *) return 1 ;; esac
-  [ -z "\${GIT_DIR-}\${GIT_WORK_TREE-}\${GIT_COMMON_DIR-}\${GIT_INDEX_FILE-}\${GIT_ATTR_SOURCE-}" ] || return 1
+  [ -z "\${GIT_DIR-}\${GIT_WORK_TREE-}\${GIT_COMMON_DIR-}\${GIT_INDEX_FILE-}\${GIT_ATTR_SOURCE-}\${GIT_LITERAL_PATHSPECS-}" ] || return 1
   shift "$((global_count + 1))"
   [ "\${1-}" = add ] || return 1
   shift
@@ -1291,29 +1291,29 @@ worktree_template() {
   case $(command -p stat -f -c %T "$template" 2>/dev/null):$(command -p stat -c %i "$template" 2>/dev/null) in
     btrfs:256) ;; *) return 1 ;;
   esac
-  template_settings=$("$git" -C "$template" config --name-only --get-regexp '^(core[.](sparsecheckout|autocrlf|eol)|filter[.].*)$' 2>/dev/null)
-  case $template_settings in
+}
+compatible_worktree() {
+  # Git created the destination with the caller's umask; a snapshot keeps the template's modes.
+  [ "$(command -p stat -c %a "$template")" = "$(command -p stat -c %a "$worktree_path")" ] || return 1
+  [ ! -s "$common/info/attributes" ] || return 1
+  for attributes in GIT_ATTR_GLOBAL GIT_ATTR_SYSTEM; do
+    attributes=$("$git" -C "$worktree_path" var "$attributes" 2>/dev/null)
+    case $?:$attributes in 0:?*) [ ! -s "$attributes" ] || return 1 ;; 1:) ;; *) return 1 ;; esac
+  done
+  worktree_settings=$("$git" -C "$worktree_path" config --name-only --get-regexp '^(core[.](sparsecheckout|autocrlf|eol)|filter[.].*)$' 2>/dev/null)
+  case $worktree_settings in
     '') ;;
     *core.*) return 1 ;;
     *)
-      "$git" -C "$template" grep --cached -q 'filter=' -- ':(glob)**/.gitattributes' 2>/dev/null
+      "$git" -C "$worktree_path" grep --cached -q 'filter=' -- ':(glob)**/.gitattributes' 2>/dev/null
       [ "$?" = 1 ] || return 1 ;;
   esac
-  for attributes in GIT_ATTR_GLOBAL GIT_ATTR_SYSTEM; do
-    attributes=$("$git" -C "$template" var "$attributes" 2>/dev/null)
-    case $?:$attributes in 0:?*) [ ! -s "$attributes" ] || return 1 ;; 1:) ;; *) return 1 ;; esac
-  done
-  [ ! -s "$common/info/attributes" ]
+  "$git" -C "$worktree_path" diff-index --cached --quiet HEAD -- ':(glob)**/.gitattributes' 2>/dev/null
 }
 fill_worktree() {
   worktree_index=$("$git" -C "$worktree_path" rev-parse --path-format=absolute --git-path index) || return 1
-  worktree_snapshot=$worktree_path.openclaw-$$
-  [ ! -e "$worktree_snapshot" ] || return 1
-  trap 'command -p rm -rf -- "$worktree_snapshot"' 0
-  trap 'exit 1' HUP INT TERM
   # An unchanged index without a lock proves that no template update overlapped the snapshot.
-  if command -p cp "$template_index" "$worktree_index" 2>/dev/null &&
-      "$git" -C "$worktree_path" diff-index --cached --quiet HEAD -- ':(glob)**/.gitattributes' 2>/dev/null &&
+  if command -p cp "$template_index" "$worktree_index" 2>/dev/null && compatible_worktree &&
       command -p btrfs subvolume snapshot "$template" "$worktree_snapshot" >/dev/null 2>&1 &&
       [ ! -e "$template_index.lock" ] && command -p cmp -s "$template_index" "$worktree_index" &&
       command -p rm -f "$worktree_snapshot/.git" &&
@@ -1327,6 +1327,12 @@ fill_worktree() {
   fi
   command -p rm -f "$worktree_index"
 }
+discard_worktree() {
+  command -p rm -rf -- "$worktree_snapshot"
+  [ -n "$worktree_added" ] || return 0
+  command -p rm -rf -- "$worktree_path"
+  "$git" -C "$common" worktree remove --force "$worktree_path" >/dev/null 2>&1
+}
 add_worktree() {
   worktree_destination "$@" && worktree_template "$@" || return 0
   prefix_count=$((global_count + 2))
@@ -1338,13 +1344,18 @@ add_worktree() {
   while [ "$tail_count" -gt 0 ]; do
     set -- "$@" "$1"; shift; tail_count=$((tail_count - 1))
   done
+  worktree_added=
+  worktree_snapshot=$worktree_path.openclaw-$$
+  [ ! -e "$worktree_snapshot" ] || exit 1
+  trap discard_worktree 0
+  trap 'exit 1' HUP INT TERM
   "$git" "$@" || exit "$?"
+  worktree_added=1
   fill_worktree
   "$git" -C "$worktree_path" reset --hard --no-recurse-submodules $worktree_quiet &&
-    "$git" -C "$worktree_path" clean -ffdxq && exit 0
-  result=$?
-  "$git" -C "$common" worktree remove --force "$worktree_path" >/dev/null 2>&1
-  exit "$result"
+    "$git" -C "$worktree_path" clean -ffdxq || exit "$?"
+  worktree_added=
+  exit 0
 }
 case $0 in
   */openclaw-prefetch.????????/git)
