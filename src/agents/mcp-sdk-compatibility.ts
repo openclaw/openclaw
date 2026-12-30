@@ -25,7 +25,9 @@ export class McpSdkCompatibilityError extends Error {
   readonly code = "MCP_SDK_RESULT_UNREPRESENTABLE";
 
   constructor(readonly method: string) {
-    super(`MCP ${method} result does not fit the current plugin SDK types`);
+    super(
+      `MCP ${method} result has an unsupported shape. Check the MCP server version and its result or schema.`,
+    );
     this.name = "McpSdkCompatibilityError";
   }
 }
