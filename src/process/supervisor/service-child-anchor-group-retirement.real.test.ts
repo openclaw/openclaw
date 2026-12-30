@@ -2,9 +2,27 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { expect, it, onTestFinished } from "vitest";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import { isProcessAlive } from "../../../test/helpers/process-wait.js";
+import { isPidAlive, isPidDefinitelyDeadAsync } from "../../shared/pid-alive.js";
 import { killPidIfAlive } from "../../test-utils/process-tree.js";
 import { retireAnchor } from "./service-child-relay-retirement.js";
+
+const EXTINCTION_DEADLINE_MS = 10_000;
+
+async function waitForExtinction(pids: number[]): Promise<void> {
+  const startedAt = Date.now();
+  for (;;) {
+    const dead = await Promise.all(pids.map((pid) => isPidDefinitelyDeadAsync(pid)));
+    if (dead.every(Boolean)) {
+      return;
+    }
+    if (Date.now() - startedAt > EXTINCTION_DEADLINE_MS) {
+      throw new Error(
+        `process survived group escalation: ${pids.filter((pid, i) => !dead[i]).join(", ")}`,
+      );
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
 
 it.skipIf(process.platform === "win32")(
   "force-kills a detached anchor's process group when forced cancellation goes unanswered",
@@ -26,6 +44,9 @@ it.skipIf(process.platform === "win32")(
       cwd,
       detached: true,
       stdio: "ignore",
+    });
+    const anchorExited = new Promise<void>((resolve) => {
+      anchor.once("exit", () => resolve());
     });
     onTestFinished(async () => {
       killPidIfAlive(anchor.pid!);
@@ -52,7 +73,7 @@ it.skipIf(process.platform === "win32")(
     const helperPid = Number(readFileSync(helperPidPath, "utf8"));
     await new Promise<void>((resolve) => {
       const poll = () => {
-        if (isProcessAlive(anchor.pid!)) {
+        if (isPidAlive(anchor.pid!)) {
           resolve();
           return;
         }
@@ -78,29 +99,9 @@ it.skipIf(process.platform === "win32")(
     retireAnchor(owner, anchor.pid, "active", false, control, loseIdentity);
 
     expect(identities).toEqual(["detached anchor did not answer forced cancellation"]);
-    await new Promise<void>((resolve, reject) => {
-      const startedAt = Date.now();
-      const poll = () => {
-        if (!isProcessAlive(anchor.pid!)) {
-          resolve();
-          return;
-        }
-        if (Date.now() - startedAt > 10_000) {
-          reject(new Error("detached anchor survived group escalation"));
-          return;
-        }
-        setTimeout(poll, 25);
-      };
-      poll();
-    });
-    expect(() => process.kill(anchor.pid!, 0)).toThrow(
-      expect.objectContaining({ code: "ESRCH" }),
-    );
-    try {
-      process.kill(helperPid, 0);
-      throw new Error("anchor descendant survived group escalation");
-    } catch (error) {
-      expect((error as NodeJS.ErrnoException).code).toBe("ESRCH");
-    }
+    await waitForExtinction([anchor.pid!, helperPid]);
+    await anchorExited;
+    expect(isPidAlive(anchor.pid!)).toBe(false);
+    expect(isPidAlive(helperPid)).toBe(false);
   },
 );
