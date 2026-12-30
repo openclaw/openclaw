@@ -486,9 +486,17 @@ describe("Control UI mount fallback", () => {
     expect(navigations(win)).toHaveLength(1);
   });
 
-  it("reloads an app that is only slow without fetching its files again", async () => {
+  it("reloads a stalled app only after its startup files stop arriving", async () => {
     const fetch = vi.fn((_url: string, _init?: RequestInit) => Promise.resolve(new Response("ok")));
     const win = boot(fetch as never, "http://localhost:3000/chat", "complete");
+    await vi.advanceTimersByTimeAsync(mountTimeoutMs / 2);
+    Object.defineProperty(win, "performance", {
+      configurable: true,
+      value: { getEntriesByType: () => [{ initiatorType: "script" }] },
+    });
+    await vi.advanceTimersByTimeAsync(mountTimeoutMs / 2);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(fallbackElement(win).hidden).toBe(true);
     await vi.advanceTimersByTimeAsync(mountTimeoutMs);
     expect(navigations(win)).toHaveLength(1);
     expect(fetch.mock.calls.map(([url]) => url)).toEqual([

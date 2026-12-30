@@ -1875,9 +1875,20 @@
           }
         }
 
+        function loadedAssets() {
+          var entries = window.performance.getEntriesByType?.("resource") ?? [];
+          return entries.filter(
+            (entry) => entry.initiatorType === "script" || entry.initiatorType === "link",
+          ).length;
+        }
+
         function armFallbackTimer() {
           window.clearTimeout(timer);
-          timer = window.setTimeout(showFallback, delay);
+          var count = loadedAssets();
+          timer = window.setTimeout(function () {
+            if (loadedAssets() > count) armFallbackTimer();
+            else showFallback();
+          }, delay);
         }
 
         armFallbackTimer();
