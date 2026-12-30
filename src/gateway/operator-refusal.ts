@@ -258,7 +258,7 @@ const automationEditMessages = {
   separately: "Change this automation’s owner and what it does in separate saves.",
   ownerOnPage: "Change the automation’s owner on the Automations page.",
   notTransferable:
-    "This automation can’t be handed over because it uses its owner’s access. Keep its current owner and save again.",
+    "This automation can’t be handed over because it uses its owner’s access. Keep its current owner. If they’ve left, an administrator can create it again.",
   enableSeparately: "Save this change first, then turn the automation on.",
   ownAuthorization:
     "Only this automation’s owner can change what it does. Ask them to make the change.",

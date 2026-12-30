@@ -46,6 +46,7 @@ it.each([
   { name: "owner who can no longer sign in", allowed: "bob@example.test", delivered: false },
   { name: "access plugin that still admits the owner", plugin: "admits", delivered: true },
   { name: "access plugin that refuses the owner", plugin: "refuses", delivered: false },
+  { name: "access plugin whose recorded grant ended", plugin: "ended", delivered: false },
 ])("continues a follow-up queued before the update: $name", async (scenario) => {
   const previous = captureActivePluginRegistrySnapshot();
   using turns = vi
@@ -84,12 +85,12 @@ it.each([
       });
       let cfg = configFor("alice@example.test");
       setRuntimeConfigSnapshot(cfg);
-      const authorize = vi.fn(() => {
-        if (scenario.plugin === "refuses") {
+      const authorize = vi.fn(({ grantId }: { grantId?: string }) => {
+        if (scenario.plugin === "refuses" || (scenario.plugin === "ended" && grantId === "old-grant")) {
           return undefined;
         }
         const { signal } = new AbortController();
-        return { grantId: "new-grant", signal, assertCurrent: () => signal.throwIfAborted() };
+        return { grantId: grantId ?? "new-grant", signal, assertCurrent: () => signal.throwIfAborted() };
       });
       if (scenario.plugin) {
         const registry = createEmptyPluginRegistry();
@@ -211,7 +212,7 @@ it.each([
           expect(turns.mock.calls[0]?.[0].ctx.Body).toContain("Review the result.");
         }
         if (scenario.plugin) {
-          expect(authorize).toHaveBeenCalled();
+          expect(authorize).toHaveBeenCalledWith(expect.objectContaining({ grantId: "old-grant" }));
         }
       } finally {
         await cron.stopAndDrain?.();

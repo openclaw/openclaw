@@ -357,7 +357,7 @@ async function recoverScriptWake(
     source: "cron",
     expectedTarget,
     deliveryContext,
-    recoverScriptWake: { row, origin: converted ? undefined : origin },
+    recoverScriptWake: { row, origin, converted },
     assertCurrent,
     abortSignal: signal,
   });
