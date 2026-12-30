@@ -1,5 +1,11 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it } from "vitest";
+import { prepareEmbeddedRunTerminal } from "../../agents/embedded-agent-runner/run/terminal-preparation.js";
+import {
+  attemptResult,
+  createTerminalPreparationInput,
+} from "../../agents/embedded-agent-runner/run/terminal-preparation.test-support.js";
+import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
 import type { ChannelThreadingAdapter } from "../../channels/plugins/types.public.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import {
@@ -316,6 +322,100 @@ describe("buildReplyPayloads media filter integration", () => {
         },
       ],
       expected: [{ mediaUrl: "file:///tmp/discord-photo.jpg" }],
+    });
+  });
+
+  it.each([
+    {
+      name: "answers a repeated question with the text sent for the first one",
+      first: "Anything else?",
+      sentAfterSecond: 0,
+      expected: ["Anything else?", "The code is 4711."],
+    },
+    {
+      name: "drops an answer already sent for the second question",
+      first: "Anything else?",
+      sentAfterSecond: 1,
+      expected: ["Anything else?"],
+    },
+    {
+      name: "drops a first answer already sent for the first question",
+      first: "The code is 4711.",
+      sentAfterSecond: 0,
+      expected: ["The code is 4711."],
+    },
+    {
+      name: "keeps a file sent for the first question off the second answer",
+      first: "",
+      file: "/tmp/chart.png",
+      caption: "Your chart.",
+      sentAfterSecond: 0,
+      expected: ["The code is 4711."],
+    },
+    {
+      name: "answers with the caption of a file sent for the first question",
+      first: "",
+      file: "/tmp/chart.png",
+      sentAfterSecond: 0,
+      expected: ["The code is 4711."],
+    },
+  ])("$name", async ({ first, file, caption, sentAfterSecond, expected }) => {
+    const text = "The code is 4711.";
+    const sent = caption ?? text;
+    const [firstAssistant, assistant] = [first, text].map((answer) =>
+      makeAgentAssistantMessage({ content: [{ type: "text", text: answer }] }),
+    );
+    const sends = {
+      messagingToolSentTexts: [sent],
+      messagingToolSentMediaUrls: file ? [file] : [],
+      messagingToolSentTargets: [
+        {
+          tool: "message",
+          provider: "slack",
+          to: "channel:C1",
+          text: sent,
+          ...(file ? { mediaUrls: [file] } : {}),
+        },
+      ],
+    };
+    const { payloadsWithToolMedia } = prepareEmbeddedRunTerminal({
+      ...createTerminalPreparationInput({
+        attempt: attemptResult(
+          {
+            ...sends,
+            assistantTexts: first ? [first, text] : [text],
+            toolMediaUrls: file ? [file] : [],
+            lastAssistantTextMessageIndex: 1,
+            answerSegments: [
+              {
+                textEnd: first ? 1 : 0,
+                messageEnd: 0,
+                finalMessageStart: 0,
+                lastAssistant: firstAssistant,
+                followingInputSends: {
+                  targets: sentAfterSecond,
+                  texts: sentAfterSecond,
+                  media: 0,
+                  sourceReplies: 0,
+                },
+              },
+            ],
+          },
+          assistant,
+        ),
+      }),
+      currentAttemptCompletedAssistant: assistant,
+    });
+    await expectBuiltPayloads({
+      ...sends,
+      payloads: payloadsWithToolMedia ?? [],
+      messageProvider: "slack",
+      originatingTo: "channel:C1",
+      expected: expected.map((answer) => ({
+        text: answer,
+        mediaUrl: undefined,
+        mediaUrls: undefined,
+      })),
     });
   });
 

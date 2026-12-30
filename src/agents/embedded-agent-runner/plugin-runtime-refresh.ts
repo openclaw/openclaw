@@ -144,6 +144,38 @@ function captureInputSends(receipts: InputDelivery) {
   };
 }
 
+export function attachInputSends(payloads: ReplyPayload[], attempt: InputDelivery) {
+  const segments = attempt.answerSegments;
+  if (!segments?.length) {
+    return;
+  }
+  const { previous, current } = splitInputSends(attempt);
+  for (const payload of payloads) {
+    const metadata = getReplyPayloadMetadata(payload);
+    if (metadata?.precedingInputSends) {
+      continue;
+    }
+    const input = metadata?.precedingInputAnswer
+      ? segments.findIndex(({ messageEnd }) => (metadata.assistantMessageIndex ?? 0) <= messageEnd)
+      : segments.length;
+    setReplyPayloadMetadata(payload, {
+      precedingInputSends: captureInputSends(previous[input] ?? current),
+      ...(attempt.toolMediaUrls?.length
+        ? {
+            carriedMediaSends: [
+              ...(metadata?.carriedMediaSends ?? []),
+              {
+                sources: attempt.toolMediaUrls,
+                messagingToolSentTargets: attempt.messagingToolSentTargets,
+                messagingToolSentMediaUrls: attempt.messagingToolSentMediaUrls,
+              },
+            ],
+          }
+        : {}),
+    });
+  }
+}
+
 function splitInputMedia(state: {
   answerSegments?: Attempt["answerSegments"];
   toolMediaUrls?: readonly string[];
