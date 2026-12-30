@@ -2,7 +2,7 @@ import fsSync, { type Dirent } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { ignoreMissingPath } from "../infra/errno.js";
-import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { openSqliteReadOnlyDatabase } from "../infra/sqlite-snapshot-source.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { agentEngineInput } from "../state/openclaw-agent-db-engine.js";
@@ -37,7 +37,7 @@ export function isLeftoverFolder(folder: string, configured: readonly string[]):
     ) {
       return false;
     }
-    using database = openNodeSqliteDatabase(pathname, { readOnly: true });
+    using database = openSqliteReadOnlyDatabase(pathname);
     const used = database
       .prepare("SELECT name FROM pragma_table_list WHERE schema = 'main'")
       .all()
@@ -71,7 +71,6 @@ function mapAgentSessionDirs(
 export function resolveAgentSessionDirsFromAgentsDirSync(
   agentsDir: string,
   includeDirName?: (dirName: string) => boolean,
-  configured: readonly string[] = [],
 ): string[] {
   let entries: Dirent[];
   try {
@@ -80,9 +79,7 @@ export function resolveAgentSessionDirsFromAgentsDirSync(
     return ignoreMissingPath(err) ?? [];
   }
 
-  return mapAgentSessionDirs(agentsDir, entries, includeDirName).filter(
-    (sessionsDir) => !isLeftoverFolder(path.dirname(sessionsDir), configured),
-  );
+  return mapAgentSessionDirs(agentsDir, entries, includeDirName);
 }
 
 export async function resolveAgentSessionDirs(stateDir: string): Promise<string[]> {

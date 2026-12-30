@@ -6,7 +6,10 @@ import {
   resolveConfiguredAgentId,
   resolveDefaultAgentId,
 } from "../../agents/agent-scope-config.js";
-import { resolveAgentSessionDirsFromAgentsDirSync } from "../../agents/session-dirs.js";
+import {
+  isLeftoverFolder,
+  resolveAgentSessionDirsFromAgentsDirSync,
+} from "../../agents/session-dirs.js";
 import {
   isValidAgentId,
   normalizeAgentId,
@@ -203,19 +206,18 @@ export function resolveAllAgentSessionStoreCandidateTargetsSync(
   params: {
     env?: NodeJS.ProcessEnv;
     registeredDatabases?: SessionStoreRegistryRead;
+    excludeLeftoverFolders?: true;
   } = {},
 ): SessionStoreTarget[] {
-  return resolveAllAgentSessionStoreTargets(
-    cfg,
-    { env: params.env, registeredDatabases: params.registeredDatabases },
-    true,
-  );
+  return resolveAllAgentSessionStoreTargets(cfg, params, {
+    excludeLeftoverFolders: params.excludeLeftoverFolders,
+  });
 }
 
 function resolveAllAgentSessionStoreTargets(
   cfg: OpenClawConfig,
   params: NonNullable<Parameters<typeof resolveAllAgentSessionStoreTargetsSync>[1]>,
-  recoveryCandidates: boolean,
+  recoveryCandidates: false | { excludeLeftoverFolders?: true },
 ): SessionStoreTarget[] {
   const env = params.env ?? process.env;
   const { configuredTargets, agentsRoots } = resolveSessionStoreDiscoveryState(cfg, {
@@ -259,14 +261,15 @@ function resolveAllAgentSessionStoreTargets(
     return validatedStorePath ? [{ ...target, storePath: validatedStorePath }] : [];
   });
   let nativeOwners: ReadonlyMap<string, string | undefined> | undefined;
-  const configured = listAgentIds(cfg);
+  const inspectLeftovers = !recoveryCandidates || recoveryCandidates.excludeLeftoverFolders;
+  const configured = inspectLeftovers ? listAgentIds(cfg) : [];
   const discoveredTargets = agentsRoots.flatMap((agentsDir) => {
     try {
       const realAgentsRoot = getRealAgentsRoot(agentsDir);
       if (!realAgentsRoot) {
         return [];
       }
-      const dirs = resolveAgentSessionDirsFromAgentsDirSync(agentsDir, undefined, configured);
+      const dirs = resolveAgentSessionDirsFromAgentsDirSync(agentsDir);
       return dirs.flatMap((sessionsDir) => {
         const discovered = toDiscoveredSessionStoreTarget(
           sessionsDir,
@@ -287,7 +290,10 @@ function resolveAllAgentSessionStoreTargets(
               agentsRoot: agentsDir,
               realAgentsRoot,
             });
-        if (!valid) {
+        if (
+          !valid ||
+          (inspectLeftovers && isLeftoverFolder(path.dirname(sessionsDir), configured))
+        ) {
           return [];
         }
         if (!recoveryCandidates) {
@@ -420,7 +426,7 @@ export function resolveAgentSessionStoreTargets(
           realAgentsRoot,
           sqliteOnly: params.sqliteOnly,
         });
-        if (validatedStorePath) {
+        if (validatedStorePath && !isLeftoverFolder(path.dirname(sessionsDir), [])) {
           targets.push({ ...target, storePath: validatedStorePath });
         }
       }

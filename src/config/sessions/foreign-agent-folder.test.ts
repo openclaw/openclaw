@@ -2,7 +2,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import { resolveAgentSessionDirsFromAgentsDirSync } from "../../agents/session-dirs.js";
 import { repairLegacySessionEntryStates } from "../../commands/doctor-session-delivery-state.js";
 import { listOrphanAgentDirs } from "../../commands/doctor-state-integrity.orphan-dirs.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
@@ -17,6 +16,7 @@ import type { OpenClawConfig } from "../types.openclaw.js";
 import { explainMovedFolder, restoreMovedFolder } from "./foreign-agent-folder.js";
 import { replaceSessionEntry } from "./session-accessor.sqlite-entry.js";
 import { runSessionStartupMigration } from "./startup-migration-runtime.js";
+import { resolveAllAgentSessionStoreTargetsSync } from "./targets.js";
 
 const note = vi.hoisted(() => vi.fn());
 vi.mock("../../../packages/terminal-core/src/note.js", async (original) => ({
@@ -251,8 +251,10 @@ it("leaves the folder alone while a process has its database open", async () => 
 });
 
 function listFolders(stateDir: string) {
-  const dirs = resolveAgentSessionDirsFromAgentsDirSync(path.join(stateDir, "agents"));
-  return dirs.map((dir) => path.basename(path.dirname(dir)));
+  return resolveAllAgentSessionStoreTargetsSync(
+    {},
+    { env: { ...process.env, OPENCLAW_STATE_DIR: stateDir } },
+  ).map(({ agentId }) => agentId);
 }
 
 it("does not list an unused folder that belongs to an agent with its own database", async () => {
