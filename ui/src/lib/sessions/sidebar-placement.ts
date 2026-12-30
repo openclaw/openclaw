@@ -32,6 +32,14 @@ export function sidebarChildren(row: {
   return [...keys];
 }
 
+export function keepsThreadOnGroupChange(row: {
+  category?: string | null;
+  sidebarParentHidden?: boolean;
+  sidebarParentKey?: string;
+}) {
+  return Boolean(row.category && (row.sidebarParentKey || row.sidebarParentHidden));
+}
+
 export function canPromoteSidebarSession(
   row: {
     key: string;

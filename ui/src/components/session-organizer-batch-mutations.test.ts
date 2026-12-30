@@ -51,7 +51,7 @@ function filingTarget(row: SidebarRecentSession) {
     expectedSidebarRoot: row.sidebarRoot === true,
     expectedSidebarParentKey: row.sidebarParentKey ?? null,
     expectedArchived: false,
-    expectedCategory: null,
+    expectedCategory: row.category ?? null,
   };
 }
 
@@ -121,6 +121,7 @@ describe("patchSessionRows", () => {
         makeRow(0, { pinnable: false, isChild: false, hasSidebarParent: false }),
         makeRow(1, { pinnable: false, isChild: true, sidebarParentKey: "agent:main:previous" }),
         makeRow(4, { pinnable: false, isChild: true, sidebarParentKey: "agent:main:other" }),
+        makeRow(6, { category: "Planning", isChild: true }),
         makeRow(2, { key: "agent:main:subagent:hidden", pinnable: false, isChild: false }),
         makeRow(3, { pinnable: true, sidebarRoot: true, isChild: false }),
         makeRow(5, { category: "Planning", isChild: true, sidebarParentKey: "agent:main:parent" }),
@@ -136,10 +137,10 @@ describe("patchSessionRows", () => {
       expect(h.request.mock.calls.map(([, params]) => params)).toEqual([
         { targets: [sessionTarget(rows[0]!)], patch: { category: "Projects" } },
         {
-          targets: rows.slice(1, 3).map(filingTarget),
+          targets: rows.slice(1, 4).map(filingTarget),
           patch: { category: "Projects", sidebarRoot: true },
         },
-        { targets: rows.slice(3).map(sessionTarget), patch: { category: "Projects" } },
+        { targets: rows.slice(4).map(sessionTarget), patch: { category: "Projects" } },
       ]);
       expect(h.publishSessionMutationError).not.toHaveBeenCalled();
     },

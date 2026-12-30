@@ -209,11 +209,17 @@ describe("sessions page new group", () => {
     await page.requestNewCategory(key);
     page.result = sessionsResult([child], 2);
     await page.onAssignCategory(key, group);
+    page.result = sessionsResult(
+      [{ ...row, category: "Planning", parentSessionKey: "agent:main:thread" }],
+      3,
+    );
+    await page.onAssignCategory(key, null);
     expect(vi.mocked(sessions.patch).mock.calls.map(([, patch]) => patch)).toEqual([
       { category: null },
       { category: group },
       { category: group },
       expect.objectContaining({ category: group, sidebarRoot: true }),
+      expect.objectContaining({ category: null, sidebarRoot: true }),
     ]);
   });
 

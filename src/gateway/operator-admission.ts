@@ -87,6 +87,7 @@ import {
 } from "./openclaw-id/tunnel-principal.js";
 import {
   GatewayOperatorAccessDeniedError,
+  resolveGatewayOperatorAccessAuthority,
   resolvePreparedGatewayOperatorAccessAuthority,
 } from "./operator-access-policy.js";
 import { matchesVerifiedIdentity } from "./operator-identity-scopes.js";
@@ -513,7 +514,7 @@ export type ChannelSenderFacts = Readonly<
   UserChannelIdentity & { authentication: "verified" | "asserted" }
 >;
 
-const isChannelOwner = (config: OpenClawConfig, sender: UserChannelIdentity) =>
+export const isChannelOwner = (config: OpenClawConfig, sender: Partial<UserChannelIdentity>) =>
   isConfiguredCommandOwner(config, { ...sender, channel: sender.channelId });
 
 export async function prepareChannelSenderAdmission(
@@ -969,19 +970,46 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
   }
 }
 
+function limitScheduledRequester(
+  profileId: string,
+  limit: readonly string[],
+  gatewayAccessGrant: AdmittedRunOperatorAuthority["gatewayAccessGrant"],
+) {
+  const scopes = limit.filter(isOperatorScope);
+  return {
+    grant: decideTurnGrant(scopes),
+    gatewayAccessGrant,
+    principal: { kind: "profile" as const, profileId },
+    ceiling: {
+      profileId,
+      scopes,
+      role: { sessions: { others: "write" as const }, agents: "*" as const, scopes },
+    },
+  };
+}
+
 export async function admitScheduledRequesterGrant(
   config: OpenClawConfig,
   agentId: string,
   requester:
-    | { kind: "channel"; requester: CronAuthenticatedChannelRequester; profileId?: string }
-    | { kind: "profile"; profileId: string },
+    | {
+        kind: "channel";
+        requester: CronAuthenticatedChannelRequester;
+        profileId?: string;
+        scopeLimit?: readonly string[];
+      }
+    | { kind: "profile"; profileId: string; scopeLimit?: readonly string[] },
   recoveryGrant?: import("../plugins/gateway-access-policy.types.js").GatewayAccessGrantRef,
+  startScope: "operator.cron" | "operator.write" | null = "operator.cron",
 ): Promise<
   | {
       grant: TurnGrant;
       gatewayAccessGrant: AdmittedRunOperatorAuthority["gatewayAccessGrant"];
+      modelPolicy?: AdmittedRunOperatorAuthority["modelPolicy"];
       principal: { kind: "profile"; profileId: string } | { kind: "channel-owner" };
       ceiling?: ScheduledRequesterCeiling;
+      rolePolicy?: AdmittedRunOperatorAuthority["rolePolicy"];
+      sandboxRequired?: true;
     }
   | undefined
 > {
@@ -993,6 +1021,13 @@ export async function admitScheduledRequesterGrant(
       const sender = { channelId: channel, accountId, senderId };
       const owner = decideChannelOwnerPrincipal(config, sender);
       if (owner) {
+        if (requester.scopeLimit) {
+          return limitScheduledRequester(
+            requester.profileId ?? owner.profileId,
+            requester.scopeLimit,
+            null,
+          );
+        }
         return {
           grant: decideTurnGrant(owner.scopes),
           gatewayAccessGrant: null,
@@ -1026,12 +1061,21 @@ export async function admitScheduledRequesterGrant(
       const { profileId } = requester;
       const current = captureResidentUserProfileAccess(profileId).readCurrentFacts();
       enforced = isOperatorRoleEnforcedFor(config, operatorRoleSubject(current));
-      if (!enforced && !recoveryGrant) {
-        return {
-          grant: decideTurnGrant(["operator.admin"]),
-          gatewayAccessGrant: null,
-          principal: { kind: "profile", profileId: current.profileId },
-        };
+      if (!enforced) {
+        const access =
+          startScope &&
+          resolveGatewayOperatorAccessAuthority(current.profileId, config, {
+            grant: recoveryGrant,
+            requireLivePolicySet: recoveryGrant !== undefined,
+          });
+        const gatewayAccessGrant = access ? access.gatewayAccessGrant : null;
+        return requester.scopeLimit
+          ? limitScheduledRequester(current.profileId, requester.scopeLimit, gatewayAccessGrant)
+          : {
+              grant: decideTurnGrant(["operator.admin"]),
+              gatewayAccessGrant,
+              principal: { kind: "profile", profileId: current.profileId },
+            };
       }
       facts = {
         kind: "person",
@@ -1044,11 +1088,24 @@ export async function admitScheduledRequesterGrant(
       await prepareOperatorAdmission(facts, { getRuntimeConfig: () => config }),
     );
     admitted.release();
-    const { grant, scopes, profileId, gatewayAccessGrant } = admitted.authority;
+    if (
+      startScope &&
+      admitted.authority.rolePolicy &&
+      !operatorScopeSatisfied(startScope, admitted.authority.scopes)
+    ) {
+      throw new OperatorRefusalError("role-denies", { action: "run this automation" });
+    }
+    const { profileId, gatewayAccessGrant } = admitted.authority;
+    const limit = requester.scopeLimit ?? admitted.authority.scopes;
+    const scopes = intersectOperatorScopes(admitted.authority.scopes, limit);
+    const grant = decideTurnGrant(scopes);
     const access = {
       grant,
       gatewayAccessGrant,
+      modelPolicy: admitted.authority.modelPolicy,
       principal: { kind: "profile" as const, profileId },
+      rolePolicy: admitted.authority.rolePolicy,
+      ...(admitted.authority.rolePolicy?.sandboxRequired ? { sandboxRequired: true as const } : {}),
     };
     const policy = admitted.authority.readCurrentRoleFacts?.().policy;
     if (grant.owner) {
@@ -1057,7 +1114,7 @@ export async function admitScheduledRequesterGrant(
     const role = {
       sessions: policy?.sessions ?? { others: "write" as const },
       agents: "*" as const,
-      scopes: policy?.scopes ?? scopes.filter(isOperatorScope),
+      scopes: intersectOperatorScopes(policy?.scopes ?? scopes, limit).filter(isOperatorScope),
     };
     return { ...access, ceiling: { profileId, scopes, role } };
   } catch (error) {
@@ -1069,4 +1126,40 @@ export async function admitScheduledRequesterGrant(
     }
     return undefined;
   }
+}
+
+export async function admitScheduledHostRequester(params: {
+  config: OpenClawConfig;
+  agentId: string | undefined;
+  requester: Parameters<typeof admitScheduledRequesterGrant>[2];
+  sandboxed?: boolean;
+  requireOwner?: boolean;
+  assertCurrent: () => void;
+}) {
+  const action = "run this automation";
+  if (!params.agentId) {
+    throw new OperatorRefusalError("agent-not-in-role", { action });
+  }
+  const admission = await admitScheduledRequesterGrant(
+    params.config,
+    params.agentId,
+    params.requester,
+  );
+  params.assertCurrent();
+  if (!admission) {
+    throw new OperatorRefusalError("requester-access-ended", { action });
+  }
+  const scopes = admission.ceiling?.scopes ?? ["operator.admin"];
+  if (!operatorScopeSatisfied("operator.write", scopes)) {
+    throw new OperatorRefusalError("role-denies", { action });
+  }
+  if (admission.sandboxRequired && !params.sandboxed) {
+    throw new OperatorRefusalError("automation-host-sandbox-required", { action });
+  }
+  if (params.requireOwner && !scopes.includes("operator.admin")) {
+    throw new OperatorRefusalError("requester-access-ended", { action });
+  }
+  const profileId =
+    admission.principal.kind === "profile" ? admission.principal.profileId : undefined;
+  return { ...admission, scopes, profileId };
 }

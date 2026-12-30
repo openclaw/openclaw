@@ -11,7 +11,10 @@ import { resolveSessionRenamePatch } from "../lib/session-rename.ts";
 import { expectedSessionPlacement } from "../lib/sessions/placement-guards.ts";
 import { sessionDeleteConfirmationMessage } from "../lib/sessions/session-delete-confirmation.ts";
 import { resolveUiSessionRowAgentId } from "../lib/sessions/session-key.ts";
-import { canPromoteSidebarSession } from "../lib/sessions/sidebar-placement.ts";
+import {
+  canPromoteSidebarSession,
+  keepsThreadOnGroupChange,
+} from "../lib/sessions/sidebar-placement.ts";
 import {
   formatPreservedWorktreeConfirmation,
   formatPreservedWorktreesNotice,
@@ -211,7 +214,7 @@ async function acknowledgeUnreadHiddenRuns(
 }
 
 function leavesThreadOnGroupChange(session: SessionActionRow) {
-  return !session.category && canPromoteSidebarSession(session);
+  return !keepsThreadOnGroupChange(session) && canPromoteSidebarSession(session);
 }
 
 function groupAssignment(session: SessionActionRow, category: string | null) {

@@ -241,7 +241,7 @@ matching release. See [Downgrade](/install/updating#downgrade).
 
 A newer OpenClaw build wrote your databases, and the running build is older. The
 error names the refusing install (version, commit, and install root), the schema it
-supports, and the schema it found.
+supports, and the schema it found. Other commands and nodes can refuse for the same reason.
 
 Go by the install root, not the version string: two installs can report the same
 version and support different schemas. Check `npm view openclaw dist-tags` before you
@@ -253,6 +253,19 @@ Do one of these:
 - Open the database with a build that supports its schema.
 - Point the older build at a separate `OPENCLAW_STATE_DIR`.
 - Restore the backup that matches the older build.
+
+To replace the refusing install with a version that supports the schema:
+
+1. If a node runs from this install, stop it: run `openclaw node stop`, or stop it in its terminal.
+2. Install that version:
+   - **A Gateway runs from the same install root:** follow the [manual procedure](/install/updating/update-methods#alternative-manual-npm-pnpm-or-bun) with that version. It stops the Gateway before the files change. If a Linux system service runs that Gateway, ask its administrator to do this and restart the existing service, and skip `openclaw gateway install --force`, which installs a user service.
+   - **No Gateway uses this install:** run only the install command for your package manager from that page, with that version. A Gateway with its own install keeps running.
+
+   Right after the install command, run `openclaw --version`. If it does not show the new version, `PATH` finds another install. Use the full path of the updated `openclaw` for every later command, including the rest of the manual procedure.
+
+3. For a node service, run `openclaw node install --force`, which also starts the node. Use the same profile, `OPENCLAW_HOME`, `OPENCLAW_STATE_DIR`, and `OPENCLAW_CONFIG_PATH` as before. If you installed it with `--auth-from-env`, set the same credentials and add that flag again. For a node in a terminal, run `openclaw node run` again. Repeat other options such as `--session-host`, but leave out pairing codes and join links: the pairing is saved.
+
+For a node service added with `npx`, use [its own command](/install/updating/automatic-updates#update-a-node-by-hand) with that version instead.
 
 `doctor --fix` cannot repair a newer schema. Do not edit the database to silence the
 error. On macOS, the message can end with a `Run: ... doctor --fix` command for the

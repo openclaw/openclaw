@@ -5,6 +5,7 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { collectKnownSessionGroups } from "../../lib/sessions/grouping.ts";
 import type { SessionPatch } from "../../lib/sessions/patch.ts";
 import { expectedSessionPlacement } from "../../lib/sessions/placement-guards.ts";
+import { keepsThreadOnGroupChange } from "../../lib/sessions/sidebar-placement.ts";
 import type { SessionsPageMutationResult } from "./mutation-runner.ts";
 import type { createSessionsDialog } from "./page-dialog.ts";
 import type { SessionsPageRequestScope } from "./request-scope.ts";
@@ -63,7 +64,7 @@ export function createSessionGroups(host: {
   ): SessionPatch {
     return {
       category,
-      ...(!session.category && isSidebarSessionChild(session, scope.context)
+      ...(!keepsThreadOnGroupChange(session) && isSidebarSessionChild(session, scope.context)
         ? { ...expectedSessionPlacement(session), sidebarRoot: true }
         : {}),
     };

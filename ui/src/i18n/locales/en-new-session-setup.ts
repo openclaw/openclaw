@@ -215,6 +215,7 @@ const enNewSessionSetup = {
     concurrentSessionsValue: "{used} of {total} session slots in use",
     autoDeviceChoose: "Any available device",
     manageCloudWorkers: "Manage cloud workers",
+    suggestedBackends: "Available to set up",
     persistentEnvironmentHint: "Reusable device",
     disposableEnvironmentHint: "Disposable device",
     sessionHostingAction: "Session hosting is disabled. Run these commands on the paired device:",
@@ -227,6 +228,9 @@ const enNewSessionSetup = {
     updateWaiting: "Waiting for active work on this device to finish…",
     updateRestarting: "Restarting into {version}…",
     updateFailed: "Update failed: {reason}",
+    updateInvestigate: "Investigate in a chat",
+    updateInvestigatePrompt:
+      "Updating {device} (node {nodeId}) to OpenClaw {version} failed. The device reported:\n\n> {reason}\n\nFind out why, fix it, and update the device. Check first that nothing is running on it, and tell me when it is connected again.",
     updateDone: "Updated to {version}",
     reconnectAction: "Installed with npx, running in a terminal, or using the OpenClaw app?",
     runsOnGateway: "Runs on this computer",

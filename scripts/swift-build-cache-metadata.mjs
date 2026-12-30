@@ -2,9 +2,10 @@ import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
+import { constants as osConstants, tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { getSystemErrorName } from "node:util";
 
 const profiles = {
   macos: {
@@ -57,6 +58,7 @@ const profiles = {
 const metadataName = Buffer.from("ci-input-metadata.json");
 const maxMetadataBytes = 16 * 1024 * 1024;
 const { O_RDONLY, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK, O_CREAT, O_EXCL, O_WRONLY } = fs.constants;
+const { EACCES, ENOENT, ENOTDIR } = osConstants.errno;
 const directoryFlags = O_RDONLY | O_DIRECTORY;
 const inputFlags = O_RDONLY | O_NONBLOCK;
 
@@ -88,6 +90,10 @@ function withFd(fd, callback) {
   } finally {
     fs.closeSync(fd);
   }
+}
+
+function isMissingPath(error) {
+  return error.errno === -ENOENT || error.errno === -ENOTDIR;
 }
 
 function openRelative(posix, root, relative, flags) {
@@ -134,7 +140,7 @@ function visitInputs(posix, root, profile, visit) {
     try {
       names = posix.readDirectory(directory);
     } catch (error) {
-      if (error.code !== "EACCES") {
+      if (error.errno !== -EACCES) {
         throw error;
       }
       return;
@@ -144,7 +150,7 @@ function visitInputs(posix, root, profile, visit) {
       try {
         fd = posix.openAt(directory, name, inputFlags);
       } catch (error) {
-        if (!error.code) {
+        if (!error.errno) {
           throw error;
         }
         continue;
@@ -165,7 +171,7 @@ function visitInputs(posix, root, profile, visit) {
     try {
       fd = openRelative(posix, root, tree, directoryFlags);
     } catch (error) {
-      if (error.code !== "ENOENT" && error.code !== "ENOTDIR") {
+      if (!isMissingPath(error)) {
         throw error;
       }
       continue;
@@ -177,7 +183,7 @@ function visitInputs(posix, root, profile, visit) {
     try {
       fd = openRelative(posix, root, relative, inputFlags);
     } catch (error) {
-      if (!error.code) {
+      if (!error.errno) {
         throw error;
       }
       continue;
@@ -230,7 +236,12 @@ function readMetadata(posix, directory) {
       return null;
     });
   } catch (error) {
-    if (!error.code && !(error instanceof SyntaxError) && !(error instanceof RangeError)) {
+    if (
+      !error.errno &&
+      !error.code &&
+      !(error instanceof SyntaxError) &&
+      !(error instanceof RangeError)
+    ) {
       throw error;
     }
     return null;
@@ -351,7 +362,7 @@ function run() {
     try {
       directory = openRelative(posix, root, profile.cache, directoryFlags);
     } catch (error) {
-      if (mode !== "restore" || (error.code !== "ENOENT" && error.code !== "ENOTDIR")) {
+      if (mode !== "restore" || !isMissingPath(error)) {
         throw error;
       }
       console.log("[swift-build-cache] restore: no build-cache metadata");
@@ -364,6 +375,9 @@ function run() {
 try {
   run();
 } catch (error) {
+  if (error.errno < 0 && !error.code) {
+    error.code = getSystemErrorName(error.errno);
+  }
   console.error(error);
   console.error("[swift-build-cache] FAILED (exit 1)");
   process.exitCode = 1;

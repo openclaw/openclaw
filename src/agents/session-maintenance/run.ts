@@ -442,6 +442,7 @@ export function scheduleSessionMaintenance(
                                 return;
                               }
                               const { outcome } = await memory.runMemoryFlushIfNeeded({
+                                backgroundMaintenance: true,
                                 cfg: prepared.cfg,
                                 followupRun,
                                 promptForEstimate: "",

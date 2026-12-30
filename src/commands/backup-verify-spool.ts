@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { createGunzip } from "node:zlib";
 import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
 import * as tar from "tar/raw";
 import { normalizeArchivePath } from "../infra/backup-archive-path-policy.js";
@@ -320,9 +321,23 @@ type ArchiveEntry = NormalizedArchiveEntry & {
   linkpath?: string;
 };
 
+// Local creation always emits gzip. Limit the compressed input held while each
+// inflated chunk is written to disk. Keep tar's original read boundaries for
+// existing archives because its decompression ratio check is incremental.
+const createdArchiveReadOptions = {
+  maxReadSize: 2 * 1024 * 1024,
+  codecs: [
+    {
+      ...tar.gzip,
+      decompress: () => tar.codecStream(createGunzip({ chunkSize: 512 * 1024 })),
+    },
+  ],
+};
+
 export async function listBackupArchiveEntries(
   archivePath: string,
   consumeEntry?: (entry: tar.ReadEntry, normalized: string) => Promise<void>,
+  origin: "existing" | "created" = "existing",
 ) {
   const entries: ArchiveEntry[] = [];
   let invalidReason: string | undefined;
@@ -331,6 +346,7 @@ export async function listBackupArchiveEntries(
   let consumeError: Error | undefined;
   await tar.list({
     file: archivePath,
+    ...(origin === "created" ? createdArchiveReadOptions : {}),
     maxDecompressionRatio: BACKUP_MAX_DECOMPRESSION_RATIO,
     onwarn: (code, message) => {
       if (code === "TAR_BAD_ARCHIVE" || code === "TAR_ENTRY_INVALID") {
