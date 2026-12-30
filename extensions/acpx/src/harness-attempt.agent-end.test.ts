@@ -2764,25 +2764,21 @@ describe("runAcpHarnessAttempt native permission requests", () => {
         name: "acknowledges a heartbeat",
         after: ["HEARTBEAT_OK"],
         noted: true,
-        reply: "HEARTBEAT_OK",
       },
       {
         name: "acknowledges a heartbeat in parts",
         after: ["HEART", "BEAT_OK"],
         noted: true,
-        reply: "HEARTBEAT_OK",
       },
       {
         name: "acknowledges a heartbeat in bold",
         after: ["**HEARTBEAT_OK**"],
         noted: true,
-        reply: "**HEARTBEAT_OK**",
       },
       {
         name: "acknowledges a bold heartbeat in parts",
         after: ["**HEART", "BEAT_OK**"],
         noted: true,
-        reply: "**HEARTBEAT_OK**",
       },
       {
         name: "answers by repeating its opening words",
@@ -2796,7 +2792,6 @@ describe("runAcpHarnessAttempt native permission requests", () => {
         name: "acknowledges a heartbeat twice",
         after: ["HEARTBEAT_OK\nHEARTBEAT_OK"],
         noted: true,
-        reply: "HEARTBEAT_OK\nHEARTBEAT_OK",
       },
       {
         name: "acknowledges a heartbeat in the same reply",
@@ -2844,7 +2839,6 @@ describe("runAcpHarnessAttempt native permission requests", () => {
         name: "acknowledges a heartbeat in HTML",
         after: ["<b>HEARTBEAT_OK</b>"],
         noted: true,
-        reply: "<b>HEARTBEAT_OK</b>",
       },
       {
         name: "completes a silent line across the denial and then answers",

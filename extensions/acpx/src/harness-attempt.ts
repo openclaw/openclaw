@@ -109,6 +109,8 @@ type ActiveRunInjection = NonNullable<
 
 const ACP_TOOL_NARRATION =
   'Before each tool batch, tell the user in one short sentence what you are doing next (e.g. "Checking the config first.").';
+const HEARTBEAT_EDGE_ACKS =
+  /^(?:[*`~_]*HEARTBEAT_OK[*`~_]*\s*)+|(?:\s*[*`~_]*HEARTBEAT_OK[*`~_]*)+$/gu;
 
 // Gemini-based ACP agents sometimes close their silent reply with Liquid tags
 // ("NO_REPLY{% endraw %}"). Read that line as the plain token; core rules do the rest.
@@ -703,10 +705,17 @@ export async function runAcpHarnessAttempt(params: {
   let lastCommentaryItemId: string | undefined;
   let requestTextStart = 0;
   let antigravity = false;
-  const hasVisibleAnswer = (value: string) => {
-    const visible = sanitizeAssistantVisibleText(value).trim();
-    return Boolean(visible) && !isSilentReplyText(visible);
+  const answerText = (value: string) => {
+    const visible = sanitizeAssistantVisibleText(
+      antigravity ? stripAgyCompletionMarker(value) : value,
+    )
+      .replace(/<[^>]*>|&nbsp;/gu, " ")
+      .trim()
+      .replace(HEARTBEAT_EDGE_ACKS, "")
+      .trim();
+    return isSilentReplyText(visible) ? "" : visible;
   };
+  const hasVisibleAnswer = (value: string) => Boolean(answerText(value));
   const joinedText = () => {
     if (!text) {
       return plainSilentLine(segmentText);
@@ -1761,7 +1770,9 @@ export async function runAcpHarnessAttempt(params: {
     const publishText = async (next: string) => {
       let replace = false;
       if (pendingNewAssistantStream) {
-        if (!next || (denied && !hasVisibleAnswer(next))) {
+        const heartbeatStart =
+          denied && "HEARTBEAT_OK".startsWith(answerText(next).replace(/^[*`~_]+/u, ""));
+        if (!next || heartbeatStart) {
           return;
         }
         await drainPartialReply();
