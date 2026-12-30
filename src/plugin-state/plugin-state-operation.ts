@@ -45,12 +45,15 @@ export async function patchCorePluginStateEntries<T extends object>(
   keys: readonly string[],
   fields: Partial<T>,
   assertCurrent: () => void,
-  moveTo?: Pick<PluginStateKeyedStore<T>, "lookup" | "entries">,
+  move?: { to: Pick<PluginStateKeyedStore<T>, "lookup" | "entries">; deleteKeys: string[] },
 ): Promise<void> {
-  const stores = moveTo ? [store, moveTo] : [store];
-  const operation = preparePluginStateOperation(store, stores, () => ({ deleteKeys: [] }), {
-    assertCurrent,
-  });
+  const stores = move ? [store, move.to] : [store];
+  const operation = preparePluginStateOperation(
+    store,
+    stores,
+    () => ({ deleteKeys: move?.deleteKeys ?? [] }),
+    { assertCurrent },
+  );
   await operation.execute(
     { type: "patchEntries", input: { keys, fields } },
     { writeStores: stores.map((_, index) => index) },

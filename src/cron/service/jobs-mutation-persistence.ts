@@ -311,16 +311,19 @@ export async function persistUpdatedJob(params: {
   if (discardAll || (!wasEnabled && pending)) {
     await discardCommittedJobNotices(state, committedJob.id, "live");
   } else if (touchesReceiver && wasEnabled) {
-    if (edit.trigger && committedJob.trigger) {
-      await moveDeferredNotices(state, previousJob);
-    }
+    const addsCondition = edit.trigger && committedJob.trigger;
     if (
       isTimeScheduledJob(previousJob) &&
-      (!isDeepStrictEqual(previousJob.schedule, committedJob.schedule) ||
+      ((addsCondition &&
+        [edit.schedule, edit.pacing, edit.activeHours].some((value) => value !== undefined)) ||
+        !isDeepStrictEqual(previousJob.schedule, committedJob.schedule) ||
         !isDeepStrictEqual(previousJob.pacing, committedJob.pacing) ||
         !isDeepStrictEqual(previousJob.activeHours, committedJob.activeHours))
     ) {
       await rescheduleDeferredNotices(state, committedJob, previousJob);
+    }
+    if (addsCondition) {
+      await moveDeferredNotices(state, previousJob);
     }
   }
   return committedJob;

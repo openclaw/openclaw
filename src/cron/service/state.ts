@@ -108,13 +108,6 @@ export type CronIdleAdmissionWait = (
 ) => Promise<void>;
 export type CronIdleAdmissionSource = { signal: AbortSignal; assertCurrent: () => void };
 
-type DeferredNoticeCoalescing = {
-  revision: string;
-  hookAction?: DeferredHookAction;
-  assertCurrent: () => void;
-  onOutcome: (outcome: "queued" | "coalesced") => void;
-};
-
 export type DeferredNoticePickup =
   | number
   | {
@@ -204,7 +197,12 @@ export type CronServiceDeps = {
     expectedTarget: SessionEventTarget | undefined,
     assertCurrent: () => void,
     notBeforeRunAtMs: number,
-    coalescing?: DeferredNoticeCoalescing,
+    coalescing?: {
+      revision: string;
+      hookAction?: DeferredHookAction;
+      assertCurrent: () => void;
+      onOutcome: (outcome: "queued" | "coalesced") => void;
+    },
     createIfMissing?: true,
   ) => void | Promise<void>;
   restoreDeferredSessionEvents?: (
@@ -225,9 +223,10 @@ export type CronServiceDeps = {
   ) => Promise<void>;
   moveDeferredSessionEvents?: (
     from: CronStoredJob,
-    to: CronJob,
-    notBeforeRunAtMs: number,
-    coalescing: DeferredNoticeCoalescing,
+    findReceiver: (target: {
+      agentId: string;
+      sessionKey: string;
+    }) => { job: CronJob; notBeforeRunAtMs: number; revision: string } | undefined,
   ) => Promise<void>;
   planDeferredSessionEventEdit?: (
     job: CronStoredJob,

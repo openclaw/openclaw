@@ -321,7 +321,6 @@ export function executePluginStateCommand(
                     tx.delete(0, key);
                   }
                 }
-                return;
               }
               for (const key of operationInput.deleteKeys) {
                 for (const index of operationInput.writeStores) {

@@ -260,8 +260,10 @@ it("moves the oldest webhooks that fit a one-shot reminder", async () => {
     await sendWebhook(cron, "Oldest");
     await cron.update(first.id, { trigger: falseCondition });
     resetSystemEventsForTest();
-    const reminder = await occurrenceNotices(oneShot, oneShot.state.nextRunAtMs!);
-    expect(reminder.toSorted()).toEqual(["Oldest", larger]);
+    expect(await occurrenceNotices(oneShot, oneShot.state.nextRunAtMs!)).toEqual([
+      "Oldest",
+      larger,
+    ]);
     const original = await cron.update(first.id, { trigger: null });
     expect(await occurrenceNotices(original, original.state.nextRunAtMs!)).toEqual([
       large,
@@ -332,6 +334,7 @@ it("delivers a moved webhook at the check a running reminder schedules", async (
       first.state.nextRunAtMs!,
       {
         revision: resolveCronJobConfigRevision(first),
+        hookAction: "wake",
         assertCurrent() {},
         onOutcome() {},
       },
@@ -492,31 +495,289 @@ it("moves a waiting webhook when a failed condition edit is repeated", async () 
     expect(await sendWebhook(cron)).toMatchObject({ eventOutcome: "queued" });
     await cron.update(first.id, { trigger: falseCondition });
     resetSystemEventsForTest();
-    const delivered = await occurrenceNotices(later, later.state.nextRunAtMs!);
-    expect(delivered.toSorted()).toEqual(["Bring the umbrella", "Parcel arrived"]);
+    expect(await occurrenceNotices(later, later.state.nextRunAtMs!)).toEqual([
+      "Parcel arrived",
+      "Bring the umbrella",
+    ]);
+  } finally {
+    cron.stop();
+  }
+});
+
+it("keeps notices saved without a hook type on their automation", async () => {
+  const cron = openConditionEditService();
+  try {
+    const later = await cron.add(
+      cronTestInput({ ...receiver, schedule: { kind: "every", everyMs: 120_000 } }),
+    );
+    await sendWebhook(cron, "Job finished");
+    const first = await cron.add(cronTestInput(receiver));
+    await sendWebhook(cron, "Job finished");
+    const store = noticeStore(first.id);
+    for (const { key, value } of await store.entries()) {
+      const { wake: _wake, ...untyped } = value;
+      await store.register(key, untyped);
+    }
+    resetSystemEventsForTest();
+    const edited = await cron.update(first.id, { trigger: { script: "return { fire: true };" } });
+    expect(await occurrenceNotices(later, later.state.nextRunAtMs!)).toEqual(["Job finished"]);
+    resetSystemEventsForTest();
+    expect(await occurrenceNotices(edited, first.state.nextRunAtMs!)).toEqual(["Job finished"]);
+  } finally {
+    cron.stop();
+  }
+});
+
+it("counts older unread webhooks before filling a one-shot retry", async () => {
+  const cron = openConditionEditService();
+  const [unread, waiting] = ["a".repeat(1200), "b".repeat(1200)];
+  try {
+    const oneShot = await cron.add(
+      cronTestInput({
+        ...receiver,
+        schedule: { kind: "at", at: new Date(conditionEditStart + 45_000).toISOString() },
+      }),
+    );
+    await sendWebhook(cron, unread);
+    const first = await cron.add(
+      cronTestInput({ ...receiver, schedule: { kind: "every", everyMs: 30_000 } }),
+    );
+    await sendWebhook(cron, waiting);
+    const retryAtMs = conditionEditStart + 90_000;
+    await cron.update(oneShot.id, { state: { nextRunAtMs: retryAtMs } });
+    await cron.update(first.id, { trigger: falseCondition });
+    resetSystemEventsForTest();
+    expect(await occurrenceNotices(oneShot, retryAtMs)).toEqual([unread]);
+    const original = await cron.update(first.id, { trigger: null });
+    expect(await occurrenceNotices(original, retryAtMs)).toEqual([waiting]);
+  } finally {
+    cron.stop();
+  }
+});
+
+it.each([
+  { failing: "retiming", operation: "comparePluginStateUpdateInWorker" },
+  { failing: "moving", operation: "executePluginStateOperationInWorker" },
+] as const)(
+  "keeps the new time for an agent completion when $failing fails",
+  async ({ operation }) => {
+    const cron = openConditionEditService();
+    const patch = {
+      schedule: { kind: "every", everyMs: 60_000 },
+      trigger: { script: "return { fire: true };" },
+    } as const;
+    try {
+      const first = await cron.add(
+        cronTestInput({ ...receiver, schedule: { kind: "every", everyMs: 1_800_000 } }),
+      );
+      await sendWebhook(cron);
+      await cron.deferHookWake({
+        hookAction: "agent",
+        agentId: "main",
+        text: "Job finished",
+        expectedTarget: await captureSessionEventTargetForHost("main", SESSION),
+        commitGuard: () => {},
+      });
+      await cron.add(cronTestInput({ ...receiver, schedule: { kind: "every", everyMs: 120_000 } }));
+      {
+        using _ = vi
+          .spyOn(pluginStateWorker, operation)
+          .mockRejectedValueOnce(new Error("Notice inbox unavailable"));
+        await expect(cron.update(first.id, patch)).rejects.toThrow("Notice inbox unavailable");
+      }
+      const edited = await cron.update(first.id, patch);
+      resetSystemEventsForTest();
+      expect(await occurrenceNotices(edited, conditionEditStart + 70_000)).toEqual([
+        "Job finished",
+      ]);
+    } finally {
+      cron.stop();
+    }
+  },
+);
+
+it("delivers a moved webhook once when the reply to the move is lost", async () => {
+  const adapter = gateway();
+  let now = conditionEditStart;
+  const cron = new CronService(noticeDeps(adapter, { nowMs: () => now++ }));
+  try {
+    const first = await cron.add(cronTestInput(receiver));
+    const later = await cron.add(
+      cronTestInput({ ...receiver, schedule: { kind: "every", everyMs: 120_000 } }),
+    );
+    await sendWebhook(cron);
+    const patch = { trigger: { script: "return { fire: true };" } };
+    {
+      const execute = pluginStateWorker.executePluginStateOperationInWorker;
+      using _ = vi
+        .spyOn(pluginStateWorker, "executePluginStateOperationInWorker")
+        .mockImplementationOnce(async (...args) => {
+          await execute(...args);
+          throw new SqliteWorkerError("Synthetic lost move reply", "outcome-unknown");
+        });
+      await expect(cron.update(first.id, patch)).rejects.toThrow("Synthetic lost move reply");
+    }
+    const edited = await cron.update(first.id, patch);
+    const slot = later.state.nextRunAtMs!;
+    expect(await occurrenceNotices(edited, slot - 1, true, adapter)).toEqual([]);
+    expect(await occurrenceNotices(later, slot, true, adapter)).toEqual(["Parcel arrived"]);
+  } finally {
+    cron.stop();
+  }
+});
+
+it.each(["none", "older", "newer"])(
+  "keeps webhooks that were accepted separately (copy at the receiver: %s)",
+  async (copy) => {
+    const cron = openConditionEditService();
+    const addLater = async (everyMs: number) =>
+      cron.add(cronTestInput({ ...receiver, schedule: { kind: "every", everyMs } }));
+    try {
+      let later = await addLater(120_000);
+      if (copy === "older") {
+        await sendWebhook(cron);
+      }
+      const first = await cron.add(cronTestInput(receiver));
+      await sendWebhook(cron);
+      await cron.update(first.id, { name: "Renamed" });
+      expect(await sendWebhook(cron)).toMatchObject({ eventOutcome: "queued" });
+      if (copy === "newer") {
+        later = await addLater(45_000);
+        await sendWebhook(cron);
+      }
+      await cron.update(first.id, { trigger: falseCondition });
+      resetSystemEventsForTest();
+      expect(await occurrenceNotices(later, later.state.nextRunAtMs!)).toEqual([
+        "Parcel arrived",
+        "Parcel arrived",
+      ]);
+    } finally {
+      cron.stop();
+    }
+  },
+);
+
+it("matches each repeated webhook once when both automations hold two", async () => {
+  const cron = openConditionEditService();
+  const addWithTwo = async (everyMs: number) => {
+    const job = await cron.add(
+      cronTestInput({ ...receiver, schedule: { kind: "every", everyMs } }),
+    );
+    await sendWebhook(cron);
+    await cron.update(job.id, { name: "Renamed" });
+    expect(await sendWebhook(cron)).toMatchObject({ eventOutcome: "queued" });
+    return job;
+  };
+  try {
+    const first = await addWithTwo(60_000);
+    const later = await cron.add(
+      cronTestInput({ ...receiver, schedule: { kind: "every", everyMs: 120_000 } }),
+    );
+    await cron.update(first.id, { trigger: falseCondition });
+    const second = await addWithTwo(45_000);
+    await cron.update(second.id, { trigger: falseCondition });
+    resetSystemEventsForTest();
+    expect(await occurrenceNotices(later, later.state.nextRunAtMs!)).toEqual([
+      "Parcel arrived",
+      "Parcel arrived",
+    ]);
+  } finally {
+    cron.stop();
+  }
+});
+
+it("matches a repeated webhook after a one-shot reminder is full", async () => {
+  const cron = openConditionEditService();
+  const [waiting, pending] = ["a".repeat(1200), "b".repeat(1200)];
+  try {
+    const first = await cron.add(cronTestInput(receiver));
+    await sendWebhook(cron, waiting);
+    await sendWebhook(cron);
+    {
+      using _ = vi
+        .spyOn(pluginStateWorker, "executePluginStateOperationInWorker")
+        .mockRejectedValueOnce(new Error("Notice inbox unavailable"));
+      await cron.add(cronTestInput({ ...receiver, schedule: { kind: "every", everyMs: 900_000 } }));
+      await expect(cron.update(first.id, { trigger: falseCondition })).rejects.toThrow(
+        "Notice inbox unavailable",
+      );
+    }
+    const oneShot = await cron.add(
+      cronTestInput({
+        ...receiver,
+        schedule: { kind: "at", at: new Date(conditionEditStart + 120_000).toISOString() },
+      }),
+    );
+    await sendWebhook(cron, pending);
+    await sendWebhook(cron);
+    await cron.update(first.id, { trigger: falseCondition });
+    resetSystemEventsForTest();
+    expect(await occurrenceNotices(oneShot, oneShot.state.nextRunAtMs!)).toEqual([
+      "Parcel arrived",
+      pending,
+    ]);
+    const original = await cron.update(first.id, { trigger: null });
+    expect(await occurrenceNotices(original, oneShot.state.nextRunAtMs!)).toEqual([waiting]);
+  } finally {
+    cron.stop();
+  }
+});
+
+it("adds a condition to an idle automation whose agent is unavailable", async () => {
+  const cron = openConditionEditService();
+  try {
+    const first = await cron.add(
+      cronTestInput({ agentId: "other", sessionTarget: "session:agent:other:main" }),
+    );
+    await expect(cron.update(first.id, { trigger: falseCondition })).resolves.toMatchObject({
+      trigger: falseCondition,
+    });
+  } finally {
+    cron.stop();
+  }
+});
+
+it("moves only as many webhooks as one conversation can queue", async () => {
+  const cron = openConditionEditService();
+  const texts = Array.from({ length: 24 }, (_, index) => `Parcel ${index + 10}`);
+  try {
+    const first = await cron.add(cronTestInput(receiver));
+    for (const text of texts.slice(0, 12)) {
+      await sendWebhook(cron, text);
+    }
+    resetSystemEventsForTest();
+    const later = await cron.add(
+      cronTestInput({ ...receiver, schedule: { kind: "every", everyMs: 45_000 } }),
+    );
+    for (const text of texts.slice(12)) {
+      await sendWebhook(cron, text);
+    }
+    await cron.update(first.id, { trigger: falseCondition });
+    resetSystemEventsForTest();
+    expect(await occurrenceNotices(later, later.state.nextRunAtMs!)).toEqual([
+      ...texts.slice(0, 8),
+      ...texts.slice(12),
+    ]);
+    resetSystemEventsForTest();
+    const original = await cron.update(first.id, { trigger: null });
+    expect(await occurrenceNotices(original, later.state.nextRunAtMs! + 60_000)).toEqual(
+      texts.slice(8, 12),
+    );
   } finally {
     cron.stop();
   }
 });
 
 it("adds a condition while another agent's automations are unavailable", async () => {
-  const adapter = gateway();
-  let now = conditionEditStart;
-  const deps = noticeDeps(adapter, { nowMs: () => now++ });
-  const cron = new CronService(deps);
+  const cron = openConditionEditService();
   try {
     const first = await cron.add(cronTestInput(receiver));
     const later = await cron.add(
       cronTestInput({ ...receiver, schedule: { kind: "every", everyMs: 120_000 } }),
     );
     await cron.add(cronTestInput({ agentId: "other", sessionTarget: "session:agent:other:main" }));
+    await cron.add(cronTestInput({ sessionTarget: "session:agent:other:main" }));
     await sendWebhook(cron);
-    deps.resolveSessionEventTarget = (target) => {
-      if (target?.agentId === "other") {
-        throw new Error("Agent database is unavailable");
-      }
-      return adapter.resolveCronTarget(target);
-    };
     await cron.update(first.id, { trigger: falseCondition });
     resetSystemEventsForTest();
     expect(await occurrenceNotices(later, later.state.nextRunAtMs!)).toEqual(["Parcel arrived"]);
