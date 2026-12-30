@@ -163,7 +163,8 @@ export class VisitorWelcome {
         : { status: "pending", retryAfterMs: RETRY_AFTER_MS };
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
-      this.logger.warn(`visitor-access: welcome setup failed: ${detail}`);
+      const warning = error instanceof GuestRoleError ? error.diagnostic : detail;
+      this.logger.warn(`visitor-access: welcome setup failed: ${warning}`);
       if (reservation) {
         const recordedFailure = await advance(reservation, {
           state: "failed",
@@ -195,21 +196,28 @@ function agentFromKey(sessionKey: string): string {
   return agentId;
 }
 
+class GuestRoleError extends VisitorAccessError {
+  constructor(readonly diagnostic: string) {
+    super(
+      "Guest access is not configured correctly. Ask your Gateway administrator to check the guest role.",
+    );
+  }
+}
+
 function guestRole(config: OpenClawConfig) {
-  const roles = config.gateway?.roles;
   try {
-    const role = roles?.definitions[resolveVisitorRole(config)];
+    const name = resolveVisitorRole(config);
+    const role = config.gateway?.roles?.definitions[name];
     if (role) {
       return role;
     }
   } catch (error) {
-    if (!(error instanceof VisitorAccessError)) {
-      throw error;
+    if (error instanceof VisitorAccessError) {
+      throw new GuestRoleError(error.message);
     }
+    throw error;
   }
-  throw new VisitorAccessError(
-    "Guest access is not configured correctly. Ask your Gateway administrator to check the guest role.",
-  );
+  throw new GuestRoleError("The guest role is not configured.");
 }
 
 function chooseGuestAgent(config: OpenClawConfig): string {

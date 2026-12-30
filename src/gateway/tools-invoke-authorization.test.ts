@@ -185,6 +185,37 @@ it.each(["list", "get", "runs"])(
   },
 );
 
+it("validates HTTP argument objects after authentication and preserves omitted defaults", async () => {
+  await withToolsInvokeTestState({ label: "http-tool-arguments" }, async () => {
+    runtime.authorize.mockResolvedValueOnce({ ok: false, reason: "token_mismatch" });
+    const unauthorized = await postToolsInvoke({ tool: "plugin_doctor", args: [] });
+    expect(unauthorized.status).toBe(401);
+    await unauthorized.arrayBuffer();
+
+    for (const args of [[], ["unexpected"], null, "unexpected", 0, false]) {
+      const response = await postToolsInvoke({ tool: "plugin_doctor", args });
+      expect(response.status, JSON.stringify(args)).toBe(400);
+      expect(await response.json()).toEqual({
+        ok: false,
+        error: { type: "invalid_request", message: "tools.invoke args must be an object" },
+      });
+    }
+    expect(runtime.createTools).not.toHaveBeenCalled();
+    expect(runtime.beforeHook).not.toHaveBeenCalled();
+    expect(runtime.execute).not.toHaveBeenCalled();
+
+    for (const args of [undefined, {}, { value: "preserved" }]) {
+      const response = await postToolsInvoke({ tool: "plugin_doctor", args });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ ok: true });
+      expect(runtime.beforeHook).toHaveBeenLastCalledWith(
+        expect.objectContaining({ params: args ?? {} }),
+      );
+    }
+    expect(runtime.execute).toHaveBeenCalledTimes(3);
+  });
+});
+
 it("passes a top-level action to union tools without overwriting a nested action", async () => {
   await withToolsInvokeTestState({ label: "tool-actions" }, async () => {
     const status = Type.Object({ action: Type.String() });
