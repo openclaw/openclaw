@@ -39,6 +39,7 @@ const { values } = parseArgs({
     "selection-workload": { type: "boolean", default: false },
     "goal-workload": { type: "boolean", default: false },
     "runtime-workload": { type: "boolean", default: false },
+    "qualified-models": { type: "boolean", default: false },
     "scan-workload": { type: "boolean", default: false },
     "tool-workload": { type: "boolean", default: false },
     query: { type: "string", multiple: true },
@@ -90,6 +91,11 @@ const sourceSha256 = createHash("sha256")
 if (values["reuse-fixture"]) {
   const previous = JSON.parse(readFileSync(path.join(root, "result.json"), "utf8"));
   assert.equal(previous.sessions, sessions, "reuse requires the same fixture size");
+  assert.equal(
+    previous.qualifiedModels ?? false,
+    values["qualified-models"],
+    "reuse requires the same model workload",
+  );
   assert(
     previous.shape?.rows >= sessions && previous.golden,
     "reuse requires a completed search fixture",
@@ -127,6 +133,35 @@ if (!values["reuse-fixture"]) {
   if (values["runtime-workload"]) {
     cfg.agents.defaults = { ...cfg.agents.defaults, model: "openai/gpt-4.1" };
   }
+}
+if (values["qualified-models"]) {
+  const providers = ["openai", "anthropic", "google", "openrouter"];
+  const agents = Object.values(cfg.agents.entries);
+  const names = Array.from(
+    { length: 256 },
+    (_, index) => `${providers[index % providers.length]}/synthetic-${index}`,
+  );
+  const models = Object.fromEntries(names.map((name) => [name, {}]));
+  assert.equal(agents.length, providers.length);
+  if (values["reuse-fixture"]) {
+    assert.deepEqual(
+      cfg.agents.defaults?.models,
+      models,
+      "reuse requires the qualified model catalog",
+    );
+    assert.deepEqual(
+      agents.map((agent) => agent.model),
+      names.slice(0, providers.length),
+      "reuse requires the same agent models",
+    );
+  } else {
+    for (const [index, agent] of agents.entries()) {
+      agent.model = names[index]!;
+    }
+    cfg.agents.defaults = { ...cfg.agents.defaults, models };
+  }
+}
+if (!values["reuse-fixture"]) {
   writeFileSync(process.env.OPENCLAW_CONFIG_PATH!, JSON.stringify(cfg));
 }
 const [
@@ -792,6 +827,7 @@ try {
   const result = {
     node: process.version,
     sourceSha256,
+    qualifiedModels: values["qualified-models"],
     modelFactsSourceSha256: values["base-model-facts"]
       ? [
           values["base-model-facts"],

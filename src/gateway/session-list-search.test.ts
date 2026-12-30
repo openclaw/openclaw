@@ -243,6 +243,56 @@ test("non-status vocabulary misses skip per-row run state and model facts", () =
   });
 });
 
+test("normalizes qualified model names once and bare names for each default provider", () => {
+  const registry = createEmptyPluginRegistry();
+  const normalized: string[] = [];
+  for (const id of ["first", "second"]) {
+    registry.providers.push({
+      pluginId: id,
+      source: "fixture.ts",
+      provider: {
+        id,
+        label: id,
+        auth: [],
+        normalizeModelId: ({ modelId }) => {
+          if (modelId === "primary") {
+            return modelId;
+          }
+          normalized.push(`${id}/${modelId}`);
+          return `canonical-${id}-${modelId}`;
+        },
+      },
+    });
+  }
+  const { params, rowContext } = searchFixture([], {
+    cfg: {
+      agents: {
+        defaults: { models: { "first/shared": {}, "first/nested/name": {}, bare: {} } },
+        entries: { main: { model: "first/primary" }, other: { model: "second/primary" } },
+      },
+    },
+    modelCatalog: [{ provider: "first", id: "shared", name: "Shared" }],
+  });
+  withPluginRuntimeRegistryScope(registry, () => {
+    const matches = modelFacts.prepareSessionRowModelSearch({
+      cfg: params.cfg,
+      modelCatalog: params.modelCatalog,
+      rowContext,
+      rows: [],
+    });
+    expect(matches("canonical-first-shared")).toBe(true);
+    expect(matches("canonical-first-nested/name")).toBe(true);
+    expect(matches("canonical-first-bare")).toBe(true);
+    expect(matches("canonical-second-bare")).toBe(true);
+    expect(normalized.toSorted()).toEqual([
+      "first/bare",
+      "first/nested/name",
+      "first/shared",
+      "second/bare",
+    ]);
+  });
+});
+
 test("sigma searches reach literal goals and prepared model identities", () => {
   const goalKey = "agent:main:goal";
   const modelKey = "agent:main:model";

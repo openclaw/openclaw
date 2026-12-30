@@ -253,20 +253,32 @@ export function prepareSessionRowModelSearch(
         runtime(id);
       }
     }
-    const inputs = [
-      ...[...identities()].map(({ provider, model }) => ({
-        raw: `${provider}/${model}`,
-        provider,
-      })),
-      ...[...bare].flatMap((model) => [...defaults].map((provider) => ({ raw: model, provider }))),
-    ];
-    for (const input of inputs) {
+    const qualified = new Set<string>();
+    for (const { provider, model } of identities()) {
+      qualified.add(`${provider}/${model}`);
+    }
+    const unpaired = [...bare];
+    const normalize = (raw: string, provider = DEFAULT_PROVIDER) => {
       for (const allowPluginNormalization of [false, true]) {
-        const normalized = parseModelRef(input.raw, input.provider, {
+        const normalized = parseModelRef(raw, provider, {
           allowPluginNormalization,
           manifestPlugins: snapshot ?? [],
         });
         ref(normalized?.provider, normalized?.model);
+      }
+    };
+    for (const raw of qualified) {
+      normalize(raw);
+    }
+    for (const raw of unpaired) {
+      if (raw.includes("/")) {
+        if (!qualified.has(raw)) {
+          normalize(raw);
+        }
+      } else {
+        for (const provider of defaults) {
+          normalize(raw, provider);
+        }
       }
     }
     const displayIdentities = [...identities()];
