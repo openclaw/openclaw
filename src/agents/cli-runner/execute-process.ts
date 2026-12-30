@@ -200,6 +200,10 @@ export async function executeCliProcess(params: {
     : undefined;
   let reusedLiveProcess = false;
   let sawNativeReply = false;
+  const freshToolSessionId =
+    runParams.persistStoppedFirstCliSession && !params.cliSessionIdToUse
+      ? params.resolvedSessionId
+      : undefined;
   let toolResultCheckpoint: CliNativeToolResultCheckpoint | undefined;
   const eventDelivery =
     runParams.sourceReplyDeliveryMode === "message_tool_only" ||
@@ -293,20 +297,12 @@ export async function executeCliProcess(params: {
           params.events.emitParsedToolUseStart(tool);
         },
         onToolInputDelta: params.events.emitCliToolInputDelta,
+        onNativeToolResultCheckpoint: freshToolSessionId
+          ? (checkpoint) => {
+              toolResultCheckpoint = { sessionId: freshToolSessionId, ...checkpoint };
+            }
+          : undefined,
         onToolResult: (tool) => {
-          if (
-            runParams.persistStoppedFirstCliSession &&
-            !params.cliSessionIdToUse &&
-            params.resolvedSessionId &&
-            tool.nativeCheckpoint?.assistantId
-          ) {
-            toolResultCheckpoint = {
-              sessionId: params.resolvedSessionId,
-              assistantId: tool.nativeCheckpoint.assistantId,
-              resultId: tool.nativeCheckpoint.resultId,
-              toolCallId: tool.toolCallId,
-            };
-          }
           if (webSearch) {
             searchReceipts += 1;
             searchFailed ||= tool.isError || tool.name !== "WebSearch" || !tool.webSearchResults;

@@ -125,27 +125,27 @@ async function scanJsonlFile(
           }
           const message = asOptionalRecord(row.message);
           const blocks = toToolContentBlocks(message?.content) ?? [];
-          if (
-            row.type === "assistant" &&
-            message?.role === "assistant" &&
-            row.uuid === requiredToolResult.assistantId
-          ) {
-            sawCall = blocks.some(
-              (block) =>
-                isClaudeToolUseBlockType(block.type) &&
-                normalizeOptionalString(block.id) === requiredToolResult.toolCallId,
-            );
-          } else if (
-            sawCall &&
-            row.type === "user" &&
-            message?.role === "user" &&
-            row.uuid === requiredToolResult.resultId
-          ) {
-            sawResult = blocks.some(
-              (block) =>
-                block.type === "tool_result" &&
-                normalizeOptionalString(block.tool_use_id) === requiredToolResult.toolCallId,
-            );
+          if (message?.role !== row.type) {
+            return;
+          }
+          const resultRole = requiredToolResult.resultType === "tool_result" ? "user" : "assistant";
+          for (const block of blocks) {
+            if (
+              row.type === "assistant" &&
+              row.uuid === requiredToolResult.assistantId &&
+              isClaudeToolUseBlockType(block.type) &&
+              normalizeOptionalString(block.id) === requiredToolResult.toolCallId
+            ) {
+              sawCall = true;
+            } else if (
+              sawCall &&
+              row.type === resultRole &&
+              row.uuid === requiredToolResult.resultId &&
+              block.type === requiredToolResult.resultType &&
+              normalizeOptionalString(block.tool_use_id) === requiredToolResult.toolCallId
+            ) {
+              sawResult = true;
+            }
           }
         };
         if (throughCheckpoint) {
