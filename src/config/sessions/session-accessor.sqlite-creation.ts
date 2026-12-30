@@ -51,7 +51,6 @@ type CreationSource = {
   | { kind: "worker"; databaseIdentity: string; databasePath: string; assertCurrent: () => void }
 );
 
-/** One creation owner retains source custody across preparation, commit, and publication. */
 export async function createSessionEntryWithTranscriptInScope<TError>(
   scope: CreationScope,
   createEntry: (
@@ -136,7 +135,6 @@ export async function createSessionEntryWithTranscriptInScope<TError>(
         assertCurrent,
       };
     } else {
-      // This is the retained physical locator, not a logical selector to resolve again.
       const database = openOpenClawAgentDatabase(databaseOptions);
       const snapshot = readSessionCreationSnapshotInDatabase(
         database,
@@ -191,16 +189,18 @@ export async function createSessionEntryWithTranscriptInScope<TError>(
           return { ok: false, error: created.error, phase: "entry" };
         }
         const owner = options.resolveOwnerAssignment?.();
+        const { sessionId } = created.entry;
         const preparedTranscript = created.transcriptEvents
           ? {
               sessionKey: normalizedKey,
-              sessionId: created.entry.sessionId,
+              sessionId,
               events: created.transcriptEvents,
+              ...(created.sharedFork ? { sharedFork: created.sharedFork } : {}),
             }
           : undefined;
         const initialization = {
           sessionKey: normalizedKey,
-          sessionId: created.entry.sessionId,
+          sessionId,
           cwd: options.cwd,
         };
         const separateHeader = source.kind === "native" || legacyKeys.length > 0;
@@ -222,7 +222,7 @@ export async function createSessionEntryWithTranscriptInScope<TError>(
                   env: scope.env,
                   storePath: scope.path,
                   sessionKey: normalizedKey,
-                  sessionId: created.entry.sessionId,
+                  sessionId,
                 });
                 await runExclusiveSqliteSessionWrite(
                   transcriptScope,
@@ -268,7 +268,6 @@ export async function createSessionEntryWithTranscriptInScope<TError>(
           ? (context: SessionEntryCommitContext) => afterSourceCommit(created.entry, context)
           : undefined;
         if (source.kind === "native") {
-          // Native lifecycle replacement retires an old SID; canonical alias adoption rehomes it.
           await applySessionEntryLifecycleMutation({
             agentId: scope.agentId,
             env: scope.env,

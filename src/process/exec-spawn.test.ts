@@ -15,19 +15,16 @@ import * as processIdentity from "../shared/pid-alive.js";
 import { killPidIfAlive } from "../test-utils/process-tree.js";
 import { isChildProcessTreeAlive } from "./child-process-tree.js";
 import * as commandIdentity from "./command-process-identity.js";
-import { readCommandProcessCleanup } from "./exec-result.js";
 import { runCommandWithTimeout } from "./exec-runner.js";
 import { spawnCommand, withCommandProcessScope } from "./exec-spawn.js";
 import { isProcessGroupGoneByCensus } from "./supervisor/service-child-group-ownership.js";
 
-// Wrap the real census so tests can tell whether the kernel probe alone settled a group.
 vi.mock("./supervisor/service-child-group-ownership.js", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("./supervisor/service-child-group-ownership.js")>();
   return { ...actual, isProcessGroupGoneByCensus: vi.fn(actual.isProcessGroupGoneByCensus) };
 });
 
-// A foreign descendant has no retained ChildProcess handle after its root exits.
 async function waitForGroupExit(child: ChildProcess, signal: AbortSignal): Promise<void> {
   try {
     while (isChildProcessTreeAlive(child)) {
@@ -181,19 +178,14 @@ describe("command process scope cancellation", () => {
                       if (output.includes("\n") && childPid === undefined) {
                         childPid = Number(output.trim());
                         (source === "scope" ? controller : caller).abort();
+                        identityReady.resolve();
                       }
                     },
                   },
                 ),
                 signal,
-              ).finally(() => identityReady.resolve());
-              expect(result.termination).toBe("signal");
-              expect(
-                await withinTest(
-                  Promise.resolve(readCommandProcessCleanup(result) ?? result.cleanup),
-                  signal,
-                ),
-              ).toBe("forced");
+              );
+              expect(result).toMatchObject({ termination: "signal", cleanup: "forced" });
               expect(Number.isSafeInteger(childPid)).toBe(true);
               expect(processIdentity.isPidAlive(childPid!)).toBe(false);
             }),
@@ -263,16 +255,13 @@ describe.skipIf(process.platform === "win32")("terminal command process ownershi
           expect(child.exitCode).toBe(0);
           if (identity === "reused-after-extinction") {
             await setImmediate();
-            // Real process-group extinction is required before simulating PID reuse.
             expect(isChildProcessTreeAlive(child)).toBe(true);
             process.kill(descendantPid, "SIGKILL");
-            // Group absence also joins adopted-child reaping, which PID liveness alone cannot prove.
             await waitForGroupExit(child, testSignal);
             expect(processIdentity.isPidAlive(descendantPid)).toBe(false);
             const kill = process.kill.bind(process);
             let groupReads = 0;
             retiredSignals = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
-              // Once the absent group is observed, its numeric ID can be reused too.
               if (pid === -child!.pid! && signal === 0 && groupReads++ > 0) {
                 return true;
               }
@@ -305,11 +294,9 @@ describe.skipIf(process.platform === "win32")("terminal command process ownershi
       if (descendantPid === undefined) {
         throw new Error("Scope did not receive its descendant PID");
       }
-      // Scope settlement joins group extinction, or rejects without signaling the reused identity.
       expect(processIdentity.isPidAlive(descendantPid)).toBe(identity === "reused-after-exit");
       await childResult;
       expect(processIdentity.isPidAlive(unrelated.pid!)).toBe(true);
-      // The kernel group probe answers here; the census is only the denied-probe fallback.
       expect(isProcessGroupGoneByCensus).not.toHaveBeenCalled();
       if (retiredSignals) {
         expect(
@@ -334,8 +321,6 @@ describe.skipIf(process.platform !== "linux")("denied process-group probes", () 
   it("keeps a group alive on a kernel EPERM without consulting the census", () => {
     vi.mocked(isProcessGroupGoneByCensus).mockClear();
     const pgid = 123_456_789;
-    // A member owned by another UID makes the kernel answer EPERM for this group only;
-    // the out-of-range canary group still gets the kernel's ESRCH, so the host is not denying probes.
     const kernel = vi.spyOn(process, "kill").mockImplementation((pid) => {
       throw Object.assign(new Error(pid === -pgid ? "kill EPERM" : "kill ESRCH"), {
         code: pid === -pgid ? "EPERM" : "ESRCH",
@@ -362,7 +347,6 @@ describe.skipIf(process.platform !== "linux")("denied process-group probes", () 
       syncBuiltinESMExports();
       let observedSync = { namespace: 0, directory: 0, file: 0 };
       const kill = process.kill.bind(process);
-      // OpenShell's seccomp rule denies group-wide kill(2) and probes with EPERM.
       const denied = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
         if (pid < 0) {
           throw Object.assign(new Error("kill EPERM"), { code: "EPERM", syscall: "kill" });
@@ -378,7 +362,6 @@ describe.skipIf(process.platform !== "linux")("denied process-group probes", () 
         expect(fileReads).toHaveBeenCalled();
         await withinTest(
           withCommandProcessScope(async () => {
-            // The root exits at once; its descendant keeps the group alive.
             const descendant = "setInterval(()=>{},1000)";
             const command = spawnCommand(
               [
@@ -390,7 +373,6 @@ describe.skipIf(process.platform !== "linux")("denied process-group probes", () 
             );
             const { stdout } = await command;
             descendantPid = Number(stdout);
-            // EPERM alone proves nothing: only the census can see the live descendant.
             expect(isChildProcessTreeAlive(command.nodeChildProcess)).toBe(true);
             expect(isProcessGroupGoneByCensus).toHaveBeenCalled();
             namespaceReads.mockClear();

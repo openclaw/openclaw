@@ -1,7 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
 import * as gitExec from "../../infra/git-exec.js";
 import * as commands from "../../process/exec-runner.js";
 import {
@@ -9,6 +8,7 @@ import {
   openOpenClawStateDatabase,
 } from "../../state/openclaw-state-db.js";
 import { useStateDatabaseTempDirs } from "../../test-utils/state-database-temp-dirs.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { withWorktreeAllocationLease } from "./allocation.js";
 import { collectOrphanWorktreeBranches } from "./orphan-branches.js";
 import { reservePendingWorktree } from "./pending-slots.js";
@@ -21,6 +21,7 @@ import {
   makeWorktreeRecord,
   materializeManagedWorktreeFixture,
   useManagedWorktreeTestRepository,
+  waitForRetiredCheckoutCleanup,
 } from "./service.test-support.js";
 
 describe("managed orphan branch cleanup", () => {
@@ -52,9 +53,7 @@ describe("managed orphan branch cleanup", () => {
     });
   const prune = (dryRun = false) =>
     withWorktreeRunEnd(env, () =>
-      withWorktreeAllocationLease({ env }, (guard) =>
-        collectOrphanWorktreeBranches({ repoRoot: repo, dryRun, env, ...guard }),
-      ),
+      collectOrphanWorktreeBranches({ repoRoot: repo, dryRun, env, commitGuard: () => {} }),
     );
 
   it("deletes only unowned managed branches, previews safely and reports retryable failures", async () => {
@@ -117,26 +116,88 @@ describe("managed orphan branch cleanup", () => {
     ]);
   });
 
-  it("revalidates the actual allocation lease after awaited Git admission", async () => {
+  const expiredSnapshotWithStrayBranch = async (retainAttached: boolean) => {
+    if (retainAttached) {
+      await materialize("attached");
+    }
+    const recoveryRefs = () => git(repo, "for-each-ref", "--format=%(refname)", "refs/openclaw/");
+    const baseline = await recoveryRefs();
+    const expired = await materialize("expired");
+    await service.remove({ id: expired.id, reason: "archive" });
+    await updateRegistryWorktree(env, expired.id, {
+      removedAt: Date.now() - 31 * 24 * 60 * 60 * 1000 - 1,
+    });
+    await closeOpenClawStateDatabaseAsync();
+    expect(await recoveryRefs()).not.toBe(baseline);
+    await git(repo, "branch", "openclaw/orphan");
+    const writable = new ManagedWorktreeService({
+      env,
+      getConfig: () => ({
+        worktreeAcceleration: false,
+        agents: {
+          entries: {
+            main: { workspace: repo, sandbox: { mode: "all", workspaceAccess: "rw" } },
+          },
+        },
+      }),
+    });
+    const execute = vi.spyOn(gitExec, "executeGitCommand");
+    const inventoried = () =>
+      execute.mock.calls.some(
+        ([cwd, args]) =>
+          path.resolve(cwd) === path.resolve(repo) && args.includes("refs/heads/openclaw/"),
+      );
+    return { recoveryRefs, baseline, writable, inventoried };
+  };
+
+  it("skips automatic branch inventory but retires expired snapshots in a source a sandbox can write", async () => {
+    const { recoveryRefs, baseline, writable, inventoried } =
+      await expiredSnapshotWithStrayBranch(true);
+
+    expect((await writable.gc({ automatic: true })).snapshotsPruned).toBe(1);
+    expect(await recoveryRefs()).toBe(baseline);
+    expect(inventoried()).toBe(false);
+    expect(await git(repo, "branch", "--list", "openclaw/orphan")).toBe("openclaw/orphan");
+
+    await writable.gc();
+    expect(inventoried()).toBe(true);
+    expect(await git(repo, "branch", "--list", "openclaw/orphan")).toBe("");
+  });
+
+  it("cleans stray branches before retiring the last expired record of a source a sandbox can write", async () => {
+    const { recoveryRefs, baseline, writable, inventoried } =
+      await expiredSnapshotWithStrayBranch(false);
+
+    expect((await writable.gc({ automatic: true })).snapshotsPruned).toBe(1);
+    expect(await recoveryRefs()).toBe(baseline);
+    expect(inventoried()).toBe(true);
+    expect(await git(repo, "branch", "--list", "openclaw/orphan")).toBe("");
+  });
+
+  it("revalidates caller authority after awaited Git admission", async () => {
     await git(repo, "branch", "openclaw/late");
-    const reached = createDeferred();
-    const resume = createDeferred();
+    const gate = createEnteredGate();
     const execute = gitExec.executeGitCommand;
     vi.spyOn(gitExec, "executeGitCommand").mockImplementation(async (...args) => {
       if (args[1][0] === "branch" && args[1][1] === "-D") {
-        reached.resolve();
-        await resume.promise;
+        await gate.hold();
       }
       return execute(...args);
     });
     const native = vi.spyOn(commands, "runCommandWithTimeout");
-    let cleanup: Promise<unknown> | undefined;
-    await withWorktreeAllocationLease({ env }, async (guard) => {
-      cleanup = collectOrphanWorktreeBranches({ env, repoRoot: repo, ...guard });
-      await reached.promise;
+    let current = true;
+    const cleanup = collectOrphanWorktreeBranches({
+      env,
+      repoRoot: repo,
+      commitGuard: () => {
+        if (!current) {
+          throw new Error("caller authority ended");
+        }
+      },
     });
-    // The owner has released its real lease while the prepared effect was waiting.
-    resume.resolve();
+    await gate.entered;
+    current = false;
+    gate.release();
     await expect(cleanup).rejects.toThrow();
     expect(native.mock.calls.some(([args]) => args.includes("branch") && args.includes("-D"))).toBe(
       false,
@@ -145,8 +206,6 @@ describe("managed orphan branch cleanup", () => {
   });
 
   it("loads and restores a v2026.11.2 recovery row without branch-cleanup metadata", async () => {
-    // Persist the released worktrees row shape directly, without the current writer.
-    // v2026.11.2: src/state/openclaw-state-schema.sql and registry-read.kernel.ts.
     const id = "stable-recovery";
     const branch = `openclaw/${id}`;
     const snapshotRef = `refs/openclaw/snapshots/${id}`;
@@ -185,7 +244,6 @@ describe("managed orphan branch cleanup", () => {
     const restored = await service.restore({ id });
     expect(await fs.readFile(path.join(restored.path, "README.md"), "utf8")).toBe("base\n");
     await service.remove({ id, reason: "archive" });
-    // Older retirement left this branch behind; the retained row still owns it.
     await git(repo, "branch", branch);
     await updateRegistryWorktree(env, id, { removedAt: Date.now() - 31 * 24 * 60 * 60 * 1000 });
     await closeOpenClawStateDatabaseAsync();
@@ -201,12 +259,14 @@ describe("managed orphan branch cleanup", () => {
       const record = await materialize(`churn-${index}`);
       await service.remove({ id: record.id, reason: "archive" });
       expect(await git(repo, "branch", "--list", record.branch)).toBe("");
+      await waitForRetiredCheckoutCleanup(record);
       await updateRegistryWorktree(env, record.id, {
         removedAt: Date.now() - 31 * 24 * 60 * 60 * 1000 - 1,
       });
     }
     expect((await refs()).split("\n").length).toBe(before.split("\n").length + 3);
-    expect((await service.gc()).snapshotsPruned).toBe(3);
+    const result = await service.gc();
+    expect(result.snapshotsPruned, JSON.stringify(result)).toBe(3);
     expect(await refs()).toBe(before);
   });
 

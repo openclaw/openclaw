@@ -409,7 +409,6 @@ process.on("message", (message) => {
   if (message?.type === "acceptance-control-fence") send({ type: "acceptance-control-fenced" });
 });`,
       );
-      // Only the watchdog owns this clock; release controls must keep their real timers.
       const spawned = preloadSpawn(preload);
       await f.command(acquire);
       const lease = f.readLease();
@@ -500,7 +499,6 @@ process.on("message", (message) => {
   );
 });
 
-// Detached leases intentionally refuse root-owned worker sessions.
 it.runIf(process.platform === "linux" && process.getuid?.() !== 0)(
   "preserves an older Gateway's detached lease on the new node-host command route",
   async () => {
@@ -591,8 +589,6 @@ process.on("message", (message) => {
       await expect(acquisition).resolves.toMatchObject({ name: "AbortError" });
       const exact = processIdentity.requireNodeWorkerProcessIdentity(f.readLease().watchdog.pid);
       if (mode !== "retry") {
-        // Reconciliation and fresh-nonce retry can time out while startup is
-        // unknown. Observers return without cancelling the shared resumer.
         for (const operation of [release, { ...acquire, nonce: "b".repeat(32) }]) {
           await f.cancelledCommand(operation);
         }

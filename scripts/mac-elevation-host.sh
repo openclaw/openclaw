@@ -311,7 +311,7 @@ plist_value() {
 
 plist_file_value() {
   local value
-  # Some macOS versions write failed-extraction diagnostics to stdout, not stderr.
+
   if value="$(plutil -extract "$2" raw -o - "$1" 2>/dev/null)"; then
     printf '%s\n' "$value"
   fi
@@ -324,8 +324,8 @@ codesign_metadata_value() {
     local rc=$?
     return "$rc"
   }
-  # Executable/Identifier can contain newlines. Only the final CodeDirectory and
-  # its immediately preceding Format own signature fields; Authority is the leaf.
+
+
   awk -F= -v key="$key" '
     /^(Identifier|Format)=/ { active = found = 0 }
     /^CodeDirectory / {
@@ -357,8 +357,8 @@ entitlements_for() {
 elevation_code_is_macho() {
   local description="${2%%$'\n'*}" magic
   [[ "$description" == *Mach-O* ]] && return 0
-  # System file misses fat64; recognize native magics without a process per resource.
-  # CAFEBABE is also Java's magic. lipo remains the authority for native slices.
+
+
   [[ "$description" != 'compiled Java class'* ]] || return 1
   LC_ALL=C IFS= read -r -n 4 magic <"$1" || return 1
   case "$magic" in
@@ -376,9 +376,9 @@ elevation_code_is_resource() {
     $'\xfe\xed\xfa\xcf'|$'\xcf\xfa\xed\xfe') header_size=32 ;;
     *) return 1 ;;
   esac
-  # mach_header[_64].filetype is at byte 12. Objects (1), cores (4), stubs (9)
-  # and dSYMs (10) are resource-sealed, not native-signature candidates. Read NULs
-  # individually so Bash 3 preserves byte positions, including a complete header.
+
+
+
   for ((index=4; index<header_size; index++)); do
     LC_ALL=C IFS= read -r -d '' -n 1 byte <&4 || return 1
     if (( index >= 12 && index < 16 )); then
@@ -397,8 +397,8 @@ verify_elevation_code() (
   local code_paths=() code_archs=()
   app="$(cd "$1" && pwd -P)" || fail 'could not resolve elevation app'
   runtime="$app/Contents/Resources/runtime"
-  # The shared runtime carries both native optional-package architectures. Its Bun
-  # and SQLite binaries remain universal; filesystem aliases cannot escape this tree.
+
+
   for signed_path in "$app/Contents" "$app/Contents/Resources" "$runtime"; do
     resolved="$(find "${signed_path%/*}" -mindepth 1 -maxdepth 1 -type d -name "${signed_path##*/}" -print)" ||
       fail 'could not scan elevation code'
@@ -418,8 +418,8 @@ verify_elevation_code() (
     [[ "${#code_paths[@]}" -gt 0 ]] || return 0
     file -E -N -r -0 -0 -- "${code_paths[@]}" >"$inventory/classifications" ||
       fail "could not inspect elevation code: ${code_paths[0]}"
-    # Consume a completed classifier result, with one exact NUL-framed pair per
-    # queued path. Never trust a partial stream or a description's embedded filenames.
+
+
     {
       for ((index=0; index<${#code_paths[@]}; index++)); do
         signed_path="${code_paths[index]}"
@@ -430,7 +430,7 @@ verify_elevation_code() (
           fail "invalid elevation code classification: $signed_path"
         [[ -f "$signed_path" && ! -L "$signed_path" ]] ||
           fail "elevation code changed type during classification: $signed_path"
-        # Fat-binary output repeats filenames after the classifier's first line.
+
         description="${description%%$'\n'*}"
         case "$description" in
           ELF*|PE32*|*COFF*|MS-DOS\ executable*)
@@ -449,8 +449,8 @@ verify_elevation_code() (
         if [[ -z "$arch" ]]; then
           mode="$(stat -f '%Lp' -- "$signed_path")" || fail "could not inspect elevation code mode: $signed_path"
         fi
-        # lipo -archs concatenates fat MH_CORE names. -info keeps separators;
-        # strip the exact input-path prefix so filename text cannot supply slices.
+
+
         archs="$(lipo -info "$signed_path")" || fail "could not inspect elevation code slices: $signed_path"
         case "$archs" in
           "Architectures in the fat file: $signed_path are: "*) archs="${archs#"Architectures in the fat file: $signed_path are: "}" ;;
@@ -465,9 +465,9 @@ verify_elevation_code() (
           [[ " $archs " == *' x86_64 '* && " $archs " == *' arm64 '* ]] ||
             fail "elevation Mach-O is not universal: $signed_path ($archs)"
         fi
-        # Archives and resource Mach types are sealed, not signable images. Inspect fat
-        # slices in owned scratch space: neither filenames nor file(1) identify
-        # fat64 archives reliably, and mixed archive/native containers are invalid.
+
+
+
         kind=native
         [[ "$prefix" != $'!<arch>\n' ]] || kind=archive
         if elevation_code_is_resource "$signed_path"; then kind=resource; fi
@@ -547,8 +547,8 @@ verify_elevation_code() (
     fi
   done <"$inventory/paths"
   verify_elevation_code_batch
-  # BSD find can silently skip cycles. Canonical traversal ancestors must still
-  # reject a cyclic runtime rather than accepting it as a closed payload.
+
+
   find -L "$runtime" -type d -print0 | while IFS= read -r -d '' signed_path; do
     [[ -L "$signed_path" ]] || continue
     resolved="$(stat -f '%R/' -- "$signed_path")" || fail "could not resolve elevation runtime directory: $signed_path"
@@ -723,8 +723,8 @@ quarantine_entry_unsafe_elevation_app() {
   local app_identity app_kind quarantine_container quarantine_app quarantine_failed=0
   ELEVATION_APP_OWNER_WAS_EVIDENCED=0
   elevation_ownership_is_evidenced || return 0
-  # Keep this fact across neutralization: launchd and its plist may be gone before
-  # rollback decides whether the displaced CUA-bearing app can return to APP_PATH.
+
+
   ELEVATION_APP_OWNER_WAS_EVIDENCED=1
   [[ -e "$APP_PATH" || -L "$APP_PATH" ]] || return 0
   elevation_app_is_cua_free "$APP_PATH" && return 0
@@ -769,9 +769,9 @@ quarantine_entry_unsafe_elevation_app() {
   [[ "$quarantine_failed" == "0" ]]
 }
 
-# Canonical elevation identity check: a strict superset of verify_elevation_signature in
-# codesign-mac-app.sh, and the only one that runs post-notarization and on the target Mac at install
-# time. Dropping it lets the portable installer accept an archive nobody re-verified after signing.
+
+
+
 verify_elevation_app() {
   local app="$1"
   [[ -d "$app" && ! -L "$app" ]] || fail "elevation app not found or symlinked: $app"
@@ -787,7 +787,7 @@ verify_elevation_app() {
   [[ "$peekaboo_commit" =~ ^[0-9a-f]{40}$ ]] || fail 'elevation app has invalid PeekabooSourceCommit'
   verify_signed_app_identity "$app" ||
     fail "elevation app must be signed for every architecture by $EXPECTED_AUTHORITY"
-  # Conditional callers suppress errexit, so policy failures must return explicitly.
+
   codesign --verify --strict --test-requirement='=notarized' "$app" || return $?
   xcrun stapler validate "$app" >/dev/null || return $?
   spctl --assess --type execute "$app" || return $?
@@ -905,8 +905,8 @@ preserve_file_by_exclusive_custody() {
       "$custody" "$source" >&2
     return 1
   fi
-  # Preserve an unexpected replacement: restore it exclusively when possible, otherwise
-  # leave it in the private custody path for operator inspection. Never unlink it.
+
+
   if [[ ! -e "$source" && ! -L "$source" ]]; then
     rename_app_exclusively "$custody" "$source" || true
   fi
@@ -1018,9 +1018,9 @@ finish_custody_signal_deferral() {
 take_migration_plist_custody() {
   local source="$1" expected_sha="$2" custody_signal="" move_status=0 custody_sha=""
   local source_identity observed_custody_identity=""
-  # Keep cooperative termination pending until rollback can identify the moved path.
-  # A signed same-directory exclusive rename takes the exact current plist without
-  # overwriting a raced destination or unlinking a later replacement.
+
+
+
   trap 'custody_signal=INT' INT
   trap 'custody_signal=TERM' TERM
   trap 'custody_signal=HUP' HUP
@@ -1040,9 +1040,9 @@ take_migration_plist_custody() {
     observed_custody_identity="$(durable_path_identity "$MIGRATION_CUSTODY_PATH")" || true
   fi
   if [[ ! -e "$source" && ! -L "$source" ]]; then
-    # Even a reported move failure may have removed the source. Arm rollback from the
-    # already-verified backup before propagating the failure. This also covers a raced
-    # source replacement that was moved into custody instead of the planned identity.
+
+
+
     CUTOVER_ACTIVE=1
     CUTOVER_MIGRATION_REMOVED=1
   fi
@@ -1185,8 +1185,8 @@ extract_verified_artifact() {
   entries="$(find "$WORK_ROOT" -mindepth 1 -maxdepth 1 -print | sort)"
   [[ "$entries" == "$WORK_ROOT/OpenClaw.app" && -d "$WORK_ROOT/OpenClaw.app" &&
     ! -L "$WORK_ROOT/OpenClaw.app" ]] || fail 'elevation archive root must contain exactly physical OpenClaw.app'
-  # Capture untrusted helper bytes before the final audit; publish authority only
-  # after the complete app/receipt check. Later helper use rechecks this digest.
+
+
   candidate_helper="$WORK_ROOT/OpenClaw.app/Contents/MacOS/OpenClaw"
   [[ -f "$candidate_helper" && ! -L "$candidate_helper" && -x "$candidate_helper" ]] ||
     fail 'authenticated elevation rename helper is unavailable'
@@ -2054,8 +2054,8 @@ verify_install_receipt() {
   INSTALL_RECEIPT_SCHEMA=""
   INSTALL_RECEIPT_TRANSACTION_STATE=""
   INSTALL_TRANSACTION_ID=""
-  # Origin main shipped exactly this unversioned seven-key receipt. Numeric schemas 1 and 2
-  # existed only on the unmerged hardening branch and intentionally have no compatibility path.
+
+
   if jq -e '
     type == "object" and
     keys == ["appPath","archiveSha256","backupPath","peekabooCommit","plistPath","previousPlist","sourceCommit"] and
@@ -2070,9 +2070,9 @@ verify_install_receipt() {
   then
     INSTALL_RECEIPT_SCHEMA="legacy"
     INSTALL_RECEIPT_TRANSACTION_STATE="installed"
-  # Schema 3 first ships with the exact migration-sidecar binding below. Earlier
-  # five-key migration objects existed only on this unmerged branch and cannot
-  # safely authorize recovery, so they are intentionally not compatibility input.
+
+
+
   elif jq -e '
     type == "object" and
     keys == ["adoptedApp","appPath","archiveSha256","artifactReceiptSha256","backupCDHashes","backupPath","cdhashes","configPath","installerSha256","kind","migration","nodeId","nodeProfile","peekabooCommit","plistPath","previousPlist","previousPlistSha256","previousPlistWasLoaded","previousReceipt","previousReceiptSha256","schemaVersion","sourceCommit","stateDir","transactionId","transactionState"] and
@@ -2292,8 +2292,8 @@ install_host() {
     installed_commit="$(plist_value "$APP_PATH" OpenClawGitCommit)"
     [[ "$installed_commit" =~ ^[0-9a-f]{40}$ ]] || fail 'installed OpenClaw app has no exact source receipt'
     ROLLBACK_APP_PATH="$(mktemp -u "${APP_PATH}.rollback-elevation-host-${installed_commit}.XXXXXX")"
-    # The unpredictable name is consumed only by renamex_np(RENAME_EXCL); any entry that
-    # appears before custody atomically refuses without nesting or overwrite.
+
+
     [[ ! -e "$ROLLBACK_APP_PATH" && ! -L "$ROLLBACK_APP_PATH" ]] ||
       fail "could not reserve a unique elevation backup path: $ROLLBACK_APP_PATH"
     ROLLBACK_APP_CDHASH_ARM64="$(codesign_value_for_arch "$APP_PATH" CDHash arm64)"
@@ -2553,8 +2553,8 @@ install_host() {
   if [[ -n "$MIGRATION_CUSTODY_PATH" ]]; then
     printf 'Preserved migrated LaunchAgent custody at %s\n' "$MIGRATION_CUSTODY_PATH"
   fi
-  # Commit only after the launchd-owned Bridge and exact Gateway node are ready. Missing TCC is
-  # degraded capability, not a failed cutover; `status` remains the final readiness gate.
+
+
   tcc_summary || true
 }
 
@@ -2612,8 +2612,8 @@ recover_install() {
       return 1
     fi
   fi
-  # Do not mutate app custody until the exact adopted PID and every other process
-  # still executing this app binary have actually exited.
+
+
   wait_for_app_binary_exit || return 1
   [[ "$(job_loaded_state "$job_domain")" == "absent" ]] || return 1
   if [[ "$CUTOVER_APP_MUTATED" == "1" && -d "$APP_PATH" &&
@@ -2621,7 +2621,7 @@ recover_install() {
     ! -d "$ROLLBACK_APP_PATH" ]] &&
     verify_recorded_rollback_app "$APP_PATH"
   then
-    : # The pre-armed move failed before displacing the already-restored prior app.
+    :
   elif [[ "$CUTOVER_APP_MUTATED" == "1" && "$CUTOVER_RECOVERY_ATTEMPTED" == "1" &&
     "$RECOVERY_CURRENT_APP_STATE" == "damaged" && -d "$APP_PATH" && ! -L "$APP_PATH" ]]
   then
@@ -2894,7 +2894,7 @@ restore_current_generation_after_recovery_failure() {
   fi
 
   if [[ "$unsafe_current_elevation" == "1" && "$app_restore_failed" != "0" ]]; then
-    : # Preserve the unsafe classification and skip every normal restoration path.
+    :
   elif [[ "$RECOVERY_CURRENT_APP_STATE" == "absent" ]]; then
     if [[ ! -e "$APP_PATH" && ! -L "$APP_PATH" ]]; then
       [[ -z "$ROLLBACK_APP_PATH" ]] ||
@@ -3246,8 +3246,8 @@ recover_host() {
       [[ "$backup_generation" =~ ^[0-9a-f]{40}$ ]] ||
         fail 'legacy receipt app backup path is outside the canonical rollback namespace'
     else
-      # Schema 3 first ships with generation-unique custody; earlier numeric schemas were
-      # confined to this unmerged branch and are intentionally not compatibility formats.
+
+
       [[ "$backup_generation" =~ ^[0-9a-f]{40}[.][A-Za-z0-9]{6}$ ]] ||
         fail 'receipt app backup path is outside the canonical rollback namespace'
     fi
@@ -3268,8 +3268,8 @@ recover_host() {
     elif [[ "$RECOVERY_PENDING_INSTALL" == "1" ]] &&
       verify_recorded_rollback_app "$APP_PATH"
     then
-      # Before custody, the prior app is authenticated by its recorded CDHashes, not
-      # the new elevation payload contract. It may legitimately have no bundled runtime.
+
+
       :
     elif [[ "$RECOVERY_RESUMED" == "1" ]]; then
       verify_recorded_rollback_app "$APP_PATH" ||

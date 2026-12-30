@@ -129,7 +129,6 @@ describe("cron scratch worker service", () => {
     const updated = await withoutCallerSql(() => prepareCronAutomationPrompt(params));
     expect(updated.commandBody).toContain("Automation scratch (revision 2):\nupdated scratch");
 
-    // Standalone callers select the current machine partition through the worker too.
     const { cronStorePath: _, ...standalone } = params;
     const prepareStandalone = () => withoutCallerSql(() => prepareCronAutomationPrompt(standalone));
     expect((await prepareStandalone()).commandBody).not.toContain("Automation scratch");
@@ -168,7 +167,6 @@ describe("cron scratch worker service", () => {
     using peer = new DatabaseSync(databasePath);
     using _ = { [Symbol.dispose]: () => reader.stop() };
     const key = cronStoreKey(storePath);
-    // Direct fixture corruption models a legacy row without invoking the writer's normalization.
     peer
       .prepare(
         "UPDATE cron_jobs SET job_json = json_remove(job_json, '$.createdAtMs') WHERE store_key = ? AND job_id = ?",
@@ -181,7 +179,6 @@ describe("cron scratch worker service", () => {
         .spyOn(cronStore, "loadCronJobsStoreWithConfigJobs")
         .mockImplementationOnce(async (requestedPath) => {
           const store = await loadStore(requestedPath);
-          // Only pin the clock-derived display fallback; persisted config and worker reads stay real.
           expectDefined(store.store.jobs[0], "loaded legacy row").createdAtMs = 1_000;
           return store;
         });
@@ -417,7 +414,6 @@ describe("cron job scratch store", () => {
           replaceCronRows(db, key, { version: 1, jobs: [] });
           return;
         }
-        // Model the gap after job removal but before scratch cleanup.
         db.prepare("DELETE FROM cron_jobs WHERE store_key = ? AND job_id = ?").run(key, "job-1");
       }, fixture.options);
       expect(fixture.write("late write", { expectedRevision: contents.length, nowMs: 10 })).toEqual(
@@ -435,7 +431,6 @@ describe("cron job scratch store", () => {
       fixture.write(null);
       const { db } = openOpenClawStateDatabase(fixture.options);
       const storeKey = cronStoreKey(fixture.storePath);
-      // A valid SQLite integer can exceed the JavaScript driver's numeric range.
       db.prepare(
         "UPDATE cron_job_scratch SET updated_at_ms = ? WHERE store_key = ? AND job_id = ?",
       ).run(9007199254740995n, storeKey, "job-1");

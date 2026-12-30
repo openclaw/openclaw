@@ -67,19 +67,20 @@ describe("app-tool-stream run usage", () => {
     ]);
   });
 
-  it("shows the bounded-context warning for a run this pane does not own", () => {
-    const warning = { phase: "context_bounded", message: "Older history is omitted." };
-    const viewer = usageHarness();
-    expect(viewer.send(1, "compaction", warning, "channel-run")).toBe(true);
-    expect(viewer.host.guardianNotices).toMatchObject([
-      { kind: "warning", source: "system", message: "Older history is omitted." },
-    ]);
-
-    // The run's status reply already shows it in the pane that started the run.
-    const owner = usageHarness({ chatRunId: "client-run" });
-    expect(owner.send(1, "compaction", warning)).toBe(true);
-    expect(owner.host.guardianNotices).toEqual([]);
-  });
+  it.each([null, "client-run"])(
+    "uses the reply destination, not the active run (%s), for bounded history",
+    (chatRunId) => {
+      const warning = { phase: "context_bounded", message: "Older history is omitted." };
+      const { host, send } = usageHarness({ chatRunId });
+      send(1, "compaction", { ...warning, webchatNotice: true });
+      expect(host.guardianNotices).toEqual([]);
+      send(2, "compaction", warning);
+      send(3, "compaction", warning);
+      expect(host.guardianNotices).toMatchObject([
+        { kind: "warning", source: "system", message: warning.message },
+      ]);
+    },
+  );
 
   it.each([false, true])(
     "replaces pending Guardian reviews with decisions (strict=%s)",
@@ -182,7 +183,7 @@ describe("app-tool-stream startup status", () => {
       handleAgentEvent(host, { ...retry, runId: "run-other", seq: 4 });
       handleAgentEvent(host, { ...toolStart("run-1", "tool-old"), seq: 2 });
       expect(host.chatRunId).toBe("run-1");
-      expect(retryLabel()).toBe("Retrying…");
+      expect(retryLabel()).toBe("Retrying");
 
       handleAgentEvent(host, {
         ...retry,
@@ -200,7 +201,7 @@ describe("app-tool-stream startup status", () => {
       expect(host.chatRunId).toBe("run-1");
 
       handleAgentEvent(host, { ...retry, seq: 5 });
-      expect(retryLabel()).toBe("Retrying…");
+      expect(retryLabel()).toBe("Retrying");
     },
   );
 });

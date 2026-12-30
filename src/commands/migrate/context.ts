@@ -8,7 +8,6 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { MigrationProviderContext } from "../../plugins/types.js";
 import type { RuntimeEnv } from "../../runtime.js";
 
-/** Builds a migration logger that keeps JSON stdout machine-readable. */
 export function createMigrationLogger(runtime: RuntimeEnv, opts: { json?: boolean } = {}) {
   const info = opts.json ? runtime.error : runtime.log;
   return {
@@ -32,7 +31,6 @@ export function buildMigrationReportDir(
   return path.join(stateDir, "migration", providerId, stamp);
 }
 
-/** Resolves an explicit migration owner without allowing typo-created agent stores. */
 function resolveMigrationTargetAgentId(
   config: OpenClawConfig,
   rawAgentId: string | undefined,

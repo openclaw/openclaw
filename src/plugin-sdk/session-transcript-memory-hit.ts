@@ -60,9 +60,6 @@ function decodeMemoryKeySegment(value: string): string | null {
   }
 }
 
-/**
- * Builds the memory hit key for one session transcript.
- */
 export function formatSessionTranscriptMemoryHitKey(
   params: SessionTranscriptMemoryHitKeyParams,
 ): SessionTranscriptMemoryHitKey {
@@ -71,9 +68,6 @@ export function formatSessionTranscriptMemoryHitKey(
   return `${SESSION_TRANSCRIPT_MEMORY_HIT_PREFIX}:${agentId}:${sessionId}`;
 }
 
-/**
- * Parses a session transcript memory hit key.
- */
 export function parseSessionTranscriptMemoryHitKey(
   key: string,
 ): SessionTranscriptMemoryHitIdentity | null {
@@ -93,9 +87,6 @@ export function parseSessionTranscriptMemoryHitKey(
   };
 }
 
-/**
- * Maps a session transcript memory hit key back to visible session store keys.
- */
 export function resolveSessionTranscriptMemoryHitKeyToSessionKeys(
   params: ResolveSessionTranscriptMemoryHitKeyParams,
 ): string[] {

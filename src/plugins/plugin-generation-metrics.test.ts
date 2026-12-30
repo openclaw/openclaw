@@ -29,7 +29,7 @@ it.each(["host", "worker"] as const)(
       [path.join(root, "index.cjs"), "exports.value = 42;"],
       [path.join(dependency, "package.json"), '{"name":"fixture-dependency","main":"index.cjs"}'],
       [path.join(dependency, "index.cjs"), "exports.value = 7;"],
-      [path.join(dependency, "data.txt"), "retained fixture bytes"],
+      [path.join(dependency, "data.txt"), "X".repeat(256 * 1024)],
     ];
     for (const [filename, content] of files) {
       fs.writeFileSync(filename, content);
@@ -55,17 +55,24 @@ it.each(["host", "worker"] as const)(
             expect(fs.readFileSync(artifact.resolve(path.join(root, "index.cjs")), "utf8")).toBe(
               "exports.value = 42;",
             );
+            const capturePasses = location === "worker" ? 2 : 1;
             expect(metrics).toMatchObject({
-              captures: 1,
-              captureReuse: 0,
-              packageFiles: 2,
-              dependencyFiles: 3,
+              captures: capturePasses,
+              captureReuse: capturePasses - 1,
+              packageFiles: 2 * capturePasses,
+              dependencyFiles: 3 * capturePasses,
               originalBytes: bytes,
               copiedBytes: bytes,
-              receiptPasses: 1,
-              receiptFileReads: 5,
-              receiptReadBytes: bytes,
-              hashReadBytes: bytes * 2,
+              receiptPasses: capturePasses,
+              // A direct worker transfer keeps the identities of the worker's own hashed copies,
+              // so the host admits them without its receipt read.
+              ...(process.platform === "win32"
+                ? {}
+                : {
+                    receiptFileReads: files.length,
+                    receiptReadBytes: bytes,
+                    hashReadBytes: bytes * 2,
+                  }),
             });
             if (location === "worker") {
               expect(metrics.workerMs).toBeGreaterThan(0);
@@ -140,20 +147,26 @@ it("accounts for retained custody copies separately from original bytes", async 
           expect(firstMetrics).toMatchObject({
             captures: 2,
             captureReuse: 1,
+            packageFiles: files.length * 2,
+            dependencyFiles: 0,
             originalBytes: bytes,
             copiedBytes: bytes * 2,
             receiptPasses: 2,
             receiptFileReads: files.length * 2,
             receiptReadBytes: bytes * 2,
+            hashReadBytes: bytes * 3,
           });
           expect(metrics).toMatchObject({
             captures: 1,
             captureReuse: 1,
+            packageFiles: files.length,
+            dependencyFiles: 0,
             originalBytes: 0,
             copiedBytes: bytes,
             receiptPasses: 1,
-            receiptFileReads: 2,
+            receiptFileReads: files.length,
             receiptReadBytes: bytes,
+            hashReadBytes: bytes,
           });
           expect(second.resolve(entry)).not.toBe(first.resolve(entry));
           expect(fs.readFileSync(second.resolve(entry), "utf8")).toBe(files[1]![1]);

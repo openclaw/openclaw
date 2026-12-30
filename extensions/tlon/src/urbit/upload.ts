@@ -8,10 +8,6 @@ import {
 import { TLON_MEDIA_FETCH_TIMEOUTS } from "../media-fetch-timeouts.js";
 import { type ClientConfig, uploadFile } from "../tlon-api.js";
 
-/**
- * Fetch an image from a URL and upload it to Tlon storage.
- * Falls back to the original URL on error, but only after a bounded download when a cap is set.
- */
 export async function uploadImageFromUrl(
   imageUrl: string,
   clientConfig: ClientConfig,
@@ -50,7 +46,6 @@ export async function uploadImageFromUrl(
     const contentType = fetched.contentType || "image/png";
     const blob = new Blob([bufferToBlobPart(fetched.buffer)], { type: contentType });
 
-    // Prefer the fetch helper's Content-Disposition name; URL path is fallback.
     const fileName =
       fetched.fileName?.trim() ||
       url.pathname.split("/").pop()?.trim() ||
@@ -63,12 +58,10 @@ export async function uploadImageFromUrl(
 
     return result.url;
   } catch (err) {
-    // Media fetching can wrap the assertion error; never turn it into a URL fallback.
     if (authorityRejection) {
       throw authorityRejection.error;
     }
     assertCurrent?.();
-    // Preserve link fallback only when it cannot bypass an operator's byte cap.
     if (maxBytes !== undefined && !sourceSizeVerified) {
       throw err;
     }

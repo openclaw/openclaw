@@ -1,12 +1,13 @@
-// Agent-specific English strings stay split from the oversized source locale.
 export const agentChip = {
   menuLabel: "Agent menu",
   agents: "Agents",
   showAll: "Show all",
-  createAgent: "Create new agent",
+  createAgent: "New agent",
   newAgent: "New agent",
-  creatingAgent: "Creating new agent…",
+  creatingAgent: "Creating new agent",
   namedSettings: "{name} settings",
+  namedShare: "Share {name}",
+  shareTemplatePrompt: "Create a shareable template of yourself",
   newConversation: "New session",
   workspaceMenuLabel: "Workspace menu",
   switchAgent: "Switch agent",

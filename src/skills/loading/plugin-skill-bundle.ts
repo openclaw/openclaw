@@ -15,7 +15,6 @@ import {
   SKILL_LIBRARY_MAX_TREE_ENTRIES,
 } from "../library/bundle.js";
 
-/** Portable relative paths keep catalog paths and installed reads on the same boundary. */
 export function validatePluginSkillPath(value: string): void {
   const parts = value.split("/");
   if (
@@ -33,7 +32,6 @@ export function validatePluginSkillPath(value: string): void {
 export function pluginSkillFileFromBytes(filePath: string, buffer: Uint8Array): PluginSkillFile {
   try {
     const content = new TextDecoder("utf-8", { fatal: true }).decode(buffer);
-    // UTF-8 reserves these byte values for C0 controls; TAB/LF/CR remain text whitespace.
     if (buffer.some((byte) => byte < 0x20 && byte !== 0x09 && byte !== 0x0a && byte !== 0x0d)) {
       throw new Error("Binary content");
     }
@@ -43,7 +41,6 @@ export function pluginSkillFileFromBytes(filePath: string, buffer: Uint8Array): 
   }
 }
 
-/** Inventory and reads share one pinned plugin root; links are represented but never followed. */
 export async function readPluginSkillBundle(params: {
   pluginRoot: string;
   rootPath: string;
@@ -119,8 +116,6 @@ export async function readPluginSkillBundle(params: {
   if (selected?.status === "deferred") {
     selected.status = "unavailable";
     try {
-      // Validate the entire inventory before touching a body. A changing file
-      // cannot exceed its reserved inventory size (plus fs-safe's overflow probe).
       const read = await owner.read(`${params.rootPath}/${selectedPath}`, {
         symlinks: "reject",
         hardlinks: params.rejectHardlinks ? "reject" : "allow",

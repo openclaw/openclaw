@@ -66,7 +66,6 @@ vi.mock("./server-start.js", () => ({
       );
       return Number(result.stdout);
     };
-    // Runtime callbacks inherit the server's execution scope across async boundaries.
     observed.startupParent = await new Promise<number>((resolve, reject) => {
       setImmediate(() => void parent().then(resolve, reject));
     });
@@ -296,7 +295,6 @@ describe.skipIf(process.platform === "win32")("Gateway spawn broker lifetime", (
 
   it("retires the broker and admission after the supervisor join rejects", async () => {
     const bun = Object.getOwnPropertyDescriptor(process.versions, "bun");
-    // Select the broker lifetime on Bun too; the core still uses native command transport.
     if (bun) {
       Reflect.deleteProperty(process.versions, "bun");
       observed.startupWork = async () => {
@@ -332,7 +330,6 @@ describe.skipIf(process.platform === "win32")("Gateway spawn broker lifetime", (
     let run: ManagedRun | undefined;
     let release: (() => Promise<void>) | undefined;
     observed.startupWork = async () => {
-      // Only Gateway transport selection is Linux-specific; children use the real host platform.
       Object.defineProperty(process, "platform", platform);
       const supervisor = processSupervisor.getProcessSupervisor();
       release = supervisor.acquireScopeCleanup("shutdown-command", { processTree: "required-all" });
@@ -368,7 +365,6 @@ describe.skipIf(process.platform === "win32")("Gateway spawn broker lifetime", (
           server.close({ exitAfterClose: true }),
         ),
       ).rejects.toBe(failure);
-      // The CLI also joins here after a failed core close, including native Bun transport.
       await processSupervisor.shutdownProcessSupervisor();
       expect(run!.activity.resultSettled).toBe(true);
       expect(await outcome).toMatchObject([

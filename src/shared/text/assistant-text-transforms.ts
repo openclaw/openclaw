@@ -16,14 +16,12 @@ const traceChannelHeads = ["tool call", "tool result", "function call"].flatMap(
     [":", "="].map((delimiter) => [name.replace(" ", separator), delimiter]),
   ),
 );
-// Literal head parts, separated by optional whitespace, own both batch and stream activation.
 const traceLineRules = [
   {
     heads: traceIconHeads,
     body: /\s*(?:Session Status|Exec|Read|Edit|Write|Patch|Search|Open|Click|Find|Screenshot|Update Plan|Tool Call|Tool Result|Function Call|Shell|Command)\s*:/,
   },
   {
-    // Historical warnings include the older "(agent) failed" shape.
     heads: [["⚠️", "🛠️"]],
     body: /\s+(?:(?:Exec|Bash)\s+failed(?:(?:\s+\(exit\s+-?\d+\))|(?:\s*:[^\r\n]*))?|\S[^\r\n]*\s+\(agent\)`{0,2}\s+failed(?:\s*:[^\r\n]*)?)\s*$/,
   },
@@ -52,11 +50,6 @@ const INTERNAL_TRACE_HEAD_RE = new RegExp(
   "im",
 );
 
-/**
- * Strip malformed Minimax tool invocations that leak into text content.
- * Minimax sometimes embeds tool calls as XML in text blocks instead of
- * proper structured tool calls.
- */
 export function stripMinimaxToolCallXml(
   text: string,
   options?: { recoverUnclosed?: boolean },
@@ -84,7 +77,6 @@ export function stripMinimaxToolCallXml(
       closeMatch = encodedToolCallCloseRe.exec(text);
     }
     if (!closeMatch) {
-      // A later opening cannot find a closing marker once this search reaches the end.
       break;
     }
 
@@ -118,7 +110,6 @@ export function stripMinimaxToolCallXml(
       if (!tag || tag.isTruncated) {
         continue;
       }
-      // Literal closers in JSON arguments or code do not end the invocation.
       const isInsideQuote = /^\s*[{[]/.test(normalized.slice(tag.end))
         ? createQuotedStringScanner(normalized, tag.end)
         : undefined;
@@ -132,7 +123,6 @@ export function stripMinimaxToolCallXml(
       ) {
         close = closeRe.exec(normalized);
       }
-      // Only terminal text can recover the legacy boundary when no unquoted close remains.
       if (!close && isInsideQuote && options?.recoverUnclosed !== false) {
         close = recoveryClose;
       }
@@ -150,7 +140,6 @@ export function stripMinimaxToolCallXml(
 
 export type LegacyBracketBlockScan = {
   text: string;
-  /** An unclosed candidate can still change what the next append hides. */
   pending: boolean;
 };
 
@@ -160,8 +149,6 @@ export function scanLegacyBracketToolCallBlocks(
 ): LegacyBracketBlockScan {
   let result = "";
   let cursor = 0;
-  // An unfinished header can cross a Markdown checkpoint before its closing bracket.
-  // An ordinary unmatched bracket is not a tool-call candidate and must not pin the reply.
   const pendingStart = text.lastIndexOf("[");
   const pendingTail =
     pendingStart > text.lastIndexOf("]")
@@ -191,7 +178,6 @@ export function scanLegacyBracketToolCallBlocks(
         /\b(?:tool|result|output|content)\s*:/i.test(payload)
       : /\btool\s*=>\s*["'][A-Za-z_][A-Za-z0-9_.:-]{0,119}["']/i.test(payload) &&
         /\bargs\s*=>/i.test(payload);
-    // A later close can complete the hidden payload or the payload test.
     pending ||= !closeMatch;
     if (!isToolPayload) {
       continue;
@@ -250,7 +236,6 @@ export function stripRelevantMemoriesTags(text: string): string {
 }
 
 export function stripAssistantInternalTraceLines(text: string): string {
-  // Every removable line contains a canonical head, even when whitespace precedes it.
   if (!INTERNAL_TRACE_HEAD_RE.test(text)) {
     return text;
   }

@@ -10,7 +10,6 @@ import { getSelectedContextEngineOwner } from "../plugins/runtime/load-context-s
 import { defaultSlotIdForKey } from "../plugins/slots.js";
 import { pluginIdFromContextEngineOwner } from "./registry-adoption.js";
 
-/** Applies canonical plugin policy to a registered engine without changing its engine ID. */
 export function resolveEffectiveContextEngineId(
   config: OpenClawConfig | undefined,
   registry: PluginRegistry,
@@ -27,16 +26,12 @@ export function resolveEffectiveContextEngineId(
   const entry = registry.contextEngines.get(engineId);
   const pluginId = entry && pluginIdFromContextEngineOwner(entry.owner);
   if (pluginId) {
-    // Runtime registration supplies ownership without rediscovering plugin manifests.
-    // Preserve the selector so a distinct owner still requires independent approval.
     return resolveSelectedContextEnginePluginIdFromConfig(plugins, engineId, [
       { id: pluginId, contextEngineIds: [engineId] },
     ])
       ? engineId
       : defaultEngineId;
   }
-  // Without a plugin owner, apply equal-ID policy to the configured candidate only.
-  // Do not invent discovery metadata or suppress an enabled missing-engine diagnostic.
   const candidateId = normalizePluginId(engineId);
   return resolveEnableState(candidateId, "config", {
     ...plugins,

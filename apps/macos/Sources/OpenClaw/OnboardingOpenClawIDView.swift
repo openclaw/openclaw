@@ -38,7 +38,7 @@ struct OnboardingOpenClawIDView: View {
 
     var body: some View {
         VStack(spacing: 20) {
-            if self.model.error != nil, case .ownerConnected = self.model.step {
+            if self.model.error != nil, self.model.step.isJoined {
                 Image(systemName: "exclamationmark.triangle").font(.largeTitle).foregroundStyle(.orange)
             } else {
                 OnboardingOpenClawIDContent(
@@ -48,10 +48,24 @@ struct OnboardingOpenClawIDView: View {
                     action: { self.model.perform($0) })
                     .disabled(self.model.busy || self.model.unavailableReason != nil)
             }
-            if self.model.busy { ProgressView("Working…") }
+            if self.model.busy {
+                switch self.model.approvalProgress {
+                case .requesting, .waiting:
+                    if self.model.approvalProgress == .requesting {
+                        ProgressView("Waiting for a code…")
+                    } else {
+                        ProgressView("Waiting for approval…")
+                    }
+                    Button("Cancel request") { self.model.withdrawApproval() }
+                case .withdrawing:
+                    ProgressView("Cancelling request…")
+                case nil:
+                    ProgressView("Working…")
+                }
+            }
             if let error = self.model.error {
                 Text(error).foregroundStyle(.orange).font(.callout)
-                if case .ownerConnected = self.model.step {
+                if self.model.step.isJoined {
                     Button("Try again") { self.model.perform(.retry) }.disabled(self.model.busy)
                 }
             }
@@ -92,16 +106,16 @@ struct OnboardingOpenClawIDContent: View {
             self.heading("Use a node invitation", subtitle: "Ask the owner for a private node invitation.")
             if let unavailableReason { Text(unavailableReason).foregroundStyle(.secondary) }
             Text("""
-            Copy the private invitation, and enter the Discovery origin supplied by the owner. \
-            Neither account sign-in nor a Gateway token is needed.
+            Copy the private invitation. Enter a Discovery origin only if the owner supplied one \
+            separately. Neither account sign-in nor a Gateway token is needed.
             """)
             .foregroundStyle(.secondary)
-            TextField("Discovery origin (https://…)", text: self.$discoveryOrigin)
+            TextField("Discovery origin (optional, https://…)", text: self.$discoveryOrigin)
                 .textFieldStyle(.roundedBorder)
             Button("Paste node invitation") {
                 self.action(.pasteNodeInvitation(discoveryOrigin: self.discoveryOrigin))
             }
-            .buttonStyle(.borderedProminent).disabled(self.discoveryOrigin.isEmpty)
+            .buttonStyle(.borderedProminent)
             Text("""
             The private invitation is read only when you choose Paste. \
             It is not shown here or saved in preferences.
@@ -125,6 +139,74 @@ struct OnboardingOpenClawIDContent: View {
             if let unavailableReason {
                 Text(unavailableReason).font(.callout).foregroundStyle(.secondary)
             }
+        case let .requestV2(claw, member, reconnecting):
+            let subtitle = switch reconnecting {
+            case nil: "Use chat and the dashboard without running tools on this Mac."
+            case .chat: "Approve this Mac to use chat and the dashboard again."
+            case .chatAndTools: "Approve this Mac first. You can turn tools back on next."
+            }
+            self.heading(reconnecting == nil ? "Connect to \(claw)" : "Reconnect to \(claw)", subtitle: subtitle)
+            if member {
+                self.choice(
+                    "Use another of my devices",
+                    detail: "Approve this Mac on a device you already use with \(claw).",
+                    icon: "laptopcomputer.and.iphone",
+                    action: .approveFromDevice)
+                self.choice(
+                    "Ask the claw owner",
+                    detail: "Only the owner can approve this request. Compare the code with them first.",
+                    icon: "person.badge.shield.checkmark",
+                    action: .askOwner)
+            } else {
+                self.choice(
+                    "Request access",
+                    detail: reconnecting == nil
+                        ? "Compare a code in the Control UI on the Gateway or a device that already has access."
+                        : "Compare a code on your claw or a device that’s already connected.",
+                    icon: "laptopcomputer.and.iphone",
+                    action: .approveFromDevice)
+            }
+            self.choice(
+                "Use your recovery kit",
+                detail: reconnecting == nil
+                    ? "Choose the kit you saved for \(claw). It stays on this Mac."
+                    : "Choose the new kit you saved for \(claw) when it was upgraded. It stays on this Mac.",
+                icon: "key",
+                action: .useRecoveryKit)
+            Button("Choose another claw") { self.action(.back) }.buttonStyle(.link)
+        case let .compareV2(claw, code, approver):
+            let subtitle = switch approver {
+            case .ownerDevice: "Open the request in the Control UI for \(claw)."
+            case .memberDevice: "Open the Control UI for \(claw) on another of your devices."
+            case .clawOwner: "Ask the owner of \(claw) to compare this code with you."
+            }
+            self.heading("Compare the code", subtitle: subtitle)
+            Text(verbatim: code).font(.system(size: 42, weight: .semibold, design: .monospaced))
+            self.note(approver == .clawOwner
+                ? "If all eight characters match, confirm here first. The owner can then approve in the Control UI."
+                : "If all eight characters match, confirm here first, then approve in the Control UI.")
+            HStack {
+                Button("Cancel request") { self.action(.confirmCode(matches: false)) }
+                Button("The codes match") { self.action(.confirmCode(matches: true)) }
+                    .buttonStyle(.borderedProminent)
+            }
+        case let .outstandingV2(claw):
+            self.heading("Access request still open", subtitle: "An earlier request for \(claw) may still be active.")
+            self.note("Request access again or use your kit. If that fails, retry once the earlier request ends.")
+            Button("Back to claws") { self.action(.back) }.buttonStyle(.borderedProminent)
+        case let .kitV2(claw):
+            self.heading(
+                "Use your recovery kit",
+                subtitle: "Choose the kit you saved for \(claw). It stays on this Mac.")
+            Button("Choose kit file…") { self.action(.chooseKitFile) }.buttonStyle(.borderedProminent)
+            Button("Back") { self.action(.back) }.buttonStyle(.link)
+        case let .pendingV2(claw):
+            self.heading("Check access to \(claw)", subtitle: "This Mac saved its keys but hasn’t confirmed access.")
+            self.note("Sign in to check this Mac’s access without sending another request.")
+            Button("Check access") { self.action(.resumeV2) }.buttonStyle(.borderedProminent)
+            Button("Forget pending keys and start over", role: .destructive) { self.action(.discardV2) }
+        case let .connectedV2(claw):
+            self.heading("Opening \(claw)", subtitle: "This Mac can use chat and the dashboard without running tools.")
         case let .claws(account, claws):
             self.heading("Which claw?", subtitle: "Signed in as \(account).")
             if claws.isEmpty {
@@ -135,11 +217,14 @@ struct OnboardingOpenClawIDContent: View {
                 Button { self.action(.selectClaw(claw.id)) } label: {
                     self.row(
                         claw.name,
-                        detail: "\(claw.relationship) · \(claw.online ? "Online" : "Offline — turn it on to continue")",
+                        detail: claw.online.map {
+                            "\(claw.relationship) · \($0 ? "Online" : "Offline — turn it on to continue")"
+                        } ?? claw.relationship,
                         icon: "desktopcomputer")
                 }
-                .buttonStyle(.plain).disabled(!claw.online)
+                .buttonStyle(.plain).disabled(claw.online == false)
             }
+            Button("Join with an invite link") { self.action(.joinWithInvite) }
             Button("Use a different account") { self.action(.switchAccount) }
                 .buttonStyle(.link)
         case let .recoveryKit(hostname, saved):
@@ -171,11 +256,12 @@ struct OnboardingOpenClawIDContent: View {
         case let .compareCode(claw, device, code, approvalURL):
             self.heading("Compare the code", subtitle: "On \(claw), open Access and find \(device).")
             Text(code).font(.system(size: 42, weight: .semibold, design: .monospaced)).textSelection(.enabled)
-            Text("Approve node access only if the six digits match. This code does not approve chat access.")
+            Text("Approve node access only if the codes match. This code does not approve chat access.")
                 .foregroundStyle(.secondary)
             self.row("Waiting for node approval", detail: "Account and chat setup remain separate.", icon: "hourglass")
             self.browserApproval(approvalURL)
             Button("Check approval") { self.action(.checkApproval) }
+            Button("Cancel request") { self.action(.cancelNode) }
         case let .chatAccess(claw, approvalURL):
             self.heading(
                 "Approve your chat access",
@@ -232,10 +318,27 @@ struct OnboardingOpenClawIDContent: View {
                 You can stop this in Settings.
                 """,
                 icon: "wrench.and.screwdriver")
-        case let .ownerCompareCode(claw, device, code, approvalURL, confirmed):
+        case let .addMemberDevice(claw, device):
+            self.heading(
+                "Add this Mac to \(claw)",
+                subtitle: "You’re a member of \(claw). Approve \(device) once from a device you already use with it.")
+            self.choice(
+                "Approve from another of your devices",
+                detail: "Use a browser or device that already has access to \(claw). You’ll compare a six-digit code.",
+                icon: "laptopcomputer.and.iphone",
+                action: .approveFromDevice)
+            self.row(
+                "Chat and the dashboard only",
+                detail: "Your assistant can’t use this Mac’s commands, screen or camera.",
+                icon: "bubble.left.and.bubble.right")
+            Button("Lost your other devices? Join with a new invite") { self.action(.joinWithInvite) }
+                .buttonStyle(.link)
+        case let .deviceCompareCode(claw, device, code, approvalURL, confirmed, member):
             self.heading(
                 "Compare the code",
-                subtitle: "On a device that already has access to \(claw), open the request from \(device).")
+                subtitle: member
+                    ? "On another of your devices, open \(claw) and find the request from \(device)."
+                    : "On a device that already has access to \(claw), open the request from \(device).")
             Text(code).font(.system(size: 42, weight: .semibold, design: .monospaced)).textSelection(.enabled)
             if confirmed {
                 HStack(spacing: 10) {
@@ -251,13 +354,17 @@ struct OnboardingOpenClawIDContent: View {
                 }
             }
             self.note("""
-            Look for the notification in \(claw)’s web app, or open Account → Your devices → \
+            Look for the notification in \(claw)’s web app, or open Account → Signed-in devices → \
             Approve a new device.
             """)
             if let approvalURL, approvalURL.scheme == "https" {
                 Link(destination: approvalURL) { self.plain("Open \(claw) in your browser") }
             }
-            Button("Use your recovery kit instead") { self.action(.useRecoveryKit) }.buttonStyle(.link)
+            if member {
+                Button("Use an invite instead") { self.action(.joinWithInvite) }.buttonStyle(.link)
+            } else {
+                Button("Use your recovery kit instead") { self.action(.useRecoveryKit) }.buttonStyle(.link)
+            }
         case let .recoveryKitEntry(claw):
             self.heading(
                 "Use your recovery kit",
@@ -298,6 +405,66 @@ struct OnboardingOpenClawIDContent: View {
                 "Opening the dashboard…",
                 detail: "Signed in through OpenClaw ID. No VPN or Gateway token.",
                 icon: "rectangle.and.hand.point.up.left")
+        case .inviteEntry:
+            self.heading("Join with an invite", subtitle: "Ask an owner of the claw for an invite for this Mac.")
+            Image(systemName: "envelope.open").font(.system(size: 48)).foregroundStyle(.tint)
+            Text("Copy the invite link the owner sent you, then paste it here.")
+                .foregroundStyle(.secondary)
+            Button("Paste invite link") { self.action(.pasteInvite) }.buttonStyle(.borderedProminent)
+            self.note("The link is read only when you choose Paste. It isn’t shown here or saved.", font: .caption)
+            Button("Back") { self.action(.back) }.buttonStyle(.link)
+        case let .memberRequest(claw, device, account):
+            self.heading("Join \(claw)?", subtitle: "You’re signed in as \(account).")
+            self.row(device, detail: "macOS · this device", icon: "laptopcomputer")
+            self.row(
+                "An owner approves it",
+                detail: "Your request goes to \(claw). You join once an owner approves it, with the access they chose.",
+                icon: "person.badge.shield.checkmark")
+            self.row(
+                "Chat and the dashboard only",
+                detail: "Your assistant can’t use this Mac’s commands, screen or camera.",
+                icon: "bubble.left.and.bubble.right")
+            Button("Ask to join") { self.action(.requestJoin) }.buttonStyle(.borderedProminent)
+            Button("Back") { self.action(.back) }.buttonStyle(.link)
+        case let .memberPending(claw, device, code):
+            self.heading("Waiting for approval", subtitle: "An owner of \(claw) needs to approve \(device).")
+            if let code {
+                Text(verbatim: code).font(.system(size: 42, weight: .semibold, design: .monospaced))
+                self.note("Compare the code with the owner before they approve this Mac.")
+            }
+            HStack(spacing: 10) {
+                ProgressView().controlSize(.small)
+                Text("Waiting for an owner…").foregroundStyle(.secondary)
+            }
+            self.note("""
+            Let the owner know you asked to join. They approve it in \(claw)’s Control UI, under People. \
+            You can close this window; open OpenClaw ID sign-in again to finish joining.
+            """)
+            HStack(spacing: 12) {
+                Button("Check again") { self.action(.retry) }
+                Button("Cancel request") { self.action(.cancelJoin) }
+            }
+        case let .memberConnected(claw, device, role):
+            self.heading("You’re all set!", subtitle: "\(device) is connected to \(claw).")
+            if let role {
+                self.row(
+                    "Your role: \(role)",
+                    detail: "Chat and the dashboard, with the access the owner chose.",
+                    icon: "checkmark.seal")
+            } else {
+                self.row(
+                    "Added to \(claw)",
+                    detail: "Chat and the dashboard. Approved from your other device.",
+                    icon: "checkmark.seal")
+            }
+            self.row(
+                "No tools on this Mac",
+                detail: "Your assistant can’t use this Mac’s commands, screen or camera.",
+                icon: "wrench.and.screwdriver")
+            self.row(
+                "Opening the dashboard…",
+                detail: "Signed in through OpenClaw ID. No VPN or Gateway token.",
+                icon: "rectangle.and.hand.point.up.left")
         case let .problem(problem):
             self.problemContent(problem)
         }
@@ -322,6 +489,16 @@ struct OnboardingOpenClawIDContent: View {
                 detail: "The request to add this Mac to \(claw) was declined. Nothing was added.",
                 icon: "xmark.octagon")
             Button("Start over") { self.action(.back) }.buttonStyle(.borderedProminent)
+        case let .deviceLimit(claw):
+            self.problemHeading(
+                String(localized: "Too many devices"),
+                detail: String(format: String(localized: """
+                Your account has as many devices as %@ allows. On a device that’s already connected, \
+                open Remote access and remove one you no longer use under Your devices. If you’re a member, \
+                you can also ask the claw’s owner.
+                """), claw),
+                icon: "laptopcomputer.trianglebadge.exclamationmark")
+            Button("Start over") { self.action(.back) }.buttonStyle(.borderedProminent)
         case let .expired(claw):
             self.problemHeading(
                 "The request expired",
@@ -344,20 +521,48 @@ struct OnboardingOpenClawIDContent: View {
                 or set up OpenClaw on this Mac.
                 """,
                 icon: "person.crop.circle.badge.questionmark")
+            Button("Join with an invite link") { self.action(.joinWithInvite) }.buttonStyle(.borderedProminent)
             Button("Use a different account") { self.action(.switchAccount) }
                 .buttonStyle(.link)
-        case let .memberNeedsInvite(claw):
+        case .inviteInvalid:
             self.problemHeading(
-                "Ask for an invite to \(claw)",
-                detail: "You joined \(claw) as a member. Each of your devices joins with its own invite from an owner.",
+                "That invite link didn’t work",
+                detail: "Copy the whole link from the owner’s invite and try again, or ask them for a new one.",
                 icon: "envelope.badge")
-            Button("Choose another claw") { self.action(.back) }.buttonStyle(.link)
+            Button("Try again") { self.action(.joinWithInvite) }.buttonStyle(.borderedProminent)
+        case let .inviteExpired(claw):
+            self.problemHeading(
+                "The request expired",
+                detail: "No owner of \(claw) approved this Mac within seven days. Ask an owner for a new invite.",
+                icon: "clock.badge.exclamationmark")
+            Button("Join with a new invite") { self.action(.joinWithInvite) }.buttonStyle(.borderedProminent)
         case .signInFailed:
             self.problemHeading(
                 "Sign-in didn’t finish",
                 detail: "OpenClaw ID didn’t confirm your account. Try again.",
                 icon: "person.crop.circle.badge.exclamationmark")
             Button("Sign in again") { self.action(.signIn) }.buttonStyle(.borderedProminent)
+        case let .notListed(claw, account, true):
+            self.problemHeading(
+                "You need a new invite",
+                detail: """
+                \(account) isn’t a member of \(claw) since its upgrade. Ask the owner for a new invite, \
+                then paste it here.
+                """,
+                icon: "envelope.open")
+            Button("Paste invite link") { self.action(.pasteInvite) }.buttonStyle(.borderedProminent)
+            Button("Use a different account") { self.action(.switchAccount) }.buttonStyle(.link)
+        case let .notListed(claw, account, false):
+            self.problemHeading(
+                "This account doesn’t own \(claw)",
+                detail: "You’re signed in as \(account). Use the OpenClaw ID account that owns the claw.",
+                icon: "person.crop.circle.badge.questionmark")
+            Button("Use a different account") { self.action(.switchAccount) }.buttonStyle(.borderedProminent)
+        case let .updateRequired(claw):
+            let issue = MacOpenClawIDConnectionIssue.updateRequired(claw: claw)
+            self.problemHeading(issue.title, detail: issue.message, icon: "arrow.down.circle")
+            Button(issue.label(.update)) { MacOpenClawIDIssueActions.perform(.update) }
+                .buttonStyle(.borderedProminent)
         }
     }
 

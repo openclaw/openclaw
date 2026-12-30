@@ -1,4 +1,3 @@
-// Runtime delivery seam for isolated cron agent run orchestration.
 export {
   buildDeliveryFormatPrompt,
   resolveMessageToolDeliveryFormatPrompt,

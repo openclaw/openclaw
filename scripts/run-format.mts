@@ -10,7 +10,6 @@ export function compareFormatResults(
     output
       .trim()
       .split(/\r?\n/u)
-      // An empty selection emits timing metadata even with --list-different.
       .filter(
         (line) =>
           line && !/^Finished in \d+(?:\.\d+)?(?:ms|s) on 0 files using \d+ threads\.$/u.test(line),
@@ -39,7 +38,6 @@ export function main(args = process.argv.slice(2), env = process.env) {
   if (!parity) {
     return run(tool, args).status ?? 1;
   }
-  // Use the same pinned cache/stager as local development; CI need not put Bun on PATH.
   const bun = resolveDevTool("format", { ...env, CI: "", OPENCLAW_FORMAT_TOOL: "bun" });
   const flags = args.map((arg) => (arg === "--check" ? "--list-different" : arg));
   const oxResult = run(tool, flags, true);

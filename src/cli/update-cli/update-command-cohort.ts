@@ -41,6 +41,7 @@ import type { OwnedManagedUpdateContext } from "./update-command-managed-context
 import type { UpdatePluginCohortSettlementInput } from "./update-command-migrated-types.js";
 import { readPackageUpdateIdentity } from "./update-command-package-identity.js";
 import { UpdateCommandRecoveryPendingError } from "./update-command-recovery-error.js";
+import { assertUpdateCommandRecoveryState } from "./update-command-recovery.js";
 import { withUpdateStateRead } from "./update-command-result.js";
 import {
   resolveUpdatedInstallCommandEnv,
@@ -53,7 +54,6 @@ const resultSchema = z.strictObject({
   configPaths: z.array(z.string()).max(4096),
 });
 
-/** Reserve plugin recovery before capturing the database generation Doctor will migrate. */
 export async function createUpdateCommandRollbackCapture(
   execution: MutableUpdateExecutionParams,
   run: UpdateCommandOptions["run"],
@@ -62,11 +62,8 @@ export async function createUpdateCommandRollbackCapture(
   const previous = await readPackageUpdateIdentity(execution.root);
   assertCurrent();
   let candidate: Awaited<ReturnType<typeof readPackageUpdateIdentity>> | undefined;
-  let targetVersion = execution.packageTargetVersion;
+  const targetVersion = execution.packageTargetVersion;
   return {
-    selectTargetVersion(version: string | undefined) {
-      targetVersion = version;
-    },
     async observeCandidate(root: string) {
       candidate = await readPackageUpdateIdentity(root);
       assertCurrent();
@@ -91,7 +88,7 @@ export async function createUpdateCommandRollbackCapture(
           execution.packageUpdateNodeRunner ??
           process.execPath,
       };
-      await beginUpdatePluginCohort({
+      const pair = await beginUpdatePluginCohort({
         runId: run.runId,
         env: context?.env ?? run.env,
         fence,
@@ -100,18 +97,23 @@ export async function createUpdateCommandRollbackCapture(
         to: { ...runtime, version, buildId: candidate?.buildId ?? null },
       });
       assertCurrent();
-      // Reservation writes share the state database; capture their settled generation.
-      return await captureUpdateDatabases({
+      const captured = await captureUpdateDatabases({
         transaction,
         execution,
         context,
         assertCurrent,
       });
+      if (captured.backup) {
+        captured.backup.pluginCohortRecovery = {
+          runId: pair.cohort.runId,
+          transactionId: pair.cohort.transactionId,
+        };
+      }
+      return captured;
     },
   };
 }
 
-/** Foreground handoffs retain their cohort until the successor verifies activation. */
 export async function commitVerifiedUpdatePluginCohort(
   params: Pick<FinishUpdateParams, "opts" | "ownedManagedUpdateEnv">,
   result: UpdateRunResult,
@@ -146,7 +148,6 @@ export async function commitVerifiedUpdatePluginCohort(
   }
 }
 
-/** A reporting continuation belongs only to the invocation's original live run. */
 export function assertUpdatePluginCohortReportingContinuation(
   opts: Pick<UpdateCommandOptions, "run" | "recovery">,
   continuation: PluginCohortRecoveryContinuation | undefined,
@@ -163,21 +164,24 @@ export function assertUpdatePluginCohortReportingContinuation(
   }
 }
 
-/** Keep reporting's selected state source bound across asynchronous recovery admission. */
 export async function assertUpdatePluginCohortReportingAdmission(
   params: Pick<FinishUpdateParams, "opts" | "ownedManagedUpdateEnv">,
   pluginCohort: PluginCohortRecoveryContinuation | undefined,
   settlementFailed: boolean,
 ): Promise<void> {
-  const env = params.ownedManagedUpdateEnv ?? params.opts.run?.env;
-  // Keep the first target stable if selectors change during admission.
+  const env = params.ownedManagedUpdateEnv ?? params.opts.run?.env ?? process.env;
   const targetPath = resolveOpenClawStateSqlitePath(env);
   await withUpdateStateRead(
     async () => {
       await assertUpdateRecoveryAdmission({ env, path: targetPath, pluginCohort });
       if (params.opts.run) {
+        assertUpdateCommandRecoveryState({
+          ...params.opts,
+          run: { ...params.opts.run, env },
+        });
         if (resolveOpenClawStateSqlitePath(params.opts.run.env) !== targetPath) {
           await assertUpdateRecoveryAdmission({ env: params.opts.run.env, pluginCohort });
+          assertUpdateCommandRecoveryState(params.opts);
         }
         const prior = getUpdateRun(params.opts.run.runId, { env: params.opts.run.env });
         if (prior && prior.status !== "running" && settlementFailed) {
@@ -189,7 +193,6 @@ export async function assertUpdatePluginCohortReportingAdmission(
   );
 }
 
-/** The candidate can preserve later candidate-written config without granting an older writer access. */
 export async function settleUpdatePluginCohortInCandidate(params: {
   root: string;
   run: NonNullable<UpdateCommandOptions["run"]>;
@@ -255,7 +258,6 @@ export async function settleUpdatePluginCohortInCandidate(params: {
     OPENCLAW_UPDATE_IN_PROGRESS: "1",
     [UPDATE_RUN_ID_ENV]: runId,
   };
-  // The candidate uses its own version checks, never an allowance retained by an old stop owner.
   delete env[ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS_ENV];
   const options = {
     cwd: root,

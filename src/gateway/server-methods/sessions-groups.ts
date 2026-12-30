@@ -101,7 +101,6 @@ export const sessionGroupHandlers: GatewayRequestHandlers = {
         { ok: true, groups, sectionOrder: readSessionGroupCatalog().sectionOrder },
         undefined,
       );
-      // Catalog-only changes still need to reach other open clients.
       emitSessionsChanged(context, { reason: "groups" }, { catalogOnly: true });
     },
     (error) => sessionGroupMutationError(error, SessionGroupNotEmptyError),
@@ -122,7 +121,6 @@ export const sessionGroupHandlers: GatewayRequestHandlers = {
       } catch (error) {
         respond(false, undefined, sessionGroupMutationError(error, SessionGroupNotFoundError));
       } finally {
-        // Interrupted sweeps can retain catalog entries and committed member moves.
         emitSessionsChanged(context, { reason: "groups" });
       }
     },

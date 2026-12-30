@@ -3,13 +3,11 @@ import { Type } from "typebox";
 import { closedObject } from "./closed-object.js";
 import { NonEmptyString } from "./primitives.js";
 
-/** Creates a configured agent; the server supplies an omitted workspace. */
 export const AgentsCreateParamsSchema = closedObject({
   name: NonEmptyString,
-  /** Stable internal identity, independent of the display name. Omission derives it from name. */
   agentId: Type.Optional(NonEmptyString),
-  /** Begin the created agent's normal onboarding with an assistant-authored opening turn. */
   onboarding: Type.Optional(Type.Boolean()),
+  locale: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
   expectedOwnerId: Type.Optional(NonEmptyString),
   workspace: Type.Optional(NonEmptyString),
   model: Type.Optional(NonEmptyString),
@@ -17,7 +15,6 @@ export const AgentsCreateParamsSchema = closedObject({
   avatar: Type.Optional(Type.String()),
 });
 
-/** Result returned after creating an agent. */
 export const AgentsCreateResultSchema = closedObject({
   ok: Type.Literal(true),
   agentId: NonEmptyString,

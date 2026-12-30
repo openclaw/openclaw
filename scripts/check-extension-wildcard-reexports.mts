@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-// Rejects local wildcard re-exports in guarded extension API barrels.
 import {
   createExtensionWildcardReexportScanner,
   type ExtensionWildcardReexportPolicy,
@@ -8,7 +7,6 @@ import {
 
 const LOCAL_WILDCARD_REEXPORT_PATTERN = /^\s*export\s+(?:type\s+)?\*\s+from\s+["'](?:\.{1,2}\/)/u;
 const policy = {
-  // Local wildcard pinning also protects nested implementation barrels.
   fileScope: "all-extension-api-files",
   pattern: LOCAL_WILDCARD_REEXPORT_PATTERN,
   successMessage: "No guarded extension wildcard re-exports found.",

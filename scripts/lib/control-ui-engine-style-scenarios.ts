@@ -4,7 +4,6 @@ import { frames, navigation } from "./control-ui-interaction-navigation.ts";
 import { interactionScenarios } from "./control-ui-interaction-scenarios.ts";
 import { workboardResourceRoute } from "./control-ui-workboard-resource-fixture.ts";
 
-/** Native owner updates exercise style invalidation without replacing the document. */
 export function createEngineStyleScenarios(): readonly EngineScenario[] {
   const typing = interactionScenarios.find(({ id }) => id === "chat-typing");
   if (!typing) {

@@ -1,9 +1,9 @@
 import { expect, it } from "vitest";
+import { storesRevision } from "./store-revisions.js";
 import {
   coveringGrant,
   parseMembership,
   effectiveBinding,
-  storesRevision,
   readStoresSection,
   parsePolicy,
 } from "./stores-config.js";

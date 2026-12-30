@@ -11,6 +11,7 @@ import {
   configureSignalToolResultTest as configure,
   receiveSignalPayloads,
   createMockSignalDaemonHandle,
+  createSignalSendResult,
   signalToolResultMocks,
   installSignalToolResultTestHooks,
   waitForSignalToolResultIngressDispatchIdle,
@@ -194,7 +195,6 @@ describe("monitorSignalProvider autostart", () => {
     stream.mockImplementationOnce(async () => {
       controller.abort(new Error("stop"));
     });
-    // onAbort starts stop before ingress teardown has joined its rejection.
     void stopped.promise.catch(() => undefined);
     const stopError = new Error("daemon stop failed");
     const outcome = runMonitor({ abortSignal: controller.signal }).catch((error: unknown) => error);
@@ -236,7 +236,7 @@ describe("monitorSignalProvider tool results", () => {
     expect(reply).not.toHaveBeenCalled();
     expect(send).toHaveBeenCalledTimes(1);
     expect(send.mock.calls[0]?.[0]).toBe(`signal:${uuid}`);
-    expectPairingReplyText(String(send.mock.calls[0]?.[1] ?? ""), {
+    expectPairingReplyText(send.mock.calls[0]?.[1] ?? "", {
       channel: "signal",
       idLine: `Your Signal sender id: uuid:${uuid}`,
       code: "PAIRCODE",
@@ -252,6 +252,7 @@ describe("monitorSignalProvider tool results", () => {
     send.mockImplementation(async () => {
       sendStarted.resolve();
       await sendCompleted.promise;
+      return createSignalSendResult();
     });
     stream.mockImplementation(async ({ onEvent, abortSignal }) => {
       onEvent(receiveEvent("accepted message"));
@@ -362,7 +363,6 @@ function setReactionNotificationConfig(mode: "all" | "own", extra: Record<string
 describe("monitor tool results", () => {
   it.each([true, false])("quotes final replies after a block (failed media=%s)", async (failed) => {
     configureExternal({ replyToMode: "first", streaming: { block: { enabled: true } } });
-    send.mockResolvedValue({ messageId: "1700000000002" });
     if (failed) {
       send.mockRejectedValueOnce(
         new PlatformMessageNotDispatchedError("not dispatched", { cause: new Error("offline") }),
@@ -444,6 +444,7 @@ describe("monitor tool results", () => {
     }));
     send.mockImplementation(async () => {
       messages[send.mock.calls.length - 1]?.delivered.resolve();
+      return createSignalSendResult();
     });
     stream.mockImplementation(async ({ onEvent, abortSignal }) => {
       for (const { timestamp, message } of messages) {
@@ -466,7 +467,6 @@ describe("monitor tool results", () => {
     try {
       await Promise.race([eventsAccepted.promise, monitorStopped]);
       for (const [index, { timestamp, message, delivered }] of messages.entries()) {
-        // Pump admission can finish before the handler schedules its debounce.
         await Promise.race([waitForSignalToolResultIngressDispatchIdle(), monitorStopped]);
         await vi.advanceTimersByTimeAsync(10);
         await Promise.race([delivered.promise, monitorStopped]);

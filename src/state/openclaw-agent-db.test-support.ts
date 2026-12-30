@@ -9,6 +9,19 @@ import { agentDatabaseLifecycle as cache } from "./openclaw-agent-db-lifecycle.j
 import { persistAgentSchemaMetadata } from "./openclaw-agent-db-metadata-write.js";
 import { OPENCLAW_AGENT_SCHEMA_V21_SQL } from "./openclaw-agent-schema-v21.test-support.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
+import { agentReaderFloor } from "./openclaw-schema-versions.js";
+
+export function stampAgentSchemaForTest(
+  database: DatabaseSync,
+  agentId: string,
+  schemaVersion: number,
+  minReader = schemaVersion,
+): void {
+  runSqliteImmediateTransactionSync(database, () => {
+    database.exec(`PRAGMA user_version = ${schemaVersion}`);
+    persistAgentSchemaMetadata(database, agentId, schemaVersion, minReader);
+  });
+}
 
 export function createCurrentOpenClawAgentDatabaseFixtures(
   templatePath: string,
@@ -19,14 +32,24 @@ export function createCurrentOpenClawAgentDatabaseFixtures(
     runSqliteImmediateTransactionSync(template, () => {
       template.exec(OPENCLAW_AGENT_SCHEMA_SQL);
       template.exec(`PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION}`);
-      persistAgentSchemaMetadata(template, "fixture-template", OPENCLAW_AGENT_SCHEMA_VERSION);
+      persistAgentSchemaMetadata(
+        template,
+        "fixture-template",
+        OPENCLAW_AGENT_SCHEMA_VERSION,
+        agentReaderFloor(undefined, OPENCLAW_AGENT_SCHEMA_VERSION),
+      );
     });
   }
   for (const fixture of fixtures) {
     fs.mkdirSync(path.dirname(fixture.path), { recursive: true });
     fs.copyFileSync(templatePath, fixture.path, fs.constants.COPYFILE_EXCL);
     using database = openNodeSqliteDatabase(fixture.path);
-    persistAgentSchemaMetadata(database, fixture.agentId, OPENCLAW_AGENT_SCHEMA_VERSION);
+    persistAgentSchemaMetadata(
+      database,
+      fixture.agentId,
+      OPENCLAW_AGENT_SCHEMA_VERSION,
+      agentReaderFloor(undefined, OPENCLAW_AGENT_SCHEMA_VERSION),
+    );
   }
 }
 
@@ -34,7 +57,6 @@ export function removeCanonicalValidationFromHistoricalAgentFixture(database: Da
   const definitions = canonicalSessionValidationSchemaSql(OPENCLAW_AGENT_SCHEMA_V21_SQL).matchAll(
     /^CREATE (?:TABLE|TRIGGER) IF NOT EXISTS [a-z_]+\b/gm,
   );
-  // Drop triggers before their pending table.
   for (const [definition] of [...definitions].toReversed()) {
     database.exec(definition.replace("CREATE", "DROP").replace("IF NOT EXISTS", "IF EXISTS"));
   }
@@ -65,10 +87,6 @@ export function listOpenClawAgentDatabasesForTest(): Array<{ agentId: string; pa
     .filter((database) => database.db.isOpen)
     .map((database) => ({ agentId: database.agentId, path: database.path }))
     .toSorted((a, b) => a.agentId.localeCompare(b.agentId) || a.path.localeCompare(b.path));
-}
-
-export function removeAgentIntegrityMetadataForTest(pathname: string): void {
-  fs.rmSync(`${pathname}.seal`, { force: true });
 }
 
 export function seedLegacyAgentFixture(database: DatabaseSync, agentId = "keeper"): void {

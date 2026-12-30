@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { create as createTar } from "tar";
+import { create as createTar } from "tar/raw";
 import { assert, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { useWorkspaceFilesystemBlock } from "../../../test/helpers/workspace-filesystem-block.js";
@@ -90,7 +90,6 @@ it.skipIf(process.platform === "win32")(
       path.join(template, "pnpm-workspace.yaml"),
       "packageImportMethod: clone-or-copy\nverifyDepsBeforeRun: false\n",
     );
-    // Translate the container namespace into private host paths, preserving store identity.
     const guestEnv = (env: Record<string, string>) =>
       Object.fromEntries(
         Object.entries(env).map(([key, value]) => [
@@ -105,7 +104,6 @@ it.skipIf(process.platform === "win32")(
           PATH: process.env.PATH,
           HOME: state.root,
           CI: "1",
-          // The runner provisions pnpm outside the isolated application HOME.
           COREPACK_HOME: process.env.COREPACK_HOME,
           COREPACK_ENABLE_NETWORK: "0",
           COREPACK_DEFAULT_TO_LATEST: "0",
@@ -167,6 +165,7 @@ it.skipIf(process.platform === "win32")(
       workspaceDir: projection,
       workspaceCwd: projection,
       assertCurrent: owner.assertCurrent,
+      reuseChecked: async () => false,
       protectRuntimeScope: async () => {},
       retain: () => {
         throw new Error("Unexpected retain");
@@ -220,7 +219,7 @@ it("keeps managed workspace custody through awaited sandbox skill synchronizatio
   using owner = custody.acquireOwner(state.root);
   const revocation = new AbortController();
   const releaseProjection = vi.fn();
-  const refusal = new Error("Local sandbox workspace authority changed");
+  const refusal = new Error("The local sandbox workspace was released. Start a new turn to retry.");
   const unexpected = () => assert.fail("Unexpected projection use after revoked skills sync");
   prepare.mockImplementationOnce(async (params) => {
     const assertCurrent = () => {
@@ -231,6 +230,7 @@ it("keeps managed workspace custody through awaited sandbox skill synchronizatio
       workspaceDir,
       workspaceCwd: workspaceDir,
       assertCurrent,
+      reuseChecked: async () => false,
       protectRuntimeScope: async () => {},
       retain: unexpected,
       provision: unexpected,
@@ -258,6 +258,43 @@ it("keeps managed workspace custody through awaited sandbox skill synchronizatio
     filesystemBlock.release();
     await preparation.catch(() => {});
   }
+});
+
+it("restores skill folders that the background workspace check removed", async () => {
+  const projection = path.join(state.root, "projection");
+  const skills = path.join(projection, "skills");
+  await fs.mkdir(projection, { recursive: true });
+  using owner = custody.acquireOwner(state.root);
+  const provisioned = new Error("provisioned");
+  const checkpoint = vi.fn(async () => {});
+  let presentAtProvision: boolean | undefined;
+  prepare.mockResolvedValueOnce({
+    workspaceDir: projection,
+    workspaceCwd: projection,
+    assertCurrent: owner.assertCurrent,
+    reuseChecked: async () => {
+      expect((await fs.stat(skills)).isDirectory()).toBe(true);
+      await fs.rm(skills, { recursive: true });
+      checkpoint.mockClear();
+      return true;
+    },
+    protectRuntimeScope: async () => {},
+    retain: () => assert.fail("Unexpected retain"),
+    provision: async () => {
+      presentAtProvision = (await fs.stat(skills).catch(() => undefined))?.isDirectory() ?? false;
+      throw provisioned;
+    },
+    checkpoint,
+    terminate: async () => {},
+    [Symbol.dispose]: () => {},
+  });
+  const config = custody.createConfig(
+    { workspaceRoot: path.join(state.root, "sandboxes"), workspaceAccess: "rw" },
+    { skills: { load: { watch: false } } },
+  );
+  await expect(custody.prepareContext(config, "agent:main:restore", projection)).rejects.toThrow();
+  expect(presentAtProvision).toBe(true);
+  expect(checkpoint).toHaveBeenCalledOnce();
 });
 
 it.each(["agent", "session", "shared"] as const)(
@@ -323,7 +360,6 @@ it.each(["agent", "session", "shared"] as const)(
       `agent:main:principal:${hashTextSha256(id).slice(0, 32)}:workspace:${hashTextSha256(workspaceDir).slice(0, 32)}`,
     );
     expect(second).toEqual(first);
-    // Of 14 sessions, only the two profile sessions may share resources.
     for (const key of ["scopeKey", "workspaceDir"] as const) {
       expect.soft(new Set(allLayouts.map((layout) => layout[key])).size, key).toBe(13);
     }

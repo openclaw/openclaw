@@ -1,12 +1,19 @@
+import {
+  assertCronOccurrenceHumanOwner,
+  CronHumanOwnerUnavailableError,
+} from "../cron/human-owner.js";
 import { ownsStreamSource } from "../cron/stream-schedule.js";
 import type { CronStoredJob } from "../cron/types.js";
-import type { RestoredGatewayOperatorAuthority } from "./operator-run-recovery.js";
+import {
+  GatewayOperatorAccessUnavailableError,
+  isOperatorAuthorityUnavailable,
+} from "../infra/operator-authority-error.js";
+import { admitCronHostRun } from "./cron-owner-admission.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 
 export const CRON_STREAM_SOURCE_CHANGED =
-  "The operator authority that authorized this stream is no longer current; re-enable it from an authenticated turn.";
+  "This automation stopped because its owner can no longer run it. Restore the owner's access, then turn it off and on again. If they’ve left, an administrator can create it again.";
 
-/** Restores the native process's original full grant, never the mutable payload's source. */
 export async function prepareCronStreamSourceAuthority(params: {
   job: CronStoredJob;
   scheduleKey: string;
@@ -16,35 +23,26 @@ export async function prepareCronStreamSourceAuthority(params: {
   revoked: () => void;
 }): Promise<{ isCurrent: () => boolean; release: () => void } | undefined> {
   const { job } = params;
-  // Sandbox execution already retains its original operator through the sandbox target owner.
-  const snapshot = job.streamSandbox ? undefined : job.streamOperatorSource;
-  if (
-    !snapshot &&
-    (job.streamSandbox || !job.operatorSource?.source.snapshot.openclawIdPrincipal)
-  ) {
+  if (job.streamSandbox) {
     return { isCurrent: () => true, release: () => {} };
   }
+  await assertCronOccurrenceHumanOwner(job);
   let active = true;
-  let restored: RestoredGatewayOperatorAuthority | undefined;
   const onRevoked = () => {
     try {
       params.assertCurrent();
     } catch {
-      // A normal stop/replacement already owns teardown; it is not a grant failure.
       return;
     }
     params.revoked();
   };
   const release = () => {
     active = false;
-    restored?.authority.signal?.removeEventListener("abort", onRevoked);
-    restored?.release();
-    restored = undefined;
   };
   try {
     const context = params.resolveGatewayContext?.();
-    if (!snapshot || !context) {
-      throw new Error("Native stream source is missing; re-enable it from an authenticated turn.");
+    if (!context) {
+      throw new GatewayOperatorAccessUnavailableError();
     }
     const assertCurrent = () => {
       params.assertCurrent();
@@ -59,18 +57,13 @@ export async function prepareCronStreamSourceAuthority(params: {
         throw new Error("Native stream source identity is no longer current.");
       }
     };
-    const { restoreGatewayOperatorSource } = await import("./operator-run-recovery.js");
-    restored = await restoreGatewayOperatorSource({ snapshot, context, assertCurrent });
-    // The recovery owner publishes profile, app-grant, credential and device revocation here.
-    restored.authority.signal?.addEventListener("abort", onRevoked, { once: true });
-    restored.authority.assertCurrent();
+    if (!(await admitCronHostRun({ job, context, assertCurrent, watcher: true }))) {
+      throw new Error("Native stream has no owner.");
+    }
     return {
       isCurrent: () => {
         try {
-          if (!restored) {
-            return false;
-          }
-          restored.authority.assertCurrent();
+          assertCurrent();
           return true;
         } catch {
           onRevoked();
@@ -79,8 +72,14 @@ export async function prepareCronStreamSourceAuthority(params: {
       },
       release,
     };
-  } catch {
+  } catch (error) {
     release();
+    if (
+      isOperatorAuthorityUnavailable(error) ||
+      (error instanceof CronHumanOwnerUnavailableError && error.retryable)
+    ) {
+      throw error;
+    }
     onRevoked();
     return undefined;
   }

@@ -91,6 +91,13 @@ export async function resolveWorkerSessionToolSource(params: {
   }
 }
 
+function sessionLink(entry: SessionEntry) {
+  const key = relationKey(entry.parentSessionKey) ?? relationKey(entry.spawnedBy);
+  return key
+    ? { sessionKey: key, sessionId: relationKey(entry.parentSessionId) }
+    : entry.$creatorSession;
+}
+
 export async function resolveWorkerSessionToolTarget(params: {
   source: WorkerSessionToolSource;
   requestedSessionKey: string;
@@ -99,7 +106,6 @@ export async function resolveWorkerSessionToolTarget(params: {
   const readRelatedEntry = (key: string) =>
     readWorkerSessionToolEntry(
       key,
-      // Raw lineage keys belong to the source agent unless a fixed store owns them.
       !parseAgentSessionKey(key) &&
         resolvePersistedSessionStoreOwnerForKey(cfg, key).kind === "none"
         ? params.source.agentId
@@ -117,11 +123,9 @@ export async function resolveWorkerSessionToolTarget(params: {
   ) {
     throw new Error("Worker sessions_send target is not an exact live session");
   }
-  const sourceParent =
-    relationKey(params.source.entry.parentSessionKey) ?? relationKey(params.source.entry.spawnedBy);
-  const sourceParentId = relationKey(params.source.entry.parentSessionId);
-  const targetParent = relationKey(entry.parentSessionKey) ?? relationKey(entry.spawnedBy);
-  const targetParentId = relationKey(entry.parentSessionId);
+  const { sessionKey: sourceParent, sessionId: sourceParentId } =
+    sessionLink(params.source.entry) ?? {};
+  const { sessionKey: targetParent, sessionId: targetParentId } = sessionLink(entry) ?? {};
   const parentToChild =
     targetParent === params.source.sessionKey && targetParentId === params.source.sessionId;
   const childToParent = sourceParent === loaded.canonicalKey && sourceParentId === targetSessionId;
@@ -144,8 +148,6 @@ export async function resolveWorkerSessionToolTarget(params: {
   if (!parentToChild && !childToParent && !siblingToSibling) {
     throw new Error("Worker sessions_send target is outside the authorized session tree");
   }
-  // Session identity owns messaging authority. Target turn admission chooses
-  // its execution placement, including Gateway-local or reclaimed workers.
   return {
     agentId: loaded.agentId,
     sessionKey: loaded.canonicalKey,

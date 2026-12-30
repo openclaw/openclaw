@@ -1,6 +1,12 @@
 import { Type } from "typebox";
 import { describe, expect, it } from "vitest";
+import {
+  gateAgentToolExecution,
+  markAgentToolExecutionUnavailable,
+} from "../agents/agent-tool-availability.js";
+import { copyAgentToolMetadata } from "../agents/agent-tool-metadata.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
+import { setPluginToolMeta } from "../plugins/tool-metadata.js";
 import * as projection from "./codex-mcp-projection.js";
 
 describe("codex MCP projection", () => {
@@ -28,6 +34,60 @@ describe("codex MCP projection", () => {
     expect(tools).toEqual([{ name: "gateway_exec" }]);
     expect(captureRef.value).toEqual({ version: 1, source: "final-executable-surface" });
     expect(authority).toBeUndefined();
+  });
+
+  it("does not capture refused plugin tools from the offered dynamic surface", async () => {
+    const tools: Array<string | { name: string; pluginId?: string }> = [];
+    const captureRef: { value?: { version: 1; source: "final-executable-surface" } } = {};
+    const callable = {
+      name: "callable_plugin",
+      label: "Callable plugin",
+      description: "A callable plugin tool",
+      parameters: Type.Object({}),
+      execute: async () => ({ content: [], details: {} }),
+    } satisfies AnyAgentTool;
+    const refused = { ...callable, name: "refused_plugin" };
+    for (const tool of [callable, refused]) {
+      setPluginToolMeta(tool, { pluginId: "fixture", optional: false });
+    }
+
+    await projection.captureFinalCodexCronCreatorToolAllowlist(tools, captureRef, [
+      callable,
+      markAgentToolExecutionUnavailable(
+        copyAgentToolMetadata(refused, gateAgentToolExecution(refused, "Unavailable this turn")),
+      ),
+    ]);
+
+    expect(tools).toEqual([{ name: "callable_plugin", pluginId: "fixture" }]);
+    expect(captureRef.value).toEqual({ version: 1, source: "final-executable-surface" });
+  });
+
+  it("captures a server's connect tool but never the shared OAuth sign-in action", async () => {
+    const tools: Array<string | { name: string; pluginId?: string }> = [];
+    const connect = {
+      name: "calendar__connect",
+      label: "Connect",
+      description: "Connect to a calendar",
+      parameters: Type.Object({}),
+      execute: async () => ({ content: [], details: {} }),
+    } satisfies AnyAgentTool;
+    const meta = {
+      pluginId: "bundle-mcp",
+      optional: false,
+      mcp: {
+        serverName: "calendar",
+        safeServerName: "calendar",
+        toolName: "connect",
+        operation: "tool" as const,
+      },
+    };
+    setPluginToolMeta(connect, { ...meta, mcp: { ...meta.mcp, oauthConnectBootstrap: true } });
+    await projection.captureFinalCodexCronCreatorToolAllowlist(tools, {}, [connect]);
+    expect(tools).toEqual([]);
+
+    setPluginToolMeta(connect, meta);
+    await projection.captureFinalCodexCronCreatorToolAllowlist(tools, {}, [connect]);
+    expect(tools).toEqual([{ name: "calendar__connect", pluginId: "bundle-mcp" }]);
   });
 
   it("captures the canonical authority implied by Codex native code mode", async () => {

@@ -35,7 +35,6 @@ beforeEach(async () => {
   ({ storePath } = await makeStorePath());
   cron = new CronService(cronTestDeps({ storePath, cronEnabled: false, log: logger }));
 });
-// Teardown hooks run in reverse registration order, before the store is closed.
 afterEach(() => cron?.stop());
 
 const readJob = async () => (await loadCronStore(storePath)).jobs[0];
@@ -165,7 +164,7 @@ it("rejects a minted requester token at commit after its MCP capture is deactiva
       expect(creator).toMatchObject({ active: true, signal: { aborted: false } });
       expect(getAdmittedRunDelegatedAuthority(admitted)).toBe(delegatedAuthority);
       await expect(cron.add(requesterDeclaration(), { ...authority, commitGuard })).rejects.toThrow(
-        "Configured MCP cron authority is no longer active",
+        "This run's MCP cron access has ended",
       );
       expect(commitGuard).toHaveBeenCalledOnce();
       expect((await loadCronStore(storePath)).jobs).toEqual([]);
@@ -219,6 +218,114 @@ it("persists and rebinds a finite authenticated requester cap", async () => {
     payload: { kind: "agentTurn", message: "New instructions without a native capture" },
   });
   expect((await readJob())?.toolsAllowProvenance).toBeUndefined();
+});
+
+it("keeps the recorded requester when the job is disabled and enabled again", async () => {
+  const created = await cron.add(requesterDeclaration(), {
+    scheduledToolPolicy: requesterPolicy,
+    toolsAllowProvenance: nativeProvenance,
+  });
+  for (const enabled of [false, true]) {
+    await cron.update(created.id, { enabled });
+    expect(await readJob()).toMatchObject({ enabled, toolsAllowProvenance: nativeProvenance });
+  }
+});
+
+it("keeps the requester of a job created disabled", async () => {
+  await cron.add(requesterDeclaration({ enabled: false }), {
+    scheduledToolPolicy: requesterPolicy,
+    toolsAllowProvenance: nativeProvenance,
+  });
+  expect(await readJob()).toMatchObject({ enabled: false, toolsAllowProvenance: nativeProvenance });
+});
+
+it("refuses to enable a named-account DM from the Control UI without a creator channel", async () => {
+  const sessionKey = "agent:ops:discord:work:direct:sender";
+  const owner = { ...requesterOwner, sessionKey };
+  const scheduledToolPolicy = { ...requesterPolicy, ownerSessionKey: sessionKey };
+  const toolsAllowProvenance = {
+    version: 1,
+    source: "authenticated-requester",
+    callerOrigin: { kind: "control-ui" },
+  } satisfies CronToolsAllowProvenance;
+  const created = await cron.add(
+    requesterDeclaration({ enabled: false, owner, sessionKey, sessionTarget: "isolated" }),
+    { scheduledToolPolicy, toolsAllowProvenance },
+  );
+  const before = await readJob();
+  expect(before).toMatchObject({
+    enabled: false,
+    owner,
+    scheduledToolPolicy,
+    toolsAllowProvenance,
+  });
+  await expect(cron.update(created.id, { enabled: true })).rejects.toThrow(
+    /creator.s conversation/i,
+  );
+  expect(await readJob()).toEqual(before);
+
+  const renewed = {
+    ...toolsAllowProvenance,
+    callerOrigin: { kind: "external", channel: "discord" },
+  } satisfies CronToolsAllowProvenance;
+  await cron.update(
+    created.id,
+    { enabled: true, payload: { kind: "agentTurn", toolsAllow: ["message"] } },
+    { toolsAllowProvenance: renewed },
+  );
+  expect(await readJob()).toMatchObject({
+    enabled: true,
+    owner,
+    scheduledToolPolicy,
+    toolsAllowProvenance: renewed,
+  });
+});
+
+it("requires the creator channel before moving a running account job to its own session", async () => {
+  const sessionKey = "agent:ops:main:thread:report";
+  const owner = { ...requesterOwner, sessionKey };
+  const scheduledToolPolicy = { ...requesterPolicy, ownerSessionKey: sessionKey };
+  const toolsAllowProvenance = {
+    version: 1,
+    source: "authenticated-requester",
+    callerOrigin: { kind: "external", channel: "telegram" },
+  } satisfies CronToolsAllowProvenance;
+  const created = await cron.add(
+    requesterDeclaration({
+      declarationKey: undefined,
+      owner,
+      sessionKey,
+      sessionTarget: "session:agent:ops:dashboard:report",
+    }),
+    { scheduledToolPolicy, toolsAllowProvenance },
+  );
+  const before = await readJob();
+  expect(before).toMatchObject({ enabled: true, toolsAllowProvenance });
+  const patch = { sessionTarget: "isolated" } satisfies CronJobPatch;
+  await expect(cron.update(created.id, patch)).rejects.toThrow(/creator.s conversation/i);
+  expect(await readJob()).toEqual(before);
+  await cron.update(created.id, patch, { toolsAllowProvenance });
+  expect(await readJob()).toMatchObject({ ...patch, enabled: true, toolsAllowProvenance });
+  await cron.update(created.id, {
+    sessionTarget: "session:agent:ops:dashboard:report",
+    enabled: false,
+  });
+  await expect(cron.update(created.id, { enabled: true })).rejects.toThrow(
+    /creator.s conversation/i,
+  );
+  expect((await readJob())?.enabled).toBe(false);
+  await cron.update(
+    created.id,
+    { ...patch, enabled: true, payload: { kind: "agentTurn", toolsAllow: ["message"] } },
+    { toolsAllowProvenance },
+  );
+  expect(await readJob()).toMatchObject({
+    ...patch,
+    owner,
+    scheduledToolPolicy,
+    toolsAllowProvenance,
+    enabled: true,
+  });
 });
 
 it.each<[string, CronJobPatch, CronJobCreate["trigger"]?, boolean?]>([
@@ -399,7 +506,6 @@ it.each([
   const bound = (await readJob())!;
   expect(bound.sourceConversation).toEqual(sourceConversation);
   expect(bound.toolsAllowProvenance).toEqual(stored.toolsAllowProvenance);
-  // A later executable edit still clears requester facts it was not bound to.
   await cron.update(created.id, { name: "Changed model context" });
   expect((await readJob())?.toolsAllowProvenance?.channelRequester).toBeUndefined();
   expect((await readJob())?.toolsAllowProvenance?.callerOrigin ?? { kind: "unknown" }).toEqual({

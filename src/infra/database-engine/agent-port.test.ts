@@ -42,7 +42,6 @@ it("discovers default, shared auth, explicit session and retained agent stores w
         stateDir,
         env: { ...env, OPENCLAW_STATE_DIR: path.join(root, "unselected") },
         config: {
-          // Offline source selection remains authoritative while config is being switched.
           database: { engine: "postgres" },
           agents: { entries: { selected: { agentDir: externalAgent } } },
           session: { store: externalSession },

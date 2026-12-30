@@ -1,6 +1,5 @@
 import { Buffer } from "node:buffer";
 
-/** Runner mode belongs to the fixture, not the test harness's ambient CI environment. */
 export function testRunnerFixtureEnv(
   overrides: NodeJS.ProcessEnv = {},
   inherited: NodeJS.ProcessEnv = process.env,
@@ -10,10 +9,10 @@ export function testRunnerFixtureEnv(
   delete env.GITHUB_ACTIONS;
   delete env.OPENCLAW_NODE_TEST_PLAN_CONTINUE_ON_FAILURE;
   delete env.OPENCLAW_CI_TEST_RUNTIME_POLICY;
+  delete env.OPENCLAW_CI_TEST_RUNTIME;
   return { ...env, ...overrides };
 }
 
-/** Keep real wrappers and source main guards while borrowing the prepared module graph. */
 export function preparedScriptWrapperPreload(
   entries: ReadonlyArray<readonly [source: URL, prepared: URL]>,
   virtualModules: ReadonlyArray<readonly [source: URL, prepared: URL]> = [],
@@ -29,7 +28,6 @@ export function preparedScriptWrapperPreload(
   const virtualSources = virtualModules
     .filter(([source, prepared]) => source.href !== prepared.href)
     .map(([source]) => source.href);
-  // Literal createRequire paths retain source extensions in otherwise compiled modules.
   const resolveVirtual = virtualSources.length
     ? `    const requested = specifier.startsWith(".") && context.parentURL
       ? new URL(specifier, context.parentURL).href : specifier;

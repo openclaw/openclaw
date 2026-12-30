@@ -5,8 +5,6 @@ type AttemptExecutionRuntime = typeof import("./attempt-execution.runtime.js");
 export type AgentAttemptResult = Awaited<ReturnType<AttemptExecutionRuntime["runAgentAttempt"]>>;
 
 export const loadAttemptExecutionRuntime = createLazyPromise(async () => {
-  // Both embedded and ACP attempts must retain result delivery before inference
-  // can outlive an installation replacement.
   const [attempt] = await Promise.all([
     import("./attempt-execution.runtime.js"),
     loadDeliveryRuntime(),

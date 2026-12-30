@@ -14,6 +14,7 @@ import { channelReadyPatch } from "openclaw/plugin-sdk/gateway-runtime";
 import {
   deliverFormattedTextWithAttachments,
   type OutboundReplyPayload,
+  resolveOutboundMediaUrls,
 } from "openclaw/plugin-sdk/reply-payload";
 import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
@@ -40,7 +41,7 @@ import {
   type IrcIngressMonitor,
 } from "./irc-ingress.js";
 import { normalizeIrcAllowEntry } from "./normalize.js";
-import { sanitizeIrcAssistantText } from "./outbound-base.js";
+import { ircLink, sanitizeIrcAssistantText } from "./outbound-base.js";
 import { resolveIrcGroupMatch, resolveIrcGroupRequireMention } from "./policy.js";
 import { createIrcReconnectBackoff } from "./reconnect-backoff.js";
 import { getIrcRuntime } from "./runtime.js";
@@ -49,7 +50,6 @@ import type { CoreConfig } from "./types.js";
 const CHANNEL_ID = "irc" as const;
 type IrcGroupPolicy = "open" | "allowlist" | "disabled";
 
-// IRC nicknames permit punctuation, so ASCII word boundaries lose valid leading/trailing chars.
 const IRC_NICK_CHARACTER = String.raw`[A-Za-z0-9_\-\[\]\\\x60^{}|~]`;
 const IRC_RFC1459_CASE_EQUIVALENTS = new Map([
   ["[", "{"],
@@ -141,8 +141,6 @@ export async function monitorIrcProvider(
       ) {
         return { kind: "completed" };
       }
-      // IRC nicknames can change owners between connections. Channel replay is
-      // safe, but a stale DM recipient cannot be revalidated after reconnect.
       if (!message.isGroup && context.connectionEpoch !== activeConnectionEpoch) {
         logger.warn?.(
           `[${account.accountId}] dropping replayed IRC DM after the connection changed`,
@@ -150,8 +148,9 @@ export async function monitorIrcProvider(
         return { kind: "completed" };
       }
       const deliverReply = async (target: string, payload: OutboundReplyPayload) => {
+        const mediaUrls = resolveOutboundMediaUrls(payload).map(ircLink);
         await deliverFormattedTextWithAttachments({
-          payload: { ...payload, text: sanitizeIrcAssistantText(payload.text ?? "") },
+          payload: { text: sanitizeIrcAssistantText(payload.text ?? ""), mediaUrls },
           send: async ({ text }) => {
             const replyClient = client;
             if (!replyClient || !replyClient.isReady() || stopped || abortSignal.aborted) {

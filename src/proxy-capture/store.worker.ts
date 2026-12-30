@@ -34,7 +34,6 @@ export function executeCaptureCommand(
     case "capture.recordEvent":
       return kernel.recordEvent(command.input);
     case "capture.recordEventWithPayload": {
-      // One dispatch keeps the separate payload and event transactions adjacent.
       const payload = persistEventPayload(kernel, command.input.payload);
       return kernel.recordEvent({ ...command.input.event, ...payload });
     }

@@ -112,7 +112,6 @@ it.for(["direct", "descendant", "targeted"] as const)(
       });
     }
     await client.request("sessions.abort", { key: active.key, clearQueued: true });
-    // Read-time rows must not republish pre-Stop activity or timestamps.
     const settled = {
       key: active.key,
       ...runFacts(activity === "targeted" ? "killed" : "done"),
@@ -239,7 +238,6 @@ it.for([
       });
     }
     expect(await client.abort({ runId: "fast-run" })).toEqual(abortedRuns([]));
-    // A replayed ACK must not overwrite a newer outcome on the same session.
     if (otherRun) {
       client.emitChat("other-run", "error");
     }

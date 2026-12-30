@@ -8,6 +8,7 @@ import * as temporaryRoot from "../../infra/tmp-openclaw-dir.js";
 import { buildUpdateRestartSentinelPayload } from "../../infra/update-restart-sentinel-payload.js";
 import { createUpdateRun, getUpdateRun } from "../../infra/update-run-ledger.js";
 import { defaultRuntime } from "../../runtime.js";
+import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
 import type { UpdateCommandOptions } from "./shared.js";
 import { cleanupUpdateCommandTest } from "./update-command-cleanup.test-support.js";
 import { withUpdateCommandExecutor } from "./update-command-executor.js";
@@ -19,8 +20,6 @@ import { markControlPlaneUpdateRestartSentinelFailureBestEffort } from "./update
 import { withOwnedManagedUpdateEnv } from "./update-command-service-env.js";
 import { withUpdateCommandTerminalResult } from "./update-command-terminal.js";
 
-// The finalizer, environment restoration, notice policy, and both SQLite stores
-// stay real. Plugin convergence and service work have already completed.
 vi.mock("./update-command-convergence.js", () => ({
   convergeUpdatePlugins: async (params: { result: unknown }) => ({
     resultWithPostUpdate: params.result,
@@ -37,7 +36,12 @@ vi.mock("./shared.js", async (original) => ({
   tryWriteCompletionCache: async () => undefined,
 }));
 
-const dirs = useAutoCleanupTempDirTracker(afterEach);
+const dirs = useAutoCleanupTempDirTracker((cleanup) =>
+  afterEach(async () => {
+    await closeOpenClawStateDatabaseAsync();
+    cleanup();
+  }),
+);
 let base: string;
 let callerEnv: NodeJS.ProcessEnv;
 let serviceEnv: NodeJS.ProcessEnv;
@@ -102,7 +106,6 @@ it.each(["cli", "api"] as const)(
           ),
         );
         expect(process.env.OPENCLAW_STATE_DIR).toBe(callerEnv.OPENCLAW_STATE_DIR);
-        // The terminal owner has not published yet; the outer scope is already restored.
         expect(await readRestartSentinelReadOnly(serviceEnv)).toBeNull();
       });
     });

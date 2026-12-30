@@ -16,7 +16,7 @@ Extended-stable requires a visible **SDK/config backport warning** whenever a
 candidate changes the public plugin SDK or a config/default/schema/migration
 surface. Prefer an adaptation that uses the SDK and configuration already
 shipped on that line. If a contract change remains necessary, record its
-published impact and the maintainer decision in the release ledger.
+published impact and the release agent's decision in the release ledger.
 Read `extended-stable-backports.md`; a clean cherry-pick, green
 release checks, or a regenerated baseline does not by itself explain the
 maintenance risk.
@@ -25,9 +25,10 @@ Use this path only for a `.33+` Gateway distribution from the trailing
 completed month: the `openclaw` npm package, official npm plugins,
 and matching Docker Gateway images. Use
 `scripts/openclaw-npm-extended-stable-release.mjs` and the release workflows
-at the frozen candidate Q=C for qualification; independently trusted P owns
-admission, verification, and publication. Deliberately backport missing Q
-contracts before freezing C, without importing future-main scenarios.
+at Q=C by default for qualification; an explicit reviewed exact Q may
+be admitted against unchanged C. Independently trusted P owns admission,
+verification, and publication. Missing Q contracts need a deliberate Q repair
+or candidate backport, never a moving-main fallback.
 
 1. On `extended-stable/YYYY.M.33`, verify the root and every publishable official
    plugin have the intended version. Generate and commit the complete
@@ -39,7 +40,7 @@ contracts before freezing C, without importing future-main scenarios.
    Release Validation derives `npm_dist_tag=extended-stable` from the version.
 3. Run complete Full Release Validation against the canonical branch with
    `release_profile=stable`; save its run ID and successful `run_attempt`.
-   Use the canonical helper's candidate-owned `release-ci/*` producer at Q=C,
+   Use the canonical helper's admitted `release-ci/*` producer at the exact Q,
    after independent P admission. Preserve its target, coverage, and descriptor. Direct branch/main
    producers do not satisfy protected-tag shared publication. Current manifests
    include qualified npm and prepared Docker artifacts; use that same run ID
@@ -47,8 +48,11 @@ contracts before freezing C, without importing future-main scenarios.
    trusted-main preflight described in `release-openclaw-ci`; that validation-only
    run does not replace the integrated publication artifact. Any candidate
    branch change invalidates both gates.
-4. Require the tip still equals the frozen SHA, then create signed `vYYYY.M.P`.
-   Never move or delete a final tag; later source changes need a new patch.
+4. Require the tip still equals the frozen SHA and run
+   `node scripts/check-release-notes-range.mts <tag> <frozen-sha> openclaw/openclaw`
+   before creating signed `vYYYY.M.P`.
+   After tagging, source changes need a new patch unless the release owner authorizes
+   a tag change under the [release policy](../../../../contributing/reference/RELEASING.md#version-naming).
 5. Require the saved validation run to be complete and successful, bind its
    manifest target SHA and attempt to the tag, and require the canonical
    `release-ci/<sha12>-<epoch>` producer with trusted tooling identity. Reject
@@ -118,6 +122,7 @@ contracts before freezing C, without importing future-main scenarios.
 10. Verify the non-Latest GitHub Release and its dependency, validation, and
     postpublish evidence. Do not publish macOS, Windows, mobile, website,
     ClawHub, regular npm `latest`, or private dist-tag artifacts from this path.
+11. Open the required [retrospective](retrospective.md) PR.
 
 ## Trusted-main npm recovery
 
@@ -156,7 +161,7 @@ The source must still equal the canonical `extended-stable/YYYY.M.33` tip;
 the workflow rechecks that tip immediately before each OIDC npm publish after
 the environment approval. Branch movement requires reassessing the candidate
 and replacing its qualification, not substituting a new SHA into old evidence.
-Keep final tags immutable and use a new patch for source changes after tagging.
+Keep the original tag for recovery; after publication, source changes need a new patch.
 
 Save the successful plugin publication run ID after exact-version and selector
 readback. Dispatch `openclaw-npm-release.yml` with the same `--ref release-publish/...` and the existing

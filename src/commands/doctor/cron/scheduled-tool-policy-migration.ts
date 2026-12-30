@@ -16,13 +16,11 @@ type ScheduledToolPolicyMigrationResult = {
   status: "current" | "migrated" | "legacy" | "invalid" | "not-applicable";
 };
 
-/** Recovers only account authority proven by immutable persisted owner identity. */
 export function migrateScheduledToolPolicy(
   raw: Record<string, unknown>,
 ): ScheduledToolPolicyMigrationResult {
   const payload = readRecord(raw.payload);
   if (!cronJobUsesToolRuntime({ payload, trigger: readRecord(raw.trigger) })) {
-    // Retained account restrictions are dormant until the job uses tools again.
     return { mutated: false, status: "not-applicable" };
   }
   const toolsAllow =
@@ -86,8 +84,6 @@ export function migrateScheduledToolPolicy(
   };
   const ownerReconciled = JSON.stringify(raw.owner) !== JSON.stringify(reconciledOwner);
   raw.owner = reconciledOwner;
-  // Creator identity is recoverable independently of a tool cap. Capless jobs
-  // retain legacy execution policy until an explicit permission edit.
   if (!toolsAllow) {
     return { mutated: ownerReconciled, ownerReconciled, status: "legacy" };
   }

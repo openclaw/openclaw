@@ -71,7 +71,8 @@ it("records a permanent loader failure once and does not confuse a post-handshak
   log.error.mockClear();
   expect(classifyChildRuntimeFailure({ ...input, started: true })).toBeUndefined();
   const failure = classifyChildRuntimeFailure(input);
-  expect(failure).toMatchObject({ code: "NODE_RUNTIME_UNAVAILABLE" });
+  expect(failure).toHaveProperty("code", "NODE_RUNTIME_UNAVAILABLE");
+  expect(failure?.message).toMatch(/Restart the Gateway\.\n.*Library not loaded/);
   expect(classifyChildRuntimeFailure({ execPath, signal: "SIGABRT" })).toBe(failure);
   expect(readChildRuntimeViability({ execPath }).available).toBe(false);
   expect(log.error).toHaveBeenCalledExactlyOnceWith(failure?.message);
@@ -108,6 +109,19 @@ it.each([false, true])("probes pre-handshake IPC failures (broken: %s)", (broken
     broken ? expect.objectContaining({ code: "NODE_RUNTIME_UNAVAILABLE" }) : undefined,
   );
   expect(readChildRuntimeViability({ execPath }).available).toBe(!broken);
+});
+
+it("hides the synchronous probe console window", () => {
+  const directory = directories.make("openclaw-runtime-probe-hide-");
+  const execPath = path.join(directory, "node");
+  writeFileSync(execPath, "fixture", { mode: 0o700 });
+  mockProbe({ stdout: "v26.12.0", status: 0, signal: null });
+  expect(classifyChildRuntimeFailure({ execPath, signal: "SIGABRT" })).toBeUndefined();
+  expect(spawnSync).toHaveBeenCalledWith(
+    execPath,
+    ["--version"],
+    expect.objectContaining({ windowsHide: true }),
+  );
 });
 
 it("retains prepared refusals across other paths and honors a later same-path failure", async () => {

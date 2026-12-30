@@ -7,6 +7,10 @@ type ResolveStorePath = typeof import("openclaw/plugin-sdk/session-store-runtime
 const hoisted = vi.hoisted(() => ({
   deleteSessionEntry: vi.fn(),
   listSessionEntriesAsync: vi.fn(),
+  listSessionEntriesByKeyAsync:
+    vi.fn<
+      typeof import("openclaw/plugin-sdk/session-store-runtime").listSessionEntriesByKeyAsync
+    >(),
   resolveStorePath: vi.fn<ResolveStorePath>(() => "/tmp/openclaw-sessions.json"),
 }));
 
@@ -18,8 +22,13 @@ vi.mock("openclaw/plugin-sdk/session-store-runtime", async () => {
 });
 
 function setupStore(store: Record<string, { sessionId?: string; updatedAt: number }>) {
-  hoisted.listSessionEntriesAsync.mockImplementation(async () =>
-    Object.entries(store).map(([sessionKey, entry]) => ({ sessionKey, entry })),
+  hoisted.listSessionEntriesByKeyAsync.mockImplementation(async ({ keySelection }) =>
+    Object.entries(store).flatMap(([sessionKey, entry]) =>
+      keySelection.kind === "segment" &&
+      sessionKey.split(":").slice(1).includes(keySelection.segment)
+        ? [{ sessionKey, entry: { ...entry, sessionId: entry.sessionId ?? "" } }]
+        : [],
+    ),
   );
   hoisted.deleteSessionEntry.mockImplementation(
     async (params: {
@@ -54,6 +63,7 @@ describe("closeDiscordThreadSessions", () => {
   beforeEach(() => {
     hoisted.deleteSessionEntry.mockReset();
     hoisted.listSessionEntriesAsync.mockReset();
+    hoisted.listSessionEntriesByKeyAsync.mockReset();
     hoisted.resolveStorePath.mockReset().mockReturnValue("/tmp/openclaw-sessions.json");
   });
 
@@ -68,20 +78,24 @@ describe("closeDiscordThreadSessions", () => {
 
   it("returns 0 immediately when threadId is empty without touching the store", async () => {
     expect(await close("   ")).toBe(0);
-    expect(hoisted.listSessionEntriesAsync).not.toHaveBeenCalled();
+    expect(hoisted.listSessionEntriesByKeyAsync).not.toHaveBeenCalled();
     expect(hoisted.deleteSessionEntry).not.toHaveBeenCalled();
   });
 
-  it("does not recount sessions that were already deleted", async () => {
+  it("resets only matching sessions through the scoped reader", async () => {
+    const middleKey = `agent:main:discord:channel:111:thread:${THREAD_ID}:branch`;
     const store = {
-      [MATCHED_KEY]: { updatedAt: 1_700_000_000_000 },
+      [MATCHED_KEY]: { sessionId: "thread", updatedAt: 1_700_000_000_000 },
+      [middleKey]: { sessionId: "branch", updatedAt: 1_700_000_000_000 },
       [UNMATCHED_KEY]: { updatedAt: 1_700_000_000_001 },
     };
     setupStore(store);
 
-    expect(await close()).toBe(1);
+    expect(await close()).toBe(2);
+    expect(hoisted.listSessionEntriesAsync).not.toHaveBeenCalled();
     expect(await close()).toBe(0);
     expect(store[MATCHED_KEY]).toBeUndefined();
+    expect(store[middleKey]).toBeUndefined();
     expect(store[UNMATCHED_KEY].updatedAt).toBe(1_700_000_000_001);
   });
 
@@ -90,7 +104,7 @@ describe("closeDiscordThreadSessions", () => {
       [MATCHED_KEY]: { sessionId: "fresh-session", updatedAt: 2_000 },
     };
     setupStore(store);
-    hoisted.listSessionEntriesAsync.mockResolvedValue([
+    hoisted.listSessionEntriesByKeyAsync.mockResolvedValue([
       {
         sessionKey: MATCHED_KEY,
         entry: { sessionId: "old-session", updatedAt: 1_000 },

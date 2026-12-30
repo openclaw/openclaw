@@ -13,6 +13,7 @@ import { resetPluginStateStoreForTests } from "../../plugin-state/plugin-state-s
 import { getCommandLaneSnapshot } from "../../process/command-queue.js";
 import { resetCommandQueueStateForTest } from "../../process/command-queue.test-support.js";
 import { CommandLane } from "../../process/lanes.js";
+import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
 import { SystemAgentChatEngine } from "../../system-agent/chat-engine.js";
 import {
   createSystemAgentVerifiedInferenceTestFixture,
@@ -87,7 +88,12 @@ export function useSystemAgentGatewayTestFixture() {
   let fixture:
     | Awaited<ReturnType<typeof createSystemAgentVerifiedInferenceTestFixture>>
     | undefined;
-  const systemAgentTempDirs = useAutoCleanupTempDirTracker(afterEach);
+  const systemAgentTempDirs = useAutoCleanupTempDirTracker((cleanup) =>
+    afterEach(async () => {
+      await closeOpenClawStateDatabaseAsync();
+      cleanup();
+    }),
+  );
   let previousAppliedHash: string | null = null;
   const requireVerifiedInferenceFixture = () =>
     expectDefined(fixture, "verified inference fixture was not initialized").binding;
@@ -181,6 +187,7 @@ export async function callChat(
 ): Promise<RespondCall> {
   const { calls, respond } = makeRespond();
   await systemAgentHandler("openclaw.chat")({
+    req: { type: "req", id: "system-agent-chat", method: "openclaw.chat" },
     params,
     respond,
     context,

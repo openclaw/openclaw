@@ -1,15 +1,23 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { once } from "node:events";
+import { setTimeout as delay } from "node:timers/promises";
+import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import {
   onTrustedInternalDiagnosticEvent,
   resetDiagnosticEventsForTest,
   type DiagnosticEventPayload,
 } from "../infra/diagnostic-events.js";
+import {
+  createDiagnosticTraceContext,
+  getActiveDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "../infra/diagnostic-trace-context.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runHostPreparedIsolatedCompletion } from "./host-prepared-isolated-completion.js";
 import type { IsolatedCompletionPurpose } from "./isolated-completion-purpose.js";
 import * as fixtures from "./isolated-completion.test-support.js";
 import * as modelsConfigState from "./models-config-state.js";
+import type { completeWithPreparedSimpleCompletionModel } from "./simple-completion-execution.js";
 const mocks = fixtures.isolatedCompletionMocks;
 const completePrepared = vi.hoisted(() => vi.fn());
 // mock-isolation: Supply returned provider messages; keep the host result and authority fences real.
@@ -65,6 +73,45 @@ async function collectCliUsage(purpose: IsolatedCompletionPurpose, costUsd?: num
   await runCompletion({ purpose });
   return events;
 }
+
+it("keeps rejected primary and fallback usage in one fresh trace per background completion", async () => {
+  const { runUtilityCompletion } = await import("./utility-completion.js");
+  mocks.isCliRuntimeAliasForProvider.mockReturnValue(true);
+  mocks.runCliAgent.mockResolvedValue({
+    payloads: [{ text: "done" }],
+    meta: { agentMeta: { usage: cliUsage } },
+  });
+  const ambient = createDiagnosticTraceContext();
+  const traceIds = new Set([ambient.traceId]);
+  await runWithDiagnosticTraceContext(ambient, async () => {
+    for (const purpose of ["session-observer", "session-activity-summary"] as const) {
+      events.length = 0;
+      await runUtilityCompletion({
+        ...fixtures.isolatedRequest({ purpose }),
+        config: {
+          agents: {
+            defaults: {
+              utilityModel: { primary: "openai/gpt-test", fallbacks: ["openai/gpt-backup"] },
+            },
+          },
+        },
+        useUtilityModel: true,
+        classifyResult: ({ model }) =>
+          model === "gpt-test" ? { message: "invalid JSON", code: "invalid_response" } : undefined,
+      });
+      expect(events.map((e) => e.purpose)).toEqual([purpose, purpose]);
+      const root = events[0]?.trace;
+      assert(root?.parentSpanId);
+      expect(traceIds.has(root.traceId)).toBe(false);
+      traceIds.add(root.traceId);
+      expect(events[1]?.trace).toMatchObject({
+        traceId: root.traceId,
+        parentSpanId: root.parentSpanId,
+      });
+      expect(getActiveDiagnosticTraceContext()).toEqual(ambient);
+    }
+  });
+});
 
 it.each([0.0042, 0])("reports completed CLI usage with billed cost %s", async (costUsd) => {
   using pricing = vi
@@ -223,6 +270,60 @@ it.each(["accepted", "retired", "aborted"] as const)(
     ]);
   },
 );
+
+it.each(["resolved", "rejected"] as const)(
+  "clears the transport deadline after a %s host completion",
+  async (outcome) => {
+    const failure = new Error("fixture transport failed");
+    let transportSignal: AbortSignal | undefined;
+    completePrepared.mockImplementation(
+      async ({ options }: Parameters<typeof completeWithPreparedSimpleCompletionModel>[0]) => {
+        transportSignal = options?.signal;
+        if (outcome === "rejected") {
+          throw failure;
+        }
+        return fixtures.isolatedReply().assistant;
+      },
+    );
+    registerCompletion((params) => runHostPreparedIsolatedCompletion({ ...params, timeoutMs: 10 }));
+
+    const pending = runOwnedCompletion();
+    if (outcome === "rejected") {
+      await expect(pending).rejects.toBe(failure);
+    } else {
+      await expect(pending).resolves.toMatchObject({ text: "done" });
+    }
+    await delay(30);
+    expect(transportSignal?.aborted).toBe(false);
+  },
+);
+
+it("aborts a pending host completion when its transport deadline expires", async () => {
+  completePrepared.mockImplementation(
+    async ({ options }: Parameters<typeof completeWithPreparedSimpleCompletionModel>[0]) => {
+      const signal = options?.signal;
+      assert(signal);
+      await once(signal, "abort");
+      signal.throwIfAborted();
+    },
+  );
+  registerCompletion((params) => runHostPreparedIsolatedCompletion({ ...params, timeoutMs: 10 }));
+
+  const controller = new AbortController();
+  await expect(runOwnedCompletion({ abortSignal: controller.signal })).rejects.toMatchObject({
+    name: "TimeoutError",
+  });
+  expect(controller.signal.aborted).toBe(false);
+});
+
+it.each([1_000, 3_000_000_000])("preserves a %d ms host completion budget", async (timeoutMs) => {
+  completePrepared.mockImplementation(async () => {
+    await delay(20);
+    return fixtures.isolatedReply().assistant;
+  });
+  registerCompletion(runHostPreparedIsolatedCompletion);
+  await expect(runOwnedCompletion({ timeoutMs })).resolves.toMatchObject({ text: "done" });
+});
 
 it("retains each profile attempt rather than deduplicating the whole completion", async () => {
   fixtures.prepareQuotaProfiles();

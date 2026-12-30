@@ -2,7 +2,6 @@ import { sql } from "kysely";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
-  getNodeSqliteKysely,
 } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
 import { runWithSqliteBusyTimeout } from "../../infra/sqlite-busy-timeout.js";
@@ -20,6 +19,8 @@ import {
   transcriptEventDependencyNavigationSql,
   transcriptPredicateSql,
 } from "./transcript-payload.js";
+import { transcriptRowOwner } from "./transcript-v2-ranges.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 export type TranscriptActiveFactsBackfillSession = {
   sessionId: string;
@@ -39,18 +40,25 @@ export type TranscriptActiveFactsBackfillBatch = {
   elapsedMs: number;
 };
 
+export type TranscriptActiveFactsBackfillProbe = {
+  afterPosition: number;
+  done: boolean;
+  uncovered: boolean;
+  elapsedMs: number;
+};
+
 const MAX_IDENTITY_ROWS = 512;
 const MAX_PAYLOAD_ROWS = 16;
 const MAX_PAYLOAD_BYTES = 128 * 1024;
 const MAX_BATCH_MS = 10;
+const MAX_PROBE_ROWS = 8_192;
 
-/** Prioritize recent long paths using only small index-state rows, without counting coverage. */
 export function discoverTranscriptActiveFactsBackfillSessions(
   database: EngineConnection,
 ): TranscriptActiveFactsBackfillSession[] {
   return executeSqliteQuerySync(
     database,
-    getNodeSqliteKysely<DB>(database)
+    getTranscriptKysely<DB>(database)
       .selectFrom("session_transcript_index_state as state")
       .select([
         "state.session_id as sessionId",
@@ -85,7 +93,64 @@ export function discoverTranscriptActiveFactsBackfillSessions(
   ).rows;
 }
 
-/** Source reads and publication share the worker's nonblocking immediate transaction. */
+export function probeTranscriptActiveFactsBackfill(
+  database: EngineConnection,
+  cursor: TranscriptActiveFactsBackfillCursor,
+): TranscriptActiveFactsBackfillProbe {
+  const started = performance.now();
+  const db = getTranscriptKysely<DB>(database);
+  const active = () =>
+    db
+      .selectFrom("session_transcript_active_events as active")
+      .where("active.session_id", "=", cursor.sessionId)
+      .where("active.active_position", ">", cursor.afterPosition);
+  const windowEnd = executeSqliteQueryTakeFirstSync(
+    database,
+    active()
+      .select("active.active_position")
+      .orderBy("active.active_position")
+      .limit(1)
+      .offset(MAX_PROBE_ROWS - 1),
+  )?.active_position;
+  let firstUncoveredQuery = active()
+    .leftJoin("session_transcript_active_event_facts as facts", (join) =>
+      join
+        .onRef("facts.session_id", "=", "active.session_id")
+        .onRef("facts.seq", "=", "active.event_seq"),
+    )
+    .select("active.active_position")
+    .where("facts.seq", "is", null);
+  if (windowEnd !== undefined) {
+    firstUncoveredQuery = firstUncoveredQuery.where("active.active_position", "<=", windowEnd);
+  }
+  const firstUncovered = executeSqliteQueryTakeFirstSync(
+    database,
+    firstUncoveredQuery.orderBy("active.active_position").limit(1),
+  )?.active_position;
+  if (firstUncovered === undefined) {
+    return {
+      afterPosition: windowEnd ?? cursor.afterPosition,
+      done: windowEnd === undefined,
+      uncovered: false,
+      elapsedMs: performance.now() - started,
+    };
+  }
+  const lastCovered = executeSqliteQueryTakeFirstSync(
+    database,
+    active()
+      .select("active.active_position")
+      .where("active.active_position", "<", firstUncovered)
+      .orderBy("active.active_position", "desc")
+      .limit(1),
+  )?.active_position;
+  return {
+    afterPosition: lastCovered ?? cursor.afterPosition,
+    done: false,
+    uncovered: true,
+    elapsedMs: performance.now() - started,
+  };
+}
+
 export function backfillTranscriptActiveFactsBatchInTransaction(
   database: EngineConnection,
   cursor: TranscriptActiveFactsBackfillCursor,
@@ -102,7 +167,7 @@ export function backfillTranscriptActiveFactsBatchInTransaction(
     bytesRead: 0,
     elapsedMs: 0,
   };
-  const db = getNodeSqliteKysely<DB>(database);
+  const db = getTranscriptKysely<DB>(database);
   const cold = executeSqliteQueryTakeFirstSync(
     database,
     db
@@ -113,10 +178,6 @@ export function backfillTranscriptActiveFactsBatchInTransaction(
   if (cold || sessionTranscriptIndexNeedsReconcile(database, cursor.sessionId)) {
     return { ...result, done: true, unavailable: true, elapsedMs: performance.now() - started };
   }
-  // Limit identities before checking coverage: an already covered long session must
-  // not turn one writer reservation into an unbounded anti-join scan on restart.
-  // Close the bounded identity cursor before writing: writes under a live native
-  // iterator conservatively invalidate every session, even with a certified scope.
   const identities = executeSqliteQuerySync(
     database,
     db
@@ -182,12 +243,11 @@ export function backfillTranscriptActiveFactsBatchInTransaction(
       continue;
     }
     const { bytes, navigation } = facts;
-    // These facts equal the readers' fallback values; filling them preserves session snapshots.
     withSqliteDatabaseWriteScope(database, [], () =>
       executeSqliteQuerySync(
         database,
         db.insertInto("session_transcript_active_event_facts").values({
-          session_id: cursor.sessionId,
+          session_id: transcriptRowOwner(database, cursor.sessionId, identity.event_seq),
           seq: identity.event_seq,
           serialized_bytes: bytes + 1,
           dependency_navigation_json: navigation,
@@ -196,18 +256,12 @@ export function backfillTranscriptActiveFactsBatchInTransaction(
     );
     result.rowsFilled++;
   }
-  // One indivisible cold payload can exceed either budget; never start another
-  // payload after it. No payload or prepared fact survives this transaction.
   result.done = exhausted && result.rowsVisited < MAX_IDENTITY_ROWS;
   result.elapsedMs = performance.now() - started;
   return result;
 }
 
 export type TranscriptActiveFactsBackfillOperations = {
-  discover: {
-    input: undefined;
-    output: { supported: boolean; sessions: TranscriptActiveFactsBackfillSession[] };
-  };
   batch: { input: TranscriptActiveFactsBackfillCursor; output: TranscriptActiveFactsBackfillBatch };
 };
 
@@ -215,13 +269,6 @@ export function bindSqliteWorkerBackend(_input: undefined, context: SqliteWorker
   const database = context.database;
   return bindSqliteWorkerDatabase<TranscriptActiveFactsBackfillOperations>(database, {
     execute(command: SqliteWorkerCommand<TranscriptActiveFactsBackfillOperations>) {
-      // PostgreSQL needs a separately measured source-row locking protocol; its
-      // ordinary writers continue filling facts through the existing owner.
-      if (command.type === "discover") {
-        return isPostgresSqlConnection(database)
-          ? { supported: false, sessions: [] }
-          : { supported: true, sessions: discoverTranscriptActiveFactsBackfillSessions(database) };
-      }
       if (isPostgresSqlConnection(database)) {
         throw new Error("Transcript facts background backfill currently supports SQLite only");
       }

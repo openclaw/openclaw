@@ -58,7 +58,6 @@ export function isBotMentioned(
 
   const normalizedBotShip = normalizeShip(botShipName);
   const escapedShip = escapeRegExp(normalizedBotShip);
-  // Bold, italic and strike render as *, ** and ~~ around the ship.
   const mentionPattern = new RegExp(`(^|[\\s*~])${escapedShip}(?=$|[\\s*~,.!?;:])`, "i");
   if (mentionPattern.test(messageText)) {
     return true;
@@ -66,7 +65,7 @@ export function isBotMentioned(
 
   if (nickname) {
     const escapedNickname = escapeRegExp(nickname);
-    const nicknamePattern = new RegExp(`(^|\\s)${escapedNickname}(?=\\s|$|[,!?.])`, "i");
+    const nicknamePattern = new RegExp(`(^|[\\s*~])${escapedNickname}(?=$|[\\s*~,.!?;:])`, "i");
     if (nicknamePattern.test(messageText)) {
       return true;
     }
@@ -90,7 +89,6 @@ export function extractDmPartnerShip(whom: unknown): string {
         ? whom.ship
         : "";
   const normalized = normalizeShip(raw);
-  // Keep DM routing strict: accept only patp-like values.
   return /^~?[a-z-]+$/i.test(normalized) ? normalized : "";
 }
 
@@ -173,9 +171,6 @@ export function isGroupInviteAllowed(
   }).allowed;
 }
 
-// Inline styles and lists can nest arbitrarily deeply in remote content. Stop rendering past
-// this depth and degrade to truncated plain text rather than recursing until the
-// call stack overflows; legitimate inline markup never approaches this bound.
 const MAX_INLINE_DEPTH = 100;
 
 function renderInlineItem(item: unknown, topLevel = false, depth = 0, omitCode = false): string {
@@ -308,7 +303,8 @@ export function extractMessageText(content: unknown, omitCode = false): string {
             fenceLength = Math.max(fenceLength, match[0].length + 1);
           }
           const fence = "`".repeat(fenceLength);
-          return `\n${fence}${lang}\n${code}\n${fence}\n`;
+          const body = code && !code.endsWith("\n") ? `${code}\n` : code;
+          return `\n${fence}${lang}\n${body}${fence}\n`;
         }
 
         if (block.listing) {
@@ -329,7 +325,6 @@ export function extractMessageText(content: unknown, omitCode = false): string {
           if (chanCite) {
             const nest = readStringField(chanCite, "nest");
             const where = readStringField(chanCite, "where");
-            // where is typically /msg/~author/timestamp
             const whereMatch = where?.match(/\/msg\/(~[a-z-]+)\/(.+)/);
             if (whereMatch) {
               const [, author, _postId] = whereMatch;
@@ -381,11 +376,6 @@ export function isSummarizationRequest(messageText: string): boolean {
   return patterns.some((pattern) => pattern.test(messageText));
 }
 
-/**
- * Formats channel history for a summarization request. Each entry is rendered
- * through the shared inbound envelope so timestamps honor the configured user
- * timezone instead of the host process zone (matches Mattermost/Feishu).
- */
 export function formatSummarizationHistoryText(
   history: ReadonlyArray<{ author: string; content: string; timestamp: number }>,
   cfg?: OpenClawConfig,

@@ -67,8 +67,6 @@ export async function inspectHybridHostedHealth({
     return body[key].map(record);
   };
   try {
-    // Bound the server-side history too: an unrestricted high-volume listing
-    // can omit recent matches even though individual fresh runs are available.
     const query = new URLSearchParams({
       branch: "main",
       event: "push",
@@ -136,7 +134,6 @@ export async function inspectHybridHostedHealth({
           throw new Error("Hosted assignment evidence unavailable");
         }
         const observedAt = assigned ? timestamp(job.started_at) : now;
-        // These sentinels depend only on preflight; creation may precede that dependency.
         const eligibleAt = Math.max(timestamp(job.created_at), readyAt);
         if (observedAt < cutoff || eligibleAt > observedAt || observedAt > now) {
           continue;

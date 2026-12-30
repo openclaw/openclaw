@@ -4,11 +4,21 @@ import {
   errorShape,
   type SessionsCreateParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { visibleParentInputProvenance } from "../../agents/subagents/spawn/subagent-capabilities.js";
 import { executionIdentitySpawnAdmission } from "../../audit/execution-identity-spawn-admission.js";
 import { reportCreatedVisibleWorkSession } from "../../auto-reply/reply/visible-work-sessions.js";
 import { resolveControlUiSessionUrl } from "../../config/control-ui-link-base.js";
+import type { TranscriptPin } from "../../config/sessions/session-delivery-generation.types.js";
+import { resolveSessionLimitSource } from "../../config/sessions/session-entry-provenance.js";
+import {
+  acquireTranscriptLease,
+  type TranscriptLease,
+} from "../../config/sessions/transcript-lease.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { formatErrorMessage } from "../../infra/errors.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
+import type { ChatRef } from "../../sessions/chat-ref.js";
+import { SESSION_CREATE_SOURCE_TOOL } from "../../sessions/input-provenance.js";
 import { captureAgentTurnPrincipal } from "../agent-turn/principal.js";
 import {
   attachGatewayLocalUserIngress,
@@ -17,9 +27,52 @@ import {
 import type { createGatewaySession } from "../session-create-service.js";
 import type { CreatedGatewaySession } from "../session-create-service.types.js";
 import type { TrustedSessionCreation } from "../session-creation-provenance.js";
+import { sessionLog } from "./sessions-shared.js";
 import type { GatewayClient, GatewayRequestContext } from "./types.js";
 
-/** Opening input keeps its selected person while recording the agent that actually sent it. */
+export async function rollBackUnstartedSpawnChild(params: {
+  client: GatewayClient | null;
+  context: GatewayRequestContext;
+  assertCurrent: () => void;
+  chat: ChatRef;
+  pin: TranscriptPin;
+}): Promise<boolean> {
+  let lease: TranscriptLease | undefined;
+  try {
+    lease = await acquireTranscriptLease(params.chat, params.pin);
+    const held = lease;
+    const { deleteGatewaySession } = await import("./sessions-delete.js");
+    const result = await deleteGatewaySession({
+      params: {
+        key: params.chat.sessionKey,
+        agentId: params.chat.agentId,
+        deleteTranscript: true,
+        emitLifecycleHooks: false,
+      },
+      client: params.client,
+      context: params.context,
+      assertCurrent: () => {
+        params.assertCurrent();
+        held.assertCurrent();
+      },
+    });
+    if (!result.ok) {
+      sessionLog.warn(
+        `unstarted spawn child ${params.chat.sessionKey} kept: ${result.error.message}`,
+      );
+      return false;
+    }
+    return result.result.deleted;
+  } catch (error) {
+    sessionLog.warn(
+      `unstarted spawn child ${params.chat.sessionKey} kept: ${formatErrorMessage(error)}`,
+    );
+    return false;
+  } finally {
+    lease?.release();
+  }
+}
+
 export function prepareSessionCreateOpening(params: {
   client: GatewayClient | null;
   context: Pick<GatewayRequestContext, "validateAgentRuntimeApprovalAuthority">;
@@ -56,9 +109,12 @@ export function prepareSessionCreateOpening(params: {
   params.assertCurrent();
   caller.assertCurrent?.();
   const parent = caller.executionIdentityToken;
-  const depth = session.entry.spawnDepth;
+  const creator = session.entry.$creatorSession;
+  const depth = resolveSessionLimitSource(session.entry).spawnDepth;
   const spawnAdmission =
-    spawn && session.entry.parentSessionKey === caller.sessionKey && depth && depth > 0
+    spawn &&
+    (creator?.sessionKey ?? session.entry.parentSessionKey) === caller.sessionKey &&
+    depth > 0
       ? executionIdentitySpawnAdmission({
           operation: "serialize",
           value: {
@@ -90,7 +146,19 @@ export function prepareSessionCreateOpening(params: {
       spawnAdmission,
     }),
   );
-  // Creator/access identity stays with the person; their agent wrote the opening message.
+  if (params.agentCreated && toolCaller && creation.actor?.type === "human") {
+    principal.internal = {
+      ...principal.internal,
+      agentToolCaller: { ...toolCaller, workerMessageOwner: creation.actor.id },
+    };
+    return {
+      client: principal,
+      internalInput: {
+        systemInputProvenance: { kind: "external_user" as const },
+        suppressCommandInterpretation: true,
+      },
+    };
+  }
   principal.internal = {
     ...principal.internal,
     senderAttribution: { id: "agent:" + caller.agentId },
@@ -101,7 +169,10 @@ export function prepareSessionCreateOpening(params: {
       systemInputProvenance: {
         kind: "inter_session" as const,
         sourceSessionKey: creation.requesterSessionKey,
-        sourceTool: spawn ? "sessions_spawn" : "sessions_create",
+        sourceTool: spawn && !creator ? "sessions_spawn" : SESSION_CREATE_SOURCE_TOOL,
+        ...(spawn
+          ? visibleParentInputProvenance(caller.sessionKey, session.key, session.entry)
+          : {}),
       },
       suppressCommandInterpretation: true,
     },
@@ -114,11 +185,12 @@ export async function reportCreatedVisibleSpawn(
   session: CreatedGatewaySession,
   publicRead: boolean,
 ): Promise<void> {
-  const parentSessionKey = session.entry.parentSessionKey;
+  const requesterSessionKey =
+    session.entry.$creatorSession?.sessionKey ?? session.entry.parentSessionKey;
   if (
     creation.via !== "spawn" ||
-    creation.requesterSessionKey !== parentSessionKey ||
-    !parentSessionKey ||
+    creation.requesterSessionKey !== requesterSessionKey ||
+    !requesterSessionKey ||
     session.entry.visibility === "draft" ||
     session.entry.incognito
   ) {
@@ -129,7 +201,7 @@ export async function reportCreatedVisibleSpawn(
     fallbackAgentId: session.agentId,
   });
   await reportCreatedVisibleWorkSession({
-    requesterSessionKey: parentSessionKey,
+    requesterSessionKey,
     sessionKey: session.key,
     ...(url
       ? {
@@ -186,7 +258,6 @@ export function resolveSessionCreateSpawnContext(params: {
   fork?: boolean;
   forkFrom?: "last-completed";
   emitCommandHooks?: boolean;
-  assertRuntimeCurrent?: () => void;
 }): Pick<
   Parameters<typeof createGatewaySession>[0],
   "spawnToolPolicy" | "activeParentFork" | "preparedModelSelection" | "preparedPermissionSelection"
@@ -221,11 +292,11 @@ export function resolveSessionCreateSpawnContext(params: {
         sessionKey: toolCaller.sessionKey,
         assertCurrent: toolCaller.assertCurrent,
       }
-    : runtimeIdentity && params.assertRuntimeCurrent
+    : runtimeIdentity
       ? {
           agentId: normalizeAgentId(runtimeIdentity.agentId),
           sessionKey: runtimeIdentity.sessionKey,
-          assertCurrent: params.assertRuntimeCurrent,
+          assertCurrent: undefined,
         }
       : undefined;
   const requesterSessionKey = normalizeOptionalString(params.creation.requesterSessionKey);
@@ -243,8 +314,6 @@ export function resolveSessionCreateSpawnContext(params: {
     }
     return { spawnToolPolicy };
   }
-  // Permission policy belongs to the live caller even for a different target
-  // agent. Model inheritance and active transcript forks still require the same agent.
   const preparedPermissionSelection = params.creation.inheritedPermissionMode
     ? { mode: params.creation.inheritedPermissionMode, assertCurrent: requester.assertCurrent }
     : undefined;
