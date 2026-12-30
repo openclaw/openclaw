@@ -403,7 +403,7 @@ fs.copyFileSync(${JSON.stringify(pnpm)}, path.join(args[args.indexOf('--install-
     },
     {
       version: "2026.11.6",
-      state: OPENCLAW_STATE_SCHEMA_VERSION + 1,
+      state: OPENCLAW_STATE_SCHEMA_VERSION + 2,
       agent: OPENCLAW_AGENT_SCHEMA_VERSION,
       maintained: false,
     },
@@ -645,7 +645,7 @@ fs.copyFileSync(${JSON.stringify(pnpm)}, path.join(args[args.indexOf('--install-
       false,
       ">=1",
       true,
-      { state: OPENCLAW_STATE_SCHEMA_VERSION + 1, agent: OPENCLAW_AGENT_SCHEMA_VERSION },
+      { state: OPENCLAW_STATE_SCHEMA_VERSION + 2, agent: OPENCLAW_AGENT_SCHEMA_VERSION },
       `const child = spawnSync(process.execPath, ${JSON.stringify([
         ...resolveRuntimeWorkerArgv(lifecycleUrl).slice(0, -1),
         "--input-type=module",

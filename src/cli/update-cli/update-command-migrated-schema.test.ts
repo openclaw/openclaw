@@ -102,7 +102,7 @@ it.each([
   "classifies activation after first-use database creation (agent=$agentId, changed=$changed)",
   async ({ agentId, changed, blocked }) => {
     const { stateDir, env, shared, result } = await fixture("update-first-serving-turn-");
-    const contentVersion = OPENCLAW_STATE_SCHEMA_VERSION + 1;
+    const contentVersion = OPENCLAW_STATE_SCHEMA_VERSION + 2;
     const contentChange = changed.startsWith("content-");
     const markContentApplied = () =>
       shared.db
@@ -156,7 +156,7 @@ it.each([
           { env },
         );
       }
-      shared.db.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`);
+      shared.db.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 2}`);
     }
     if (changed === "shared" || changed === "agent" || changed === "content-published") {
       setSchema(

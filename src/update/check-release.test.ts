@@ -147,7 +147,7 @@ it.each(["state", "agent"] as const)(
       ok: false,
       reason: expect.stringContaining(
         kind === "state"
-          ? `uses newer schema version ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`
+          ? `uses newer schema version ${OPENCLAW_STATE_SCHEMA_VERSION + 2}`
           : "agent-schema-newer",
       ),
     });
