@@ -12,6 +12,8 @@ import {
   type PromptPreparationResult,
   type PromptPreparationTask,
 } from "../agents/embedded-agent-runner/provider-prompt-state.js";
+import { messageFingerprints } from "../agents/embedded-agent-runner/prompt-cache-history.js";
+import { createPromptCacheRequestObserver } from "../agents/embedded-agent-runner/prompt-cache-request-observer.js";
 import { streamWithIdleTimeout } from "../agents/embedded-agent-runner/run/llm-idle-timeout.js";
 import { CHECKPOINT_INSTRUCTION_MARKER } from "../agents/sessions/compaction/checkpoint.js";
 import { checkpointText } from "../agents/sessions/compaction/checkpoint.test-support.js";
@@ -64,6 +66,23 @@ vi.mock("../agents/embedded-agent-runner/prompt-cache-history.js", async (import
   return { ...actual, fingerprintMessage: vi.fn(actual.fingerprintMessage) };
 });
 
+// Pass-through instrumentation for summary-scoped history preparation calls.
+vi.mock("../agents/embedded-agent-runner/prompt-cache-request-observer.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("../agents/embedded-agent-runner/prompt-cache-request-observer.js")
+    >();
+  return { ...actual, createPromptCacheRequestObserver: vi.fn(actual.createPromptCacheRequestObserver) };
+});
+
+vi.mock("../agents/embedded-agent-runner/provider-prompt-state.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("../agents/embedded-agent-runner/provider-prompt-state.js")
+    >();
+  return { ...actual, preparePromptCacheHistory: vi.fn(actual.preparePromptCacheHistory) };
+});
+
 // Pass-through instrumentation for the actual compaction watchdog and attempt
 // deadline owners, so traces report observed deadlines instead of constants.
 const ownerProbes = vi.hoisted(() => ({
@@ -80,6 +99,13 @@ const ownerProbes = vi.hoisted(() => ({
     firstEventTimeoutMs?: number;
     timeoutMs?: number;
     atMs: number;
+  }>,
+  firstIteratorReads: [] as Array<{
+    atMs: number;
+    settledAtMs?: number;
+    firstEventTimeoutMs?: number;
+    timeoutMs?: number;
+    streamFnAtMs: number;
   }>,
   attemptDeadlines: new Map<
     string,
@@ -162,12 +188,69 @@ vi.mock("../agents/embedded-agent-runner/run/llm-idle-timeout.js", async (import
         const firstEventTimeoutMs = (
           options as { firstEventTimeoutMs?: number } | undefined
         )?.firstEventTimeoutMs;
+        const streamFnAtMs = performance.now();
         ownerProbes.watchdogStreams.push({
           firstEventTimeoutMs,
           timeoutMs: args[1],
-          atMs: performance.now(),
+          atMs: streamFnAtMs,
         });
-        return streamFn(model, context, options);
+        const instrument = (
+          stream: Awaited<ReturnType<typeof streamFn>>,
+        ): Awaited<ReturnType<typeof streamFn>> => {
+          const candidate = stream as unknown as {
+            [Symbol.asyncIterator]?: () => {
+              next: (...args: unknown[]) => Promise<IteratorResult<unknown>>;
+            };
+          } | null;
+          const iteratorFactory = candidate?.[Symbol.asyncIterator];
+          if (!candidate || typeof iteratorFactory !== "function") {
+            return stream;
+          }
+          const originalIteratorFactory = iteratorFactory.bind(candidate);
+          let patched = false;
+          candidate[Symbol.asyncIterator] = () => {
+            const iterator = originalIteratorFactory();
+            if (patched) {
+              return iterator;
+            }
+            patched = true;
+            const originalNext = iterator.next.bind(iterator);
+            let first = true;
+            iterator.next = (...iteratorArgs: unknown[]) => {
+              const atMs = performance.now();
+              const promise = originalNext(...iteratorArgs);
+              if (first) {
+                first = false;
+                const record = {
+                  atMs,
+                  settledAtMs: undefined as number | undefined,
+                  firstEventTimeoutMs,
+                  timeoutMs: args[1],
+                  streamFnAtMs,
+                };
+                ownerProbes.firstIteratorReads.push(record);
+                void promise.then(
+                  () => {
+                    record.settledAtMs = performance.now();
+                  },
+                  () => {
+                    record.settledAtMs = performance.now();
+                  },
+                );
+              }
+              return promise;
+            };
+            return iterator;
+          };
+          return stream;
+        };
+        const result = streamFn(model, context, options);
+        if (result && typeof result === "object" && "then" in result) {
+          return Promise.resolve(result).then(instrument) as ReturnType<typeof streamFn>;
+        }
+        return instrument(result as Awaited<ReturnType<typeof streamFn>>) as ReturnType<
+          typeof streamFn
+        >;
       };
       return observed;
     },
@@ -269,6 +352,15 @@ const summaryInlineFallbacks: Array<{
   atMs: number;
   kind: "history" | "provider";
 }> = [];
+const inlineHistoryEvents: number[] = [];
+type SummaryHistoryPreparation = {
+  atMs: number;
+  unfingerprintedMessages: number;
+  workerSubmissions: number;
+  refusals: number;
+  inlineFallbacks: number;
+};
+const summaryHistoryPreparations: SummaryHistoryPreparation[] = [];
 const summaryDispatchGapsMs: number[] = [];
 const summaryReplyDurationsMs: number[] = [];
 const checkpointCompletionDurationsMs: number[] = [];
@@ -334,6 +426,9 @@ function resetCounters() {
   lastEligibleProviderReplyAt = 0;
   summaryPreparationRefusals.length = 0;
   summaryInlineFallbacks.length = 0;
+  inlineHistoryEvents.length = 0;
+  summaryHistoryPreparations.length = 0;
+  ownerProbes.firstIteratorReads.length = 0;
   summaryDispatchGapsMs.length = 0;
   summaryReplyDurationsMs.length = 0;
   checkpointCompletionDurationsMs.length = 0;
@@ -632,6 +727,116 @@ describe("gateway prompt worker capacity behavior", () => {
       );
       return pending;
     };
+    const observerSpy = vi.mocked(createPromptCacheRequestObserver);
+    const realCreateObserver =
+      observerSpy.getMockImplementation() ?? createPromptCacheRequestObserver;
+    observerSpy.mockImplementation((params, onObservation, onRequest) => {
+      const observer = realCreateObserver(params, onObservation, onRequest);
+      const originalOnModelRequest = observer.onModelRequest;
+      return {
+        ...observer,
+        onModelRequest: async (model, context, signal, capacityWaitBudgetMs) => {
+          const summary = checkpointSummaryRequest.getStore() === true;
+          const unfingerprintedMessages = context.messages.filter(
+            (message) => !messageFingerprints.has(message),
+          ).length;
+          const atMs = performance.now();
+          const submissionsBefore = promptSubmissions.length;
+          const refusalsBefore = summaryPreparationRefusals.length;
+          const inlineFallbacksBefore = summaryInlineFallbacks.length;
+          const record: SummaryHistoryPreparation | undefined = summary
+            ? {
+                atMs,
+                unfingerprintedMessages,
+                workerSubmissions: 0,
+                refusals: 0,
+                inlineFallbacks: 0,
+              }
+            : undefined;
+          if (record) {
+            summaryHistoryPreparations.push(record);
+          }
+          try {
+            return await originalOnModelRequest(model, context, signal, capacityWaitBudgetMs);
+          } finally {
+            const entry = {
+              summary,
+              contextMessages: context.messages.length,
+              unfingerprintedMessages,
+              workerSubmissions: promptSubmissions.length - submissionsBefore,
+              refusals: summaryPreparationRefusals.length - refusalsBefore,
+              inlineFallbacks: summaryInlineFallbacks.length - inlineFallbacksBefore,
+              capacityWaitBudgetMs,
+              offsetMs: roundedMs(atMs - scenarioStartedAt),
+              elapsedMs: roundedMs(performance.now() - atMs),
+              source: "observer.onModelRequest",
+            };
+            if (record) {
+              record.workerSubmissions = entry.workerSubmissions;
+              record.refusals = entry.refusals;
+              record.inlineFallbacks = entry.inlineFallbacks;
+            }
+            if (summary) {
+              traceEvent("summary_history_preparation", entry);
+            }
+          }
+        },
+      };
+    });
+    const { preparePromptCacheHistory } =
+      await import("../agents/embedded-agent-runner/provider-prompt-state.js");
+    const historyPreparationSpy = vi.mocked(preparePromptCacheHistory);
+    const realPreparePromptCacheHistory =
+      historyPreparationSpy.getMockImplementation() ?? preparePromptCacheHistory;
+    historyPreparationSpy.mockImplementation(
+      async (messages, signal, preparePressure, capacityWaitBudgetMs) => {
+        const summary = checkpointSummaryRequest.getStore() === true;
+        const unfingerprintedMessages = messages.filter(
+          (message) => !messageFingerprints.has(message),
+        ).length;
+        const atMs = performance.now();
+        const submissionsBefore = promptSubmissions.length;
+        const refusalsBefore = summaryPreparationRefusals.length;
+        const inlineFallbacksBefore = summaryInlineFallbacks.length;
+        const record: SummaryHistoryPreparation | undefined = summary
+          ? {
+              atMs,
+              unfingerprintedMessages,
+              workerSubmissions: 0,
+              refusals: 0,
+              inlineFallbacks: 0,
+            }
+          : undefined;
+        if (record) {
+          summaryHistoryPreparations.push(record);
+        }
+        try {
+          return await realPreparePromptCacheHistory(
+            messages,
+            signal,
+            preparePressure,
+            capacityWaitBudgetMs,
+          );
+        } finally {
+          const entry = {
+            summary,
+            unfingerprintedMessages,
+            workerSubmissions: promptSubmissions.length - submissionsBefore,
+            refusals: summaryPreparationRefusals.length - refusalsBefore,
+            inlineFallbacks: summaryInlineFallbacks.length - inlineFallbacksBefore,
+            capacityWaitBudgetMs,
+            offsetMs: roundedMs(atMs - scenarioStartedAt),
+            elapsedMs: roundedMs(performance.now() - atMs),
+          };
+          if (record) {
+            record.workerSubmissions = entry.workerSubmissions;
+            record.refusals = entry.refusals;
+            record.inlineFallbacks = entry.inlineFallbacks;
+          }
+          traceEvent("history_preparation_call", entry);
+        }
+      },
+    );
     const { prepareProviderPrompt } =
       await import("../agents/embedded-agent-runner/provider-prompt-serialization.js");
     const { fingerprintMessage } =
@@ -661,6 +866,7 @@ describe("gateway prompt worker capacity behavior", () => {
       if (stack.includes("preparePromptCacheHistory")) {
         const summary = checkpointSummaryRequest.getStore() === true;
         counters.inlineHistory++;
+        inlineHistoryEvents.push(performance.now());
         if (summary) {
           counters.summaryInlineHistory++;
           summaryInlineFallbacks.push({ atMs: performance.now(), kind: "history" });
@@ -870,6 +1076,12 @@ describe("gateway prompt worker capacity behavior", () => {
             (entry) => entry.summary && entry.kind === "provider" && entry.outcome === "failed",
           ).length;
           const inlineFallbacks = counters.summaryInlineProvider;
+          const sharedHistoryRefusal = promptSubmissions.find(
+            (entry) => entry.kind === "history" && entry.outcome === "failed",
+          );
+          const sharedInlineHistoryAtDispatch = inlineHistoryEvents.filter(
+            (atMs) => atMs <= summaryStartedAt,
+          ).length;
           if (warmShaped) {
             warmSummaryWatchdogAt = outerWatchdog?.atMs ?? 0;
             warmSummaryRequestAt = summaryStartedAt;
@@ -884,6 +1096,17 @@ describe("gateway prompt worker capacity behavior", () => {
             dispatchGapMs,
             preparationRefusals,
             inlineFallbacks,
+            sharedHistoryPreparation: sharedHistoryRefusal
+              ? {
+                  offsetMs: roundedMs(sharedHistoryRefusal.startedAt - scenarioStartedAt),
+                  summary: sharedHistoryRefusal.summary,
+                  errorCode: sharedHistoryRefusal.errorCode,
+                  inlineHistoryAtDispatch: sharedInlineHistoryAtDispatch,
+                }
+              : undefined,
+            summaryHistoryPreparationCalls: summaryHistoryPreparations.filter(
+              (entry) => entry.atMs <= summaryStartedAt,
+            ).length,
             ...(sinceOuterWatchdogStartMs === undefined ? {} : { sinceOuterWatchdogStartMs }),
             ...(outerWatchdog
               ? {
@@ -1751,6 +1974,36 @@ describe("gateway prompt worker capacity behavior", () => {
                       inlineFallbacksAtDispatch: warmSummaryInlineFallbacksAtDispatch,
                     }
                   : undefined,
+              summaryHistoryPreparation: summaryHistoryPreparations
+                .filter((entry) => entry.atMs <= warmSummaryRequestAt)
+                .map((entry) => ({
+                  offsetMs: roundedMs(entry.atMs - scenarioStartedAt),
+                  sinceWatchdogStartMs: outerWatchdog
+                    ? roundedMs(entry.atMs - outerWatchdog.atMs)
+                    : undefined,
+                  unfingerprintedMessages: entry.unfingerprintedMessages,
+                  workerSubmissions: entry.workerSubmissions,
+                  refusals: entry.refusals,
+                  inlineFallbacks: entry.inlineFallbacks,
+                })),
+              summaryHistoryRefusals: summaryPreparationRefusals.filter(
+                (entry) => entry.kind === "history",
+              ).length,
+              sharedHistoryPreparationRefusal: (() => {
+                const refusal = promptSubmissions.find(
+                  (entry) => entry.kind === "history" && entry.outcome === "failed",
+                );
+                return refusal
+                  ? {
+                      offsetMs: roundedMs(refusal.startedAt - scenarioStartedAt),
+                      summary: refusal.summary,
+                      errorCode: refusal.errorCode,
+                      inlineHistoryBeforeWarmRequest: inlineHistoryEvents.filter(
+                        (atMs) => atMs <= warmSummaryRequestAt,
+                      ).length,
+                    }
+                  : undefined;
+              })(),
               parentDeadlineOffsetMs: latestDeadlineProbe
                 ? roundedMs(latestDeadlineProbe.deadlineAtMs - scenarioStartedWallMs)
                 : undefined,
@@ -1819,6 +2072,22 @@ describe("gateway prompt worker capacity behavior", () => {
               expect(entry.atMs).toBeLessThan(warmSummaryRequestAt);
               expect(entry.atMs).toBeLessThan(watchdogDeadline);
             }
+            const warmSummaryHistoryPreparations = summaryHistoryPreparations.filter(
+              (entry) => entry.atMs <= warmSummaryRequestAt,
+            );
+            for (const entry of warmSummaryHistoryPreparations) {
+              expect(entry.atMs).toBeGreaterThan(warmSummaryWatchdogAt);
+              expect(entry.atMs).toBeLessThan(warmSummaryReplyAt);
+              expect(entry.atMs).toBeLessThan(watchdogDeadline);
+            }
+            expect(
+              promptSubmissions.some(
+                (entry) => entry.kind === "history" && entry.outcome === "failed",
+              ),
+            ).toBe(true);
+            expect(
+              inlineHistoryEvents.filter((atMs) => atMs <= warmSummaryRequestAt).length,
+            ).toBeGreaterThanOrEqual(1);
             expect(warmSummaryReplyAt).toBeLessThan(watchdogDeadline);
             expect(warmSummaryCommitAt).toBeGreaterThan(warmSummaryReplyAt);
             expect(warmSummaryCommitAt).toBeLessThan(watchdogDeadline);
@@ -2005,6 +2274,16 @@ describe("gateway prompt worker capacity behavior", () => {
             providerStreamOpenedAt !== undefined && lastEligibleProviderRequestAt > 0
               ? roundedMs(lastEligibleProviderRequestAt - providerStreamOpenedAt)
               : undefined;
+          const eligibleFirstIteratorRead = ownerProbes.firstIteratorReads.find(
+            (read) => read.firstEventTimeoutMs === 20_000,
+          );
+          const firstIteratorReadBeforeSubmissionMs =
+            eligibleFirstIteratorRead && providerSubmissions[0]
+              ? roundedMs(providerSubmissions[0].startedAt - eligibleFirstIteratorRead.atMs)
+              : undefined;
+          const pendingThroughRecovery =
+            eligibleFirstIteratorRead?.settledAtMs !== undefined &&
+            eligibleFirstIteratorRead.settledAtMs > releasedAt;
           traceEvent("chat_settled", {
             elapsedMs: roundedMs(elapsed),
             parentTurnTimeoutSeconds: 30,
@@ -2027,6 +2306,26 @@ describe("gateway prompt worker capacity behavior", () => {
             streamOpenToReplyMs,
             streamOpenedBeforeSubmissionMs,
             streamOpenedToProviderRequestMs,
+            firstIteratorRead: eligibleFirstIteratorRead
+              ? {
+                  atOffsetMs: roundedMs(eligibleFirstIteratorRead.atMs - scenarioStartedAt),
+                  settledOffsetMs:
+                    eligibleFirstIteratorRead.settledAtMs === undefined
+                      ? undefined
+                      : roundedMs(eligibleFirstIteratorRead.settledAtMs - scenarioStartedAt),
+                  pendingMs:
+                    eligibleFirstIteratorRead.settledAtMs === undefined
+                      ? undefined
+                      : roundedMs(
+                          eligibleFirstIteratorRead.settledAtMs - eligibleFirstIteratorRead.atMs,
+                        ),
+                  sinceStreamFnMs: roundedMs(
+                    eligibleFirstIteratorRead.atMs - eligibleFirstIteratorRead.streamFnAtMs,
+                  ),
+                  beforeProviderSubmissionMs: firstIteratorReadBeforeSubmissionMs,
+                  pendingThroughRecovery,
+                }
+              : undefined,
             providerRequestToReplyMs,
             capacityRecovery: {
               refusedAtMs: roundedMs(refusedAt - startedAt),
@@ -2055,6 +2354,20 @@ describe("gateway prompt worker capacity behavior", () => {
           expect(streamOpenedBeforeSubmissionMs!).toBeGreaterThanOrEqual(0);
           expect(streamOpenedToProviderRequestMs).toBeDefined();
           expect(streamOpenedToProviderRequestMs!).toBeGreaterThan(1_000);
+          expect(eligibleFirstIteratorRead).toBeDefined();
+          expect(eligibleFirstIteratorRead!.atMs).toBeGreaterThanOrEqual(
+            providerStreamOpenedAt!,
+          );
+          expect(eligibleFirstIteratorRead!.atMs).toBeLessThanOrEqual(
+            providerSubmissions[0]!.startedAt,
+          );
+          expect(eligibleFirstIteratorRead!.settledAtMs).toBeDefined();
+          expect(eligibleFirstIteratorRead!.settledAtMs!).toBeGreaterThan(releasedAt);
+          expect(eligibleFirstIteratorRead!.settledAtMs! - eligibleFirstIteratorRead!.atMs)
+            .toBeGreaterThanOrEqual(releasedAt - refusedAt);
+          expect(pendingThroughRecovery).toBe(true);
+          expect(firstIteratorReadBeforeSubmissionMs).toBeDefined();
+          expect(firstIteratorReadBeforeSubmissionMs!).toBeGreaterThanOrEqual(0);
           expect(providerRequestToReplyMs).toBeDefined();
           expect(providerRequestToReplyMs!).toBeGreaterThanOrEqual(19_000);
           expect(providerRequestToReplyMs!).toBeLessThan(20_000);

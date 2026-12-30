@@ -841,6 +841,11 @@ describe("provider prompt worker capacity handling", () => {
         get deadlineAtMs() {
           return firstEventDeadlineAtMs;
         },
+        get remainingMs() {
+          return firstEventDeadlineAtMs === undefined
+            ? undefined
+            : Math.max(0, firstEventDeadlineAtMs - Date.now());
+        },
         capacityWaitMs,
         deferDeadlineBy(ms) {
           if (firstEventDeadlineAtMs !== undefined) {
@@ -1354,6 +1359,84 @@ describe("provider prompt worker capacity handling", () => {
 
       expect(performance.now() - startedAt).toBe(7_000);
       expect(controller.signal.aborted).toBe(false);
+    } finally {
+      capacity.resolve();
+      worker.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("caps the provider capacity wait to preserve the provider window inside the hard attempt deadline", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance", "Date"] });
+    const payload = { input: "hard attempt provider window", model: model.id };
+    const expected = prepareProviderPrompt({ payload, encode: false });
+    vi.mocked(prepareProviderPrompt).mockClear();
+    const capacity = createDeferred();
+    const worker = vi
+      .spyOn(promptPool(), "run")
+      .mockRejectedValueOnce(overloadedError(capacity.promise))
+      .mockResolvedValue({ kind: "provider", prompt: expected });
+    setTimeout(() => capacity.resolve(), 1_800);
+
+    try {
+      const startedAt = performance.now();
+      const turnDeadlineAtMs = Date.now() + 21_500;
+      let completedAt: number | undefined;
+      const pending = submitProviderPrompt(payload, {
+        firstEventTimeoutMs: 20_000,
+        getRunAbortDeadlineAtMs: () => turnDeadlineAtMs,
+      }).then((result) => {
+        completedAt = performance.now() - startedAt;
+        return result;
+      });
+      await vi.advanceTimersByTimeAsync(1_800);
+      await pending;
+
+      // 21.5 s attempt - 20 s fresh provider window - 250 ms dispatch reserve
+      // leaves 1.25 s of capacity wait. Recovery takes 1.8 s, so the optional
+      // wait expires at 1.25 s and inline preparation starts before the
+      // attempt timer can steal time from the 19.9 s provider reply.
+      expect(completedAt).toBe(1_250);
+      expect(worker).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(prepareProviderPrompt)).toHaveBeenCalledTimes(1);
+      expect(state.lastAttempt?.digest).toBe(
+        vi.mocked(prepareProviderPrompt).mock.results[0]?.value.digest,
+      );
+    } finally {
+      capacity.resolve();
+      worker.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the provider retry on the worker when recovery fits inside the attempt spare", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance", "Date"] });
+    const payload = { input: "attempt spare provider retry", model: model.id };
+    const expected = prepareProviderPrompt({ payload, encode: false });
+    vi.mocked(prepareProviderPrompt).mockClear();
+    const capacity = createDeferred();
+    const worker = vi
+      .spyOn(promptPool(), "run")
+      .mockRejectedValueOnce(overloadedError(capacity.promise))
+      .mockResolvedValue({ kind: "provider", prompt: expected });
+    setTimeout(() => capacity.resolve(), 1_000);
+
+    try {
+      const startedAt = performance.now();
+      const turnDeadlineAtMs = Date.now() + 21_500;
+      const pending = submitProviderPrompt(payload, {
+        firstEventTimeoutMs: 20_000,
+        getRunAbortDeadlineAtMs: () => turnDeadlineAtMs,
+      });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await pending;
+
+      expect(performance.now() - startedAt).toBe(1_000);
+      expect(worker).toHaveBeenCalledTimes(2);
+      expect(worker.mock.calls[1]?.[1]?.timeoutMs).toBeLessThanOrEqual(1_250);
+      expect(worker.mock.calls[1]?.[1]?.timeoutMs).toBeGreaterThan(0);
+      expect(vi.mocked(prepareProviderPrompt)).not.toHaveBeenCalled();
+      expect(state.lastAttempt?.digest).toBe(expected.digest);
     } finally {
       capacity.resolve();
       worker.mockRestore();
@@ -2397,6 +2480,9 @@ describe("shared worker pool saturation integration", () => {
           {
             get deadlineAtMs() {
               return Date.now() + 30_000;
+            },
+            get remainingMs() {
+              return 30_000;
             },
             capacityWaitMs: SESSION_READ_CAPACITY_WAIT_MS,
             deferDeadlineBy() {},

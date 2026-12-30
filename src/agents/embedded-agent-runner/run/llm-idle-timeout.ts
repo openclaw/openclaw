@@ -171,6 +171,8 @@ export function streamWithIdleTimeout(
     const firstEventTimeoutMs = clampTimeoutMs(getFirstStreamEventTimeoutMs(options) ?? timeoutMs);
     const capacityWaitMs = firstEventTimeoutMs >= 20_000 ? SESSION_READ_CAPACITY_WAIT_MS : 0;
     let watchdogDeadlineAtMs: number | undefined = Date.now() + firstEventTimeoutMs;
+    let firstEventDeadlineMonotonicMs: number | undefined =
+      performance.now() + firstEventTimeoutMs;
     const endWatchdogRequest = opts?.watchdogAttempt?.beginRequest({
       get deadlineAtMs() {
         return watchdogDeadlineAtMs === undefined
@@ -219,6 +221,7 @@ export function streamWithIdleTimeout(
       requestDeadline = undefined;
       if (!iterationWatchdogActive) {
         watchdogDeadlineAtMs = undefined;
+        firstEventDeadlineMonotonicMs = undefined;
       }
       if (!requestTimedOut) {
         requestTimeout = undefined;
@@ -233,6 +236,7 @@ export function streamWithIdleTimeout(
       unsubscribeCreationActivity();
       if (guardIterationGaps && !iterationWatchdogActive) {
         watchdogDeadlineAtMs = Date.now() + timeoutMs;
+        firstEventDeadlineMonotonicMs = performance.now() + timeoutMs;
         if (firstEventTimeoutMs === timeoutMs && refundedCapacityWaitMs === 0) {
           requestDeadline.timer.refresh();
         } else {
@@ -283,7 +287,8 @@ export function streamWithIdleTimeout(
         iterationWatchdogActive ||
         !requestDeadline ||
         requestDeadline.accepted ||
-        watchdogDeadlineAtMs === undefined
+        watchdogDeadlineAtMs === undefined ||
+        firstEventDeadlineMonotonicMs === undefined
       ) {
         return;
       }
@@ -292,10 +297,14 @@ export function streamWithIdleTimeout(
         return;
       }
       refundedCapacityWaitMs += refund;
-      watchdogDeadlineAtMs += refund;
+      firstEventDeadlineMonotonicMs += refund;
+      // Wall-clock deadline is diagnostics-only; enforcement stays monotonic.
+      if (watchdogDeadlineAtMs !== undefined) {
+        watchdogDeadlineAtMs += refund;
+      }
       clearTimeout(requestDeadline.timer);
       requestDeadline.timer = startTimer(
-        Math.max(1, watchdogDeadlineAtMs - Date.now()),
+        Math.max(1, firstEventDeadlineMonotonicMs - performance.now()),
         requestDeadline.reject,
         firstEventTimeoutMs,
       );
@@ -307,6 +316,11 @@ export function streamWithIdleTimeout(
         {
           get deadlineAtMs() {
             return watchdogDeadlineAtMs;
+          },
+          get remainingMs() {
+            return firstEventDeadlineMonotonicMs === undefined
+              ? undefined
+              : Math.max(0, firstEventDeadlineMonotonicMs - performance.now());
           },
           capacityWaitMs,
           deferDeadlineBy: deferFirstEventDeadline,
@@ -377,6 +391,7 @@ export function streamWithIdleTimeout(
           clearTimeout(progressTimer);
           idleTimer = progressTimer = undefined;
           watchdogDeadlineAtMs = undefined;
+          firstEventDeadlineMonotonicMs = undefined;
         };
         const rejectTimeout = (error: Error) => {
           clearTimers();
@@ -387,7 +402,14 @@ export function streamWithIdleTimeout(
             clearTimers();
             return;
           }
-          if (requestDeadline && !requestDeadline.accepted) {
+          // A longer first-response deadline owns the initial read. When an
+          // earlier idle silence limit exists (cloud cron 60 s vs 120 s), keep
+          // arming that shorter bound as before.
+          if (
+            requestDeadline &&
+            !requestDeadline.accepted &&
+            timeoutMs >= firstEventTimeoutMs
+          ) {
             return;
           }
           const now = performance.now();
@@ -407,6 +429,10 @@ export function streamWithIdleTimeout(
           watchdogDeadlineAtMs = Math.min(
             Date.now() + timeoutMs,
             watchdogLastProgressAt + progressTimeoutMs,
+          );
+          firstEventDeadlineMonotonicMs = Math.min(
+            performance.now() + timeoutMs,
+            lastProgressAt + progressTimeoutMs,
           );
           if (
             progress &&

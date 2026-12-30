@@ -102,7 +102,10 @@ export type ProviderPromptState = {
 export const checkpointSummaryRequest = new AsyncLocalStorage<true>();
 
 export const activeFirstEventWatchdog = new AsyncLocalStorage<{
+  /** Wall-clock deadline for diagnostics and session-watchdog reporting. */
   get deadlineAtMs(): number | undefined;
+  /** Monotonic remaining first-event window for elapsed-time enforcement. */
+  get remainingMs(): number | undefined;
   capacityWaitMs: number;
   deferDeadlineBy(ms: number): void;
 }>();
@@ -361,22 +364,28 @@ async function recordProviderPrompt(params: {
       return 0;
     }
     const allowance = watchdog.capacityWaitMs;
-    const deadlineAtMs = watchdog.deadlineAtMs;
-    if (!(allowance > 0) || deadlineAtMs === undefined) {
+    const remainingMs = watchdog.remainingMs;
+    if (!(allowance > 0) || remainingMs === undefined) {
       return 0;
     }
-    const now = Date.now();
-    if (deadlineAtMs - now < allowance + PROVIDER_DISPATCH_RESERVE_MS) {
+    if (remainingMs < allowance + PROVIDER_DISPATCH_RESERVE_MS) {
       return 0;
     }
     const turnDeadlineAtMs = params.getTurnDeadlineAtMs?.();
-    if (
-      turnDeadlineAtMs !== undefined &&
-      turnDeadlineAtMs - now < SESSION_READ_CAPACITY_WAIT_TURN_FLOOR_MS
-    ) {
-      return 0;
+    if (turnDeadlineAtMs === undefined) {
+      return allowance;
     }
-    return allowance;
+    // The hard attempt deadline cannot move. Spend only capacity time the
+    // attempt can spare after preserving the 20 s provider response window
+    // (the minimum watchdog eligible for capacity waiting) and a dispatch
+    // reserve; a longer recovery falls back inline before the original
+    // attempt timer can abort the reply.
+    const spendableMs =
+      turnDeadlineAtMs -
+      Date.now() -
+      SESSION_READ_CAPACITY_WAIT_TURN_FLOOR_MS -
+      PROVIDER_DISPATCH_RESERVE_MS;
+    return Math.min(allowance, Math.max(0, spendableMs));
   };
   const deferRecoveryDeadline = (recoveryStartedAt: number | undefined) => {
     if (recoveryStartedAt === undefined) {
