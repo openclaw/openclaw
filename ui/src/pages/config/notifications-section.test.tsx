@@ -699,12 +699,10 @@ it("matches composed and decomposed accented agent names and saves exact IDs", (
     assertSearchAndSave(query, matchNames, selectName, expectedId);
   }
   assertNoMatches("cafe");
-  const originalLocaleLowerCase = String.prototype.toLocaleLowerCase;
   const localeSpy = vi.spyOn(String.prototype, "toLocaleLowerCase").mockImplementation(function (
     this: string,
-    locales?: string | string[],
   ) {
-    return originalLocaleLowerCase.call(this, locales ?? "tr-TR");
+    return this.replaceAll("I", "ı").replaceAll("İ", "i").toLowerCase();
   });
   try {
     assertSearchAndSave(
