@@ -343,7 +343,6 @@ struct RootSidebarShellInvalidationTests {
         motion.track(dragOffset: 0)
         let grabbed = motion.translation * sign
         #expect(grabbed > 0 && grabbed < 300, "\(grabbed)")
-        // Too short to close a card at rest, but this one was still at least 16 points from it.
         #expect(motion.action(for: .close, translation: -70, velocity: 0) == .close)
         motion.track(dragOffset: -10)
         #expect(abs(motion.translation * sign - max(0, grabbed - 10)) < 0.01)
@@ -397,6 +396,38 @@ struct RootSidebarShellInvalidationTests {
 
         #expect(presentation.isSettledPresented == isPresented)
         #expect(!presentation.isTracking)
+    }
+
+    @Test(arguments: [200, 1500])
+    func `reopening during a close rounds the corners again`(milliseconds: Int) async throws {
+        let presentation = RootSidebarPresentation(isPresented: true)
+        let motion = RootSidebarCardMotion()
+        let host = UIViewController()
+        host.view.addSubview(motion.containerView)
+        let window = try Self.present(host)
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        motion.containerView.frame = window.bounds
+        let layout = RootSidebarCardMotion.Layout(
+            openOffset: 316, animates: true, slidesLeft: false, hasVerticalToolbar: false)
+        motion.update(presentation: presentation, isPresented: true, layout: layout, animated: false)
+        CATransaction.flush()
+
+        window.layer.speed = 0.1
+        presentation.isPresented = false
+        motion.update(presentation: presentation, isPresented: false, layout: layout, animated: true)
+        try await Task.sleep(for: .milliseconds(milliseconds))
+        let clip = try #require(motion.containerView.subviews.last?.subviews.first(where: \.clipsToBounds)?.layer)
+        let visible = try #require(clip.presentation()).cornerRadius
+        presentation.isPresented = true
+        motion.update(presentation: presentation, isPresented: true, layout: layout, animated: true)
+
+        #expect(clip.cornerRadius == RootSidebarCardMotion.cornerRadius)
+        let growth = clip.animationKeys()?.compactMap { clip.animation(forKey: $0) as? CABasicAnimation }.first
+        let start = growth?.fromValue as? CGFloat ?? clip.cornerRadius
+        #expect(abs(start - visible) < 1, "\(start) \(visible)")
     }
 
     @Test func `the corners square off while the card closes`() throws {

@@ -323,6 +323,7 @@ final class RootSidebarCardMotion {
     private func slide(to isPresented: Bool, releaseVelocity: CGFloat) {
         let from = self.style(offset: self.visibleOffset())
         let to = self.style(offset: self.restingOffset(isPresented))
+        let cornerRadius = self.clipView.layer.presentation()?.cornerRadius ?? self.clipView.layer.cornerRadius
         self.endSlide()
         self.isPresented = isPresented
         let generation = self.slideGeneration
@@ -353,9 +354,9 @@ final class RootSidebarCardMotion {
         self.animate(self.shadowView, "opacity", from.edge, to.edge, spring)
         self.animate(self.strokeView, "opacity", from.edge, to.edge, spring)
         if isPresented {
-            self.growCorners()
+            self.growCorners(from: cornerRadius)
         } else {
-            self.squareCorners(from: from.progress, spring: spring)
+            self.squareCorners(from: cornerRadius, progress: from.progress, spring: spring)
         }
         CATransaction.commit()
         self.slideInterval = ChatScrollSignpost.beginSidebarDrawer()
@@ -454,10 +455,9 @@ final class RootSidebarCardMotion {
         view.layer.add(animation, forKey: Self.slideKey)
     }
 
-    private func growCorners() {
-        let current = self.clipView.layer.presentation()?.cornerRadius ?? self.clipView.layer.cornerRadius
-        guard current < Self.cornerRadius else { return }
+    private func growCorners(from current: CGFloat) {
         self.setCornerRadius(Self.cornerRadius)
+        guard current < Self.cornerRadius else { return }
         let animation = CABasicAnimation(keyPath: "cornerRadius")
         animation.fromValue = current
         animation.toValue = Self.cornerRadius
@@ -469,8 +469,7 @@ final class RootSidebarCardMotion {
 
     /// Squares the corners over the last third of a close, as a drag does. The values follow the critically
     /// damped slide, so the sidebar never shows through a round corner that then disappears in one frame.
-    private func squareCorners(from progress: CGFloat, spring: Spring) {
-        let current = self.clipView.layer.presentation()?.cornerRadius ?? self.clipView.layer.cornerRadius
+    private func squareCorners(from current: CGFloat, progress: CGFloat, spring: Spring) {
         self.setCornerRadius(0)
         guard current > 0, progress > 0,
               let slide = self.cardView.layer.animation(forKey: Self.slideKey)
