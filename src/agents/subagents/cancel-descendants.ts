@@ -255,7 +255,7 @@ export async function abortControlledSubagents(params: {
     failure = { error };
   }
   try {
-    execAborted = (await commands.settle()) || execAborted;
+    await commands.settle();
   } catch (error) {
     commandErrors.push(error);
   }

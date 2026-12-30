@@ -521,9 +521,6 @@ export function prepareChatSessionAbort(
         ]),
       );
 
-      if (exec.status === "fulfilled" && exec.value) {
-        result.aborted = true;
-      }
       const failures = new Set<unknown>();
       if (stopFailure !== undefined) {
         failures.add(stopFailure);
