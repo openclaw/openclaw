@@ -37,7 +37,7 @@ import { resolveAuthStorePathForDisplayAsync } from "./auth-profiles/paths.js";
 import { refreshAuthProfileQuotaReserves } from "./auth-profiles/quota-reserve-refresh.js";
 import { createQuotaReserveError } from "./auth-profiles/quota-reserve.js";
 import { catalogAuthProfileScope } from "./auth-profiles/runtime-scope.js";
-import { recordObservedProviderAuthResolution } from "./model-auth-failure-provenance.js";
+import { recordObservedProviderAuthResolution } from "./model-auth-failure-provenance-context.js";
 import { isNonSecretApiKeyMarker, resolveExplicitProviderNoAuth } from "./model-auth-markers.js";
 import { assertAuthModeAllowedForModel, isAuthModeAllowedForModel } from "./model-auth-policy.js";
 import { assertProviderAuthReady } from "./model-auth-provider-admission.js";
