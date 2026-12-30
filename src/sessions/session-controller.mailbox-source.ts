@@ -453,6 +453,9 @@ export function retireSessionControllerInput(input: SessionControllerInput): voi
   settleSessionControllerSourceInjectionOrder(input, false);
   input.phase = "consumed";
   input.payload = "unbound";
+  if (input.mailbox.preparing === input) {
+    input.mailbox.preparing = undefined;
+  }
   if (input.mailbox.priority === input) {
     input.mailbox.priority = undefined;
   }

@@ -665,7 +665,7 @@ export type SessionControllerMailbox = {
   priority?: SessionControllerInput;
   /** People's inputs run in a row while something else waited. */
   personStreak: number;
-  preparing?: boolean;
+  preparing?: SessionControllerInput;
   /** A wake is already due if the pending restart is called off. */
   restartWait?: boolean;
   /** Why the last selection pass selected nothing and the input it refused, for wait diagnostics only. */
