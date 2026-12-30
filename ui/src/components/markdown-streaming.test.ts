@@ -321,6 +321,22 @@ describe("toStreamingMarkdownParts", () => {
     expect(fragment.querySelector("li code")?.textContent).toBe("graph TD;\n");
   });
 
+  it.each([
+    ["1. ", "  ## Heading"],
+    ["  1. ", "  ## Heading"],
+    ["  - ", "  ---"],
+    ["1. ", "## Heading"],
+  ])("resumes formatting after an oversized list opened by %j closes at %j", (marker, closer) => {
+    const list = `${marker}${"word ".repeat(12)}\n`.repeat(800);
+    const source = `${list}${closer}\n**bold**\n`;
+    expect(splitStableStreamingMarkdown(source).boundary).toBeGreaterThanOrEqual(list.length);
+  });
+
+  it("keeps tab-indented fence content inside its list item", () => {
+    const source = "- ```\n\t[ref]: https://example.com\n\t```\n\nDone.\n";
+    expect(splitStableStreamingMarkdown(source).requiresWholeReplyParse).toBe(false);
+  });
+
   it("revisits reference links when a completed disclosure defines their target", () => {
     const key = "disclosure-reference";
     const source = "See [x]\n\n";

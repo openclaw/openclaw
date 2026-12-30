@@ -183,10 +183,10 @@ function renderStreamingDisplay(
         mathBudget,
       }),
     );
+    const appendedPaths = renderOptions.fileLinks ? filePaths(appendedHtml) : undefined;
     if (
       (stableHtml.length > 0 && isMarkdownBlockArtText(stableAppend)) ||
-      (renderOptions.fileLinks &&
-        hasFileLabelCollision(filePaths(stableHtml), filePaths(appendedHtml)))
+      (appendedPaths?.size && hasFileLabelCollision(filePaths(stableHtml), appendedPaths))
     ) {
       mathBudget.rendered = 0;
       stableHtml = markdownContentHtml(

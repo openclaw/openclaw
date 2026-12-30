@@ -23,8 +23,7 @@ export type StreamingMarkdownCursor = {
   inRawHtml: boolean;
   lastLiteralOffset: number;
   lineMode: "fence" | "plain" | null;
-  listIndent: number;
-  listMarker: string | null;
+  itemOffset: number;
   openFence: FenceMarker | null;
   mathCloser: "$$" | "\\]" | null;
   mathScanEnd: number;

@@ -29,8 +29,6 @@ const FENCE_OPEN_RE = /^[ \t]{0,3}(`{3,}|~{3,})/;
 const FENCE_CONTAINER_PREFIX_RE = /^[ \t]{0,3}(?:(?:>\s?)|(?:(?:[-+*]|\d{1,9}[.)])[ \t]+))/;
 const LIST_ITEM_OPEN_RE = /^[ \t]{0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/u;
 const THEMATIC_BREAK_RE = /^ ?([-*_])(?:[ \t]*\1){2,}[ \t]*$/u;
-const ROOT_LIST_MARKER_RE = /^ ?(?:([-+*])|(\d{1,9})([.)]))(?=[ \t]+\S)/u;
-const ROOT_LIST_CONTENT_RE = /^ ?(?:[-+*]|\d{1,9}[.)]) {1,4}(?=\S)/u;
 const LINK_REFERENCE_START_RE = /^[ \t]*\[/u;
 // CommonMark labels allow at most 999 code points; UTF-16 can use two units each.
 const MAX_LINK_REFERENCE_LABEL_LENGTH = 2_000;
@@ -125,11 +123,15 @@ function getFenceMarker(line: string): FenceMarker | null {
   };
 }
 
+function indentColumns(line: string): number {
+  return /^[ \t]*/u.exec(line)![0].replaceAll("\t", "    ").length;
+}
+
 function leavesFenceContainer(line: string, fence: FenceMarker): boolean {
   if (!fence.container || !line.trim()) {
     return false;
   }
-  return fence.quoted ? !/^ {0,3}>/u.test(line) : line.search(/[^ \t]/u) < fence.container;
+  return fence.quoted ? !/^ {0,3}>/u.test(line) : indentColumns(line) < fence.container;
 }
 
 function isFenceClose(line: string, fence: FenceMarker): boolean {
@@ -199,8 +201,10 @@ function findCompletedStreamingContainerBoundary(
   end: number,
 ): { boundary: number; containerOffset: number | null } | undefined {
   const source = markdown.slice(start, markdown.lastIndexOf("\n", end - 1) + 1);
-  const rawHtmlLine = /^(?:[ \t]{0,3}<)/mu.exec(source);
-  const containerSource = rawHtmlLine ? source.slice(0, rawHtmlLine.index) : source;
+  const opaqueLine = /^[ \t]{0,3}(<|\$\$|\\\[)/mu.exec(source);
+  const containerSource = opaqueLine
+    ? `${source.slice(0, opaqueLine.index)}${opaqueLine[1] === "<" ? "" : "math\n"}`
+    : source;
   if (!containerSource || containerSource.includes("<") || /\$\$|\\\[/u.test(containerSource)) {
     return undefined;
   }
@@ -265,43 +269,6 @@ function createStreamingRawHtmlScanner(
   };
 }
 
-const ROOT_HEADING_OR_QUOTE_RE = /^ ?(?:#{1,6}(?:[ \t]|$)|>)/u;
-const PARTIAL_INTERRUPTING_MARKER_RE = /^ ?(?:#{1,6}|`{1,2}|`{3,}[^`]*|~{1,2})$/u;
-
-function interruptsRootParagraph(line: string): boolean {
-  return (
-    ROOT_HEADING_OR_QUOTE_RE.test(line) || (/^ ?[`~]/u.test(line) && Boolean(getFenceMarker(line)))
-  );
-}
-
-function followsClosedBlock(
-  markdown: string,
-  lineStart: number,
-  lastLiteralOffset: number,
-): boolean {
-  if (lineStart === 0) {
-    return false;
-  }
-  if (lastLiteralOffset === lineStart) {
-    return true;
-  }
-  const previousStart = markdown.lastIndexOf("\n", lineStart - 2) + 1;
-  const previous = stripMarkdownContainerPrefixes(markdown.slice(previousStart, lineStart - 1));
-  return /^ {0,3}#{1,6}(?:[ \t]|$)/u.test(previous.content);
-}
-
-function rootListMarker(line: string): string | null {
-  const match = ROOT_LIST_MARKER_RE.exec(line);
-  return match ? (match[1] ?? match[3]!) : null;
-}
-
-function openingListMarker(markdown: string, lineStart: number, line: string): string | null {
-  const order = ROOT_LIST_MARKER_RE.exec(line)?.[2];
-  return order && order !== "1" && !followsBlankLine(markdown, lineStart)
-    ? null
-    : rootListMarker(line);
-}
-
 function scanStableStreamingMarkdown(
   markdownLocal: string,
   cursor: StreamingMarkdownCursor = {
@@ -312,8 +279,7 @@ function scanStableStreamingMarkdown(
     inRawHtml: false,
     lastLiteralOffset: 0,
     lineMode: null,
-    listIndent: 0,
-    listMarker: null,
+    itemOffset: 0,
     openFence: null,
     mathCloser: null,
     mathScanEnd: 0,
@@ -323,8 +289,7 @@ function scanStableStreamingMarkdown(
 ): { cursor: StreamingMarkdownCursor; rawTail: boolean; result: StreamingMarkdownSplit } {
   let { boundary, containerOffset, hasLinkReferenceDefinition, index, lastLiteralOffset } = cursor;
   let lineMode = cursor.lineMode;
-  let listMarker = cursor.listMarker;
-  let listIndent = cursor.listIndent;
+  let itemOffset = cursor.itemOffset;
   let openFence = cursor.openFence;
   let mathCloser = cursor.mathCloser;
   let mathScanEnd = cursor.mathScanEnd;
@@ -370,8 +335,7 @@ function scanStableStreamingMarkdown(
         inRawHtml,
         lastLiteralOffset,
         lineMode,
-        listIndent,
-        listMarker,
+        itemOffset,
         openFence,
         mathCloser,
         mathScanEnd,
@@ -423,35 +387,30 @@ function scanStableStreamingMarkdown(
       rawHtmlLine = rawHtmlRange !== undefined;
       const thematicBreak = nextLineBreak !== -1 && THEMATIC_BREAK_RE.test(line);
       const startsListItem = !thematicBreak && LIST_ITEM_OPEN_RE.test(line);
-      const oversized =
-        containerOffset !== null && markdownLocal.length - containerOffset > MARKDOWN_PARSE_LIMIT;
-      const marker =
-        oversized && startsListItem && nextLineBreak !== -1 ? rootListMarker(line) : null;
-      if (marker !== null && marker === listMarker) {
-        listIndent = ROOT_LIST_CONTENT_RE.exec(line)?.[0].length ?? listIndent;
-      }
-      const indent = /^ {0,3}/u.exec(line)![0].length;
-      const outdentedBlock =
-        oversized &&
-        !startsListItem &&
+      if (
+        containerOffset !== null &&
+        startsListItem &&
         nextLineBreak !== -1 &&
-        indent > 1 &&
-        indent < listIndent &&
-        (THEMATIC_BREAK_RE.test(line.slice(indent)) || interruptsRootParagraph(line.slice(indent)));
+        !rawHtmlLine &&
+        detailsStack.length === 0 &&
+        indentColumns(line) <= indentColumns(markdownLocal.slice(itemOffset, index))
+      ) {
+        const closed = findCompletedStreamingContainerBoundary(markdownLocal, itemOffset, lineEnd);
+        if (closed) {
+          containerOffset = closed.containerOffset;
+          boundary = Math.max(boundary, closed.boundary);
+        }
+        itemOffset = index;
+      }
       if (
         containerOffset !== null &&
         !rawHtmlLine &&
         detailsStack.length === 0 &&
-        ((!startsListItem &&
-          /^ ?[^\s<]/u.test(line) &&
-          (nextLineBreak !== -1 || !/^ ?[-+*_\d]/u.test(line)) &&
-          ((line[0] !== " " && followsBlankLine(markdownLocal, index)) ||
-            (oversized &&
-              (thematicBreak ||
-                interruptsRootParagraph(line) ||
-                followsClosedBlock(markdownLocal, index, lastLiteralOffset))))) ||
-          outdentedBlock ||
-          (marker !== null && listMarker !== null && marker !== listMarker))
+        !startsListItem &&
+        /^ ?[^\s<]/u.test(line) &&
+        (nextLineBreak !== -1 || !/^ ?[-+*_\d]/u.test(line)) &&
+        line[0] !== " " &&
+        followsBlankLine(markdownLocal, index)
       ) {
         containerOffset = null;
         boundary = Math.max(boundary, index);
@@ -462,8 +421,7 @@ function scanStableStreamingMarkdown(
         (!rawHtmlRange || rawHtmlRange[0] === index)
       ) {
         containerOffset = boundary;
-        listMarker = openingListMarker(markdownLocal, index, line);
-        listIndent = ROOT_LIST_CONTENT_RE.exec(line)?.[0].length ?? 0;
+        itemOffset = index;
       }
       if (rawHtmlLine) {
         pendingLinkReference = null;
@@ -533,7 +491,6 @@ function scanStableStreamingMarkdown(
           pendingLinkReference === null &&
           !mathCloser &&
           !lineMath &&
-          !PARTIAL_INTERRUPTING_MARKER_RE.test(line) &&
           canResumeStreamingLine(line, lineFence)))
     ) {
       lineMode = nextLineBreak === -1 ? (lineFence ? "fence" : "plain") : null;
@@ -545,8 +502,7 @@ function scanStableStreamingMarkdown(
         inRawHtml,
         lastLiteralOffset,
         lineMode,
-        listIndent,
-        listMarker,
+        itemOffset,
         openFence,
         mathCloser,
         mathScanEnd,
@@ -560,7 +516,9 @@ function scanStableStreamingMarkdown(
   if (containerOffset !== null && !hasLinkReferenceDefinition) {
     const retired = findCompletedStreamingContainerBoundary(
       markdownLocal,
-      containerOffset,
+      markdownLocal.length - containerOffset > MARKDOWN_PARSE_LIMIT
+        ? Math.max(containerOffset, itemOffset)
+        : containerOffset,
       openMathStart ?? markdownLocal.length,
     );
     if (retired) {

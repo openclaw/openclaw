@@ -282,7 +282,11 @@ export function markdownVisibleTexts(
             if (reuse) {
               parse(part.markdown.slice(stable!.markdown.length), appended, true);
             }
-            if (!reuse || hasFileLabelCollision(stable!.filePaths, appended.filePaths)) {
+            if (
+              !reuse ||
+              (appended.filePaths.size > 0 &&
+                hasFileLabelCollision(stable!.filePaths, appended.filePaths))
+            ) {
               stable = { ...emptyProjection(assistant), markdown: part.markdown };
               parse(part.markdown, stable, true);
             } else {
