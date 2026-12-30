@@ -5,7 +5,11 @@ import {
   requireFirstPostJsonRecordRequest,
 } from "openclaw/plugin-sdk/provider-http-test-mocks";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { buildOpenRouterImageGenerationProvider } from "./image-generation-provider.js";
 
 const { postJsonRequestMock, resolveApiKeyForProviderMock, resolveProviderHttpRequestConfigMock } =
@@ -120,6 +124,14 @@ describe("openrouter image generation provider", () => {
       mimeType: "image/png",
     });
     expect(release).toHaveBeenCalledOnce();
+  });
+
+  it("retains its installed image timeout for an unrelated request key", async () => {
+    setRuntimeConfigSnapshot({ timeouts: { "plugin.openrouter.image-generation": 52_000 } });
+    onTestFinished(clearRuntimeConfigSnapshot);
+    respond({ data: [{ b64_json: "cG5n" }] });
+    await generateImage({ cfg: { timeouts: { "plugin.unrelated": 1_000 } } });
+    expect(postRequest().timeoutMs).toBe(52_000);
   });
 
   it("applies configured image request transport without weakening private-network policy", async () => {

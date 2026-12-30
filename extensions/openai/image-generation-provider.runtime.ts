@@ -8,7 +8,11 @@ import type {
 } from "openclaw/plugin-sdk/image-generation";
 import { extensionForMime } from "openclaw/plugin-sdk/media-mime";
 import { splitTrailingAuthProfile } from "openclaw/plugin-sdk/model-ref-parse";
-import { resolveIntegerOption } from "openclaw/plugin-sdk/number-runtime";
+import {
+  asSafeIntegerInRange,
+  MAX_TIMER_TIMEOUT_MS,
+  resolveIntegerOption,
+} from "openclaw/plugin-sdk/number-runtime";
 import type { AuthProfileStore } from "openclaw/plugin-sdk/provider-auth";
 import type { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
 import {
@@ -63,23 +67,22 @@ const AZURE_HOSTNAME_SUFFIXES = [
 
 const DEFAULT_AZURE_OPENAI_API_VERSION = "2024-12-01-preview";
 
+const IMAGE_TIMEOUT_KEY = "plugin.openai.image-generation";
+const AZURE_IMAGE_TIMEOUT_KEY = "plugin.openai.azure-image-generation";
+
 function resolveOpenAIImageTimeoutMs(
   timeoutMs: number | undefined,
   options?: { isAzure?: boolean; cfg?: ImageGenerationRequest["cfg"] },
 ): number {
   return (
     timeoutMs ??
+    asSafeIntegerInRange(
+      options?.cfg?.timeouts?.[options?.isAzure ? AZURE_IMAGE_TIMEOUT_KEY : IMAGE_TIMEOUT_KEY],
+      { min: 1, max: MAX_TIMER_TIMEOUT_MS },
+    ) ??
     (options?.isAzure
-      ? resolveTimeoutMs(
-          "plugin.openai.azure-image-generation",
-          DEFAULT_AZURE_OPENAI_IMAGE_TIMEOUT_MS,
-          options?.cfg,
-        )
-      : resolveTimeoutMs(
-          "plugin.openai.image-generation",
-          DEFAULT_OPENAI_IMAGE_TIMEOUT_MS,
-          options?.cfg,
-        ))
+      ? resolveTimeoutMs(AZURE_IMAGE_TIMEOUT_KEY, DEFAULT_AZURE_OPENAI_IMAGE_TIMEOUT_MS)
+      : resolveTimeoutMs(IMAGE_TIMEOUT_KEY, DEFAULT_OPENAI_IMAGE_TIMEOUT_MS))
   );
 }
 

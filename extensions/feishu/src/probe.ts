@@ -2,8 +2,11 @@ import { createHash } from "node:crypto";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
-import { raceWithTimeoutAndAbort } from "./async.js";
-import { createFeishuClient, type FeishuClientCredentials } from "./client.js";
+import {
+  createFeishuClient,
+  type FeishuClientCredentials,
+  requestFeishuWithDeadline,
+} from "./client.js";
 import type { FeishuProbeResult } from "./types.js";
 
 const probeCache = new Map<string, { result: FeishuProbeResult; expiresAt: number }>();
@@ -81,17 +84,11 @@ export async function probeFeishu(
   }
 
   try {
-    const client = createFeishuClient(creds, timeoutMs);
-    const responseResult = await raceWithTimeoutAndAbort(
-      client.request<FeishuBotInfoResponse>({
-        method: "GET",
-        url: "/open-apis/bot/v3/info",
-        timeout: timeoutMs,
-      }),
-      {
-        timeoutMs,
-        abortSignal: options.abortSignal,
-      },
+    const responseResult = await requestFeishuWithDeadline<FeishuBotInfoResponse>(
+      createFeishuClient(creds),
+      { method: "GET", url: "/open-apis/bot/v3/info" },
+      timeoutMs,
+      options.abortSignal,
     );
 
     if (responseResult.status === "aborted") {
@@ -154,15 +151,11 @@ export async function registerFeishuAiAgent(
     creds.timeoutConfig,
   );
   try {
-    const client = createFeishuClient(creds, timeoutMs);
-    const responseResult = await raceWithTimeoutAndAbort(
-      client.request<FeishuAiAgentRegistrationResponse>({
-        method: "POST",
-        url: "/open-apis/bot/v1/openclaw_bot/ping",
-        data: { needBotInfo: true },
-        timeout: timeoutMs,
-      }),
-      { timeoutMs, abortSignal: options.abortSignal },
+    const responseResult = await requestFeishuWithDeadline<FeishuAiAgentRegistrationResponse>(
+      createFeishuClient(creds),
+      { method: "POST", url: "/open-apis/bot/v1/openclaw_bot/ping", data: { needBotInfo: true } },
+      timeoutMs,
+      options.abortSignal,
     );
     if (responseResult.status === "aborted" || options.abortSignal?.aborted) {
       return { ok: false, reason: "aborted" };

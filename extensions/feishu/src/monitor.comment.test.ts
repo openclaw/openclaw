@@ -13,7 +13,10 @@ import {
 type CommentHandler = typeof import("./comment-handler.js").handleFeishuCommentEvent;
 const handleComment = vi.hoisted(() => vi.fn<CommentHandler>(async () => {}));
 const createFeishuClientMock = vi.hoisted(() => vi.fn());
-vi.mock("./client.js", () => ({ createFeishuClient: createFeishuClientMock }));
+vi.mock("./client.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./client.js")>()),
+  createFeishuClient: createFeishuClientMock,
+}));
 vi.mock("./comment-handler.js", () => ({ handleFeishuCommentEvent: handleComment }));
 
 afterAll(() => {

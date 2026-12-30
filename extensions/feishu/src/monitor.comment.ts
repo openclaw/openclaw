@@ -9,8 +9,8 @@ import {
 import { sliceUtf16Safe, truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { ClawdbotConfig } from "../runtime-api.js";
-import { raceWithTimeoutAndAbort, waitForAbortableDelay } from "./async.js";
-import { createFeishuClient } from "./client.js";
+import { waitForAbortableDelay } from "./async.js";
+import { createFeishuClient, requestFeishuWithDeadline, withFeishuHttpDeadline } from "./client.js";
 import {
   encodeQuery,
   formatFeishuApiError,
@@ -144,6 +144,7 @@ type CommentContentContext = {
     fileToken: string;
   };
   client: FeishuRequestClient;
+  timeoutMs: number;
   wikiCache: Map<
     string,
     Promise<{
@@ -174,12 +175,10 @@ async function resolveParsedCommentContent(
       }
       let pending = params.wikiCache.get(link.wikiNodeToken);
       if (!pending) {
-        pending = params.client.wiki.space
-          .getNode({
-            params: {
-              token: link.wikiNodeToken,
-            },
-          })
+        const token = link.wikiNodeToken;
+        pending = withFeishuHttpDeadline(params.timeoutMs, () =>
+          params.client.wiki.space.getNode({ params: { token } }),
+        )
           .then((response) => {
             if (response.code !== 0) {
               params.logger?.(
@@ -299,14 +298,10 @@ async function requestFeishuOpenApi<T>(params: {
   logger?: (message: string) => void;
   errorLabel: string;
 }): Promise<T | null> {
-  const result = await raceWithTimeoutAndAbort(
-    params.client.request<T>({
-      method: params.method,
-      url: params.url,
-      data: params.data ?? {},
-      timeout: params.timeoutMs,
-    }),
-    { timeoutMs: params.timeoutMs },
+  const result = await requestFeishuWithDeadline<T>(
+    params.client,
+    { method: params.method, url: params.url, data: params.data ?? {} },
+    params.timeoutMs,
   )
     .then((resolved) => (resolved.status === "resolved" ? resolved.value : null))
     .catch((error: unknown) => {
@@ -407,7 +402,6 @@ export async function resolveDriveCommentEventTurn(params: ResolveDriveCommentEv
   const timeoutMs = resolveTimeoutMs("plugin.feishu.comment-verify", 3_000, cfg);
   const client = createFeishuClient(
     (await import("./accounts.js")).resolveFeishuAccount({ cfg, accountId }),
-    timeoutMs,
   );
   const botOpenIds = [effectiveBotOpenId, event.notice_meta?.to_user_id?.open_id];
   const pageRequest: DriveCommentPageRequest = {
@@ -514,6 +508,7 @@ export async function resolveDriveCommentEventTurn(params: ResolveDriveCommentEv
       botOpenIds,
       currentDocument,
       client,
+      timeoutMs,
       wikiCache,
       logger,
       accountId,

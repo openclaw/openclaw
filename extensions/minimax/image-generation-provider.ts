@@ -7,6 +7,7 @@ import {
   type ImageGenerationRequest,
 } from "openclaw/plugin-sdk/image-generation";
 import { resolveGeneratedImageDownloadMaxBytes } from "openclaw/plugin-sdk/media-generation-runtime";
+import { asSafeIntegerInRange, MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import type { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
 import { postJsonResponse } from "openclaw/plugin-sdk/provider-http";
@@ -15,6 +16,7 @@ import { resolveMinimaxMediaRequestConfig } from "./media-provider-runtime.js";
 
 const DEFAULT_MINIMAX_IMAGE_BASE_URL = "https://api.minimax.io";
 const CN_MINIMAX_IMAGE_BASE_URL = "https://api.minimaxi.com";
+const IMAGE_TIMEOUT_KEY = "plugin.minimax.h3-image-generation";
 const DEFAULT_MODEL = "image-01";
 const H3_MODELS: readonly string[] = ["MiniMax-H3-Image", "MiniMax-H3-Image-Highspeed"];
 const H3_RESOLUTIONS = ["1K", "2K", "4K"] as const;
@@ -339,7 +341,10 @@ export function buildMinimaxImageGenerationProvider(
         timeoutMs:
           req.timeoutMs ??
           (isH3
-            ? resolveTimeoutMs("plugin.minimax.h3-image-generation", H3_TIMEOUT_MS, req.cfg)
+            ? (asSafeIntegerInRange(req.cfg?.timeouts?.[IMAGE_TIMEOUT_KEY], {
+                min: 1,
+                max: MAX_TIMER_TIMEOUT_MS,
+              }) ?? resolveTimeoutMs(IMAGE_TIMEOUT_KEY, H3_TIMEOUT_MS))
             : undefined),
         fetchFn: fetch,
         allowPrivateNetwork,

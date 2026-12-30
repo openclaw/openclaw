@@ -14,6 +14,7 @@ import {
   captureChannelReadAuthority,
 } from "openclaw/plugin-sdk/fetch-runtime";
 import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
+import { raceWithTimeoutAndAbort } from "./async.js";
 import { resolveConfiguredHttpTimeoutMs } from "./client-timeout.js";
 import { captureFeishuSendContext } from "./send-context.js";
 import { createSdkTokenCache } from "./tenant-token.js";
@@ -221,6 +222,18 @@ export function withFeishuHttpDeadline<T>(
   request: () => Promise<T>,
 ): Promise<T> {
   return httpDeadline.run(performance.now() + timeoutMs, request);
+}
+
+export function requestFeishuWithDeadline<T>(
+  client: Lark.Client,
+  request: Parameters<Lark.Client["request"]>[0],
+  timeoutMs: number,
+  abortSignal?: AbortSignal,
+) {
+  return raceWithTimeoutAndAbort(
+    withFeishuHttpDeadline(timeoutMs, () => client.request<T>({ ...request, timeout: timeoutMs })),
+    { timeoutMs, abortSignal },
+  );
 }
 
 function createFeishuHttpInstance(

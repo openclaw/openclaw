@@ -7,6 +7,10 @@ import type {
   UnifiedModelCatalogProviderContext,
 } from "openclaw/plugin-sdk/plugin-entry";
 import { createCapturedPluginRegistration } from "openclaw/plugin-sdk/plugin-test-runtime";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { acquireTestPortBlock, useIsolatedStateGuard } from "openclaw/plugin-sdk/test-env";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import plugin from "./index.js";
@@ -491,6 +495,7 @@ describe("registered ClawRouter image generation over HTTP", () => {
     ["/v1/images/generations", false],
     ["/result.png", false],
     ["/v1/images/generations", true],
+    ["/v1/images/generations", "installed"],
     ["/v1/images/edits", false],
     ["/v1/images/edits", true],
   ] as const)("releases held %s (deadline=%s) without retry", async (path, deadline) => {
@@ -502,7 +507,11 @@ describe("registered ClawRouter image generation over HTTP", () => {
         vi.useRealTimers();
       });
     }
-    if (deadline) {
+    if (deadline === "installed") {
+      setRuntimeConfigSnapshot({ timeouts: { "plugin.clawrouter.image-generation": deadlineMs } });
+      onTestFinished(clearRuntimeConfigSnapshot);
+      cfg.timeouts = { "plugin.unrelated": 1_000 };
+    } else if (deadline) {
       cfg.timeouts = {
         "plugin.clawrouter.image-generation": path === "/v1/images/edits" ? 250 : deadlineMs,
       };
@@ -529,6 +538,13 @@ describe("registered ClawRouter image generation over HTTP", () => {
       await vi.advanceTimersByTimeAsync(deadlineMs - 1);
       expect(response.destroyed).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
+      if (deadline === "installed") {
+        try {
+          await vi.waitFor(() => expect(response.destroyed).toBe(true));
+        } finally {
+          controller.abort();
+        }
+      }
     } else {
       controller.abort(new Error("synthetic caller cancelled"));
     }

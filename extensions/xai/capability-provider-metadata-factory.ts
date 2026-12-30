@@ -17,7 +17,6 @@ import {
   parseBooleanValue,
   parseFiniteNumber,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type {
   VideoGenerationProvider,
   VideoGenerationProviderCapabilities,
@@ -29,7 +28,6 @@ import {
   normalizeXaiRealtimeProviderConfig,
 } from "./realtime-voice-config.js";
 
-export const XAI_IMAGE_DEFAULT_TIMEOUT_MS = 600_000;
 export const XAI_SUPPORTED_IMAGE_ASPECT_RATIOS = [
   "1:1",
   "16:9",
@@ -51,9 +49,6 @@ export function createXaiImageGenerationProviderMetadata() {
     id: "xai",
     label: "xAI",
     defaultModel: XAI_DEFAULT_IMAGE_MODEL,
-    get defaultTimeoutMs() {
-      return resolveTimeoutMs("plugin.xai.image-generation", XAI_IMAGE_DEFAULT_TIMEOUT_MS);
-    },
     models: [...XAI_IMAGE_MODELS],
     capabilities: {
       generate: {

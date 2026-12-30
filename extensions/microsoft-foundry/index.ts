@@ -7,6 +7,7 @@ import {
   resolveInlineImageJsonResponseMaxBytes,
 } from "openclaw/plugin-sdk/image-generation";
 import { resolveGeneratedImageDownloadMaxBytes } from "openclaw/plugin-sdk/media-generation-runtime";
+import { asSafeIntegerInRange, MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
@@ -35,6 +36,7 @@ import {
   PROVIDER_ID,
 } from "./shared.js";
 
+const IMAGE_TIMEOUT_KEY = "plugin.microsoft-foundry.image-generation";
 const DEFAULT_TIMEOUT_MS = 600_000;
 const DEFAULT_IMAGE_SIZE = { width: 1024, height: 1024 };
 const MAI_MIN_IMAGE_SIDE_PX = 768;
@@ -93,13 +95,6 @@ export default definePluginEntry({
     pluginApi.registerImageGenerationProvider({
       id: PROVIDER_ID,
       label: "Microsoft Foundry",
-      get defaultTimeoutMs() {
-        return resolveTimeoutMs(
-          "plugin.microsoft-foundry.image-generation",
-          DEFAULT_TIMEOUT_MS,
-          pluginApi.config,
-        );
-      },
       models: [],
       isConfiguredAsync: (ctx) =>
         isProviderApiKeyConfiguredAsync({ provider: PROVIDER_ID, ...ctx }),
@@ -226,11 +221,11 @@ export default definePluginEntry({
             : "Microsoft Foundry MAI image generation";
         const budget =
           req.timeoutMs ??
-          resolveTimeoutMs(
-            "plugin.microsoft-foundry.image-generation",
-            DEFAULT_TIMEOUT_MS,
-            req.cfg,
-          );
+          asSafeIntegerInRange(req.cfg.timeouts?.[IMAGE_TIMEOUT_KEY], {
+            min: 1,
+            max: MAX_TIMER_TIMEOUT_MS,
+          }) ??
+          resolveTimeoutMs(IMAGE_TIMEOUT_KEY, DEFAULT_TIMEOUT_MS, pluginApi.config);
         const deadline = createProviderOperationDeadline({ timeoutMs: budget, label });
         const timeoutMs = resolveProviderOperationTimeoutMs({ deadline, defaultTimeoutMs: budget });
 

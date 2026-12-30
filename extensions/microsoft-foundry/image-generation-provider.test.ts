@@ -4,6 +4,7 @@ import type {
   ImageGenerationProvider,
   ImageGenerationRequest,
 } from "openclaw/plugin-sdk/image-generation";
+import { generateImage as runImage } from "openclaw/plugin-sdk/image-generation-runtime";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import plugin from "./index.js";
@@ -82,9 +83,9 @@ function imageResponse(base64 = Buffer.from("png").toString("base64")) {
   };
 }
 
-function registerImageProvider() {
+function registerImageProvider(config: OpenClawConfig = {}) {
   const register = vi.fn<(provider: ImageGenerationProvider) => void>();
-  plugin.register(createTestPluginApi({ registerImageGenerationProvider: register }));
+  plugin.register(createTestPluginApi({ config, registerImageGenerationProvider: register }));
   return expectDefined(register.mock.calls[0]?.[0], "Microsoft Foundry image provider");
 }
 
@@ -118,17 +119,42 @@ describe("microsoft foundry image generation provider", () => {
   });
 
   it.each([
-    [undefined, 1_000],
-    [10_000, 10_000],
-    [500, 500],
+    ["generate", 1_000, undefined, undefined, 1_000],
+    ["edit", 80_000, undefined, undefined, 80_000],
+    ["generate", undefined, undefined, undefined, 30_000],
+    ["edit", 0, undefined, undefined, 30_000],
+    ["generate", 1_000, 12_000, undefined, 12_000],
+    ["edit", 80_000, 2_000, undefined, 2_000],
+    ["generate", 1_000, 2_000, 10_000, 10_000],
+    ["edit", 1_000, 2_000, 500, 500],
   ] as const)(
-    "honors an explicit image deadline %s before the configured default",
-    async (timeoutMs, expected) => {
-      await generateImage({
-        cfg: { ...buildConfig(), timeouts: { "plugin.microsoft-foundry.image-generation": 1_000 } },
-        timeoutMs,
-      });
-      expect(requireRequest().timeoutMs).toBe(expected);
+    "%s selects the HTTP budget for request %s, saved %s and explicit %s",
+    async (mode, request, saved, timeoutMs, expected) => {
+      const key = "plugin.microsoft-foundry.image-generation";
+      const provider = registerImageProvider({ timeouts: { [key]: 30_000 } });
+      const image = { primary: `${PROVIDER_ID}/image-deployment`, timeoutMs: saved };
+      http.postMultipartRequest.mockResolvedValue(imageResponse());
+      await runImage(
+        {
+          cfg: {
+            ...buildConfig(),
+            timeouts: request === undefined ? { "plugin.unrelated": 500 } : { [key]: request },
+            agents: { defaults: { mediaModels: { image } } },
+          },
+          prompt: "draw it",
+          timeoutMs,
+          inputImages: mode === "edit" ? [inputImage] : undefined,
+        },
+        {
+          getProvider: () => provider,
+          listProviders: () => [provider],
+          getProviderEnvVars: () => [],
+        },
+      );
+      expect(
+        requireRequest(mode === "edit" ? http.postMultipartRequest : http.postJsonRequest)
+          .timeoutMs,
+      ).toBe(expected);
     },
   );
 
