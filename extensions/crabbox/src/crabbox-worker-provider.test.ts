@@ -236,6 +236,25 @@ it("bounds catalogs while reserving the configured class", async () => {
   ]);
 });
 
+it("keeps the configured class on its own operating system", async () => {
+  const provider = providerWithRunner(async () =>
+    commandResult({
+      stdout: catalogJson(
+        "aws",
+        ["linux", "windows/wsl2"],
+        [
+          classProfile("small"),
+          classProfile("standard", {}, { target: "windows", windowsMode: "wsl2" }),
+        ],
+      ),
+    }),
+  );
+  const options = await provider.listMachineOptions?.({ ...CLASSLESS_PROFILE, class: "small" });
+  expect(options?.filter((option) => option.os === "windows/wsl2").map(({ id }) => id)).toEqual([
+    "standard",
+  ]);
+});
+
 it.each([
   ["timeout", commandResult({ code: null, termination: "timeout", killed: true })],
   ["non-array", commandResult({ stdout: "{}" })],
@@ -255,10 +274,12 @@ it.each([
     );
   const provider = providerWithRawRunner(runCommand, warn);
   expect(await provider.listMachineOptions?.(PROFILE)).toEqual([]);
+  vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.crabbox.machine-catalog": 12_000 }));
   const recovered = [{ os: "linux", id: "standard", label: "Standard", cpu: 8, default: true }];
   expect(await provider.listMachineOptions?.(PROFILE)).toEqual(recovered);
   expect(await provider.listMachineOptions?.(PROFILE)).toEqual(recovered);
   expect(runCommand).toHaveBeenCalledTimes(2);
+  expect(runCommand.mock.lastCall?.[1].timeoutMs).toBe(12_000);
   expect(warn).toHaveBeenCalledTimes(1);
 });
 
