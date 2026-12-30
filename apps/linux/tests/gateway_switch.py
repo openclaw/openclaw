@@ -388,16 +388,40 @@ class GatewaySwitchFixture(GatewayFixture):
         app = restart_for_registration()
         if generated.read_bytes() != opted_out or preferences.exists():
             raise RuntimeError("Restart restored an explicitly removed MIME type")
-        if not self.chrome.command("gio", "mime", mime).startswith("No default applications"):
-            raise RuntimeError("GIO still delivers links through the stale association")
-        lookup = subprocess.run(["xdg-mime", "query", "default", mime], capture_output=True, timeout=10)
-        if lookup.stdout.strip() or lookup.returncode not in (0, 4):
-            raise RuntimeError("XDG still resolves the opted-out handler")
+
+        def expect_no_handler():
+            if not self.chrome.command("gio", "mime", mime).startswith("No default applications"):
+                raise RuntimeError("GIO still delivers links through the stale association")
+            lookup = subprocess.run(["xdg-mime", "query", "default", mime], capture_output=True, timeout=10)
+            if lookup.stdout.strip() or lookup.returncode not in (0, 4):
+                raise RuntimeError("XDG still resolves the opted-out handler")
+
+        expect_no_handler()
         record("restart respects a removed URL scheme even at the same path")
 
         # A desktop can also persist a removal outside the launcher itself.
-        generated.unlink()
+        generated.write_bytes(original)
+        cache.write_text(f"[MIME Cache]\n{mime}={generated.name};\ntext/plain=editor.desktop;\n")
         removed = f"[Removed Associations]\n{mime}={generated.name};\n".encode()
+        preferences.write_bytes(removed)
+        if self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
+            raise RuntimeError("The test cache did not retain the removed association")
+        app = restart_for_registration()
+        expect_no_handler()
+        if preferences.read_bytes() != removed or "text/plain=editor.desktop;" not in cache.read_text().splitlines():
+            raise RuntimeError("Removing one stale association changed another preference")
+        if shutil.which("update-desktop-database"):
+            self.chrome.command("update-desktop-database", str(applications))
+            expect_no_handler()
+        cache.unlink()
+        expect_no_handler()
+        preferences.unlink()
+        app = restart_for_registration()
+        expect_current_handler()
+        if preferences.exists() or self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
+            raise RuntimeError("Clearing the removal did not restore ordinary discovery")
+        generated.unlink()
+        cache.unlink()
         preferences.write_bytes(removed)
         app = restart_for_registration()
         if preferences.read_bytes() != removed or generated.exists():
@@ -942,10 +966,25 @@ class GatewaySwitchFixture(GatewayFixture):
             if fallback:
                 fallback.unlink()
         record("restart repairs the moved command beside a package or router")
-        write_launcher(binary.name)
+
+        def expect_dashboard_link(main):
+            self.chrome.command("xdotool", "windowminimize", "--sync", main)
+            self.chrome.until(lambda: "_NET_WM_STATE_HIDDEN" in self.chrome.state(main), "minimized dashboard")
+            self.chrome.command("gio", "open", "openclaw://dashboard")
+            self.chrome.until(lambda: "_NET_WM_STATE_HIDDEN" not in self.chrome.state(main), "dashboard link")
+
+        # Check the stale index before saving an ordered choice. Newer
+        # xdg-utils can resolve the second saved ID before consulting it.
+        preferences.unlink()
+        write_launcher(f"{receiver.name} %u")
+        stale_registration()
         ordered = f"[Default Applications]\n{mime}={generated.name};{launcher.name};\n".encode()
         preferences.write_bytes(ordered)
-        stale_registration()
+        self.chrome.command("gio", "open", "openclaw://dashboard")
+        self.chrome.until(lambda: received.exists() and received.read_text() == "openclaw://dashboard\n",
+                          "dashboard link delivered to the saved fallback")
+        received.unlink()
+        write_launcher(binary.name)
         before_restart = set(self.reports)
         app = restart("openclaw://dashboard")
         wait("Studio Gateway", "heading")
@@ -955,6 +994,7 @@ class GatewaySwitchFixture(GatewayFixture):
             raise RuntimeError("Repair discarded the user's fallback order")
         record("restart repairs a moved link handler without discarding the fallback launcher")
         main = self.chrome.until(lambda: next(iter(self.windows(app)), None), "restored main window")
+        expect_dashboard_link(main)
         self.capture("after-restart")
         record("first-launch dashboard deep link restores saved selection from system credential vault")
         restored = self.chrome.until(lambda: next((report for key, report in self.reports.items()
@@ -965,10 +1005,10 @@ class GatewaySwitchFixture(GatewayFixture):
         record("saved Gateway dashboard keeps its origin storage across restart")
 
         # The system cache can outlive the package. Exercise first launch
-        # with today's URL-capable entry and recovery with an old saved list.
+        # with a URL-capable entry and a quoted choice with no saved fallback.
         saved_cache = cache.read_bytes()
         (installed / binary.name).unlink()
-        for command, saved in ((f"{binary.name} %u", None), (binary.name, ordered)):
+        for command, saved in ((f"{binary.name} %u", None), (binary.name, single_default)):
             write_launcher(command)
             generated.unlink()
             cache.unlink(missing_ok=True)
@@ -988,7 +1028,7 @@ class GatewaySwitchFixture(GatewayFixture):
             app = restart_for_registration(executable)
             expect_current_handler(executable)
             if saved is not None and preferences.read_bytes() != saved:
-                raise RuntimeError("Restoring the missing handler replaced the fallback order")
+                raise RuntimeError("Restoring the missing handler changed the saved choice")
             if f"{mime}={generated.name};" not in cache.read_text().splitlines():
                 raise RuntimeError("The system index can displace the restored command")
             if self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
@@ -996,6 +1036,8 @@ class GatewaySwitchFixture(GatewayFixture):
         (installed / binary.name).symlink_to(binary)
         if self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
             raise RuntimeError("The returning package displaced a quoted global selection")
+        wait("Studio Gateway", "heading")
+        expect_dashboard_link(self.chrome.until(lambda: next(iter(self.windows(app)), None), "quoted launcher"))
         record("restart recovers from a stale package cache with and without saved defaults")
 
         # The saved apps are both offline. Only the existing cached
@@ -1148,10 +1190,7 @@ class GatewaySwitchFixture(GatewayFixture):
             wait("Selected: Studio Gateway")
             expect_current_handler()
             main = self.chrome.until(lambda: next(iter(self.windows(app)), None), "fallback window")
-            self.chrome.command("xdotool", "windowminimize", "--sync", main)
-            self.chrome.until(lambda: "_NET_WM_STATE_HIDDEN" in self.chrome.state(main), "minimized dashboard")
-            self.chrome.command("gio", "open", "openclaw://dashboard")
-            self.chrome.until(lambda: "_NET_WM_STATE_HIDDEN" not in self.chrome.state(main), "dashboard link on fallback")
+            expect_dashboard_link(main)
             if preferences.read_bytes() != packaged:
                 raise RuntimeError("The fallback replaced the saved package selection")
             (installed / binary.name).symlink_to(receiver)

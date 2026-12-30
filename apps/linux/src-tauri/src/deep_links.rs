@@ -369,6 +369,7 @@ fn has_other_entry(dir: &Path, id: &str, candidate: Option<&Path>) -> std::io::R
 #[cfg(target_os = "linux")]
 enum Registration {
     Keep,
+    Removed,
     Selected { global_first: bool },
     Repair,
     RecoverXdg,
@@ -597,7 +598,7 @@ fn saved_registration(
                         .is_ok_and(|ids| ids.iter().any(|id| id.as_str() == generated))
                 };
                 if lists("Removed Associations") {
-                    return Ok(Registration::Keep);
+                    return Ok(Registration::Removed);
                 }
                 check_association = !lists("Added Associations");
             }
@@ -620,7 +621,8 @@ fn saved_registration(
                     .iter()
                     .any(|id| others.contains(&id.as_str()) && active(id))
                 {
-                    return Ok(Registration::Keep);
+                    selected = Some(Registration::Keep);
+                    others.clear();
                 }
                 continue;
             }
@@ -630,7 +632,11 @@ fn saved_registration(
                 // Even an older package that loses the URL is an explicit
                 // choice. Overriding it would survive a package upgrade.
                 if ids.iter().any(|id| active(id)) {
-                    return Ok(Registration::Keep);
+                    // A desktop default settles the command, but a generic
+                    // list can still withdraw our association on all desktops.
+                    selected = Some(Registration::Keep);
+                    others.clear();
+                    continue;
                 }
                 // An uninstalled package leaves its ID in the user's file.
                 // Keep other results for the remaining preference checks.
@@ -822,7 +828,8 @@ pub(crate) fn register_linux(
     let prior_order = cached_handlers(&applications, &mime).unwrap_or_default();
     let cached = prior_order.contains(&generated);
     let keep = matches!(action, Registration::Keep);
-    if keep && (!installed || !cached) {
+    let removed = matches!(action, Registration::Removed);
+    if !installed && (keep || removed) {
         return Ok(());
     }
     let entry = KeyFile::new();
@@ -843,19 +850,50 @@ pub(crate) fn register_linux(
             .has_key("Desktop Entry", REGISTERED_EXEC)?
             .then(|| entry.string("Desktop Entry", REGISTERED_EXEC))
             .transpose()?;
+        if !owns_entry(&generated, Some(&file), Some(OsStr::new(command.as_str())))? {
+            return Ok(());
+        }
+        let named = entry
+            .value("Desktop Entry", "Name")
+            .is_ok_and(|value| value.as_str() == product);
+        let stock = named && entry.boolean("Desktop Entry", "NoDisplay").unwrap_or(false);
+        // Generic xdg-mime scans desktop files for the literal "type;" when
+        // no cache answers. Withdraw our declaration too. Only a withdrawal
+        // we recorded can be undone when the user clears the removal.
+        const WITHDRAWN: &str = "X-OpenClaw-Removed";
+        let withdraw = removed
+            && entry
+                .value("Desktop Entry", "MimeType")
+                .is_ok_and(|value| value.strip_suffix(';') == Some(mime.as_str()));
+        let restore = !removed
+            && !entry.has_key("Desktop Entry", "MimeType")?
+            && entry
+                .value("Desktop Entry", WITHDRAWN)
+                .is_ok_and(|value| value.as_str() == mime);
+        if (withdraw || restore)
+            && stock
+            && registered.as_deref() == Some(command.as_str())
+            && !custom_launch(&entry)?
+        {
+            if withdraw {
+                entry.remove_key("Desktop Entry", "MimeType")?;
+                entry.set_string("Desktop Entry", WITHDRAWN, &mime);
+            } else {
+                entry.remove_key("Desktop Entry", WITHDRAWN)?;
+                entry.set_value("Desktop Entry", "MimeType", &format!("{mime};"));
+            }
+            entry.save_to_file(&file)?;
+        }
         // GIO can still launch an opted-out handler from a stale cache.
         // An edited Exec blocks command repair, not index maintenance.
-        if !entry.has_key("Desktop Entry", "MimeType")?
+        if removed
+            || !entry.has_key("Desktop Entry", "MimeType")?
             || !entry
                 .string_list("Desktop Entry", "MimeType")?
                 .iter()
                 .any(|value| value.as_str() == mime)
         {
-            if cached
-                && (registered.is_some()
-                    || entry.value("Desktop Entry", "Name")?.as_str() == product)
-                && owns_entry(&generated, Some(&file), Some(OsStr::new(command.as_str())))?
-            {
+            if cached && (registered.is_some() || named) {
                 // A full rebuild can reorder unrelated routers. Remove
                 // only our stale association, even with an indexer present.
                 update_cached_handler(
@@ -873,13 +911,9 @@ pub(crate) fn register_linux(
         else {
             return Ok(());
         };
-        // Both registrars hide the handler. A missing NoDisplay key
-        // makes a launcher visible just like an explicit false value.
         if keep
-            || entry.value("Desktop Entry", "Name")?.as_str() != product
-            || !entry.boolean("Desktop Entry", "NoDisplay").unwrap_or(false)
+            || !stock
             || custom_launch(&entry)?
-            || !owns_entry(&generated, Some(&file), Some(OsStr::new(command.as_str())))?
             || !can_repair_target(&entry, &previous, target, product, &mime, image_version)
         {
             return Ok(());
