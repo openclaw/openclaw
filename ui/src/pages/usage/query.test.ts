@@ -125,7 +125,13 @@ it("keeps earlier filters intact while completing a partially quoted multiword v
   ).toBe('provider:local model:"Local Model" model:"Local Mini" ');
   expect(suggest('provider:local "').map((entry) => entry.value)).toContain("model:");
   expect(applySuggestionToQuery('provider:local "', "model:")).toBe("provider:local model:");
-  expect(suggest('provider:local model:"Local M ')).toEqual([]);
+  expect(suggest('provider:local model:"Local ').map((entry) => entry.value)).toEqual([
+    'model:"Local Model"',
+    'model:"Local Mini"',
+  ]);
+  expect(applySuggestionToQuery('provider:local model:"Local ', 'model:"Local Mini"')).toBe(
+    'provider:local model:"Local Mini" ',
+  );
   expect(suggest('provider:local model:"Local Model" ')).toEqual([]);
   expect(removeQueryToken('provider:local model:"Local M', 'model:"Local M')).toBe(
     "provider:local ",
