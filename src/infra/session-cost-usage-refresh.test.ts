@@ -871,6 +871,51 @@ it.for([false, true])(
   },
 );
 
+test("reads fresh costs while a failed append waits for full recovery", async ({
+  usage: { agentId, files, scope, refresh, dirty, hold, event },
+}) => {
+  const warm = await useRealRefresh();
+  await Promise.all(files.map((file) => fs.writeFile(file, usageLine("cached"))));
+  await warm({ config, agentId, sessionFiles: files });
+  const recovery = hold("refreshed");
+  refresh
+    .mockRejectedValueOnce(new Error("partial batch failed"))
+    .mockReturnValueOnce(recovery.promise)
+    .mockResolvedValue("refreshed");
+  dirty(files[0]);
+  await tick(30_000, 1);
+  await tick(1, 2);
+  expect(refresh.mock.calls[1]?.[0].sessionFiles).toBeUndefined();
+  const captured = event();
+  const pending = scope.track(() =>
+    loadSessionCostSummary({
+      config,
+      agentId,
+      sessionFile: files[0],
+      onSourceCaptured: () => captured.resolve(),
+    }),
+  );
+  const pendingDone = vi.fn();
+  void pending.then(pendingDone, pendingDone);
+  await awaitGateBeforeSettlement(
+    captured.promise,
+    pending,
+    "Expected the dirty session to be captured",
+  );
+  const fresh = scope.track(() =>
+    loadSessionCostSummary({ config, agentId, sessionFile: files[1] }),
+  );
+  const settled = vi.fn();
+  void fresh.then(settled, settled);
+  await vi.waitFor(() => expect(settled).toHaveBeenCalled());
+  expect(await fresh).toMatchObject({ totalTokens: 10, totalCost: 1 });
+  expect(pendingDone).not.toHaveBeenCalled();
+  recovery.resolve("refreshed");
+  await tick(1, 3);
+  expect(refresh.mock.calls[2]?.[0].sessionFiles).toEqual([files[0]]);
+  expect(await pending).toMatchObject({ totalTokens: 10, totalCost: 1 });
+});
+
 test.for(["published", "missing"] as const)(
   "keeps aggregate readers with a queued replacement on the same publisher (%s)",
   async (

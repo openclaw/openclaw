@@ -294,6 +294,7 @@ async function flushPendingUsageCostRefresh(
   record: (files: string[]) => void,
   sessionFiles?: string[],
   maxPublicationWaitMs = Infinity,
+  coverage: "pending" | "include-full" = "include-full",
 ): Promise<void> {
   const signal = prepared.reportSignal ?? getAsyncWorkSignal();
   signal?.throwIfAborted();
@@ -361,6 +362,8 @@ async function flushPendingUsageCostRefresh(
         if (
           !source &&
           !files.length &&
+          (coverage === "include-full" ||
+            equivalents.some((file) => state.dirtySessionFiles.has(file))) &&
           (state.fullRefreshRequested || state.runningSessionFiles === "all")
         ) {
           files.push(requested);
@@ -647,7 +650,7 @@ export async function runUsageReportAfterRefresh<
     }
     return result;
   };
-  await flushPendingUsageCostRefresh(prepared, record, params.sessionFiles, remaining());
+  await flushPendingUsageCostRefresh(prepared, record, params.sessionFiles, remaining(), "pending");
   const first = await read();
   const refresh = request(first);
   if (!refresh) {
