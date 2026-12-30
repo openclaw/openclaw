@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import { mergeChannelPlugins } from "../channels/plugins/merge-plugin-section.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { describeRootFileOpenFailure } from "../infra/boundary-file-read.js";
 import type { NormalizedPluginsConfig } from "./config-state.js";
 import {
@@ -28,7 +27,6 @@ export function loadSetupRuntimeChannelCandidate(params: {
   mod: OpenClawPluginModule | null;
   manifestRecord: PluginManifestRecord;
   record: PluginRecord;
-  install?: PluginInstallRecord;
   registrationPlan: PluginRegistrationPlan;
   runtimeCandidateEntry: { source: string; rootDir: string };
   safeSource: string;
@@ -62,7 +60,6 @@ export function loadSetupRuntimeChannelCandidate(params: {
       logPrefix: `[plugins] ${record.id} ${message} from ${record.source}: `,
       diagnosticMessagePrefix: `${message}: `,
       diagnosticCode: "channel-setup-failure",
-      install: params.install,
     });
     return true;
   };

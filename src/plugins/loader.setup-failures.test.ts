@@ -18,10 +18,6 @@ afterAll(cleanupPluginLoaderFixturesForTest);
 it.each([
   { stage: "setup", failure: "undefined" },
   { stage: "runtime", failure: "null" },
-  {
-    stage: "runtime",
-    failure: `new SyntaxError("The requested module 'openclaw/plugin-sdk/channel-runtime' does not provide an export named 'removed'")`,
-  },
   { stage: "setter", failure: 'new Error("setup fixture failed")' },
 ])("retires a failed $stage owner after throwing $failure", async ({ stage, failure }) => {
   useNoBundledPlugins();
@@ -49,14 +45,6 @@ it.each([
   );
   const healthy = writePlugin({ id: "healthy-setup-sibling", registration: "" });
   const registry = loadPluginRegistryHandle({
-    installRecords: {
-      [id]: {
-        source: "clawhub",
-        spec: "clawhub:community/fixture@1.2.3",
-        installPath: broken.dir,
-        clawhubUrl: "https://clawhub.ai",
-      },
-    },
     cache: false,
     channelPluginLoadIntent: "setup",
     config: {
@@ -83,10 +71,6 @@ it.each([
         ),
       }),
     );
-    if (failure.includes("SyntaxError")) {
-      expect(failed.error).toContain("pinned to 1.2.3");
-      expect(failed.error).toContain("clawhub:community/fixture --force --no-enable");
-    }
     const instance = getPluginInstance(failed)!;
     expect(instance.acceptingCalls).toBe(false);
     expect(instance.disposing).toBe(true);

@@ -500,8 +500,6 @@ export function* loadRuntimePluginCandidate(params: {
           run,
         )
       : run();
-  const installOwner = resolvePluginCandidateInstallOwner(candidate);
-  const install = installOwner ? context.installRecords[installOwner] : undefined;
   try {
     const moduleOwner = {
       preparationClosed: false,
@@ -511,7 +509,7 @@ export function* loadRuntimePluginCandidate(params: {
       standalone: manifestRecord.manifestPath === candidate.source,
       immutableInstallIdentity: resolveImmutableInstallIdentity(
         candidate.origin,
-        installOwner,
+        resolvePluginCandidateInstallOwner(candidate),
         context.installRecords,
       ),
     };
@@ -570,7 +568,6 @@ export function* loadRuntimePluginCandidate(params: {
     const instance = getPluginInstance(record);
     const loadSetupCandidate = () =>
       loadSetupRuntimeChannelCandidate({
-        install,
         mod,
         manifestRecord,
         record,
@@ -717,7 +714,6 @@ export function* loadRuntimePluginCandidate(params: {
     params.registryBuilder.rollbackPluginGlobalSideEffects(record.id, record);
     recordPluginError({
       logger: params.logger,
-      install,
       registry,
       record,
       seenIds: state.seenIds,

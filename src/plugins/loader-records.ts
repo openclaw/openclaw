@@ -1,12 +1,8 @@
-import { formatCliCommand } from "../cli/command-format.js";
-import type { PluginInstallRecord } from "../config/types.plugins.js";
-import { parseClawHubPluginSpec } from "../infra/clawhub-spec.js";
 import {
   formatDeferredPluginMigration,
   type DeferredPluginMigration,
 } from "../infra/deferred-plugin-migrations.js";
 import { collectErrorGraphCandidates, extractErrorCode, readErrorCause } from "../infra/errors.js";
-import { isExactSemverVersion } from "../infra/npm-registry-spec.js";
 import { parseBooleanValue } from "../utils/boolean.js";
 import { VERSION } from "../version.js";
 import { isBundleCapabilitySupported } from "./bundle-capability-support.js";
@@ -184,26 +180,10 @@ function readCauseOrNothing(node: unknown): unknown[] {
   }
 }
 
-function sdkRepairHint(pluginId: string, install?: PluginInstallRecord): string {
-  const pin = install?.source === "clawhub" ? parseClawHubPluginSpec(install.spec ?? "") : null;
-  if (pin?.version && isExactSemverVersion(pin.version)) {
-    const publicRegistry = install?.clawhubUrl?.trim().replace(/\/+$/, "") === "https://clawhub.ai";
-    const action =
-      publicRegistry && /^(?:@?[a-z0-9][a-z0-9_.-]*\/)?[a-z0-9][a-z0-9_.-]*$/i.test(pin.name)
-        ? `set OPENCLAW_CLAWHUB_URL to https://clawhub.ai for this command and run \`${formatCliCommand(`openclaw plugins install clawhub:${pin.name} --force --no-enable`)}\``
-        : "verify the original ClawHub registry and reinstall from it without the version selector using --force --no-enable";
-    return `This ClawHub plugin is pinned to ${pin.version}. To remove the pin, stop the Gateway, ${action}, then start the Gateway again, even if installation fails.`;
-  }
-  return /^[a-z0-9_][a-z0-9_.-]*$/i.test(pluginId)
-    ? formatOfflinePluginUpdateHint([pluginId])
-    : "Update this plugin or contact its author.";
-}
-
 function resolvePluginImportHint(
   node: unknown,
   record: PluginRecord,
   missingDependencyHint?: string,
-  install?: PluginInstallRecord,
 ): { hint: string; sdkCompatibility?: PluginDiagnostic["sdkCompatibility"] } | undefined {
   try {
     const text = String(node).replaceAll("\\", "/");
@@ -225,7 +205,9 @@ function resolvePluginImportHint(
       };
       const repair = sdkCompatibility.nestedSdk
         ? "This plugin bundles an incompatible OpenClaw SDK; update it or contact its author."
-        : sdkRepairHint(record.id, install);
+        : /^[a-z0-9_][a-z0-9_.-]*$/i.test(record.id)
+          ? formatOfflinePluginUpdateHint([record.id])
+          : "Update this plugin or contact its author.";
       return {
         hint: `Plugin ${record.id} cannot import ${sdkCompatibility.seam} (built with OpenClaw ${record.builtWithOpenClawVersion ?? "unknown"}; running core ${VERSION}). ${repair}`,
         sdkCompatibility,
@@ -251,7 +233,6 @@ export function recordPluginError(params: {
   diagnosticMessagePrefix?: string;
   diagnosticCode?: PluginDiagnosticCode;
   missingDependencyHint?: string;
-  install?: PluginInstallRecord;
 }) {
   const errorText =
     isPluginLifecycleTraceEnabled() &&
@@ -269,14 +250,7 @@ export function recordPluginError(params: {
     params.phase === "validation"
       ? undefined
       : errorCandidates
-          .map((node) =>
-            resolvePluginImportHint(
-              node,
-              params.record,
-              params.missingDependencyHint,
-              params.install,
-            ),
-          )
+          .map((node) => resolvePluginImportHint(node, params.record, params.missingDependencyHint))
           .find((hint) => hint !== undefined);
   const hint =
     errorCode === "ENOSPC"
