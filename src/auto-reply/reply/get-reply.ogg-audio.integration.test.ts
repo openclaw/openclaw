@@ -516,12 +516,12 @@ it("keeps a restored queued Chat upload transcript-only alongside a fresh note",
     const dir = path.join(state.stateDir, "media", "inbound");
     await fs.mkdir(dir, { recursive: true });
     await fs.writeFile(path.join(dir, "note.ogg"), voiceNote);
-    const makeNote = (text: string) =>
+    const makeNote = (text: string, name = "note.ogg") =>
       buildPersistedUserTurnMessage({
         text,
         media: [
           {
-            url: "media://inbound/note.ogg",
+            url: `media://inbound/${name}`,
             kind: "audio",
             contentType: "audio/ogg",
             transcribed: true,
@@ -591,6 +591,41 @@ it("keeps a restored queued Chat upload transcript-only alongside a fresh note",
         JSON.stringify(message).includes(voiceNote.toString("base64")),
       ),
     ).toEqual([false, true]);
+
+    const { createQueueTestRun } = await import("./queue.test-helpers.js");
+    const { createCollectUserTurnTranscriptRecorder } = await import("./queue/envelope.js");
+    const freshBytes = Buffer.from(voiceNote);
+    freshBytes[freshBytes.length - 1] = 42;
+    await fs.writeFile(path.join(dir, "fresh.ogg"), freshBytes);
+    const entries = [
+      recovered,
+      { ...current, resolveMessage: async () => makeNote("fresh transcript", "fresh.ogg") },
+    ].map((recorder, index) =>
+      createQueueTestRun(
+        {
+          prompt: index ? "fresh transcript" : "old transcript",
+          messageId: String(index),
+          userTurnTranscriptRecorder: recorder,
+        },
+        { sessionId: target.sessionId, sessionKey: target.sessionKey },
+      ),
+    );
+    for (const pair of [entries, entries.toReversed()]) {
+      const recorder = createCollectUserTurnTranscriptRecorder(pair)!;
+      const message = (await recorder.resolveMessage())!;
+      const combined = await materializeProviderContext({
+        context: { messages: [message] },
+        workspaceDir: state.stateDir,
+        supportsNativeAudio: true,
+        sendOggVoiceNotes: true,
+        admittedInputs: [{ runtimeMessage: message, transcriptMessage: message, recorder }],
+      });
+      const body = JSON.stringify(combined.messages);
+      expect(body).not.toContain(voiceNote.toString("base64"));
+      expect(body).toContain(freshBytes.toString("base64"));
+      expect(body).toContain("old transcript");
+      expect(body).toContain("fresh transcript");
+    }
   });
 });
 

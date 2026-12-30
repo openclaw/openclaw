@@ -200,8 +200,11 @@ export function createCollectUserTurnTranscriptRecorder(items: FollowupRun[]) {
         async (item) => await item.userTurnTranscriptRecorder?.resolveMessage(),
       ),
     );
-    const media = messages.flatMap((message) =>
-      buildPersistedUserTurnMediaInputsFromFields(message),
+    const media = messages.flatMap((message, index) =>
+      buildPersistedUserTurnMediaInputsFromFields(message, {
+        recoveredChatUpload:
+          transcriptSources[index]?.userTurnTranscriptRecorder?.recoveredChatUpload,
+      }),
     );
     const timestamp = messages.reduce<number | undefined>((latest, message) => {
       const candidate = message?.timestamp;
