@@ -159,7 +159,7 @@ describe("bonjour-discovery", () => {
     const instance = "Office displayName=Studio";
     mockCommands("darwin", {
       "dns-sd -B _openclaw-gw._tcp local.": `Add 2 3 local. _openclaw-gw._tcp. ${instance}\n`,
-      [`dns-sd -L ${instance} _openclaw-gw._tcp local.`]: `Lookup ${instance}._openclaw-gw._tcp.local.\n${instance} can be reached at gateway.local:18789\n12:00:00.000 ${instance}._openclaw-gw._tcp.local. No Such Record\n`,
+      [`dns-sd -L ${instance} _openclaw-gw._tcp local.`]: `Lookup ${instance}._openclaw-gw._tcp.local.\n${instance} can be reached at gateway.local:18789\n 9:00:00.000  ${instance}._openclaw-gw._tcp.local. No Such Record\n`,
     });
     const beacon = getOnlyBeacon(await discoverGatewayBeacons());
     expect(beacon.displayName).toBe(instance);
