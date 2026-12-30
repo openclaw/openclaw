@@ -679,6 +679,7 @@ export function createDiagnosticsOtelService(
       if (tracesActive) {
         active.unregisterTracePropagationBridge =
           ctx.internalDiagnostics?.registerTracePropagationBridge?.({
+            startChannelTurn: diagnosticsTrace.startChannelTurn,
             startSessionObserver(context, purpose) {
               const { spanId } = context;
               if (!spanId) {

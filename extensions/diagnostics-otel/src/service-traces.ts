@@ -178,11 +178,7 @@ export function createDiagnosticsTraceRuntime(
     const http = exportedSpanContextForDiagnosticTraceContext(request);
     return http ? trace.setSpanContext(ROOT_CONTEXT, http) : null;
   };
-  const internalOrTrustedExplicitParentContext = (
-    evt: DiagnosticEventPayload,
-    metadata: DiagnosticEventMetadata,
-  ) => {
-    const traceContext = internalOrTrustedTraceContext(evt, metadata);
+  const explicitParentContext = (traceContext: DiagnosticTraceContext | undefined) => {
     if (!traceContext?.parentSpanId || traceContext.httpRequest || traceContext.parentKind) {
       return undefined;
     }
@@ -191,6 +187,10 @@ export function createDiagnosticsTraceRuntime(
       spanId: traceContext.parentSpanId,
     });
   };
+  const internalOrTrustedExplicitParentContext = (
+    evt: DiagnosticEventPayload,
+    metadata: DiagnosticEventMetadata,
+  ) => explicitParentContext(internalOrTrustedTraceContext(evt, metadata));
   const activeTrustedParentContext = (
     evt: DiagnosticEventPayload,
     metadata: DiagnosticEventMetadata,
@@ -216,19 +216,17 @@ export function createDiagnosticsTraceRuntime(
     }
     return trace.setSpanContext(otelContextApi.active(), spanContext);
   };
-  const exportedInternalOrTrustedContext = (
-    evt: DiagnosticEventPayload,
-    metadata: DiagnosticEventMetadata,
+  const exportedContext = (
+    traceContext: DiagnosticTraceContext | undefined,
+    owner?: string,
     parentless?: Context,
   ) => {
-    const traceContext = internalOrTrustedTraceContext(evt, metadata);
     if (!traceContext) {
       return parentless;
     }
     if (traceContext.httpRequest) {
       return httpParentContext(traceContext);
     }
-    const owner = trustedSpanAliasOwner(evt);
     const span =
       exportedSpanContextForDiagnosticTraceContext(traceContext, "span", owner) ??
       exportedSpanContextForDiagnosticTraceContext(traceContext, "parent", owner);
@@ -237,15 +235,22 @@ export function createDiagnosticsTraceRuntime(
     }
     return trace.setSpanContext(otelContextApi.active(), span);
   };
-  const resolvedParentContext = (
+  const exportedInternalOrTrustedContext = (
     evt: DiagnosticEventPayload,
     metadata: DiagnosticEventMetadata,
-  ) => {
-    const parent = exportedInternalOrTrustedContext(evt, metadata, ROOT_CONTEXT);
-    return parent === null
-      ? (internalOrTrustedExplicitParentContext(evt, metadata) ?? null)
-      : parent;
+    parentless?: Context,
+  ) =>
+    exportedContext(
+      internalOrTrustedTraceContext(evt, metadata),
+      trustedSpanAliasOwner(evt),
+      parentless,
+    );
+  const resolvedTraceParent = (scope: DiagnosticTraceContext | undefined, owner?: string) => {
+    const parent = exportedContext(scope, owner, ROOT_CONTEXT);
+    return parent === null ? (explicitParentContext(scope) ?? null) : parent;
   };
+  const resolvedParentContext = (evt: DiagnosticEventPayload, metadata: DiagnosticEventMetadata) =>
+    resolvedTraceParent(internalOrTrustedTraceContext(evt, metadata), trustedSpanAliasOwner(evt));
   const activeInternalOrTrustedContext = (
     evt: DiagnosticEventPayload,
     metadata: DiagnosticEventMetadata,
@@ -333,6 +338,29 @@ export function createDiagnosticsTraceRuntime(
       );
       pruneMapToMaxSize(retainedTrustedSpanContexts, MAX_RETAINED_TRUSTED_SPAN_CONTEXTS);
     }
+  };
+
+  const startChannelTurn = (scope: DiagnosticTraceContext, channel: string) => {
+    const id = scope.spanId;
+    if (!id || activeTrustedSpans.has(id)) {
+      return undefined;
+    }
+    const span = spanWithDuration(
+      "openclaw.message.processed",
+      { "openclaw.channel": normalizeDiagnosticValue(channel) },
+      undefined,
+      { parentContext: resolvedTraceParent(scope) },
+    );
+    activeTrustedSpans.set(id, span);
+    return (failed: boolean) => {
+      if (activeTrustedSpans.get(id) !== span) {
+        return;
+      }
+      if (failed) {
+        span.setStatus({ code: SpanStatusCode.ERROR });
+      }
+      completeTrackedLifecycleSpan(scope, span, Date.now());
+    };
   };
 
   const startGatewayHttpSpan = (
@@ -430,6 +458,7 @@ export function createDiagnosticsTraceRuntime(
     activeTrustedSpanAliases,
     trustedSpanAliasKey,
     spanWithDuration,
+    startChannelTurn,
     startGatewayHttpSpan,
     trustedTraceContext,
     internalOrTrustedTraceContext,

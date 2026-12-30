@@ -1,8 +1,5 @@
 import { SpanStatusCode } from "@opentelemetry/api";
-import {
-  isLocalDiagnosticSpan,
-  normalizeDiagnosticValue,
-} from "openclaw/plugin-sdk/diagnostic-runtime";
+import { normalizeDiagnosticValue } from "openclaw/plugin-sdk/diagnostic-runtime";
 import type {
   DiagnosticEventMetadata,
   DiagnosticEventPayload,
@@ -19,35 +16,6 @@ import type { DiagnosticsRecorderRuntime } from "./service-recorder-runtime.js";
 import type { MessageDeliveryDiagnosticEvent } from "./service-types.js";
 
 export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
-  function startMessageSpan(
-    evt: Extract<DiagnosticEventPayload, { type: "message.queued" | "message.dispatch.started" }>,
-    metadata: DiagnosticEventMetadata,
-    attrs: Record<string, string>,
-  ) {
-    if (!runtime.tracesEnabled) {
-      return;
-    }
-    const traceContext = runtime.internalOrTrustedTraceContext(evt, metadata);
-    if (!traceContext?.spanId) {
-      return;
-    }
-    const active = runtime.activeTrustedSpans.get(traceContext.spanId);
-    if (active) {
-      if (evt.type === "message.dispatch.started") {
-        runtime.setSpanAttrs(active, attrs);
-      }
-      return;
-    }
-    runtime.trackInternalOrTrustedSpan(
-      evt,
-      metadata,
-      runtime.spanWithDuration("openclaw.message.processed", attrs, undefined, {
-        parentContext: runtime.resolvedParentContext(evt, metadata),
-        startTimeMs: evt.ts,
-      }),
-    );
-  }
-
   const messageDeliveryAttrs = (evt: MessageDeliveryDiagnosticEvent): Record<string, string> => ({
     "openclaw.channel": normalizeDiagnosticValue(evt.channel),
     "openclaw.delivery.kind": normalizeDiagnosticValue(evt.deliveryKind, "other"),
@@ -235,7 +203,7 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
       span.setStatus({ code: SpanStatusCode.ERROR, message: redactedError });
       span.end();
     },
-    "message.queued"(evt, metadata) {
+    "message.queued"(evt) {
       const attrs = {
         "openclaw.channel": normalizeDiagnosticValue(evt.channel),
         "openclaw.source": normalizeDiagnosticValue(evt.source),
@@ -243,9 +211,6 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
       runtime.messageQueuedCounter.add(1, attrs);
       if (typeof evt.queueDepth === "number") {
         runtime.queueDepthHistogram.record(evt.queueDepth, attrs);
-      }
-      if (metadata.internal && evt.source === "dispatch") {
-        startMessageSpan(evt, metadata, attrs);
       }
     },
     "message.received"(evt) {
@@ -260,7 +225,26 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
         "openclaw.source": normalizeDiagnosticValue(evt.source),
       };
       runtime.messageDispatchStartedCounter.add(1, attrs);
-      startMessageSpan(evt, metadata, attrs);
+      if (!runtime.tracesEnabled) {
+        return;
+      }
+      const traceContext = runtime.internalOrTrustedTraceContext(evt, metadata);
+      if (!traceContext?.spanId) {
+        return;
+      }
+      const active = runtime.activeTrustedSpans.get(traceContext.spanId);
+      if (active) {
+        runtime.setSpanAttrs(active, attrs);
+        return;
+      }
+      runtime.trackInternalOrTrustedSpan(
+        evt,
+        metadata,
+        runtime.spanWithDuration("openclaw.message.processed", attrs, undefined, {
+          parentContext: runtime.resolvedParentContext(evt, metadata),
+          startTimeMs: evt.ts,
+        }),
+      );
     },
     "message.dispatch.completed"(evt) {
       const attrs = {
@@ -308,13 +292,7 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
         span.setStatus({ code: SpanStatusCode.ERROR, message: redactSensitiveText(evt.error) });
       }
       const traceContext = runtime.internalOrTrustedTraceContext(evt, metadata);
-      const localTurn =
-        metadata.internal && !traceContext?.httpRequest && isLocalDiagnosticSpan(traceContext);
-      runtime.completeTrackedLifecycleSpan(
-        trackedSpan || localTurn ? traceContext : undefined,
-        span,
-        evt.ts,
-      );
+      runtime.completeTrackedLifecycleSpan(trackedSpan ? traceContext : undefined, span, evt.ts);
     },
     "message.delivery.started"(evt) {
       runtime.messageDeliveryStartedCounter.add(1, messageDeliveryAttrs(evt));

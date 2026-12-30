@@ -7,6 +7,7 @@ import {
   createDiagnosticTraceContextFromActiveScope,
   runWithDiagnosticTraceContext,
 } from "../../infra/diagnostic-trace-context.js";
+import { runWithChannelTurnTrace } from "../../infra/diagnostic-trace-propagation.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { getPluginServiceSchedulerBinding } from "../../plugins/service-scheduler-binding.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
@@ -253,7 +254,7 @@ export async function runPreparedChannelTurnCore<
           }) as TDispatchResult;
         } else {
           ({ result: dispatchResult, processedOutcome } = await withDispatchProcessedOutcomeSink(
-            () => params.runDispatch(),
+            () => runWithChannelTurnTrace(params.channel, () => params.runDispatch()),
           ));
         }
         function maybeWarnZeroCountVisibleDispatch(): void {

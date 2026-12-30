@@ -120,8 +120,15 @@ export function sendOtelCronAnnouncement() {
 
 export async function sendOtelChannelReply(
   channel: string,
-  phase: "early" | "late" | "resolver" | "sessionless" | "untracked",
+  phase: "early" | "late" | "resolver" | "sessionless" | "untracked" | "failed",
 ) {
+  if (phase === "untracked") {
+    await runWithDiagnosticTraceContext(createDiagnosticTraceContext(), () =>
+      deliverTestPayload(channel),
+    );
+    await waitForDiagnosticEventsDrained();
+    return;
+  }
   const routeSessionKey = `agent:main:${channel}:direct:test`;
   const sessionKey = phase === "sessionless" ? undefined : routeSessionKey;
   await runPreparedChannelTurn({
@@ -132,23 +139,28 @@ export async function sendOtelChannelReply(
     recordInboundSession: async () => {},
     runDispatch: async () => {
       const lifecycle = createDiagnosticMessageLifecycle({
-        enabled: phase !== "untracked",
+        enabled: true,
         channel,
         sessionKey,
         source: "dispatch",
         trackSessionState: Boolean(sessionKey),
       });
       lifecycle.markProcessing();
+      if (phase === "failed") {
+        lifecycle.markIdle("session_refresh");
+        throw new Error("dispatch failed");
+      }
       if (phase === "resolver") {
         logMessageDispatchStarted({ channel, sessionKey, source: "replyResolver" });
       }
-      if (phase === "early") {
+      const early = phase === "early" || phase === "sessionless";
+      if (early) {
         await deliverTestPayload(channel);
         await waitForDiagnosticEventsDrained();
       }
       lifecycle.markProcessed("completed");
       lifecycle.markIdle();
-      if (phase !== "early") {
+      if (!early || phase === "sessionless") {
         await deliverTestPayload(channel);
       }
       return { queuedFinal: true, counts: { tool: 0, block: 0, final: 1 } };

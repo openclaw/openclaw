@@ -795,7 +795,9 @@ test("links channel deliveries to their exported turn or marks a missing parent"
     ["matrix", "untracked"],
   ] as const;
   for (const [channel, phase] of cases) {
-    await sendOtelChannelReply(channel, phase);
+    const remote =
+      phase === "early" ? parseDiagnosticTraceparent(`00-${TRACE_ID}-${SPAN_ID}-01`) : undefined;
+    await runWithDiagnosticTraceContext(remote, () => sendOtelChannelReply(channel, phase));
   }
   await service.stop?.(ctx);
 
@@ -813,17 +815,32 @@ test("links channel deliveries to their exported turn or marks a missing parent"
     } else {
       expect(messages).toHaveLength(1);
       const [message] = messages;
-      expect
-        .soft(deliveries, channel)
-        .toMatchObject([
-          { parent: true, traceId: message?.traceId, parentSpanId: message?.spanId },
-        ]);
-      expect(deliveries[0]?.attributes["openclaw.parent_missing"]).toBeUndefined();
+      if (phase === "early") {
+        expect(message).toMatchObject({ traceId: TRACE_ID, parentSpanId: SPAN_ID });
+      }
+      expect(deliveries).toHaveLength(phase === "sessionless" ? 2 : 1);
+      for (const delivery of deliveries) {
+        expect.soft(delivery, channel).toMatchObject({
+          parent: true,
+          traceId: message?.traceId,
+          parentSpanId: message?.spanId,
+        });
+        expect.soft(delivery.attributes["openclaw.parent_missing"]).toBeUndefined();
+      }
       if (phase === "resolver") {
         expect(message?.attributes["openclaw.source"]).toBe("replyResolver");
       }
     }
   }
+});
+
+test("ends a failed channel turn even when dispatch never reports completion", async () => {
+  await startOtelService({ traces: true });
+  await expect(sendOtelChannelReply("telegram", "failed")).rejects.toThrow("dispatch failed");
+  await waitForDiagnosticEventsDrained();
+  expect(sdk.exporter.getFinishedSpans()).toMatchObject([
+    { name: "openclaw.message.processed", status: { code: SpanStatusCode.ERROR } },
+  ]);
 });
 
 test("keeps a propagated remote parent on delivery failure", async () => {

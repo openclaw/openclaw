@@ -31,6 +31,10 @@ export function isSessionObserverPurpose(purpose: string | undefined): purpose i
 }
 
 export type DiagnosticTracePropagationBridge<TEvent, TMetadata> = Readonly<{
+  startChannelTurn?: (
+    trace: DiagnosticTraceContext,
+    channel: string,
+  ) => ((failed: boolean) => void) | undefined;
   startMcpRequest?: (
     trace: DiagnosticTraceContext,
     request: McpRequest,
@@ -78,27 +82,43 @@ const tracePropagationState = resolveGlobalSingleton<DiagnosticTracePropagationS
   }),
 );
 
+async function withDiagnosticSpan<T>(
+  start: () => ((failed: boolean) => void) | undefined,
+  run: () => Promise<T>,
+): Promise<T> {
+  let end: ((failed: boolean) => void) | undefined;
+  try {
+    end = start();
+  } catch {}
+  let failed = true;
+  try {
+    const result = await run();
+    failed = false;
+    return result;
+  } finally {
+    try {
+      end?.(failed);
+    } catch {}
+  }
+}
+
+export function runWithChannelTurnTrace<T>(channel: string, run: () => Promise<T>): Promise<T> {
+  const start = tracePropagationState.activeBridge?.startChannelTurn;
+  const trace = getActiveDiagnosticTraceContext();
+  return start && trace ? withDiagnosticSpan(() => start(trace, channel), run) : run();
+}
+
 export function runWithSessionObserverTrace<T>(
   purpose: ObserverPurpose,
   run: () => Promise<T>,
 ): Promise<T> {
   const trace = freezeDiagnosticTraceContext(createDiagnosticTraceContext());
-  return runWithDiagnosticTraceContext(trace, async () => {
-    let end: ((failed: boolean) => void) | undefined;
-    try {
-      end = tracePropagationState.activeBridge?.startSessionObserver?.(trace, purpose);
-    } catch {}
-    let failed = true;
-    try {
-      const result = await run();
-      failed = false;
-      return result;
-    } finally {
-      try {
-        end?.(failed);
-      } catch {}
-    }
-  });
+  return runWithDiagnosticTraceContext(trace, () =>
+    withDiagnosticSpan(
+      () => tracePropagationState.activeBridge?.startSessionObserver?.(trace, purpose),
+      run,
+    ),
+  );
 }
 
 export function hasDiagnosticTracePropagationConsumer(): boolean {
