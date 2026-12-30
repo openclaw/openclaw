@@ -4,18 +4,7 @@ import path from "node:path";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { AGENT_GIT_SANDBOX_SCRIPT, AGENT_GIT_SHIM, RESOLVE_AGENT_GIT } from "./agent-git-shim.js";
 import { writeTextAtomic } from "./json-files.js";
-
-const NATIVE_EXECUTABLE_MAGIC = new Set([
-  "7f454c46",
-  "cefaedfe",
-  "cffaedfe",
-  "feedface",
-  "feedfacf",
-  "cafebabe",
-  "bebafeca",
-  "cafebabf",
-  "bfbafeca",
-]);
+import { hasUnixExecutableHeader } from "./unix-executable-header.js";
 
 async function resolveNativeGit(wrapperBin: string, searchPath: string): Promise<string> {
   for (const rawEntry of searchPath.split(":")) {
@@ -32,7 +21,7 @@ async function resolveNativeGit(wrapperBin: string, searchPath: string): Promise
       const handle = await fs.open(candidate, "r");
       try {
         const { bytesRead, buffer } = await handle.read(Buffer.alloc(4), 0, 4, 0);
-        if (bytesRead === 4 && NATIVE_EXECUTABLE_MAGIC.has(buffer.toString("hex"))) {
+        if (bytesRead === 4 && hasUnixExecutableHeader(buffer)) {
           return candidate;
         }
       } finally {

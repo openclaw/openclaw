@@ -5,7 +5,6 @@ import {
   EndSensitivity,
   type FunctionDeclaration,
   type FunctionResponse,
-  FunctionResponseScheduling,
   type LiveConnectConfig,
   type LiveServerContent,
   type LiveServerMessage,
@@ -45,7 +44,6 @@ import {
   asFiniteNumber,
   asOptionalRecord,
   asSafeIntegerInRange,
-  isRecord,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { z } from "zod";
@@ -54,6 +52,10 @@ import { resolveGoogleEnvApiKey } from "./gemini-auth.js";
 import { createGoogleGenAI } from "./google-genai-runtime.js";
 import { GOOGLE_REALTIME_CONVERSATION_DEFAULTS } from "./model-profiles/realtime-conversation.generated.js";
 import {
+  createGoogleDuplexBrowserSession,
+  GoogleLiveDuplexBridge,
+} from "./realtime-voice-duplex.js";
+import {
   GOOGLE_REALTIME_INPUT_SAMPLE_RATE,
   GoogleLiveInputAudio,
 } from "./realtime-voice-input-audio.js";
@@ -61,6 +63,7 @@ import { buildGoogleRealtimeSystemInstruction } from "./realtime-voice-language.
 import {
   GOOGLE_REALTIME_DEFAULT_MODEL,
   GOOGLE_REALTIME_VOICE_METADATA,
+  isGoogleLiveDuplexModel,
   isGoogleLiveThinkingModel,
   isGoogleLiveTranslateModel,
   withGoogleLiveCapabilities,
@@ -78,6 +81,10 @@ import {
   usesGoogleLiveBackgroundReasoning,
 } from "./realtime-voice-model-contract.js";
 import { GoogleLiveOutputAudio } from "./realtime-voice-output-audio.js";
+import {
+  buildGoogleLiveFunctionResponse,
+  type GoogleLiveSerializedFunctionResponse,
+} from "./realtime-voice-tool-response.js";
 
 const GOOGLE_REALTIME_DEFAULT_API_VERSION = "v1beta";
 const DEFAULT_AUDIO_STREAM_END_SILENCE_MS = 500;
@@ -421,7 +428,8 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
   private consecutiveSilenceBytes = 0;
   private audioStreamEnded = false;
   private responseInterrupted = false;
-  private pendingFunctionNames = new Map<string, string>();
+  private modelTurn = { spoke: false };
+  private pendingFunctionCalls = new Map<string, { name: string; turn: { spoke: boolean } }>();
   private seenFunctionCallIds = new Set<string>();
   private pendingToolResponses: GooglePendingToolResponse[] = [];
   private pendingToolResponseBytes = 0;
@@ -485,6 +493,7 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
     this.sessionConfigured = false;
     this.consecutiveSilenceBytes = 0;
     this.audioStreamEnded = false;
+    this.modelTurn = { spoke: false };
     const resumesExistingSession =
       this.config.sessionResumption !== false && Boolean(this.resumptionHandle);
     this.resumingSession = resumesExistingSession;
@@ -682,8 +691,8 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
     result: unknown,
     options?: RealtimeVoiceToolResultOptions,
   ): void {
-    const name = this.pendingFunctionNames.get(callId);
-    if (!name) {
+    const call = this.pendingFunctionCalls.get(callId);
+    if (!call) {
       if (this.seenFunctionCallIds.has(callId)) {
         return;
       }
@@ -693,24 +702,16 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
         ),
       );
     }
-    const isConsultTool = name === REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME;
-    if (options?.willContinue === true && !this.supportsToolResultContinuation) {
+    const { name } = call;
+    const interim = options?.willContinue === true;
+    const schedulesConsult =
+      name === REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME && this.supportsToolResultContinuation;
+    if (interim && !this.supportsToolResultContinuation) {
       this.rejectToolResult(
         new Error(`Google Live model ${this.model} does not support continuing tool responses`),
       );
     }
-    const wrapsResult = !result || typeof result !== "object" || Array.isArray(result);
-    const functionResponse: FunctionResponse = {
-      id: callId,
-      name,
-      response: wrapsResult ? { output: result } : (result as Record<string, unknown>),
-    };
-    if (isConsultTool && this.supportsToolResultContinuation) {
-      functionResponse.scheduling = FunctionResponseScheduling.WHEN_IDLE;
-      if (options?.willContinue === true) {
-        functionResponse.willContinue = true;
-      }
-    } else if (options?.willContinue === true) {
+    if (interim && !schedulesConsult) {
       this.rejectToolResult(
         new Error(
           `Google Live continuation is only supported for ${REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME}`,
@@ -718,17 +719,14 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
       );
     }
 
-    let serializedResponse: string;
-    let normalizedResponse: FunctionResponse;
+    let response: GoogleLiveSerializedFunctionResponse;
     try {
-      serializedResponse = JSON.stringify(functionResponse);
-      normalizedResponse = JSON.parse(serializedResponse) as FunctionResponse;
-      if (
-        !isRecord(normalizedResponse.response) ||
-        (wrapsResult && !Object.hasOwn(normalizedResponse.response, "output"))
-      ) {
-        throw new Error("Google Live function response is missing required JSON output");
-      }
+      response = buildGoogleLiveFunctionResponse({
+        callId,
+        name,
+        result,
+        consult: schedulesConsult ? { interim, spokeInCallingTurn: call.turn.spoke } : undefined,
+      });
     } catch (cause) {
       this.rejectToolResult(
         new Error("Google Live function response result is not JSON-serializable", { cause }),
@@ -738,14 +736,12 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
     try {
       const session = this.session;
       if (session && (!this.resumingSession || this.sessionConfigured)) {
-        session.sendToolResponse({
-          functionResponses: [normalizedResponse],
-        });
+        session.sendToolResponse({ functionResponses: [response.payload] });
       } else {
-        this.queueToolResponseForReconnect(normalizedResponse, serializedResponse);
+        this.queueToolResponseForReconnect(response.payload, response.serialized);
       }
-      if (options?.willContinue !== true) {
-        this.pendingFunctionNames.delete(callId);
+      if (!interim) {
+        this.pendingFunctionCalls.delete(callId);
       }
     } catch (error) {
       const sendError =
@@ -893,8 +889,14 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
           this.failConnection(new Error("Google Live stream returned malformed base64 audio data"));
           return;
         }
-        this.outputAudio.play(Buffer.from(canonicalAudio, "base64"), part.inlineData.mimeType);
+        const audio = Buffer.from(canonicalAudio, "base64");
+        if (this.outputAudio.play(audio, part.inlineData.mimeType)) {
+          this.modelTurn.spoke = true;
+        }
       }
+    }
+    if (content.interrupted || content.turnComplete) {
+      this.modelTurn = { spoke: false };
     }
     if (content.generationComplete || content.interrupted || content.turnComplete) {
       if (this.responseInterrupted) {
@@ -1025,7 +1027,7 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
         return;
       }
       this.seenFunctionCallIds.add(callId);
-      this.pendingFunctionNames.set(callId, name);
+      this.pendingFunctionCalls.set(callId, { name, turn: this.modelTurn });
       this.config.onToolCall?.({
         itemId: callId,
         callId,
@@ -1041,7 +1043,7 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
       if (!callId) {
         continue;
       }
-      const removedPendingCall = this.pendingFunctionNames.delete(callId);
+      const removedPendingCall = this.pendingFunctionCalls.delete(callId);
       const removedQueuedResponse = this.removePendingToolResponses(callId);
       if (!removedPendingCall && !removedQueuedResponse) {
         continue;
@@ -1055,7 +1057,7 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
   }
 
   private resetToolCallOwnership(): void {
-    this.pendingFunctionNames.clear();
+    this.pendingFunctionCalls.clear();
     this.seenFunctionCallIds.clear();
     this.pendingToolResponses = [];
     this.pendingToolResponseBytes = 0;
@@ -1176,6 +1178,14 @@ async function createGoogleRealtimeBrowserSession(
     throw new Error("Google Gemini API key missing");
   }
   const model = req.model ?? config.model ?? GOOGLE_REALTIME_DEFAULT_MODEL;
+  if (isGoogleLiveDuplexModel(model)) {
+    return await createGoogleDuplexBrowserSession(apiKey, {
+      instructions: req.instructions,
+      tools: req.tools,
+      voice: req.voice ?? config.voice,
+      thinkingLevel: config.thinkingLevel,
+    });
+  }
   const voice =
     req.voice ??
     config.voice ??
@@ -1262,6 +1272,9 @@ export function buildGoogleRealtimeVoiceProvider(): RealtimeVoiceProviderPlugin 
       const apiKey = config.apiKey || resolveGoogleEnvApiKey();
       if (!apiKey) {
         throw new Error("Google Gemini API key missing");
+      }
+      if (isGoogleLiveDuplexModel(config.model ?? "")) {
+        return new GoogleLiveDuplexBridge({ ...req, ...config, apiKey });
       }
       return new GoogleRealtimeVoiceBridge({
         ...req,

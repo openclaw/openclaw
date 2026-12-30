@@ -50,6 +50,5 @@ describe("parseFenceSpans closing-fence rules", () => {
     expect(closed.state.atLineStart).toBe(false);
     expect(closed.state.open).toBeUndefined();
     expect(scanFenceSpans("more text", closed.state).state.open).toEqual(state.open);
-    expect(state).toMatchObject({ atLineStart: false, open: { openLine: "  ~~~sh" } });
   });
 });

@@ -417,7 +417,7 @@ it.each([
       ? {
           verdict: "admit",
           reasons: [],
-          warnings: [{ code: "config-warning", message: expect.stringContaining("legacy fields") }],
+          warnings: [],
           facts: {
             checks: expect.arrayContaining([
               { name: "config", status: "warn" },

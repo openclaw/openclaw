@@ -438,6 +438,7 @@ describe("IMAP watcher protocol boundary", () => {
   it.each([
     "mx.example.com (Postfix)",
     String.raw`(receiving MTA) mx.example.com (nested (note); escaped \) delimiter) 1`,
+    "MX.EXAMPLE.COM (Postfix)",
   ])("admits trusted authserv-id CFWS through the watcher: %s", (id) =>
     checkAdmission({
       auth: "none",

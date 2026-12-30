@@ -113,6 +113,7 @@ export type SkillsDiscoveryInput =
         environment: SkillsDiscoveryEnvironment;
         selection: SkillsDiscoverySourceSelection;
       }>;
+      released: Int32Array<SharedArrayBuffer>;
       path: string | undefined;
     }
   | {

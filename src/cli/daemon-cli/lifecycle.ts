@@ -2,6 +2,7 @@ import path from "node:path";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { resolveGatewayStartupTiming } from "../../commands/gateway-startup-timing.js";
 import { resolveGatewayServiceProbeHosts } from "../../daemon/gateway-service-probe-hosts.js";
+import { assertNotMacAppLoginItem } from "../../daemon/launchd-runtime.js";
 import { stopStalledGatewayStartup } from "../../daemon/schtasks-process.js";
 import { mergeGatewayServiceEnv } from "../../daemon/service-env-merge.js";
 import { resolveServiceEntrypointIndex } from "../../daemon/service-layout.js";
@@ -26,7 +27,7 @@ import { readGatewayOwnerLease } from "../../infra/gateway-owner-lease.js";
 import {
   findVerifiedGatewayListenerPidsOnPortSync,
   formatGatewayPidList,
-  signalVerifiedGatewayPidSync,
+  stopVerifiedGatewayPid,
 } from "../../infra/gateway-processes.js";
 import { getGatewayServiceInstallationContext } from "../../infra/gateway-service-installation-context.js";
 import { captureStalledGatewayStartup } from "../../infra/gateway-startup-owner.js";
@@ -172,8 +173,10 @@ async function stopGatewayWithoutServiceManager(
     }
     return null;
   }
-  for (const pid of pids) {
-    signalVerifiedGatewayPidSync(pid, "SIGTERM", { env, port });
+  const stopped: number[] = [];
+  for (const listener of pids) {
+    const pid = await stopVerifiedGatewayPid(listener, { env, port });
+    stopped.push(pid);
     appendGatewayLifecycleAudit({
       action: "stop",
       source: "cli",
@@ -183,7 +186,7 @@ async function stopGatewayWithoutServiceManager(
   }
   return {
     result: "stopped" as const,
-    message: `Gateway stop signal sent to unmanaged process${pids.length === 1 ? "" : "es"} on port ${port}: ${formatGatewayPidList(pids)}.`,
+    message: `Gateway stop signal sent to unmanaged process${stopped.length === 1 ? "" : "es"} on port ${port}: ${formatGatewayPidList(stopped)}.`,
   };
 }
 
@@ -218,7 +221,7 @@ export async function runDaemonUninstall(opts: DaemonLifecycleOptions = {}) {
   });
 }
 
-async function tryAdoptManagedGatewayPackage(
+export async function tryAdoptManagedGatewayPackage(
   service: GatewayService,
   action: "start" | "restart",
   json: boolean,
@@ -245,6 +248,7 @@ async function tryAdoptManagedGatewayPackage(
 
 export async function runDaemonStart(opts: DaemonLifecycleOptions = {}) {
   assertGatewayServiceActionAllowed("start", "start the gateway");
+  await assertNotMacAppLoginItem(process.env);
   const service = resolveGatewayService();
   const preparedRunId = await tryAdoptManagedGatewayPackage(service, "start", Boolean(opts.json));
   if (typeof preparedRunId === "boolean") {
@@ -633,12 +637,16 @@ export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promi
 
         const diagnostics = renderGatewayPortHealthDiagnostics(health);
         const waitSeconds = unmanagedRestartWait?.timeoutSeconds ?? restartWaitSeconds;
-        const timeoutLine = `Timed out after ${waitSeconds}s waiting for gateway port ${unmanagedPort} to become healthy.`;
+        const timeoutLine = `Timed out after ${waitSeconds}s waiting for gateway port ${health.portUsage.port} to become healthy.`;
         reportHealthFailure([timeoutLine], diagnostics);
 
         fail(
           `Gateway restart timed out after ${waitSeconds}s waiting for health checks.`,
-          [formatCliCommand("openclaw gateway status --deep"), formatCliCommand("openclaw doctor")],
+          [
+            formatCliCommand(
+              `openclaw gateway status --deep --no-probe --port ${health.portUsage.port}`,
+            ),
+          ],
           activationAccepted ? "restart-health-failed" : undefined,
         );
         throw new Error("unreachable after gateway restart health failure");

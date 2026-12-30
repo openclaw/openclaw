@@ -1,4 +1,6 @@
 import { omitNullRequestHeaders } from "@openclaw/llm-core";
+import { recordAssistantToolSnapshot } from "@openclaw/llm-core/event-stream";
+import { asNonNegativeInteger } from "@openclaw/normalization-core/number-coercion";
 import {
   asOptionalRecord,
   asRecord,
@@ -14,11 +16,15 @@ import { parseJsonPreservingUnsafeIntegers } from "../transports/json-unsafe-int
 import { prepareFinalModelRequestJson } from "../transports/model-request-body.js";
 import {
   awaitProviderLifecycleCallback,
+  coalesceSseReadEvents,
+  decodeSseFrames,
   failTransportStream,
-  iterateSseFrames,
+  iterateModelStream,
+  iterateSseEvents,
   notifyProviderHttpResponse,
   notifyProviderStreamOpened,
   parseTerminalToolCallArguments,
+  throwIfModelStreamAborted,
   transportAbortError,
 } from "../transports/transport-stream-shared.js";
 import { readProviderErrorSnippet, streamFragmentError } from "../transports/transport-utils.js";
@@ -65,6 +71,74 @@ function resolveGoogleInteractionsApiKey<T extends GoogleApiType>(
 
 function logGoogleInteractionsDebug(message: string, data?: Record<string, unknown>): void {
   getAiTransportHost().logDebug("google-interactions", () => ({ message, data }));
+}
+
+type GoogleInteractionsSseEvent = {
+  event: Record<string, unknown>;
+  eventType: unknown;
+  data: string;
+};
+
+type GoogleInteractionsSseTextDelta = GoogleInteractionsSseEvent & {
+  event: { delta: { text: string } };
+};
+
+function parseGoogleInteractionsSseFrame(
+  frame: string,
+  terminated: boolean,
+): GoogleInteractionsSseEvent | "done" | null {
+  if (!terminated && !/[\r\n]$/.test(frame)) {
+    return null;
+  }
+  const data = frame
+    .split(/\r\n|\r|\n/)
+    .filter((line) => line.startsWith("data:"))
+    .map((line) => line.slice(5))
+    .join("\n")
+    .trim();
+  if (!data || data === "[DONE]") {
+    return data === "[DONE]" ? "done" : null;
+  }
+  let event: Record<string, unknown>;
+  try {
+    event = asRecord(parseJsonPreservingUnsafeIntegers(data));
+  } catch (error) {
+    throw streamFragmentError(error);
+  }
+  const eventType = event.event_type || event.type;
+  logGoogleInteractionsDebug("stream event", {
+    eventType: typeof eventType === "string" ? eventType : "unknown",
+  });
+  return { event, eventType, data };
+}
+
+function isGoogleInteractionsSseTextDelta(
+  record: GoogleInteractionsSseEvent | "done" | null,
+): record is GoogleInteractionsSseTextDelta {
+  if (!record || record === "done" || record.eventType !== "step.delta") {
+    return false;
+  }
+  const delta = asOptionalRecord(record.event.delta);
+  return delta?.type === "text" && typeof delta.text === "string";
+}
+
+function mergeGoogleInteractionsSseTextDeltas(
+  previous: GoogleInteractionsSseTextDelta,
+  current: GoogleInteractionsSseTextDelta,
+): boolean {
+  const a = previous.event;
+  const b = current.event;
+  if (
+    a.index !== b.index ||
+    a.step_index !== b.step_index ||
+    a.step_id !== b.step_id ||
+    a.content_index !== b.content_index ||
+    a.item_id !== b.item_id
+  ) {
+    return false;
+  }
+  a.delta.text += b.delta.text;
+  return true;
 }
 
 function joinTextParts(value: unknown): string {
@@ -274,9 +348,10 @@ export const streamGoogleInteractions: StreamFunction<
         throw new Error(`No API key for provider: ${model.provider}`);
       }
       const providerInput = options?.[PROVIDER_MODEL_INPUT] ?? model.input;
-      const providerContext = providerInput.includes("video")
-        ? await resolveProviderContext(context, options)
-        : context;
+      const providerContext =
+        providerInput.includes("video") || providerInput.includes("audio")
+          ? await resolveProviderContext(context, options)
+          : context;
       const videoSlots: GoogleVideoSlots = new Map();
       let body = buildGoogleInteractionsParams(model, providerContext, options, videoSlots);
       const finalJson = prepareFinalModelRequestJson(options);
@@ -414,33 +489,68 @@ export const streamGoogleInteractions: StreamFunction<
         options,
         cancelStream: () => reader?.cancel(),
       });
+      throwIfModelStreamAborted(options?.signal);
       stream.push({ type: "start", partial: output });
       let currentBlock: TextContent | ThinkingContent | ToolCall | null = null;
+      const toolTiming: { confirmed?: boolean } = {};
       let currentBlockIndex = -1;
       let latestThoughtSignature: string | undefined;
-      let latestUsage: Record<string, unknown> | undefined;
+      const usage: Record<string, number | undefined> = {};
+      // Step and completion usage are cumulative. Replace only the fields the
+      // provider reports, and discard an older total when its components change.
+      const updateUsage = (next: Record<string, unknown> | undefined) => {
+        if (!next) {
+          return;
+        }
+        for (const key of [
+          "total_input_tokens",
+          "total_output_tokens",
+          "total_thought_tokens",
+          "total_tool_use_tokens",
+          "total_cached_tokens",
+          "total_tokens",
+        ]) {
+          const value = asNonNegativeInteger(next[key]);
+          if (value === undefined || usage[key] === value) {
+            continue;
+          }
+          if (key !== "total_cached_tokens" && key !== "total_tokens") {
+            usage.total_tokens = undefined;
+          }
+          usage[key] = value;
+        }
+      };
 
-      const endCurrentBlock = () => {
+      const endCurrentBlock = (settleTiming = true) => {
         if (!currentBlock) {
           return;
         }
         if (currentBlock.type === "toolCall") {
-          if (currentBlock.partialJson?.trim()) {
-            currentBlock.arguments = parseTerminalToolCallArguments(currentBlock.partialJson);
+          try {
+            if (currentBlock.partialJson?.trim()) {
+              currentBlock.arguments = parseTerminalToolCallArguments(currentBlock.partialJson);
+            }
+            currentBlock.arguments = mapGoogleToolArguments(
+              providerContext.tools,
+              currentBlock.name,
+              currentBlock.arguments,
+              "decode",
+            );
+          } catch (error) {
+            if (settleTiming) {
+              toolTiming.confirmed = false;
+            }
+            throw error;
           }
-          currentBlock.arguments = mapGoogleToolArguments(
-            providerContext.tools,
-            currentBlock.name,
-            currentBlock.arguments,
-            "decode",
-          );
           delete currentBlock.partialJson;
-          stream.push({
-            type: "toolcall_end",
+          const completion = {
+            type: "toolcall_end" as const,
             contentIndex: currentBlockIndex,
             toolCall: currentBlock,
             partial: output,
-          });
+          };
+          recordAssistantToolSnapshot(stream, completion, toolTiming);
+          stream.push(completion);
         } else {
           if (currentBlock.type === "thinking") {
             if (!currentBlock.thinkingSignature && latestThoughtSignature) {
@@ -480,6 +590,7 @@ export const streamGoogleInteractions: StreamFunction<
             type: type === "text" ? "text_delta" : "thinking_delta",
             contentIndex: currentBlockIndex,
             delta: text,
+            buffered: true,
             partial: output,
           });
         }
@@ -520,49 +631,44 @@ export const streamGoogleInteractions: StreamFunction<
           partialJson: Object.keys(args).length > 0 ? JSON.stringify(args) : "",
         };
         output.content.push(toolCall);
-        stream.push({
-          type: "toolcall_start",
+        const start = {
+          type: "toolcall_start" as const,
           contentIndex: currentBlockIndex,
+          ...(toolCall.partialJson ? { buffered: true as const } : {}),
           partial: output,
-        });
+        };
+        if (start.buffered) {
+          recordAssistantToolSnapshot(stream, start, toolTiming);
+        }
+        stream.push(start);
         return toolCall;
       };
 
       let sawCreation = false;
-      let sawCompletion = false;
+      let terminalAt: number | undefined;
       let ambiguousInteraction = false;
       let creationModel: ReturnType<typeof readInteractionModelObservation>;
       let completionModel: ReturnType<typeof readInteractionModelObservation>;
-      for await (const { frame, terminated } of iterateSseFrames(reader.read.bind(reader))) {
-        if (!terminated && !/[\r\n]$/.test(frame)) {
+      const events = coalesceSseReadEvents(
+        decodeSseFrames(parseGoogleInteractionsSseFrame),
+        isGoogleInteractionsSseTextDelta,
+        mergeGoogleInteractionsSseTextDeltas,
+      );
+      for await (const record of iterateModelStream(
+        iterateSseEvents(reader.read.bind(reader), events),
+        options?.signal,
+      )) {
+        throwIfModelStreamAborted(options?.signal);
+        if (!record) {
           continue;
         }
-        const dataStr = frame
-          .split(/\r\n|\r|\n/)
-          .filter((line) => line.startsWith("data:"))
-          .map((line) => line.slice(5))
-          .join("\n")
-          .trim();
-        if (!dataStr) {
-          continue;
-        }
-        if (dataStr === "[DONE]") {
+        if (record === "done") {
           break;
         }
-
-        let event: Record<string, unknown>;
-        try {
-          event = asRecord(parseJsonPreservingUnsafeIntegers(dataStr));
-        } catch (error) {
-          throw streamFragmentError(error);
-        }
-
-        const eventType = event.event_type || event.type;
-        logGoogleInteractionsDebug("stream event", {
-          eventType: typeof eventType === "string" ? eventType : "unknown",
-        });
+        const { event, eventType, data: dataStr } = record;
 
         if (eventType === "error") {
+          toolTiming.confirmed = false;
           const providerError = asOptionalRecord(event.error);
           const message =
             readStringField(providerError, "message") ?? "Google Interactions stream failed";
@@ -572,7 +678,7 @@ export const streamGoogleInteractions: StreamFunction<
           });
           throw error;
         } else if (eventType === "interaction.created") {
-          ambiguousInteraction ||= sawCreation || sawCompletion;
+          ambiguousInteraction ||= sawCreation || terminalAt !== undefined;
           sawCreation = true;
           creationModel = readInteractionModelObservation(dataStr);
         } else if (eventType === "step.delta") {
@@ -636,12 +742,14 @@ export const streamGoogleInteractions: StreamFunction<
               currentBlock.id = streamedToolCallId;
             }
             currentBlock.partialJson = (currentBlock.partialJson ?? "") + argText;
-            stream.push({
-              type: "toolcall_delta",
+            const preview = {
+              type: "toolcall_delta" as const,
               contentIndex: currentBlockIndex,
               delta: argText,
               partial: output,
-            });
+            };
+            recordAssistantToolSnapshot(stream, preview, toolTiming);
+            stream.push(preview);
           }
         } else if (eventType === "step.start") {
           const step = asOptionalRecord(event.step);
@@ -660,24 +768,22 @@ export const streamGoogleInteractions: StreamFunction<
             currentBlock = startToolCallBlock(step, asRecord(step.arguments));
           }
         } else if (eventType === "step.stop") {
-          latestUsage = asOptionalRecord(event.usage) ?? latestUsage;
+          updateUsage(asOptionalRecord(event.usage));
           endCurrentBlock();
         } else if (eventType === "interaction.completed" || eventType === "interaction.complete") {
-          ambiguousInteraction ||= sawCompletion;
-          sawCompletion = true;
+          ambiguousInteraction ||= terminalAt !== undefined;
+          terminalAt ??= Date.now();
           completionModel = readInteractionModelObservation(dataStr);
           const interaction = asOptionalRecord(event.interaction) ?? event;
           const interactionUsage = asOptionalRecord(interaction.usage);
-          const usage = interactionUsage ?? latestUsage ?? {};
-          const promptTokens = Number(usage.total_input_tokens ?? 0);
-          const cacheRead = Number(usage.total_cached_tokens ?? 0);
-          const candidatesTokens = Number(usage.total_output_tokens ?? 0);
-          const thoughtTokens = Number(usage.total_thought_tokens ?? 0);
-          const toolUseTokens = Number(usage.total_tool_use_tokens ?? 0);
+          updateUsage(interactionUsage);
+          const promptTokens = usage.total_input_tokens ?? 0;
+          const cacheRead = usage.total_cached_tokens ?? 0;
+          const candidatesTokens = usage.total_output_tokens ?? 0;
+          const thoughtTokens = usage.total_thought_tokens ?? 0;
+          const toolUseTokens = usage.total_tool_use_tokens ?? 0;
           const outputTokens = candidatesTokens + thoughtTokens;
-          const totalTokens = Number(
-            usage.total_tokens ?? promptTokens + outputTokens + toolUseTokens,
-          );
+          const totalTokens = usage.total_tokens ?? promptTokens + outputTokens + toolUseTokens;
 
           const measured =
             typeof usage.total_input_tokens === "number" &&
@@ -689,9 +795,13 @@ export const streamGoogleInteractions: StreamFunction<
             output: outputTokens,
             cacheRead,
             cacheWrite: 0,
-            cacheTelemetry: { state: "available" },
+            cacheTelemetry: {
+              state: usage.total_cached_tokens === undefined ? "unavailable" : "available",
+            },
             contextUsage:
-              interactionUsage && measured && promptTokens > 0
+              asNonNegativeInteger(interactionUsage?.total_input_tokens) !== undefined &&
+              asNonNegativeInteger(interactionUsage?.total_output_tokens) !== undefined &&
+              promptTokens > 0
                 ? {
                     state: "available",
                     promptTokens: contextPromptTokens,
@@ -714,20 +824,24 @@ export const streamGoogleInteractions: StreamFunction<
           }
 
           const status = typeof interaction.status === "string" ? interaction.status : "completed";
-          if (status === "incomplete") {
-            output.stopReason = "length";
-          } else if (status === "completed" || status === "requires_action") {
+          if (status === "completed" || status === "requires_action") {
             const hasToolCalls = output.content.some((b) => b.type === "toolCall");
             output.stopReason = hasToolCalls ? "toolUse" : "stop";
           } else {
-            throw new Error(`Google Interactions API completed with status: ${status}`);
+            toolTiming.confirmed = false;
+            if (status !== "incomplete") {
+              throw new Error(`Google Interactions API completed with status: ${status}`);
+            }
+            output.stopReason = "length";
           }
         }
       }
 
-      endCurrentBlock();
+      throwIfModelStreamAborted(options?.signal);
 
-      if (!sawCompletion) {
+      endCurrentBlock(terminalAt !== undefined && output.stopReason === "toolUse");
+
+      if (terminalAt === undefined) {
         throw Object.assign(new Error("Google Interactions stream ended before a terminal event"), {
           code: "STREAM_INCOMPLETE",
           type: "google_incomplete_stream",
@@ -762,11 +876,15 @@ export const streamGoogleInteractions: StreamFunction<
         throw new Error("An unknown error occurred");
       }
 
-      stream.push({
-        type: "done",
-        reason: output.stopReason,
-        message: output,
-      });
+      toolTiming.confirmed = output.stopReason === "toolUse";
+      stream.push(
+        {
+          type: "done",
+          reason: output.stopReason,
+          message: output,
+        },
+        terminalAt,
+      );
       stream.end();
     } catch (error) {
       const failure = options?.signal?.aborted ? transportAbortError(options.signal) : error;
@@ -804,6 +922,9 @@ export const streamSimpleGoogleInteractions: StreamFunction<
   return streamGoogleInteractions(model, context, {
     ...base,
     ...(typeof record.perUserQuota === "boolean" ? { perUserQuota: record.perUserQuota } : {}),
+    ...(typeof record.streamFunctionCallArguments === "boolean"
+      ? { streamFunctionCallArguments: record.streamFunctionCallArguments }
+      : {}),
     ...(typeof record.topP === "number" ? { topP: record.topP } : {}),
     ...(typeof record.seed === "number" ? { seed: record.seed } : {}),
     thinking: buildGoogleInteractionsSimpleThinking(model, options),

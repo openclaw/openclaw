@@ -9,8 +9,13 @@ import {
   resolveConfiguredAgentId,
   resolveAmbientOwnerAgentId,
 } from "../agents/agent-scope.js";
-import { resolveSandboxDockerEnv, resolveSandboxScope } from "../agents/sandbox/config-contract.js";
+import {
+  resolveSandboxBackendId,
+  resolveSandboxDockerEnv,
+  resolveSandboxScope,
+} from "../agents/sandbox/config-contract.js";
 import { createToolPolicyMatcher } from "../agents/tool-policy-match.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { LEGACY_AGENT_ROSTER_RULES } from "../commands/doctor/shared/legacy-config-migrations.runtime.entries.js";
 import {
   isToolPolicyPath,
@@ -51,7 +56,10 @@ import {
 import { OpenClawSchema } from "./zod-schema.js";
 import { McpServerNameSchema, NodeHostMcpServerNameSchema } from "./zod-schema.root-support.js";
 
-export function collectRedactPatternWarnings(config: OpenClawConfig): ConfigValidationIssue[] {
+export function collectRedactPatternWarnings(
+  config: OpenClawConfig,
+  env?: NodeJS.ProcessEnv,
+): ConfigValidationIssue[] {
   const patterns = config.logging?.redactPatterns;
   if (!Array.isArray(patterns)) {
     return [];
@@ -69,7 +77,7 @@ export function collectRedactPatternWarnings(config: OpenClawConfig): ConfigVali
           : "Rewrite the nested repetition, for example (a+)+ as a+";
       warnings.push({
         path: `logging.redactPatterns.${index}`,
-        message: `Redaction pattern is ignored (${compiled.reason}); values it should mask stay visible in logs and diagnostics. ${repair}, then run openclaw config validate again.`,
+        message: `Redaction pattern is ignored (${compiled.reason}); values it should mask stay visible in logs and diagnostics. ${repair}, then run ${formatRecoveryCommand("openclaw config validate", env)} again.`,
       });
     }
   });
@@ -362,6 +370,7 @@ function collectModelPolicyAllowIssues(config: OpenClawConfig): ConfigValidation
 function collectSandboxContainerEnvIssues(
   config: OpenClawConfig,
   sourceRaw?: unknown,
+  cliEnv?: NodeJS.ProcessEnv,
 ): ConfigValidationIssue[] {
   const agents = listAgentEntriesWithSource(config);
   if (
@@ -380,7 +389,10 @@ function collectSandboxContainerEnvIssues(
   for (const agent of effectiveAgents) {
     const agentSandbox = agent?.entry.sandbox;
     const scope = resolveSandboxScope({ scope: agentSandbox?.scope ?? defaultSandbox?.scope });
-    const backend = agentSandbox?.backend?.trim() || defaultSandbox?.backend?.trim() || "docker";
+    const backend = resolveSandboxBackendId({
+      agentBackend: agentSandbox?.backend,
+      globalBackend: defaultSandbox?.backend,
+    });
     if (backend !== "docker" && backend !== "podman") {
       continue;
     }
@@ -422,7 +434,7 @@ function collectSandboxContainerEnvIssues(
             path: issuePath,
             message:
               `${backendName} sandbox backend requires portable environment names and single-line, non-NUL values because the secure env-file transport is line-delimited. ` +
-              `${remediation} SSH/OpenShell backends may keep multiline values. Run openclaw doctor to report the invalid path; manual remediation is required.`,
+              `${remediation} SSH/OpenShell backends may keep multiline values. Run ${formatRecoveryCommand("openclaw doctor", cliEnv)} to report the invalid path; manual remediation is required.`,
           },
           pathSegments,
         ),
@@ -494,6 +506,7 @@ export function validateConfigObjectRaw(
   const sandboxContainerEnvIssues = collectSandboxContainerEnvIssues(
     validatedConfig,
     opts?.sourceRaw,
+    opts?.env,
   );
   if (sandboxContainerEnvIssues.length > 0) {
     return { ok: false, issues: sandboxContainerEnvIssues };

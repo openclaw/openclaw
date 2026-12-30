@@ -1,10 +1,16 @@
+import { once } from "node:events";
 import fsSync from "node:fs";
 import fsPromises from "node:fs/promises";
+import { createServer } from "node:http";
 import path from "node:path";
 import { importFreshModule } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, assert, beforeEach, expect, it, vi } from "vitest";
+import { IsolatedCompletionError } from "../../agents/isolated-completion-error.js";
+import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
 import type { ModelProviderConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { setActiveDegradedSecretOwners } from "../../secrets/runtime-degraded-state.js";
+import { runtimeMemorySecretOwnerId } from "../../secrets/runtime-memory-secret-owner.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 
 type ProbeModule = typeof import("./list.probe.js");
@@ -100,6 +106,249 @@ it("reports failover reasons through probe results", async () => {
     const report = await probe.runAuthProbes(probeInput({}, { profileIds: ["openai:profile"] }));
     expect(report.results).toMatchObject([{ status: expected, error: "probe failed" }]);
   }
+});
+
+it("checks the Memory embedding model with an embeddings request when its credential is configured or absent", async () => {
+  const requests: string[] = [];
+  const server = createServer((req, res) => {
+    requests.push(`${req.method} ${req.url} ${req.headers.authorization ?? "no-auth"}`);
+    req.resume();
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ data: [{ index: 0, embedding: [0.1, 0.2] }] }));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  assert(address && typeof address !== "string");
+  const cfg = (params: {
+    apiKey?: string;
+    memoryModel?: string;
+    primary?: string;
+    proxy?: boolean;
+    memoryDisabled?: boolean;
+  }): OpenClawConfig => ({
+    ...(params.primary ? { agents: { defaults: { model: params.primary } } } : {}),
+    models: {
+      providers: {
+        embedding: {
+          baseUrl: `http://127.0.0.1:${address.port}/v1`,
+          api: "openai-completions",
+          ...(params.apiKey ? { apiKey: params.apiKey } : {}),
+          ...(params.proxy
+            ? {
+                request: {
+                  proxy: { mode: "explicit-proxy" as const, url: "http://127.0.0.1:9/" },
+                },
+              }
+            : {}),
+          models: [modelDefinition("bge-m3")],
+        },
+      },
+    },
+    memory: {
+      search: {
+        provider: "embedding",
+        model: params.memoryModel ?? "bge-m3",
+        ...(params.memoryDisabled ? { enabled: false } : {}),
+      },
+    },
+  });
+  const check = async (probeConfig: OpenClawConfig, options: Partial<ProbeParams["options"]>) => {
+    requests.length = 0;
+    mocks.runner.mockClear();
+    return (
+      await probe.runAuthProbes({
+        ...probeInput(probeConfig, { provider: "embedding", timeoutMs: 30_000, ...options }),
+        providers: ["embedding"],
+        modelCandidates: ["embedding/bge-m3"],
+      })
+    ).results;
+  };
+  try {
+    const keyless = await check(cfg({}), {});
+    expect(keyless).toMatchObject([{ model: "embedding/bge-m3", status: "ok" }]);
+    expect(keyless[0]?.latencyMs).toBeUndefined();
+    expect([requests, mocks.runner.mock.calls.length]).toEqual([
+      ["POST /v1/embeddings no-auth"],
+      0,
+    ]);
+
+    for (const keepsChat of [
+      cfg({ apiKey: "configured-embedding-key", primary: "embedding/bge-m3" }),
+      cfg({ apiKey: "configured-embedding-key", proxy: true }),
+      cfg({ apiKey: "configured-embedding-key", memoryDisabled: true }),
+    ]) {
+      expect(await check(keepsChat, { includeDirectKeys: true })).toMatchObject([
+        { source: "models.json", status: "ok" },
+      ]);
+      expect([requests, mocks.runner.mock.calls.length]).toEqual([[], 1]);
+    }
+
+    await state.writeAuthProfiles({
+      version: 1,
+      profiles: {
+        "embedding:saved": { type: "api_key", provider: "embedding", key: "saved-embedding-key" },
+      },
+    });
+    expect(
+      await check(cfg({ apiKey: "configured-embedding-key", memoryModel: "embedding/bge-m3" }), {
+        includeDirectKeys: true,
+      }),
+    ).toMatchObject([
+      { profileId: "embedding:saved", status: "ok" },
+      { source: "models.json", status: "ok" },
+    ]);
+    expect(requests).toEqual(["POST /v1/embeddings Bearer configured-embedding-key"]);
+    expect(mocks.runner).toHaveBeenCalledOnce();
+    expect(mocks.runner.mock.calls[0]?.[0].authProfileId).toBe("embedding:saved");
+  } finally {
+    server.close();
+  }
+});
+
+it("keeps chat checks working while the agent's Memory secret is unavailable", async () => {
+  setActiveDegradedSecretOwners([
+    {
+      ownerKind: "capability",
+      ownerId: runtimeMemorySecretOwnerId("main"),
+      state: "unavailable",
+      paths: ["memory.search.remote.apiKey"],
+      refKeys: ["env:default:MISSING_MEMORY_KEY"],
+      reason: "secret reference was not found",
+    },
+  ]);
+  try {
+    const report = await probe.runAuthProbes(
+      probeInput(
+        { memory: { search: { provider: "embedding", model: "bge-m3" } } },
+        { profileIds: ["openai:profile"] },
+      ),
+    );
+    expect(report.results).toMatchObject([{ model: "openai/gpt-5.5", status: "ok" }]);
+    expect(mocks.runner).toHaveBeenCalledOnce();
+  } finally {
+    setActiveDegradedSecretOwners([]);
+  }
+});
+
+it("distinguishes plan exhaustion from an ordinary 429", async () => {
+  for (const errorType of ["usage_limit_reached", undefined]) {
+    mocks.runner.mockRejectedValueOnce(
+      new IsolatedCompletionError("output-rejected", "HTTP 429", {
+        cause: { status: 429, errorType },
+      }),
+    );
+    const report = await probe.runAuthProbes(probeInput({}, { profileIds: ["openai:profile"] }));
+    expect(report.results).toMatchObject([{ status: "rate_limit" }]);
+    expect(report.results[0]?.reasonCode).toBe(errorType);
+  }
+});
+
+it("distinguishes private and shared endpoints with inferred audio capabilities", async () => {
+  const profile = "groq:transcription";
+  await state.writeAuthProfiles({
+    version: 1,
+    profiles: { [profile]: { type: "token", provider: "groq", token: "synthetic-audio" } },
+  });
+  const entry = { provider: "groq", profile, baseUrl: "https://transcription.example.test/v1" };
+  const model = "groq/openai/gpt-oss-120b";
+  const input = {
+    ...probeInput(
+      { agents: { defaults: { model } }, tools: { media: { models: [entry] } } },
+      { provider: "groq", profileIds: [profile] },
+    ),
+    providers: ["groq"],
+    modelCandidates: [model],
+  };
+  const report = await probe.runAuthProbes(input);
+  expect(report.results).toMatchObject([{ profileId: profile, status: "skipped" }]);
+  expect(mocks.runner).not.toHaveBeenCalled();
+  entry.baseUrl = "https://api.groq.com/openai/v1";
+  expect((await probe.runAuthProbes(input)).results).toMatchObject([
+    { profileId: profile, status: "ok" },
+  ]);
+});
+
+it("checks the automatic chat key unless chat or audio has a separate connection", async () => {
+  const profile = "openai:shared";
+  await state.writeAuthProfiles({
+    version: 1,
+    profiles: { [profile]: { type: "api_key", provider: "openai", key: "synthetic-shared" } },
+  });
+  const model = "openai/gpt-5.5";
+  const audio = { provider: "openai", profile, capabilities: ["audio" as const] };
+  const cfg: OpenClawConfig = {
+    agents: { defaults: { model } },
+    tools: { media: { models: [audio] } },
+  };
+  const check = async (settings: OpenClawConfig, status: "ok" | "skipped") => {
+    const report = await probe.runAuthProbes(probeInput(settings, {}));
+    expect.soft(report.results).toMatchObject([{ profileId: profile, status }]);
+  };
+  await check(cfg, "ok");
+  await check(
+    {
+      ...cfg,
+      agents: { defaults: { model: "anthropic/claude-sonnet-4-6", utilityModel: model } },
+    },
+    "ok",
+  );
+  await check(
+    { ...cfg, ...config(providerConfig({ auth: "api-key", apiKey: "synthetic-chat" })) },
+    "skipped",
+  );
+  const media = cfg.tools!.media!;
+  media.audio = { baseUrl: "https://api.openai.com/v1" };
+  await check(cfg, "ok");
+  await check(
+    {
+      ...cfg,
+      agents: { defaults: { model: "anthropic/claude-sonnet-4-6", subagents: { model } } },
+    },
+    "ok",
+  );
+  const otherModel = modelDefinition("gpt-5.5", { baseUrl: "https://chat.example.test/v1" });
+  const customChat = { ...cfg, ...config(providerConfig({ models: [otherModel] })) };
+  await check(customChat, "skipped");
+  await check(
+    { ...customChat, agents: { defaults: { model, utilityModel: "openai/gpt-5.4" } } },
+    "skipped",
+  );
+  await check(
+    { ...customChat, tools: { media: { models: [{ ...audio, baseUrl: otherModel.baseUrl }] } } },
+    "ok",
+  );
+  media.audio = { baseUrl: "https://transcription.example.test/v1" };
+  await check(cfg, "skipped");
+  expect(mocks.runner).toHaveBeenCalledTimes(5);
+});
+
+it("checks a native subscription alongside a dedicated transcription key", async () => {
+  await state.writeAuthProfiles({
+    version: 1,
+    profiles: {
+      plan: { type: "token", provider: "openai", token: "synthetic-plan" },
+      audio: { type: "api_key", provider: "openai", key: "synthetic-audio" },
+    },
+  });
+  const models = ["plan", "audio"].map((profile) => ({
+    provider: "openai",
+    profile,
+    capabilities: ["audio" as const],
+  }));
+  mocks.runner.mockRejectedValueOnce({
+    name: "FailoverError",
+    reason: "billing",
+    message: "billing",
+  });
+  const report = await probe.runAuthProbes(probeInput({ tools: { media: { models } } }, {}));
+  expect(report.results).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ profileId: "audio", status: "skipped" }),
+      expect.objectContaining({ profileId: "plan", status: "billing" }),
+    ]),
+  );
+  expect(mocks.runner).toHaveBeenCalledOnce();
 });
 
 it.each([false, true])("reports request-only timing (provider config: %s)", async (configured) => {

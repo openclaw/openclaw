@@ -6,6 +6,9 @@ import { PluginIconOwner, pluginIconFetchContext } from "../plugins/plugin-icon-
 
 export type TemplatePluginPresentation = {
   name: string;
+  summary?: string;
+  publisher?: string;
+  publisherOfficial?: boolean;
   pluginId?: string;
   imageUrl?: string;
   installed?: true;

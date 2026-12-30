@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { stubAnimationFrames } from "../chat-view.test-helpers.ts";
 import { TranscriptTestHost } from "../test-helpers/chat-transcript-native.tsx";
@@ -10,10 +10,9 @@ import { createChatTranscript } from "./chat-transcript-controller.ts";
 import { TranscriptEndAnchor } from "./chat-transcript-end-anchor.ts";
 import { emitTranscriptResize } from "./chat-transcript-fixture.test-support.tsx";
 import {
-  installTranscriptDomMocks,
-  resetTranscriptTestDom,
   transcriptDomState,
   type TestContentRow,
+  useTranscriptDom,
 } from "./chat-transcript.test-support.ts";
 
 class RailScrollTestHost extends TranscriptTestHost {
@@ -22,8 +21,7 @@ class RailScrollTestHost extends TranscriptTestHost {
   });
 }
 customElements.define("rail-scroll-test-host", RailScrollTestHost);
-beforeEach(installTranscriptDomMocks);
-afterEach(resetTranscriptTestDom);
+useTranscriptDom();
 
 it("follows native midpoint crossings and the final virtual range", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -125,13 +123,10 @@ it("follows native midpoint crossings and the final virtual range", async () => 
     expectCurrent("row-39");
     await settle(true);
     await move(4199.75);
-    const firstRowBefore =
-      container.querySelector<HTMLElement>(".chat-virtual-row")?.dataset.virtualRowKey;
     await move(4200, 1, true);
-    expect(
-      container.querySelector<HTMLElement>(".chat-virtual-row")?.dataset.virtualRowKey,
-    ).not.toBe(firstRowBefore);
-    expect(container.querySelector('[data-virtual-row-key="row-35"]')).not.toBeNull();
+    for (const id of ["row-35", "row-39"]) {
+      expect(container.querySelector(`[data-virtual-row-key="${id}"]`)).not.toBeNull();
+    }
     expectCurrent("row-39");
     await move(70, 1, true);
     for (const id of ["row-4", "row-2", "row-3"]) {

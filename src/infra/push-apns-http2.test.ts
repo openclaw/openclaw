@@ -1,6 +1,7 @@
 import type http2 from "node:http2";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { restoreTimersAndEnvs } from "../test-utils/mock-cleanup.js";
 import {
   registerActiveManagedProxyUrl,
   stopActiveManagedProxyRegistration,
@@ -129,10 +130,7 @@ describe("connectApnsHttp2Session", () => {
     fakeTlsSocket.alpnProtocol = "h2";
   });
 
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreTimersAndEnvs);
 
   it("rejects an already invalidated direct APNs setup before opening a session", async () => {
     const controller = new AbortController();
@@ -199,7 +197,7 @@ describe("connectApnsHttp2Session", () => {
     const result = probe({ proxyUrl: "http://proxy.example:8080/private?detail=opaque#fragment" });
 
     await expect(result).rejects.toThrow(
-      "Proxy CONNECT failed via http://proxy.example:8080: APNs TLS tunnel negotiated http/1.1 instead of h2",
+      "APNs TLS handshake failed via http://proxy.example:8080: APNs TLS tunnel negotiated http/1.1 instead of h2",
     );
     const proxyUrl = tunnelSpy.mock.lastCall?.[0].proxyUrl;
     expect(proxyUrl).toBeInstanceOf(URL);
@@ -219,12 +217,11 @@ describe("connectApnsHttp2Session", () => {
 
     const result = connect({ timeoutMs: 1000 });
     const rejection = expect(result).rejects.toThrow(
-      "Proxy CONNECT failed via http://proxy.example:8080: Proxy CONNECT timed out after 1000ms",
+      "APNs TLS handshake failed via http://proxy.example:8080: APNs connection timed out after 1000ms during the target TLS handshake",
     );
     await vi.advanceTimersByTimeAsync(0);
     expect(tlsConnectSpy).toHaveBeenCalledOnce();
-    await vi.advanceTimersByTimeAsync(1000);
-    await rejection;
+    await Promise.all([rejection, vi.advanceTimersByTimeAsync(1000)]);
     stopActiveManagedProxyRegistration(registration);
     expectTunnelDestroyed();
   });

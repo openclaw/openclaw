@@ -1,6 +1,7 @@
 import {
   isValidAgentId,
   normalizeAgentId,
+  normalizeAgentIdSelectorStrict,
   normalizeAgentIdStrict,
 } from "@openclaw/normalization-core/agent-id";
 import {
@@ -37,7 +38,7 @@ export {
   normalizeAccountId,
   normalizeOptionalAccountId,
 } from "./account-id.js";
-export { isValidAgentId, normalizeAgentId, normalizeAgentIdStrict };
+export { isValidAgentId, normalizeAgentId, normalizeAgentIdSelectorStrict, normalizeAgentIdStrict };
 
 export const LEGACY_IMPLICIT_AGENT_ID = "main";
 /** @deprecated legacy implicit agent id; use roster default resolution. Removal: next major SDK cut. */

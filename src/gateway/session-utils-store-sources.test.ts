@@ -9,6 +9,7 @@ import {
   createDeferred,
   withinTest,
 } from "../../test/helpers/promise.js";
+import { waitForGate } from "../agents/entered-gate.test-support.js";
 import * as transcriptWorkers from "../config/sessions/session-transcript-worker-resources.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.js";
@@ -619,10 +620,7 @@ it.for([false, true])(
       void first.catch(() => undefined);
       let second: ReturnType<typeof prepareSourcesAsync> | undefined;
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(entered.promise, first, "Registry read not reached"),
-          signal,
-        );
+        await waitForGate(entered.promise, first, "Registry read not reached", signal);
         if (invalidated) {
           invalidateRegisteredAgentDatabasesMemo({ path: params.registryPath });
         }

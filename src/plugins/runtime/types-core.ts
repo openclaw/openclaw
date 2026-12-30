@@ -30,6 +30,7 @@ type RuntimeProviderListParams = {
   config?: import("../../config/types.openclaw.js").OpenClawConfig;
 };
 type RuntimeSessionEntry = import("../../config/sessions/types.js").SessionEntry;
+type RuntimeSessionEntryWrite = Omit<RuntimeSessionEntry, "$creatorSession">;
 type RuntimeSessionPluginExtensions =
   | Record<string, Record<string, SessionPluginJsonValue>>
   | undefined;
@@ -139,17 +140,22 @@ export type PluginRuntimeCore = {
     ) => PluginRuntimeThinkingPolicy;
     runCommandFromIngress: (
       opts: import("../../agents/command/types.js").AgentCommandIngressOpts &
-        Pick<import("../../agents/command/types.js").AgentCommandOpts, "toolBindings">,
+        Pick<import("../../agents/command/types.js").AgentCommandOpts, "toolBindings"> & {
+          /** Session whose group conversation tool policy also caps this run; it never adds tools. */
+          toolPolicyCeilingSessionKey?: string;
+        },
       runtime: import("../../runtime.js").RuntimeEnv,
     ) => ReturnType<typeof import("../../agents/agent-command.js").agentCommandFromIngress>;
     runEmbeddedAgent: (
       params: Omit<
         import("../../agents/embedded-agent-runner/run/params.js").RunEmbeddedAgentParams,
-        "admittedRunContext" | "preparedRunAdmission" | "toolsAllow"
+        "admittedRunContext" | "preparedRunAdmission" | "toolsAllow" | "toolPolicyCeilingOrigin"
       > & {
         toolsAllow?: string[];
         /** @deprecated Ignored; the host derives availability. Retained until the next Plugin SDK major. */
         githubPublicationAvailable?: boolean;
+        /** Session whose group conversation tool policy also caps this run; it never adds tools. */
+        toolPolicyCeilingSessionKey?: string;
       },
     ) => Promise<import("../../agents/embedded-agent-runner/types.js").EmbeddedAgentRunResult>;
     resolveAgentTimeoutMs: typeof import("../../agents/timeout.js").resolveAgentTimeoutMs;
@@ -257,20 +263,23 @@ export type PluginRuntimeCore = {
       patchSessionEntry: (
         params: RuntimeSessionStoreReadParams & {
           assertCommitAllowed?: () => void;
-          fallbackEntry?: RuntimeSessionEntry;
+          fallbackEntry?: RuntimeSessionEntryWrite;
           maintenanceConfig?: import("../../config/sessions/store-maintenance.js").ResolvedSessionMaintenanceConfigInput;
           preserveActivity?: boolean;
           replaceEntry?: boolean;
           update: (
             entry: RuntimeSessionEntry,
             context: { existingEntry?: RuntimeSessionEntry },
-          ) => Promise<Partial<RuntimeSessionEntry> | null> | Partial<RuntimeSessionEntry> | null;
+          ) =>
+            | Promise<Partial<RuntimeSessionEntryWrite> | null>
+            | Partial<RuntimeSessionEntryWrite>
+            | null;
         },
       ) => Promise<RuntimeSessionEntry | null>;
       prepareSessionEntryPatch: typeof import("../../plugin-sdk/session-store-runtime.js").prepareSessionEntryPatch;
       upsertSessionEntry: (
         params: RuntimeSessionStoreReadParams & {
-          entry: RuntimeSessionEntry;
+          entry: RuntimeSessionEntryWrite;
         },
       ) => Promise<void>;
       runWithWorkAdmission: <T>(
@@ -287,7 +296,10 @@ export type PluginRuntimeCore = {
         sessionKey: string;
         update: (
           entry: RuntimeSessionEntry,
-        ) => Promise<Partial<RuntimeSessionEntry> | null> | Partial<RuntimeSessionEntry> | null;
+        ) =>
+          | Promise<Partial<RuntimeSessionEntryWrite> | null>
+          | Partial<RuntimeSessionEntryWrite>
+          | null;
         skipMaintenance?: boolean;
         takeCacheOwnership?: boolean;
         requireWriteSuccess?: boolean;

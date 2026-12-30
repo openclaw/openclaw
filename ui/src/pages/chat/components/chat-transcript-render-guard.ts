@@ -2,7 +2,8 @@ import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { messageClientSourcesKey } from "../../../../../src/chat/message-client-source.js";
 import type { ChatItem, MessageGroup } from "../../../lib/chat/chat-types.ts";
 import { extractToolCardsCached } from "../../../lib/chat/tool-cards.ts";
-import { chatItemGroups } from "../chat-agent-run-grouping.ts";
+import { chatItemGroups, type AgentRunFrameRenderItem } from "../chat-agent-run-grouping.ts";
+import { agentRunFrameResumes } from "../chat-agent-run-resumes.ts";
 import type { SystemEventRenderItem } from "../chat-system-event-grouping.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import type { LoadedReplySource } from "./chat-reply-preview.ts";
@@ -22,16 +23,8 @@ export class GuardedTranscriptItem {
   ) {}
 }
 
-function groupDependencies(group: MessageGroup): readonly unknown[] {
+function replyDependencies(group: MessageGroup): readonly unknown[] {
   return [
-    group.key,
-    group.role,
-    group.senderLabel,
-    group.senderSession?.sessionKey,
-    group.senderSession?.agentId,
-    group.senderSession?.label,
-    JSON.stringify(group.sender),
-    messageClientSourcesKey(group.sourceClients ?? []),
     JSON.stringify(group.replyToSender),
     group.replyPreviousMessageId,
     group.replyShared,
@@ -41,6 +34,23 @@ function groupDependencies(group: MessageGroup): readonly unknown[] {
     group.replyTurnSource?.message,
     group.replyCurrentSource?.key,
     group.replyCurrentSource?.message,
+  ];
+}
+
+function groupDependencies(group: MessageGroup, showsReply = true): readonly unknown[] {
+  return [
+    group.key,
+    group.role,
+    group.senderLabel,
+    group.senderSession?.sessionKey,
+    group.senderSession?.agentId,
+    group.senderSession?.label,
+    group.recipientSession?.sessionKey,
+    group.recipientSession?.agentId,
+    group.recipientSession?.label,
+    JSON.stringify(group.sender),
+    messageClientSourcesKey(group.sourceClients ?? []),
+    ...(showsReply ? replyDependencies(group) : []),
     group.visibleContent,
     group.startsActivityGroup,
     group.timestamp,
@@ -57,9 +67,30 @@ function groupDependencies(group: MessageGroup): readonly unknown[] {
   ];
 }
 
-function itemDependencies(item: TranscriptDependencyItem): readonly unknown[] {
+function fragmentDependencies(item: AgentRunFrameRenderItem): readonly unknown[] {
+  const { fragment, outcome } = item;
+  const actionOwner = outcome.kind === "completed" ? outcome.actionOwner : null;
+  if (!fragment) {
+    return [actionOwner];
+  }
+  const { first, last, firstBubbleKey, firstAssistant, representative, source } = fragment;
+  if (first || last) {
+    return [actionOwner, first, last, firstBubbleKey, representative, source.parts];
+  }
+  const resumes = agentRunFrameResumes(source);
+  return [
+    firstBubbleKey,
+    firstAssistant?.senderLabel,
+    ...item.parts.flatMap((part) => {
+      const resume = resumes.get(`${part.kind}:${part.key}`);
+      return [resume?.source, resume?.elapsed, resume?.receipt?.key];
+    }),
+  ];
+}
+
+function itemDependencies(item: TranscriptDependencyItem, showsReply = true): readonly unknown[] {
   if (item.kind === "group") {
-    return groupDependencies(item);
+    return groupDependencies(item, showsReply);
   }
   if (item.kind === "system-event-group") {
     return [item.key, ...item.events];
@@ -68,7 +99,6 @@ function itemDependencies(item: TranscriptDependencyItem): readonly unknown[] {
     return [
       item.key,
       item.runId,
-      item.boundaryId,
       item.replyToSender,
       item.replyToMessage?.key,
       item.replyToMessage?.message,
@@ -82,25 +112,21 @@ function itemDependencies(item: TranscriptDependencyItem): readonly unknown[] {
       item.durationMs,
       item.replyRunId,
       item.ownerless,
-      ...item.groups.flatMap(groupDependencies),
+      ...item.groups.flatMap((group) => groupDependencies(group, showsReply)),
     ];
   }
   if (item.kind === "activity-run") {
-    return [item.key, ...item.groups.flatMap(groupDependencies)];
+    return [item.key, ...item.groups.flatMap((group) => groupDependencies(group, showsReply))];
   }
   if (item.kind === "agent-run-frame") {
-    const outcome = item.outcome;
+    const { fragment, outcome } = item;
+    const inside = Boolean(fragment && !fragment.first && !fragment.last);
     return [
       item.key,
       outcome.kind,
-      outcome.kind === "completed" ? outcome.actionOwner : null,
-      item.fragment?.first,
-      item.fragment?.last,
-      item.fragment?.firstBubbleKey,
-      item.fragment?.representative,
-      item.fragment?.source.parts,
-      ...item.parts.flatMap(itemDependencies),
-      ...(item.detachedGroups ?? []).flatMap(groupDependencies),
+      ...fragmentDependencies(item),
+      ...item.parts.flatMap((part) => itemDependencies(part, !inside)),
+      ...(item.detachedGroups ?? []).flatMap((group) => groupDependencies(group)),
     ];
   }
   return [item];
@@ -111,6 +137,7 @@ export function transcriptContextDependencies(
   loadedSources: ReadonlyMap<string, LoadedReplySource>,
   props: Pick<
     ChatThreadProps,
+    | "runActive"
     | "onRetryRun"
     | "retryTimer"
     | "onChooseRunFailureModel"
@@ -118,6 +145,9 @@ export function transcriptContextDependencies(
     | "onStartNewSession"
     | "runFailureModelsAction"
     | "onRefreshRunFailure"
+    | "readUsageLimitDetails"
+    | "onRefresh"
+    | "connected"
     | "failureActionsRunId"
     | "failureRetirement"
     | "modelCatalog"
@@ -136,11 +166,16 @@ export function transcriptContextDependencies(
         : []),
       props.onRetryRun,
       item.runError?.cause?.rateLimitResetAt !== undefined ? props.retryTimer : undefined,
-      item.runError ? props.onChooseRunFailureModel : undefined,
+      item.runError || item.fallbackRunError ? props.onChooseRunFailureModel : undefined,
       item.runError ? props.providerFailureContinue : undefined,
       props.onStartNewSession,
-      item.runError ? props.runFailureModelsAction : undefined,
+      item.runError || item.fallbackRunError ? props.runFailureModelsAction : undefined,
       item.runError ? props.onRefreshRunFailure : undefined,
+      item.runError || item.fallbackRunError ? props.readUsageLimitDetails : undefined,
+      ...(item.fallbackRunError ? [props.onRefresh, props.connected, props.runActive] : []),
+      ...(item.runError && item.runError.runId === props.failureActionsRunId
+        ? [props.runActive, props.sessionKey]
+        : []),
       props.failureActionsRunId,
       item.runError && props.failureRetirement?.(item.runError.runId),
       item.modelChange || item.runError?.cause ? props.modelCatalog : undefined,

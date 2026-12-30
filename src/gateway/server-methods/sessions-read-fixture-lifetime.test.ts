@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import * as history from "../../config/sessions/session-transcript-worker-runtime.js";
@@ -16,8 +17,7 @@ import {
 afterEach(() => vi.restoreAllMocks());
 
 it("settles the fixture projection before releasing its session history database", async () => {
-  const entered = createDeferredCore();
-  const release = createDeferredCore();
+  const gate = createEnteredGate();
   const cleanup = createDeferredCore();
   let preparing: Promise<void> | undefined;
   const close = databases.closeOpenClawAgentDatabasesAsync;
@@ -48,8 +48,7 @@ it("settles the fixture projection before releasing its session history database
             const result = await consume(owners);
             if (!held) {
               held = true;
-              entered.resolve();
-              await release.promise;
+              await gate.hold();
             }
             return result;
           },
@@ -60,7 +59,7 @@ it("settles the fixture projection before releasing its session history database
     preparing = projection.ensureMaterialized();
     void preparing.catch(() => {});
     await Promise.race([
-      entered.promise,
+      gate.entered,
       preparing.then(() => {
         throw new Error("Projection did not retain a history read");
       }),
@@ -74,11 +73,11 @@ it("settles the fixture projection before releasing its session history database
         throw new Error("Fixture completed without releasing its resources");
       }),
     ]);
-    release.resolve();
+    gate.release();
     await expect(preparing).resolves.toBeUndefined();
     await fixture;
   } finally {
-    release.resolve();
+    gate.release();
     await Promise.allSettled([preparing, fixture]);
   }
 });

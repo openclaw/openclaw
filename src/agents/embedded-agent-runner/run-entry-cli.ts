@@ -49,6 +49,7 @@ export function withAdmittedCliCandidate(
     persistStoppedFirstSession: (
       settlement: Omit<CliCandidateSettlement, "result" | "preserveBinding"> & {
         binding: CliSessionBinding;
+        replacesInvalidatedSessionId?: string;
       },
     ) => Promise<void>;
   }) => Promise<EmbeddedAgentRunResult>,
@@ -85,7 +86,7 @@ export function withAdmittedCliCandidate(
                     agentId: target.agentId,
                     sessionKey: target.sessionKey,
                     reason: "metadata",
-                    scope: "session-entry",
+                    scope: "runtime",
                   }),
                 )
             : undefined,
@@ -110,13 +111,19 @@ export function withAdmittedCliCandidate(
             abortSignal: params.admission?.abortSignal,
           });
         },
-        persistStoppedFirstSession: ({ binding, expectedSession, sessionStore }) =>
+        persistStoppedFirstSession: ({
+          binding,
+          replacesInvalidatedSessionId,
+          expectedSession,
+          sessionStore,
+        }) =>
           persistStoppedFirstCliSessionInStore({
             agentId: params.claim.agentId,
             provider: params.provider,
             sessionKey: target?.sessionKey,
             storePath: target?.storePath,
             binding,
+            replacesInvalidatedSessionId,
             expectedSession,
             sessionStore,
             assertSettlementCurrent,

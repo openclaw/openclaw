@@ -8,12 +8,12 @@ import { setRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-sna
 import { patchSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { openOpenClawAgentDatabase } from "openclaw/plugin-sdk/sqlite-runtime";
 import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
-import { configureMemoryCoreDreamingStateForTests } from "./test-helpers.js";
+import { configureMemoryCoreStateForTests } from "./test-helpers.js";
 
 export async function createMemoryForgetFixture(prefix = "openclaw-memory-forget-") {
   const state = await createOpenClawTestState({ prefix, layout: "state-only" });
   const { stateDir, workspaceDir } = state;
-  await configureMemoryCoreDreamingStateForTests();
+  await configureMemoryCoreStateForTests();
   const cfg: OpenClawConfig = {
     agents: { defaults: { workspace: workspaceDir }, entries: { main: {} } },
   };

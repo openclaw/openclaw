@@ -10,6 +10,7 @@ import {
 } from "../../infra/kysely-sync.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import { sqlPublicationAnchor } from "../../infra/sql-connection.js";
+import { stageSqliteTransactionState } from "../../infra/sqlite-post-commit.js";
 import { hasUncommittedSqliteWrites } from "../../infra/sqlite-schema-facts.js";
 import {
   iterateUnindexedActiveTranscriptNavigation,
@@ -29,6 +30,7 @@ import {
   selectMessageRows,
   selectMessagePayload,
   selectMessageMetadata,
+  selectMessageMetadataWithBoundedPayload,
   type MessageRangeSelection,
   parseActiveTranscriptMessageRow,
   selectBoundedMessagePayload,
@@ -204,6 +206,31 @@ export function readUnindexedHistoryControls(
   return rows;
 }
 
+function readLatestIndexedBoundary(
+  projection: CurrentTranscriptProjection,
+  boundary: "reset" | "compaction" | "usage",
+  beforeRawSeq?: number,
+) {
+  // Paging uses raw sequence fences. Usage instead covers both kinds of
+  // controls and follows the order in which the selected branch sees them.
+  const usage = boundary === "usage";
+  return executeSqliteQueryTakeFirstSync(
+    projection.database.db,
+    selectActiveTranscriptIdentityRows(projection.database)
+      .select([
+        "active.active_position",
+        "identity.event_id",
+        "identity.event_type",
+        "identity.seq",
+      ])
+      .where("identity.session_id", "=", projection.resolved.sessionId)
+      .where("identity.event_type", "in", usage ? ["reset", "compaction"] : [boundary])
+      .$if(beforeRawSeq !== undefined, (query) => query.where("identity.seq", "<", beforeRawSeq!))
+      .orderBy(usage ? "active.active_position" : "identity.seq", "desc")
+      .limit(1),
+  );
+}
+
 function readLatestActiveBoundaryMetadataByType(
   projection: CurrentTranscriptProjection,
   eventType: "compaction" | "reset",
@@ -215,23 +242,7 @@ function readLatestActiveBoundaryMetadataByType(
     preparedReset !== undefined &&
     (!preparedReset || beforeRawSeq === undefined || preparedReset.seq < beforeRawSeq)
       ? (preparedReset ?? undefined)
-      : executeSqliteQueryTakeFirstSync(
-          projection.database.db,
-          selectActiveTranscriptIdentityRows(projection.database)
-            .select([
-              "active.active_position",
-              "identity.event_id",
-              "identity.event_type",
-              "identity.seq",
-            ])
-            .where("active.session_id", "=", projection.resolved.sessionId)
-            .where("identity.event_type", "=", eventType)
-            .$if(beforeRawSeq !== undefined, (query) =>
-              query.where("identity.seq", "<", beforeRawSeq!),
-            )
-            .orderBy("identity.seq", "desc")
-            .limit(1),
-        );
+      : readLatestIndexedBoundary(projection, eventType, beforeRawSeq);
   let unindexed: UnindexedActiveTranscriptNavigation | undefined;
   for (const row of readUnindexedHistoryControls(projection, beforeRawSeq)) {
     if (
@@ -270,6 +281,18 @@ export function readLatestActiveBoundaryMetadata(
   }
   const compaction = readLatestActiveBoundaryMetadataByType(projection, "compaction", beforeRawSeq);
   return reset && (!compaction || reset.seq > compaction.seq) ? reset : compaction;
+}
+
+// Usage resets on the active branch. A side branch may be written before its
+// parent, so neither raw sequence numbers nor the latest indexed reset suffice.
+export function readLatestUsageBoundaryPosition(projection: CurrentTranscriptProjection) {
+  const indexed = readLatestIndexedBoundary(projection, "usage");
+  const unindexed = readUnindexedHistoryControls(projection).findLast((row) =>
+    isWindowBoundary(row.event.type, "context"),
+  );
+  return unindexed && (!indexed || unindexed.active_position > indexed.active_position)
+    ? unindexed.active_position
+    : indexed?.active_position;
 }
 
 function readBoundaryWindowFacts(
@@ -424,31 +447,45 @@ export function resolveTranscriptBoundaryWindow(
   scope: BoundaryWindowScope = "history",
   beforeRawSeq?: number,
 ): ResetMessageWindow | null {
-  if (beforeRawSeq !== undefined || hasUncommittedSqliteWrites(projection.database.db)) {
+  if (beforeRawSeq !== undefined) {
     return findLatestResetMessageWindow(projection, scope, beforeRawSeq);
   }
+  const uncommitted = hasUncommittedSqliteWrites(projection.database.db);
   const key = `${projection.database.path}\0${projection.resolved.sessionId}\0${scope}`;
   const cached = resetMessageWindowCache.get(key);
   const generation = projection.generation;
   if (cached?.database === projection.database.db && "window" in cached) {
-    if (cached.generation === generation && cached.indexedSeq === projection.state.indexedSeq) {
+    if (
+      !uncommitted &&
+      cached.generation === generation &&
+      cached.indexedSeq === projection.state.indexedSeq
+    ) {
       return cached.window;
     }
     if (cached.generation === generation && cached.window) {
       const latestBoundary = readLatestActiveBoundaryMetadata(projection, scope);
       if (latestBoundary?.seq === cached.window.boundarySeq) {
-        cacheResetMessageWindow(key, { ...cached, indexedSeq: projection.state.indexedSeq });
+        if (!uncommitted) {
+          cacheResetMessageWindow(key, { ...cached, indexedSeq: projection.state.indexedSeq });
+        }
         return cached.window;
       }
     }
   }
   const window = findLatestResetMessageWindow(projection, scope);
-  cacheResetMessageWindow(key, {
+  const entry = {
     database: projection.database.db,
     generation,
     indexedSeq: projection.state.indexedSeq,
     window,
-  });
+  };
+  if (!uncommitted) {
+    cacheResetMessageWindow(key, entry);
+  } else {
+    stageSqliteTransactionState(projection.database.db, {
+      commit: () => cacheResetMessageWindow(key, entry),
+    });
+  }
   return window;
 }
 
@@ -597,6 +634,7 @@ export function* iterateVisibleMessageMetadata(
   endExclusive: number,
   direction: "asc" | "desc" = "asc",
 ): IterableIterator<{
+  active_position: number;
   event_seq: number;
   message_position: number;
   serialized_bytes: number;
@@ -623,6 +661,7 @@ export function* iterateVisibleMessageMetadata(
           });
     for (const row of rows) {
       yield {
+        active_position: row.active_position,
         event_seq: row.event_seq,
         message_position: row.message_position,
         serialized_bytes: row.serialized_bytes,
@@ -630,6 +669,58 @@ export function* iterateVisibleMessageMetadata(
       };
     }
   }
+}
+
+export function* iterateBoundedVisibleMessageMetadata(
+  projection: CurrentTranscriptProjection,
+  start: number,
+  endExclusive: number,
+  maxBytes: number,
+) {
+  const { database, resolved } = projection;
+  const maxRowBytes = Math.floor(maxBytes / (endExclusive - start));
+  for (const range of selectVisibleMessageRanges(projection, start, endExclusive)) {
+    const rows =
+      "positions" in range
+        ? iterateSqliteQuerySync(
+            database.db,
+            selectMessageMetadataWithBoundedPayload(
+              selectMessageRows(database, resolved.sessionId, range),
+              maxRowBytes,
+            ),
+          )
+        : getMessageRangeReaders(database).boundedMetadata({
+            sessionId: resolved.sessionId,
+            start: range.start,
+            endExclusive: range.endExclusive,
+            maxBytes: maxRowBytes,
+          });
+    for (const row of rows) {
+      yield { ...row, needsPayload: row.serialized_bytes > maxRowBytes };
+    }
+  }
+}
+
+export function readCachedVisibleTranscriptStats(
+  database: CurrentTranscriptProjection["database"],
+  sessionId: string,
+  version: CurrentTranscriptProjection["version"],
+): SessionTranscriptContextStats | undefined {
+  if (hasUncommittedSqliteWrites(database.db)) {
+    return undefined;
+  }
+  const cached = resetMessageWindowCache.get(`${database.path}\0${sessionId}\0context`);
+  const stats = cached && "window" in cached ? cached.stats : undefined;
+  if (
+    cached?.database === database.db &&
+    stats &&
+    stats.version.generation === version.generation &&
+    stats.version.rawSeq === version.rawSeq &&
+    stats.version.updatedAt === version.updatedAt
+  ) {
+    return stats.value;
+  }
+  return undefined;
 }
 
 export function readVisibleTranscriptStats(
@@ -642,58 +733,110 @@ export function readVisibleTranscriptStats(
     const { eventCount, sizeBytes } = projection.contextMetadata;
     return { eventCount, sizeBytes, boundaryActivePosition: -1 };
   }
-  const key = `${projection.database.path}\0${projection.resolved.sessionId}\0context`;
-  const cacheable = !hasUncommittedSqliteWrites(projection.database.db);
-  const cached = cacheable ? resetMessageWindowCache.get(key) : undefined;
-  const stats = cached && "window" in cached ? cached.stats : undefined;
-  if (
-    cached?.database === projection.database.db &&
-    stats &&
-    stats.version.generation === projection.version.generation &&
-    stats.version.rawSeq === projection.version.rawSeq &&
-    stats.version.updatedAt === projection.version.updatedAt
-  ) {
-    return stats.value;
+  const cached = readCachedVisibleTranscriptStats(
+    projection.database,
+    projection.resolved.sessionId,
+    projection.version,
+  );
+  if (cached) {
+    return cached;
   }
   const window = findLatestResetMessageWindow(projection, "context");
-  const metadata = selectActiveTranscriptMetadataRows(projection.database)
-    .where("active.session_id", "=", projection.resolved.sessionId)
-    .where("active.context_eligible", "=", 1)
-    .where((eb) =>
-      eb.not(
-        eb.exists(
-          eb
-            .selectFrom("transcript_events as event")
-            .select("event.seq")
-            .whereRef("event.session_id", "=", "active.session_id")
-            .whereRef("event.seq", "=", "active.event_seq")
-            .where(
-              transcriptPredicateSql(projection.database.db, "navigation_type", "event"),
-              "=",
-              "custom",
+  const kysely = getActiveTranscriptKysely(projection.database);
+  const aggregateStats = (useIdentityIndex: boolean) =>
+    kysely
+      .selectFrom(
+        selectActiveTranscriptMetadataRows(projection.database)
+          .where("active.session_id", "=", projection.resolved.sessionId)
+          .where("active.context_eligible", "=", 1)
+          .where((eb) =>
+            eb.not(
+              eb.exists(
+                useIdentityIndex
+                  ? eb
+                      .selectFrom("transcript_event_identities as identity")
+                      .select("identity.seq")
+                      .whereRef("identity.session_id", "=", "active.session_id")
+                      .where("identity.event_type", "=", "custom")
+                      .whereRef("identity.seq", "=", "active.event_seq")
+                  : eb
+                      .selectFrom("transcript_events as event")
+                      .select("event.seq")
+                      .whereRef("event.session_id", "=", "active.session_id")
+                      .whereRef("event.seq", "=", "active.event_seq")
+                      .where(
+                        transcriptPredicateSql(projection.database.db, "navigation_type", "event"),
+                        "=",
+                        "custom",
+                      ),
+              ),
             ),
-        ),
-      ),
-    )
-    .$if(window !== null, (query) =>
-      query.where("active.active_position", ">", window!.boundaryActivePosition),
-    );
-  const row = executeSqliteQueryTakeFirstSync(
-    projection.database.db,
-    getActiveTranscriptKysely(projection.database)
-      .selectFrom(metadata.as("metadata"))
+          )
+          .$if(window !== null, (query) =>
+            query.where("active.active_position", ">", window!.boundaryActivePosition),
+          )
+          .as("metadata"),
+      )
       .select((eb) => [
         eb.fn.countAll<number>().as("event_count"),
         /* kysely-allow-raw: exact serialized facts already include each JSONL separator. */
         sql<number>`CAST(COALESCE(SUM(metadata.serialized_bytes), 0) AS BIGINT)`.as("size_bytes"),
-      ]),
+        eb.fn.min<number | null>("metadata.event_seq").as("min_seq"),
+        eb.fn.max<number | null>("metadata.event_seq").as("max_seq"),
+      ]);
+  const indexed = executeSqliteQueryTakeFirstSync(
+    projection.database.db,
+    kysely.selectFrom(aggregateStats(true).as("stats")).select((eb) => {
+      const withinIdentitySpan = eb(
+        eb(eb("stats.max_seq", "-", eb.ref("stats.min_seq")), "+", 1),
+        "<=",
+        eb(eb.val(8), "*", eb.ref("stats.event_count")),
+      );
+      const identitiesInSpan = () =>
+        eb
+          .selectFrom("transcript_event_identities")
+          .where("session_id", "=", projection.resolved.sessionId)
+          .whereRef("seq", ">=", "stats.min_seq")
+          .whereRef("seq", "<=", "stats.max_seq");
+      return [
+        "stats.event_count",
+        "stats.size_bytes",
+        "stats.min_seq",
+        "stats.max_seq",
+        eb
+          .case()
+          .when(withinIdentitySpan)
+          .then(identitiesInSpan().select((ib) => ib.fn.countAll<number>().as("cnt")))
+          .else(-1)
+          .end()
+          .as("ident_count"),
+        eb
+          .case()
+          .when(withinIdentitySpan)
+          .then(eb.exists(identitiesInSpan().select("seq").where("event_type", "is", null)))
+          .else(eb.lit(true))
+          .end()
+          .as("has_null_type"),
+      ];
+    }),
   );
+  const identitiesComplete =
+    indexed != null &&
+    (indexed.event_count === 0 ||
+      (indexed.min_seq != null &&
+        indexed.max_seq != null &&
+        (indexed.ident_count ?? 0) === indexed.max_seq - indexed.min_seq + 1 &&
+        !indexed.has_null_type));
+  const row = identitiesComplete
+    ? indexed
+    : executeSqliteQueryTakeFirstSync(projection.database.db, aggregateStats(false));
   const result = Object.freeze({
     eventCount: (row?.event_count ?? 0) + (window?.contextPrefixEventCount ?? 0),
     sizeBytes: (row?.size_bytes ?? 0) + (window?.contextPrefixSizeBytes ?? 0),
     boundaryActivePosition: window?.boundaryActivePosition ?? -1,
   });
-  if (cacheable) {
+  if (!hasUncommittedSqliteWrites(projection.database.db)) {
+    const key = `${projection.database.path}\0${projection.resolved.sessionId}\0context`;
     cacheResetMessageWindow(key, {
       database: projection.database.db,
       generation: projection.generation,

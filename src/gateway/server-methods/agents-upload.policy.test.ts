@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { registerAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import * as workspaceOwner from "../../agents/workspace.js";
 import * as configBackup from "../../config/backup-rotation.js";
@@ -116,22 +116,18 @@ it.each([
   { method: "agents.update", stage: "remote-read" },
   { method: "agents.update", stage: "remote-write" },
 ] as const)("$method: upload revocation at $stage", async ({ method, stage }) => {
-  const entered = createDeferred();
-  const resume = createDeferred();
-  const pause = async () => {
-    entered.resolve();
-    await resume.promise;
-  };
+  const gate = createEnteredGate();
+
   const pauseBefore =
     <A extends unknown[], R>(action: (...args: A) => Promise<R>) =>
     async (...args: A) => {
-      await pause();
+      await gate.wait();
       return await action(...args);
     };
   let release: (() => void) | undefined;
   const writeFile = vi.fn(async (params: { data: string | Uint8Array }) => {
     await fs.writeFile(identityPath, params.data);
-    await pause();
+    await gate.wait();
   });
   if (stage === "identity-write") {
     const realRoot = fsSafe.root;
@@ -164,7 +160,7 @@ it.each([
   const originalConfig = await readConfig();
   const pending = call(method);
   try {
-    await awaitGateBeforeSettlement(entered.promise, pending, `handler did not reach ${stage}`);
+    await gate.waitForEntry(pending, `handler did not reach ${stage}`);
     const accepted = stage === "config" || stage === "remote-write";
     const admittedIdentity = await readIdentity();
     if (accepted) {
@@ -173,7 +169,7 @@ it.each([
       expect(admittedIdentity).toBe(originalIdentity);
     }
     disableUploads();
-    resume.resolve();
+    gate.release();
     const respond = await pending;
     if (accepted) {
       expectSuccess(respond, method === "agents.update" ? updated : expect.anything());
@@ -188,7 +184,7 @@ it.each([
       }
     }
   } finally {
-    resume.resolve();
+    gate.release();
     await pending;
     release?.();
   }

@@ -28,7 +28,10 @@ export function normalizeAttachments(
   media: Parameters<typeof normalizeMediaFacts>[0],
 ): MediaAttachment[] {
   return normalizeMediaFacts(media)
-    .map((fact, index) => {
+    .flatMap((fact, index) => {
+      if (fact.nativeAudio && resolveMediaFactKind(fact) === "audio") {
+        return [];
+      }
       const attachment: MediaAttachment = {
         path: fact.path,
         url: fact.url,

@@ -164,12 +164,12 @@ it("does not reformat unchanged rows on refresh and still presents changed meeti
     1,
   );
   expect(row?.querySelector("time")?.textContent).toBe(
-    new Date(meetingEntry.startedAt).toLocaleTimeString(undefined, {
+    new Date(meetingEntry.startedAt).toLocaleTimeString("en", {
       hour: "2-digit",
       minute: "2-digit",
     }),
   );
-  expect(date).toHaveBeenCalled();
+  expect(date).toHaveBeenCalledTimes(1);
   expect(time).toHaveBeenCalledTimes(3);
   date.mockClear();
   time.mockClear();
@@ -196,7 +196,7 @@ it("does not reformat unchanged rows on refresh and still presents changed meeti
   expect(date).toHaveBeenCalled();
   expect(time).toHaveBeenCalledTimes(1);
   expect(page.querySelector(".meetings-day h2")?.textContent).toBe(
-    new Date(sessions[0]!.startedAt).toLocaleDateString(undefined, {
+    new Date(sessions[0]!.startedAt).toLocaleDateString("en", {
       year: "numeric",
       month: "long",
       day: "numeric",

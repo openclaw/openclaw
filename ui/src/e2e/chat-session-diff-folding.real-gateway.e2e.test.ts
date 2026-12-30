@@ -16,7 +16,7 @@ import {
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { enterControlUiSession } from "../test-helpers/control-ui-session-entry.ts";
-import { connectChatGateway } from "./chat-real-gateway.test-support.ts";
+import { createChatGatewayFixture } from "./chat-real-gateway.test-support.ts";
 import {
   activateChatHeaderPanelAction,
   focusChatSidePanel,
@@ -39,7 +39,7 @@ const after = before.map((line) =>
   line.replace('"before"', '"after"').replace("label + count", "label + count * 2"),
 );
 let instance: OpenClawTestInstance;
-let client: Awaited<ReturnType<typeof connectChatGateway>> | undefined;
+const { resources, getClient } = createChatGatewayFixture(() => instance);
 let workspace: string;
 let longBefore: string[], longAfter: string[];
 
@@ -68,14 +68,7 @@ async function expectLines(file: Locator, selector: string, lines: (string | und
 const suite = createControlUiE2eSuite({
   name: "manual code folding through a real Gateway",
   startServerBeforeBrowser: true,
-  resources: {
-    async run(signal) {
-      client = await connectChatGateway(instance, signal);
-    },
-    async close() {
-      await client?.stopAndWait();
-    },
-  },
+  resources,
   async startServer() {
     const provider = await reserveTestPortListener({
       offsets: [0],
@@ -169,10 +162,7 @@ const suite = createControlUiE2eSuite({
 
 suite.define(() => {
   it("folds actual sessions.diff source without concealing edits in expanded files", async () => {
-    const gateway = client;
-    if (!gateway) {
-      throw new Error("Gateway fixture client is not connected");
-    }
+    const gateway = getClient();
     const created = await gateway.request("sessions.create", {
       agentId: "main",
       key,
@@ -208,7 +198,7 @@ suite.define(() => {
       async ({ page }) => {
         await page.addInitScript(() => {
           localStorage.setItem(
-            "openclaw:control-ui:community-invite:v2",
+            "openclaw:control-ui:community-invite:v3",
             JSON.stringify({ dismissedAtMs: 1770000000000 }),
           );
           localStorage.setItem(
