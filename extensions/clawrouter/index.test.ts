@@ -157,7 +157,7 @@ describe("ClawRouter plugin", () => {
     const spend = (reason: string) => ({
       status: 429,
       code: "429",
-      errorMessage: `429 ${JSON.stringify({ error: { details: { error_code: reason } } })}`,
+      errorMessage: `429 ${JSON.stringify({ error: { details: { error_code: reason } } })}; Retry-After: 7 seconds`,
     });
     expect(classify(spend("enforced_spend_limit_reached"))).toBe("route_unavailable");
     expect(

@@ -74,7 +74,10 @@ function isUpstreamSpendDenial(code: string | undefined, message: string): boole
     return UPSTREAM_SPEND_CODES.has(code);
   }
   try {
-    const body = readRecord(JSON.parse(message.replace(/^429(?:\s+|:\s*)/, "")));
+    const envelope = message
+      .replace(/^429(?:\s+|:\s*)/, "")
+      .replace(/; Retry-After: (?:\d+(?:\.\d+)?|Infinity) seconds$/, "");
+    const body = readRecord(JSON.parse(envelope));
     const error = readRecord(body?.error);
     if (typeof error?.code === "string") {
       return UPSTREAM_SPEND_CODES.has(error.code);
