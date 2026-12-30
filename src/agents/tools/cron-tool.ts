@@ -596,8 +596,8 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
                 return jsonResult({
                   created: false,
                   updated: false,
-                  existing: { ownedByCaller: declaredElsewhere.ownedByCaller },
-                  message: declaredElsewhere.message,
+                  changed: false,
+                  existing: declaredElsewhere,
                 });
               }
               return mutationResult(added);

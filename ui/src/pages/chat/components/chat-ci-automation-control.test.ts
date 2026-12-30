@@ -295,7 +295,7 @@ describe("CI automation popup scope", () => {
     h.writes["cron.add"] = () => {
       h.jobs = [job("first")];
       return Promise.reject(
-        Object.assign(new Error("This automation is already set up in this conversation."), {
+        Object.assign(new Error("cron declarationKey already exists in this conversation"), {
           details: {
             code: "cron_declaration_exists",
             ownedByCaller: false,

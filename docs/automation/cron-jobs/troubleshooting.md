@@ -28,16 +28,16 @@ In a channel or group, use the account linked to your OpenClaw profile.
 If a tool policy disables automations in that chat, use **Edit** on the
 **Automations** page. If the job is not yours, ask its owner or creator.
 
-### "This automation is already set up in this conversation"
+### Asking for an automation the conversation already has
 
-The conversation already has that automation, and it can't be changed from this
-chat. Nothing was changed or copied. If you run it, for example one you turned on
-from the CI panel, change it on **Automations**. Otherwise, ask its owner or an
-administrator.
+If the conversation already has that automation and it can't be changed from
+this chat, nothing is changed or copied, and the agent tells you it already
+exists. If you run it, ask the agent to change it, or use **Automations**.
+Otherwise, ask its owner or an administrator.
 
-Gateway API callers that send `cron.add` with a `declarationKey` get this as an
-`INVALID_REQUEST` error whose `details.code` is `"cron_declaration_exists"`, with
-`details.ownedByCaller`. Treat it as already set up and don't retry.
+Gateway API callers that send `cron.add` with a `declarationKey` get an
+`INVALID_REQUEST` error whose `details.code` is `"cron_declaration_exists"`,
+with `details.ownedByCaller`. Treat it as already set up and don't retry.
 
 ### Command ladder
 

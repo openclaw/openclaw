@@ -437,8 +437,8 @@ it("edits the requester’s personal automations from any conversation without b
     expect(bobSave).toMatchObject({
       created: false,
       updated: false,
-      existing: { ownedByCaller: false },
-      message: expect.stringContaining("already set up in this conversation"),
+      changed: false,
+      existing: { inThisConversation: true, ownedByCaller: false },
     });
     expect(bobSave).not.toHaveProperty("job");
 
@@ -554,8 +554,12 @@ it("edits the requester’s personal automations from any conversation without b
       expect(aliceSave).toMatchObject({
         created: false,
         updated: false,
-        existing: { ownedByCaller: true },
-        message: expect.stringContaining("you run it"),
+        changed: false,
+        existing: {
+          inThisConversation: true,
+          ownedByCaller: true,
+          job: { id: autoFix[0]!.id, enabled: true, hasTrigger: false, promptLength: 6 },
+        },
       });
       expect(aliceSave).not.toHaveProperty("job");
     },
@@ -767,9 +771,8 @@ it("edits the requester’s personal automations from any conversation without b
   expect(personalSave).toEqual({
     created: false,
     updated: false,
-    existing: { ownedByCaller: false },
-    message:
-      "This automation is already set up in this conversation, so nothing was changed. To change it, ask its owner or an administrator.",
+    changed: false,
+    existing: { inThisConversation: true, ownedByCaller: false },
   });
   expect(
     (await fixture.read()).filter((job) => job.declarationKey === taskDeclaration.declarationKey),

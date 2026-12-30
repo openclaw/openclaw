@@ -212,11 +212,9 @@ it("asks for both IDs when a position alone would not bind a slot", async () => 
 it("releases a planned slot when the conversation already has the declaration", async () => {
   const tool = createTestCronTool({ requireCreationPlan: true });
   await tool.execute("plan", { action: "plan", names: [brief.name] });
-  const message =
-    "This automation is already set up in this conversation, so nothing was changed. To change it, ask its owner or an administrator.";
   const refusal = new GatewayClientRequestError({
     code: "INVALID_REQUEST",
-    message,
+    message: "cron declarationKey already exists in this conversation; nothing was changed",
     details: { code: "cron_declaration_exists", ownedByCaller: false, mutationAccepted: false },
   });
   retainGatewayResponsePayload(refusal, undefined);
@@ -225,8 +223,8 @@ it("releases a planned slot when the conversation already has the declaration", 
   expect((await tool.execute("taken", { action: "add", position: 1, job })).details).toEqual({
     created: false,
     updated: false,
-    existing: { ownedByCaller: false },
-    message,
+    changed: false,
+    existing: { inThisConversation: true, ownedByCaller: false },
   });
   callGatewayMock.mockResolvedValueOnce({ ...brief, enabled: true, id: "corrected" });
   expect(

@@ -105,9 +105,8 @@ export async function setCiAutomationEnabled(
         ciAutomationJobSpec(target, option),
       );
     } catch (error) {
-      const existing = readCronDeclarationExists(error);
-      if (existing) {
-        return { warning: existing.message };
+      if (readCronDeclarationExists(error)) {
+        return {};
       }
       throw error;
     }

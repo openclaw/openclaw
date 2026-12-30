@@ -486,7 +486,8 @@ async function checkContracts(action: "list" | "runs", input: Parameters<typeof 
   }
   if ("existing" in added) {
     const ownedByCaller: boolean = added.existing.ownedByCaller;
-    const message: string = added.message;
+    const changed: false = added.changed;
+    const inThisConversation: true = added.existing.inThisConversation;
     return;
   }
   const addedJob = "job" in added ? added.job : added;

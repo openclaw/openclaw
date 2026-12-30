@@ -198,8 +198,21 @@ const CronAddToolOutputSchema = Type.Union([
   closedObject({
     created: Type.Literal(false),
     updated: Type.Literal(false),
-    existing: closedObject({ ownedByCaller: Type.Boolean() }),
-    message: Type.String(),
+    changed: Type.Literal(false),
+    existing: closedObject({
+      inThisConversation: Type.Literal(true),
+      ownedByCaller: Type.Boolean(),
+      job: Type.Optional(
+        closedObject({
+          id: Type.String(),
+          name: Type.String(),
+          enabled: Type.Boolean(),
+          hasTrigger: Type.Boolean(),
+          promptPreview: Type.Optional(Type.String()),
+          promptLength: Type.Optional(Type.Number()),
+        }),
+      ),
+    }),
     streamExecutionApproval,
     automationCreation,
   }),

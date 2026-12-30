@@ -133,7 +133,7 @@ it("readmits persisted participant work after restart without substituting the c
           { signal },
         );
       await expect(declare()).rejects.toMatchObject({
-        message: expect.stringContaining("already set up in this conversation"),
+        message: expect.stringContaining("cron declarationKey already exists in this conversation"),
         details: { code: "cron_declaration_exists", ownedByCaller: false, mutationAccepted: false },
       });
       expect((await loadCronJobsStore()).jobs).toEqual([job]);

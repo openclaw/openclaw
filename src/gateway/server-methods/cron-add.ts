@@ -415,20 +415,38 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
     creatorOptions.disposeOperatorSource?.();
   }
   if ("declaredElsewhere" in result && result.declaredElsewhere) {
-    const ownedByCaller = isOwnCronJob(result.job, creatorProfileId);
+    const existing = result.job;
+    const ownedByCaller = isOwnCronJob(existing, creatorProfileId);
+    const prompt =
+      existing.payload.kind === "agentTurn"
+        ? existing.payload.message
+        : existing.payload.kind === "systemEvent"
+          ? existing.payload.text
+          : undefined;
     respond(
       false,
       undefined,
       errorShape(
         ErrorCodes.INVALID_REQUEST,
-        ownedByCaller
-          ? "This automation is already set up in this conversation, and you run it, so nothing was changed. To change it, open it on the Automations page."
-          : "This automation is already set up in this conversation, so nothing was changed. To change it, ask its owner or an administrator.",
+        "cron declarationKey already exists in this conversation; nothing was changed",
         {
           details: {
             code: CRON_DECLARATION_EXISTS_CODE,
             ownedByCaller,
             mutationAccepted: false,
+            ...(ownedByCaller
+              ? {
+                  job: {
+                    id: existing.id,
+                    name: existing.name,
+                    enabled: existing.enabled,
+                    hasTrigger: Boolean(existing.trigger),
+                    ...(prompt === undefined
+                      ? {}
+                      : { promptPreview: prompt.slice(0, 280), promptLength: prompt.length }),
+                  },
+                }
+              : {}),
           },
           retryable: false,
         },
