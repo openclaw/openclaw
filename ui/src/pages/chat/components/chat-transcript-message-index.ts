@@ -541,6 +541,18 @@ export function projectTranscriptIndex(
       if (chain.continuations.has(item.key) || streaming) {
         return { kind: "item", key, item, streaming };
       }
+      if (
+        expandedToolCards !== sharedExpansion &&
+        item.kind === "agent-run-frame" &&
+        !item.fragment &&
+        item.parts.some(
+          (part) =>
+            part.kind === "work-group" &&
+            expandedToolCards.get(part.key) !== sharedExpansion.get(part.key),
+        )
+      ) {
+        return { kind: "item", key, item };
+      }
       const revision = rowRevisions(item, [key, messageReactions], () => {
         const messages = groups.flatMap<unknown>((group) =>
           group.compaction
