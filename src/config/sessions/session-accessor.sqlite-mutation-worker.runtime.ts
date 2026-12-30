@@ -195,7 +195,7 @@ async function runColdMutationWorker(
       assertSourceCurrent,
       data.plan.kind === "cold-restore",
     );
-  const closeOptions = data.plan.kind === "cold-restore" ? undefined : { skipCheckpoint: true };
+  const closeOptions = { skipCheckpoint: true };
   try {
     try {
       if (data.plan.kind === "cold-restore") {
