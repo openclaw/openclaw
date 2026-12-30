@@ -135,18 +135,19 @@ export function resolveCurrentToolDeclarationSurface(
   };
 }
 
-function parseToolCallArguments(toolCall: ResponsesInputItem) {
+function parseToolCallArguments(toolCall: ResponsesInputItem): Record<string, unknown> | null {
+  if (toolCall.type === "custom_tool_call") {
+    return typeof toolCall.input === "string" ? { input: toolCall.input } : null;
+  }
   return typeof toolCall.arguments === "string" && toolCall.arguments
     ? parseJsonObjectBody(toolCall.arguments)
     : null;
 }
 
 function readGeneratedCodeModeExecSource(toolCall: ResponsesInputItem | undefined) {
-  if (toolCall?.type === "custom_tool_call" && typeof toolCall.input === "string") {
-    return toolCall.input;
-  }
-  const code = toolCall ? parseToolCallArguments(toolCall)?.code : undefined;
-  return typeof code === "string" ? code : undefined;
+  const args = toolCall && parseToolCallArguments(toolCall);
+  const source = toolCall?.type === "custom_tool_call" ? args?.input : args?.code;
+  return typeof source === "string" ? source : undefined;
 }
 
 function execSourceDigest(source: string, native: boolean) {
@@ -309,14 +310,37 @@ export function canCallScenarioTool(
   );
 }
 
+function scenarioToolDefinition(body: Record<string, unknown>, name: string) {
+  const declaration = [
+    ...(Array.isArray(body.tools) ? body.tools : []),
+    ...(Array.isArray(body.dynamicTools) ? body.dynamicTools : []),
+  ].find((tool) => findNamedToolDefinition(tool, name));
+  const definition = findNamedToolDefinition(declaration, name);
+  const namespace =
+    declaration &&
+    typeof declaration === "object" &&
+    declaration.type === "namespace" &&
+    typeof declaration.name === "string"
+      ? declaration.name
+      : undefined;
+  return { definition, namespace };
+}
+
+function toolNamespace(value: unknown) {
+  return value === "" || value === "functions" ? undefined : value;
+}
+
 function readScenarioCompletedTool(call: ResponsesInputItem | undefined) {
   if (typeof call?.name !== "string") {
     return undefined;
   }
-  if (call.name === "exec") {
+  const args = parseToolCallArguments(call);
+  if (
+    call.name === "exec" &&
+    (call.type === "custom_tool_call" || typeof args?.code === "string")
+  ) {
     return decodeCodeModeTarget(readGeneratedCodeModeExecSource(call));
   }
-  const args = parseToolCallArguments(call);
   if (call.name === "dispatch_action") {
     return typeof args?.id === "string"
       ? { name: args.id, args: isRecord(args.args) ? args.args : undefined }
@@ -413,7 +437,7 @@ export function replayCodeModeWait(
 function conflictsWithToolPlan(
   input: ResponsesInputItem[],
   plan: NonNullable<ReturnType<FindMockToolPlan>>,
-  recovering: boolean,
+  recovering: ResponsesInputItem | undefined,
   completedYields: Set<string>,
 ) {
   const calls = new Map(plan.waits?.map((wait) => [wait.plannedToolCallId, wait]));
@@ -429,6 +453,14 @@ function conflictsWithToolPlan(
         return false;
       }
       const key = prior.plannedToolCallId;
+      if (
+        recovering &&
+        key === plan.plannedToolCallId &&
+        ((call.type === "custom_tool_call_output") !== (recovering.type === "custom_tool_call") ||
+          (typeof call.name === "string" && call.name !== recovering.name))
+      ) {
+        return true;
+      }
       if (unseen?.has(key) || !matchesMockCall(id, key, prior.plannedToolItemId)) {
         return true;
       }
@@ -462,6 +494,14 @@ function conflictsWithToolPlan(
     if (!expected) {
       return false;
     }
+    if (
+      recovering &&
+      expected === plan &&
+      (call.type !== recovering.type ||
+        toolNamespace(call.namespace) !== toolNamespace(recovering.namespace))
+    ) {
+      return true;
+    }
     if (expected.plannedToolItemId && call.id && call.id !== expected.plannedToolItemId) {
       return true;
     }
@@ -488,7 +528,10 @@ function conflictsWithToolPlan(
     ) {
       return true;
     }
-    if (call.name === "exec") {
+    if (
+      call.name === "exec" &&
+      (expected.plannedWireToolName === "exec" || isGeneratedCodeModeExecCall(call))
+    ) {
       const source = readGeneratedCodeModeExecSource(call);
       const native = call.type === "custom_tool_call";
       if (!source || !target.args) {
@@ -683,7 +726,12 @@ export function readScenarioToolCompletion(
       completedToolName === "sessions_yield" ||
       (!plan && completedToolName && completedToolName !== "wait" && completedTool?.args) ||
       wait?.pending) &&
-    (rootCall.name === "exec" ? hasCodeModeControlOutput : rootCall.type === "function_call")
+    (rootCall.name === "exec" && readGeneratedCodeModeExecSource(rootCall) !== undefined
+      ? hasCodeModeControlOutput
+      : rootCall.type === "function_call" ||
+        (rootCall.type === "custom_tool_call" &&
+          completedToolName !== "write" &&
+          completedToolName !== "sessions_yield"))
       ? {
           plannedToolCallId: rootCallId,
           ...(typeof rootCall.id === "string" ? { plannedToolItemId: rootCall.id } : {}),
@@ -704,7 +752,14 @@ export function readScenarioToolCompletion(
     conflictsWithWaitTarget(wait, chain?.args) ||
     recovered === null ||
     (waitTarget && plan && rootCallId !== plan.plannedToolCallId) ||
-    (validationPlan && conflictsWithToolPlan(input, validationPlan, !plan, completedYields)),
+    (!plan &&
+      echoedPlan &&
+      typeof rootCall?.name === "string" &&
+      !hasCodeModeControlOutput &&
+      toolNamespace(rootCall.namespace) !==
+        toolNamespace(scenarioToolDefinition(toolDeclarationBody, rootCall.name).namespace)) ||
+    (validationPlan &&
+      conflictsWithToolPlan(input, validationPlan, plan ? undefined : rootCall, completedYields)),
   );
   const currentTaskReceipt = plan !== undefined && !plan.retired && !conflictingEcho;
   return {
@@ -908,18 +963,7 @@ export function buildScenarioToolCallEvents(
     hasToolDefinition(body, name) ||
     !hasCodeModeExecSurface(body)
   ) {
-    const declaration = [
-      ...(Array.isArray(body.tools) ? body.tools : []),
-      ...(Array.isArray(body.dynamicTools) ? body.dynamicTools : []),
-    ].find((tool) => findNamedToolDefinition(tool, name));
-    const definition = findNamedToolDefinition(declaration, name);
-    const namespace =
-      declaration &&
-      typeof declaration === "object" &&
-      declaration.type === "namespace" &&
-      typeof declaration.name === "string"
-        ? declaration.name
-        : undefined;
+    const { definition, namespace } = scenarioToolDefinition(body, name);
     if (definition?.type === "custom" && typeof args.input === "string") {
       return buildCustomToolCallEventsWithInput(name, args.input, namespace);
     }

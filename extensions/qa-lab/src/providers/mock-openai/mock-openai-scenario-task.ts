@@ -191,8 +191,6 @@ export function resolveActiveScenarioTask(
   for (const turn of history) {
     const { role, text } = turn;
     if (role === "assistant") {
-      // Messages and projected history can retain the mock's reply without
-      // phase or receipts. Tool preambles and progress text cannot finish a read.
       if (!retryUnexecutedCall && !("leadsToolCall" in turn && turn.leadsToolCall)) {
         answerCode ??= modelSwitchAnswer(turn);
         const phase = "phase" in turn ? turn.phase : undefined;
@@ -241,8 +239,6 @@ export function resolveActiveScenarioTask(
             : undefined;
         return {
           prompt: text,
-          // The alternate turn reads a newly seeded file. Repeating a code
-          // from before that request cannot complete the new read.
           readAnswered: previous?.length
             ? Boolean(answerCode && !previous.includes(answerCode))
             : readAnswered,

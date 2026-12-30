@@ -2040,6 +2040,9 @@ describe("qa mock openai server", () => {
     },
   );
 
+  const stalledResume =
+    "[System] Your previous turn was interrupted. Continue the user's request from the transcript and any newer message. Reconcile pending actions before retrying; do not repeat completed work. Finish and verify the remaining work, or explain the blocker.";
+
   it.each(["direct", "catalog", "mismatched", "contradictory"])(
     "reconciles a replacement tool-search result on stalled resume (%s)",
     async (mode) => {
@@ -2055,7 +2058,7 @@ describe("qa mock openai server", () => {
         ...(mode === "contradictory" ? [functionCall("ls", { path: "old" }, "listing")] : []),
         call,
         toolResult("listing", "synthetic-result.txt"),
-        "[System] Your previous turn was interrupted. Continue the user's request from the transcript and any newer message. Reconcile pending actions before retrying; do not repeat completed work. Finish and verify the remaining work, or explain the blocker.",
+        stalledResume,
       );
       const result = await respondOpenAi(server, input, {
         tools: [{ type: "function", name: "ls", parameters: { type: "object" } }],
@@ -2072,6 +2075,74 @@ describe("qa mock openai server", () => {
       }
     },
   );
+
+  it.each([
+    "custom",
+    "namespaced",
+    "empty",
+    "denied",
+    "exec",
+    "denied exec",
+    "altered",
+    "wrong kind",
+    "wrong namespace",
+    "conflicting",
+  ])("reconciles a replacement with the original wire call (%s)", async (mode) => {
+    const server = await startMockServer();
+    const custom = !mode.endsWith("exec");
+    const name = custom ? "apply_patch" : "exec";
+    const kind = mode.startsWith("denied") ? "failure" : "check";
+    const prompt = `tool search qa ${kind} target=${name}. Call ${name} exactly once and then summarize.`;
+    const tool = { type: custom ? "custom" : "function", name };
+    const tools =
+      mode === "namespaced" ? [{ type: "namespace", name: "workspace", tools: [tool] }] : [tool];
+    const call = outputItem(
+      await respondOpenAi(server, prompt, { tools, client_metadata: { session_id: "source" } }),
+    );
+    expect(call).toMatchObject(
+      custom
+        ? { type: "custom_tool_call", name, input: expect.any(String) }
+        : { type: "function_call", name, arguments: expect.any(String) },
+    );
+    if (mode === "namespaced") {
+      expect(call.namespace).toBe("workspace");
+    }
+    const target = { client_metadata: { session_id: "target" } };
+    const write = findToolCall(await respondOpenAi(server, compactionPrompt, target), "write");
+    const changed = { ...call, input: "another patch" };
+    const input = userInputs(
+      prompt,
+      ...(mode === "conflicting" ? [changed] : []),
+      mode === "altered"
+        ? changed
+        : mode === "wrong namespace"
+          ? { ...call, namespace: "other" }
+          : call,
+      {
+        type: custom && mode !== "wrong kind" ? "custom_tool_call_output" : "function_call_output",
+        call_id: callIdOf(call, name),
+        output: mode === "empty" ? "" : [textBlock("receipt-7")],
+      },
+      stalledResume,
+    );
+    const result = await respondOpenAi(server, input, { ...target, tools });
+    expectNoTool(result);
+    const late = toolResult(callIdOf(write, "write"), JSON.stringify(compactionWriteResult));
+    const marker = "Protocol note: replay unsafe after write.";
+    if (["altered", "wrong kind", "wrong namespace", "conflicting"].includes(mode)) {
+      expect(outputText(result)).toBe("");
+      expect(await openAiReply(server, [late], target)).toBe(marker);
+      return;
+    }
+    if (mode !== "empty") {
+      expect(outputText(result)).toContain("receipt-7");
+    }
+    for (const replay of [[late], userInputs(compactionPrompt, write, late)]) {
+      const after = await respondOpenAi(server, replay, target);
+      expectNoTool(after);
+      expect(outputText(after)).not.toBe(marker);
+    }
+  });
 
   it("advances the replacement ledger read to its next file", async () => {
     const server = await startMockServer();
