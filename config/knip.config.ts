@@ -308,6 +308,8 @@ const repositoryScriptEntries = [
   "scripts/docker-e2e.mts!",
   // Its inline Node bootstrap imports the shared watchdog by a shell-computed path.
   "scripts/lib/docker-e2e-container.sh!",
+  // test-install-sh-docker.sh imports this server through a shell-supplied file URL.
+  "scripts/lib/static-directory-server.mjs!",
   // Docker and package-install harnesses invoke this verifier by path.
   "scripts/docker/verify-fs-safe-native.mjs!",
   // Docker runtime-assets assembles package-declared bootstrap files through this CLI.
