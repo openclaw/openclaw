@@ -7,7 +7,10 @@ import {
   stripRelevantMemoriesTags,
 } from "./assistant-text-transforms.js";
 import { orderDeliveryStages } from "./delivery-stages.js";
-import { stripDowngradedToolCallText } from "./downgraded-tool-call-text.js";
+import {
+  stripDowngradedToolCallText,
+  stripToolCallArguments,
+} from "./downgraded-tool-call-text.js";
 import { visibleFinalText } from "./final-tags.js";
 import { stripDeliveryDirectives } from "./inline-reply-tags.js";
 import { stripModelSpecialTokens } from "./model-special-token-transform.js";
@@ -32,7 +35,7 @@ function deliveryStages(preserveUnclosed: boolean) {
     xml: (text) => stripTools(text, preserveUnclosed),
     legacy: stripLegacyBracketToolCallBlocks,
     plain: plainToolCallTransform,
-    downgraded: stripDowngradedToolCallText,
+    downgraded: preserveUnclosed ? stripToolCallArguments : stripDowngradedToolCallText,
   });
 }
 

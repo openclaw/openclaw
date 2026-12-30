@@ -1309,7 +1309,13 @@ it("keeps a signed chunk released before Stop interrupts text_delta", async () =
   expect(last?.content[0]).toMatchObject({ type: "text", text: expect.stringContaining(answer) });
 });
 
-it.each([
+it.each<{
+  text: string | string[];
+  recover: boolean;
+  delivered: string[];
+  enforce?: boolean;
+  followUp?: string;
+}>([
   { text: "<final>[[reply_to_current]]</final>", recover: true, delivered: [answer] },
   {
     text: "Checking again. <final>[[reply_to_current]]</final>",
@@ -1420,6 +1426,11 @@ it.each([
     recover: false,
     delivered: ["Counter B."],
   },
+  ...[
+    ["[Tool Result for ID lookup]\n<fi", "<final>Counter B.</final>"],
+    "<think>I saw [Tool Result for ID lookup] earlier.</think><final>Counter B.</final>",
+    ["<think>I saw", "[Tool Result for ID lookup] earlier.</think><final>Counter B.</final>"],
+  ].map((text) => ({ text, recover: false, delivered: ["Counter B."] })),
   {
     text: "<think>I considered <tool_call>{}</think><final>Counter B.</final>",
     recover: false,

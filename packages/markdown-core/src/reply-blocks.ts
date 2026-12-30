@@ -105,9 +105,10 @@ export function replyBlockSeparator(
 }
 
 export function assembleReplyBlocks(
-  blocks: readonly string[],
+  source: readonly string[],
   remainingFromLast?: () => string,
 ): readonly string[] {
+  const blocks = stripBlockToolResults(source);
   if (blocks.length < 2) {
     return blocks;
   }
@@ -150,7 +151,7 @@ export function assembleReplyBlocks(
       ? buildCodeSpanIndex(tag.text, code?.inlineState, code?.fenceState)
       : spans;
   }
-  return stripBlockToolResults(assembled ?? blocks);
+  return assembled ?? blocks;
 }
 
 export function joinReplyBlocks(

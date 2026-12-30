@@ -1,7 +1,10 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { consumeLineBreak, skipHorizontalWhitespace } from "../../tool-call-repair/src/grammar.js";
 import { isInsideMarkdownCodeRegion as isInsideCode } from "./markdown-code-regions.js";
-import { findMarkdownCodeRegions as findCodeRegions } from "./reasoning-tag-parser.js";
+import {
+  findMarkdownCodeRegions as findCodeRegions,
+  scanReasoningTags,
+} from "./reasoning-tag-parser.js";
 import { trimTextPreservingCode } from "./trim-code-text.js";
 
 function consumeJsonish(input: string, start: number): number | null {
@@ -142,11 +145,30 @@ function scanToolResults(text: string, regions?: ReturnType<typeof findCodeRegio
   );
 }
 
+export function stripToolCallArguments(text: string): string {
+  return scanDowngradedToolCalls(text).text;
+}
+
 export function stripBlockToolResults(blocks: readonly string[]): readonly string[] {
   if (!blocks.some((part) => /\[Tool Result for ID/i.test(part))) {
     return blocks;
   }
-  const regions = findCodeRegions(blocks.join("\n"));
+  const source = blocks.join("\n");
+  const regions = findCodeRegions(source);
+  let depth = 0;
+  let reasoningStart = 0;
+  for (const tag of scanReasoningTags(source).tags) {
+    if (tag.isSelfClosing || isInsideCode(tag.index, regions)) {
+      continue;
+    }
+    if (!tag.isClose) {
+      if (depth++ === 0) {
+        reasoningStart = tag.index;
+      }
+    } else if (depth > 0 && --depth === 0) {
+      regions.push({ start: reasoningStart, end: tag.index + tag.text.length, block: false });
+    }
+  }
   let offset = 0;
   return blocks.map((block) => {
     const start = offset;
