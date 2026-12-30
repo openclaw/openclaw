@@ -46,8 +46,11 @@ no Gateway restart is required.
 Do not retarget `accountId`, `appId`, `policyName`, or the OIDC account-ID mapping while grants exist: the
 durable records belong to that policy, and changing targets could leave the old
 policy granting access without expiry sweeps. Revoke grants before retargeting.
-Call `visitor_list` from an administrator or designated-owner session to check
-policy access and the current Gateway role associated with each invited target.
+Before inviting anyone, call `visitor_check` with `{}` from an administrator or
+designated-owner session. It checks the default guest role, Cloudflare policy,
+visitor cap, default duration, shared account seats, and sign-in address without
+writing a grant or changing Cloudflare. Use `visitor_list` to inspect individual
+invitations and their current Gateway roles.
 The first invite creates the named policy if it does not exist. GitHub invitations
 use the existing `gateway.auth.trustedProxy.cloudflareAccessOidc` provider and
 `githubAccountIdClaim` mapping. Configure that verified sign-in mapping first;
@@ -111,9 +114,21 @@ Guest admission or restore authority for unfinished work.
 
 | Tool             | Input                                                                        | Result                                                                                                                |
 | ---------------- | ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `visitor_check`  | `{}`                                                                         | Checks setup for new email and GitHub invitations without inviting anyone.                                            |
 | `visitor_invite` | Exactly one of `github` or `email`; optional `days` or `forever`, and `note` | Adds a grant or refreshes the same target's expiry, and returns copyable invitation text.                             |
 | `visitor_list`   | `{}`; optional `cursor` and `limit`                                          | Shows targets, verified GitHub identities, selection IDs, Gateway access, policy drift, and welcome-session progress. |
 | `visitor_revoke` | `profileId`, `grantId`, or `github`/`email`                                  | Removes a person's recorded grants or cancels a selected invitation.                                                  |
+
+The check reports `email` and `github` separately. `configured` means the guest role
+and policy checks passed and the visitor cap has room for a new target. GitHub
+also requires the account-ID mapping. A missing policy is normal before the first
+invite; an unreadable or incompatible policy blocks both paths and makes
+`usedVisitors` unknown. A full visitor cap does not prevent renewals.
+
+Check the separate seat warning and sign-in address before sharing an invitation.
+The tool does not test write permissions, a particular identity, or a sign-in.
+It reports the sandbox runtime as `unverified`: requiring a sandbox in the guest
+role does not prove the deployed backend can start one.
 
 Each tool also returns structured `details`, visible to Code Mode, with the same
 information as its text: invite returns `outcome`, either `email` or `githubAccountId`, `grantId`, optional `githubLogin`,
@@ -137,7 +152,7 @@ they are not a frozen snapshot, and a cursor never supplies authority. A single
 row that cannot fit the output budget reports an explicit metadata-inspection
 error rather than an empty page or an unusable continuation.
 
-Invite and list also return `accountSeats`: the fresh account-wide `capacity`,
+Check, invite, and list also return `accountSeats`: the fresh account-wide `capacity`,
 `occupied`, and `remaining` counts, `status` (`available`, `full`, or `unknown`),
 and `diagnostics`. Unavailable numbers are `null`, not zero.
 Recorded list rows include `grantId` when the invitation has a qualified lifetime,
@@ -240,7 +255,7 @@ are shared across applications, staff, other users, and Gateway devices; one sea
 can belong to both Access and Gateway. Sixty invitations under a cap of seventy
 do not imply room in a shared account whose seventy-five seats are occupied.
 
-Invite, renewal, and list read the current account's `teams.users_allowed`
+Check, invite, renewal, and list read the current account's `teams.users_allowed`
 allocation (`max_count`) and complete paginated `access/users` roster.
 The plugin counts distinct occupied `seat_uid` values using the Access/Gateway
 seat-membership flags, not user-record count, login dates, profiles, or visible
@@ -465,8 +480,8 @@ merge an external edit made between that read and write.
 
 ## Trust model and boundaries
 
-Only administrators and explicitly designated owners can invite, renew, list,
-or revoke visitors. Each tool requires the host's owner authorization and checks
+Only administrators and explicitly designated owners can check setup or invite,
+renew, list, or revoke visitors. Each tool requires the host's owner authorization and checks
 its live invocation authority after asynchronous work and before grant or provider
 effects. Grant writes carry the same manager assertion through SQLite transaction
 and commit admission. A queued renewal refused before commit preserves the previous
@@ -479,7 +494,7 @@ The plugin only manages the policy whose name exactly matches `policyName`. It
 does not modify or reorder any other policy, including the maintainer organization
 policy. A matching policy whose decision is not `allow` causes a clear refusal.
 Cloudflare mutations use app-scoped policy endpoints only: no identity-provider
-calls, account-seat writes, or application mutations. Invite and list also read
+calls, account-seat writes, or application mutations. Check, invite, and list also read
 account entitlements and users for aggregate seat diagnostics. Tokens are never logged or echoed, and fetch
 failures use generic diagnostics.
 Cloudflare JSON responses are limited to 16 MiB, including policy discovery and

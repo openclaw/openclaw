@@ -15,7 +15,7 @@ function registerVisitorPlugin(api: OpenClawPluginApi): void {
   if (api.registrationMode === "cli-metadata") {
     return;
   }
-  for (const name of ["visitor_invite", "visitor_revoke", "visitor_list"]) {
+  for (const name of ["visitor_invite", "visitor_revoke", "visitor_list", "visitor_check"]) {
     api.registerTool(
       {
         contextVersion: 2,
@@ -68,6 +68,7 @@ function registerVisitorPlugin(api: OpenClawPluginApi): void {
         return undefined;
       }
     },
+    readVisitorRole: () => resolveVisitorRole(api.runtime.config.current()),
     readSignInUrl: () => resolveVisitorSignInUrl(api.runtime.config.current()),
     errorText: (error) => visitorErrorText(error, config.apiToken),
   };

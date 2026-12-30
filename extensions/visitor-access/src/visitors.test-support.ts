@@ -200,8 +200,9 @@ export function visitorFixture(
   } = {},
 ) {
   const resolved = { ...visitorConfig, ...options.config };
-  const oidcProvider =
-    options.gatewayConfig?.gateway?.auth?.trustedProxy?.cloudflareAccessOidc ?? githubProvider;
+  const oidcProvider = options.gatewayConfig
+    ? options.gatewayConfig.gateway?.auth?.trustedProxy?.cloudflareAccessOidc
+    : githubProvider;
   const grants = new Map(
     options.grants?.map((grant) => [
       "email" in grant ? grant.email : `github:${grant.githubAccountId}`,

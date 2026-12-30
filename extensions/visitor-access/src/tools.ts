@@ -5,6 +5,7 @@ import { VisitorAccessError } from "./errors.js";
 import { VISITOR_NOTE_MAX_CHARS } from "./grant-record.js";
 import { visitorRuntimeStore, type VisitorRuntime } from "./runtime.js";
 import {
+  visitorCheckDetailsSchema,
   visitorInviteDetailsSchema,
   visitorListDetailsSchema,
   visitorRevokeDetailsSchema,
@@ -77,6 +78,9 @@ const VisitorListParameters = Type.Object(
 );
 const VisitorListOutputSchema = Type.Union([visitorListDetailsSchema, visitorToolErrorSchema]);
 
+const VisitorCheckParameters = Type.Object({}, { additionalProperties: false });
+const VisitorCheckOutputSchema = Type.Union([visitorCheckDetailsSchema, visitorToolErrorSchema]);
+
 export function createVisitorTools(context: OpenClawPluginToolContext<2>): AnyAgentTool[] {
   let runtime = visitorRuntimeStore.tryGetRuntime();
   const assertCurrent = () => {
@@ -120,6 +124,15 @@ export function createVisitorTools(context: OpenClawPluginToolContext<2>): AnyAg
       parameters: VisitorListParameters,
       outputSchema: VisitorListOutputSchema,
       run: ({ service }: VisitorRuntime, raw: unknown) => service.list(assertCurrent, raw),
+    },
+    {
+      name: "visitor_check",
+      label: "Check visitor setup",
+      description:
+        "Check setup for new email and GitHub invitations without creating a grant or changing Cloudflare. Reports the restricted guest role, policy, visitor cap, default duration, shared account seats, sign-in URL and unverified sandbox runtime. Requires administrator or designated-owner authority. Does not test a specific login or write permission.",
+      parameters: VisitorCheckParameters,
+      outputSchema: VisitorCheckOutputSchema,
+      run: (active: VisitorRuntime) => active.service.check(assertCurrent, active),
     },
   ];
   return definitions.map(({ name, label, description, parameters, outputSchema, run }) => ({

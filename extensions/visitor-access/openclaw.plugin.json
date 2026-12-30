@@ -10,7 +10,7 @@
     "onStartup": true
   },
   "contracts": {
-    "tools": ["visitor_invite", "visitor_revoke", "visitor_list"]
+    "tools": ["visitor_invite", "visitor_revoke", "visitor_list", "visitor_check"]
   },
   "uiHints": {
     "apiToken": {

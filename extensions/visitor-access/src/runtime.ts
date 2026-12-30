@@ -5,6 +5,7 @@ import type { VisitorAccessService } from "./visitors.js";
 export type VisitorRuntime = {
   service: VisitorAccessService;
   readInviter: () => Promise<VisitorInviter | undefined>;
+  readVisitorRole: () => string;
   readSignInUrl: () => string | undefined;
   errorText: (error: unknown) => string;
 };

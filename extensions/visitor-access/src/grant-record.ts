@@ -3,6 +3,13 @@ import { visitorTargetKey, type VisitorTarget } from "./cloudflare.js";
 
 export type VisitorInviter = { profileId: string; label?: string };
 
+export function knownVisitorKeys(
+  targets: readonly VisitorTarget[],
+  entries: readonly { key: string }[],
+) {
+  return new Set([...targets.map(visitorTargetKey), ...entries.map((entry) => entry.key)]);
+}
+
 export type VisitorInvitationContext = {
   invitedVia?: string;
   invitedBy?: VisitorInviter;
