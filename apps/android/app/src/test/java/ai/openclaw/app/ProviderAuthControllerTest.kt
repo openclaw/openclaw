@@ -1,5 +1,8 @@
 package ai.openclaw.app
 
+import ai.openclaw.app.gateway.ErrorShape
+import ai.openclaw.app.gateway.GatewayErrorDetails
+import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.gateway.GatewaySession
 import ai.openclaw.app.i18n.joinedNativeText
 import ai.openclaw.app.i18n.nativeText
@@ -209,6 +212,54 @@ class ProviderAuthControllerTest {
           .toString(),
       )
       assertTrue(fixture.changed)
+    }
+
+  @Test
+  fun expiredSignInCanStartAgainAndIgnoresTheOldBrowserReturn() =
+    runTest {
+      val fixture = Fixture(this)
+      val answers = mutableListOf<String>()
+      var expire = false
+      fixture.reply = { method, params ->
+        when (method) {
+          "models.authLogin" -> {
+            STEP
+          }
+
+          "wizard.next" -> {
+            if (expire) {
+              throw GatewayRequestRejected(ErrorShape("INVALID_REQUEST", "wizard not found", GatewayErrorDetails("WIZARD_NOT_FOUND", false, null)))
+            } else {
+              answers += params.toString()
+              """{"done":true,"status":"cancelled","error":"cancelled"}"""
+            }
+          }
+
+          else -> {
+            AUTH
+          }
+        }
+      }
+      fixture.controller.start("plugin/returned-choice")
+      runCurrent()
+      assertTrue("A restarted attempt reads its choices before asking for one", fixture.controller.state.value.signInActive)
+      expire = true
+      fixture.controller.answer()
+      runCurrent()
+      assertTrue(fixture.controller.state.value.expired)
+      assertFalse(fixture.controller.state.value.signInComplete)
+      assertNull(fixture.controller.state.value.errorText)
+      fixture.controller.answerAppRedirect("device", "http://127.0.0.1:1/oauth2callback?code=old")
+      runCurrent()
+      assertTrue(answers.isEmpty())
+
+      expire = false
+      fixture.controller.start("plugin/returned-choice")
+      runCurrent()
+      assertFalse(fixture.controller.state.value.expired)
+      fixture.controller.answer()
+      runCurrent()
+      assertTrue("A Gateway timeout ends as an unrequested cancellation", fixture.controller.state.value.expired)
     }
 
   @Test

@@ -56,7 +56,10 @@ data class GatewayProviderSignInMethod(
   val kind: GatewayProviderSignInKind,
   val choiceId: String? = null,
   val label: String? = null,
-)
+) {
+  val key: String
+    get() = choiceId ?: "api-key:$provider"
+}
 
 enum class GatewayProviderSignInKind {
   Browser,
@@ -156,4 +159,4 @@ internal fun parseProviderSignInMethods(capabilities: JsonArray?): List<GatewayP
         ).takeIf { capability.boolean("apiKeySupported") && capability.boolean("quickApiKeySetup") }
       options + listOfNotNull(apiKey)
     }.flatten()
-    .distinctBy { it.choiceId ?: "api-key:${it.provider}" }
+    .distinctBy { it.key }
