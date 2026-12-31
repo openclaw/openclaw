@@ -83,6 +83,8 @@ A command failure also exits nonzero, and can return an error instead of the JSO
 
 #### Live checks
 
+Omit `--probe-provider` and `--probe-profile` to check all profiles. An empty value for either flag stops the command before it sends any requests.
+
 `--probe` refuses while a Gateway is running. Stop it first with `openclaw gateway stop`. To check one saved Anthropic OAuth account without stopping the Gateway:
 
 ```bash

@@ -11,6 +11,7 @@ import {
   normalizeOptionalLowercaseString,
   normalizeSortedUniqueTrimmedStringList,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { parseClaudeCodeVersion } from "./claude-code-version-requirement.js";
 import { CLAUDE_CLI_BACKEND_ID, OPENCLAW_MCP_TOOL_PREFIX } from "./cli-constants.js";
 
 const CLAUDE_LEGACY_SKIP_PERMISSIONS_ARG = "--dangerously-skip-permissions";
@@ -79,10 +80,6 @@ export function resolveClaudeCliThinkingEnv(
     default:
       return thinkingLevel satisfies never;
   }
-}
-
-export function parseClaudeCodeVersion(versionOutput: string | undefined): string | undefined {
-  return versionOutput?.match(/(?:^|\s)(\d+\.\d+\.\d+)(?=$|\s)/u)?.[1];
 }
 
 export function supportsClaudeDynamicSystemPromptSections(

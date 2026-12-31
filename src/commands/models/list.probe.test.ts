@@ -165,6 +165,12 @@ it("checks the Memory embedding model with an embeddings request when its creden
     ).results;
   };
   try {
+    const { loadBundledPluginPublicSurfaceModuleSyncCore } =
+      await import("../../plugin-sdk/facade-loader.js");
+    loadBundledPluginPublicSurfaceModuleSyncCore({
+      dirName: "memory-core",
+      artifactBasename: "runtime-api.js",
+    });
     const keyless = await check(cfg({}), {});
     expect(keyless).toMatchObject([{ model: "embedding/bge-m3", status: "ok" }]);
     expect(keyless[0]?.latencyMs).toBeUndefined();

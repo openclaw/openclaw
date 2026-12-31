@@ -69,7 +69,11 @@ import {
   startDurableExecProcess,
 } from "./bash-process-durable.js";
 import { launchdDurableSupervisor } from "./bash-process-launchd.js";
-import { readBackgroundProcesses, stopBackgroundProcess } from "./bash-process-observation.js";
+import {
+  readBackgroundProcessActivity,
+  readBackgroundProcesses,
+  stopBackgroundProcess,
+} from "./bash-process-observation.js";
 import {
   getSession,
   getFinishedSession,
@@ -763,6 +767,10 @@ void it("re-adopts persisted work with scoped list/log/poll/kill and restart adm
     assert.equal(JSON.parse(await fs.readFile(managerFile, "utf8")).state, "running");
     await initializeDurableProcesses();
     assert.deepEqual(getSession(id)?.execDelivery, record.execDelivery);
+    assert.equal(
+      readBackgroundProcessActivity({ scopeKeys: [sessionKey], agentId: "main" }).waiting,
+      true,
+    );
     const tool = createProcessTool({ agentId: "main", sessionKey, scopeKey: sessionKey });
     const list = await tool.execute("list", { action: "list" });
     assert.partialDeepStrictEqual(list.details, {
@@ -828,6 +836,24 @@ void it("re-adopts persisted work with scoped list/log/poll/kill and restart adm
       cancellationRequested: true,
       notificationSettled: true,
     });
+  });
+});
+
+void it("still waits for a yielded command's result after a restart", async () => {
+  await scenario(async (state) => {
+    await initializeDurableProcesses();
+    const { id } = await launch(state, true);
+    const waiting = (chatAnswered = false) =>
+      readBackgroundProcessActivity({ scopeKeys: [sessionKey], agentId: "main", chatAnswered })
+        .waiting;
+    assert.equal(waiting(), false, "a command that merely keeps running is not awaited");
+    await markProcessAwaitedByYield(getSession(id)!, "yielded-run");
+    assert.equal(waiting(), true);
+    await disposeDurableProcesses();
+    resetProcessRegistryForTests();
+    await initializeDurableProcesses();
+    assert.equal(waiting(), true);
+    assert.equal(waiting(true), false, "a later answer ends the wait after a restart too");
   });
 });
 

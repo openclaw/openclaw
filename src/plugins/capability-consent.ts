@@ -44,6 +44,8 @@ import {
   type PluginMetadataSnapshot,
 } from "./plugin-metadata-snapshot.js";
 
+const FIRST_RELEASE_LISTING_BUNDLE_MCP_SERVERS = Date.parse("2026-12-09T00:00:00Z");
+
 export type PluginCapabilityConsentAcknowledgment = { reviewToken: string };
 
 export type PluginCapabilityConsentHandler = (
@@ -249,13 +251,13 @@ export function createManagedPluginArtifactConsentHandler(params: {
   onBeforePluginArtifactCommit: PluginInstallArtifactConsentHandler;
   applyAcceptedSurface: <T extends PluginInstallRecord>(pluginId: string, record: T) => T;
 } {
-  const previousDeclaredByOwner = new Map<string, PluginAcceptedDeclaredSurface>();
+  const previousByOwner = new Map<string, ReturnType<typeof inspectPluginCapabilityArtifact>>();
   for (const [installOwner, record] of Object.entries(params.previousRecords ?? {})) {
     if (record.installPath) {
       try {
-        previousDeclaredByOwner.set(
+        previousByOwner.set(
           installOwner,
-          resolvePluginArtifactDeclaredSurface(record.installPath, params.env, {
+          inspectPluginCapabilityArtifact(record.installPath, params.env, {
             config: params.config,
             inspectingPreviousArtifact: true,
           }),
@@ -294,7 +296,8 @@ export function createManagedPluginArtifactConsentHandler(params: {
         );
       }
       const [installOwner, previousRecord] = matchingOwners[0] ?? [];
-      const previousDeclared = installOwner ? previousDeclaredByOwner.get(installOwner) : undefined;
+      const previous = installOwner ? previousByOwner.get(installOwner) : undefined;
+      const previousDeclared = previous?.declared;
       const { config, env } = params;
       const pluginId = artifact.pluginId;
       const artifactDir = artifact.stagedArtifactDir;
@@ -359,7 +362,16 @@ export function createManagedPluginArtifactConsentHandler(params: {
         const { hasWidening } = diffDeclaredSurfaceWidening(previousDeclared, declared);
         const priorAcceptanceCurrent =
           previousRecord !== undefined &&
-          resolveAcceptedSurfaceCurrent(previousRecord, previousDeclared) &&
+          (resolveAcceptedSurfaceCurrent(previousRecord, previousDeclared) ||
+            (params.updatingPluginIds !== undefined &&
+              enabled &&
+              previous?.manifest?.format === "bundle" &&
+              Date.parse(previousRecord.acceptedSurfaceAt ?? "") <
+                FIRST_RELEASE_LISTING_BUNDLE_MCP_SERVERS &&
+              resolveAcceptedSurfaceCurrent(previousRecord, {
+                ...previousDeclared,
+                mcpServers: [],
+              }))) &&
           resolvePluginInstallRecordIntegrity(previousRecord) !== undefined;
         acceptanceCurrent = !hasWidening && priorAcceptanceCurrent;
       }

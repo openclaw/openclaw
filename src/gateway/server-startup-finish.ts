@@ -533,8 +533,9 @@ export async function finishGatewayStartup(params: {
     watchPath: configSnapshot.path,
     readSnapshot: readConfigFileSnapshotForRuntimeTransaction,
     promoteSnapshot: promoteConfigSnapshotToLastKnownGood,
-    subscribeToWrites: (listener, getAcceptedSource) =>
-      registerConfigWriteListener(listener, {
+    subscribeToWrites: (listener, getAcceptedSource) => {
+      gatewayRequestContext.getAcceptedConfigSource = getAcceptedSource;
+      return registerConfigWriteListener(listener, {
         ownsRuntimeActivationFor: configSnapshot.path,
         preCommitRuntimePreflight: async (sourceConfig, runtimeRefresh, baseSnapshot) => {
           let runtimeConfig = sourceConfig;
@@ -595,7 +596,8 @@ export async function finishGatewayStartup(params: {
           }
           return candidate;
         },
-      }),
+      });
+    },
     deps,
     broadcast,
     getState: kernel.getReloadState,

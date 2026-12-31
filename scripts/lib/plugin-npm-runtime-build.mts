@@ -651,6 +651,7 @@ export function createPluginNpmRuntimeBuildOptions(
     ...Object.keys(bundledSdkImports),
     ...Object.keys(bundledSdkExports),
   ]);
+  const neverBundle = createNeverBundleDependencyMatcher(plan.packageJson, bundledSdkSpecifiers);
   const privateWorkers = Object.entries(plan.entry).filter(([name]) =>
     Object.hasOwn(standaloneRuntimeProcessBuildEntries, `extensions/${plan.pluginDir}/${name}`),
   );
@@ -666,10 +667,8 @@ export function createPluginNpmRuntimeBuildOptions(
         dts: false,
         alias: bundledSdkImports,
         deps: {
-          alwaysBundle: (id) =>
-            bundledSdkSpecifiers.has(id) ||
-            (id === "typebox" && plan.packageJson.name === "@openclaw/firecrawl-plugin"),
-          neverBundle: createNeverBundleDependencyMatcher(plan.packageJson, bundledSdkSpecifiers),
+          alwaysBundle: (id) => !neverBundle(id),
+          neverBundle,
         },
         entry,
         plugins: [

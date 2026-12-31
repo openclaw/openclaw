@@ -3,9 +3,14 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished } from "vitest";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import { nodeCommand } from "../agents/bash-tools.lifecycle.test-support.js";
+import {
+  onTrustedInternalDiagnosticEvent,
+  waitForDiagnosticEventsDrained,
+} from "../infra/diagnostic-events.js";
+import type { DiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import {
   extractAssistantPhaseText,
   isSilentAssistantTranscriptMessage,
@@ -31,6 +36,7 @@ it(
         return {
           ...config,
           plugins: { slots: { memory: "none" } },
+          diagnostics: { enabled: true },
           tools: {
             allow: ["exec", "process", "progress_card"],
             codeMode: false,
@@ -76,11 +82,57 @@ it(
           "sessions.create",
           { agentId: "main" },
         );
+        let launch: DiagnosticTraceContext | undefined;
+        let wake: DiagnosticTraceContext | undefined;
+        let dispatch: DiagnosticTraceContext | undefined;
+        let harness: DiagnosticTraceContext | undefined;
+        onTestFinished(
+          onTrustedInternalDiagnosticEvent(
+            (event) => {
+              if (event.type === "tool.execution.started" && event.toolName === "exec") {
+                launch = event.trace;
+              } else if (
+                event.type === "message.dispatch.started" &&
+                launch &&
+                event.sessionKey === sessionKey
+              ) {
+                dispatch = event.trace;
+              } else if (event.type === "harness.run.started" && event.trigger === "event") {
+                harness = event.trace;
+              } else if (event.type === "run.started" && event.trigger === "event") {
+                wake = event.trace;
+              }
+            },
+            {
+              include: [
+                "tool.execution.started",
+                "message.dispatch.started",
+                "harness.run.started",
+                "run.started",
+              ],
+            },
+          ),
+        );
         await sendChatAndWait(fixture.client, sessionKey, "Run the job and update my card.");
         expect(workspace).toBeTruthy();
         await fs.writeFile(path.join(workspace, "release"), "");
         await expect.poll(() => cardResult ?? fixture.errors[0], { timeout: 20_000 }).toBeDefined();
         expect(cardResult).toContain("revision");
+        await waitForDiagnosticEventsDrained();
+        const parent = expectDefined(launch, "exec tool span");
+        const run = expectDefined(wake, "event run span");
+        const notice = expectDefined(dispatch, "exit dispatch span");
+        expect(notice).toMatchObject({
+          traceId: parent.traceId,
+          parentSpanId: expectDefined(parent.spanId, "exec tool span ID"),
+        });
+        expect(notice.spanId).not.toBe(parent.spanId);
+        expect(harness).toMatchObject({
+          traceId: parent.traceId,
+          parentSpanId: expectDefined(notice.spanId, "exit dispatch ID"),
+          spanId: expectDefined(run.parentSpanId, "event run parent"),
+        });
+        expect(run.traceId).toBe(parent.traceId);
         expect(await fixture.client.request("progressCard.get", { sessionKey })).toMatchObject({
           card: { markdown: "Job complete" },
         });
@@ -102,7 +154,7 @@ for (const failure of ["connection", "billing", "empty"] as const) {
       let workspace = "";
       let launchedCommands = 0;
       const billingModelId = "billing-fallback";
-      let connectionFailures = 0;
+      let primaryFailures = 0;
       let billingFailures = 0;
       let emptyResponses = 0;
       let cleanupAttempts = 0;
@@ -219,8 +271,13 @@ for (const failure of ["connection", "billing", "empty"] as const) {
             billingFailures += 1;
             response.writeHead(402, { "content-type": "application/json" });
             response.end(JSON.stringify({ error: { message: "Insufficient credits." } }));
+            return undefined;
+          }
+          primaryFailures += 1;
+          if (failure === "billing") {
+            response.writeHead(429, { "content-type": "application/json", "retry-after": "600" });
+            response.end(JSON.stringify({ error: { message: "Rate limit exceeded." } }));
           } else {
-            connectionFailures += 1;
             response.destroy();
           }
           return undefined;
@@ -254,7 +311,7 @@ for (const failure of ["connection", "billing", "empty"] as const) {
           if (failure === "empty") {
             expect(original).toHaveProperty("terminalReply.disposition", "empty");
           } else {
-            expect(connectionFailures).toBeGreaterThan(0);
+            expect(primaryFailures).toBeGreaterThan(0);
           }
           if (failure !== "billing") {
             await expect

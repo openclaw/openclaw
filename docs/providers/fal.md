@@ -78,7 +78,11 @@ Edits with reference images have per-model limits:
 Size and shape limits:
 
 - **Flux edits** reject `size`, `aspectRatio`, and `resolution`.
-- **Nano Banana 2** also accepts `4:1`, `1:4`, `8:1`, and `1:8`.
+- **Nano Banana 2** also accepts `4:1`, `1:4`, `8:1`, and `1:8`. For
+  `fal-ai/nano-banana-2` and its `/edit` endpoint, `size` selects the closest native
+  aspect ratio rather than a pixel-size preset: `1080x1350` selects `4:5`. An
+  explicit `aspectRatio` takes precedence. `size=auto` does not force an aspect
+  ratio, and a size hint does not guarantee exact output pixels.
 - **Grok Imagine** accepts ratios such as `2:1`, `20:9`, and `19.5:9`, and only `1K` or `2K`.
 - **Legacy Nano Banana** and **Nano Banana 2 Lite** reject `resolution`.
 

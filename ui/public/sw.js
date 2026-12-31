@@ -194,6 +194,8 @@ async function reuseOfflineAsset(cache, asset, previous) {
   return false;
 }
 
+const failedAssetFetches = new WeakSet();
+
 async function cacheOfflineAsset(cache, asset, signal, previous) {
   try {
     if (await reuseOfflineAsset(cache, asset, previous)) {
@@ -204,12 +206,20 @@ async function cacheOfflineAsset(cache, asset, signal, previous) {
     }
     const url = new URL(asset.path, new URL(SCOPE_PATH, SCOPE_URL)).href;
     const response = await fetch(url, {
+      ...(failedAssetFetches.has(asset) ? { cache: "reload" } : {}),
       credentials: "same-origin",
       redirect: "error",
       integrity: asset.integrity,
       signal,
       priority: "low",
-    });
+    }).catch(() => null);
+    if (!response) {
+      if (!signal.aborted) {
+        failedAssetFetches.add(asset);
+      }
+      return false;
+    }
+    failedAssetFetches.delete(asset);
     if (!cacheableResponse(response) || signal.aborted) {
       return false;
     }
@@ -658,7 +668,7 @@ self.addEventListener("notificationclick", (event) => {
   const targetIsDocument = targetPathname !== null && isControlUiDocumentPathname(targetPathname);
 
   event.waitUntil(
-    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then(async (clients) => {
       let targetClient;
       let targetClientRank = -1;
       for (const client of clients) {
@@ -673,7 +683,11 @@ self.addEventListener("notificationclick", (event) => {
           continue;
         }
         if (!hasExplicitTarget) {
-          return client.focus();
+          try {
+            return await client.focus();
+          } catch {
+            continue;
+          }
         }
 
         const clientRank =

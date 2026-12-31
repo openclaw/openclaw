@@ -26,8 +26,10 @@ export type DurableProcessRecord = Pick<
   | "execDelivery"
   | "notifyOnExit"
   | "notifyOnExitEmptySuccess"
+  | "replyOnExit"
   | "cancellationRequested"
   | "operatorSource"
+  | "sourcePolicy"
 > & {
   kind?: "ordinary";
   sandboxed?: true;

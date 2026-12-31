@@ -38,6 +38,44 @@ function bundledCapabilities(pluginIds: string[], config: OpenClawConfig) {
   return resolveModelProviderCapabilities(bundledLookup(pluginIds, config)).capabilities;
 }
 
+it.each<[string, OpenClawConfig["plugins"], boolean]>([
+  ["enabled by default", undefined, true],
+  ["explicitly disabled", { entries: { fireworks: { enabled: false } } }, false],
+  ["denied", { deny: ["fireworks"] }, false],
+  ["excluded by the allowlist", { allow: ["openai"] }, false],
+])(
+  "offers quick Fireworks key setup according to plugin policy when %s",
+  (_, plugins, quickApiKeySetup) => {
+    expect(bundledCapabilities(["fireworks"], { plugins })).toMatchObject([
+      { provider: "fireworks", apiKeySupported: true, quickApiKeySetup },
+    ]);
+  },
+);
+
+it("offers quick key setup for an explicitly enabled workspace provider", () => {
+  const metadataSnapshot = createPluginMetadataSnapshotFixture({
+    plugins: [
+      {
+        id: "workspace-provider",
+        origin: "workspace",
+        providers: ["workspace-provider"],
+        providerAuthChoices: [
+          {
+            provider: "workspace-provider",
+            method: "api-key",
+            choiceId: "workspace-api-key",
+            appGuidedSecret: true,
+          },
+        ],
+      },
+    ],
+  });
+  const config = { plugins: { entries: { "workspace-provider": { enabled: true } } } };
+  expect(resolveModelProviderCapabilities({ config, metadataSnapshot }).capabilities).toMatchObject(
+    [{ provider: "workspace-provider", apiKeySupported: true, quickApiKeySetup: true }],
+  );
+});
+
 it("offers Meta API keys and Muse device sign-in before the Muse runtime is installed or enabled", () => {
   const capabilities = bundledCapabilities(["meta"], {
     plugins: { entries: { meta: { enabled: true }, muse: { enabled: false } } },
