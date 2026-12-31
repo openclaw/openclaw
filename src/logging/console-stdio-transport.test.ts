@@ -150,19 +150,51 @@ describe("console-stdio-transport", () => {
     expect(JSON.parse(lines[2]!)).toEqual({ msg: "recovered" });
   });
 
-  it("routes async EIO write failures to onError, drops remaining queued writes, and preserves partial-record boundaries", async () => {
-    const file = makeTempFile("eio-boundary.log");
-    const fd = fs.openSync(file, "w");
+  it("routes async EIO write failures to onError, keeps other descriptors draining, and preserves partial-record boundaries across zero-byte retries", async () => {
+    const sharedFile = makeTempFile("eio-shared.log");
+    const fd1 = fs.openSync(sharedFile, "a");
+    const fd2 = fs.openSync(sharedFile, "a");
     const onError = vi.fn();
-    let callCount = 0;
+    let fd1Calls = 0;
     const eio = Object.assign(new Error("write EIO"), { code: "EIO" });
     try {
-      const writer = createAsyncFdWriter(fd, {
+      const writer = createAsyncFdWriter(fd1, {
         maxBatchBytes: 16,
         onError,
         writeAsync: (targetFd, buffer, offset, length, position, cb) => {
-          callCount += 1;
-          if (callCount === 2) {
+          if (targetFd === fd1) {
+            fd1Calls += 1;
+            if (fd1Calls === 2) {
+              queueMicrotask(() => cb(eio, 0));
+              return;
+            }
+          }
+          fs.write(targetFd, buffer, offset, length, position, cb);
+        },
+      });
+      writer.enqueue('{"msg":"0123456789abcdef"}\n', { fd: fd1 });
+      writer.enqueue('{"msg":"dropped-same-fd"}\n', { fd: fd1 });
+      writer.enqueue('{"msg":"healthy-fd"}\n', { fd: fd2 });
+      await writer.flush();
+      expect(fd1Calls).toBe(2);
+      expect(onError).toHaveBeenCalledWith(eio, { fd: fd1 });
+    } finally {
+      fs.closeSync(fd1);
+      fs.closeSync(fd2);
+    }
+    const sharedLines = fs.readFileSync(sharedFile, "utf8").trim().split("\n");
+    expect(sharedLines[0]).toBe('{"msg":"01234567');
+    expect(JSON.parse(sharedLines[1]!)).toEqual({ msg: "healthy-fd" });
+
+    const retryFile = makeTempFile("eio-zero-byte.log");
+    const retryFd = fs.openSync(retryFile, "w");
+    let retryCalls = 0;
+    try {
+      const writer = createAsyncFdWriter(retryFd, {
+        maxBatchBytes: 16,
+        writeAsync: (targetFd, buffer, offset, length, position, cb) => {
+          retryCalls += 1;
+          if (retryCalls === 2 || retryCalls === 3) {
             queueMicrotask(() => cb(eio, 0));
             return;
           }
@@ -170,18 +202,17 @@ describe("console-stdio-transport", () => {
         },
       });
       writer.enqueue('{"msg":"0123456789abcdef"}\n');
-      writer.enqueue('{"msg":"dropped-after-eio"}\n');
       await writer.flush();
-      expect(callCount).toBe(2);
-      expect(onError).toHaveBeenCalledWith(eio, { fd });
+      writer.enqueue('{"msg":"zero-byte-eio"}\n');
+      await writer.flush();
       writer.enqueue('{"msg":"shutdown-notice"}\n');
       await writer.flush();
     } finally {
-      fs.closeSync(fd);
+      fs.closeSync(retryFd);
     }
-    const lines = fs.readFileSync(file, "utf8").trim().split("\n");
-    expect(lines[0]).toBe('{"msg":"01234567');
-    expect(JSON.parse(lines[1]!)).toEqual({ msg: "shutdown-notice" });
+    const retryLines = fs.readFileSync(retryFile, "utf8").trim().split("\n");
+    expect(retryLines[0]).toBe('{"msg":"01234567');
+    expect(JSON.parse(retryLines[1]!)).toEqual({ msg: "shutdown-notice" });
   });
 
   it("preserves stdout+stderr order, console.group indentation, and CLI sync defaults", () => {

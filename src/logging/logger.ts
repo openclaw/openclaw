@@ -649,7 +649,8 @@ export async function getResolvedLoggerSettings(): Promise<LoggerResolvedSetting
 }
 
 export async function flushLogger(): Promise<void> {
-  await Promise.all([fileLogTransport.flush(), flushConsoleStdioTransport()]);
+  await fileLogTransport.flush();
+  await flushConsoleStdioTransport();
 }
 
 export async function retireFileLogForStateRemoval(

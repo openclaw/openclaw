@@ -134,6 +134,29 @@ export function createAsyncFdWriter(fd: number, options: AsyncFdWriterOptions = 
     lastWriteErrorCode = undefined;
   };
 
+  const dropQueuedForFd = (failingFd: number) => {
+    const remaining: QueuedEntry[] = [];
+    let nextBytes = 0;
+    for (let i = queueHead; i < queue.length; i += 1) {
+      const item = queue[i];
+      if (item && item.target.fd !== failingFd) {
+        remaining.push(item);
+        nextBytes += item.buffer.length;
+      }
+    }
+    queue.length = 0;
+    queueHead = 0;
+    queuedBytes = nextBytes;
+    for (const item of remaining) {
+      queue.push(item);
+    }
+    if (remaining.length === 0) {
+      droppedCount = 0;
+      failedBatches = 0;
+      lastWriteErrorCode = undefined;
+    }
+  };
+
   const shiftQueued = () => {
     const item = queue[queueHead];
     if (!item) {
@@ -256,25 +279,34 @@ export function createAsyncFdWriter(fd: number, options: AsyncFdWriterOptions = 
           activeOffset = 0;
           activeBatchMeta = null;
           writing = false;
-          if (offset > 0 && buffer[offset - 1] !== 0x0a) {
+          if (offset > 0) {
+            if (buffer[offset - 1] !== 0x0a) {
+              needsLineBreak = true;
+            }
+          } else if (failedMeta?.includesLineBreak) {
             needsLineBreak = true;
           }
           if (err.code === "EBADF" || err.code === "EPIPE" || err.code === "EIO") {
-            clearQueue();
+            dropQueuedForFd(target.fd);
             onError?.(err, target);
+            if (!isExiting() && queuedLength() > 0) {
+              startWrite();
+              return;
+            }
             resolveWaitersIfIdle();
             return;
           }
           if (offset === 0 && failedMeta) {
-            if (failedMeta.includesLineBreak) {
-              needsLineBreak = true;
-            }
             droppedCount += failedMeta.includesDropped;
             failedBatches += failedMeta.includesFailed;
           }
           failedBatches += 1;
           lastWriteErrorCode = err.code ?? failedMeta?.includesFailedCode ?? "error";
           onError?.(err, target);
+          if (!isExiting() && queuedLength() > 0) {
+            startWrite();
+            return;
+          }
           resolveWaitersIfIdle();
           return;
         }
@@ -430,7 +462,7 @@ export function createAsyncFdWriter(fd: number, options: AsyncFdWriterOptions = 
       resolveWaiters();
     },
     hasPending() {
-      return writing || scheduled !== null || queuedLength() > 0 || droppedCount > 0;
+      return writing || scheduled !== null || queuedLength() > 0;
     },
   };
 }
@@ -623,4 +655,10 @@ export async function flushConsoleStdioTransport(): Promise<void> {
     return;
   }
   await Promise.all(Array.from(transportState.writers.values(), (writer) => writer.flush()));
+  const followUp = Array.from(transportState.writers.values()).filter((writer) =>
+    writer.hasPending(),
+  );
+  if (followUp.length > 0) {
+    await Promise.all(followUp.map((writer) => writer.flush()));
+  }
 }
