@@ -1,5 +1,6 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { clampTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   buildCapabilityProviderDefaultRefs,
@@ -28,7 +29,7 @@ import {
 import type { FallbackAttempt } from "../agents/model-fallback.types.js";
 import { resolveConfiguredModelRef } from "../agents/model-selection-shared.js";
 import { isOperatorModelAliasDenied } from "../agents/operator-model-policy.js";
-import { formatProviderErrorPayload, ProviderHttpError } from "../agents/provider-http-errors.js";
+import { ProviderHttpError } from "../agents/provider-http-errors.js";
 import {
   resolveAgentModelFallbackValues,
   resolveAgentModelPrimaryValue,
@@ -143,6 +144,12 @@ function rejectedDefaultModel(error: unknown, model: string): boolean {
   if (!(error instanceof ProviderHttpError) || (error.status !== 400 && error.status !== 404)) {
     return false;
   }
+  if (
+    error.errorType &&
+    !["invalid_request_error", "not_found_error", "model_not_found"].includes(error.errorType)
+  ) {
+    return false;
+  }
   if (error.code === "model_not_found") {
     return true;
   }
@@ -150,13 +157,17 @@ function rejectedDefaultModel(error: unknown, model: string): boolean {
     return false;
   }
   try {
-    const message = formatProviderErrorPayload(JSON.parse(error.errorBody));
-    if (typeof message !== "string") {
+    const payload = asOptionalRecord(JSON.parse(error.errorBody));
+    const subject =
+      asOptionalRecord(payload?.error) ?? asOptionalRecord(payload?.detail) ?? payload;
+    const message =
+      normalizeOptionalString(subject?.message) ?? normalizeOptionalString(payload?.message);
+    if (!message || (typeof subject?.code === "number" && subject.code !== error.status)) {
       return false;
     }
     const match =
       /^(?:the )?model ["'`]?([^"'` ]+)["'`]? (?:does not exist|(?:was )?not found)[.!]?$/i.exec(
-        message.trim(),
+        message,
       );
     return match?.[1] === model;
   } catch {

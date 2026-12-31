@@ -158,18 +158,19 @@ describe("openrouter image generation provider", () => {
   });
 
   it.each([
-    { edit: false, flat: false },
-    { edit: true, flat: false },
-    { edit: false, flat: true },
-    { edit: true, flat: true },
+    { edit: false, flat: false, metadata: {} },
+    { edit: true, flat: false, metadata: { code: 404 } },
+    { edit: false, flat: true, metadata: { code: 404 } },
+    { edit: true, flat: true, metadata: { code: 404 } },
+    { edit: false, flat: false, metadata: { code: "404" } },
+    { edit: true, flat: false, metadata: { type: "invalid_request_error" } },
+    { edit: false, flat: true, metadata: { type: "invalid_request_error" } },
+    { edit: true, flat: true, metadata: { code: "404", type: "invalid_request_error" } },
   ])(
-    "recovers a preview-only custom default on model rejection (edit=$edit, flat=$flat)",
-    async ({ edit, flat }) => {
+    "recovers a preview-only custom default (edit=$edit, flat=$flat, metadata=$metadata)",
+    async ({ edit, flat, metadata }) => {
       const stable = "google/gemini-3.1-flash-image";
-      const error = {
-        message: `The model '${stable}' does not exist.`,
-        ...(edit || flat ? { code: 404 } : {}),
-      };
+      const error = { message: `The model '${stable}' does not exist.`, ...metadata };
       postJsonRequestMock.mockResolvedValueOnce({
         response: Response.json(flat ? error : { error }, { status: 404 }),
         release: vi.fn(async () => {}),
@@ -179,6 +180,7 @@ describe("openrouter image generation provider", () => {
         cfg: customConfig(),
         inputImages: edit ? [{ buffer: Buffer.from("png"), mimeType: "image/png" }] : undefined,
       });
+      expect(result.images[0]?.buffer).toEqual(Buffer.from("png"));
       expect(result.model).toBe(`${stable}-preview`);
       expect(postJsonRequestMock.mock.calls).toMatchObject([
         [{ body: { model: stable } }],
@@ -186,6 +188,20 @@ describe("openrouter image generation provider", () => {
       ]);
     },
   );
+
+  it.each([
+    { code: "permission_denied" },
+    { type: "permission_error" },
+    { type: "authentication_error" },
+  ])("does not retry an explicit access denial: %j", async (metadata) => {
+    const message = "The model 'google/gemini-3.1-flash-image' does not exist.";
+    postJsonRequestMock.mockResolvedValueOnce({
+      response: Response.json({ error: { message, ...metadata } }, { status: 404 }),
+      release: vi.fn(async () => {}),
+    });
+    await expect(imageRuntime()({ cfg: customConfig() })).rejects.toThrow("404");
+    expect(postJsonRequestMock).toHaveBeenCalledOnce();
+  });
 
   it.each([
     "Route not found",
