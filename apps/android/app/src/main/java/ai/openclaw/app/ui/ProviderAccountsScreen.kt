@@ -365,7 +365,7 @@ internal fun ColumnScope.AccountLimitsContent(
   )
   ClawRow(
     title = nativeString("Usage on \$gateway", gatewayName),
-    icon = ImageVector.vectorResource(R.drawable.ic_symbol_bar_chart),
+    icon = ImageVector.vectorResource(R.drawable.ic_symbol_speed),
     emphasized = true,
     onClick = onOpenUsage,
   )
