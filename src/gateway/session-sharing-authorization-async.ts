@@ -733,10 +733,9 @@ export async function resolveSessionMutationAuthorizationAsync({
           storageTarget.canonicalKey === sessionKey && storageTarget.agentId === agentId,
       );
     const { adoptCreatedChatTarget, ...publicResult } = result;
-    let siblingCreation: ReturnType<typeof captureSessionEntryView> | undefined;
     const adoptConcurrentSessionCreation: ChatSendSessionAdoption | undefined =
       params.method === "chat.send" && adoptCreatedChatTarget
-        ? async ({ sessionKey, agentId, assertAdoptedEntry }) => {
+        ? async ({ sessionKey, agentId, assertAdoptedEntry, creation }) => {
             const selected = findStorageTarget(sessionKey, agentId);
             if (!active || !selected) {
               throw sessionMutationTargetChanged(params.method, sessionKey);
@@ -760,7 +759,7 @@ export async function resolveSessionMutationAuthorizationAsync({
               const facts = retained.readCurrent(currentCfg);
               if (
                 !facts.target ||
-                (siblingCreation && !siblingCreation.matches(facts.target.entry)) ||
+                (creation && !creation.matches(facts.target.entry)) ||
                 !isSameSessionSharingSource(
                   { readSource: facts.readSource, storePath: facts.target.storePath },
                   { readSource: selected.readSource, storePath: facts.target.storePath },
@@ -779,8 +778,6 @@ export async function resolveSessionMutationAuthorizationAsync({
             adoptCreatedChatTarget(assertAdoptedEntry);
           }
         : undefined;
-    // Only a sibling chat.send on this connection can signal early adoption. Never
-    // infer a creation from a failed authorization check or a generic invalidation.
     const client = params.client;
     const pending = preparedTargets[0];
     if (
@@ -794,6 +791,7 @@ export async function resolveSessionMutationAuthorizationAsync({
         pendingChatCreations.get(client) ?? new Set<(created: ChatCreation) => void>();
       pendingChatCreations.set(client, listeners);
       const { canonicalKey, agentId, storePath } = pending.storageTarget;
+      let siblingCreation: ReturnType<typeof captureSessionEntryView> | undefined;
       const onCreated = (created: ChatCreation) => {
         if (
           created.sessionKey === canonicalKey &&
@@ -811,12 +809,13 @@ export async function resolveSessionMutationAuthorizationAsync({
       creationReleases.push(() => {
         listeners.delete(onCreated);
       });
-      adoptConcurrentSessionCreation.beforeAdmission = (assertAdoptedEntry) =>
+      adoptConcurrentSessionCreation.beforeAdmission = () =>
         siblingCreation && pending.absent
           ? adoptConcurrentSessionCreation({
               sessionKey: canonicalKey,
               agentId,
-              assertAdoptedEntry,
+              creation: siblingCreation,
+              assertAdoptedEntry: () => {},
             })
           : undefined;
     }

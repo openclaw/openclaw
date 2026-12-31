@@ -1,3 +1,4 @@
+import type { captureSessionEntryView } from "../config/sessions/session-entry-view.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 
 type AdoptedSessionEntryAssertion = (
@@ -9,9 +10,10 @@ export type CreatedChatTargetAdoption = (assertAdoptedEntry: AdoptedSessionEntry
 export type ChatSendSessionAdoption = ((target: {
   sessionKey: string;
   agentId: string;
+  creation?: ReturnType<typeof captureSessionEntryView>;
   assertAdoptedEntry: AdoptedSessionEntryAssertion;
 }) => Promise<void>) & {
-  beforeAdmission?: (assertAdoptedEntry: AdoptedSessionEntryAssertion) => Promise<void> | undefined;
+  beforeAdmission?: () => Promise<void> | undefined;
 };
 
 const chatSendSessionAdoption = Symbol("openclaw.gateway.chatSendSessionAdoption");

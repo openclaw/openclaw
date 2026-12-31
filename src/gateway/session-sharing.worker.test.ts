@@ -692,8 +692,8 @@ it.each(["role", "agent", "sandbox", "unprepared-role"] as const)(
     }),
 );
 
-it.each(["other connection", "replacement", "settings"] as const)(
-  "refuses early chat adoption after %s",
+it.each(["other connection", "replacement", "settings", "later retry"] as const)(
+  "scopes the first-chat creation receipt to normalization (%s)",
   (change) =>
     withOpenClawTestState({ scenario: "minimal" }, async () => {
       const cfg = rolePolicyConfig();
@@ -720,23 +720,26 @@ it.each(["other connection", "replacement", "settings"] as const)(
         sessionId: entry.sessionId,
         entry,
       });
-      if (change === "replacement") {
+      if (change === "replacement" || change === "later retry") {
         replaceSessionEntrySync(session, { ...entry, sessionId: "replacement", updatedAt: 2 });
       }
-      const adoption = readChatSendSessionAdoption(pending)!.beforeAdmission!((adopted) =>
-        assertAdoptedChatSendSessionSettings({
-          admitted: undefined,
-          entry: adopted,
-          expectedPermissionMode: undefined,
-          expectedToolOverrides: undefined,
-        }),
-      );
+      const adopt = readChatSendSessionAdoption(pending)!;
+      if (change === "later retry") {
+        await adopt({ ...session, assertAdoptedEntry: () => {} });
+        pending.assertCurrent();
+        return;
+      }
+      const adoption = adopt.beforeAdmission!();
+      if (change === "settings") {
+        expect(adoption).toBeDefined();
+        await adoption;
+        pending.assertCurrent();
+        return;
+      }
       if (change === "other connection") {
         expect(adoption).toBeUndefined();
       } else {
-        await expect(adoption).rejects.toThrow(
-          change === "settings" ? "permission settings" : "session changed",
-        );
+        await expect(adoption).rejects.toThrow("session changed");
       }
       expect(() => pending.assertCurrent()).toThrow("session changed");
     }),
