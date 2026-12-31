@@ -98,7 +98,11 @@ import {
   resolveCompactionTrigger,
   resolveEarlySummaryLead,
 } from "./prompt-cache-idle-compaction.js";
-import { persistIdleSummary, restoreHeldIdleSummary } from "./prompt-cache-idle-summary-store.js";
+import {
+  persistIdleSummary,
+  readOwedNotesSource,
+  restoreHeldIdleSummary,
+} from "./prompt-cache-idle-summary-store.js";
 import {
   cancelSummaries,
   clearPromptCacheKeepWarmState,
@@ -357,7 +361,8 @@ async function readPlan(
   const contextEngine = normalizePluginsConfig(cfg.plugins).slots.contextEngine;
   const idleEnabled =
     !isIdleSummaryDisabled(cfg) &&
-    (!contextEngine || contextEngine === defaultSlotIdForKey("contextEngine"));
+    (!contextEngine || contextEngine === defaultSlotIdForKey("contextEngine")) &&
+    (ahead || readOwedNotesSource(entry) === undefined);
   const lastMessageIndex = branch.findLastIndex((item) => item.type === "message");
   const last = branch[lastMessageIndex];
   if (held) {

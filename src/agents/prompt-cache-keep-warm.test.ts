@@ -35,6 +35,7 @@ import { createEnteredGate } from "./entered-gate.test-support.js";
 import { makeResponsesModel } from "./openai-transport-stream.test-harness.js";
 import { readsForeignIdleSummary } from "./prompt-cache-idle-compaction.js";
 import {
+  persistAppliedIdleSummary,
   persistIdleSummary,
   restoreHeldIdleSummary,
   settleIdleSummaryNotes,
@@ -2317,6 +2318,7 @@ describe("keep-warm eligibility", () => {
     })),
     { name: "compaction off", compactionOff: true, slot: "ping" },
     { name: "a direct chat with a native memory provider", nativeMemory: true, slot: "summary" },
+    { name: "a chat whose applied summary still owes notes", owesNotes: true, slot: "ping" },
     {
       name: "a group chat with a native memory provider",
       nativeMemory: true,
@@ -2519,6 +2521,23 @@ describe("keep-warm eligibility", () => {
         });
         if ("nativeMemory" in row) {
           vi.spyOn(memoryState, "getMemoryProviderRuntime").mockReturnValue({} as never);
+        }
+        if ("owesNotes" in row) {
+          await persistAppliedIdleSummary({
+            source: {
+              ...target,
+              generation: "1",
+              entryId: "earlier",
+              rawSeq: 1,
+              effectiveParentId: null,
+              activeMessagePosition: 0,
+            },
+            route: { provider: "openai", model: "gpt-5.6" },
+            expiresAt: 1,
+            endedAt: 1,
+            row: target,
+            result: { summary: "Earlier", firstKeptEntryId: "earlier", tokensBefore: 1 },
+          });
         }
         let foregroundPath: string | undefined;
         if ("receipt" in row) {

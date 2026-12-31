@@ -98,7 +98,12 @@ export function readOwedNotesSource(
 }
 
 export async function owesIdleSummaryNotes(row: SessionRow): Promise<boolean> {
-  return readOwedNotesSource(await readSessionEntryReadOnlyInWorker(row)) !== undefined;
+  try {
+    return readOwedNotesSource(await readSessionEntryReadOnlyInWorker(row)) !== undefined;
+  } catch (error) {
+    log.warn(`Could not check for owed idle summary notes: ${formatErrorMessage(error)}`);
+    return false;
+  }
 }
 
 export function clearOwedNotes(row: SessionRow): Promise<void> {
