@@ -14,7 +14,6 @@ import ai.openclaw.app.providerDisplayName
 import ai.openclaw.app.ui.design.ClawPrimaryButton
 import ai.openclaw.app.ui.design.ClawRow
 import ai.openclaw.app.ui.design.ClawSecondaryButton
-import ai.openclaw.app.ui.design.ClawSectionLabel
 import ai.openclaw.app.ui.design.ClawStatus
 import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawTextButton
@@ -356,7 +355,7 @@ internal fun ColumnScope.AccountLimitsContent(
   } else {
     CatalogPanel { AccountMeters(usage.windows) }
   }
-  ClawSectionLabel(nativeString("Account"), Modifier.padding(start = 12.dp, top = 20.dp, end = 12.dp, bottom = 6.dp))
+  CatalogSectionLabel(nativeString("Account"))
   CatalogFacts(
     listOf(
       nativeString("Access") to providerAccessLabel(account.access),
@@ -375,9 +374,9 @@ internal fun ColumnScope.AccountLimitsContent(
 private fun AccountMeters(windows: List<GatewayProviderUsageWindow>) {
   BoxWithConstraints(Modifier.fillMaxWidth()) {
     if (maxWidth < 512.dp) {
-      Column { windows.forEach { AccountMeter(it, Modifier.fillMaxWidth()) } }
+      Column(Modifier.padding(vertical = 4.dp), Arrangement.spacedBy(4.dp)) { windows.forEach { AccountMeter(it, Modifier.fillMaxWidth()) } }
     } else {
-      Column {
+      Column(Modifier.padding(vertical = 4.dp), Arrangement.spacedBy(4.dp)) {
         windows.chunked(2).forEach { pair ->
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { pair.forEach { AccountMeter(it, Modifier.weight(1f)) } }
         }
@@ -392,7 +391,7 @@ private fun AccountMeter(
   modifier: Modifier,
 ) {
   val bar = RoundedCornerShape(8.dp)
-  Column(modifier.semantics(mergeDescendants = true) {}.padding(horizontal = 12.dp, vertical = 16.dp)) {
+  Column(modifier.semantics(mergeDescendants = true) {}.padding(12.dp)) {
     FlowRow(
       modifier = Modifier.fillMaxWidth(),
       horizontalArrangement = Arrangement.SpaceBetween,

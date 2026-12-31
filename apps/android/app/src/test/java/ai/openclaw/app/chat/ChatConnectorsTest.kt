@@ -39,7 +39,7 @@ class ChatConnectorsTest {
       assertEquals(ChatConnectorCatalog.Ready(emptyList(), toolsLoaded = true), read { "{}" })
       assertEquals(
         ChatConnectorCatalog.Ready(
-          listOf(ChatConnector("drive", false, emptyList(), false), github.copy(needsSignIn = true)),
+          listOf(github.copy(needsSignIn = true), ChatConnector("drive", false, emptyList(), false)),
           toolsLoaded = false,
         ),
         read { method ->
