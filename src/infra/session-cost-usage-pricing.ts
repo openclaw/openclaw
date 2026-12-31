@@ -70,6 +70,7 @@ const parseTimestamp = (
 
 const usageEventFields = [
   "type",
+  "customType",
   "id",
   "parentId",
   "targetId",
@@ -80,6 +81,7 @@ const usageEventFields = [
   "inheritedThrough",
   "timestamp",
   "message",
+  "data",
   "usage",
   "provider",
   "model",
@@ -110,18 +112,22 @@ export function readLargeUsageCostTranscriptRecord(json: string, includeTools = 
   const readFields = (fields: typeof root.last) =>
     Object.fromEntries([...fields].map(([key, token]) => [key, JSON.parse(token.text) as unknown]));
   const message = root.last.get("message");
+  const data = root.last.get("data");
   root.last.delete("message");
+  root.last.delete("data");
   const event: Record<string, unknown> = readFields(root.last);
-  if (message?.kind !== "object") {
+  const receipt = event.type === "custom" && event.customType === COMPACTION_ATTEMPT_CUSTOM_TYPE;
+  const payload = receipt ? data : message;
+  if (payload?.kind !== "object") {
     return { event, usage: null };
   }
-  const { last: fields } = scanJsonObjectFields(message.text, usageMessageFields);
+  const { last: fields } = scanJsonObjectFields(payload.text, usageMessageFields);
   const content = fields.get("content");
   const details = fields.get("details");
   fields.delete("content");
   fields.delete("details");
   const projected: Record<string, unknown> = readFields(fields);
-  event.message = projected;
+  event[receipt ? "data" : "message"] = projected;
   if (
     projected.role === "custom" &&
     projected.customType === NESTED_TOOL_ACTIVITY_CUSTOM_TYPE &&
@@ -161,7 +167,7 @@ export const parseUsageCostTranscriptRecord = (
 ): ParsedTranscriptEntry | null => {
   const receipt = entry.type === "custom" && entry.customType === COMPACTION_ATTEMPT_CUSTOM_TYPE;
   const message = (receipt ? entry.data : entry.message) as Record<string, unknown> | undefined;
-  if (!message || typeof message !== "object") {
+  if (!message || typeof message !== "object" || Array.isArray(message)) {
     return null;
   }
 

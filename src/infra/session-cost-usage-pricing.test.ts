@@ -128,6 +128,39 @@ it("bills a compaction summary receipt at its charge time without counting a mes
   expect(needsUsageCostEstimate(receipt({ total: 0, status: "unavailable" }))).toBe(false);
 });
 
+it("projects compaction receipts and omits other custom data in large records", () => {
+  const make = (total: number, extra?: Record<string, unknown>) => ({
+    type: "custom",
+    customType: COMPACTION_ATTEMPT_CUSTOM_TYPE,
+    timestamp: "2026-12-12T00:00:00.000Z",
+    data: {
+      usage: { input: 600, output: 20, totalTokens: 620, cost: { total } },
+      provider: "openai",
+      model: "summary-model",
+      timestamp: Date.UTC(2026, 11, 10),
+      ...extra,
+    },
+  });
+  const read = (event: unknown, includeTools = true) =>
+    readLargeUsageCostTranscriptRecord(JSON.stringify(event), includeTools);
+  const large = make(0.00064, { summary: "x".repeat(20_000) });
+  const got = read(large);
+  expect(got).toStrictEqual({ event: make(0.00064), usage: parseUsageCostTranscriptRecord(large) });
+  expect(read(large, false)).toStrictEqual(got);
+  expect(JSON.stringify(got)).toBe(JSON.stringify(read(make(0.00064, { summary: "y" }))));
+  expect(JSON.stringify(got)).not.toBe(JSON.stringify(read(make(0.001, { summary: "y" }))));
+  for (const data of [null, []]) {
+    const malformed = { type: "custom", customType: COMPACTION_ATTEMPT_CUSTOM_TYPE, data };
+    expect(parseUsageCostTranscriptRecord(malformed)).toBeNull();
+    expect(read(malformed)).toStrictEqual({
+      event: { type: "custom", customType: COMPACTION_ATTEMPT_CUSTOM_TYPE },
+      usage: null,
+    });
+  }
+  const other = read({ type: "custom", customType: "other", data: { blob: "x".repeat(20_000) } });
+  expect(other).toStrictEqual({ event: { type: "custom", customType: "other" }, usage: null });
+});
+
 function estimate(usage: Record<string, unknown>, cost: typeof flatPricing) {
   const entry = parseUsageCostTranscriptRecord({ message: { role: "assistant", usage } });
   if (!needsUsageCostEstimate(entry)) {
