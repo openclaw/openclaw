@@ -1030,6 +1030,103 @@ describe("memory search config", () => {
     expect(resolved?.remote?.headers).toBeUndefined();
   });
 
+  it("does not retain a saved Memory endpoint when the shared provider is none", () => {
+    const cfg = asConfig({
+      memory: {
+        search: {
+          enabled: true,
+          provider: "none",
+          remote: {
+            baseUrl: "https://former-memory.example/v1",
+            apiKey: "former-memory-key",
+            headers: { "X-Former": "on" },
+          },
+        },
+      },
+      agents: {
+        defaults: {},
+        entries: {
+          main: {
+            memory: {
+              search: {
+                provider: "box",
+                model: "box-owned-model",
+                outputDimensionality: 4,
+              },
+            },
+          },
+        },
+      },
+      models: {
+        providers: {
+          box: {
+            api: "openai-completions",
+            baseUrl: "https://box.example/v1",
+            apiKey: "box-owned-key",
+            models: [],
+          },
+        },
+      },
+    });
+
+    const resolved = resolveMemorySearchConfigForProvider(cfg, "main", "box");
+    expect(resolved).toMatchObject({
+      provider: "box",
+      model: "box-owned-model",
+      outputDimensionality: 4,
+    });
+    expect(resolved?.remote?.baseUrl).toBeUndefined();
+    expect(resolved?.remote?.apiKey).toBeUndefined();
+    expect(resolved?.remote?.headers).toBeUndefined();
+  });
+
+  it("withholds inherited Azure credentials when a routing header changes api-version", () => {
+    const cfg = asConfig({
+      memory: {
+        search: {
+          enabled: true,
+          provider: "embedding",
+          model: "embedding/bge-m3",
+          remote: {
+            baseUrl: "https://resource.openai.azure.com/openai",
+            apiKey: "shared-azure-key",
+          },
+        },
+      },
+      agents: {
+        defaults: {},
+        entries: {
+          main: {
+            memory: {
+              search: {
+                provider: "embedding",
+                remote: {
+                  headers: { "api-version": "2025-01-01-preview" },
+                },
+              },
+            },
+          },
+        },
+      },
+      models: {
+        providers: {
+          embedding: {
+            api: "openai-completions",
+            baseUrl: "https://resource.openai.azure.com/openai",
+            models: [],
+          },
+        },
+      },
+    });
+
+    const resolved = resolveMemorySearchConfigForProvider(cfg, "main", "embedding");
+    expect(resolved?.remote).toMatchObject({
+      baseUrl: "https://resource.openai.azure.com/openai",
+      headers: { "api-version": "2025-01-01-preview" },
+    });
+    expect(resolved?.remote?.apiKey).toBeUndefined();
+  });
+
   it("leaves a nested saved-provider prefix for the adapter to remove once", () => {
     const cfg = asConfig({
       memory: {

@@ -830,6 +830,242 @@ it("uses the explicit core provider id with a case-variant saved memory provider
   }
 });
 
+it("dispatches a case-variant explicit core provider id to its canonical saved route", async () => {
+  const requests: Array<{
+    url?: string;
+    authorization?: string;
+    memoryOwner?: string | string[];
+    body: unknown;
+  }> = [];
+  const fixture = await reserveTestPortListener({
+    offsets: [0],
+    createListener: () =>
+      createServer((request, response) => {
+        void readRequestText(request)
+          .then((text) => {
+            requests.push({
+              url: request.url,
+              authorization: request.headers.authorization,
+              memoryOwner: request.headers["x-memory-owner"],
+              body: JSON.parse(text),
+            });
+            respondJson(response, { data: [{ index: 0, embedding: [1, 0, 0, 0] }] });
+          })
+          .catch((error: unknown) =>
+            response.destroy(error instanceof Error ? error : new Error(String(error))),
+          );
+      }),
+  });
+  try {
+    const baseUrl = `http://127.0.0.1:${fixture.claim.port}/v1`;
+    await withOpenClawTestState(
+      { label: "embedding-canonical-core-case-variant-flag" },
+      async (state) => {
+        await state.writeConfig({
+          memory: {
+            search: {
+              provider: "openai-compatible",
+              model: "openai-compatible/bge-m3",
+              outputDimensionality: 4,
+              remote: {
+                baseUrl,
+                apiKey: "synthetic-memory-key",
+                headers: { "x-memory-owner": "main" },
+              },
+            },
+          },
+          agents: { ownership: "explicit", entries: { main: {} } },
+          models: {
+            providers: {
+              "openai-compatible": {
+                api: "openai-completions",
+                baseUrl,
+                models: [],
+              },
+            },
+          },
+          plugins: { enabled: false },
+        });
+        const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+        vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+        vi.spyOn(defaultRuntime, "exit").mockImplementation((code) => {
+          throw new Error(`exit ${code}`);
+        });
+        const argv =
+          "infer embedding create --agent main --provider OpenAI-Compatible --text hello --json".split(
+            " ",
+          );
+        const program = new Command();
+        await registerCapabilityCli(program, ["node", "openclaw", ...argv]);
+        await program.parseAsync(argv, { from: "user" });
+        expect(output).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            ok: true,
+            provider: "openai-compatible",
+            model: "bge-m3",
+            outputs: [{ text: "hello", embedding: [1, 0, 0, 0], dimensions: 4 }],
+          }),
+          2,
+        );
+        expect(requests).toEqual([
+          {
+            url: "/v1/embeddings",
+            authorization: "Bearer synthetic-memory-key",
+            memoryOwner: "main",
+            body: { model: "bge-m3", input: ["hello"], dimensions: 4 },
+          },
+        ]);
+      },
+    );
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    fixture.listener.closeAllConnections();
+    try {
+      await fixture.releaseListener();
+    } finally {
+      await fixture.claim.release();
+    }
+  }
+});
+
+it("keeps a keyword-only saved Memory endpoint off provider-only requests", async () => {
+  type RecordedRequest = {
+    url?: string;
+    authorization?: string;
+    sharedHeader?: string | string[];
+    providerHeader?: string | string[];
+    body?: { model?: string; dimensions?: number };
+  };
+  const sharedRequests: RecordedRequest[] = [];
+  const boxRequests: RecordedRequest[] = [];
+  const createRecorder = (target: RecordedRequest[]) =>
+    createServer((request, response) => {
+      void readRequestText(request)
+        .then((text) => {
+          target.push({
+            url: request.url,
+            authorization: request.headers.authorization,
+            sharedHeader: request.headers["x-memory-owner"],
+            providerHeader: request.headers["x-provider-route"],
+            body: JSON.parse(text) as { model?: string; dimensions?: number },
+          });
+          if (request.url !== "/v1/embeddings") {
+            response.writeHead(404).end();
+            return;
+          }
+          respondJson(response, { data: [{ index: 0, embedding: [1, 0, 0, 0] }] });
+        })
+        .catch((error: unknown) =>
+          response.destroy(error instanceof Error ? error : new Error(String(error))),
+        );
+    });
+  const sharedFixture = await reserveTestPortListener({
+    offsets: [0],
+    createListener: () => createRecorder(sharedRequests),
+  });
+  try {
+    const boxFixture = await reserveTestPortListener({
+      offsets: [0],
+      createListener: () => createRecorder(boxRequests),
+    });
+    try {
+      const sharedBaseUrl = `http://127.0.0.1:${sharedFixture.claim.port}/v1`;
+      const boxBaseUrl = `http://127.0.0.1:${boxFixture.claim.port}/v1`;
+      await withOpenClawTestState(
+        { label: "embedding-keyword-only-saved-endpoint" },
+        async (state) => {
+          await state.writeConfig({
+            agents: {
+              ownership: "explicit",
+              entries: {
+                main: {
+                  memory: {
+                    search: {
+                      provider: "box",
+                      model: "box-owned-model",
+                      outputDimensionality: 4,
+                    },
+                  },
+                },
+              },
+            },
+            memory: {
+              search: {
+                enabled: true,
+                provider: "none",
+                model: "former-shared-model",
+                remote: {
+                  baseUrl: sharedBaseUrl,
+                  apiKey: "synthetic-shared-memory-key",
+                  headers: { "x-memory-owner": "main" },
+                },
+              },
+            },
+            models: {
+              providers: {
+                box: {
+                  api: "openai-completions",
+                  baseUrl: boxBaseUrl,
+                  apiKey: "synthetic-box-key",
+                  headers: { "x-provider-route": "box" },
+                  models: [],
+                },
+              },
+            },
+            plugins: { enabled: false },
+          });
+          const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+          vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+          vi.spyOn(defaultRuntime, "exit").mockImplementation((code) => {
+            throw new Error(`exit ${code}`);
+          });
+          const argv =
+            "infer embedding create --agent main --provider box --text hello --json".split(" ");
+          const program = new Command();
+          await registerCapabilityCli(program, ["node", "openclaw", ...argv]);
+          await program.parseAsync(argv, { from: "user" });
+          expect(output).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+              ok: true,
+              provider: "openai-compatible",
+              model: "box-owned-model",
+              outputs: [{ text: "hello", embedding: [1, 0, 0, 0], dimensions: 4 }],
+            }),
+            2,
+          );
+          expect(sharedRequests).toEqual([]);
+          expect(boxRequests).toEqual([
+            {
+              url: "/v1/embeddings",
+              authorization: "Bearer synthetic-box-key",
+              sharedHeader: undefined,
+              providerHeader: "box",
+              body: { model: "box-owned-model", input: ["hello"], dimensions: 4 },
+            },
+          ]);
+        },
+      );
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+      boxFixture.listener.closeAllConnections();
+      try {
+        await boxFixture.releaseListener();
+      } finally {
+        await boxFixture.claim.release();
+      }
+    }
+  } finally {
+    sharedFixture.listener.closeAllConnections();
+    try {
+      await sharedFixture.releaseListener();
+    } finally {
+      await sharedFixture.claim.release();
+    }
+  }
+});
+
 it("withholds provider credentials when the saved Memory tenant differs from a trailing-slash provider URL", async () => {
   const requests: Array<{
     url?: string;

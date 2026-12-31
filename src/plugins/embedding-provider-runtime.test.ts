@@ -75,6 +75,24 @@ describe("embedding provider runtime resolution", () => {
     expectCapabilityLookup("tenant-embeddings", cfg);
   });
 
+  it("resolves a canonical core provider id regardless of case", () => {
+    const canonicalCfg: OpenClawConfig = {
+      models: {
+        providers: {
+          "openai-compatible": {
+            api: "openai-completions",
+            baseUrl: "https://provider.example/v1",
+            models: [],
+          },
+        },
+      },
+    };
+
+    expect(runtimeModule.getEmbeddingProvider("OpenAI-Compatible", canonicalCfg)?.id).toBe(
+      "openai-compatible",
+    );
+  });
+
   it("prefers an exact plugin adapter over a configured OpenAI-compatible alias", () => {
     const adapter = createCapabilityAdapter("tenant-embeddings");
     mocks.resolvePluginCapabilityProvider.mockImplementation(({ providerId }) =>

@@ -1,3 +1,4 @@
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   resolvePluginCapabilityProvider,
@@ -31,6 +32,10 @@ export function getEmbeddingProvider(
   cfg?: OpenClawConfig,
 ): EmbeddingProviderAdapter | undefined {
   const lookupIds = [id];
+  const normalizedProviderId = normalizeProviderId(id);
+  if (normalizedProviderId && normalizedProviderId !== id) {
+    lookupIds.push(normalizedProviderId);
+  }
   const configuredProviderId = resolveConfiguredGenericEmbeddingProviderId(id, cfg);
   if (configuredProviderId) {
     lookupIds.push(configuredProviderId);
