@@ -1145,7 +1145,7 @@ internal fun ChatScreen(
       },
       onFixConnection = onOpenGatewaySettings,
       onRetryConnection = viewModel::refreshGatewayConnection,
-      onOpenProvidersModels = ::openProviderSignIn,
+      onOpenProvidersModels = { openProviderSignIn() },
       onCopyDiagnostics = {
         copyGatewayDiagnosticsReport(
           context = context,
