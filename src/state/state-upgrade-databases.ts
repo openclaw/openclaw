@@ -30,6 +30,7 @@ import {
   isSqliteCorruptionError,
   isSqliteNotADatabaseError,
 } from "../infra/sqlite-error-diagnostics.js";
+import { SqliteSnapshotOperationCleanupError } from "../infra/sqlite-lifecycle-errors.js";
 import { withPreparedSqliteSnapshot } from "../infra/sqlite-readonly-location-cleanup.js";
 import {
   getArtifactPreservingSqliteRead,
@@ -224,6 +225,11 @@ export async function discoverDatabases(
         image = inspect(pathname);
       }
     } catch (error) {
+      // A corrupt private read can also leave a snapshot behind. Source repair alone
+      // cannot resolve that cleanup failure.
+      if (error instanceof SqliteSnapshotOperationCleanupError) {
+        throw error;
+      }
       if (agentId && isSqliteCorruptionError(error)) {
         const owner = selectConfiguredAgentDatabaseOwner(
           resolveConfiguredAgentDatabaseTargets(config, {

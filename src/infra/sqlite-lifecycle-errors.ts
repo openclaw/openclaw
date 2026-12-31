@@ -7,7 +7,7 @@ export class SqliteSnapshotCleanupError extends Error {}
 
 export const SQLITE_SNAPSHOT_CLEANUP_MESSAGE_CHARS = 2_000;
 
-export class SqliteSnapshotPreparationCleanupError extends AggregateError {
+export class SqliteSnapshotOperationCleanupError extends AggregateError {
   readonly cleanupDetail: string;
 
   constructor(errors: unknown[], message: string, detail: string) {

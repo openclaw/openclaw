@@ -16,7 +16,7 @@ import {
 import {
   SQLITE_SNAPSHOT_CLEANUP_MESSAGE_CHARS as CLEANUP_MESSAGE_CHARS,
   SqliteSnapshotCleanupError,
-  SqliteSnapshotPreparationCleanupError,
+  SqliteSnapshotOperationCleanupError,
 } from "./sqlite-lifecycle-errors.js";
 import type { SqlitePrivateSnapshotFamily } from "./sqlite-readonly-location.types.js";
 import type {
@@ -208,7 +208,7 @@ export function createSqliteReadOnlyWorkerFailure(
   const cleanup = failures.find(
     (failure) =>
       failure instanceof SqliteSnapshotCleanupError ||
-      failure instanceof SqliteSnapshotPreparationCleanupError,
+      failure instanceof SqliteSnapshotOperationCleanupError,
   );
   if (!cleanup) {
     const operation = readSqliteInspectionOperation(error);
@@ -222,9 +222,7 @@ export function createSqliteReadOnlyWorkerFailure(
     }
   };
   append(error);
-  append(
-    cleanup instanceof SqliteSnapshotPreparationCleanupError ? cleanup.cleanupDetail : cleanup,
-  );
+  append(cleanup instanceof SqliteSnapshotOperationCleanupError ? cleanup.cleanupDetail : cleanup);
   for (const failure of failures) {
     if (messages.length === CLEANUP_MESSAGE_LIMIT) {
       break;

@@ -7,6 +7,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { noteCommittedSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "../agents/sandbox/shared.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import * as nodeSqlite from "../infra/node-sqlite.js";
 import { SQLITE_READONLY_CHILD_ARG } from "../infra/runtime-process-entrypoints.js";
 import { readMainDatabasePosixLocks } from "../infra/sqlite-posix-locks.test-support.js";
@@ -538,6 +539,47 @@ it("keeps best-effort journal cleanup distinct from strict preview cleanup", asy
   ).rejects.toThrow("SQLite snapshot cleanup failed");
   expect(cleanup).toHaveBeenCalledTimes(3);
   expect(fs.readFileSync(journal)).toEqual(header);
+});
+
+it("reports failed snapshot cleanup alongside corrupt preview reads", async () => {
+  const root = dirs.make("state-boundary-preview-cleanup-");
+  const { main, stores } = openCurrentStores(root, "CREATE TABLE rig (v)");
+  stores.forEach((db) => db.close());
+  const before = fs.readFileSync(main.file);
+  const read = Object.assign(new Error("invalid private schema"), { code: "SQLITE_CORRUPT" });
+  const cleanup = Object.assign(new Error("unlink refused"), { code: "EACCES" });
+  const prepare = sqliteSource.prepareSqliteReadOnlyLocation;
+  const open = vi.spyOn(nodeSqlite, "openNodeSqliteDatabase");
+  vi.spyOn(sqliteSource, "prepareSqliteReadOnlyLocation").mockImplementation(
+    async (file, options) => {
+      const snapshot = await prepare(file, options);
+      if (file !== main.file) {
+        return snapshot;
+      }
+      open.mockImplementationOnce((location) => {
+        expect(location).toBe(snapshot.location);
+        expect(location).not.toBe(file);
+        throw read;
+      });
+      return {
+        ...snapshot,
+        cleanupAsync: async () => {
+          await snapshot.cleanupAsync();
+          throw cleanup;
+        },
+      };
+    },
+  );
+  const failure = await withArtifactPreservingStateReads(
+    () => discoverDatabases(root, {}, { OPENCLAW_STATE_DIR: root }),
+    { temporary: true, agentDatabases: true },
+  ).catch((error: unknown) => error);
+  expect(failure).toBeInstanceOf(AggregateError);
+  expect(failure).toMatchObject({ cause: read, errors: [read, cleanup] });
+  expect(formatErrorMessage(failure)).toMatch(
+    /invalid private schema.*SQLite snapshot cleanup failed.*EACCES/,
+  );
+  expect(fs.readFileSync(main.file)).toEqual(before);
 });
 
 it.each([

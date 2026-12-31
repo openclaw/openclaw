@@ -27,7 +27,7 @@ import {
   classifyRetiredSqliteSnapshotRemovalError,
   SqliteSnapshotCleanupError,
   SqliteSnapshotDirectoryBusyError,
-  SqliteSnapshotPreparationCleanupError,
+  SqliteSnapshotOperationCleanupError,
 } from "./sqlite-lifecycle-errors.js";
 import type {
   PreparedSqliteReadOnlyLocation,
@@ -196,14 +196,18 @@ export async function withPreparedSqliteSnapshot<T>(
     options.cleanupFailure !== "warn" &&
     !("value" in outcome && deferSqliteSnapshotCleanupAfterRead(cleanupError, cleanupRoot))
   ) {
-    const readFailure =
-      "cause" in outcome
-        ? `${outcome.cause instanceof Error ? outcome.cause.message : String(outcome.cause)}; `
-        : "";
-    throw new Error(
-      `${readFailure}SQLite snapshot cleanup failed: ${snapshot.cleanupRoot ?? path.dirname(snapshot.location)}. Check directory permissions and available storage before retrying.`,
-      "cause" in outcome ? outcome : { cause: cleanupError },
+    const failure = new Error(
+      `SQLite snapshot cleanup failed: ${cleanupRoot}. Check directory permissions and available storage before retrying.`,
+      { cause: cleanupError },
     );
+    if ("cause" in outcome) {
+      throw new SqliteSnapshotOperationCleanupError(
+        [outcome.cause, cleanupError ?? failure],
+        coerceErrorMessage(outcome.cause),
+        formatSqliteReadOnlyInspectionFailure(failure),
+      );
+    }
+    throw failure;
   }
   if ("cause" in outcome) {
     throw outcome.cause;
@@ -536,7 +540,7 @@ export function sealRetainedSnapshotTempDirectory(
 }
 
 export function preparationCleanupError(errors: unknown[], operation: string): AggregateError {
-  return new SqliteSnapshotPreparationCleanupError(
+  return new SqliteSnapshotOperationCleanupError(
     errors,
     `${operation} and cleanup failed: ${coerceErrorMessage(errors[0])}`,
     formatSqliteReadOnlyInspectionFailure(errors[1]),
