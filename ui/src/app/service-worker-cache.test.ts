@@ -305,6 +305,7 @@ describe("Control UI service worker HTTP recovery", () => {
 
   it.each<HeadersInit>([
     { "Cache-Control": "max-age=600" },
+    { "Cache-Control": 'max-age=600, example="a, public, b"' },
     { "Cache-Control": "public, private" },
     { "Cache-Control": "public, no-store" },
     { "Cache-Control": "public", Vary: "Cookie" },

@@ -73,12 +73,13 @@ self.addEventListener("message", (event) => {
 
 const OFFLINE_SHELL_URL = new URL(`${SCOPE_PATH}__offline_shell__`, SCOPE_URL).href;
 
-function isPublicAssetResponse(response) {
+function permitsAssetCaching(response, { requirePublic = false } = {}) {
+  const control = response.headers.get("Cache-Control") || "";
   return (
     !response.redirected &&
-    !/(?:^|,)\s*(?:no-store|private)(?:\s|,|=|$)/i.test(
-      response.headers.get("Cache-Control") || "",
-    ) &&
+    !/(?:^|,)\s*(?:no-store|private)(?:\s|,|=|$)/i.test(control) &&
+    // A comma inside a quoted extension need not separate directives. Skip ambiguous retries.
+    (!requirePublic || (!control.includes('"') && /(?:^|,)\s*public\s*(?:,|$)/i.test(control))) &&
     !/(?:^|,)\s*(?:cookie|authorization|x-openclaw-gateway-authorization)\s*(?:,|$)/i.test(
       response.headers.get("Vary") || "",
     ) &&
@@ -90,7 +91,7 @@ function isPublicAssetResponse(response) {
 function cacheableResponse(response) {
   return (
     response.ok &&
-    isPublicAssetResponse(response) &&
+    permitsAssetCaching(response) &&
     !response.headers.get("Content-Type")?.toLowerCase().includes("text/html")
   );
 }
@@ -442,9 +443,9 @@ async function fetchControlUiRequest(event, cacheable) {
       response.status === 404 &&
       request.cache === "default" &&
       /\.(?:js|css)$/u.test(request.url) &&
-      /(?:^|,)\s*public\s*(?:,|$)/i.test(response.headers.get("Cache-Control") || "") &&
-      isPublicAssetResponse(response)
+      permitsAssetCaching(response, { requirePublic: true })
     ) {
+      // The browser HTTP cache can keep a 404 after the asset returns. Bypass it once.
       const refreshed = await fetch(request, {
         cache: "reload",
         referrer: request.referrer,
