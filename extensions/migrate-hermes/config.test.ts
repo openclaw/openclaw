@@ -3,7 +3,6 @@ import path from "node:path";
 import { readConfigFileSnapshot } from "openclaw/plugin-sdk/health";
 import type { MigrationPlan } from "openclaw/plugin-sdk/plugin-entry";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/provider-auth";
-import { withMockedPlatform } from "openclaw/plugin-sdk/test-node-mocks";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { collectHermesProviders } from "./config-providers.js";
 import { resolveHermesModelRef } from "./model.js";
@@ -169,7 +168,7 @@ mcp_servers:
     });
     for (const hint of ["oauth-login", "oauth-client"]) {
       expect(item(plan, `manual:mcp-server-${hint}:remote`)?.reason).toContain(
-        "openclaw --profile work mcp login remote",
+        'Run "openclaw --profile work mcp login remote"',
       );
     }
     mcp(plan, "protected", { url: "https://protected.example/rpc", transport: "streamable-http" });
@@ -185,39 +184,6 @@ mcp_servers:
         "oauth-client",
       ].map((name) => `mcp-server-${name}:remote`),
       "mcp-server-client-cert-password:protected",
-    );
-  });
-
-  it.each([
-    ["linux", "team@corp", "team@corp"],
-    ["win32", "team@corp", "team@corp"],
-    ["linux", "team corp", "'team corp'"],
-    ["win32", "team corp", '"team corp"'],
-    ["win32", 'team"corp', undefined],
-    ["win32", "team%corp%", undefined],
-    ["win32", "team$corp", undefined],
-    ["win32", "team`corp", undefined],
-    ["win32", "team“corp”", undefined],
-  ] as const)("names the MCP server for the shell on %s: %s", async (platform, name, argument) => {
-    vi.stubEnv("OPENCLAW_PROFILE", "work");
-    await h.write(
-      "config.yaml",
-      JSON.stringify({
-        mcp_servers: {
-          [name]: { url: "https://mcp.example/rpc", auth: "oauth", oauth: { clientId: "fixture" } },
-        },
-      }),
-    );
-    const plan = await withMockedPlatform(platform, () => h.plan());
-    const command = "openclaw --profile work mcp login";
-    const hint = argument
-      ? `Run \`${command} ${argument}\``
-      : `Use \`${command}\` for the server named ${JSON.stringify(name)}`;
-    expect(plan.items.map((entry) => entry.reason)).toEqual(
-      expect.arrayContaining([
-        `${hint} after migration.`,
-        `${hint} and configure supported OAuth metadata manually.`,
-      ]),
     );
   });
 

@@ -10,7 +10,6 @@ import {
   normalizeOptionalString,
   parseBooleanValue,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { shellEscape } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { resolveMcpEnvReferences } from "./config-env.js";
 import { sanitizeName } from "./helpers.js";
 
@@ -240,37 +239,28 @@ export function planHermesMcpServer(params: {
     );
   }
   const oauth = asOptionalRecord(raw.oauth);
+  const login = formatCliCommand("openclaw mcp login", process.env, { recovery: true });
   if (auth === "oauth" || oauth) {
-    const command = formatCliCommand("openclaw mcp login", process.env, { recovery: true });
-    const arg = /^[a-zA-Z0-9_.-][a-zA-Z0-9_.@-]*$/.test(name)
-      ? name
-      : process.platform !== "win32"
-        ? shellEscape(name)
-        : /^[a-zA-Z0-9_.@ -]+$/.test(name)
-          ? `"${name}"`
-          : undefined;
-    const login = arg
-      ? `Run \`${command} ${arg}\``
-      : `Use \`${command}\` for the server named ${JSON.stringify(name)}`;
     add(
       "oauth-login",
       `Hermes MCP server "${name}" requires OAuth login in OpenClaw.`,
-      `${login} after migration.`,
+      `Run "${login} ${name}" after migration.`,
     );
-    if (
-      oauth &&
-      Object.keys(oauth).some(
-        (keyName) =>
-          !["authProfileId", "scope", "redirectUrl", "clientMetadataUrl"].includes(keyName),
-      )
-    ) {
-      add(
-        "oauth-client",
-        `Hermes MCP server "${name}" uses pre-registered OAuth client settings that were not copied into OpenClaw config.`,
-        `${login} and configure supported OAuth metadata manually.`,
-      );
-    }
   }
+  if (
+    oauth &&
+    Object.keys(oauth).some(
+      (keyName) =>
+        !["authProfileId", "scope", "redirectUrl", "clientMetadataUrl"].includes(keyName),
+    )
+  ) {
+    add(
+      "oauth-client",
+      `Hermes MCP server "${name}" uses pre-registered OAuth client settings that were not copied into OpenClaw config.`,
+      `Run "${login} ${name}" and configure supported OAuth metadata manually.`,
+    );
+  }
+
   const activePatterns = include ?? exclude;
   if (activePatterns?.some(hasUnsupportedToolPattern)) {
     add(

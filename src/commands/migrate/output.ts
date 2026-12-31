@@ -1,7 +1,6 @@
 import { log } from "@clack/prompts";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { formatRecoveryCommand } from "../../cli/command-format.js";
-import { quoteCliArg } from "../../cli/quote-cli-arg.js";
 import { redactMigrationPlan } from "../../plugin-sdk/migration.js";
 import { groupPluginRecords as groupRecords } from "../../plugins/record-groups.js";
 import type { MigrationApplyResult, MigrationItem, MigrationPlan } from "../../plugins/types.js";
@@ -174,7 +173,7 @@ const RESULT_STATUS_GLYPHS: Record<string, string> = {
 export function assertConflictFreePlan(plan: MigrationPlan, providerId: string): void {
   if (plan.summary.conflicts > 0) {
     throw new Error(
-      `Migration has ${formatCount(plan.summary.conflicts, "conflict")}. Re-run with --overwrite after reviewing ${formatRecoveryCommand(`openclaw migrate plan ${quoteCliArg(providerId)}`)}.`,
+      `Migration has ${formatCount(plan.summary.conflicts, "conflict")}. Re-run with --overwrite after reviewing ${formatRecoveryCommand(`openclaw migrate plan ${providerId}`)}.`,
     );
   }
 }

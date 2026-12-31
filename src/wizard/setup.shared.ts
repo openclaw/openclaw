@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import type { OnboardOptions } from "../commands/onboard-types.js";
 import { setConfigValueAtPath } from "../config/config-paths.js";
 import { createConfigIO, resolveGatewayPort } from "../config/config.js";
@@ -229,7 +230,7 @@ export async function readValidSetupConfigFile(): Promise<OpenClawConfig> {
   const snapshot = await readSetupConfigFileSnapshot();
   if (!snapshot.valid) {
     throw new Error(
-      "Migration target config became invalid. Run `openclaw doctor --fix` to apply supported repairs.",
+      `Migration target config became invalid. Run \`${formatRecoveryCommand("openclaw doctor --fix")}\` to apply supported repairs.`,
     );
   }
   return snapshot.exists ? (snapshot.sourceConfig ?? snapshot.config) : {};
