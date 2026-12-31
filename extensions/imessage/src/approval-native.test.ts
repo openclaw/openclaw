@@ -99,21 +99,33 @@ it("filters local prompts by agent and session", local.checks.sessionFilters);
 
 it("uses reviewed text for login and binds only a denial reaction", () => {
   const request = approval.buildExecRequest(DIRECT_TARGET);
-  const payload = imessageApprovalCapability.render?.exec?.buildPendingPayload?.({
-    cfg: approval.buildConfig(),
-    target,
-    nowMs: 0,
-    request: {
-      ...request,
-      expiresAtMs: 60_000,
+  const forward = (host?: string, nodeId?: string) =>
+    imessageApprovalCapability.render?.exec?.buildPendingPayload?.({
+      cfg: approval.buildConfig(),
+      target,
+      nowMs: 0,
       request: {
-        ...request.request,
-        loginOperation: "a".repeat(64),
-        warningText:
-          "The same command can behave differently if your shell configuration changes. This approval covers both the command shown and anything your shell runs automatically at startup.\n\nAlways allow lets this agent repeat the exact command on this host without asking again, even if what runs at startup changes.",
+        ...request,
+        expiresAtMs: 60_000,
+        request: {
+          ...request.request,
+          host,
+          nodeId,
+          loginOperation: "a".repeat(64),
+          warningText:
+            "The same command can behave differently if your shell configuration changes. This approval covers both the command shown and anything your shell runs automatically at startup.\n\nAlways allow lets this agent repeat the exact command on this host without asking again, even if what runs at startup changes.",
+        },
       },
-    },
-  });
+    });
+  for (const host of [undefined, "other", "node"]) {
+    const incomplete = forward(host);
+    expect(incomplete?.text).toContain("👎 Deny");
+    expect(incomplete?.text).toContain("Review the full request in OpenClaw");
+    expect(incomplete?.text).not.toContain("Host: gateway");
+    expect(incomplete?.text).not.toContain("--reviewed-login");
+  }
+  expect(forward("gateway")?.text).toContain("/approve --reviewed-login exec-1 allow-once");
+  const payload = forward("node", "east");
   expect(payload?.text).toContain("/approve --reviewed-login exec-1 allow-once");
   expect(payload?.text).toContain("👎 Deny");
   expect(payload?.text).not.toContain("👍 Allow Once");

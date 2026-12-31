@@ -147,6 +147,38 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     },
   );
 
+  it("refuses login review before an ordinary transport can accept it", async () => {
+    const transport = {
+      observeToolAttempts: false,
+      bindExecution: vi.fn(),
+      assertExecution: vi.fn(),
+      review: vi.fn(),
+      request: vi.fn(async ({ id }: { id: string }) => ({ id, expiresAtMs: Date.now() + 60_000 })),
+      waitDecision: vi.fn(async () => ({ decision: "allow-once" })),
+    };
+    const tool = createExecTool({
+      agentId: "main",
+      host: "gateway",
+      mode: "ask",
+      cwd: root,
+      safeBins: [],
+      createApprovalTransport: () => transport,
+    });
+    await expect(tool.execute("login", { command: "/bin/sh -lc 'echo ok'" })).rejects.toThrow(
+      "cannot review shell startup",
+    );
+    expect(transport.request).not.toHaveBeenCalled();
+    expect(transport.waitDecision).not.toHaveBeenCalled();
+    expect(callGatewayTool).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
+
+    const result = await tool.execute("regular", { command: "/bin/echo ok" });
+    expect(transport.request).toHaveBeenCalledOnce();
+    expect(transport.waitDecision).toHaveBeenCalledOnce();
+    expect(spawn).toHaveBeenCalledOnce();
+    expect(result.details.status).toBe("completed");
+  });
+
   it("preserves independent full access on-miss through a directory change before login", async () => {
     saveExecApprovals({
       version: 1,

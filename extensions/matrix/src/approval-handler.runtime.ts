@@ -237,7 +237,7 @@ function buildPendingApprovalContent(params: {
       warningText: params.view.warningText ?? undefined,
       command: params.view.commandText,
       cwd: params.view.cwd ?? undefined,
-      host: params.view.host === "node" ? "node" : "gateway",
+      host: params.view.host,
       nodeId: params.view.nodeId ?? undefined,
       scope: params.view.scope ?? undefined,
       sessionKey: params.view.sessionKey ?? undefined,

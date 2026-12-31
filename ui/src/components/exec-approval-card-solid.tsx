@@ -39,6 +39,7 @@ import {
   ExecApprovalBody,
   MobileExecApprovalBody,
   renderApprovalWarning,
+  renderMetaRow,
   renderPluginBody,
 } from "./exec-approval-content.tsx";
 import { PluginApprovalArguments } from "./plugin-approval-arguments.tsx";
@@ -305,6 +306,15 @@ export function SidebarApprovalRow(props: SidebarApprovalRowProps) {
             {command()}
           </div>
           <LoginTarget approval={approval()} />
+          <Show when={login()}>
+            {renderMetaRow(t("execApproval.labels.directory"), approval().request.cwd, {
+              path: true,
+            })}
+            {renderMetaRow(
+              t("execApproval.labels.envOverrides"),
+              approval().request.envKeys?.join(", "),
+            )}
+          </Show>
           <Show when={approval().request.scope}>
             {(scope) => (
               <div class="exec-approval-scope">{summarizeApprovalScopeLabel(scope())}</div>

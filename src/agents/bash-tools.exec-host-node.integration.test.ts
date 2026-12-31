@@ -54,7 +54,7 @@ import { resolvePreparedExecEnvironment } from "./bash-tools.exec-request-prepar
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { collectToolAuditEvents } from "./tool-attempt-events.test-support.js";
 
-const nodeHost = vi.hoisted(() => ({ app: false }));
+const nodeHost = vi.hoisted(() => ({ app: false, platform: "darwin" }));
 vi.mock("../node-host/runtime-manifest.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../node-host/runtime-manifest.js")>()),
   get preferMacAppExecHost() {
@@ -127,7 +127,7 @@ beforeEach(async ({ onTestFinished }) => {
           {
             nodeId: "node-1",
             connected: true,
-            platform: "darwin",
+            platform: nodeHost.platform,
             caps: nodeHost.app ? ["system"] : ["system.run.execution-context.v1"],
             commands: ["system.run", "system.run.prepare"],
           },
@@ -1633,6 +1633,29 @@ it.each(["exact-command", "patterns"] as const)(
     expect(calledRpc("exec.approval.request")).toBe(false);
   },
 );
+
+it("shows the same login and strict inline warnings in the record and pending reply", async () => {
+  nodeHost.platform = "linux";
+  onTestCleanup(() => {
+    nodeHost.platform = "darwin";
+  });
+  saveRules([]);
+  const result = await executeWithApproval({
+    command: "git -c core.pager=cat status",
+    strictInlineEval: true,
+    approvalFollowupMode: "agent",
+  });
+  resolveDecision({ decision: "deny" });
+  const approval = rpc.mock.calls.find(([method]) => method === "exec.approval.request")?.[2];
+  expect(approval?.systemRunPlan).toHaveProperty("loginOperation");
+  expect(result.details.status).toBe("approval-pending");
+  const pending = result.content[0];
+  expect(pending).toMatchObject({ text: expect.stringContaining("strict inline-eval") });
+  expect(approval?.warningText.match(/strict inline-eval/g)).toHaveLength(1);
+  expect(approval?.warningText.match(/even if what runs at startup changes/g)).toHaveLength(1);
+  expect(pending).toMatchObject({ text: expect.stringContaining(approval?.warningText) });
+  expect(invokeCount).toBe(0);
+});
 
 it("offers one-time use and explains how to update a node with older approval coverage", async () => {
   const rule = {

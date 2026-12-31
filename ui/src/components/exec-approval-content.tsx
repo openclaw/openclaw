@@ -65,7 +65,7 @@ function ExecApprovalHost(props: {
   );
 }
 
-function renderMetaRow(label: string, value?: string | null, opts?: { path?: boolean }) {
+export function renderMetaRow(label: string, value?: string | null, opts?: { path?: boolean }) {
   if (!value) {
     return undefined;
   }

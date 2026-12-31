@@ -93,7 +93,7 @@ const imessageApproval = createApproverRestrictedNativeApprovalCapabilityFromFor
           allowedDecisions,
           command,
           cwd: request.request.cwd ?? undefined,
-          host: request.request.host === "node" ? "node" : "gateway",
+          host: request.request.host,
           nodeId: request.request.nodeId ?? undefined,
           scope: request.request.scope ?? undefined,
           sessionKey: request.request.sessionKey ?? null,

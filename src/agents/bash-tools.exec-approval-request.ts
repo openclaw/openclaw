@@ -93,6 +93,11 @@ async function registerExecApprovalRequest(
   transport?: ExecApprovalTransport,
 ): Promise<ExecApprovalRegistration> {
   if (transport) {
+    if (params.loginOperation || params.systemRunPlan?.loginOperation) {
+      throw new Error(
+        "This worker cannot review shell startup. Retry the command in a Gateway session.",
+      );
+    }
     const registration = await transport.request(params);
     markToolDecisionRecorded();
     return registration;

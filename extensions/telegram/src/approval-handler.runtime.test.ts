@@ -61,12 +61,14 @@ function execRequest(id: string) {
   return { id, request: { command: "echo hi" }, createdAtMs: 0, expiresAtMs: 60_000 };
 }
 it("offers reviewed forwarding commands only with the complete login request", () => {
-  const forward = (command: string) =>
+  const forward = (command: string, host?: string, nodeId?: string) =>
     buildTelegramExecApprovalPendingPayload({
       request: {
         ...execRequest("req-1"),
         request: {
           command,
+          host,
+          nodeId,
           agentId: "reports-west",
           loginOperation: "a".repeat(64),
           warningText:
@@ -75,14 +77,25 @@ it("offers reviewed forwarding commands only with the complete login request", (
       },
       nowMs: 100,
     });
-  const offer = forward("sh -lc 'echo hi'");
+  const command = "sh -lc 'echo hi'";
+  for (const host of [undefined, "other", "node"]) {
+    const incomplete = forward(command, host);
+    expect(incomplete.text).toContain("/approve req-1 deny");
+    expect(incomplete.text).toContain("Review the full request in OpenClaw");
+    expect(incomplete.text).not.toContain("Host: gateway");
+    expect(incomplete.text).not.toContain("--reviewed-login");
+  }
+  expect(forward(command, "node", "east").text).toContain(
+    "/approve --reviewed-login req-1 allow-once",
+  );
+  const offer = forward(command, "gateway");
   expect(offer.text).toContain("Agent: reports-west");
   const [rendered] = markdownToTelegramChunks(offer.text ?? "", 4096);
   expect(rendered?.html).toContain("<b>Always allow</b> lets this agent repeat");
   expect(rendered?.text).toContain("Always allow lets this agent repeat");
   expect(offer.text).toContain("/approve --reviewed-login req-1 allow-once");
   expect(JSON.stringify(offer.presentation)).not.toContain("allow-once");
-  expect(forward("x".repeat(4096)).text).toBe(
+  expect(forward("x".repeat(4096), "gateway").text).toBe(
     "Review the full request in OpenClaw to approve. ID: req-1",
   );
 });

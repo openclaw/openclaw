@@ -44,7 +44,7 @@ export function buildTelegramExecApprovalPendingPayload(params: {
     warningText: params.request.request.warningText ?? undefined,
     command: resolveExecApprovalCommandDisplay(params.request.request).commandText,
     cwd: params.request.request.cwd ?? undefined,
-    host: params.request.request.host === "node" ? "node" : "gateway",
+    host: params.request.request.host,
     nodeId: params.request.request.nodeId ?? undefined,
     scope: params.request.request.scope ?? undefined,
     allowedDecisions: resolveExecApprovalRequestAllowedDecisions(params.request.request),

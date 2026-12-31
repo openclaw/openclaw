@@ -61,7 +61,7 @@ export type ExecApprovalPendingReplyParams = {
   allowedDecisions?: readonly ExecApprovalReplyDecision[];
   command: string;
   cwd?: string;
-  host: ExecHost;
+  host: string | null | undefined;
   nodeId?: string;
   scope?: ApprovalScope | null;
   sessionKey?: string | null;
@@ -355,7 +355,13 @@ export function buildExecApprovalPendingReplyPayload(
     lines.push("Allow Always is unavailable for this command.");
   }
   const info: string[] = [];
-  info.push(`Host: ${params.host}`);
+  const host =
+    params.host === "gateway" || params.host === "node" || params.host === "sandbox"
+      ? params.host
+      : params.loginOperation
+        ? "unknown"
+        : "gateway";
+  info.push(`Host: ${host}`);
   if (params.nodeId) {
     info.push(`Node: ${params.nodeId}`);
   }

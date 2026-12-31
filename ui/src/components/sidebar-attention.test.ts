@@ -862,9 +862,15 @@ describe("sidebar attention refresh ownership", () => {
     },
   );
 
-  it.each(["none", "node", "agent"])(
+  it.each([
+    ["none", {}],
+    ["node", { nodeId: "node-lab-west" }],
+    ["agent", { agentId: "reports-west" }],
+    ["directory", { cwd: "/work/prod" }],
+    ["environment", { envKeys: ["REPORT_DATE"] }],
+  ] as const)(
     "keeps the displayed sidebar login offer when replaced=%s",
-    async (replace) => {
+    async (replace, replacement) => {
       const request = respond({
         "approval.resolve": { ok: true },
         "update.status": { sentinel: null, updateAvailable: null },
@@ -887,6 +893,8 @@ ${"detail".repeat(60)}  end"`,
           warningText: LOGIN_APPROVAL_WARNING,
           host: "node",
           nodeId: "node-lab-east",
+          cwd: "/work/dev",
+          envKeys: ["REGION", "REPORT_DATE"],
           agentId: "reports-east",
           scope: {
             kind: "standing-grant",
@@ -907,14 +915,14 @@ ${"detail".repeat(60)}  end"`,
           element.querySelector(".sidebar-approval-row__message--warning strong")?.textContent,
         ).toBe("Always allow");
         expect(element.textContent).toContain("node-lab-east");
+        expect(element.textContent).toContain("/work/dev");
+        expect(element.textContent).toContain("REGION, REPORT_DATE");
         expect(element.textContent).toContain("reports-east");
         expect(element.textContent).toContain("Nightly report");
         expect(element.textContent).not.toContain("echo masked");
         const shown = element.querySelector(".sidebar-approval-row__command");
         expect(shown?.textContent).toContain(offer.request.command);
         expect(getComputedStyle(shown!).whiteSpace).toBe("pre-wrap");
-        const replacement =
-          replace === "node" ? { nodeId: "node-lab-west" } : { agentId: "reports-west" };
         const action = vi.spyOn(overlays, "decideApproval").mockImplementationOnce((...args) => {
           if (replace !== "none") {
             harness.emitEvent("exec.approval.requested", {

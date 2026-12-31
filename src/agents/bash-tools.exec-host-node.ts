@@ -217,7 +217,11 @@ async function reviewNodeHostCommand(
   }
   const registerNodeApproval = async (
     approvalId: string,
-    options: { requireDeliveryRoute?: boolean; suppressDelivery?: boolean } = {},
+    options: {
+      requireDeliveryRoute?: boolean;
+      suppressDelivery?: boolean;
+      warningText?: string;
+    } = {},
   ) =>
     await registerExecApprovalRequestForHostOrThrow({
       approvalId,
@@ -226,11 +230,7 @@ async function reviewNodeHostCommand(
       workdir: prepared.cwd,
       host: "node",
       nodeId: target.nodeId,
-      warningText: target.machine
-        ? `Run on SSH machine ${target.machine.name}`
-        : login
-          ? [LOGIN_APPROVAL_WARNING, upgradeHint].filter(Boolean).join("\n")
-          : upgradeHint,
+      warningText: target.machine ? `Run on SSH machine ${target.machine.name}` : upgradeHint,
       trigger: params.trigger,
       toolCallId: params.toolCallId,
       security: hostSecurity,
@@ -446,13 +446,18 @@ async function reviewNodeHostCommand(
           Boolean(target.machine) || (fallback?.requiresExplicitApproval ?? inlineEvalHit !== null),
         requiresAutoReviewHumanApproval: autoReviewRequiresHumanApproval,
       };
+      const warnings = login
+        ? [LOGIN_APPROVAL_WARNING, ...params.warnings, ...(upgradeHint ? [upgradeHint] : [])]
+        : params.warnings;
       const approvalRoute = await execHostShared.createExecApprovalRequestRoute({
-        warnings: login ? [LOGIN_APPROVAL_WARNING, ...params.warnings] : params.warnings,
+        warnings,
         approvalRunningNoticeMs: params.approvalRunningNoticeMs,
         createApprovalSlug,
         turnSourceChannel: params.turnSourceChannel,
         turnSourceAccountId: params.turnSourceAccountId,
-        register: registerNodeApproval,
+        register: login
+          ? (id) => registerNodeApproval(id, { warningText: warnings.join("\n") })
+          : registerNodeApproval,
         ...approvalDecisionPolicy,
       });
       const {
