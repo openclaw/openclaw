@@ -5,15 +5,12 @@ import { validateJsonSchemaValue } from "../../plugins/schema-validator.js";
 import type { JsonSchemaObject } from "../../shared/json-schema.types.js";
 import type { SwarmStructuredOutputState } from "../subagents/registry/subagent-registry.types.js";
 import {
-  consumeSwarmStructuredOutput,
   peekSwarmStructuredOutput,
   seedSwarmStructuredOutput,
   setSwarmStructuredOutput,
-} from "../subagents/swarm/swarm-collector.js";
+} from "../subagents/swarm/swarm-structured-output.js";
 import type { AnyAgentTool } from "./common.js";
 import { jsonResult, ToolInputError } from "./common.js";
-
-export { consumeSwarmStructuredOutput, peekSwarmStructuredOutput };
 
 const pendingExecutions = new KeyedAsyncQueue();
 

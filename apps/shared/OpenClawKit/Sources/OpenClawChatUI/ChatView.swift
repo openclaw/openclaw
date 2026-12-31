@@ -886,6 +886,7 @@ extension OpenClawChatView {
         #if os(iOS)
         self.completedMarkdown = ChatCompletedMarkdownCache()
         self.scroll.releaseHistory()
+        self.scroll.highlightedReplyOriginal = nil
         self.olderHistory.reset()
         self.scroll.isKeyboardTransitioning = false
         self.scroll.readingPosition.reset()
@@ -1676,7 +1677,9 @@ extension OpenClawChatView {
         #if os(iOS)
         if let snapshot = self.scroll.pinnedHistory {
             return snapshot.presentation(
-                current: current, deletionRevision: self.viewModel.readerHistoryDeletionRevision)
+                current: current,
+                deletionRevision: self.viewModel.readerHistoryDeletionRevision,
+                previous: self.projectedHistory.previousMessages(for: self.viewModel))
         }
         #endif
         return current

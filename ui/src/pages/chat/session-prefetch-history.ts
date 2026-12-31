@@ -121,7 +121,7 @@ export async function refreshSessionHistory({
   const target = { sessionKey };
   const readSnapshot = () => readChatSessionSnapshot(cache, snapshotHost, target);
   const cacheSnapshot = (value: ChatSessionSnapshot) =>
-    cacheChatSessionSnapshot(cache, snapshotHost, target, value);
+    store.saveInBackground(() => cacheChatSessionSnapshot(cache, snapshotHost, target, value));
   try {
     let existing = readSnapshot();
     if (!existing && store.readSavedAt(snapshotKey) !== null) {
@@ -177,7 +177,9 @@ export async function refreshSessionHistory({
         if (!event || !Object.hasOwn(event, "message")) {
           continue;
         }
-        appendChatMessageToCache(cache, snapshotHost, target, event.message, event);
+        store.saveInBackground(() =>
+          appendChatMessageToCache(cache, snapshotHost, target, event.message, event),
+        );
       }
       const updated = readSnapshot();
       if (!updated) {
