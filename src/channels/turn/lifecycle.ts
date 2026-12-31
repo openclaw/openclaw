@@ -530,7 +530,11 @@ async function dispatchChannelTurnWithDeliveryOwner(
       : undefined;
     try {
       if (ownership === "routed-delivery" && operation.deliverWithProviderMessageSending) {
-        const custody = await createDirectPendingFinalCustody(effectivePayload, params.storePath);
+        const custody = await createDirectPendingFinalCustody(
+          effectivePayload,
+          params.storePath,
+          info,
+        );
         releaseCustody = custody?.release;
         const providerInfo = {
           ...info,
@@ -561,7 +565,11 @@ async function dispatchChannelTurnWithDeliveryOwner(
           if (!operation.deliver) {
             throw new Error("channel delivery adapter is missing a direct deliverer");
           }
-          const custody = await createDirectPendingFinalCustody(effectivePayload, params.storePath);
+          const custody = await createDirectPendingFinalCustody(
+            effectivePayload,
+            params.storePath,
+            info,
+          );
           releaseCustody = custody?.release;
           await custody?.onPlatformSendDispatch();
           result = await operation.deliver(

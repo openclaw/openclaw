@@ -22,7 +22,9 @@ import {
   expectDispatched,
 } from "./run-channel-turn.delivery.test-helpers.js";
 
-const custodyWrite = vi.hoisted((): { failAt?: "queued" | "delivered" | "suppressed" } => ({}));
+const custodyWrite = vi.hoisted(
+  (): { failAt?: "queued" | "delivered" | "suppressed" | "unknown" } => ({}),
+);
 
 vi.mock("../../infra/outbound/delivery-completion.js", async (importOriginal) => {
   const actual =
@@ -32,7 +34,7 @@ vi.mock("../../infra/outbound/delivery-completion.js", async (importOriginal) =>
     settlePendingFinalDelivery: (
       ...args: Parameters<typeof actual.settlePendingFinalDelivery>
     ): ReturnType<typeof actual.settlePendingFinalDelivery> =>
-      custodyWrite.failAt === args[1]
+      custodyWrite.failAt === args[1] && (args[1] !== "unknown" || args[2]?.includes("prepared"))
         ? Promise.reject(new Error("database is locked"))
         : actual.settlePendingFinalDelivery(...args),
   };
@@ -85,6 +87,50 @@ it.each([
     expect(capture.getFailureType()).toBe("REPLY_SETTLEMENT_FAILED");
   },
 );
+
+it("classifies a direct admission write failure without attempting the platform send", async () => {
+  const storePath = path.join(sessionDirs.make(), "sessions.json");
+  const sessionKey = "agent:main:telegram:direct:chat-1";
+  const { completion, entry } = createPendingFinalFixture(storePath, "delivery-1", sessionKey, {
+    text: "answer",
+    context: { channel: "telegram", to: "chat-1", accountId: "default" },
+  });
+  await replaceSessionEntry({ sessionKey, storePath }, entry);
+  const payload = setReplyPayloadMetadata(
+    { text: "answer" },
+    { pendingFinalDeliveryCompletion: completion },
+  );
+  const capture = captureReplyDispatchDeliveryOutcome(payload);
+  const deliver = vi.fn(async () => ({ visibleReplySent: true }));
+  const onError = vi.fn();
+  custodyWrite.failAt = "unknown";
+  const turn = await dispatchAssembledChannelTurn({
+    cfg: { session: { store: storePath } },
+    agentId: "main",
+    storePath,
+    channel: "telegram",
+    routeSessionKey: sessionKey,
+    ctxPayload: createCtx({ SessionKey: sessionKey, Provider: "telegram", Surface: "telegram" }),
+    recordInboundSession: async () => {},
+    dispatchReplyWithBufferedBlockDispatcher: createDispatcherBackedDispatch(
+      () => {},
+      () => payload,
+    ),
+    delivery: { deliver, onError },
+  });
+  expectDispatched(turn);
+  expect(deliver).not.toHaveBeenCalled();
+  expect(onError).toHaveBeenCalledWith(
+    expect.objectContaining({ message: "database is locked" }),
+    expect.objectContaining({ kind: "final" }),
+  );
+  await expect(capture.promise).resolves.toBe("failed-deliver");
+  expect(turn.dispatchResult.settledReceipt?.counts.final).toMatchObject({
+    failedAfterSend: 1,
+    delivered: 0,
+  });
+  expect(capture.getFailureType()).toBe("REPLY_SETTLEMENT_FAILED");
+});
 
 it.each(["channel turn", "dispatcher"])(
   "keeps the restart record and stays silent when saving a delivered answer fails (%s)",
