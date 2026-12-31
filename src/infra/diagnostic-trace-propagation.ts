@@ -3,6 +3,7 @@ import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import {
   createChildDiagnosticTraceContext,
   createDiagnosticTraceContext,
+  createDiagnosticTraceContextFromActiveScope,
   formatDiagnosticTraceparent,
   freezeDiagnosticTraceContext,
   getActiveDiagnosticTraceContext,
@@ -11,6 +12,7 @@ import {
   runWithDiagnosticSpanParent,
   type DiagnosticTraceContext,
 } from "./diagnostic-trace-context.js";
+import { isLocalDiagnosticSpan } from "./diagnostic-trace-origin.js";
 
 type McpRequest = {
   serverName: string;
@@ -101,16 +103,20 @@ export async function runWithChannelTurnTrace<T>(
   run: () => Promise<T>,
 ): Promise<T> {
   const start = tracePropagationState.activeBridge?.startChannelTurn;
-  const trace = getActiveDiagnosticTraceContext();
-  if (!start || !trace) {
+  if (!start) {
     return run();
   }
+  const active = getActiveDiagnosticTraceContext();
+  const trace =
+    active?.spanId && isLocalDiagnosticSpan(active) && !active.httpRequest
+      ? active
+      : createDiagnosticTraceContextFromActiveScope();
   let end: (() => void) | undefined;
   try {
     end = start(trace, channel);
   } catch {}
   try {
-    return await run();
+    return await (trace === active || !end ? run() : runWithDiagnosticTraceContext(trace, run));
   } finally {
     try {
       end?.();

@@ -237,9 +237,7 @@ export async function sendOtelChannelReply(
 ) {
   try {
     if (phase === "direct-group") {
-      return await runWithDiagnosticTraceContext(createDiagnosticTraceContext(), () =>
-        sendOtelGroupReply(channel),
-      );
+      return await sendOtelGroupReply(channel);
     }
     if (phase === "untracked") {
       await runWithDiagnosticTraceContext(createDiagnosticTraceContext(), () =>

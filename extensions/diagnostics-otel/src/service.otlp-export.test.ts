@@ -1085,15 +1085,25 @@ test("links channel deliveries to their exported turn or marks a missing parent"
   }
 });
 
-test.each(["group", "direct-group"] as const)(
+test.each(["group", "direct-group", "remote-group"] as const)(
   "keeps participant processing separate from the shared delivery parent: %s",
   async (phase) => {
     await startOtelService({ traces: true });
-    await sendOtelChannelReply("telegram", phase);
+    const remote =
+      phase === "remote-group"
+        ? parseDiagnosticTraceparent(`00-${TRACE_ID}-${SPAN_ID}-01`)
+        : undefined;
+    await runWithDiagnosticTraceContext(remote, () =>
+      sendOtelChannelReply("telegram", phase === "group" ? "group" : "direct-group"),
+    );
     const spans = sdk.exporter.getFinishedSpans();
     const messages = spans.filter((span) => span.name === "openclaw.message.processed");
-    const turn = messages.find((span) => !span.parentSpanContext);
+    const turn = messages.find((span) => span.parentSpanContext?.spanId === remote?.spanId);
     expect(turn).toBeDefined();
+    if (phase === "remote-group") {
+      expect(turn?.spanContext().traceId).toBe(TRACE_ID);
+      expect(turn?.parentSpanContext?.spanId).toBe(SPAN_ID);
+    }
     expect(messages).toHaveLength(3);
     const children = messages.filter((span) => span !== turn);
     expect(
