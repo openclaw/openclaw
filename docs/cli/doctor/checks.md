@@ -35,7 +35,7 @@ What Doctor's findings mean and what to do about them. For how to run Doctor, se
 | Failed incoming channel messages                        | Inspect them with [`openclaw channels dead-letters list`](/cli/channels#inbound-dead-letters).                                                                             |
 | Session usage cost could not be refreshed               | Totals can be too low. Check the Gateway logs and request the usage again.                                                                                                 |
 
-For a moved workspace, keep the same directory and repeat any environment settings you supplied with the command. For example, if you checked the link with `openclaw --profile work doctor --lint`, run `openclaw --profile work doctor --fix`. Dropping `--profile work` can change files in the default profile and leave the link in the work profile unrepaired.
+For a moved workspace, use the same directory and repeat any environment settings you supplied with the command. Keep your profile or container option and its value even if they follow `doctor`. For example, if you checked the link with `openclaw --profile work doctor --lint`, run `openclaw --profile work doctor --fix`. Dropping `--profile work` can change files in the default profile and leave the link in the work profile unrepaired.
 
 ## Gmail watcher dependency
 

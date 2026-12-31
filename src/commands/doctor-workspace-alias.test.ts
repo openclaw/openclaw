@@ -137,7 +137,7 @@ it("shares one private snapshot across alias findings and rereads committed repa
     aliases.map(({ alias }) => ({
       checkId: "core/doctor/workspace-alias",
       severity: "warning",
-      fixHint: expect.stringContaining("doctor --fix"),
+      fixHint: expect.stringContaining("--fix --force"),
       message: expect.stringContaining(alias),
     })),
   );
@@ -145,6 +145,7 @@ it("shares one private snapshot across alias findings and rereads committed repa
   const hint = first.findings[0]?.fixHint;
   expect(hint).toContain("--profile");
   expect(hint).toContain("--container");
+  expect(hint).toContain("even after `doctor`");
   expect(hint).not.toContain("openclaw doctor");
 
   const firstAlias = aliases[0]!.alias;
@@ -168,7 +169,7 @@ it("requires explicit confirmation even when generated hashes match", async () =
   const prompter = buildPrompter();
 
   await expect(runWorkspaceRepair(buildAliasCfg(alias), prompter)).rejects.toThrow(
-    /--profile.*--container.*doctor --fix --force/,
+    /--profile.*--container.*--fix --force/,
   );
 
   expect(prompter.confirmAutoFix).not.toHaveBeenCalled();
