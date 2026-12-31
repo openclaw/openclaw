@@ -243,8 +243,14 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
   };
   const collectPhoneReplies = async (batch: readonly WAMessage[]) => {
     const latestByChat = new Map<string, number>();
-    for (const { key, message, messageTimestamp } of batch) {
-      if (!key?.fromMe || !message || !hasInboundUserContent(message)) {
+    for (const msg of batch) {
+      const { key, message, messageTimestamp } = msg;
+      if (
+        !key?.fromMe ||
+        !message ||
+        !hasInboundUserContent(message) ||
+        shouldSkipRecentOutboundEcho(msg)
+      ) {
         continue;
       }
       const chat = await resolveDirectChat(key);

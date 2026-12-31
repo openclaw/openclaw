@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { whatsappInboundLog } from "./auto-reply/loggers.js";
+import { rememberRecentOutboundMessage } from "./inbound/dedupe.js";
 import {
+  DEFAULT_ACCOUNT_ID,
   getSock,
   installWebMonitorInboxUnitTestHooks,
   resetWebInboundDedupeForTests,
@@ -182,6 +184,8 @@ describe("append upsert handling (#20952)", () => {
       message("own-number", "123", 2),
       message("linked-reply", "888", 2, true),
       message("linked-answered", "555@lid", 3),
+      message("asked-before-notice", "444", 3),
+      message("gateway-notice", "444", 2, true),
       message("reacted-to", "666", 3),
       {
         ...message("owner-reaction", "666", 2, true),
@@ -191,15 +195,21 @@ describe("append upsert handling (#20952)", () => {
     for (let restart = 0; restart < 2; restart++) {
       resetWebInboundDedupeForTests();
       const { listener, sock } = await startInboxMonitor(onMessage);
+      rememberRecentOutboundMessage({
+        accountId: DEFAULT_ACCOUNT_ID,
+        remoteJid: "444@s.whatsapp.net",
+        messageId: "gateway-notice",
+      });
       try {
         sock.ev.emit("messages.upsert", { type: "append", messages });
         await waitForInboundWorkDrained();
         expect(onMessage.mock.calls.map(([msg]) => msg.event.id).toSorted()).toEqual([
           "asked-again",
+          "asked-before-notice",
           "reacted-to",
           "waiting",
         ]);
-        expect(sock.sendMessage).toHaveBeenCalledTimes(3);
+        expect(sock.sendMessage).toHaveBeenCalledTimes(4);
         expect(
           log.mock.calls.flatMap(([text, meta]) =>
             text.startsWith("Skipped WhatsApp DM") ? [[text, meta?.messageId]] : [],

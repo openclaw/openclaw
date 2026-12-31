@@ -84,7 +84,7 @@ openclaw pairing approve whatsapp <CODE>
 ## Runtime model
 
 - **Reconnects:** outbound sends wait up to 10 seconds for a reconnecting account. If `message send` reports pending delivery, the Gateway keeps the message until the account reconnects. Do not resend it.
-- **Catch-up:** after a reconnect, established sessions can answer offline DMs up to 24 hours old. After 20 minutes, group messages, self-chat and DMs you answered from your phone are skipped. `openclaw channels logs --channel whatsapp` shows skipped DMs.
+- **Catch-up:** after restart or reconnect, established sessions answer offline DMs up to 24 hours old. After 20 minutes, group messages, self-chat and DMs you answered from your phone are skipped. `openclaw channels logs --channel whatsapp` shows skipped DMs.
 - **Group mentions:** `@+<digits>` and `@<digits>` in text and captions become native mentions when they match a current participant.
 - **Ignored chats:** `@status` and `@broadcast`.
 - **Sessions:** direct chats follow `session.dmScope` (default `main`, the agent main session). With the default `session.groupScope: "per-group"`, each group uses `agent:<agentId>:whatsapp:group:<jid>`.
