@@ -244,6 +244,7 @@ function prepareFrame(frame: AgentRunFrameRenderItem, opts: AgentRunFrameOptions
     isStreaming: frame.outcome.kind === "active",
     runId: frame.runId,
   };
+  const viewer = opts.renderGroupOptions(shell);
   const frameReplyLine =
     fragment && !fragment.first
       ? NO_REPLY_LINE
@@ -254,8 +255,9 @@ function prepareFrame(frame: AgentRunFrameRenderItem, opts: AgentRunFrameOptions
               shell),
             replyPreviousMessageId: shell.replyPreviousMessageId,
           },
-          opts.renderGroupOptions(shell).resolveReplyPreview,
+          viewer.resolveReplyPreview,
           groups.flatMap((group) => group.messages),
+          viewer,
         );
   const bodyParts = frame.parts.flatMap<BodyPart>((part) =>
     part.kind === "stream-run" ? part.parts : [part],

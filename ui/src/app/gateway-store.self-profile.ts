@@ -117,6 +117,7 @@ export function createGatewaySelfProfile(options: {
                 profile.githubIdentity?.login,
               ),
           email: profile.emails[0],
+          ownerChannelSenders: profile.ownerChannelSenders,
           avatarUrl,
         };
         if (!sameSelfUser(options.getSnapshot().selfUser, selfUser)) {
