@@ -575,8 +575,20 @@ async function initSessionStateAttemptLocked(
   const originatingChannelRaw = ctx.OriginatingChannel as string | undefined;
   const isInterSession = isInterSessionInputProvenance(ctx.InputProvenance);
   const pinnedMainDmRoute = params.pinnedMainDmRouteSessionKey === sessionKey;
-  const keepDeliveryRoute = isSystemEvent || pinnedMainDmRoute;
-  const deliverySource = pinnedMainDmRoute ? (baseEntry ?? entry) : baseEntry;
+  const storedTarget =
+    isNewSession &&
+    !isSystemEvent &&
+    ctx.MessageThreadId == null &&
+    ctx.TransportThreadId == null &&
+    !ctx.AccountId &&
+    (!ctx.OriginatingTo || [sessionKey, ctx.SessionKey].includes(ctx.OriginatingTo)) &&
+    isInternalMessageChannel(originatingChannelRaw ?? ctx.Provider)
+      ? normalizeOptionalString(deliveryContextFromSession(entry)?.to)
+      : undefined;
+  const retainedExternalEntry = storedTarget && storedTarget !== sessionKey ? entry : undefined;
+  const preserveRoute = pinnedMainDmRoute || Boolean(retainedExternalEntry);
+  const keepDeliveryRoute = isSystemEvent || preserveRoute;
+  const deliverySource = preserveRoute ? (baseEntry ?? entry) : baseEntry;
   let deliveryContext = deliveryContextFromSession(deliverySource);
   const baseDeliveryOrigin = sessionDeliveryOrigin(deliverySource);
   if (!keepDeliveryRoute) {
@@ -625,6 +637,13 @@ async function initSessionStateAttemptLocked(
   let sessionEntry: SessionEntry = {
     ...baseEntry,
     ...preservedState,
+    ...(retainedExternalEntry && {
+      chatType: retainedExternalEntry.chatType,
+      groupId: retainedExternalEntry.groupId,
+      subject: retainedExternalEntry.subject,
+      groupChannel: retainedExternalEntry.groupChannel,
+      space: retainedExternalEntry.space,
+    }),
     ...creationStamp,
     ...(creationSandbox ? { sandbox: creationSandbox } : {}),
     sessionId,
@@ -662,7 +681,7 @@ async function initSessionStateAttemptLocked(
     existing: sessionEntry,
     groupResolution,
     skipSystemEventOrigin: isSystemEvent,
-    keepDeliveryRoute: pinnedMainDmRoute,
+    keepDeliveryRoute: preserveRoute,
   });
   if (metaPatch) {
     sessionEntry = { ...sessionEntry, ...metaPatch };
