@@ -2368,6 +2368,14 @@ final class NodeAppModel {
         await self.chatWallpaperRefreshTask?.value
     }
 
+    /// Drops the displayed artwork and retires any in-flight refresh so the
+    /// canvas stays plain until the next connection resolves its preference.
+    private func retireChatWallpaper() {
+        self.chatWallpaperRefreshTask?.cancel()
+        self.chatWallpaperRefreshGeneration += 1
+        self.clearChatWallpaper()
+    }
+
     /// Clears artwork only when something is displayed, so an empty clear never
     /// invalidates the chat view.
     private func clearChatWallpaper() {
@@ -4573,7 +4581,7 @@ extension NodeAppModel {
             self.chatSessionRoutingGatewayKey = nil
         }
         self.gatewayAccentColorHex = nil
-        self.chatWallpaper = nil
+        self.retireChatWallpaper()
         self.gatewayAgents = []
         self.isGatewayOverviewStale = true
         self.selectedAgentId = GatewaySettingsStore.loadGatewaySelectedAgentId(stableID: stableID)
@@ -4617,8 +4625,15 @@ extension NodeAppModel {
                 if self.gatewayStatusText != nil { self.gatewayStatusText = nil }
             }
         case .operator:
+            let wasConnected = self.connection.operator.connectedInfo != nil
             let next = self.connection.operator.applying(event)
             if next != self.connection.operator { self.connection.operator = next }
+            if wasConnected, self.connection.operator.connectedInfo == nil {
+                // A dropped operator connection retires the artwork and any
+                // in-flight refresh: a same-profile reconnect must start from
+                // a plain canvas until its own snapshot resolves.
+                self.retireChatWallpaper()
+            }
             // Operator success retires the shown problem once the node is up. Node success or failure
             // owns it while the node is down; a recorded preconnect failure owns its own.
             if case .connected = event, self.gatewayConnected, let problem = self.lastGatewayProblem,

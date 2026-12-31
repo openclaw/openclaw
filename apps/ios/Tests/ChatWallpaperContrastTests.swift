@@ -34,7 +34,6 @@ struct ChatWallpaperContrastTests {
     }
 
     @Test func `text already below AA leaves no room for artwork`() {
-        // Tertiary label on the light canvas is ~3.2:1 before any artwork.
         let limit = ChatWallpaperContrast.imageOpacityLimit(
             surface: self.rgb(self.lightCanvas.0, self.lightCanvas.1, self.lightCanvas.2),
             foregrounds: [self.rgb(139, 138, 132)])
@@ -45,7 +44,6 @@ struct ChatWallpaperContrastTests {
         let surface = self.rgb(self.lightCanvas.0, self.lightCanvas.1, self.lightCanvas.2)
         let foregrounds = [self.rgb(53, 53, 49), self.rgb(94, 94, 88)]
         let limit = ChatWallpaperContrast.imageOpacityLimit(surface: surface, foregrounds: foregrounds)
-        // Muted text binds the light palette to roughly a tenth.
         #expect(limit > 0.1)
         #expect(limit < 0.2)
         #expect(ChatWallpaperContrast.preservesContrast(
@@ -71,11 +69,8 @@ struct ChatWallpaperContrastTests {
     @Test func `brand artwork opacity follows the Dashboard formula`() {
         let light = ChatWallpaperContrast.artworkOpacity(visibility: 1, for: .light)
         let dark = ChatWallpaperContrast.artworkOpacity(visibility: 1, for: .dark)
-        // Light mode carries the extra 0.65 reduction, so it is the fainter of the two.
         #expect(light < dark)
-        // Visibility scales the limit linearly.
         #expect(abs(ChatWallpaperContrast.artworkOpacity(visibility: 0.5, for: .dark) - dark * 0.5) < 1e-9)
-        // Never above the cap, and never fully invisible for a readable palette.
         #expect(dark <= ChatWallpaperContrast.imageOpacityCap)
         #expect(light > 0.05)
     }

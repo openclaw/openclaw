@@ -355,4 +355,29 @@ struct ChatWallpaperSyncTests {
         #expect(model.chatWallpaper != nil)
         await model.operatorSession.disconnect()
     }
+
+    @Test func `a dropped operator connection retires artwork so a same-profile reconnect starts plain`() async throws {
+        let model = self.makeModelWithServedBytes()
+        let gatewayID = "manual|wallpaper-reconnect-test.invalid|80"
+        model.connectedGatewayID = gatewayID
+        let source = WallpaperSource(#"{"kind":"custom","assetId":"asset-1"}"#)
+        _ = try await self.connect(model, gatewayID: gatewayID, profileID: "alice", source: source)
+        try await self.firePreferenceEvent(model, keys: ["ui.background"])
+        await model.awaitProfileWallpaperRefresh()
+        #expect(model.chatWallpaper != nil)
+
+        model.apply(.dropped, to: .operator, route: nil)
+        #expect(model.chatWallpaper == nil)
+        #expect(model.chatWallpaperPresentation(isNewChatDraft: true) == nil)
+        await model.operatorSession.disconnect()
+
+        // Same Gateway, same profile: the retired resolution must not resurface
+        // before a fresh refresh resolves the current preference.
+        _ = try await self.connect(model, gatewayID: gatewayID, profileID: "alice", source: source)
+        #expect(model.chatWallpaper == nil)
+        try await self.firePreferenceEvent(model, keys: ["ui.background"])
+        await model.awaitProfileWallpaperRefresh()
+        #expect(model.chatWallpaper != nil)
+        await model.operatorSession.disconnect()
+    }
 }
