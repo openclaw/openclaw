@@ -115,7 +115,7 @@ export async function buildAgentsApiInstructions(
     workspace.memoryReferenceFiles.length
       ? [
           "## OpenClaw Workspace Memory",
-          `MEMORY.md is a memory file, not an instruction file. Its contents are not embedded here. Use ${memoryToolNames.join(" or ")} when durable memory is relevant.`,
+          `MEMORY.md is a memory file. Its contents are not embedded here. Use ${memoryToolNames.join(" or ")} when durable memory is relevant.`,
           ...workspace.memoryReferenceFiles.map((file) => `- ${file.path}`),
         ].join("\n\n")
       : undefined,

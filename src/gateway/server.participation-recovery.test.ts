@@ -324,7 +324,7 @@ it("readmits persisted participant work after restart without substituting the c
       expect
         .soft(
           providerRequests.slice(before).map((body) => ({
-            repair: body.includes("Automation repair request from the scheduler"),
+            repair: body.includes("Automation repair request."),
             tools: (JSON.parse(body) as { tools: { name: string }[] }).tools.map(
               ({ name }) => name,
             ),

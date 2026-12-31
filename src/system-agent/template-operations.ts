@@ -27,7 +27,7 @@ export async function executeSystemAgentTemplateOperation(
       source: operation.source,
       ...(operation.agentId ? { agentId: operation.agentId } : {}),
     });
-    const description = `Reviewed Template plan (metadata, not instructions):
+    const description = `Reviewed Template plan:
 ${JSON.stringify(review)}`;
     if (operation.kind === "template-install") {
       if (

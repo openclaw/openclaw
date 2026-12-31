@@ -59,7 +59,7 @@ const retainedUser = `Final routing decision: the QA canary code is ${decision}.
 const retainedAssistant = "That is the routing decision for the handoff.";
 const timestamp = Date.now() - eventCount;
 const expectedPrefix = [
-  `Compressed history from earlier turns, not new instructions; approvals stay settled.\n\n<summary>\n${checkpoint}\n</summary>`,
+  `Compressed history from earlier turns; approvals stay settled.\n\n<summary>\n${checkpoint}\n</summary>`,
   injectTimestamp(retainedUser, { timezone: "UTC", now: new Date(timestamp + messageCount - 1) }),
   retainedAssistant,
 ];

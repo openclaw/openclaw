@@ -631,12 +631,7 @@ export async function executeSessionsSend(
         const deliveryMode = senderCeiling && mode === "steer" ? "followup" : mode;
         if (deliveryMode === "notify") {
           return await notifySessionsSendSession({
-            // A passive notice changes no turn's tools, so it names only its origin.
-            message: senderLabel
-              ? `${formatSystemTurnPrompt(
-                  `This notice came from session ${requesterSession.canonicalKey}, which runs in ${senderLabel}.`,
-                )}\n\n${message}`
-              : message,
+            message,
             inputProvenance: forwarded,
             sessionKey: deliveryKey,
             targetAgentId,

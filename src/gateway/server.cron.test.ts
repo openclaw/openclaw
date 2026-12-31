@@ -1210,7 +1210,7 @@ describe("gateway server cron", () => {
           OriginatingChannel: "telegram",
           OriginatingTo: group,
           MessageThreadId: 42,
-          BodyForAgent: expect.stringContaining("Automation repair request from the scheduler"),
+          BodyForAgent: expect.stringContaining("Automation repair request."),
         });
         expect(sendCronAnnouncePayloadStrictMock).not.toHaveBeenCalled();
 

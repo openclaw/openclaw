@@ -6,7 +6,7 @@ import { buildToolCallEventsWithArgs } from "./mock-openai-tooling.js";
 const QA_CRON_REPAIR_PROMPT_RE = /Cron failure repair QA check/i;
 const QA_CRON_REPAIR_BROKEN_RE = /Cron failure repair QA check: broken step/i;
 const QA_CRON_REPAIR_BRIEF_RE =
-  /Automation repair request from the scheduler[\s\S]*?created in this conversation, failed \d+ consecutive runs/;
+  /Automation repair request(?: from the scheduler)?[\s\S]*?created in this conversation, failed \d+ consecutive runs/;
 const QA_CRON_REPAIR_OWNER_MARKER = "QA-CRON-REPAIR-OWNER-READY";
 const QA_CRON_REPAIR_FIXED_MARKER = "QA-CRON-REPAIR-FIXED";
 const QA_CRON_REPAIR_STEP_FILE = "cron-repair-step.md";

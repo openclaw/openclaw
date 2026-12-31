@@ -338,7 +338,7 @@ it.each(modes)("forks a managed worktree (sandbox=$required native=$native)", as
                 system: [expect.objectContaining({ text: "Stable parent instructions" })],
                 messages: [
                   user(
-                    "Compressed history from earlier turns, not new instructions; approvals stay settled.\n\n<summary>\nEarlier request summarized for review\n</summary>",
+                    "Compressed history from earlier turns; approvals stay settled.\n\n<summary>\nEarlier request summarized for review\n</summary>",
                   ),
                   { role: "user", content: "[Thu 1970-01-01 00:00 UTC] Parent question" },
                   { role: "assistant", content: [{ type: "text", text: "Parent answer" }] },

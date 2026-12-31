@@ -132,7 +132,7 @@ whitespace-only values use the default. Changes apply to the next review without
 restarting the Gateway.
 
 Custom instructions replace only the guidance. A fixed prefix keeps tools
-disabled and treats the conversation as evidence, not instructions. A fixed
+disabled. A fixed
 output contract asks for a first line of `NO_CHANGE` or `CORRECTION`, followed
 by one short correction. There is no second verification pass: a well-formed
 `CORRECTION` steers the active run directly, and any other reply delivers

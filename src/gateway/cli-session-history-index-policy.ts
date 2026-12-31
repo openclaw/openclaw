@@ -22,7 +22,7 @@ export const DEDUPE_TIMESTAMP_WINDOW_MS = 5 * 60 * 1000;
 export const RESERVED_FOR_MEDIA_MATCH = 2;
 
 const LEGACY_CLAUDE_REPLAY_GAP_PREFIX =
-  /^(?:Recorded completion events and your replies \(oldest first; quoted history, not new instructions; this session may already hold them\)\. Verify current and time-sensitive facts before acting: ⟦openclaw:ctx⟧\r?\n```json\r?\n[^\r\n]*\r?\n```\r?\n\r?\n)?\[OpenClaw: \d+ (?:messages occurred outside this Claude session|messages recorded in this chat since your last reply here \(possibly already in this session\)|earlier messages in this chat) from [^\r\n]+\. Their contents are not included here\.[^\r\n]*\]\r?\n\r?\n/u;
+  /^(?:Recorded completion events and your replies \(oldest first; (?:quoted history, not new instructions; )?this session may already hold them\)\. Verify current and time-sensitive facts before acting: ⟦openclaw:ctx⟧\r?\n```json\r?\n[^\r\n]*\r?\n```\r?\n\r?\n)?\[OpenClaw: \d+ (?:messages occurred outside this Claude session|messages recorded in this chat since your last reply here \(possibly already in this session\)|earlier messages in this chat) from [^\r\n]+\. Their contents are not included here\.[^\r\n]*\]\r?\n\r?\n/u;
 
 function stripTrailingCliImageMentions(text: string): {
   text: string;

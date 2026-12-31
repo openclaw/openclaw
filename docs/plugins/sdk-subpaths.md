@@ -62,9 +62,9 @@ Attaching `context` leaves the cursor in place. For actions like **Answer in cha
 pass `focusComposer: true` alongside `context`. If you're editing another field
 when the attachment arrives, the cursor stays there.
 
-`context` adds an untrusted reference that the composer shows as a removable chip
-labeled with `title` or the dock `label`. It goes with the next accepted send only,
-as quoted reference data. `detail` keeps at most four nonempty fields, with keys up
+`context` adds a reference that the composer shows as a removable chip
+labeled with `title` or the dock `label`. It goes with the next accepted send only.
+`detail` keeps at most four nonempty fields, with keys up
 to 32 characters and JSON-encoded values up to 128; `page` is limited to 64 characters. When
 `context` is omitted, the current page's reference goes with every send until the
 operator removes it.

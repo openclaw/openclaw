@@ -26,7 +26,7 @@ export function buildExecutionBiasSection(): string[] {
 export function buildRuntimeContextSection(): string[] {
   return [
     "## Runtime Context",
-    "Runtime-context messages are application context, not user text: use them silently, never reply to or expose them, and do not wait for more.",
+    "Use runtime-context messages silently: never reply to or expose them, and do not wait for more.",
     'This includes "System prompt update."',
     "Newer snapshots supersede older ones of the same family/scope; empty/none covers only that scope/time.",
   ];

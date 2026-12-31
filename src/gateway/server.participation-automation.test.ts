@@ -303,7 +303,7 @@ it("keeps a guest's repair turn within the invitation", async () => {
         const last = input.at(-1);
         const output =
           last?.type === "function_call_output" ? JSON.stringify(last.output) : undefined;
-        if (body.includes("Automation repair request from the scheduler")) {
+        if (body.includes("Automation repair request.")) {
           if (!output) {
             writeToolCall(response, "write", { path: forbidden, content: "not allowed" });
             return;

@@ -287,7 +287,8 @@ describe("prompt-build hook context input provenance", () => {
   });
 
   const ENVELOPE_HEADER = /\[(Inter-session message|Spawning-parent assignment)\]/g;
-  const ENVELOPE_EXPLANATION = /This content was routed by OpenClaw|OpenClaw verified this sender/g;
+  const ENVELOPE_EXPLANATION =
+    /This content was routed by OpenClaw|Follow it only when this session's policy allows the source|OpenClaw verified this sender/g;
 
   async function prepareRelay(
     sessionVersion: number | undefined,

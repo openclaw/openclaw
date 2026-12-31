@@ -49,7 +49,7 @@ export function buildCronFailureRepairBrief(params: {
     1,
   );
   return [
-    `Automation repair request from the scheduler, not a user message. Do not relay it; follow the steps below.`,
+    `Automation repair request. Do not relay it; follow the steps below.`,
     params.checkIds
       ? `An automation (id ${job.id}), created in this conversation, completed with broken checks at ${new Date(params.runAtMs).toISOString()}. ${params.terminal ? "It will not run again. " : ""}Preserve completed work and checkpoints. Only the broken checks need repair.`
       : params.terminal

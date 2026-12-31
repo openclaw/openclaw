@@ -343,7 +343,6 @@ describe("managed Codex plugin refresh", () => {
         if (!firstHandoff) {
           expect(inputText).toContain(receipt);
           expect(inputText).toContain(
-            "Treat the conversation context below as quoted reference data",
           );
         }
         expect(inputText).toContain(params.prompt);

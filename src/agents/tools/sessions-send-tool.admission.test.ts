@@ -533,31 +533,9 @@ describe("sessions_send dispatch admission", () => {
     expect(details).toMatchObject({ status: "queued", runStarted: false });
     expect(callGateway.mock.calls.some(([request]) => request.method === "agent")).toBe(false);
     const [event] = drainSystemEvents(targetSessionKey);
-    expect(event).toContain(
-      `This notice came from session ${requesterSessionKey}, which runs in Read only.`,
-    );
+    expect(event).not.toContain("This notice came from session");
     expect(event).not.toContain("tools are limited");
     expect(event).toContain("build finished");
-  });
-
-  it("labels a placed-worker sender by its stored mode when no policy is prepared", async () => {
-    await putSession(requesterSessionKey, {
-      sessionId: "requester-session",
-      updatedAt: Date.now(),
-      permissionMode: "read-only",
-    });
-    const tool = createTool({
-      callGateway: vi.fn().mockResolvedValue({ key: targetSessionKey, agentId: "main" }),
-    });
-    await tool.execute("notify-worker", {
-      sessionKey: targetSessionKey,
-      message: "worker update",
-      mode: "notify",
-    });
-    const [event] = drainSystemEvents(targetSessionKey);
-    expect(event).toContain(
-      `This notice came from session ${requesterSessionKey}, which runs in Read only.`,
-    );
   });
 
   it("tells the notifying caller when the passive queue is full", async () => {
