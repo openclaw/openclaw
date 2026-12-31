@@ -59,6 +59,7 @@ internal fun HostedPage(
   onBack: () -> Unit,
   isReconnecting: Boolean = false,
   unavailable: Boolean = false,
+  unavailableTitle: String? = null,
   unavailableDetail: String? = null,
   web: @Composable (page: GatewayControlPage, onAuthRefused: () -> Unit) -> Unit,
 ) {
@@ -94,7 +95,7 @@ internal fun HostedPage(
 
     unavailable -> {
       WorkspaceMessage(
-        title = nativeString("\$page unavailable", name),
+        title = unavailableTitle ?: nativeString("\$page unavailable", name),
         icon = ImageVector.vectorResource(R.drawable.ic_symbol_block),
         detail = unavailableDetail,
       ) {
