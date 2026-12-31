@@ -1,33 +1,60 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { Command } from "commander";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ExitError } from "../runtime.js";
 import { registerModelsCli } from "./models-cli.js";
-import { applyParentDefaultHelpAction } from "./program/parent-default-help.js";
+import { OpenClawCommand } from "./program/openclaw-command.js";
 import { registerPreActionHooks } from "./program/preaction.js";
+
+const configReadyMock = vi.hoisted(() => vi.fn(async () => {}));
+
+// mock-isolation: Drive the real config-guard call boundary without touching live state or config files.
+vi.mock("./program/config-guard.js", () => ({ ensureConfigReady: configReadyMock }));
+// mock-isolation: Observe banner emission only when startup presentation runs.
+vi.mock("./banner.js", () => ({ emitCliBanner: vi.fn() }));
+// mock-isolation: Keep gateway state-dir checks inside the unit boundary.
+vi.mock("./state-dir-gateway-check.js", () => ({
+  checkCliGatewayStateDir: vi.fn(async () => ({ kind: "allow" })),
+}));
 
 const tempDirs: string[] = [];
 afterEach(() => {
+  vi.clearAllMocks();
   for (const dir of tempDirs.splice(0)) {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
+function makeInvalidConfigPath() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "models-order-help-test-"));
+  tempDirs.push(root);
+  const configPath = path.join(root, "openclaw.json");
+  fs.writeFileSync(configPath, '{"unknownTopLevelKeyForTest": true}\n');
+  return configPath;
+}
+
+function buildProgram() {
+  const program = new OpenClawCommand()
+    .name("openclaw")
+    .enablePositionalOptions()
+    .exitOverride()
+    .option("--log-level <level>");
+  const stdout: string[] = [];
+  const stderr: string[] = [];
+  program.configureOutput({
+    writeOut: (text) => stdout.push(text),
+    writeErr: (text) => stderr.push(text),
+  });
+  registerModelsCli(program);
+  registerPreActionHooks(program, "9.9.9-test");
+  return { program, stdout, stderr };
+}
+
 describe("models auth order help", () => {
   it.each(["", "help"])("prints help for models auth order %s", async (subcommand) => {
     const previousExitCode = process.exitCode;
-    const stdout: string[] = [];
-    const stderr: string[] = [];
-    const program = new Command()
-      .name("openclaw")
-      .enablePositionalOptions()
-      .exitOverride()
-      .configureOutput({
-        writeOut: (text) => stdout.push(text),
-        writeErr: (text) => stderr.push(text),
-      });
-    registerModelsCli(program);
+    const { program, stdout, stderr } = buildProgram();
     try {
       process.exitCode = subcommand ? undefined : 1;
       const parsed = program.parseAsync(
@@ -51,78 +78,85 @@ describe("models auth order help", () => {
     }
   });
 
-  it("skips invalid-config bootstrap for bare models auth order but keeps leaf config guard", async () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), "models-order-help-test-"));
-    tempDirs.push(root);
-    const configPath = path.join(root, "openclaw.json");
-    fs.writeFileSync(configPath, '{"unknownTopLevelKeyForTest": true}\n');
-
-    const parser = new Command().name("openclaw").enablePositionalOptions().exitOverride();
-    parser.configureOutput({ writeOut: () => {}, writeErr: () => {} });
-    const models = parser.command("models").option("--agent <id>");
-    const auth = models.command("auth").option("--agent <id>");
-    const order = auth.command("order").description("Order");
-    applyParentDefaultHelpAction(order.helpCommand(true));
-    const getLeaf = order
-      .command("get")
-      .requiredOption("--provider <name>")
-      .action(() => {});
-    order.action(() => {});
-    registerPreActionHooks(parser, "9.9.9-test");
-
-    const hook = (
-      parser as unknown as {
-        _lifeCycleHooks?: { preAction?: Array<Parameters<Command["hook"]>[1]> };
-      }
-    )["_lifeCycleHooks"]?.preAction?.[0];
-    if (!hook) {
-      throw new Error("missing preAction hook");
-    }
-
+  it.each([
+    ["bare", ["models", "auth", "order"]],
+    ["models --agent before order", ["models", "--agent", "worker", "auth", "order"]],
+    ["global --log-level after order", ["models", "auth", "order", "--log-level", "debug"]],
+  ])("skips invalid-config bootstrap via parseAsync for %s", async (_label, userArgs) => {
+    const configPath = makeInvalidConfigPath();
+    const previousExitCode = process.exitCode;
     const previousArgv = [...process.argv];
-    const previousCfg = process.env.OPENCLAW_CONFIG_PATH;
-    const previousState = process.env.OPENCLAW_STATE_DIR;
-    const originalExit = process.exit.bind(process);
-    (process as unknown as { exit: (code?: number) => never }).exit = ((code?: number) => {
-      throw new Error(`__caught_process_exit_${code}`);
-    }) as never;
+    const previousConfigPath = process.env.OPENCLAW_CONFIG_PATH;
+    const previousStateDir = process.env.OPENCLAW_STATE_DIR;
 
-    const runHook = async (target: Command, argv: string[]) => {
-      process.argv = ["node", "openclaw", ...argv];
-      process.env.OPENCLAW_CONFIG_PATH = configPath;
-      process.env.OPENCLAW_STATE_DIR = path.join(root, "state");
-      try {
-        await hook(target, target);
-        return "reached";
-      } catch (error) {
-        return `blocked:${String((error as Error)?.message ?? error).slice(0, 40)}`;
-      }
-    };
+    // run-main.ts moves trailing --log-level <value> to the root before parseAsync,
+    // while preAction still sees the original process.argv.
+    const parseArgs = userArgs.includes("--log-level")
+      ? ["--log-level", "debug", ...userArgs.slice(0, -2)]
+      : userArgs;
+    const { program, stdout, stderr } = buildProgram();
 
     try {
-      for (const args of [
-        ["models", "auth", "order"],
-        ["models", "--agent", "worker", "auth", "order"],
-      ]) {
-        const result = await runHook(order, args);
-        expect(result).toBe("reached");
-      }
+      process.exitCode = undefined;
+      process.argv = ["node", "openclaw", ...userArgs];
+      process.env.OPENCLAW_CONFIG_PATH = configPath;
+      process.env.OPENCLAW_STATE_DIR = path.join(path.dirname(configPath), "state");
+      await program.parseAsync(parseArgs, { from: "user" });
 
-      for (const args of [
-        ["models", "auth", "order", "get", "--provider", "openai"],
-        ["models", "auth", "order", "extra-operand"],
-      ]) {
-        const result = await runHook(getLeaf, args);
-        expect(result).not.toBe("reached");
-      }
+      expect(process.exitCode).toBe(0);
+      expect(stdout.join("")).toContain("Usage: openclaw models auth order [options] [command]");
+      expect(stderr).toEqual([]);
+      expect(configReadyMock).not.toHaveBeenCalled();
     } finally {
-      (process as unknown as { exit: typeof process.exit }).exit =
-        originalExit as typeof process.exit;
+      process.exitCode = previousExitCode;
       process.argv = previousArgv;
-      if (previousCfg === undefined) delete process.env.OPENCLAW_CONFIG_PATH;
-      else process.env.OPENCLAW_CONFIG_PATH = previousCfg;
-      if (previousState === undefined) delete process.env.OPENCLAW_STATE_DIR;
-      else process.env.OPENCLAW_STATE_DIR = previousState;
+      if (previousConfigPath === undefined) delete process.env.OPENCLAW_CONFIG_PATH;
+      else process.env.OPENCLAW_CONFIG_PATH = previousConfigPath;
+      if (previousStateDir === undefined) delete process.env.OPENCLAW_STATE_DIR;
+      else process.env.OPENCLAW_STATE_DIR = previousStateDir;
+    }
+  });
+
+  it("distinguishes parser rejections from config-guard rejection via parseAsync", async () => {
+    const configPath = makeInvalidConfigPath();
+    const previousArgv = [...process.argv];
+    const previousConfigPath = process.env.OPENCLAW_CONFIG_PATH;
+    configReadyMock.mockRejectedValueOnce(new ExitError(1));
+    const { program, stdout } = buildProgram();
+
+    try {
+      process.argv = ["node", "openclaw", "models", "auth", "order", "nope"];
+      process.env.OPENCLAW_CONFIG_PATH = configPath;
+      // 1. Unknown subcommand is rejected by the parser before config validation runs.
+      await expect(
+        program.parseAsync(["models", "auth", "order", "nope"], { from: "user" }),
+      ).rejects.toMatchObject({ code: "commander.unknownCommand", exitCode: 1 });
+      expect(configReadyMock).not.toHaveBeenCalled();
+
+      // 2. Excess operands are rejected by the parser before config validation runs.
+      await expect(
+        program.parseAsync(["models", "auth", "order", "get", "--provider", "openai", "extra"], {
+          from: "user",
+        }),
+      ).rejects.toMatchObject({ code: "commander.excessArguments", exitCode: 1 });
+      expect(configReadyMock).not.toHaveBeenCalled();
+      expect(stdout).toEqual([]);
+
+      // 3. Real leaf with valid parser arguments reaches the config guard and fails with exit 1.
+      process.argv = ["node", "openclaw", "models", "auth", "order", "get", "--provider", "openai"];
+      await expect(
+        program.parseAsync(["models", "auth", "order", "get", "--provider", "openai"], {
+          from: "user",
+        }),
+      ).rejects.toBeInstanceOf(ExitError);
+      expect(configReadyMock).toHaveBeenCalledTimes(1);
+      expect(configReadyMock).toHaveBeenCalledWith(
+        expect.objectContaining({ commandPath: ["models", "auth", "order", "get"] }),
+      );
+    } finally {
+      process.argv = previousArgv;
+      if (previousConfigPath === undefined) delete process.env.OPENCLAW_CONFIG_PATH;
+      else process.env.OPENCLAW_CONFIG_PATH = previousConfigPath;
     }
   });
 });
