@@ -149,6 +149,7 @@ export function setSlackChannelAllowlist(
   existingChannels?: NonNullable<SlackAccountConfig["channels"]>,
   resolved: ReadonlyMap<string, string> = new Map(),
 ): OpenClawConfig {
+  const savedEntries = existingChannels ? Object.entries(existingChannels) : [];
   const accounts = cfg.channels?.slack?.accounts;
   const accountKey = resolveAccountKey(accounts, accountId);
   const account = accountKey === undefined ? undefined : accounts?.[accountKey];
@@ -160,7 +161,7 @@ export function setSlackChannelAllowlist(
       ? accountKey
       : undefined;
   const next =
-    !existingChannels || ownedAccountKey
+    savedEntries.length === 0 || ownedAccountKey
       ? patchChannelConfigForAccount({
           cfg,
           channel: SLACK_CHANNEL,
@@ -172,14 +173,12 @@ export function setSlackChannelAllowlist(
           },
         })
       : cfg;
-  if (!existingChannels) {
+  if (savedEntries.length === 0) {
     return next;
   }
   const selected = new Set(channelKeys);
   const channels = new Map(
-    Object.entries(existingChannels).filter(
-      ([key, rule]) => selected.has(key) || rule.enabled === false,
-    ),
+    savedEntries.filter(([key, rule]) => selected.has(key) || rule.enabled === false),
   );
   for (const input of selected.keys()) {
     const saved = channels.get(input);

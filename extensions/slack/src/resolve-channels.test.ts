@@ -10,6 +10,7 @@ import { mergeSlackBoundChannelEntries } from "./channel-policy-state.js";
 import { slackSetupPlugin } from "./channel.setup.js";
 import { resolveSlackUserAllowed } from "./monitor/allow-list.js";
 import { resolveSlackChannelConfig } from "./monitor/channel-config.js";
+import { assertEnterpriseSlackPolicyConfig } from "./monitor/enterprise-install.js";
 import { resolveSlackChannelAllowlist } from "./resolve-channels.js";
 import { slackSetupWizard } from "./setup-surface.js";
 
@@ -440,6 +441,30 @@ it("keeps main's account-owned qualified map when replacing the credential", asy
   expect(mergeSlackAccountConfig(result.cfg, "default").channels).toEqual({
     "team:T11111111:channel:CMAIN0001": { systemPrompt: "Grid instructions." },
   });
+});
+
+it("keeps an empty Grid map valid after setup", async () => {
+  const result = await configureChannels(
+    {
+      channels: {
+        slack: {
+          groupPolicy: "allowlist",
+          accounts: {
+            default: {
+              mode: "http",
+              botToken: "xoxb-grid",
+              signingSecret: "test-signing-secret",
+              channels: {},
+            },
+          },
+        },
+      },
+    },
+    { entries: "CNEW00001" },
+  );
+  const config = mergeSlackAccountConfig(result.cfg, "default");
+  expect(() => assertEnterpriseSlackPolicyConfig({ config, accountId: "default" })).not.toThrow();
+  expect(config.channels).toEqual({});
 });
 
 it("keeps stable selections independent of hidden name lookup", async () => {
