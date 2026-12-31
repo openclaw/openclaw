@@ -64,7 +64,7 @@ const USAGE_REPORT_REFRESH_WAIT_MS = 10_000;
 const logger = createSubsystemLogger("usage-cost-cache");
 
 type UsageCostPublicationReader = {
-  resolve: (source: UsageCostRefreshState, published?: string, sessionId?: string) => void;
+  resolve: (completion: UsageCostPublication, published?: string, sessionId?: string) => void;
   linkArchives: (entries: Iterable<readonly [string, string]>) => void;
   reject: Deferred["reject"];
 };
@@ -113,7 +113,7 @@ class UsageCostPublication {
       if (published !== undefined && published !== this.file) {
         reader.linkArchives([[this.file, published]]);
       }
-      reader.resolve(this.state, published, sessionId);
+      reader.resolve(this, published, sessionId);
     }
   }
 
@@ -419,14 +419,13 @@ async function flushPendingUsageCostRefresh(
   let remaining = 0;
   const reader: UsageCostPublicationReader = {
     linkArchives,
-    resolve(source, file, sessionId) {
-      if (file !== undefined) {
-        if (lost.size || archiveCoverage.size || archives.has(file)) {
-          clearLoss(file, "published", sessionId);
-        }
-        if (archives.has(file) || usageCostRefreshes.size > 1) {
-          join(new Set([file]), source);
-        }
+    resolve(completion, file, sessionId) {
+      if (file !== undefined && (lost.size || archiveCoverage.size || archives.has(file))) {
+        clearLoss(file, "published", sessionId);
+      }
+      const follow = file ?? (pending.get(completion)?.aborted ? completion.file : undefined);
+      if (follow !== undefined && (archives.has(follow) || usageCostRefreshes.size > 1)) {
+        join(new Set([follow]), completion.state);
       }
       if (--remaining === 0) {
         published.resolve();

@@ -393,9 +393,7 @@ it("keeps usage backfill and all-agent totals available while another agent's de
   });
 });
 
-it("uses current prices for a queued turn even when the agent leaves the backfill roster", async ({
-  signal,
-}) => {
+it.for(["turn", "handoff"])("reprices a queued %s after roster exit", async (via, { signal }) => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     const priced = (input: number): NonNullable<Parameters<typeof costWindow>[0]> => ({
       agents: {
@@ -468,20 +466,30 @@ it("uses current prices for a queued turn even when the agent leaves the backfil
             },
           },
         ],
-        updateMode: "inline",
+        updateMode: via === "turn" ? "inline" : "none",
         touchSessionEntry: false,
       });
+      if (via === "handoff") {
+        lifetime.requestBackfill({
+          agentId: target.agentId,
+          config,
+          storePath,
+          sessionFiles: [sessionFile],
+        });
+      }
       config = priced(2);
       setRuntimeConfigSnapshot(config);
       expect(
         (await agentList.listGatewayAgentsBasic(config)).agents.map((agent) => agent.id),
       ).not.toContain(target.agentId);
-      expect(await read(true)).toMatchObject({
-        cacheStatus: { status: "refreshing", staleFiles: 1 },
-      });
-      await vi.advanceTimersByTimeAsync(29_999);
+      if (via === "turn") {
+        expect(await read(true)).toMatchObject({
+          cacheStatus: { status: "refreshing", staleFiles: 1 },
+        });
+        await vi.advanceTimersByTimeAsync(29_999);
+      }
       expect(alphaCalls()).toHaveLength(0);
-      await vi.advanceTimersByTimeAsync(1);
+      await vi.advanceTimersByTimeAsync(via === "turn" ? 1 : 0);
       await withinTest(started.promise, signal);
       const index = refresh.mock.calls.findIndex(([params]) => params.agentId === target.agentId);
       await withinTest(refresh.mock.results[index]!.value, signal);
@@ -791,10 +799,8 @@ it("routes startup, shared selectors, invalidations, and admitted topology owner
     const roster = vi.spyOn(agentList, "listGatewayAgentsBasic");
     const waitForRoster = () => withinTest(roster.mock.results.at(-1)!.value, signal);
     const requestedAgents = () => requested.mock.calls.map(([request]) => request.agentId);
-    const lifetime = startSessionCostUsageProjectionLifetime({
-      getConfig: () => config,
-      warn: vi.fn(),
-    });
+    const getConfig = () => config;
+    const lifetime = startSessionCostUsageProjectionLifetime({ getConfig, warn: vi.fn() });
     const topology = { agentId: "alpha", topology: true } as const;
     type Scope = Extract<SessionRowChange, { all: true }>["scope"];
     const cases: [name: string, scope: Scope, store?: string, factsInvalidated?: true][] = [
@@ -823,8 +829,7 @@ it("routes startup, shared selectors, invalidations, and admitted topology owner
       };
       lifetime.requestBackfill(target);
       expect(roster).toHaveBeenCalledTimes(scans);
-      expect(requested).toHaveBeenCalledExactlyOnceWith({ ...target, config });
-      expect(requested.mock.calls[0]?.[0].config).toBe(config);
+      expect(requested).toHaveBeenCalledExactlyOnceWith({ ...target, config: getConfig });
       config = { agents, session: { store: state.path("moved.sqlite") } };
       lifetime.requestBackfill(target);
       expect(requested).toHaveBeenCalledTimes(1);

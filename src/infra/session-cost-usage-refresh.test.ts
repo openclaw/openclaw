@@ -1463,6 +1463,7 @@ it.for([
   "explicit",
   "late explicit",
   "late append",
+  "late close",
   "late error",
   "cross scope",
   "unreadable",
@@ -1472,13 +1473,13 @@ it.for([
   "mixed batch",
 ] as const)("tracks the latest SQLite publication by alias (%s)", async (phase, { signal }) => {
   await withRefreshFixture(
-    async ({ agentId, refresh, read, request, event, newScope }) => {
+    async ({ agentId, refresh, read, request, event, scope, newScope }) => {
       const { logical, physical, storePath } = await writeUsageSession(agentId);
       const rebuild = await useRealRefresh();
       const first = event();
       const replacement = event();
       const initialWrite = event();
-      const late = phase === "late append" || phase === "late error";
+      const late = phase === "late append" || phase === "late error" || phase === "late close";
       const mixed = phase === "mixed batch";
       const unreadable = phase === "unreadable" || phase === "carried";
       const archive = path.join(path.dirname(storePath), "archived.jsonl");
@@ -1495,6 +1496,9 @@ it.for([
       refresh
         .mockImplementationOnce(async (params) => {
           await first.promise;
+          if (phase === "late close") {
+            return "refreshed";
+          }
           if (phase === "last missing") {
             return rebuild(params).finally(() => initialWrite.resolve());
           }
@@ -1556,6 +1560,9 @@ it.for([
       }
       if (split && !late) {
         await tick(1, 2);
+      }
+      if (phase === "late close") {
+        scope.beginClose();
       }
       first.resolve();
       if (phase === "last missing") {
