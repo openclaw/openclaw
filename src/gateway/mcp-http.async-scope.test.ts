@@ -322,7 +322,7 @@ describe("MCP HTTP keepalive", () => {
   beforeEach(async () => {
     execute.mockReset();
     resolveTools.mockImplementation(() => mcp.probeTools("wait_probe", execute));
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "performance"] });
     await ensureMcpLoopbackServer();
     const runtime = mcp.runtime();
     send = (method, message) => mcp.request(runtime, message, { method });
@@ -459,13 +459,13 @@ describe("MCP HTTP keepalive", () => {
   );
 
   it.each(["success", "serialization-error", "oversize"])(
-    "delivers a slow Antigravity POST as JSON without an SSE size limit: %s",
+    "delivers a slow Antigravity POST as one event or full JSON if too large: %s",
     async (outcome) => {
       const client = await streamClient();
       const acknowledged = vi.fn();
       const block = {
         type: "text",
-        text: outcome === "oversize" ? "x".repeat(17 * 1024 * 1024) : "completed once",
+        text: outcome === "oversize" ? "é".repeat(17 * 512 * 1024) : "completed once",
         ...(outcome === "serialization-error" ? { _meta: { invalid: 1n } } : {}),
       };
       execute.mockImplementation(async () => {
@@ -474,8 +474,14 @@ describe("MCP HTTP keepalive", () => {
       });
       const response = await mcp.request(mcp.runtime(), toolCall, client);
       expect(response.status).toBe(200);
-      expect(response.headers.get("content-type")).toBe("application/json");
-      const body = await response.json();
+      const oversized = outcome === "oversize";
+      expect(response.headers.get("content-type")).toBe(
+        oversized ? "application/json" : "text/event-stream",
+      );
+      const text = await response.text();
+      const body = JSON.parse(
+        oversized ? text : expectDefined(/^data: ([^\n]+)\n\n$/u.exec(text)?.[1], "SSE data"),
+      );
       expect(body).toMatchObject({ jsonrpc: "2.0", id: 1 });
       if (outcome === "serialization-error") {
         expect(body.error.code).toBe(-32603);

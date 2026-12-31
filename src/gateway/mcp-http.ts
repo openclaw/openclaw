@@ -80,6 +80,7 @@ import { GatewayConnectionWork } from "./server-connection-work.js";
 
 const MAX_MCP_BODY_BYTES = 1_048_576;
 const MCP_HTTP_KEEPALIVE_MS = 15_000;
+const ANTIGRAVITY_MCP_MAX_EVENT_BYTES = 16 * 1024 * 1024;
 const ANTIGRAVITY_MCP_CLIENT_TOOL_TIMEOUT_MS = 180_000;
 const ANTIGRAVITY_MCP_COLLECTOR_BUDGET_MS = ANTIGRAVITY_MCP_CLIENT_TOOL_TIMEOUT_MS - 30_000;
 
@@ -219,16 +220,22 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
     void work.track(async () => {
       let parsed: unknown;
       let stopKeepalive: (() => void) | undefined;
-      let deferHeadersUntilResult = false;
+      let antigravitySseAtMs: number | undefined;
       function endResponse(body: unknown, delivered?: object[]) {
         if (res.destroyed || res.writableEnded) {
           return;
         }
         const payload = JSON.stringify(body);
+        const sendEvent =
+          antigravitySseAtMs !== undefined &&
+          performance.now() >= antigravitySseAtMs &&
+          Buffer.byteLength(payload) + "data: \n\n".length <= ANTIGRAVITY_MCP_MAX_EVENT_BYTES;
         if (!res.headersSent) {
-          res.writeHead(200, { "Content-Type": "application/json" });
+          res.writeHead(200, {
+            "Content-Type": sendEvent ? "text/event-stream" : "application/json",
+          });
         }
-        res.end(payload, () => {
+        res.end(sendEvent ? `data: ${payload}\n\n` : payload, () => {
           if (res.writableFinished) {
             delivered?.forEach(acknowledgeInternalToolResult);
           }
@@ -470,13 +477,15 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
             cronVisible: scopedTools.toolSchema.some((tool) => isAutomationsToolName(tool.name)),
           });
           if (messages.some(shouldSendJsonRpcResponse)) {
-            deferHeadersUntilResult =
+            if (
               isAntigravity &&
               isJsonRpcRequest(parsed) &&
               parsed.method === "tools/call" &&
               req.headers["mcp-protocol-version"] === "2025-03-26" &&
-              hasExplicitAcceptableMediaRange(req.headers.accept, "text/event-stream");
-            if (!deferHeadersUntilResult) {
+              hasExplicitAcceptableMediaRange(req.headers.accept, "text/event-stream")
+            ) {
+              antigravitySseAtMs = performance.now() + MCP_HTTP_KEEPALIVE_MS;
+            } else {
               stopKeepalive = keepMcpResponseAlive(res, "application/json", "\n");
             }
           }
@@ -736,7 +745,7 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
           : formatErrorMessage(error);
         logWarn(`mcp-loopback: request handling failed: ${message}`);
         logMcpLoopbackTraffic("request-failed", { message });
-        if (res.headersSent || deferHeadersUntilResult) {
+        if (res.headersSent || antigravitySseAtMs !== undefined) {
           endResponse(jsonRpcInternalError(parsed));
         } else if (
           isRequestBodyLimitError(error, "PAYLOAD_TOO_LARGE") ||
