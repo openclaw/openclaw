@@ -1,3 +1,4 @@
+import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import type { AgentsListResult, GatewaySessionRow } from "../api/types.ts";
 import {
@@ -46,7 +47,33 @@ const rows: Array<GatewaySessionRow & ControlUiSessionFixture> = [
   },
 ];
 
-suite.define(() =>
+async function openRoster(page: Page, mode: "dark" | "light", width: number, sessions = rows) {
+  await seedStorage(page, {
+    [controlUiBundledSettingsStorageKey(suite.server.baseUrl)]: JSON.stringify({
+      sidebarAgentsMode: "roster",
+      railShortcuts: ["route:sessions", "route:systems"],
+      navWidth: width,
+      themeMode: mode,
+    }),
+  });
+  await installMockGateway(page, {
+    sessions,
+    methodResponses: {
+      "agents.list": agentsList,
+      "agent.identity.get": {
+        cases: agentsList.agents.map(({ id, name }) => ({
+          match: { agentId: id },
+          response: { agentId: id, name },
+        })),
+      },
+    },
+  });
+  await page.goto(`${suite.server.baseUrl}chat`);
+  await waitForControlUiRoute(page, { routeId: "chat" });
+  return page.locator("openclaw-app-sidebar");
+}
+
+suite.define(() => {
   it.each([
     { mode: "dark", width: 258, touch: false },
     { mode: "light", width: 334, touch: true },
@@ -60,30 +87,7 @@ suite.define(() =>
         hasTouch: touch,
       },
       async ({ page }) => {
-        await seedStorage(page, {
-          [controlUiBundledSettingsStorageKey(suite.server.baseUrl)]: JSON.stringify({
-            sidebarAgentsMode: "roster",
-            railShortcuts: ["route:sessions", "route:systems"],
-            navWidth: width,
-            themeMode: mode,
-          }),
-        });
-        await installMockGateway(page, {
-          sessions: rows,
-          methodResponses: {
-            "agents.list": agentsList,
-            "agent.identity.get": {
-              cases: agentsList.agents.map(({ id, name }) => ({
-                match: { agentId: id },
-                response: { agentId: id, name },
-              })),
-            },
-          },
-        });
-        await page.goto(`${suite.server.baseUrl}chat`);
-        await waitForControlUiRoute(page, { routeId: "chat" });
-
-        const sidebar = page.locator("openclaw-app-sidebar");
+        const sidebar = await openRoster(page, mode, width);
         const main = sidebar.locator('[data-agent-group="main"]');
         const roster = (part: string) => main.locator(`.sidebar-agent-roster__${part}`);
         const row = roster("row");
@@ -157,15 +161,29 @@ suite.define(() =>
         expect(right(actions)).toBeLessThanOrEqual(right(header));
         expect(right(icon)).toBeLessThanOrEqual(actions.x);
         expect(Math.abs(center(icon) - center(header))).toBeLessThanOrEqual(1);
-
+      },
+    ),
+  );
+  it("restores a long agent window after contextual navigation", () =>
+    suite.withPage(
+      { viewport: { width: 1280, height: 900 }, colorScheme: "light", hasTouch: true },
+      async ({ page }) => {
+        const sidebar = await openRoster(
+          page,
+          "light",
+          334,
+          rows.filter((row) => row.isMain),
+        );
+        await sidebar.locator('[data-agent-group="research"] .session-unread-dot').waitFor();
         const scroller = sidebar.locator(".sidebar-shell__body");
-        await scroller.evaluate((element) => {
+        const savedScroll = await scroller.evaluate(async (element) => {
           element.scrollTop = element.scrollHeight;
+          await new Promise<void>((resolve) => {
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+          });
+          return element.scrollTop;
         });
-        await expect
-          .poll(() => scroller.evaluate((element) => element.scrollTop))
-          .toBeGreaterThan(500);
-        const savedScroll = await scroller.evaluate((element) => element.scrollTop);
+        expect(savedScroll).toBeGreaterThan(500);
         await sidebar.locator('[data-sidebar-entry="route:systems"] a').click();
         await waitForControlUiRoute(page, { routeId: "systems" });
         await page.evaluate(
@@ -180,6 +198,5 @@ suite.define(() =>
           .poll(() => scroller.evaluate((element) => element.scrollTop))
           .toBe(savedScroll);
       },
-    ),
-  ),
-);
+    ));
+});
