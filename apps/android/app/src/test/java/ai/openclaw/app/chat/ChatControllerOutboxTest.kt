@@ -237,6 +237,7 @@ class ChatControllerOutboxTest {
     val settingsPatchFailures = mutableListOf<Throwable?>()
     var sendResponse: (idempotencyKey: String) -> String = { key -> """{"runId":"$key","status":"started"}""" }
     val sentIdempotencyKeys = mutableListOf<String>()
+    val sentLeaves = mutableListOf<String?>()
     val sentMessages = mutableListOf<String>()
     val sentSessionKeys = mutableListOf<String>()
     val sentAgentIds = mutableListOf<String>()
@@ -286,6 +287,7 @@ class ChatControllerOutboxTest {
           val sessionKey = (params["sessionKey"] as JsonPrimitive).content
           val agentId = (params["agentId"] as JsonPrimitive).content
           sentIdempotencyKeys += key
+          sentLeaves += (params["expectedLeafEntryId"] as? JsonPrimitive)?.content
           sentMessages += message
           sentSessionKeys += sessionKey
           sentAgentIds += agentId
@@ -517,6 +519,7 @@ class ChatControllerOutboxTest {
 
       first.startNewChat()
       advanceUntilIdle()
+      assertTrue(first.takeNewChatFocus(first.selectionGeneration.value))
       val newKey = first.sessionKey.value
       assertTrue(newKey.startsWith("agent:main:"))
       assertTrue(first.send("Plan the trip"))
@@ -1554,16 +1557,29 @@ class ChatControllerOutboxTest {
       gateway.inputCustody = true
       gateway.online = true
       gateway.offPageRunId = recovered.id
+      gateway.offPageQueued = false
       chat.handleGatewayEvent("health", null)
       runCurrent()
       assertTrue(gateway.sentMessages.isEmpty())
 
       gateway.offPageRunId = null
       gateway.consumedRunId = recovered.id
-      gateway.sendResponse = { key -> """{"runId":"$key","status":"ok"}""" }
+      gateway.historyMessagesJson = """[{"role":"assistant","content":"later","timestamp":2,"__openclaw":{"id":"later"}}]"""
+      gateway.branchesJson = """[{"leafEntryId":"later","headline":"Current","messageCount":2,"active":true}]"""
+      gateway.sendFailureAfterDispatch =
+        GatewayRequestRejected(ErrorShape("INVALID_REQUEST", "branch changed", GatewayErrorDetails(null, false, null, reason = "active-leaf-changed")))
       advanceUntilIdle()
+      assertEquals(listOf("earlier-event"), gateway.sentLeaves)
+      val parked = chat.outboxItems.value.single()
+      assertEquals("follow up", parked.text)
+      assertEquals(OUTBOX_BRANCH_CHANGED_ERROR, chatOutboxDisplayError(parked.lastError))
+
+      gateway.sendFailureAfterDispatch = null
+      gateway.sendResponse = { key -> """{"runId":"$key","status":"ok"}""" }
+      chat.retryOutboxCommand(parked.id)
+      advanceUntilIdle()
+      assertEquals(listOf("earlier-event", "later"), gateway.sentLeaves)
       assertTrue(chat.outboxItems.value.isEmpty())
-      assertEquals(listOf("follow up"), gateway.sentMessages)
     }
 
   @Test

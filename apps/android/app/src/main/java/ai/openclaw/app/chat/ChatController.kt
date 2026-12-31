@@ -4119,7 +4119,7 @@ class ChatController internal constructor(
           pendingRunTimeoutJobs.remove(runId)
           clearPendingRun(runId)
         }
-        if (history?.consumedInputIds?.contains(runId) == true) {
+        if (history?.consumedInputEntries?.containsKey(runId) == true) {
           // Orphan recovery records branch continuity before it retires the delivered row.
           kickFlushForRoutedBacklog()
         } else {
@@ -5471,14 +5471,25 @@ class ChatController internal constructor(
   ): ChatOutboxBranchState? {
     val tip = if (history.hasActiveLeafEntryId) history.activeLeafEntryId else history.messages.asReversed().firstNotNullOfOrNull { it.entryId }
     if (previousState.switchPendingSinceMs != null || (tip == null && history.messages.isNotEmpty())) return previousState
-    val persistedAttempts =
-      if (previousState.lastActiveLeafEntryId == null) history.persistedOutboxAttempts(commandOutbox.load(gatewayId)) else emptyMap()
+    val firstRows =
+      if (previousState.lastActiveLeafEntryId == null) {
+        commandOutbox.load(gatewayId).filter { it.outboxScope() == branchScope && it.branchEpoch == previousState.epoch }
+      } else {
+        emptyList()
+      }
+    val persistedAttempts = history.persistedOutboxAttempts(firstRows)
+    val receiptAnchor =
+      if (tip != null && firstRows.isNotEmpty() && supportsInputCustody()) {
+        firstRows.firstNotNullOfOrNull { row -> history.consumedEntry(row) }
+      } else {
+        null
+      }
     // Room validates the captured revision and each attempt before publishing branch ownership.
     return commandOutbox.reconcileBranchScope(
       gatewayId = gatewayId,
       scope = branchScope,
       evidence = ChatOutboxBranchEvidence.History(previousState, persistedAttempts),
-      activeLeafEntryId = tip,
+      activeLeafEntryId = receiptAnchor ?: tip,
       activeTranscriptEntryIds = history.messages.mapNotNullTo(mutableSetOf()) { it.entryId },
       lastError = OUTBOX_BRANCH_CHANGED_ERROR,
       gatewayChecksLeaf = supportsInputCustody(),
@@ -6615,7 +6626,7 @@ class ChatController internal constructor(
       val branchReady =
         row.outboxScope()?.let { isOutboxBranchReconciled(gatewayScope, it) } == true
       if (row.status == ChatOutboxStatus.Queued && session !in blockedSessions && branchReady) return row
-      if (row.status.isPending || row.awaitingReceipt()) blockedSessions.add(session)
+      if (outboxRowUnresolved(row) || (row.status == ChatOutboxStatus.Accepted && supportsInputCustody())) blockedSessions.add(session)
     }
     return null
   }
@@ -6626,8 +6637,10 @@ class ChatController internal constructor(
     val rows = runCatching { commandOutbox.load(flushScope.gatewayId) }.getOrDefault(emptyList())
     val grouped =
       rows
-        .filter { it.status.isPending || (it.status == ChatOutboxStatus.Failed && it.lastError == OUTBOX_DELIVERY_UNCONFIRMED_ERROR) }
-        .mapNotNull { row -> row.outboxScope()?.let { scope -> scope to row } }
+        .filter { row ->
+          row.status.isPending ||
+            (row.status == ChatOutboxStatus.Failed && (row.lastError == OUTBOX_DELIVERY_UNCONFIRMED_ERROR || row.lastError == OUTBOX_BRANCH_CHANGED_ERROR))
+        }.mapNotNull { row -> row.outboxScope()?.let { scope -> scope to row } }
         .groupBy(keySelector = { it.first }, valueTransform = { it.second })
     val branchScopes = grouped.keys.toMutableSet()
     ambiguousMutationReconciliationStates.keys
@@ -6662,11 +6675,10 @@ class ChatController internal constructor(
             _messages.value.mapNotNullTo(mutableSetOf()) { it.entryId }
           } else {
             val historyJson =
-              requestGatewayBound(
-                flushScope.gatewayId,
-                "chat.history",
-                sessionRequestParams(sessionKey, branchScope.ownerAgentId).toString(),
-              )
+              requestInputHistory(
+                sessionRequestParams(sessionKey, branchScope.ownerAgentId),
+                receiptInputRunIds(branchScope, scopedRows),
+              ) { params -> requestGatewayBound(flushScope.gatewayId, "chat.history", params) }
             val history = parseHistory(historyJson, sessionKey = sessionKey, previousMessages = emptyList())
             if (mutationReconciliationState == null) {
               savedState = reconcileOutboxHistory(flushScope.gatewayId, branchScope, savedState, history) ?: continue
@@ -6721,7 +6733,12 @@ class ChatController internal constructor(
     flushScope: ChatCacheScope,
   ): Int {
     val rows = runCatching { commandOutbox.load(flushScope.gatewayId) }.getOrDefault(emptyList())
-    val waiting = rows.mapNotNullTo(mutableSetOf()) { if (it.status == ChatOutboxStatus.Queued) it.outboxScope() else null }
+    val waiting =
+      if (supportsInputCustody()) {
+        rows.mapNotNullTo(mutableSetOf()) { if (it.status == ChatOutboxStatus.Queued) it.outboxScope() else null }
+      } else {
+        emptySet()
+      }
     val orphanSessions =
       rows
         .filter { it.needsReceipt() }
@@ -6790,12 +6807,7 @@ class ChatController internal constructor(
           (row.ownerAgentId ?: resolveAgentIdFromMainSessionKey(row.sessionKey)) == ownerAgentId
       }
     var changed = false
-    val confirmed = history.persistedOutboxAttempts(sessionRows).toMutableMap()
-    for (row in sessionRows) {
-      if (row.needsReceipt() && (acknowledgedRunIdByRowId[row.id] ?: row.id) in history.consumedInputIds) {
-        confirmed[row.id] = row.attemptVersion
-      }
-    }
+    val confirmed = history.persistedOutboxAttempts(sessionRows)
     if (confirmed.isNotEmpty()) {
       changed = confirmDeliveredOutboxAttempts(confirmed)
     }
@@ -6809,7 +6821,7 @@ class ChatController internal constructor(
         }
         continue
       }
-      if (row.awaitingReceipt() && (row.id in history.pendingInputIds || row.id == inFlightRunId)) {
+      if (row.awaitingReceipt() && (row.id in history.pendingReceiptIds || row.id in history.pendingInputIds || row.id == inFlightRunId)) {
         scheduleOutboxBranchReconciliationRetry()
       }
       if (row.status != ChatOutboxStatus.Accepted) continue
@@ -6851,8 +6863,10 @@ class ChatController internal constructor(
     return removed > 0
   }
 
+  private fun ChatHistory.consumedEntry(row: ChatOutboxItem): String? = if (row.needsReceipt()) consumedInputEntries[acknowledgedRunIdByRowId[row.id] ?: row.id] else null
+
   private fun ChatHistory.persistedOutboxAttempts(rows: List<ChatOutboxItem>): Map<String, Int> {
-    // Only persisted user turns carry the outbox's `<id>:user` idempotency proof.
+    if (rows.isEmpty()) return emptyMap()
     val provenIds =
       messages
         .mapNotNull { message ->
@@ -6861,7 +6875,7 @@ class ChatController internal constructor(
           if (!key.endsWith(":user")) return@mapNotNull null
           key.removeSuffix(":user").takeIf { it.isNotEmpty() }
         }.toSet()
-    return rows.filter { it.id in provenIds }.associate { it.id to it.attemptVersion }
+    return rows.filter { it.id in provenIds || consumedEntry(it) != null }.associate { it.id to it.attemptVersion }
   }
 
   // Sent: acknowledged. Continue: row vanished or failed after a gateway response.
@@ -7214,10 +7228,26 @@ class ChatController internal constructor(
               err.gatewayError.details?.reason == "chat-input-cancelled" && err.gatewayError.details.endCause == "user-stop"
           val persisted =
             when {
-              stopped -> persist(ChatOutboxStatus.Stopped, null)
-              err is GatewayRequestTooLarge -> persist(ChatOutboxStatus.Failed, OUTBOX_TOO_LARGE_ERROR)
-              err is GatewayRequestRejected && err.gatewayError.details?.reason == "active-leaf-changed" -> persist(ChatOutboxStatus.Failed, OUTBOX_BRANCH_CHANGED_ERROR)
-              else -> persist(ChatOutboxStatus.Failed, OUTBOX_DELIVERY_UNCONFIRMED_ERROR)
+              stopped -> {
+                persist(ChatOutboxStatus.Stopped, null)
+              }
+
+              err is GatewayRequestTooLarge -> {
+                persist(ChatOutboxStatus.Failed, OUTBOX_TOO_LARGE_ERROR)
+              }
+
+              gatewayId != null && err is GatewayRequestRejected && err.gatewayError.details?.reason == "active-leaf-changed" -> {
+                val target = ChatOutboxScope(projection.owner.sessionKey, ownerAgentId)
+                markOutboxBranchUnreconciled(currentCacheScope()?.takeIf { it.gatewayId == gatewayId }, target)
+                commandOutbox.demoteSessionMutationToReconciliationState(gatewayId, target)
+                val parked = persist(ChatOutboxStatus.Failed, OUTBOX_BRANCH_CHANGED_ERROR)
+                requestOutboxFlush()
+                parked
+              }
+
+              else -> {
+                persist(ChatOutboxStatus.Failed, OUTBOX_DELIVERY_UNCONFIRMED_ERROR)
+              }
             }
           if (direct != null) {
             settleOutboxRun(item.id, direct.projection.owner)
@@ -8926,13 +8956,21 @@ class ChatController internal constructor(
       pendingInputItems.mapNotNullTo(mutableSetOf()) { item ->
         if (item["state"].asJsonStringOrNull() == "queued") item["runId"].asJsonStringOrNull() else null
       }
-    val consumedInputIds = mutableSetOf<String>()
+    val pendingReceiptIds = mutableSetOf<String>()
+    val consumedInputEntries = mutableMapOf<String, String>()
     for (element in root["inputReceipts"].asArrayOrNull().orEmpty()) {
       val receipt = element.asObjectOrNull() ?: continue
       val runId = receipt["runId"].asJsonStringOrNull() ?: continue
       when (receipt["state"].asJsonStringOrNull()) {
-        "pending" -> if (receipt["queued"] == JsonPrimitive(true) && receipt["cancelled"] != JsonPrimitive(true)) queuedInputIds.add(runId)
-        "consumed" -> if (!receipt["consumedByEventId"].asJsonStringOrNull().isNullOrBlank()) consumedInputIds.add(runId)
+        "pending" -> {
+          if (receipt["cancelled"] == JsonPrimitive(true)) continue
+          pendingReceiptIds.add(runId)
+          if (receipt["queued"] == JsonPrimitive(true)) queuedInputIds.add(runId)
+        }
+
+        "consumed" -> {
+          receipt.nonBlankString("consumedByEventId")?.let { consumedInputEntries[runId] = it }
+        }
       }
     }
     return ChatHistory(
@@ -8956,7 +8994,8 @@ class ChatController internal constructor(
       isDelta = delta,
       loadedOlder = delta && previousHistory?.loadedOlder == true,
       pendingInputIds = queuedInputIds,
-      consumedInputIds = consumedInputIds,
+      pendingReceiptIds = pendingReceiptIds,
+      consumedInputEntries = consumedInputEntries,
       olderComplete =
         if (delta) {
           previousHistory?.olderComplete == true
