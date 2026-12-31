@@ -4011,18 +4011,29 @@ describe("runAcpHarnessAttempt Antigravity individual quota", () => {
     "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h5m40s.";
 
   it.each([
-    { prefix: "", providerNotice: true },
-    { prefix: "Here is the warning you asked me to quote:\n", providerNotice: false },
+    { text: warning, providerNotice: true },
+    { text: `Here is the warning you asked me to quote:\n${warning}`, providerNotice: false },
+    { text: `The tool returned:\n${warning}`, providerNotice: false, afterTool: true },
+    { text: "⚠ Verification Required", providerNotice: false, afterTool: true },
   ])(
-    "distinguishes a standalone quota warning from a quoted one ($providerNotice)",
-    async ({ prefix, providerNotice }) => {
+    "recognizes only standalone quota notices ($text)",
+    async ({ text, providerNotice, afterTool }) => {
       streamMock.consume.mockImplementation(
         async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
           await params.onPromptStarted?.({ authoritative: true });
+          if (afterTool) {
+            await params.onOutputEvent?.({
+              type: "tool_call",
+              toolCallId: "tool-1",
+              kind: "read",
+              status: "completed",
+              text: "Read example",
+            });
+          }
           await params.onOutputEvent?.({
             type: "text_delta",
             stream: "output",
-            text: `${prefix}${warning}\n`,
+            text: `${text}\n`,
           });
           return { sawOutput: true, terminalStatus: "completed", stopReason: "end_turn" };
         },
@@ -4046,7 +4057,7 @@ describe("runAcpHarnessAttempt Antigravity individual quota", () => {
         expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
       } else {
         expect(result.terminal).toEqual({ kind: "ok" });
-        expect(result.assistantTexts[0]).toContain(warning);
+        expect(result.assistantTexts[0]).toContain(text);
       }
     },
   );
@@ -4085,34 +4096,56 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     return outcome!;
   }
 
-  it("records exhausted Antigravity generation as failed after completed tools", async () => {
-    const { result, history, shown } = await runBackendErrorTurn([
-      "--antigravity",
-      "--generation-error=failed",
-    ]);
-    const message = "Fixture ACP could not finish generating a response after 4 attempts.";
-    expect(result.terminal).toMatchObject({ kind: "failed", source: "prompt", error: { message } });
-    expect(result.replayMetadata).toEqual({ hadPotentialSideEffects: true, replaySafe: false });
-    expect(history).toHaveLength(1);
-    expect(shown).toContain("Partial answer.");
-    expect(shown.every((text) => !text.includes("⚠") && !text.includes("Output retries"))).toBe(
-      true,
-    );
-    expect(result.assistantTexts).toEqual([]);
-    expect(transcriptMock.appendStrict.mock.calls.map(([call]) => call.message)).toEqual([
-      expect.objectContaining({
-        role: "assistant",
-        content: [expect.objectContaining({ type: "toolCall", id: "tool-1" })],
-      }),
-      expect.objectContaining({ role: "toolResult", toolCallId: "tool-1", isError: false }),
-      expect.objectContaining({
-        role: "assistant",
-        stopReason: "error",
-        errorMessage: message,
-        content: [],
-      }),
-    ]);
-  }, 25_000);
+  it.each([
+    {
+      scenario: "failed",
+      error: { message: "Fixture ACP could not finish generating a response after 4 attempts." },
+    },
+    {
+      scenario: "quota",
+      error: {
+        message: "429 Antigravity individual quota reached. Resets in 53m20s.",
+        status: 429,
+        code: "RESOURCE_EXHAUSTED",
+        headers: { "retry-after": "3200" },
+      },
+    },
+  ])(
+    "records Antigravity failure ($scenario) after completed tools without replay",
+    async ({ scenario, error }) => {
+      const { result, history, shown } = await runBackendErrorTurn([
+        "--antigravity",
+        `--generation-error=${scenario}`,
+      ]);
+      expect(result.terminal).toMatchObject({ kind: "failed", source: "prompt", error });
+      expect(result.replayMetadata).toEqual({ hadPotentialSideEffects: true, replaySafe: false });
+      expect(history).toHaveLength(1);
+      if (scenario === "failed") {
+        expect(shown).toContain("Partial answer.");
+      } else {
+        expect(result.lastAssistant?.retryAfterMs).toBe(3_200_000);
+        expect(shown).toEqual([]);
+      }
+      expect(shown.every((text) => !text.includes("⚠") && !text.includes("Output retries"))).toBe(
+        true,
+      );
+      expect(result.assistantTexts).toEqual([]);
+      expect(transcriptMock.appendStrict.mock.calls.map(([call]) => call.message)).toEqual([
+        expect.objectContaining({
+          role: "assistant",
+          content: [expect.objectContaining({ type: "toolCall", id: "tool-1" })],
+        }),
+        expect.objectContaining({ role: "toolResult", toolCallId: "tool-1", isError: false }),
+        expect.objectContaining({
+          role: "assistant",
+          stopReason: "error",
+          errorMessage: error.message,
+          content: [],
+        }),
+      ]);
+    },
+    25_000,
+  );
 
   it.each([
     { kind: "quoted", flags: ["--antigravity", "--generation-error=quoted"] },
