@@ -130,11 +130,11 @@ These waits have their own settings in `timeouts`. Raising `session-title` does 
 | `cli-state-read`                 | 5000 ms  | How long a one-shot CLI command waits for a schema lease before a fresh shared SQLite read.                       |
 | `gateway.chat-history-wait`      | 3000 ms  | How long a send tied to a chat branch waits for history to rebuild before asking you to try again.                |
 | `gateway.cron-add-naming`        | 5000 ms  | An unnamed automation is saved with its prompt-derived name if the model has not answered.                        |
-| `gateway.deferred-model-build`   | 10 min   | How long a deferred agent can build its model catalog before the Gateway moves on to the next agent.              |
+| `gateway.deferred-model-build`   | 10 min   | How long the Gateway waits for each model catalog build when an agent starts in the background.                   |
 | `gateway.discussion-title-wait`  | 10000 ms | The discussion opens without waiting any longer for a title. Title generation can finish later.                   |
 | `projects.project-checkout-wait` | 30000 ms | How long to wait for a busy project checkout. Automatic naming also stops waiting when its title budget runs out. |
 
-A longer `gateway.deferred-model-build` timeout gives slow providers more time, but can delay the next agent. Each build gets its own deadline. This includes a rebuild if a profile changes before admission. Independent profile updates and the foreground startup grace period keep their two-minute limits.
+A longer `gateway.deferred-model-build` timeout gives slow providers more time, but can delay the next agent. If a profile change requires a rebuild, that build gets a fresh deadline. The next agent can still wait for a separate profile update to finish, even after a build times out. Independent profile updates and the foreground startup grace period keep their two-minute limits.
 
 For example, with a 45-second title budget and the default checkout setting, naming waits at most 30 seconds for the checkout. Set `"projects.project-checkout-wait": 40000` to allow up to 40 seconds if that much time remains in the title budget.
 
