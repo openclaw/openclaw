@@ -236,6 +236,7 @@ export async function registerNodesCli(program: Command, argv: readonly string[]
     { timeoutMs: 25_000 },
   );
   const camera = nodes.command("camera").description("Capture camera media from a paired node");
+  applyParentDefaultHelpAction(camera.helpCommand(true));
 
   nodesCallOpts(
     camera

@@ -230,6 +230,15 @@ export async function requestSessionListWindow(
       : sharedFacts
         ? expandSessionRowFacts(list.sessions, sharedFacts)
         : list.sessions;
+    if (!rowsUnchanged && sharedFacts) {
+      let receivedAt: number | undefined;
+      for (const row of sessions) {
+        if (row.subagentRunState === "active" && row.runtimeMs != null) {
+          receivedAt ??= Date.now();
+          row.runtimeSampledAt = receivedAt;
+        }
+      }
+    }
     if (rowsDelta) {
       if (!previous || rowsDelta.baseRevision !== previous.revision) {
         throw new Error("The session query returned an unknown row revision. Try again.");

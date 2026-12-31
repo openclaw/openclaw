@@ -10,6 +10,7 @@ export async function openOllamaChatResponse(params: {
   config?: OpenClawConfig;
   request: Parameters<typeof fetchWithSsrFGuard>[0];
   body: string;
+  errorHeaders?: HeadersInit;
   exactModel: string;
   shortcutModel: string;
   onResponse: (response: Response) => Promise<void>;
@@ -43,9 +44,11 @@ export async function openOllamaChatResponse(params: {
           : undefined;
       const payload = missing === params.exactModel ? safeParseJson<unknown>(body) : null;
       if (!shortcut || !isRecord(payload) || payload.model !== params.exactModel) {
-        const detail = redactProviderResponseErrorText(text, params.request.init?.headers ?? {}, {
-          sourceTruncated: truncated,
-        });
+        const detail = redactProviderResponseErrorText(
+          text,
+          params.errorHeaders ?? params.request.init?.headers ?? {},
+          { sourceTruncated: truncated },
+        );
         throw Object.assign(new Error(`${response.status} ${detail}`), {
           status: response.status,
           body: detail,
