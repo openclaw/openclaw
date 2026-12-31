@@ -173,6 +173,11 @@ export function setSlackChannelAllowlist(
 
 export type SlackChannelSelection = string | { input: string; id: string };
 
+export type SlackChannelAllowlist = {
+  entries: SlackChannelSelection[];
+  preserveRules: boolean;
+};
+
 export function patchSlackChannelAccess(
   cfg: OpenClawConfig,
   accountId: string,

@@ -1,4 +1,5 @@
 import { resolveBasicAllowFromEntries } from "openclaw/plugin-sdk/allow-from";
+import { resolveRequiredConfiguredSecretRefInputString } from "openclaw/plugin-sdk/secret-input-runtime";
 import {
   noteChannelLookupFailure,
   noteChannelLookupSummary,
@@ -15,18 +16,25 @@ import {
 import { normalizeStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { inspectSlackAccount, type InspectedSlackAccount } from "./account-inspect.js";
 import { resolveDefaultSlackAccountId, resolveSlackAccountAllowFrom } from "./accounts.js";
+import { createSlackLookupClient } from "./client.js";
+import { resolveSlackInstallationIdentity } from "./monitor/enterprise-install.js";
 import { resolveSlackChannelAllowlist } from "./resolve-channels.js";
 import { resolveSlackUserAllowlist } from "./resolve-users.js";
 import { createSlackSetupWizardBase } from "./setup-core.js";
 import {
   buildSlackAllowFromPrompt,
   SLACK_CHANNEL as channel,
+  type SlackChannelAllowlist,
   type SlackChannelSelection,
 } from "./setup-shared.js";
 
 const t = createSetupTranslator();
 
-type SlackSetupCredentialValues = { botToken?: string; userToken?: string };
+type SlackSetupCredentialValues = {
+  botToken?: string;
+  userToken?: string;
+  __slackOriginalCredential?: string;
+};
 
 function resolveSlackSetupAuth(
   account: InspectedSlackAccount,
@@ -87,7 +95,7 @@ async function resolveSlackGroupAllowlist(params: {
   credentialValues: SlackSetupCredentialValues;
   entries: string[];
   prompter: { note: (message: string, title?: string) => Promise<void> };
-}) {
+}): Promise<SlackChannelAllowlist> {
   const accountWithTokens = inspectSlackAccount({
     cfg: params.cfg,
     accountId: params.accountId,
@@ -126,7 +134,68 @@ async function resolveSlackGroupAllowlist(params: {
       });
     }
   }
-  return keys;
+  const credentialKey = accountWithTokens.config.postAs === "user" ? "userToken" : "botToken";
+  return {
+    entries: keys,
+    preserveRules:
+      Object.keys(accountWithTokens.config.channels ?? {}).length > 0 &&
+      (await isSameSlackSetupConnection({
+        cfg: params.cfg,
+        path: `channels.slack.accounts.${params.accountId}.${credentialKey}`,
+        original: params.credentialValues.__slackOriginalCredential,
+        current: auth || accountWithTokens.config[credentialKey] || null,
+      })),
+  };
+}
+
+async function isSameSlackSetupConnection(params: {
+  cfg: OpenClawConfig;
+  path: string;
+  original?: string;
+  current: unknown;
+}): Promise<boolean> {
+  if (!params.original) {
+    return false;
+  }
+  if (params.original === JSON.stringify(params.current)) {
+    return true;
+  }
+  try {
+    const original: unknown = JSON.parse(params.original);
+    const [before, after] = await Promise.all(
+      [original, params.current].map((value) =>
+        typeof value === "string"
+          ? value
+          : resolveRequiredConfiguredSecretRefInputString({
+              config: params.cfg,
+              env: process.env,
+              value,
+              path: params.path,
+            }),
+      ),
+    );
+    if (!before || !after) {
+      return false;
+    }
+    if (before === after) {
+      return true;
+    }
+    const scopes = await Promise.all(
+      [before, after].map(async (token) => {
+        const identity = resolveSlackInstallationIdentity({
+          auth: await createSlackLookupClient(token).auth.test(),
+        });
+        return identity.kind === "workspace"
+          ? `workspace:${identity.teamId}`
+          : identity.kind === "enterprise"
+            ? `enterprise:${identity.enterpriseId}`
+            : undefined;
+      }),
+    );
+    return Boolean(scopes[0] && scopes[0] === scopes[1]);
+  } catch {
+    return false;
+  }
 }
 
 export const slackSetupWizard: ChannelSetupWizard = createSlackSetupWizardBase({

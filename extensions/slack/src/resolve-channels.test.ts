@@ -37,14 +37,17 @@ beforeEach(() => {
   createClient.mockReset().mockReturnValue({ conversations: { list } });
 });
 
-async function configureChannels(cfg: OpenClawConfig) {
+async function configureChannels(
+  cfg: OpenClawConfig,
+  options: { token?: string; entries?: string } = {},
+) {
   list.mockResolvedValue({
     channels: [channel("CMAIN0001", "staff"), channel("CNEW00001", "new-room")],
   });
   const queued = createQueuedWizardPrompter({
-    confirmValues: [true, true, true],
+    confirmValues: [!options.token, true, true],
     selectValues: ["allowlist"],
-    textValues: ["#staff, #new-room"],
+    textValues: [...(options.token ? [options.token] : []), options.entries ?? "#staff, #new-room"],
   });
   return runSetupWizardConfigure({
     configure: createSetupWizardAdapter({
@@ -122,6 +125,56 @@ it("keeps private-room rules on the bot-resolved ID after a wizard edit", async 
     CNEW00001: { enabled: true },
   });
 });
+
+it.each(["workspace-b", "grid", "rotated"])(
+  "keeps rules only for the same installation when reconnecting to %s",
+  async (destination) => {
+    const rule = { enabled: true, systemPrompt: "Workspace A only.", tools: { deny: ["exec"] } };
+    const quiet = { enabled: false, systemPrompt: "Hidden workspace A rule." };
+    const qualified = "team:T22222222:channel:CSTAFFB01";
+    createClient.mockImplementation((token: string) => ({
+      auth: {
+        test: async () =>
+          token === "xoxb-grid"
+            ? { ok: true, is_enterprise_install: true, enterprise_id: "E11111111" }
+            : {
+                ok: true,
+                team_id: token === "xoxb-workspace-b" ? "T22222222" : "T11111111",
+              },
+      },
+      conversations: {
+        list: async () => ({
+          channels: [
+            channel(token === "xoxb-workspace-b" ? "CSTAFFB01" : "CMAIN0001", "staff"),
+            channel("CNEW00001", "new-room"),
+          ],
+        }),
+      },
+    }));
+    const result = await configureChannels(
+      {
+        channels: {
+          slack: {
+            enabled: true,
+            mode: "http",
+            botToken: "xoxb-test",
+            signingSecret: "test-signing-secret",
+            groupPolicy: "allowlist",
+            channels: { "#staff": rule, "#quiet": quiet },
+          },
+        },
+      },
+      { token: `xoxb-${destination}`, entries: destination === "grid" ? qualified : undefined },
+    );
+    expect(result.cfg.channels?.slack?.channels).toEqual(
+      destination === "rotated"
+        ? { "#quiet": quiet, CMAIN0001: rule, CNEW00001: { enabled: true } }
+        : destination === "grid"
+          ? { [qualified]: { enabled: true } }
+          : { CSTAFFB01: { enabled: true }, CNEW00001: { enabled: true } },
+    );
+  },
+);
 
 it("returns stable channel ids without listing a workspace", async () => {
   const res = await lookup(["C01CU3R54A1", "channel:G0AFBKXS3CP", "<#C0AG61APJ3B|general>"]);

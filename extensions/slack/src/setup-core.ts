@@ -31,7 +31,7 @@ import {
   SLACK_CHANNEL as channel,
   setSlackChannelAllowlist,
   patchSlackChannelAccess,
-  type SlackChannelSelection,
+  type SlackChannelAllowlist,
 } from "./setup-shared.js";
 
 const t = createSetupTranslator();
@@ -277,7 +277,7 @@ export function createSlackSetupWizardBase(handlers: {
     params: Parameters<
       NonNullable<NonNullable<ChannelSetupWizard["groupAccess"]>["resolveAllowlist"]>
     >[0],
-  ) => Promise<SlackChannelSelection[]>;
+  ) => Promise<SlackChannelAllowlist>;
 }) {
   const slackDmPolicy = createChannelDmPolicy({
     label: "Slack",
@@ -306,10 +306,16 @@ export function createSlackSetupWizardBase(handlers: {
       unconfiguredScore: 1,
       resolveConfigured: ({ cfg, accountId }) => inspectSlackAccount({ cfg, accountId }).configured,
     }),
-    prepare: async ({ cfg, accountId, prompter }) => {
+    prepare: async ({ cfg, accountId, credentialValues, prompter }) => {
       const currentAccount = inspectSlackAccount({ cfg, accountId });
+      const key = currentAccount.config.postAs === "user" ? "userToken" : "botToken";
+      const originalCredential = {
+        __slackOriginalCredential: JSON.stringify(
+          credentialValues[key] ?? currentAccount[key] ?? currentAccount.config[key] ?? null,
+        ),
+      };
       if (currentAccount.configured && currentAccount.config.postAs !== "user") {
-        return { cfg };
+        return { cfg, credentialValues: originalCredential };
       }
       const identity = await prompter.select<"bot" | "user">({
         message: "How should OpenClaw appear in Slack?",
@@ -325,7 +331,7 @@ export function createSlackSetupWizardBase(handlers: {
         identity,
       });
       if (currentAccount.configured && identity === currentAccount.config.postAs) {
-        return { cfg: next };
+        return { cfg: next, credentialValues: originalCredential };
       }
       if (identity === "user") {
         if (currentAccount.config.mode === "relay") {
@@ -355,7 +361,7 @@ export function createSlackSetupWizardBase(handlers: {
             : prompter.note(manifest, "Slack manifest JSON"));
         }
       }
-      return { cfg: next };
+      return { cfg: next, credentialValues: originalCredential };
     },
     envShortcut: {
       prompt: t("wizard.slack.envPrompt"),
@@ -425,7 +431,7 @@ export function createSlackSetupWizardBase(handlers: {
       resolveEntries: handlers.resolveAllowFromEntries,
     }),
     groupAccess: {
-      ...createAccountScopedGroupAccessSection<SlackChannelSelection[]>({
+      ...createAccountScopedGroupAccessSection<SlackChannelAllowlist>({
         channel,
         label: t("wizard.slack.channelsLabel"),
         placeholder: "#general, #private, C123",
@@ -438,13 +444,15 @@ export function createSlackSetupWizardBase(handlers: {
         updatePrompt: ({ cfg, accountId }) =>
           Boolean(inspectSlackAccount({ cfg, accountId }).config.channels),
         resolveAllowlist: handlers.resolveGroupAllowlist,
-        fallbackResolved: (entries) => entries,
+        fallbackResolved: (entries) => ({ entries, preserveRules: false }),
         applyAllowlist: ({ cfg, accountId, resolved }) =>
           setSlackChannelAllowlist(
             cfg,
             accountId,
-            resolved,
-            inspectSlackAccount({ cfg, accountId }).config.channels,
+            resolved.entries,
+            resolved.preserveRules
+              ? inspectSlackAccount({ cfg, accountId }).config.channels
+              : undefined,
           ),
       }),
       setPolicy: ({ cfg, accountId, policy }) =>
@@ -456,9 +464,9 @@ export function createSlackSetupWizardBase(handlers: {
 export function createSlackSetupWizardProxy(
   loadWizard: () => Promise<{ slackSetupWizard: ChannelSetupWizard }>,
 ) {
-  return createAllowlistSetupWizardProxy<SlackChannelSelection[]>({
+  return createAllowlistSetupWizardProxy<SlackChannelAllowlist>({
     loadWizard: async () => (await loadWizard()).slackSetupWizard,
     createBase: createSlackSetupWizardBase,
-    fallbackResolvedGroupAllowlist: (entries) => entries,
+    fallbackResolvedGroupAllowlist: (entries) => ({ entries, preserveRules: false }),
   });
 }
