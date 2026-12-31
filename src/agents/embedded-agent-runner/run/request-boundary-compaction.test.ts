@@ -3729,10 +3729,24 @@ describe("idle summary held by keep-warm", () => {
     expect(checkpoint).not.toHaveBeenCalled();
   });
 
-  it("leaves the notes that a summary still needs to the end of a cold return", async () => {
-    const checkpoint = vi.fn(async () => "flushed");
+  it("saves the notes that an early summary still needs before it applies it", async () => {
+    let compactionsAtCheckpoint: number | undefined;
+    const checkpoint = vi.fn(async () => {
+      compactionsAtCheckpoint = compactionEntries(f.manager).length;
+      return "flushed";
+    });
     const f = await idleSession({ beforeBoundaryCompaction: checkpoint });
     expectDefined(heldFor(f.manager), "held summary").notesDue = true;
+    await f.submit("what is the codeword?");
+    expect(checkpoint).toHaveBeenCalledOnce();
+    expect(compactionsAtCheckpoint).toBe(0);
+    expect(compactionEntries(f.manager)).toMatchObject([{ summary: heldSummary }]);
+  });
+
+  it("leaves the notes that need the returning owner until after a cold return", async () => {
+    const checkpoint = vi.fn(async () => "flushed");
+    const f = await idleSession({ beforeBoundaryCompaction: checkpoint });
+    expectDefined(heldFor(f.manager), "held summary").notesDue = "return";
     await f.submit("what is the codeword?");
     expect(checkpoint).not.toHaveBeenCalled();
     expect([...promptCacheKeepWarmState.notesOwed.values()]).toEqual([f.manager.getSessionId()]);

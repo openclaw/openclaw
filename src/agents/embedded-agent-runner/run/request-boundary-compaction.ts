@@ -323,7 +323,7 @@ export function createRequestBoundaryCompaction(params: {
       if (idle) {
         if (idleKey) {
           promptCacheKeepWarmState.held.discard(idleKey, idle);
-          if (!active && idle.notesDue && idle.notesDue !== "restored") {
+          if (!active && idle.notesDue === "return") {
             promptCacheKeepWarmState.notesOwed.set(idleKey, params.session.sessionId);
           }
         }
@@ -609,7 +609,7 @@ export function createRequestBoundaryCompaction(params: {
         } else if (
           promptCacheKeepWarmState.held.get(idleKey, manager.getSessionTarget()) === idle
         ) {
-          if (active && idle.notesDue) {
+          if (idle.notesDue === true || (active && idle.notesDue)) {
             await runBoundaryMemoryCheckpoint(
               params.modelSwitch?.previousAvailable ? previousRoute : undefined,
             );
