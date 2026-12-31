@@ -8,6 +8,7 @@ import {
   type ReplyPayload,
 } from "../auto-reply/reply-payload.js";
 import { collectReplyMediaEntries } from "../infra/outbound/reply-media-entries.js";
+import { isCadDocumentMime, isCadFileName } from "../media/cad-media.js";
 import { buildOutboundMediaLoadOptions, type OutboundMediaAccess } from "../media/load-options.js";
 import { assertLocalMediaAllowed, resolveLocalMediaRoots } from "../media/local-media-access.js";
 import { isPatchFileName, PATCH_MIME } from "../media/patch-media.js";
@@ -40,7 +41,8 @@ export function toRecordFilename(
   const extension =
     contentType === "application/octet-stream" ||
     mimeTypeFromFilePath(safeName) === contentType ||
-    (contentType === PATCH_MIME && isPatchFileName(safeName))
+    (contentType === PATCH_MIME && isPatchFileName(safeName)) ||
+    (isCadDocumentMime(contentType) && isCadFileName(safeName))
       ? path.extname(safeName)
       : path.extname(filePath);
   return `${path.parse(safeName).name}${extension}`;

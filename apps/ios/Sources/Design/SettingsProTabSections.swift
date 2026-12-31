@@ -887,9 +887,10 @@ extension SettingsProTab {
 
     var diagnosticsAdvancedCard: some View {
         Section {
-            self.settingsToggle("Debug logs", isOn: self.$discoveryDebugLogsEnabled) { enabled in
-                self.gatewayController.setDiscoveryDebugLoggingEnabled(enabled)
-            }
+            self.settingsToggle("Debug logs", isOn: self.$discoveryDebugLogsEnabled)
+                .onChange(of: self.discoveryDebugLogsEnabled) { _, enabled in
+                    self.gatewayController.setDiscoveryDebugLoggingEnabled(enabled)
+                }
             // The discovery status is the Discovery check's description above; this row only opens the log.
             NavigationLink {
                 GatewayDiscoveryDebugLogView()
@@ -918,30 +919,11 @@ extension SettingsProTab {
 
     func settingsToggle(
         _ title: LocalizedStringKey,
-        isOn: Binding<Bool>,
-        onChange: ((Bool) -> Void)? = nil) -> some View
+        isOn: Binding<Bool>) -> some View
     {
-        // Native Toggle rows can ignore visible-row taps on iOS 26; reuse the shared indicator row.
-        Button {
-            isOn.wrappedValue.toggle()
-        } label: {
-            HStack {
-                Text(title)
-                    .font(SettingsType.label)
-                Spacer(minLength: 8)
-                // Like the system switch, the indicator overhangs the text line instead of
-                // making the row taller than a row with a native Toggle.
-                OpenClawToggleIndicator(isOn: isOn.wrappedValue).padding(.vertical, -4)
-            }
-            .contentShape(Rectangle())
+        Toggle(isOn: isOn) {
+            Text(title).font(SettingsType.label)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text(title))
-        .accessibilityValue(isOn.wrappedValue
-            ? String(localized: "On")
-            : String(localized: "Off"))
-        .onChange(of: isOn.wrappedValue) { _, enabled in
-            onChange?(enabled)
-        }
+        .tint(OpenClawBrand.switchOn)
     }
 }
