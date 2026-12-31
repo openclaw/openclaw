@@ -3,9 +3,12 @@ import {
   chmodSync,
   closeSync,
   constants as fsConstants,
+  linkSync,
   openSync,
   promises as fs,
+  readdirSync,
   readFileSync,
+  statSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
@@ -1142,6 +1145,458 @@ describe("openclaw path CLI", () => {
         });
       }
     });
+
+    it.runIf(process.platform !== "win32").each([
+      ["grows", "a replacement value longer than the original"],
+      ["shrinks", "x"],
+    ])(
+      "CLI-S12 keeps the inode, mode and hard links of a file it %s in place",
+      async (_change, value) => {
+        const { workspaceDir, filePath } = fileFixture("note.md");
+        writeFileSync(filePath, "---\nname: original-value\n---\nbody\n", "utf-8");
+        chmodSync(filePath, 0o640);
+        const linkPath = join(workspaceDir, "linked-note.md");
+        linkSync(filePath, linkPath);
+        const before = statSync(filePath);
+        const rt = createTestRuntime();
+        await pathSetCommand(
+          "oc://note.md/[frontmatter]/name",
+          value,
+          { cwd: workspaceDir, json: true },
+          rt,
+        );
+        expect(rt.exitCode).toBe(0);
+        const after = statSync(filePath);
+        expect(after.ino).toBe(before.ino);
+        expect(after.mode & 0o777).toBe(0o640);
+        expect(readFileSync(linkPath, "utf-8")).toBe(`---\nname: ${value}\n---\nbody\n`);
+      },
+    );
+
+    type WriteStep = "write" | "partial" | "fail";
+
+    const ioErrors = {
+      ENOSPC: { errno: -28, text: "no space left on device" },
+      EIO: { errno: -5, text: "i/o error" },
+      EDQUOT: { errno: -122, text: "disk quota exceeded" },
+    } as const;
+
+    function ioError(code: keyof typeof ioErrors, syscall: string) {
+      const { errno, text } = ioErrors[code];
+      return Object.assign(new Error(`${code}: ${text}, ${syscall}`), { code, errno, syscall });
+    }
+
+    function injectWriteFaults(
+      filePath: string,
+      plan: ReadonlyArray<WriteStep>,
+      options: {
+        grow?: "fail";
+        rollbackTruncateFailures?: number;
+        rollbackTruncate?: "skip";
+        readBack?: "fail";
+        maxReadBytes?: number;
+        close?: "fail";
+        sync?: "fail";
+      } = {},
+    ) {
+      const sizesAtWrite: number[] = [];
+      const sizesAtFailure: number[] = [];
+      const contentsAtSync: string[] = [];
+      let call = 0;
+      let rollbackTruncateFailures = options.rollbackTruncateFailures ?? 0;
+      const writeFile = fs.writeFile.bind(fs);
+      const writeFileSpy = vi
+        .spyOn(fs, "writeFile")
+        .mockImplementation(async (file, data, writeOptions) => {
+          if (file !== filePath || typeof data !== "string") {
+            return writeFile(file, data, writeOptions);
+          }
+          const bytes = Buffer.from(data, "utf8");
+          await writeFile(file, bytes.subarray(0, Math.ceil(bytes.length / 2)));
+          sizesAtFailure.push(statSync(filePath).size);
+          throw ioError("ENOSPC", "write");
+        });
+      const open = fs.open.bind(fs);
+      const openSpy = vi.spyOn(fs, "open").mockImplementation(async (...args) => {
+        const handle = await open(...args);
+        if (args[0] === filePath) {
+          const write = handle.write.bind(handle);
+          vi.spyOn(handle, "write").mockImplementation((async (
+            buffer: Uint8Array,
+            offset: number,
+            length: number,
+            position: number | null,
+          ) => {
+            const step = plan[call++];
+            sizesAtWrite.push(statSync(filePath).size);
+            if (step === "write") {
+              return write(buffer, offset, length, position);
+            }
+            if (step === "partial") {
+              await write(buffer, offset, Math.ceil(length / 2), position);
+            }
+            sizesAtFailure.push(statSync(filePath).size);
+            throw ioError("ENOSPC", "write");
+          }) as typeof handle.write);
+          const truncate = handle.truncate.bind(handle);
+          vi.spyOn(handle, "truncate").mockImplementation(async (size = 0) => {
+            if (options.grow === "fail" && size > statSync(filePath).size) {
+              throw ioError("ENOSPC", "ftruncate");
+            }
+            if (options.rollbackTruncate === "skip" && sizesAtFailure.length > 0) {
+              return;
+            }
+            if (rollbackTruncateFailures > 0 && sizesAtFailure.length > 0) {
+              rollbackTruncateFailures--;
+              throw ioError("EIO", "ftruncate");
+            }
+            await truncate(size);
+          });
+          if (args[1] === "r+") {
+            const read = handle.read.bind(handle);
+            vi.spyOn(handle, "read").mockImplementation((async (
+              buffer: Uint8Array,
+              offset: number,
+              length: number,
+              position: number | null,
+            ) => {
+              if (options.readBack === "fail" && sizesAtFailure.length > 0) {
+                throw ioError("EIO", "read");
+              }
+              return read(
+                buffer,
+                offset,
+                Math.min(length, options.maxReadBytes ?? length),
+                position,
+              );
+            }) as typeof handle.read);
+          }
+          const sync = handle.sync.bind(handle);
+          vi.spyOn(handle, "sync").mockImplementation(async () => {
+            contentsAtSync.push(readFileSync(filePath, "utf-8"));
+            if (options.sync === "fail") {
+              sizesAtFailure.push(statSync(filePath).size);
+              throw ioError("EIO", "fsync");
+            }
+            await sync();
+          });
+          if (options.close === "fail" && args[1] === "r+") {
+            const close = handle.close.bind(handle);
+            vi.spyOn(handle, "close").mockImplementation(async () => {
+              await close();
+              throw ioError("EDQUOT", "close");
+            });
+          }
+        }
+        return handle;
+      });
+      return {
+        sizesAtWrite,
+        sizesAtFailure,
+        contentsAtSync,
+        restore: () => {
+          openSpy.mockRestore();
+          writeFileSpy.mockRestore();
+        },
+      };
+    }
+
+    const lostOrIncomplete = "The edit may be lost, or the file may be incomplete or corrupted.";
+
+    it.each<[string, "fail" | undefined]>([
+      ["restores and saves the original bytes", undefined],
+      ["does not call the file unchanged when the disk cannot save the restored bytes", "fail"],
+    ])("CLI-S13 %s after a growing write runs out of space", async (_outcome, sync) => {
+      const { workspaceDir, filePath } = fileFixture("note.md");
+      const before = "---\nname: old\n---\nbody stays\n";
+      writeFileSync(filePath, before, "utf-8");
+      const identity = statSync(filePath);
+      const noSpace = injectWriteFaults(filePath, ["partial"], { sync });
+      const rt = createTestRuntime();
+      try {
+        await pathSetCommand(
+          "oc://note.md/[frontmatter]/name",
+          "n".repeat(4096),
+          { cwd: workspaceDir, json: true },
+          rt,
+        );
+      } finally {
+        noSpace.restore();
+      }
+      expect(noSpace.sizesAtWrite).toEqual([identity.size]);
+      expect(noSpace.sizesAtFailure[0]).toBeGreaterThan(identity.size);
+      expect(noSpace.contentsAtSync).toEqual([before]);
+      expect(rt.exitCode).toBe(2);
+      const out = JSON.parse(stdoutText(rt));
+      expect(out).toMatchObject({
+        ok: false,
+        error: { type: "cli_error", code: "OC_PATH_WRITE_FAILED" },
+      });
+      expect(readFileSync(filePath, "utf-8")).toBe(before);
+      expect(statSync(filePath).ino).toBe(identity.ino);
+      expect(out.error.message).toContain("ENOSPC");
+      expect(out.error.message.includes("The file was left unchanged")).toBe(sync !== "fail");
+      expect(out.error.message.includes(lostOrIncomplete)).toBe(sync === "fail");
+    });
+
+    it.each([
+      ["", undefined],
+      [" and returns it a few bytes at a time", 5],
+    ])(
+      "CLI-S19 writes nothing when the disk has no room to lengthen the file%s",
+      async (_case, maxReadBytes) => {
+        const { workspaceDir, filePath } = fileFixture("note.md");
+        const before = "---\nname: old\n---\nbody\n";
+        writeFileSync(filePath, before, "utf-8");
+        const noSpace = injectWriteFaults(filePath, [], { grow: "fail", maxReadBytes });
+        const rt = createTestRuntime();
+        try {
+          await pathSetCommand(
+            "oc://note.md/[frontmatter]/name",
+            "a longer new name",
+            { cwd: workspaceDir, json: true },
+            rt,
+          );
+        } finally {
+          noSpace.restore();
+        }
+        expect(noSpace.sizesAtWrite).toEqual([]);
+        expect(rt.exitCode).toBe(2);
+        const out = JSON.parse(stdoutText(rt));
+        expect(out).toMatchObject({
+          ok: false,
+          error: { type: "cli_error", code: "OC_PATH_WRITE_FAILED" },
+        });
+        expect(out.error.message).toContain("ENOSPC: no space left on device, ftruncate");
+        expect(out.error.message).toContain("The file was left unchanged");
+        expect(readFileSync(filePath, "utf-8")).toBe(before);
+      },
+    );
+
+    it.each<[string, ReadonlyArray<WriteStep>, number | "skip", boolean]>([
+      ["removes them without rewriting the intact original", ["partial"], 1, true],
+      ["rewrites nothing while they cannot be removed", ["partial"], Infinity, false],
+      ["does not trust a removal that left them in place", ["partial"], "skip", false],
+      ["removes them after repairing the original", ["write", "partial", "fail", "write"], 1, true],
+    ])(
+      "CLI-S20 finds leftover bytes past the end of the original and %s",
+      async (_outcome, plan, truncateFault, isRestored) => {
+        const { workspaceDir, filePath } = fileFixture("note.md");
+        const before = "---\nname: old\n---\nbody\n";
+        writeFileSync(filePath, before, "utf-8");
+        const faults = injectWriteFaults(filePath, plan, {
+          ...(truncateFault === "skip"
+            ? { rollbackTruncate: truncateFault }
+            : { rollbackTruncateFailures: truncateFault }),
+          maxReadBytes: before.length,
+        });
+        const rt = createTestRuntime();
+        try {
+          await pathSetCommand(
+            "oc://note.md/[frontmatter]/name",
+            "a longer new name",
+            { cwd: workspaceDir, json: true },
+            rt,
+          );
+        } finally {
+          faults.restore();
+        }
+        expect(faults.sizesAtWrite).toHaveLength(plan.length);
+        expect(faults.sizesAtFailure[0]).toBeGreaterThan(before.length);
+        expect(rt.exitCode).toBe(2);
+        const out = JSON.parse(stdoutText(rt));
+        expect(out.error.message).toContain("ENOSPC");
+        expect(out.error.message.includes("The file was left unchanged")).toBe(isRestored);
+        expect(out.error.message.includes(lostOrIncomplete)).toBe(!isRestored);
+        const after = readFileSync(filePath, "utf-8");
+        expect(after.startsWith(before)).toBe(true);
+        expect(after === before).toBe(isRestored);
+      },
+    );
+
+    const original = '{"name":"old","notes":"these bytes must survive the failed write"}\n';
+    const edited = original.replace("old", "a much longer replacement name");
+    const half = Math.ceil(original.length / 2);
+    type WriteFaults = NonNullable<Parameters<typeof injectWriteFaults>[2]>;
+    it.each<[string, ReadonlyArray<WriteStep>, WriteFaults, string]>([
+      [
+        "the rollback also runs out of space",
+        ["write", "partial"],
+        {},
+        edited.slice(0, half) + original.slice(half),
+      ],
+      ["the file cannot be read back", ["partial"], { readBack: "fail" }, original],
+      [
+        "a complete edit can be neither saved nor read back",
+        ["write", "write"],
+        { sync: "fail", readBack: "fail" },
+        edited,
+      ],
+    ])(
+      "CLI-S14 says the file may be incomplete and saves no copy when %s",
+      async (_case, plan, options, after) => {
+        const { workspaceDir, filePath } = fileFixture("config.json");
+        writeFileSync(filePath, original, "utf-8");
+        const tmpRoot = tempDirs.make("oc-path-tmp-");
+        for (const name of ["TMPDIR", "TMP", "TEMP"]) {
+          vi.stubEnv(name, tmpRoot);
+        }
+        const faults = injectWriteFaults(filePath, plan, options);
+        const rt = createTestRuntime();
+        try {
+          await pathSetCommand(
+            "oc://config.json/name",
+            "a much longer replacement name",
+            { cwd: workspaceDir, json: true },
+            rt,
+          );
+        } finally {
+          faults.restore();
+        }
+        expect(rt.exitCode).toBe(2);
+        const out = JSON.parse(stdoutText(rt));
+        expect(out).toMatchObject({
+          ok: false,
+          error: { type: "cli_error", code: "OC_PATH_WRITE_FAILED" },
+        });
+        expect(out.error.message).toContain(options.sync === "fail" ? "EIO" : "ENOSPC");
+        expect(out.error.message).toContain(lostOrIncomplete);
+        expect(out.error.message).not.toContain("left unchanged");
+        expect(readdirSync(tmpRoot)).toEqual([]);
+        expect(readdirSync(workspaceDir)).toEqual(["config.json"]);
+        expect(readFileSync(filePath, "utf-8")).toBe(after);
+      },
+    );
+
+    function injectSyncFaults(filePath: string, codes: ReadonlyArray<string>) {
+      const contentsAtSync: string[] = [];
+      const open = fs.open.bind(fs);
+      const openSpy = vi.spyOn(fs, "open").mockImplementation(async (...args) => {
+        const handle = await open(...args);
+        if (args[0] === filePath) {
+          const sync = handle.sync.bind(handle);
+          vi.spyOn(handle, "sync").mockImplementation(async () => {
+            contentsAtSync.push(readFileSync(filePath, "utf-8"));
+            const code = codes[contentsAtSync.length - 1];
+            if (code === undefined) {
+              return sync();
+            }
+            throw Object.assign(new Error(`${code}: sync failed, fsync`), {
+              code,
+              syscall: "fsync",
+            });
+          });
+        }
+        return handle;
+      });
+      return { contentsAtSync, restore: () => openSpy.mockRestore() };
+    }
+
+    async function setNameWithSyncFaults(value: string, codes: ReadonlyArray<string>) {
+      const { workspaceDir, filePath } = fileFixture("note.md");
+      writeFileSync(filePath, "---\nname: old\n---\nbody\n", "utf-8");
+      const faults = injectSyncFaults(filePath, codes);
+      const rt = createTestRuntime();
+      try {
+        await pathSetCommand(
+          "oc://note.md/[frontmatter]/name",
+          value,
+          { cwd: workspaceDir, json: true },
+          rt,
+        );
+      } finally {
+        faults.restore();
+      }
+      return {
+        exitCode: rt.exitCode,
+        out: JSON.parse(stdoutText(rt)),
+        after: readFileSync(filePath, "utf-8"),
+        contentsAtSync: faults.contentsAtSync,
+      };
+    }
+
+    it.each(["EINVAL", "ENOSYS", "ENOTSUP", "EOPNOTSUPP", "EPERM"])(
+      "CLI-S15 reports a completed write as success when the volume does not support sync (%s)",
+      async (code) => {
+        const { exitCode, out, after } = await setNameWithSyncFaults("new", [code]);
+        expect(exitCode).toBe(0);
+        expect(out).toMatchObject({ ok: true, dryRun: false });
+        expect(after).toBe("---\nname: new\n---\nbody\n");
+      },
+    );
+
+    it.each([
+      ["longer", "a longer new name"],
+      ["shorter", "x"],
+    ])(
+      "CLI-S17 restores and saves the original when the disk cannot save a %s edit",
+      async (_change, value) => {
+        const { exitCode, out, after, contentsAtSync } = await setNameWithSyncFaults(value, [
+          "ENOSPC",
+        ]);
+        const before = "---\nname: old\n---\nbody\n";
+        expect(contentsAtSync).toEqual([`---\nname: ${value}\n---\nbody\n`, before]);
+        expect(exitCode).toBe(2);
+        expect(out).toMatchObject({
+          ok: false,
+          error: { type: "cli_error", code: "OC_PATH_WRITE_FAILED" },
+        });
+        expect(out.error.message).toContain("ENOSPC");
+        expect(out.error.message).toContain("The file was left unchanged");
+        expect(after).toBe(before);
+      },
+    );
+
+    it.each([
+      ["fails", "EIO"],
+      ["is not supported", "ENOTSUP"],
+    ])(
+      "CLI-S18 says the edit may be lost when syncing the restored original %s",
+      async (_case, code) => {
+        const { exitCode, out, after } = await setNameWithSyncFaults("new", ["ENOSPC", code]);
+        expect(exitCode).toBe(2);
+        expect(out).toMatchObject({
+          ok: false,
+          error: { type: "cli_error", code: "OC_PATH_WRITE_FAILED" },
+        });
+        expect(out.error.message).toContain("ENOSPC");
+        expect(out.error.message).toContain(lostOrIncomplete);
+        expect(out.error.message).not.toContain("left unchanged");
+        expect(after).toBe("---\nname: old\n---\nbody\n");
+      },
+    );
+
+    it.each<[string, ReadonlyArray<WriteStep>, "EDQUOT" | "ENOSPC"]>([
+      ["after a complete write", ["write", "write"], "EDQUOT"],
+      ["after a failed write was rolled back", ["partial"], "ENOSPC"],
+    ])(
+      "CLI-S16 says the file may be incomplete when closing it fails %s",
+      async (_case, plan, reported) => {
+        const { workspaceDir, filePath } = fileFixture("note.md");
+        writeFileSync(filePath, "---\nname: old\n---\nbody\n", "utf-8");
+        const faults = injectWriteFaults(filePath, plan, { close: "fail" });
+        const rt = createTestRuntime();
+        try {
+          await pathSetCommand(
+            "oc://note.md/[frontmatter]/name",
+            "a longer new name",
+            { cwd: workspaceDir, json: true },
+            rt,
+          );
+        } finally {
+          faults.restore();
+        }
+        expect(rt.exitCode).toBe(2);
+        const out = JSON.parse(stdoutText(rt));
+        expect(out).toMatchObject({
+          ok: false,
+          error: { type: "cli_error", code: "OC_PATH_WRITE_FAILED" },
+        });
+        expect(out.error.message).toContain(`${reported}: `);
+        expect(out.error.message).toContain(lostOrIncomplete);
+        expect(out.error.message).not.toContain("left unchanged");
+      },
+    );
   });
 
   describe("find", () => {

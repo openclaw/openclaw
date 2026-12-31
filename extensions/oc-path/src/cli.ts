@@ -1,8 +1,11 @@
 import { isUtf8 } from "node:buffer";
 import { constants as fsConstants, promises as fs } from "node:fs";
+import type { FileHandle } from "node:fs/promises";
 import { resolve as resolvePath } from "node:path";
+import { overwriteFileHandle, readFileWindowFully } from "@openclaw/fs-safe/advanced";
 import type { Command } from "commander";
 import { FILE_HEADERS_ONLY, formatPatch, structuredPatch } from "diff";
+import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
 import { terminalText } from "openclaw/plugin-sdk/terminal-safe-text";
 import { inferKind } from "./oc-path/dispatch.js";
 import { OcPathEditError } from "./oc-path/edit-error.js";
@@ -216,6 +219,101 @@ function formatUnifiedDiff(oldBytes: string, newBytes: string, fsPath: string): 
   return formatPatch(patch, FILE_HEADERS_ONLY);
 }
 
+type OcPathWriteFailure = {
+  readonly error: unknown;
+  readonly original: "untouched" | "kept" | "unconfirmed";
+};
+
+const SYNC_UNSUPPORTED_CODES = new Set(["EINVAL", "ENOSYS", "ENOTSUP", "EOPNOTSUPP", "EPERM"]);
+
+async function syncOcPathFile(handle: FileHandle): Promise<boolean> {
+  try {
+    await handle.sync();
+    return true;
+  } catch (error) {
+    if (!SYNC_UNSUPPORTED_CODES.has(extractErrorCode(error) ?? "")) {
+      throw error;
+    }
+    return false;
+  }
+}
+
+async function checkOcPathFileCanGrow(handle: FileHandle, nextSize: number): Promise<void> {
+  const { size } = await handle.stat();
+  if (nextSize <= size) {
+    return;
+  }
+  try {
+    await handle.truncate(nextSize);
+  } finally {
+    await handle.truncate(size);
+  }
+}
+
+async function restoreOcPathFile(handle: FileHandle, original: Buffer): Promise<boolean> {
+  const holdsOriginal = async (windowSize: number) => {
+    const buffer = Buffer.alloc(windowSize);
+    const bytesRead = await readFileWindowFully(handle, buffer, 0);
+    return buffer.subarray(0, bytesRead).equals(original);
+  };
+  if (!(await holdsOriginal(original.length))) {
+    await overwriteFileHandle(handle, original);
+  } else if ((await handle.stat()).size > original.length) {
+    await handle.truncate(original.length);
+  }
+  return (await syncOcPathFile(handle)) && holdsOriginal(original.length + 1);
+}
+
+async function overwriteOcPathFile(
+  fsPath: string,
+  originalText: string,
+  nextText: string,
+): Promise<OcPathWriteFailure | null> {
+  let handle: FileHandle;
+  try {
+    handle = await fs.open(fsPath, "r+");
+  } catch (error) {
+    return { error, original: "untouched" };
+  }
+  const next = Buffer.from(nextText, "utf8");
+  let failure: OcPathWriteFailure | null = null;
+  try {
+    await checkOcPathFileCanGrow(handle, next.length);
+    await overwriteFileHandle(handle, next);
+    await syncOcPathFile(handle);
+  } catch (error) {
+    const isRestored = await restoreOcPathFile(handle, Buffer.from(originalText, "utf8")).catch(
+      () => false,
+    );
+    failure = { error, original: isRestored ? "kept" : "unconfirmed" };
+  }
+  try {
+    await handle.close();
+  } catch (error) {
+    return { error: failure?.error ?? error, original: "unconfirmed" };
+  }
+  return failure;
+}
+
+function describeWriteFailure(fsPath: string, failure: OcPathWriteFailure): string {
+  const reason = failure.error instanceof Error ? failure.error.message : String(failure.error);
+  const prefix = `failed to write ${fsPath}: ${reason}. `;
+  if (failure.original === "untouched") {
+    return `${prefix}The file was left unchanged. Check that you can write it, then retry.`;
+  }
+  if (failure.original === "kept") {
+    return (
+      `${prefix}The file was left unchanged. ` +
+      "Check that you can write to the file and that the volume has free space, then retry."
+    );
+  }
+  return (
+    `${prefix}The edit may be lost, or the file may be incomplete or corrupted. Check that you can ` +
+    "write to the file and that the volume has free space. Then check the file before retrying. " +
+    "If it is incomplete or corrupted, restore it from a backup."
+  );
+}
+
 function withCommonOpts(cmd: Command): Command {
   return cmd
     .option("--json", "Force JSON output")
@@ -405,22 +503,9 @@ export function registerPathCli(program: Command): void {
       );
       return;
     }
-    try {
-      await fs.writeFile(fsPath, newBytes, "utf-8");
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      const untouched =
-        typeof err === "object" && err !== null && "syscall" in err && err.syscall === "open";
-      emitError(
-        mode,
-        `failed to write ${fsPath}: ${message}. ` +
-          (untouched
-            ? "The file was left unchanged. Check that you can write it, then retry."
-            : "Check that you can write the file and that the volume has free space. A write that " +
-              "failed partway may have left the file incomplete, so restore it from a backup " +
-              "before retrying."),
-        "OC_PATH_WRITE_FAILED",
-      );
+    const writeFailure = await overwriteOcPathFile(fsPath, ast.raw, newBytes);
+    if (writeFailure !== null) {
+      emitError(mode, describeWriteFailure(fsPath, writeFailure), "OC_PATH_WRITE_FAILED");
       process.exitCode = 2;
       return;
     }

@@ -167,6 +167,10 @@ expanded.
 `set` writes one target and leaves the rest of the file unchanged, including comments and line endings.
 A rejected write changes nothing. Use `--dry-run` first when the result matters.
 
+`set` writes in place, so the file keeps its permissions, owner, and hard links. If a write fails, `set`
+tries to restore the original content, and the error says whether the file was left unchanged. On a
+completely full disk, even an edit that shortens the file can fail: free some space, then retry.
+
 | Kind       | Changing a value                                                                                                          | Inserting                                                                                                            |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
 | Markdown   | Always writes a string. Works for frontmatter values and `- key: value` items, not whole sections. Items cannot be blank. | Sections, items, and frontmatter keys. Keys use ASCII letters, digits, `_`, and `-`, and start with a letter or `_`. |
