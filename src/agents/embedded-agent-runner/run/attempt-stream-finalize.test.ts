@@ -109,6 +109,7 @@ function createFixture(overrides: FixtureOverrides = {}) {
       sessionId: "session-1",
     },
     activeContextEngine: { info: { id: "engine" } },
+    setup: { sandbox: null },
     runAbortController: overrides.runAbortController ?? new AbortController(),
     prepared: {
       sessionRuntime: {

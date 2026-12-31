@@ -165,6 +165,7 @@ it.skipIf(process.platform === "win32")(
       workspaceDir: projection,
       workspaceCwd: projection,
       assertCurrent: owner.assertCurrent,
+      unsaved: false,
       reuseChecked: async () => false,
       protectRuntimeScope: async () => {},
       retain: () => {
@@ -231,6 +232,7 @@ it("keeps managed workspace custody through awaited sandbox skill synchronizatio
       workspaceDir,
       workspaceCwd: workspaceDir,
       assertCurrent,
+      unsaved: false,
       reuseChecked: async () => false,
       protectRuntimeScope: async () => {},
       retain: unexpected,
@@ -274,6 +276,7 @@ it("restores skill folders that the background workspace check removed", async (
     workspaceDir: projection,
     workspaceCwd: projection,
     assertCurrent: owner.assertCurrent,
+    unsaved: false,
     reuseChecked: async () => {
       expect((await fs.stat(skills)).isDirectory()).toBe(true);
       await fs.rm(skills, { recursive: true });
