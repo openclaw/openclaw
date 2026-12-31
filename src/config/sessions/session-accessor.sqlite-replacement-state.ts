@@ -106,11 +106,7 @@ export function commitSessionEntryReplacementsInDatabase(
           transactionRow.entry.lifecycleRevision === expectedRow.entry.lifecycleRevision &&
           input.fieldPatch.guardFields.every((field) =>
             isDeepStrictEqual(transactionRow.entry[field], expectedRow.entry[field]),
-          ) &&
-          (!input.fieldPatch.conditionalAckKeys?.has(sessionKey) ||
-            CONDITIONAL_ACK_FIELDS.every((field) =>
-              isDeepStrictEqual(transactionRow.entry[field], expectedRow.entry[field]),
-            ))
+          )
         : transactionRow === expectedRow
       : transactionRow?.row.entry_json === expectedRow?.row.entry_json &&
         sqliteSessionEntriesEqual(transactionRow?.entry, expectedRow?.entry);
@@ -120,6 +116,15 @@ export function commitSessionEntryReplacementsInDatabase(
         continue;
       }
       throw new Error(`SQLite session entry changed before replacement for ${sessionKey}`);
+    }
+    if (
+      input.fieldPatch?.conditionalAckKeys?.has(sessionKey) &&
+      CONDITIONAL_ACK_FIELDS.some(
+        (field) => !isDeepStrictEqual(transactionRow?.entry[field], expectedRow?.entry[field]),
+      )
+    ) {
+      changed.add(sessionKey);
+      continue;
     }
     if (transactionRow) {
       transactionRows.set(sessionKey, transactionRow);

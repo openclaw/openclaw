@@ -89,7 +89,9 @@ export function resolveBrowserGatewayClose(
       context.reason === "inbound silence probe timeout" ||
       context.reason === "gateway first reply timeout"
         ? 0
-        : undefined,
+        : context.helloReceived && !error
+          ? 50
+          : undefined,
     pendingError: error,
   };
 }

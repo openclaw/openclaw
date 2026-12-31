@@ -599,7 +599,7 @@ it("visits only the requested archive population and preserves viewer isolation 
     const merge = vi.spyOn(listOrder, "mergeSessionEntryPages");
     const scan = {};
     const page = async (offset: number, accept = true) => {
-      const request = { offset, limit: 1, archived: false };
+      const request = { offset, limit: 1, archived: false, agentId: "main" };
       sessionToolInventoryPages.set(request, { scan, pending: [] });
       const result = await readList(context, alice, request, false);
       const staged = sessionToolInventoryPages.get(request)!;
