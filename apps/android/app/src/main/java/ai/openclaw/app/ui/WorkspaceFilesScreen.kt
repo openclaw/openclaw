@@ -7,6 +7,7 @@ import ai.openclaw.app.R
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.resolveAgentIdFromMainSessionKey
 import ai.openclaw.app.ui.chat.rememberBase64ImageState
+import ai.openclaw.app.ui.design.ClawFooter
 import ai.openclaw.app.ui.design.ClawPlainIconButton
 import ai.openclaw.app.ui.design.ClawScaffold
 import ai.openclaw.app.ui.design.ClawSecondaryButton
@@ -22,7 +23,6 @@ import android.content.Intent
 import android.text.format.DateUtils
 import android.text.format.Formatter
 import android.util.Base64
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
@@ -457,6 +457,7 @@ private fun WorkspaceFilePreview(
   val isConnected = connection.isConnected
   var file by remember(path) { mutableStateOf<GatewayWorkspaceFile?>(null) }
   var unreadable by remember(path) { mutableStateOf(false) }
+  var shareFailed by remember(path) { mutableStateOf(false) }
 
   LaunchedEffect(path, isConnected) {
     // Retry an unavailable preview on reconnect without replacing an already loaded file.
@@ -472,7 +473,23 @@ private fun WorkspaceFilePreview(
   }
 
   val loaded = file
-  val share = { loaded?.let { shareWorkspaceFile(context, it) } ?: Unit }
+  val share = { loaded?.let { shareFailed = !shareWorkspaceFile(context, it) } ?: Unit }
+  val shareFailure: (@Composable () -> Unit)? =
+    if (shareFailed) {
+      {
+        ClawFooter {
+          ClawStatusStrip(
+            text = nativeString("Couldn’t share file"),
+            icon = ImageVector.vectorResource(R.drawable.ic_symbol_error),
+            status = ClawStatus.Danger,
+            actionLabel = nativeString("Try again"),
+            onAction = share,
+          )
+        }
+      }
+    } else {
+      null
+    }
   val unavailable: @Composable () -> Unit = {
     when {
       loaded != null -> {
@@ -503,7 +520,7 @@ private fun WorkspaceFilePreview(
 
   val name = path.substringAfterLast('/')
   if (inSheet) {
-    WorkspaceTextReader(name = name, text = loaded?.takeUnless { it.isBase64 }?.content, onShare = share, onDismiss = onBack, content = unavailable)
+    WorkspaceTextReader(name = name, text = loaded?.takeUnless { it.isBase64 }?.content, onShare = share, onDismiss = onBack, shareFailure = shareFailure, content = unavailable)
     return
   }
 
@@ -548,15 +565,16 @@ private fun WorkspaceFilePreview(
           }
         }
       }
+      shareFailure?.invoke()
     }
   }
 }
 
-/** Exports one previewed file through the system share sheet via FileProvider. */
+/** Exports one previewed file through the system share sheet via FileProvider. Returns false when it could not be offered. */
 private fun shareWorkspaceFile(
   context: Context,
   file: GatewayWorkspaceFile,
-) {
+): Boolean {
   // A FileProvider grant can outlive the share sheet. Unique directories keep
   // a later same-basename export from replacing bytes behind an older grant.
   val directory = File(context.cacheDir, "workspace-files/${UUID.randomUUID()}")
@@ -574,9 +592,10 @@ private fun shareWorkspaceFile(
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
       }
     context.startActivity(Intent.createChooser(send, file.name))
+    return true
   } catch (_: Exception) {
     // Only this unpublished attempt is disposable; older URI grants still own their files.
     runCatching { directory.deleteRecursively() }
-    Toast.makeText(context, nativeString("Could not share file"), Toast.LENGTH_SHORT).show()
+    return false
   }
 }
