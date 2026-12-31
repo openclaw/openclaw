@@ -14,6 +14,7 @@ import { resolvePersistedSessionStoreOwnerForKey } from "../../config/sessions/s
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isToolResultEnvelope } from "../../gateway/chat-display-projection.canvas.js";
 import {
+  DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS,
   isChatHistoryToolActivityBlock,
   markChatHistoryDisplayTruncated,
 } from "../../gateway/chat-display-projection.helpers.js";
@@ -864,7 +865,9 @@ export function createSessionsHistoryTool(opts?: {
                 sessionKey: resolvedKey,
                 ...(historyAgentId === undefined ? {} : { agentId: historyAgentId }),
                 limit: readLimit,
-                ...(maxChars !== undefined ? { maxChars } : {}),
+                ...(maxChars !== undefined
+                  ? { maxChars: Math.max(DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS, maxChars) }
+                  : {}),
                 ...(position !== undefined && !readCursor ? { offset: position } : {}),
                 ...(readCursor ? { cursor: readCursor } : {}),
                 ...(pendingBefore !== undefined ? { pendingBefore } : {}),

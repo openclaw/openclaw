@@ -217,7 +217,9 @@ it("continues retained archive reads beyond one response window", async () => {
       expect(page.windowReset).toBeUndefined();
       assert(Array.isArray(page.messages));
       seen.unshift(...page.messages.map((message) => asOptionalRecord(message)?.content));
-      if (page.hasMore === false) break;
+      if (page.hasMore === false) {
+        break;
+      }
       assert(typeof page.nextOffset === "number");
       expect(page.nextOffset).toBeGreaterThan(offset);
       offset = page.nextOffset;
