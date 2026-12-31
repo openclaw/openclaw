@@ -683,6 +683,37 @@ it("retains an unsequenced terminal when multiple same-run rows have terminal co
   const second = savedReply("Selected answer", "assistant-second", 3, { runId });
   expect(snapshot(announce(), [first, second]).messages).toEqual([first, second, selected]);
 });
+it("requires non-null terminal content before preserving unsequenced live rows or matching toolUse rows", () => {
+  const thinking = { role: "assistant", content: [{ type: "thinking", thinking: "plan" }] };
+  const liveThinking = { ...thinking, __openclaw: { runId } };
+  const savedThinking = { ...thinking, __openclaw: { id: "thinking-1", seq: 1, runId } };
+  for (const [live, status, message] of [
+    [liveThinking, "aborted", undefined],
+    [reply(" ", { runId }), "completed", reply(" ")],
+    [reply("", { runId }), "error", reply("")],
+  ] as const) {
+    const state = terminal(persist(projection(), live), { status, message });
+    expectRows(snapshot(state, [savedThinking]), savedThinking);
+  }
+  const earlier = savedReply("Earlier step", "earlier-1", 1, { runId });
+  expectRows(snapshot(announce(selected), [earlier]), earlier, selected);
+  const statusNoticeToolUse = {
+    role: "assistant",
+    stopReason: "toolUse",
+    content: [
+      { type: "text", text: "Model Fallback: backup/model", openclawStatusNotice: true },
+      ...thinking.content,
+    ],
+    __openclaw: { id: "tool-fallback-1", seq: 1, runId },
+  };
+  expectRows(
+    snapshot(persist(projection(), liveThinking), [statusNoticeToolUse]),
+    statusNoticeToolUse,
+    liveThinking,
+  );
+  const aborted = terminal(persist(projection(), liveThinking), { status: "aborted" });
+  expectRows(snapshot(aborted, [statusNoticeToolUse]), statusNoticeToolUse, liveThinking);
+});
 it.each([
   ["input text error", [{ type: "input_text", text: "provider rate limit" }], true],
   ["thinking only", [{ type: "thinking", thinking: "Internal reasoning" }], true],

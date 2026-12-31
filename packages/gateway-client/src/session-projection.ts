@@ -255,9 +255,6 @@ function entryMatches(
       provisionalEntry.live &&
       !durableSegment &&
       !isSessionProjectionToolContinuation(durableEntry.message) &&
-      (!isToolUsePersistedFinalRow(durableEntry.message) ||
-        readFinalContentIdentity(durableEntry.message) ===
-          readFinalContentIdentity(provisionalEntry.message)) &&
       provisionalEntry.identity.sequence === null &&
       (provisionalEntry.afterSequence === undefined ||
         (provisionalEntry.afterSequence !== null &&
@@ -268,7 +265,16 @@ function entryMatches(
       (readNonemptyString(durableMetadata?.mirrorOrigin) === null ||
         durableMetadata?.runTerminal === true)
     ) {
-      return true;
+      if (!isToolUsePersistedFinalRow(durableEntry.message)) {
+        return true;
+      }
+      const durableContent = readFinalContentIdentity(durableEntry.message);
+      if (
+        durableContent !== null &&
+        durableContent === readFinalContentIdentity(provisionalEntry.message)
+      ) {
+        return true;
+      }
     }
   }
   const persisted = left.identity;

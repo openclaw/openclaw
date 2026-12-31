@@ -263,13 +263,16 @@ export function isUnsequencedLiveTerminal(
   current: TerminalProjectionEntry,
   run: TerminalProjectionRun | undefined,
 ): boolean {
-  return Boolean(
-    current.live &&
-    current.identity?.role === "assistant" &&
-    !current.identity.id &&
-    current.identity.sequence === null &&
-    run &&
-    run.status !== "streaming" &&
-    readFinalContentIdentity(current.message) === readFinalContentIdentity(run.message),
-  );
+  if (
+    !current.live ||
+    current.identity?.role !== "assistant" ||
+    current.identity.id ||
+    current.identity.sequence !== null ||
+    !run ||
+    run.status === "streaming"
+  ) {
+    return false;
+  }
+  const terminalContent = readFinalContentIdentity(current.message);
+  return terminalContent !== null && readFinalContentIdentity(run.message) === terminalContent;
 }
