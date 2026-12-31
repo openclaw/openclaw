@@ -113,6 +113,18 @@ export function maintainSessionTranscriptIndexStatus(
     state.after_session = null;
     state.sibling_write_revision = siblingWriteRevision ?? -1;
   }
+  const currentTraversal = () => ({
+    schemaVersion: schema.schemaVersion,
+    completedTraversals: state.completed_traversals,
+    ...(state.complete || state.after_session === null
+      ? {}
+      : {
+          position: {
+            after: state.after_session,
+            siblingWriteRevision: state.sibling_write_revision,
+          },
+        }),
+  });
   let statusChanged = resetPending || !state.complete;
   const candidates = new Set(
     resetPending
@@ -130,6 +142,8 @@ export function maintainSessionTranscriptIndexStatus(
   let reachedTraversalEnd = false;
   if (!state.complete) {
     const seeks = trackedPageSeeks(db);
+    const canHandOff = backlog && !backlog.previous && !scan && state.after_session !== null;
+    const limit = canHandOff ? MAX_SESSIONS + 1 : MAX_SESSIONS;
     const scanned =
       scan &&
       state.after_session !== null &&
@@ -159,21 +173,31 @@ export function maintainSessionTranscriptIndexStatus(
         ]
           .toSorted(compareTranscriptSessionIds)
           .map((session_id) => ({ session_id }))
-      : (state.after_session === null ? seeks.first() : seeks.after(state.after_session)).rows;
+      : (state.after_session === null
+          ? seeks.first()
+          : seeks.after({ after: state.after_session, limit })
+        ).rows;
     let consumed = 0;
+    let through = state.after_session;
     for (const row of batch) {
-      if (candidates.size === MAX_SESSIONS) {
+      if (candidates.size === MAX_SESSIONS && !candidates.has(row.session_id)) {
         break;
       }
-      state.after_session = row.session_id;
+      through = row.session_id;
       candidates.add(row.session_id);
       consumed++;
     }
     const consumedAll = consumed === batch.length;
-    if (scanned && consumedAll) {
-      state.after_session = scanned.through;
+    if (canHandOff && !consumedAll) {
+      return {
+        sessionIds: [],
+        hasMore: true,
+        traversalComplete: false,
+        traversal: currentTraversal(),
+      };
     }
-    if (consumedAll && (scanned ? scanned.end : batch.length < MAX_SESSIONS)) {
+    state.after_session = scanned && consumedAll ? scanned.through : through;
+    if (consumedAll && (scanned ? scanned.end : batch.length < limit)) {
       state.complete = 1;
       reachedTraversalEnd = true;
       state.completed_traversals++;
@@ -281,18 +305,7 @@ export function maintainSessionTranscriptIndexStatus(
   const progress = {
     hasMore: siblingWriteRevision === undefined || !state.complete || hasUnknown,
     traversalComplete,
-    traversal: {
-      schemaVersion: schema.schemaVersion,
-      completedTraversals: state.completed_traversals,
-      ...(state.complete || state.after_session === null
-        ? {}
-        : {
-            position: {
-              after: state.after_session,
-              siblingWriteRevision: state.sibling_write_revision,
-            },
-          }),
-    },
+    traversal: currentTraversal(),
   };
   if (
     backlog &&

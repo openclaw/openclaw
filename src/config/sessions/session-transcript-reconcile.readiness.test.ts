@@ -98,7 +98,7 @@ it("repairs a late session while every session reader is busy", async () => {
   }
 });
 
-it("asks busy readers once per traversal and keeps a finished scan when a writer turn is lost", async () => {
+it("reuses a finished scan and falls back once per traversal on reader overload or timeout", async () => {
   const { options, scope, close } = readinessScope("scan-reuse", "zz-late");
   try {
     const { path } = await seedLateBacklog(options, scope);
@@ -114,6 +114,8 @@ it("asks busy readers once per traversal and keeps a finished scan when a writer
     });
     const lostTurn = { sessionIds: [], hasMore: true, traversalComplete: false };
     const done = { sessionIds: [], hasMore: false, traversalComplete: true };
+    const controller = new AbortController();
+    const assertCurrent = vi.fn<() => void>();
     const scansSeen = async (replies: object[]) => {
       const scans: unknown[] = [];
       const executeExisting = async (command: { input: { scan?: { end: boolean } } }) => {
@@ -123,8 +125,8 @@ it("asks busy readers once per traversal and keeps a finished scan when a writer
       await readTranscriptIndexBacklog(
         { ...options, path },
         { executeExisting } as never,
-        () => {},
-        new AbortController().signal,
+        assertCurrent,
+        controller.signal,
       );
       return scans;
     };
@@ -135,16 +137,43 @@ it("asks busy readers once per traversal and keeps a finished scan when a writer
       read.mock.calls.filter(([, request]) => request?.diagnosticOperation === "projection-scan");
     expect(await scansSeen([at("a-000"), lostTurn, done])).toEqual([undefined, true, true]);
     expect(scanReads()).toHaveLength(1);
-    read.mockClear();
     // Without a capacity signal each scan makes one attempt, so the count does not depend on timers.
-    read.mockRejectedValue(new WorkerTaskError("worker task capacity reached", "overloaded"));
-    expect(await scansSeen([at("a-000"), at("a-050"), at("a-100"), done])).toEqual([
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-    ]);
-    expect(scanReads()).toHaveLength(1);
+    const timeout = new WorkerTaskError("worker task timed out", "timeout");
+    for (const error of [
+      new WorkerTaskError("worker task capacity reached", "overloaded"),
+      timeout,
+    ]) {
+      read.mockClear().mockRejectedValue(error);
+      expect(await scansSeen([at("a-000"), at("a-050"), at("a-100"), done])).toEqual([
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+      ]);
+      expect(scanReads()).toHaveLength(1);
+    }
+    const expectStopped = async (reason: Error) => {
+      const replies = [at("a-127"), done];
+      await expect(scansSeen(replies)).rejects.toBe(reason);
+      expect(replies).toEqual([done]);
+    };
+    const failed = new WorkerTaskError("scan failed", "failed");
+    read.mockRejectedValueOnce(failed);
+    await expectStopped(failed);
+    const stale = new Error("owner changed");
+    read.mockImplementationOnce(async () => {
+      assertCurrent.mockImplementationOnce(() => {
+        throw stale;
+      });
+      throw timeout;
+    });
+    await expectStopped(stale);
+    const cancelled = new Error("cancelled during scan");
+    read.mockImplementationOnce(async () => {
+      controller.abort(cancelled);
+      throw timeout;
+    });
+    await expectStopped(cancelled);
   } finally {
     await close();
   }
