@@ -22,9 +22,10 @@ class GatewayChatSettingsTest {
   private var verbose = "off"
   private var toolCalls = true
   private var canEdit = true
+  private var gateway = ""
   private val settings =
     GatewayChatSettings(Json, prefs) {
-      GatewayChatSettings.Connection(canEdit) { method, params ->
+      GatewayChatSettings.Connection(gateway, canEdit) { method, params ->
         if (method == "config.patch") {
           val patch = Json.parseToJsonElement(params).jsonObject
           assertEquals("hash-$verbose-$toolCalls", patch.getValue("baseHash").jsonPrimitive.content)
@@ -61,7 +62,11 @@ class GatewayChatSettingsTest {
       assertFalse(prefs.chatDisplayOptions.value.showToolCalls)
 
       canEdit = true
-      settings.share(ChatDisplayPreference.ToolCalls)
+      gateway = "another-gateway"
+      settings.shareOwed()
+      assertTrue("Another Gateway must not receive the choice", toolCalls)
+      gateway = ""
+      settings.shareOwed()
       assertFalse(toolCalls)
       toolCalls = true
       settings.refresh()

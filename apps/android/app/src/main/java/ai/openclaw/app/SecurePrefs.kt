@@ -970,8 +970,11 @@ class SecurePrefs(
 
   private fun chatDisplayKey(preference: ChatDisplayPreference) = "chat.display.${preference.key}"
 
-  // A choice not yet confirmed by the Gateway outranks the shared one, across restarts and read-only access.
-  private fun chatDisplayLocalKey(preference: ChatDisplayPreference) = "chat.display.local.${preference.key}"
+  // A choice not yet confirmed by the Gateway it was made for outranks the shared one, across restarts and read-only access.
+  private fun chatDisplayOwedKey(preference: ChatDisplayPreference) = "chat.display.owed.${preference.key}"
+
+  /** The Gateway that has not accepted this phone's choice yet, or null when the choice is a shared one. */
+  internal fun chatDisplayPreferenceOwedTo(preference: ChatDisplayPreference): String? = plainPrefs.getString(chatDisplayOwedKey(preference), null)
 
   internal fun chatDisplayPreference(preference: ChatDisplayPreference): Boolean =
     when (preference) {
@@ -983,14 +986,14 @@ class SecurePrefs(
   internal fun setChatDisplayPreference(
     preference: ChatDisplayPreference,
     value: Boolean,
-  ) = saveChatDisplayPreference(preference, value, local = true)
+  ) = saveChatDisplayPreference(preference, value, owedTo = gatewayRegistry.activeStableId.value.orEmpty())
 
   @Synchronized
   internal fun adoptChatDisplayPreference(
     preference: ChatDisplayPreference,
     value: Boolean,
   ) {
-    if (!plainPrefs.getBoolean(chatDisplayLocalKey(preference), false)) saveChatDisplayPreference(preference, value, local = false)
+    if (chatDisplayPreferenceOwedTo(preference) == null) saveChatDisplayPreference(preference, value, owedTo = null)
   }
 
   @Synchronized
@@ -998,13 +1001,13 @@ class SecurePrefs(
     preference: ChatDisplayPreference,
     value: Boolean,
   ) {
-    if (chatDisplayPreference(preference) == value) saveChatDisplayPreference(preference, value, local = false)
+    if (chatDisplayPreference(preference) == value) saveChatDisplayPreference(preference, value, owedTo = null)
   }
 
   private fun saveChatDisplayPreference(
     preference: ChatDisplayPreference,
     value: Boolean,
-    local: Boolean,
+    owedTo: String?,
   ) {
     val next =
       when (preference) {
@@ -1013,7 +1016,7 @@ class SecurePrefs(
       }
     mutableChatDisplayOptions.persist(next) {
       putBoolean(chatDisplayKey(preference), value)
-      putBoolean(chatDisplayLocalKey(preference), local)
+      putString(chatDisplayOwedKey(preference), owedTo)
     }
   }
 
@@ -1133,7 +1136,7 @@ class SecurePrefs(
   private fun appearanceSyncRecord(fromGateway: Boolean) =
     AppearanceSyncRecord(
       pendingByGateway = pendingAppearancePreferences.groupBy { it.gatewayStableId.orEmpty() },
-      localOnly = localOnlyAppearancePreferenceKeys.isNotEmpty(),
+      localOnly = localOnlyAppearancePreferenceKeys,
       fromGateway = fromGateway,
     )
 
