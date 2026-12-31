@@ -109,16 +109,20 @@ export async function runAgentLoop(
       inputPrompts[index] = { ...retry, synthetic: true };
     }
   }
+  const customPrompt = inputPrompts.some((prompt) => prompt.role === "custom");
   const boundary = repeatState.recovery
     ? undefined
     : context.messages.findLast(
         (message) =>
           isUserInput(message) ||
+          (customPrompt &&
+            message.role === "custom" &&
+            message.customType === "openclaw:turn-aborted") ||
           (message.role === "assistant" &&
             (message.openclawToolTurnEnded ||
               (message.stopReason === "error" &&
                 message.errorCode === TOOL_REPEAT_LIMIT_CODE &&
-                inputPrompts.some((prompt) => prompt.role === "custom")) ||
+                customPrompt) ||
               (message.stopReason === "stop" &&
                 message.endTurn !== false &&
                 (!Array.isArray(message.content) ||

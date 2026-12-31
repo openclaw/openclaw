@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { Value } from "typebox/value";
 import { expect, it, vi } from "vitest";
 import { ChatEventSchema } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
@@ -107,9 +108,10 @@ it.each(["Checking.", ""])("filters saved progress before a lookup (visible=%s)"
   expect(pending).toEqual(saved);
 });
 
-it.each([undefined, "progress"])(
-  "keeps a completed image on the reply when commentary is hidden (item=%s)",
-  (id) => {
+it.each(["image only", "keyed image", "image first", "caption first"])(
+  "keeps a completed image on the reply with hidden commentary (%s)",
+  (order) => {
+    const id = order === "keyed image" ? "progress" : undefined;
     const progress = {
       type: "text",
       text: "Checking.",
@@ -117,18 +119,28 @@ it.each([undefined, "progress"])(
     };
     const image = { type: "image", url: "/media/proof.png", mimeType: "image/png" };
     const source = "https://example.test/proof.png";
-    const content = [progress, { type: "text", text: "Unconfirmed." }];
+    const caption = { type: "text", text: "Shown." };
+    const captioned = order === "image first" || order === "caption first";
+    const media = "MEDIA:" + source;
+    const authored = order === "image first" ? media + "\nShown." : "Shown.\n" + media;
+    const answer = { type: "text", text: captioned ? authored : "Unconfirmed." };
+    const content = [progress, answer];
     const saved = buildAssistantDisplayRewrite({
       message: {
         role: "assistant",
         stopReason: "stop",
         openclawSplitAnswer: true,
         content,
-        openclawDisplayContent: [progress],
+        openclawDisplayContent: captioned
+          ? [
+              progress,
+              { ...answer, textSignature: JSON.stringify({ v: 1, phase: "final_answer" }) },
+            ]
+          : [progress],
         openclawDelivery: { mediaUrls: [source] },
         __openclaw: { id: "reply" },
       },
-      displayContent: [image],
+      displayContent: captioned ? [caption, image] : [image],
       mediaBySource: new Map([[source, [image]]]),
     });
     expect(saved.content).toEqual(content);
@@ -150,12 +162,27 @@ it.each([undefined, "progress"])(
           ? item.messages.map(({ message }) => message)
           : [],
       );
-      expect(replies.flatMap((message) => extractText(message) || [])).toEqual(
-        persistCommentary ? [progress.text] : [],
+      expect(replies.flatMap((message) => extractText(message) || [])).toEqual([
+        ...(persistCommentary ? [progress.text] : []),
+        ...(captioned ? [caption.text] : []),
+      ]);
+      const settled = replies.filter(
+        (message) => resolveAssistantReplyPhase(message) !== "commentary",
       );
-      expect(
-        replies.filter((message) => resolveAssistantReplyPhase(message) !== "commentary"),
-      ).toMatchObject([{ content: expect.arrayContaining([expect.objectContaining(image)]) }]);
+      expect(settled).toMatchObject([
+        { content: expect.arrayContaining([expect.objectContaining(image)]) },
+      ]);
+      if (captioned) {
+        const blocks = settled
+          .flatMap((row) => {
+            const parts = asOptionalRecord(row)?.content;
+            return Array.isArray(parts)
+              ? parts.map((block: unknown) => asOptionalRecord(block))
+              : [];
+          })
+          .filter((block) => block?.type !== "text" || block.text);
+        expect(blocks).toMatchObject(order === "image first" ? [image, caption] : [caption, image]);
+      }
     }
   },
 );

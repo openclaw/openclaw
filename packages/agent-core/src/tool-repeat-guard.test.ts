@@ -1491,6 +1491,22 @@ describe("agent loop repeat guard", () => {
 
     expect(requests).toHaveLength(20);
     expect(agent.state.messages).toContainEqual(expect.objectContaining({ stopReason: "aborted" }));
+    expect(agent.state.messages.at(-1)).toMatchObject({
+      role: "custom",
+      customType: "openclaw:turn-aborted",
+    });
+    const restored = captureAgent([], {}, [answer]);
+    restored.agent.state.messages = structuredClone(agent.state.messages.slice(0, -1));
+    await expect(restored.agent.prompt(customPrompt)).rejects.toMatchObject({ role: "assistant" });
+    expect(restored.requests).toHaveLength(0);
+    restored.agent.state.messages = structuredClone(agent.state.messages);
+    await restored.agent.prompt(customPrompt);
+    expect(restored.requests).toHaveLength(1);
+    expect(restored.agent.state.messages.at(-2)).toEqual(customPrompt);
+    expect(restored.agent.state.messages.at(-1)).toMatchObject({
+      role: "assistant",
+      content: answer,
+    });
   });
 
   it("keeps an independent result when the same batch reaches the repeat limit", async () => {
