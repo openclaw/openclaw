@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { writeExternalSetupChannelPlugin } from "../channels/plugins/read-only.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getGlobalHookRunner, resetGlobalHookRunner } from "../plugins/hook-runner-global.js";
@@ -160,6 +161,33 @@ it.each(["sqlite", "claimed", "disposal-failure"] as const)(
     await expectEvents();
   },
 );
+
+it("finishes a prepared checkpoint without loading unrelated channel setup", async () => {
+  const unrelated = writeExternalSetupChannelPlugin({
+    pluginDir: state.path("unrelated-plugin"),
+    pluginId: "unrelated-plugin",
+    channelId: "unrelated-chat",
+  });
+  cfg = {
+    ...cfg,
+    plugins: {
+      ...cfg.plugins,
+      allow: [pluginId, unrelated.pluginId],
+      load: { paths: [pluginFile, unrelated.pluginDir] },
+    },
+    channels: { ...cfg.channels, [unrelated.channelId]: { token: "configured" } },
+  };
+  await state.writeConfig(cfg);
+  setRuntimeConfigSnapshot(cfg);
+  const entry = seed("outbound-prepared-migration-v1", true);
+  const result = await repair();
+  expect(result.warnings).toEqual([]);
+  expect(load("outbound-prepared-v1", entry.id)).toMatchObject({
+    preparedBatch: { entries: [{ payload: { text: "already prepared" } }] },
+  });
+  await expect(fs.stat(unrelated.setupMarker)).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(fs.stat(unrelated.fullMarker)).rejects.toMatchObject({ code: "ENOENT" });
+});
 
 it.each([false, true])("handles an unavailable plugin (already prepared: %s)", async (prepared) => {
   const entry = seed(prepared ? "outbound-prepared-migration-v1" : "outbound", prepared);
