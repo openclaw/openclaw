@@ -900,26 +900,6 @@ fn generic_delivery(entry: &str) -> UriDelivery {
 }
 
 #[cfg(target_os = "linux")]
-fn menu_precedes(first: &Path, later: &Path) -> bool {
-    // A parent always wins. For siblings, some shells use byte order and
-    // others use the client's locale, which can differ from the app's.
-    // Only prune on letters ordered the same with and without case.
-    let Some((a, b)) = first.iter().zip(later).find(|(a, b)| a != b) else {
-        return later.starts_with(first);
-    };
-    a.as_encoded_bytes()
-        .iter()
-        .zip(b.as_encoded_bytes())
-        .find(|(x, y)| x != y)
-        .is_some_and(|(x, y)| {
-            x.is_ascii_alphabetic()
-                && y.is_ascii_alphabetic()
-                && x < y
-                && x.to_ascii_lowercase() < y.to_ascii_lowercase()
-        })
-}
-
-#[cfg(target_os = "linux")]
 fn generic_route(
     id: &str,
     mut planned: Option<UriDelivery>,
@@ -966,41 +946,26 @@ fn generic_route(
                 continue;
             }
         }
-        // A competing menu can stop at an earlier name-only command.
-        // Replay its lookup in shell order. For a new shared fallback,
-        // require delivery in every order and preserve any live selection.
+        // A client's shell and locale decide sibling order. A new fallback
+        // must work in every order. Keep an existing route if any can work.
         let mut found = None;
-        let mut menu = None;
-        let mut blockers = Vec::<PathBuf>::new();
         if nested_match(std::iter::once(dir), id, |child| {
-            if blockers.iter().any(|path| menu_precedes(path, child)) {
-                return Ok(false);
-            }
             if let Some(value) = generic_command(child, id, check)? {
-                if check == RouteCheck::Menu {
-                    if value == UriDelivery::ProgramOnly {
-                        // Two names can sort differently across shells, but
-                        // either can still rule out a later URL command.
-                        blockers.push(child.to_owned());
-                        return Ok(false);
-                    }
-                    menu = delivery(value);
-                    return Ok(menu.is_some());
-                }
                 let previous = found.unwrap_or(value);
-                found = Some(if check == RouteCheck::Selected {
-                    // A name-only sibling must not erase a returning URL route.
-                    std::cmp::max_by_key(previous, value, |s| (s.can_forward(), *s))
-                } else {
+                found = Some(if check == RouteCheck::Candidate {
                     previous.min(value)
+                } else {
+                    std::cmp::max_by_key(previous, value, |s| (s.can_forward(), *s))
                 });
+                // The opener always checks this directory before its children.
+                // A name-only command hides descendants, never its siblings.
+                if check == RouteCheck::Menu && value == UriDelivery::ProgramOnly {
+                    return Ok(DirectoryVisit::Skip);
+                }
             }
-            Ok(false)
+            Ok(DirectoryVisit::Descend)
         })? {
-            return menu.ok_or_else(|| std::io::Error::other("Incomplete desktop search"));
-        }
-        if !blockers.is_empty() {
-            return Ok(first.unwrap_or(UriDelivery::ProgramOnly));
+            return Err(std::io::Error::other("Incomplete desktop search"));
         }
         if let Some(route) = found.and_then(&mut delivery) {
             return Ok(route);
@@ -1011,23 +976,27 @@ fn generic_route(
 
 #[cfg(target_os = "linux")]
 fn nested_launcher(roots: impl Iterator<Item = PathBuf>, id: &str) -> std::io::Result<bool> {
-    nested_match(roots, id, |dir| Ok(generic_desktop(dir, id)?.is_some()))
+    nested_match(roots, id, |dir| {
+        Ok(if generic_desktop(dir, id)?.is_some() {
+            DirectoryVisit::Found
+        } else {
+            DirectoryVisit::Descend
+        })
+    })
 }
 
 #[cfg(target_os = "linux")]
 fn nested_match(
     roots: impl Iterator<Item = PathBuf>,
     id: &str,
-    mut check_directory: impl FnMut(&Path) -> std::io::Result<bool>,
+    check_directory: impl FnMut(&Path) -> std::io::Result<DirectoryVisit>,
 ) -> std::io::Result<bool> {
     // Both generic openers retry the same filename (or vendor/file)
     // beneath every child directory. A stale-looking ID can still work.
     if !id.ends_with(".desktop") || id.contains('/') {
         return Ok(false);
     }
-    any_desktop_file(roots, |_, path, kind| {
-        Ok(kind == DesktopItem::Directory && check_directory(path)?)
-    })
+    walk_applications(roots, check_directory, |_, _, _| Ok(false))
 }
 
 #[cfg(target_os = "linux")]
@@ -1173,9 +1142,15 @@ fn backup_conflict(roots: impl Iterator<Item = PathBuf>, mime: &str, exclude: &[
 }
 
 #[cfg(target_os = "linux")]
+enum DirectoryVisit {
+    Descend,
+    Skip,
+    Found,
+}
+
+#[cfg(target_os = "linux")]
 #[derive(PartialEq, Eq)]
 enum DesktopItem {
-    Directory,
     Launcher,
     Index,
     Unlisted,
@@ -1184,6 +1159,15 @@ enum DesktopItem {
 #[cfg(target_os = "linux")]
 fn any_desktop_file(
     roots: impl Iterator<Item = PathBuf>,
+    visit: impl FnMut(&Path, &Path, DesktopItem) -> std::io::Result<bool>,
+) -> std::io::Result<bool> {
+    walk_applications(roots, |_| Ok(DirectoryVisit::Descend), visit)
+}
+
+#[cfg(target_os = "linux")]
+fn walk_applications(
+    roots: impl Iterator<Item = PathBuf>,
+    mut directory: impl FnMut(&Path) -> std::io::Result<DirectoryVisit>,
     mut visit: impl FnMut(&Path, &Path, DesktopItem) -> std::io::Result<bool>,
 ) -> std::io::Result<bool> {
     use std::{collections::HashSet, os::unix::fs::MetadataExt};
@@ -1209,8 +1193,12 @@ fn any_desktop_file(
             }
             // The opener tries both the ID and vendor/file before listing
             // children. Either lookup can succeed in a search-only directory.
-            if !at_root && visit(&root, &dir, DesktopItem::Directory)? {
-                return Ok(true);
+            if !at_root {
+                match directory(&dir)? {
+                    DirectoryVisit::Found => return Ok(true),
+                    DirectoryVisit::Skip => continue,
+                    DirectoryVisit::Descend => {}
+                }
             }
             let entries = match std::fs::read_dir(&dir) {
                 Err(error) if !at_root && error.kind() == std::io::ErrorKind::PermissionDenied => {
@@ -1221,7 +1209,6 @@ fn any_desktop_file(
                 }
                 result => result?,
             };
-            let start = directories.len();
             for item in entries {
                 let item = item?;
                 count += 1;
@@ -1256,13 +1243,6 @@ fn any_desktop_file(
                     return Ok(true);
                 }
             }
-            // xdg-open recurses through */ in the shell's collation order.
-            // Reverse only this level because the stack pops the last child.
-            directories[start..].sort_by_cached_key(|path| {
-                std::cmp::Reverse(glib::CollationKey::from(
-                    path.file_name().unwrap_or_default().to_string_lossy(),
-                ))
-            });
         }
     }
     Ok(false)
@@ -1279,7 +1259,6 @@ fn declared_backup(
     let mut bytes = Vec::new();
     any_desktop_file(roots, |root, path, kind| {
         let index = match kind {
-            DesktopItem::Directory => return Ok(false),
             // A new association needs a complete search for competing apps.
             DesktopItem::Unlisted => return Ok(true),
             DesktopItem::Index => true,

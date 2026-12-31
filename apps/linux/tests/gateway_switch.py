@@ -1735,8 +1735,8 @@ class LinkRegistrationFixture(GatewaySwitchFixture):
                     raise RuntimeError("The surviving shared router did not receive the full URL")
             if any(p.read_bytes() != data for p, data in unchanged.items()):
                 raise RuntimeError("Recovering the router edited a menu or saved choice")
-        # These launchers have the same basename. The first readable
-        # command decides whether a returning drive can receive the URL.
+        # The opener can use a different locale from the registering app.
+        # A sibling with the same filename may be first for only one client.
         drive = applications / "m-drive"
         drive.mkdir()
         remote = drive / quoted.name
@@ -1746,7 +1746,7 @@ class LinkRegistrationFixture(GatewaySwitchFixture):
             ("a-viewer",),
             ("z-viewer",),
             ("Z-viewer",),
-            ("A-previewer",),
+            ("aa-viewer",),
             ("Z-previewer", "a-viewer"),
         ):
             viewers = [applications / name for name in names]
@@ -1754,12 +1754,8 @@ class LinkRegistrationFixture(GatewaySwitchFixture):
                 viewer.mkdir()
                 (viewer / quoted.name).write_text(original.replace("menu %u", "menu %c"))
             cache.write_text(f"[MIME Cache]\n{mime} ={launcher.name};{remaining.name};\n")
-            # A byte-sorting opener puts Z before m. A locale-aware opener
-            # may choose the opposite order in the same home directory.
             os.environ["XDG_MENU_PREFIX"] = "xfce-"
             before = self.chrome.command("xdg-open", "openclaw://dashboard")
-            blocks = "a-viewer" in names or "A-previewer" in names
-            expected = "router openclaw://dashboard" if blocks else before
             os.environ["XDG_MENU_PREFIX"] = ""
             menu_entry.rename(away)
             try:
@@ -1767,13 +1763,34 @@ class LinkRegistrationFixture(GatewaySwitchFixture):
             finally:
                 away.rename(menu_entry)
             os.environ["XDG_MENU_PREFIX"] = "xfce-"
-            if self.chrome.command("xdg-open", "openclaw://dashboard") != expected:
+            if self.chrome.command("xdg-open", "openclaw://dashboard") != before:
                 raise RuntimeError("A shadowed menu launcher changed the receiver")
             if self.chrome.command("gio", "open", "openclaw://dashboard") != "router openclaw://dashboard":
                 raise RuntimeError("A nested menu choice displaced the shared GIO router")
             for viewer in viewers:
                 (viewer / quoted.name).unlink()
                 viewer.rmdir()
+            if self.chrome.command("xdg-open", "openclaw://dashboard") != "menu openclaw://dashboard":
+                raise RuntimeError("A sibling displaced the returning menu router")
+        # A parent, unlike a sibling, always wins. Its name-only command
+        # prevents the nested copy from forwarding a URL on any client.
+        nested = drive / "child"
+        nested.mkdir()
+        remote.rename(nested / quoted.name)
+        remote.write_text(original.replace("menu %u", "menu %c"))
+        cache.write_text(f"[MIME Cache]\n{mime} ={launcher.name};{remaining.name};\n")
+        os.environ["XDG_MENU_PREFIX"] = ""
+        menu_entry.rename(away)
+        try:
+            links.restart_for_registration()
+        finally:
+            away.rename(menu_entry)
+        for prefix in ("", "xfce-"):
+            os.environ["XDG_MENU_PREFIX"] = prefix
+            if self.chrome.command("xdg-open", "openclaw://dashboard") != "router openclaw://dashboard":
+                raise RuntimeError("An unreachable menu command kept the shared router hidden")
+        (nested / quoted.name).unlink()
+        nested.rmdir()
         remote.unlink()
         drive.rmdir()
         self.record("restart preserves the other menu and the shared GIO handler")
