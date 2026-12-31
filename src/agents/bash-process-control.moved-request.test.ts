@@ -1,7 +1,8 @@
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import {
   createExecRequestOwner,
   forkExecRequestProcess,
+  holdExecRequestOwners,
   readExecRequestOwners,
   withExecRequestOwners,
 } from "../infra/exec-request-context.js";
@@ -38,3 +39,31 @@ test.each([
   expect(turn.signal.aborted).toBe(true);
   expect(movedOwner?.signal.aborted).toBe(stopsMoved);
 });
+
+test.each([
+  { stop: "a later reply's Stop", options: undefined, withholdsMoved: false },
+  { stop: "access loss", options: { includeIndependentServices: true }, withholdsMoved: true },
+])(
+  "$stop withholds a moved command's waiting result: $withholdsMoved",
+  async ({ options, withholdsMoved }) => {
+    const turn = createExecRequestOwner({ ...target, runId: "workflow-run" });
+    const moved = forkExecRequestProcess({}, [turn]) ?? [];
+    const withholdTurn = vi.fn(async () => {});
+    const withholdMoved = vi.fn(async () => {});
+    const releases = [
+      holdExecRequestOwners([turn], withholdTurn),
+      holdExecRequestOwners(moved, withholdMoved),
+    ];
+    try {
+      const cancellation = captureExecRequestCancellation(target, () => true, options);
+      expect(cancellation.cancel()).toBe(true);
+      await cancellation.settle();
+      expect(withholdTurn).toHaveBeenCalledOnce();
+      expect(withholdMoved).toHaveBeenCalledTimes(withholdsMoved ? 1 : 0);
+    } finally {
+      for (const release of releases) {
+        release();
+      }
+    }
+  },
+);
