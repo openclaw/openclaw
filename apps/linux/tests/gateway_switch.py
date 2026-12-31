@@ -741,6 +741,14 @@ class GatewaySwitchFixture(GatewayFixture):
         receiver.symlink_to("/usr/bin/echo")
         files = applications / "files.desktop"
         files.write_text(remaining.read_text().replace("router %u", "files %f"))
+        # Both openers recurse in the user root before looking at a
+        # system entry with the same basename.
+        nested = applications / "nested-router"
+        nested.mkdir()
+        bridge = nested / "bridge.desktop"
+        bridge.write_text(remaining.read_text().replace("router %u", "nested %c"))
+        system_bridge = launcher.with_name(bridge.name)
+        system_bridge.write_text(remaining.read_text().replace("router %u", "system %u"))
         bare = applications / "bare.desktop"
         bare.write_text(remaining.read_text().replace("router %u", "bare"))
         unavailable = installed / "xdg-mime"
@@ -749,7 +757,7 @@ class GatewaySwitchFixture(GatewayFixture):
             preferences.write_bytes(removals)
             extra = f"{generated.name};" if state in ("withdrawn", "quoted", "no-query", "files", "dangling") else ""
             if state == "files":
-                extra += f"{files.name};{bare.name};"
+                extra += f"{files.name};{bare.name};{bridge.name};"
             if state == "no-query":
                 unavailable.write_text("#!/bin/sh\nexit 3\n")
                 unavailable.chmod(0o700)
@@ -765,7 +773,8 @@ class GatewaySwitchFixture(GatewayFixture):
                 generated.symlink_to(target)
             destination = target.read_bytes() if target.exists() else None
             original = generated.lstat()
-            cache.write_text(f"[MIME Cache]\n{mime}={launcher.name};{extra}{remaining.name};\n{other_row}\n")
+            key = f"{mime} " if state == "no-query" else mime
+            cache.write_text(f"[MIME Cache]\n{key}={launcher.name};{extra}{remaining.name};\n{other_row}\n")
             app = restart_for_registration()
             if state == "no-query":
                 unavailable.unlink()
@@ -785,6 +794,9 @@ class GatewaySwitchFixture(GatewayFixture):
             generated.unlink()
         files.unlink()
         bare.unlink()
+        system_bridge.unlink()
+        bridge.unlink()
+        nested.rmdir()
         receiver.unlink()
         # The package itself can be a symlink to a system launcher.
         local_package.rename(launcher)
@@ -1293,8 +1305,11 @@ class GatewaySwitchFixture(GatewayFixture):
             legacy_package = alternate / launcher.name
             legacy_package.write_bytes(package_bytes)
             system_cache.write_text(f"[MIME Cache]\n{mime}={launcher.name};\n")
-            for leader in (None, generated.name, "deleted.desktop"):
-                if leader:
+            for leader in (None, "missing-launcher", generated.name, "deleted.desktop"):
+                if leader == "missing-launcher":
+                    # Keep the GIO-only row left by the first launch.
+                    generated.unlink()
+                elif leader:
                     if leader != generated.name:
                         generated.unlink()
                     cache.write_text(f"[MIME Cache]\n{mime}={leader};\n")

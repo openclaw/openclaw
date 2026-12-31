@@ -468,13 +468,21 @@ fn cached_before(cache: &[String], handler: &str, other: &str) -> Option<usize> 
 
 #[cfg(target_os = "linux")]
 #[derive(Clone, Copy)]
+enum CacheKey {
+    Preserve,
+    Generic,
+    GioOnly,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy)]
 enum CacheAdjustment<'a> {
     Preserve(&'a str),
     Route {
         order: &'a [String],
         skip: usize,
         leader: Option<&'a str>,
-        gio_only: bool,
+        key: CacheKey,
     },
     Repair {
         missing: &'a [String],
@@ -556,56 +564,68 @@ fn update_cached_handler(
     };
     // Generic xdg-mime takes the first cached ID without checking whether
     // it still exists. Keep the other IDs in their original relative order.
+    let previous = if cache.has_group(GROUP) && cache.has_key(GROUP, mime)? {
+        Some(cache.value(GROUP, mime)?)
+    } else {
+        None
+    };
+    // Treat a missing row like an empty row. The very first insertion
+    // can already need a GIO-only key to preserve a system handler.
+    let entries = previous
+        .as_deref()
+        .unwrap_or_default()
+        .split_terminator(';');
     let mut ids = Vec::new();
-    let mut gio_only = false;
+    let mut key = CacheKey::Preserve;
     let mut first = None;
-    let previous;
-    if cache.has_group(GROUP) && cache.has_key(GROUP, mime)? {
-        previous = cache.value(GROUP, mime)?;
-        let entries = previous.split_terminator(';');
-        let mut skip = 0;
-        let mut append = &[][..];
-        let starts_with = |prefix: &[String]| {
-            entries
+    let mut skip = 0;
+    let mut append = &[][..];
+    match adjustment {
+        Some(CacheAdjustment::Repair {
+            missing,
+            local,
+            expose,
+        }) if previous.is_some()
+            && entries
                 .clone()
-                .take(prefix.len())
-                .eq(prefix.iter().map(String::as_str))
-        };
-        match adjustment {
-            Some(CacheAdjustment::Repair { missing, local, .. }) if starts_with(missing) => {
-                skip = missing.len();
-                if position == Some(0) {
-                    append = local;
+                .take(missing.len())
+                .eq(missing.iter().map(String::as_str)) =>
+        {
+            skip = missing.len();
+            if position == Some(0) {
+                append = local;
+                if expose {
+                    key = CacheKey::Generic;
                 }
             }
-            // Only promote a fallback while its complete row still matches.
-            // A withdrawal still removes its own ID after a concurrent edit.
-            Some(CacheAdjustment::Route {
-                order,
-                skip: missing,
-                leader,
-                gio_only: hide,
-            }) => {
-                if entries.clone().eq(order.iter().map(String::as_str)) {
-                    skip = missing;
-                    first = leader;
-                    gio_only = hide;
-                    ids.extend(first);
-                } else if position.is_some() {
-                    return Ok(());
-                }
-            }
-            _ => {}
         }
-        ids.extend(
-            entries
-                .skip(skip)
-                .filter(|id| *id != handler && Some(*id) != first && !id.is_empty()),
-        );
-        for id in append {
-            if !ids.contains(&id.as_str()) {
-                ids.push(id.as_str());
+        // Only promote a fallback while its complete row still matches.
+        // A withdrawal still removes its own ID after a concurrent edit.
+        Some(CacheAdjustment::Route {
+            order,
+            skip: missing,
+            leader,
+            key: desired,
+        }) => {
+            if entries.clone().eq(order.iter().map(String::as_str)) {
+                skip = missing;
+                first = leader;
+                key = desired;
+                ids.extend(first);
+            } else if position.is_some() {
+                return Ok(());
             }
+        }
+        _ => {}
+    }
+    ids.extend(
+        entries
+            .skip(skip)
+            .filter(|id| *id != handler && Some(*id) != first && !id.is_empty()),
+    );
+    for id in append {
+        if !ids.contains(&id.as_str()) {
+            ids.push(id.as_str());
         }
     }
     if let Some(index) = position {
@@ -641,7 +661,7 @@ fn update_cached_handler(
             }
         }
     }
-    if row.is_some() != (cache.has_group(GROUP) && cache.has_key(GROUP, mime)?) {
+    if row.is_some() != previous.is_some() {
         return Err("Unexpected desktop cache format".into());
     }
     let mut replacement = String::new();
@@ -653,19 +673,20 @@ fn update_cached_handler(
         if end.is_none() {
             replacement.push_str("[MIME Cache]\n");
         }
-        let key = row
-            .as_ref()
-            .filter(|_| !matches!(adjustment, Some(CacheAdjustment::Repair { expose: true, .. }) if position == Some(0)))
-            .and_then(|range| data[range.clone()].split_once('='))
-            .map_or(mime, |(key, _)| key);
         // GLib ignores space before '='. Generic xdg-utils 1.1.3 and
         // 1.2.1 search for the literal "type=". Keep a quoted command
         // discoverable by GIO without importing a menu ID into this row.
-        if gio_only {
-            replacement.push_str(mime);
-            replacement.push(' ');
-        } else {
-            replacement.push_str(key);
+        match key {
+            CacheKey::Preserve => replacement.push_str(
+                row.as_ref()
+                    .and_then(|range| data[range.clone()].split_once('='))
+                    .map_or(mime, |(key, _)| key),
+            ),
+            CacheKey::Generic => replacement.push_str(mime),
+            CacheKey::GioOnly => {
+                replacement.push_str(mime);
+                replacement.push(' ');
+            }
         }
         replacement.push_str(&format!("={};\n", ids.join(";")));
     }
@@ -801,18 +822,27 @@ fn generic_handler(path: &Path) -> std::io::Result<UriDelivery> {
 
 #[cfg(target_os = "linux")]
 fn generic_route(id: &str) -> std::io::Result<UriDelivery> {
-    // 1.1.3 stops at the first readable launcher even if Exec is offline.
+    // Both openers finish each root before moving to the next. A nested
+    // user command can shadow a direct system entry with the same ID.
     for dir in application_directories() {
         if let Some(path) = generic_desktop(&dir, id)? {
             return generic_handler(&path);
         }
+        // Directory enumeration order need not match the caller's locale.
+        // Require the same minimum support from every matching child.
+        let mut found = None;
+        if nested_match(std::iter::once(dir), id, |path| {
+            let delivery = generic_handler(path)?;
+            found = Some(delivery.min(found.unwrap_or(delivery)));
+            Ok(false)
+        })? {
+            return Err(std::io::Error::other("Incomplete desktop search"));
+        }
+        if let Some(support) = found {
+            return Ok(support);
+        }
     }
-    let mut found = UriDelivery::Missing;
-    nested_match(application_directories(), id, |path| {
-        found = generic_handler(path)?;
-        Ok(true)
-    })?;
-    Ok(found)
+    Ok(UriDelivery::Missing)
 }
 
 #[cfg(target_os = "linux")]
@@ -2010,7 +2040,9 @@ fn register_handler(
         if prior_order.is_empty() {
             return default.as_deref().ok() == Some(launcher.as_str());
         }
-        prior_order.first() == default.as_ref().ok()
+        // A hidden row already resolves the lower package. A rebuilt
+        // index exposes the stale user ID until the split is restored.
+        (prior_order.first() == default.as_ref().ok() || default.as_ref().ok() == Some(&launcher))
             && lower_route().as_ref() == Some(&launcher)
             && prior_order
                 .iter()
@@ -2183,23 +2215,25 @@ fn register_handler(
         )
     };
     let removed = matches!(action, Registration::Removed { .. });
+    let lower = std::cell::LazyCell::new(lower_route);
+    let excluded = |id: &str, exclude_generated: bool| {
+        (exclude_generated && id == generated)
+            || (package_removed && id == launcher)
+            || local_opt_out(id)
+    };
     // A session backend can fail even though the generic opener reads
     // this row. Choose from the surviving files, after command repair.
     let route = |skip: usize, exclude_generated: bool| {
         // Prefer a URI field (GIO and both generic openers), then an
         // implicit argument (both openers), then a file field (1.1.3).
         // Retain the first ID on ties. Never copy a lower menu ID here.
-        let lower = std::cell::LazyCell::new(lower_route);
         let mut leader = None;
         let mut best = UriDelivery::ProgramOnly;
         for i in skip..=prior_order.len() {
             let Some(id) = prior_order.get(i).or_else(|| lower.as_ref()) else {
                 break;
             };
-            if (exclude_generated && id == &generated)
-                || (package_removed && id == &launcher)
-                || local_opt_out(id)
-            {
+            if excluded(id, exclude_generated) {
                 continue;
             }
             if let Ok(support) = generic_route(id) {
@@ -2218,12 +2252,27 @@ fn register_handler(
         let missing = stale_prefix(include_generated);
         let skip = missing.len();
         if (removed || evict_package) && skip < prior_order.len() {
-            if let Some(i) = route(skip, include_generated || removed).filter(|&i| i > skip) {
+            let omit = include_generated || removed;
+            if let Some(i) = route(skip, omit) {
+                // A hidden row may otherwise fall through to the very
+                // package being removed. Keep any independent choice.
+                let key = if i == prior_order.len() {
+                    CacheKey::GioOnly
+                } else if default
+                    .as_ref()
+                    .ok()
+                    .or_else(|| lower.as_ref())
+                    .is_none_or(|id| id.is_empty() || excluded(id, omit))
+                {
+                    CacheKey::Generic
+                } else {
+                    CacheKey::Preserve
+                };
                 return CacheAdjustment::Route {
                     order: &prior_order,
                     skip,
                     leader: prior_order.get(i).map(String::as_str),
-                    gio_only: i == prior_order.len(),
+                    key,
                 };
             }
         }
@@ -2265,7 +2314,11 @@ fn register_handler(
                 order: &prior_order,
                 skip,
                 leader,
-                gio_only: leader.is_none() && (keep || skip < prior_order.len()),
+                key: if leader.is_none() {
+                    CacheKey::GioOnly
+                } else {
+                    CacheKey::Preserve
+                },
             }),
         )
         .map(|()| true)
@@ -2310,7 +2363,7 @@ fn register_handler(
                     order: &prior_order,
                     skip: prior_order.len(),
                     leader: None,
-                    gio_only: true,
+                    key: CacheKey::GioOnly,
                 })
             }
             Registration::Repair
@@ -3261,6 +3314,18 @@ mod tests {
         assert_eq!(cache_position(&dir, mime, id), Some(0));
         update(false).unwrap();
         assert_eq!(cache_position(&dir, mime, id), None);
+        let hidden = Some(CacheAdjustment::Route {
+            order: &[],
+            skip: 0,
+            leader: None,
+            key: CacheKey::GioOnly,
+        });
+        update_cached_handler(&file, mime, id, Some(0), hidden, Instant::now()).unwrap();
+        assert_eq!(cache_position(&dir, mime, id), Some(0));
+        assert!(std::fs::read_to_string(&file)
+            .unwrap()
+            .contains(&format!("{mime} ={id};")));
+        update(false).unwrap();
 
         let backup = "backup.desktop";
         let path = dir.join(backup);
