@@ -658,7 +658,6 @@ private fun SessionWakeField(
     val state = rememberTimePickerState(initial.hour, initial.minute, DateFormat.is24HourFormat(LocalContext.current))
     AppAlertDialog(
       onDismissRequest = { pickedDay = null },
-      containerColor = ClawTheme.colors.surfaceRaised,
       text = { TimePicker(state) },
       confirmButton = {
         ClawTextButton(nativeString("Done"), onClick = {
