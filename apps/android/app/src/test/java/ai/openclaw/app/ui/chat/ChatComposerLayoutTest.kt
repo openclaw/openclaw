@@ -6865,7 +6865,7 @@ class ChatComposerLayoutTest {
     composeRule.runOnUiThread { model.disconnect() }
     composeRule.waitUntil { composeRule.runOnIdle { !model.chatHealthOk.value } }
     composeRule.onNodeWithContentDescription(nativeString("Details")).assertIsDisplayed()
-    composeRule.onNodeWithText(nativeString("Reconnecting…")).assertIsDisplayed()
+    composeRule.onNode(hasText(nativeString("Reconnecting…")) and hasClickAction()).assertIsDisplayed()
     editor.assertIsDisplayed().assertTextEquals("Draft during retry")
     composeRule.onNodeWithContentDescription("Send").assertIsDisplayed()
 
