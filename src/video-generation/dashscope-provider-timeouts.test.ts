@@ -114,6 +114,61 @@ describe.each(["alibaba", "qwen"])("%s Wan job and HTTP timeouts", (id) => {
     expect(get).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    { source: "saved", succeedsAt: 120, responseMs: 1_000, elapsed: 417_500 },
+    { source: "explicit", succeedsAt: 121, responseMs: 0, elapsed: 300_000 },
+    { source: "saved", succeedsAt: Infinity, responseMs: 0, elapsed: 300_000 },
+  ])(
+    "bounds $source jobs by poll count when success is at $succeedsAt",
+    async ({ source, succeedsAt, responseMs, elapsed }) => {
+      vi.useFakeTimers({ now: 0 });
+      vi.stubEnv("OPENCLAW_TIMEOUTS", undefined);
+      submit.mockResolvedValue({
+        response: Response.json({ output: { task_id: "accepted-wan" } }),
+        release: async () => {},
+      });
+      const reads: number[] = [];
+      get.mockImplementation(async (url) => {
+        if (url === videoUrl) {
+          return new Response("video-bytes", { headers: { "content-type": "video/mp4" } });
+        }
+        reads.push(Date.now());
+        if (responseMs) {
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, responseMs);
+          });
+        }
+        return Response.json({
+          output:
+            reads.length === succeedsAt
+              ? { task_status: "SUCCEEDED", video_url: videoUrl }
+              : { task_status: "RUNNING" },
+        });
+      });
+      const operation =
+        source === "saved"
+          ? run({ agents: { defaults: { mediaModels: { video: { timeoutMs: 600_000 } } } } })
+          : run({}, 600_000);
+      const result = operation.catch((error: unknown) => error);
+      await vi.runAllTimersAsync();
+      expect(Date.now()).toBe(elapsed);
+      expect(reads).toEqual(
+        Array.from({ length: 120 }, (_, index) => index * (2_500 + responseMs)),
+      );
+      expect(submit).toHaveBeenCalledOnce();
+      expect(get.mock.calls[0]?.[2]).toBe(120_000);
+      if (succeedsAt === 120) {
+        expect(await result).toMatchObject({ videos: [{ buffer: Buffer.from("video-bytes") }] });
+        expect(get.mock.calls.at(-1)?.[0]).toBe(videoUrl);
+      } else {
+        expect(await result).toMatchObject({
+          message: expect.stringContaining("task accepted-wan did not finish in time"),
+        });
+        expect(get).toHaveBeenCalledTimes(120);
+      }
+    },
+  );
+
   it.each(cases)(
     "%s",
     async (_name, { timeouts, saved, explicit }, readyAt, submitMs, firstPollMs, downloadMs) => {

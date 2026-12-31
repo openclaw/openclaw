@@ -185,7 +185,9 @@ looping clip.
   For Alibaba and Qwen Wan, `timeouts["media.video.generation"]` sets the default job
   timeout and the limit for each HTTP request (120000 ms). A saved or explicit
   job timeout can extend the job, not individual requests. Each request also
-  stops when the job runs out of time.
+  stops when the job runs out of time. Wan checks the job status at most 120 times,
+  waiting 2.5 seconds after each pending result. A longer timeout allows slower
+  responses, not more status checks.
   For Runway and Together, an explicit timeout covers submission, polling, and download together; by default,
   polling allows 120 seconds for Runway and 20 minutes for Together.
   For `xai` and `pixverse`, `video_generate` uses one budget per job (10 and 5 minutes

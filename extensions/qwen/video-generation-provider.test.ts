@@ -157,7 +157,7 @@ it.each(
   },
 );
 
-it("finishes a slow Wan task beyond the attempt fallback without resubmitting", async () => {
+it("stops after 120 pending polls even with a longer Wan operation timeout", async () => {
   vi.useFakeTimers();
   try {
     for (let i = 0; i < 120; i++) {
@@ -171,12 +171,11 @@ it("finishes a slow Wan task beyond the attempt fallback without resubmitting", 
     }).catch((error: unknown) => error);
     await vi.advanceTimersByTimeAsync(300_000);
     expect(await result).toMatchObject({
-      metadata: { taskId: "task-1", taskStatus: "SUCCEEDED" },
-      videos: [{ mimeType: "video/mp4" }],
+      message: "Qwen video generation task task-1 did not finish in time",
     });
     expect(postJsonRequestMock).toHaveBeenCalledTimes(1);
-    expect(fetchWithTimeoutMock).toHaveBeenCalledTimes(122);
-    expect(fetchWithTimeoutMock.mock.calls.at(-1)?.[2]).toBe(300_000);
+    expect(fetchWithTimeoutMock).toHaveBeenCalledTimes(120);
+    expect(fetchWithTimeoutMock.mock.calls.at(-1)?.[2]).toBe(302_500);
   } finally {
     vi.useRealTimers();
   }
