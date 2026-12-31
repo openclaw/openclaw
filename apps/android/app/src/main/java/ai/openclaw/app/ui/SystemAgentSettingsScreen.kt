@@ -117,13 +117,11 @@ internal fun SystemAgentSettingsScreen(
             title = nativeString("Setup assistant"),
             onNavigate = onBack,
             actions = {
-              if (state.handoff == null) {
-                ClawPlainIconButton(
-                  icon = ImageVector.vectorResource(R.drawable.ic_symbol_restart_alt),
-                  contentDescription = nativeString("Restart setup assistant"),
-                  onClick = viewModel::restartSystemAgentChat,
-                )
-              }
+              ClawPlainIconButton(
+                icon = ImageVector.vectorResource(R.drawable.ic_symbol_restart_alt),
+                contentDescription = nativeString("Restart setup assistant"),
+                onClick = viewModel::restartSystemAgentChat,
+              )
             },
           )
           Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
