@@ -42,14 +42,11 @@ import type { SessionSharedForkIntent } from "./session-shared-fork-plan.js";
 import { loadSessionTranscriptEvents } from "./session-transcript-events.js";
 import { withSessionTranscriptHydrationCaller } from "./session-transcript-hydration-caller.js";
 import { prepareSessionTranscriptHydration } from "./session-transcript-hydration.js";
-import { recoverSessionTranscriptProjection } from "./session-transcript-projection-recovery.js";
 import { isRebuildingSessionTranscript } from "./session-transcript-projection-unavailable.js";
 import { hasSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
 import { newTranscriptStorage } from "./transcript-storage-policy.js";
 import type { SessionEntry } from "./types.js";
-
-const PROJECTION_RECOVERY_TIMEOUT_MS = 30_000;
 
 export async function prepareSessionForkTranscript(
   input: ForkSessionFromParentTranscriptParams & {
@@ -161,25 +158,14 @@ export async function prepareSessionForkTranscript(
       return prepared;
     };
     const readContext = async () => {
-      const selection = { compaction: true, forkFrom: params.forkFrom ?? "current" } as const;
       try {
-        return await read(selection);
+        return await read({ compaction: true, forkFrom: params.forkFrom ?? "current" });
       } catch (error) {
         if (!isRebuildingSessionTranscript(error, sourceScope)) {
           throw error;
         }
-        const deadline = AbortSignal.timeout(PROJECTION_RECOVERY_TIMEOUT_MS);
-        try {
-          await recoverSessionTranscriptProjection(sourceScope, deadline, () =>
-            params.commitGuard?.(),
-          );
-        } catch (recoveryError) {
-          if (!deadline.aborted) {
-            throw recoveryError;
-          }
-        }
         params.commitGuard?.();
-        return await read(selection);
+        return await read();
       }
     };
     let snapshot = await (params.contextOnly ? readContext() : read());

@@ -1,13 +1,22 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { expect, onTestFinished, test } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import type { SessionsSearchResult } from "../../packages/gateway-protocol/src/schema/sessions-search.js";
 import { closeGatewayTestWebSocket } from "../../test/helpers/gateway-websocket.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
-import { loadSessionEntry, loadTranscriptEvents } from "../config/sessions/session-accessor.js";
+import {
+  loadSessionEntry,
+  loadTranscriptEvents,
+  resolveSessionTranscriptDatabasePath,
+} from "../config/sessions/session-accessor.js";
+import * as reconcile from "../config/sessions/session-transcript-reconcile.js";
 import { SESSION_TOTAL_TOKENS_VERSION } from "../config/sessions/types.js";
-import { captureSessionControllerSettlement } from "../sessions/session-controller.lifecycle.js";
+import {
+  captureSessionControllerSettlement,
+  startAgentWorkAdmissionInterruption,
+} from "../sessions/session-controller.lifecycle.js";
+import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { registerForkableCliBackend } from "./server.sessions.create.forks.test-support.js";
 import {
   setupSessionCreateTestHarness,
@@ -98,6 +107,107 @@ test("only an explicit side chat fork carries its origin and skips compacted his
   expect(sideHistory).toContain("Pick a venue");
   expect(sideHistory).not.toContain("Plan a launch");
   expect(await readHistory(await forkNormally(parentSessionKey))).toContain("Plan a launch");
+});
+
+async function openSideChatWhileParentRebuilds() {
+  const { storePath } = await createSessionStoreDir();
+  const sessionId = "rebuilding-parent";
+  const parentSessionKey = "agent:main:dashboard:rebuilding-parent";
+  await writeSessionStore({ entries: { [parentSessionKey]: sessionStoreEntry(sessionId) } });
+  await seedSessionTranscript({
+    storePath,
+    sessionId,
+    sessionKey: parentSessionKey,
+    messages: [{ role: "user", content: "Plan a launch" }],
+  });
+  const parent = await SessionManager.openAsync({
+    agentId: "main",
+    storePath,
+    sessionId,
+    sessionKey: parentSessionKey,
+  });
+  const kept = await parent.appendMessageAsync({
+    role: "user",
+    content: "Pick a venue",
+    timestamp: 2,
+  });
+  await parent.appendCompactionAsync("Launch planned", requireNonEmptyString(kept, "kept"), 100);
+  openOpenClawAgentDatabase({
+    agentId: "main",
+    path: resolveSessionTranscriptDatabasePath({
+      agentId: "main",
+      storePath,
+      sessionId,
+      sessionKey: parentSessionKey,
+    }),
+  })
+    .db.prepare("UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = ?")
+    .run(sessionId);
+  const waiting = Promise.withResolvers<void>();
+  const rebuilt = Promise.withResolvers<void>();
+  const waitForProjection = reconcile.waitForPreparedSessionTranscriptProjection;
+  const wait = vi
+    .spyOn(reconcile, "waitForPreparedSessionTranscriptProjection")
+    .mockImplementation(async (id, options, signal) => {
+      waiting.resolve();
+      await new Promise<void>((resolve, reject) => {
+        signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+        void rebuilt.promise.then(resolve);
+      });
+      return await waitForProjection(id, options, signal);
+    });
+  onTestFinished(() => {
+    rebuilt.resolve();
+    wait.mockRestore();
+  });
+  const { ws } = await openClient();
+  onTestFinished(() => closeGatewayTestWebSocket(ws));
+  const side = rpcReq<{ key: string }>(ws, "sessions.create", {
+    agentId: "main",
+    parentSessionKey,
+    surface: "side-chat",
+    fork: true,
+  });
+  await waiting.promise;
+  return { storePath, parentSessionKey, ws, side, finishRebuild: () => rebuilt.resolve() };
+}
+
+test("a side chat waits for its parent's index rebuild without holding the parent", async () => {
+  const { storePath, parentSessionKey, ws, side, finishRebuild } =
+    await openSideChatWhileParentRebuilds();
+  const normal = await rpcReq<{ key: string }>(
+    ws,
+    "sessions.create",
+    { agentId: "main", parentSessionKey, fork: true },
+    10_000,
+  );
+  expect(normal.ok, JSON.stringify(normal.error)).toBe(true);
+  finishRebuild();
+  const created = await side;
+  expect(created.ok, JSON.stringify(created.error)).toBe(true);
+  const key = requireNonEmptyString(created.payload?.key, "side fork");
+  const history = JSON.stringify(
+    await loadTranscriptEvents({
+      storePath,
+      sessionKey: key,
+      sessionId: requireNonEmptyString(
+        loadSessionEntry({ storePath, sessionKey: key })?.sessionId,
+        "side session",
+      ),
+    }),
+  );
+  expect(history).toContain("Launch planned");
+  expect(history).not.toContain("Plan a launch");
+});
+
+test("interrupting the agent's work stops a side chat waiting for its parent's rebuild", async () => {
+  const { side } = await openSideChatWhileParentRebuilds();
+  const interruption = startAgentWorkAdmissionInterruption({
+    agentId: "main",
+    reason: new Error("agent is being deleted"),
+  });
+  expect((await side).ok).toBe(false);
+  await interruption.released;
 });
 
 test("an explicit API chat fork preserves searchable history larger than its model window", async () => {

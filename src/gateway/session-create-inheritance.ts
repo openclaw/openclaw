@@ -15,6 +15,7 @@ import {
 } from "../config/sessions/session-entry-provenance.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { inheritSessionSelection } from "../config/sessions/session-entry-selection.js";
+import { waitForSessionTranscriptRebuild } from "../config/sessions/session-transcript-projection-recovery.js";
 import { isModelSelectionLocked } from "../sessions/model-overrides.js";
 import { waitForSessionParticipantRecording } from "../sessions/session-participant-recording.js";
 import { readResidentUserProfileId } from "../state/user-profile-list.js";
@@ -97,7 +98,10 @@ export function inheritSessionCreateParentFields(params: {
 }
 
 export async function prepareSessionCreateParent(input: {
-  params: Pick<CreateGatewaySessionParams, "cfg" | "creation" | "fork" | "authorizedPluginId">;
+  params: Pick<
+    CreateGatewaySessionParams,
+    "cfg" | "creation" | "fork" | "authorizedPluginId" | "interruptSignal"
+  >;
   key: string;
   agentId?: string;
   assertCurrent?: () => void;
@@ -117,6 +121,28 @@ export async function prepareSessionCreateParent(input: {
       storePath: target.storePath,
     });
     input.assertCurrent?.();
+    entry = await readSessionEntryReadOnlyInWorker({
+      agentId: target.agentId,
+      storePath: target.storePath,
+      sessionKey: target.canonicalKey,
+    });
+    input.assertCurrent?.();
+  }
+  if (
+    input.params.fork === true &&
+    input.params.creation?.surface === "side-chat" &&
+    entry?.sessionId &&
+    (await waitForSessionTranscriptRebuild(
+      {
+        agentId: target.agentId,
+        storePath: target.storePath,
+        sessionKey: target.canonicalKey,
+        sessionId: entry.sessionId,
+      },
+      () => input.assertCurrent?.(),
+      input.params.interruptSignal,
+    ))
+  ) {
     entry = await readSessionEntryReadOnlyInWorker({
       agentId: target.agentId,
       storePath: target.storePath,

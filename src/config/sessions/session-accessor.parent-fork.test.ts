@@ -821,7 +821,6 @@ it.each<{
   name: string;
   forkFrom?: "last-completed";
   unindexed?: boolean;
-  rebuilding?: boolean;
   rewritten?: boolean;
   events: Record<string, unknown>[];
   copied: string[];
@@ -851,12 +850,6 @@ it.each<{
       compaction("cut", "kept-user"),
       ...turn("later"),
     ],
-    copied: ["pruned", "kept-user", "kept-reply", "cut", "later-user", "later-reply"],
-  },
-  {
-    name: "the latest compaction while the transcript index is rebuilding",
-    rebuilding: true,
-    events: [...turn("kept"), compaction("cut", "kept-user"), ...turn("later")],
     copied: ["pruned", "kept-user", "kept-reply", "cut", "later-user", "later-reply"],
   },
   {
@@ -948,7 +941,7 @@ it.each<{
   },
 ])(
   "copies only the model context for $name",
-  async ({ forkFrom, unindexed, rebuilding, rewritten, events, copied, helperKeeps = [] }) => {
+  async ({ forkFrom, unindexed, rewritten, events, copied, helperKeeps = [] }) => {
     const { root, storePath } = await createStore();
     const sessionId = "parent-context";
     const parent: Record<string, unknown>[] = [header(sessionId, root)];
@@ -975,13 +968,6 @@ it.each<{
         .db.prepare("DELETE FROM transcript_event_identities WHERE session_id = ? AND seq <= ?")
         .run(sessionId, beforeWindow.length);
     }
-    if (rebuilding) {
-      openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteStoreScope(storePath)))
-        .db.prepare(
-          "UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = ?",
-        )
-        .run(sessionId);
-    }
     const side = await prepareContext(storePath, sessionId, true, forkFrom);
     const full = await prepareContext(storePath, sessionId, false, forkFrom);
     expect(side.ids).toEqual([...carried, ...copied]);
@@ -997,6 +983,30 @@ it.each<{
     }
   },
 );
+
+it("copies the whole parent when its transcript index is rebuilding", async () => {
+  const { root, storePath } = await createStore();
+  const sessionId = "parent-rebuilding";
+  const parent: Record<string, unknown>[] = [header(sessionId, root)];
+  let parentId: unknown = null;
+  for (const entry of [
+    ...beforeWindow,
+    ...turn("kept"),
+    compaction("cut", "kept-user"),
+    ...turn("later"),
+  ]) {
+    parent.push({ timestamp: "2026-06-15T00:00:01.000Z", ...entry, parentId });
+    parentId = entry.id;
+  }
+  await seedParentTranscript(storePath, sessionId, parent);
+  const full = await prepareContext(storePath, sessionId, false);
+  openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteStoreScope(storePath)))
+    .db.prepare("UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = ?")
+    .run(sessionId);
+  const side = await prepareContext(storePath, sessionId, true);
+  expect(side.ids).toEqual(full.ids);
+  expect(side.context).toEqual(full.context);
+});
 
 it.each<{
   name: string;

@@ -4,28 +4,75 @@ import {
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
 import { captureSessionActorStorageOwner } from "./session-actor-storage-binding.js";
-import { prepareReconcileParams } from "./session-transcript-reconcile-readiness.js";
+import {
+  prepareReconcileParams,
+  readSessionTranscriptProjectionStatus,
+} from "./session-transcript-reconcile-readiness.js";
 import {
   startSessionTranscriptIndexReconcile,
   waitForPreparedSessionTranscriptProjection,
 } from "./session-transcript-reconcile.js";
+
+async function prepareProjectionRecovery(
+  scope: SessionTranscriptReadScope,
+  abortSignal: AbortSignal | undefined,
+  assertCurrent: () => void,
+) {
+  abortSignal?.throwIfAborted();
+  if (captureSessionActorStorageOwner(scope, { assertCurrent, authorize() {} })) {
+    return undefined;
+  }
+  const resolved = await prepareSqliteTranscriptReadScope(scope, abortSignal);
+  assertCurrent();
+  abortSignal?.throwIfAborted();
+  return {
+    sessionId: resolved.sessionId,
+    prepared: prepareReconcileParams({
+      ...toDatabaseOptions(resolved),
+      preferredSessionId: resolved.sessionId,
+    }),
+  };
+}
 
 export async function recoverSessionTranscriptProjection(
   scope: SessionTranscriptReadScope,
   abortSignal: AbortSignal,
   assertCurrent: () => void,
 ): Promise<void> {
-  abortSignal.throwIfAborted();
-  if (captureSessionActorStorageOwner(scope, { assertCurrent, authorize() {} })) {
+  const recovery = await prepareProjectionRecovery(scope, abortSignal, assertCurrent);
+  if (!recovery) {
     return;
   }
-  const resolved = await prepareSqliteTranscriptReadScope(scope, abortSignal);
+  startSessionTranscriptIndexReconcile(recovery.prepared);
+  await waitForPreparedSessionTranscriptProjection(
+    recovery.sessionId,
+    recovery.prepared,
+    abortSignal,
+  );
+}
+
+export async function waitForSessionTranscriptRebuild(
+  scope: SessionTranscriptReadScope,
+  assertCurrent: () => void,
+  abortSignal?: AbortSignal,
+): Promise<boolean> {
+  const recovery = await prepareProjectionRecovery(scope, abortSignal, assertCurrent);
+  if (
+    !recovery ||
+    !(await readSessionTranscriptProjectionStatus(
+      recovery.prepared,
+      recovery.sessionId,
+      abortSignal,
+    ))
+  ) {
+    return false;
+  }
+  startSessionTranscriptIndexReconcile(recovery.prepared);
+  await waitForPreparedSessionTranscriptProjection(
+    recovery.sessionId,
+    recovery.prepared,
+    abortSignal,
+  );
   assertCurrent();
-  abortSignal.throwIfAborted();
-  const prepared = prepareReconcileParams({
-    ...toDatabaseOptions(resolved),
-    preferredSessionId: resolved.sessionId,
-  });
-  startSessionTranscriptIndexReconcile(prepared);
-  await waitForPreparedSessionTranscriptProjection(resolved.sessionId, prepared, abortSignal);
+  return true;
 }

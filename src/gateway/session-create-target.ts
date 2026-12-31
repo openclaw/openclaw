@@ -66,7 +66,7 @@ export async function withSessionCreateAdmission(
   try {
     return await admission.run(() =>
       createAdmittedGatewaySession(
-        { ...params, commitGuard: assertCurrent },
+        { ...params, commitGuard: assertCurrent, interruptSignal: interrupted.signal },
         selectedAgent.agentId,
         create,
       ),

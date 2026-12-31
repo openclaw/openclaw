@@ -115,6 +115,7 @@ export type CreateGatewaySessionResult =
 
 export type CreateGatewaySessionParams = {
   creationOperation?: SessionCreationOperation;
+  interruptSignal?: AbortSignal;
   onPhase?: (phase: SessionCreatePhase) => void;
   cfg: OpenClawConfig;
   operatorAuthority?: Promise<
