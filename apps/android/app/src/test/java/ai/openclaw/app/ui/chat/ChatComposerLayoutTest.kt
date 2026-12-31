@@ -58,6 +58,7 @@ import ai.openclaw.app.ui.UnifiedChatShellScreen
 import ai.openclaw.app.ui.WindowDisplayFeatureSnapshot
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import ai.openclaw.app.ui.design.ClawTheme
+import ai.openclaw.app.ui.rememberSessionActions
 import ai.openclaw.app.ui.testFold
 import ai.openclaw.app.voice.TalkModeManager
 import android.Manifest
@@ -7199,6 +7200,10 @@ class ChatComposerLayoutTest {
                       viewModel = viewModel,
                       showSidebarButton = true,
                       onOpenSidebar = onOpenSidebar,
+                      sessionActions = rememberSessionActions(viewModel),
+                      chatInfoOpen = false,
+                      onOpenChatInfo = {},
+                      onCloseChatInfo = {},
                       onOpenDashboard = {},
                       onOpenGatewaySettings = {},
                       onOpenProvidersModels = onOpenProvidersModels,

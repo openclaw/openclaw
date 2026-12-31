@@ -1,0 +1,370 @@
+package ai.openclaw.app.ui.chat
+
+import ai.openclaw.app.GatewayAgentSummary
+import ai.openclaw.app.MainViewModel
+import ai.openclaw.app.R
+import ai.openclaw.app.chat.ChatSessionEntry
+import ai.openclaw.app.i18n.nativeString
+import ai.openclaw.app.operatorScopesAllowWrite
+import ai.openclaw.app.ui.SessionActions
+import ai.openclaw.app.ui.design.ClawAgentAvatar
+import ai.openclaw.app.ui.design.ClawPlainIconButton
+import ai.openclaw.app.ui.design.ClawRow
+import ai.openclaw.app.ui.design.ClawScaffold
+import ai.openclaw.app.ui.design.ClawSectionLabel
+import ai.openclaw.app.ui.design.ClawSheet
+import ai.openclaw.app.ui.design.ClawStatusStrip
+import ai.openclaw.app.ui.design.ClawTheme
+import ai.openclaw.app.ui.design.ClawTopBar
+import ai.openclaw.app.ui.design.agentAvatarSource
+import ai.openclaw.app.ui.rememberWindowDisplayFeatureState
+import android.widget.Toast
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlin.math.roundToInt
+
+/** What Chat info may show about the workspace; a chat without a repository shows nothing. */
+internal sealed interface ChatInfoChanges {
+  data object None : ChatInfoChanges
+
+  data object Failed : ChatInfoChanges
+
+  data class Files(
+    val count: Int,
+  ) : ChatInfoChanges
+}
+
+internal data class ChatInfoState(
+  val title: String,
+  val agentName: String,
+  val agent: GatewayAgentSummary? = null,
+  val folder: String? = null,
+  val main: Boolean = false,
+  val archived: Boolean = false,
+  val canManage: Boolean = false,
+  val contextUsage: ChatContextUsage? = null,
+  val changes: ChatInfoChanges = ChatInfoChanges.None,
+)
+
+internal class ChatInfoActions(
+  val onBack: () -> Unit,
+  val onRename: () -> Unit,
+  val onOpenContext: () -> Unit,
+  val onOpenDashboard: () -> Unit,
+  val onOpenChanges: () -> Unit,
+  val onRetryChanges: () -> Unit,
+  val onMove: () -> Unit,
+  val onSetArchived: (Boolean) -> Unit,
+)
+
+/** Details of the open chat. The chat stays composed below, so its draft and reading position survive. */
+@Composable
+internal fun ChatInfoScreen(
+  viewModel: MainViewModel,
+  sessionActions: SessionActions,
+  onBack: () -> Unit,
+  onOpenDashboard: (String) -> Unit,
+) {
+  val sessionKey by viewModel.chatSessionKey.collectAsState()
+  val mainSessionKey by viewModel.mainSessionKey.collectAsState()
+  val sessions by viewModel.chatSessions.collectAsState()
+  val agents by viewModel.gatewayAgents.collectAsState()
+  val scopes by viewModel.operatorScopes.collectAsState()
+  val connection by viewModel.gatewayConnectionDisplay.collectAsState()
+  val catalogRevision by viewModel.gatewayCatalogRevision.collectAsState()
+  val diffAvailable by viewModel.sessionDiffAvailable.collectAsState()
+  val selectionGeneration by viewModel.chatSelectionGeneration.collectAsState()
+  val owner = remember(sessionKey, selectionGeneration, connection.isConnected) { viewModel.captureChatShareOwner() }
+  val session = sessions.firstOrNull { isActiveSessionChoice(it.key, sessionKey, mainSessionKey) }
+  val agent = agents.firstOrNull { it.id == owner.agentId }
+  val agentName = owner.agentDisplayName(agents) ?: nativeString("Agent")
+
+  var changesRefresh by remember { mutableIntStateOf(0) }
+  var changes by remember(owner) { mutableStateOf<ChatInfoChanges>(ChatInfoChanges.None) }
+  LaunchedEffect(owner, diffAvailable, connection.isConnected, catalogRevision, changesRefresh) {
+    val gateway = owner.gatewayStableId
+    if (!diffAvailable || !connection.isConnected || gateway == null) return@LaunchedEffect
+    changes =
+      try {
+        val snapshot = viewModel.loadSessionDiff(sessionKey, owner.agentId, gateway)
+        if (snapshot.files.isEmpty()) ChatInfoChanges.None else ChatInfoChanges.Files(snapshot.files.size)
+      } catch (failure: Exception) {
+        currentCoroutineContext().ensureActive()
+        // A replaced connection restarts this effect with its own snapshot.
+        if (failure is CancellationException) return@LaunchedEffect
+        ChatInfoChanges.Failed
+      }
+  }
+
+  val reviewDiff = rememberChatPicker(viewModel)
+  rememberWindowDisplayFeatureState { publication -> reviewDiff.publishFeatures(publication) }
+  SideEffect { reviewDiff.refreshTarget() }
+  DisposableEffect(reviewDiff) { onDispose { reviewDiff.dispose() } }
+  var contextOpen by remember(owner) { mutableStateOf(false) }
+
+  ChatInfoContent(
+    state =
+      ChatInfoState(
+        title = chatInfoTitle(session, main = isMainChat(session, sessionKey, mainSessionKey), agentName = agentName),
+        agentName = agentName,
+        agent = agent,
+        folder = session?.category?.trim()?.takeIf(String::isNotEmpty),
+        main = isMainChat(session, sessionKey, mainSessionKey),
+        archived = session?.archived == true,
+        canManage = session != null && canManageChat(session, scopes),
+        contextUsage = resolveChatContextUsage(sessionKey, mainSessionKey, sessions),
+        changes = changes,
+      ),
+    actions =
+      ChatInfoActions(
+        onBack = onBack,
+        onRename = { session?.let(sessionActions::rename) },
+        onOpenContext = { contextOpen = true },
+        onOpenDashboard = { onOpenDashboard(sessionKey) },
+        onOpenChanges = { reviewDiff.open(owner, sessionKey) },
+        onRetryChanges = { changesRefresh++ },
+        onMove = { session?.let(sessionActions::move) },
+        onSetArchived = { archived -> session?.let { sessionActions.setArchived(it, archived) } },
+      ),
+  )
+
+  if (contextOpen) ChatInfoContextSheet(viewModel, resolveChatContextUsage(sessionKey, mainSessionKey, sessions)) { contextOpen = false }
+  val context = LocalContext.current
+  reviewDiff.visible?.let { opening ->
+    key(opening) {
+      SessionDiffSheet(
+        viewModel = viewModel,
+        opening = opening,
+        admit = { reviewDiff.admit(opening) },
+        onDismiss = {
+          if (reviewDiff.admit(opening)) reviewDiff.retire(opening)
+          changesRefresh++
+        },
+        onReference = { reference ->
+          if (reviewDiff.admit(opening) && viewModel.addChatReference(opening.composerOwner, reference)) {
+            reviewDiff.retire(opening)
+            Toast.makeText(context, nativeString("Reference added to chat"), Toast.LENGTH_SHORT).show()
+            onBack()
+          }
+        },
+      )
+    }
+  }
+}
+
+internal fun isMainChat(
+  session: ChatSessionEntry?,
+  sessionKey: String,
+  mainSessionKey: String,
+): Boolean = session?.isMain ?: isActiveSessionChoice(mainSessionKey.trim().ifEmpty { "main" }, sessionKey, mainSessionKey)
+
+private fun chatInfoTitle(
+  session: ChatSessionEntry?,
+  main: Boolean,
+  agentName: String,
+): String = if (main) agentName else chatHeaderSessionTitle(session) { nativeString("New chat") }
+
+/** Renaming, filing and archiving belong to whoever owns the chat. Older Gateways do not send a role. */
+internal fun canManageChat(
+  session: ChatSessionEntry,
+  scopes: Collection<String>,
+): Boolean = operatorScopesAllowWrite(scopes) && (session.sharingRole == null || session.sharingRole == "owner" || session.sharingRole == "admin")
+
+@Composable
+internal fun ChatInfoContent(
+  state: ChatInfoState,
+  actions: ChatInfoActions,
+) {
+  ClawScaffold(contentPadding = PaddingValues(0.dp)) {
+    Column(Modifier.fillMaxSize()) {
+      ClawTopBar(title = nativeString("Chat info"), onNavigate = actions.onBack) {
+        if (state.canManage && !state.main && !state.archived) {
+          ClawPlainIconButton(ImageVector.vectorResource(R.drawable.ic_symbol_edit), nativeString("Rename chat"), actions.onRename)
+        }
+      }
+      BoxWithConstraints(Modifier.weight(1f)) {
+        val gutter = if (maxWidth >= 600.dp) 24.dp else 8.dp
+        Column(
+          Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = gutter, end = gutter, bottom = 12.dp),
+        ) {
+          ChatInfoIdentity(state)
+          ChatInfoControls(state, actions)
+          ChatInfoCode(state, actions)
+          ChatInfoManagement(state, actions)
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun ChatInfoIdentity(state: ChatInfoState) {
+  Column(
+    Modifier.fillMaxWidth().padding(start = 12.dp, top = 10.dp, end = 12.dp, bottom = 16.dp),
+    horizontalAlignment = Alignment.CenterHorizontally,
+  ) {
+    ClawAgentAvatar(source = state.agent?.let(::agentAvatarSource), size = 60.dp) {
+      val emoji =
+        state.agent
+          ?.emoji
+          ?.trim()
+          .orEmpty()
+      Box(Modifier.size(60.dp), contentAlignment = Alignment.Center) {
+        if (emoji.isNotEmpty()) {
+          Text(emoji, fontSize = with(LocalDensity.current) { 40.dp.toSp() })
+        } else {
+          Icon(ImageVector.vectorResource(R.drawable.ic_symbol_smart_toy), contentDescription = null, modifier = Modifier.size(52.dp), tint = ClawTheme.colors.text)
+        }
+      }
+    }
+    Text(
+      state.title,
+      Modifier.padding(top = 11.dp).semantics { heading() },
+      style = ClawTheme.type.title,
+      color = ClawTheme.colors.text,
+      textAlign = TextAlign.Center,
+    )
+    Text(
+      listOfNotNull(
+        if (state.main) nativeString("Main chat") else state.agentName,
+        state.folder,
+        nativeString("Archived").takeIf { state.archived },
+      ).joinToString(" · "),
+      Modifier.padding(top = 5.dp),
+      style = ClawTheme.type.label.copy(fontWeight = FontWeight.Normal),
+      color = ClawTheme.colors.textMuted,
+      textAlign = TextAlign.Center,
+    )
+  }
+}
+
+@Composable
+private fun ChatInfoControls(
+  state: ChatInfoState,
+  actions: ChatInfoActions,
+) {
+  ClawRow(
+    icon = ImageVector.vectorResource(R.drawable.ic_symbol_speed),
+    title = nativeString("Context"),
+    detail = chatInfoContextDetail(state.contextUsage),
+    value = chatInfoContextPercent(state.contextUsage),
+    onClick = actions.onOpenContext,
+  )
+  ClawRow(icon = ImageVector.vectorResource(R.drawable.ic_symbol_dashboard), title = nativeString("Dashboard"), onClick = actions.onOpenDashboard)
+}
+
+@Composable
+private fun ChatInfoCode(
+  state: ChatInfoState,
+  actions: ChatInfoActions,
+) {
+  if (state.changes == ChatInfoChanges.None) return
+  ClawSectionLabel(nativeString("Code"), Modifier.padding(start = 12.dp, top = 20.dp, end = 12.dp, bottom = 6.dp))
+  when (val changes = state.changes) {
+    ChatInfoChanges.None -> {}
+
+    ChatInfoChanges.Failed -> {
+      ClawStatusStrip(
+        text = nativeString("Couldn’t load changes"),
+        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+        icon = ImageVector.vectorResource(R.drawable.ic_symbol_error),
+        actionLabel = nativeString("Retry"),
+        onAction = actions.onRetryChanges,
+      )
+    }
+
+    is ChatInfoChanges.Files -> {
+      ClawRow(
+        icon = ImageVector.vectorResource(R.drawable.ic_symbol_difference),
+        title = nativeString("Uncommitted changes"),
+        detail = if (changes.count == 1) nativeString("1 file") else nativeString("\${count} files", changes.count),
+        onClick = actions.onOpenChanges,
+      )
+    }
+  }
+}
+
+@Composable
+private fun ChatInfoManagement(
+  state: ChatInfoState,
+  actions: ChatInfoActions,
+) {
+  if (!state.canManage || state.main) return
+  HorizontalDivider(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), color = ClawTheme.colors.border)
+  if (state.archived) {
+    ClawRow(icon = ImageVector.vectorResource(R.drawable.ic_symbol_unarchive), title = nativeString("Restore chat"), onClick = { actions.onSetArchived(false) })
+    return
+  }
+  ClawRow(
+    icon = ImageVector.vectorResource(R.drawable.ic_symbol_drive_file_move),
+    title = nativeString("Move to folder"),
+    value = state.folder ?: nativeString("No folder"),
+    onClick = actions.onMove,
+  )
+  ClawRow(icon = ImageVector.vectorResource(R.drawable.ic_symbol_archive), title = nativeString("Archive"), onClick = { actions.onSetArchived(true) })
+}
+
+internal fun chatInfoContextDetail(usage: ChatContextUsage?): String? {
+  val used = usage?.totalTokens?.takeIf { it >= 0 } ?: return null
+  val approximate = if (usage.totalTokensFresh == false) "~" else ""
+  val total = approximate + formatCompactTokenCount(used).uppercase()
+  val limit = usage.contextTokens?.takeIf { it > 0 } ?: return nativeString("\${tokens} tokens", total)
+  return nativeString("\${used} of \${limit} tokens", total, formatCompactTokenCount(limit).uppercase())
+}
+
+/** Usage can pass the limit, so the number is not capped. Without a limit there is no percentage to show. */
+internal fun chatInfoContextPercent(usage: ChatContextUsage?): String? {
+  val used = usage?.totalTokens?.takeIf { it >= 0 } ?: return null
+  val limit = usage.contextTokens?.takeIf { it > 0 } ?: return null
+  val approximate = if (usage.totalTokensFresh == false) "~" else ""
+  return approximate + (used * 100.0 / limit).roundToInt() + "%"
+}
+
+@Composable
+private fun ChatInfoContextSheet(
+  viewModel: MainViewModel,
+  usage: ChatContextUsage,
+  onDismiss: () -> Unit,
+) {
+  val messages by viewModel.chatMessages.collectAsState()
+  ClawSheet(title = nativeString("Context"), onDismissRequest = onDismiss) {
+    Box(Modifier.heightIn(max = 480.dp)) { ChatContextPopoverContent(usage, messages) }
+  }
+}

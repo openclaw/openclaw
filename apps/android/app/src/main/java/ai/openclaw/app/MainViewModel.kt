@@ -1952,6 +1952,17 @@ class MainViewModel internal constructor(
     fromLastCompleted: Boolean = false,
   ): String? = ensureRuntime().chat.forkSession(parentKey, ownerAgentId, fromLastCompleted)
 
+  /** Adds quoted text after the draft of [owner] while that chat is still open. */
+  internal fun addChatReference(
+    owner: ChatComposerOwner,
+    reference: String,
+  ): Boolean {
+    if (!isCurrentChatComposerOwner(owner)) return false
+    val draft = chatComposerState.textDrafts[owner]
+    chatComposerState.textDrafts[owner] = draft + (if (draft.isEmpty() || draft.endsWith("\n")) "" else "\n") + reference
+    return true
+  }
+
   internal fun rewindChatAtEntry(
     entryId: String,
     owner: ChatComposerOwner,
