@@ -39,6 +39,7 @@ internal enum class SettingsRoute(
   Notifications(nativeText("Notifications"), ClawIcons.Notifications, SettingsCategory.Phone),
   PhoneCapabilities(nativeText("Phone permissions"), ClawIcons.Permissions, SettingsCategory.Phone),
   Gateway(nativeText("Gateway"), ClawIcons.Gateway, SettingsCategory.OpenClaw),
+  GatewayConnection(nativeText("Connection"), ClawIcons.Gateway, SettingsCategory.OpenClaw),
   GatewayAccess(nativeText("Gateway access"), ClawIcons.Gateway, SettingsCategory.OpenClaw),
   Security(nativeText("Security"), ClawIcons.Permissions, SettingsCategory.OpenClaw),
   Appearance(nativeText("Appearance"), ClawIcons.Appearance, SettingsCategory.Phone),
