@@ -269,13 +269,9 @@ it(
                 30_000,
                 { expectedProfileId: owner.profileId },
               );
-              expect(
-                await owner.client.request(
-                  "agent.wait",
-                  { runId: started.runId, timeoutMs: 60_000 },
-                  65_000,
-                ),
-              ).toMatchObject({ status: "ok" });
+              expect(await owner.client.waitForRun(started.runId, 60_000)).toMatchObject({
+                status: "ok",
+              });
               const history = await owner.client.request<{ messages: unknown[] }>("chat.history", {
                 sessionKey: key,
                 limit: 50,

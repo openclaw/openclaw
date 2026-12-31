@@ -7,18 +7,14 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { listAgentIds } from "../../../agents/agent-scope.js";
 import { scanDoctorSessionEntriesTolerant } from "../../../config/sessions/session-accessor.js";
 import { prepareSqliteTargetFromSessionStorePath } from "../../../config/sessions/session-sqlite-target.js";
-import {
-  resolveAllAgentSessionStoreTargetsSync,
-  resolveConfiguredAgentDatabaseTargets,
-} from "../../../config/sessions/targets.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { prepareArtifactPreservingSqliteRead } from "../../../infra/sqlite-snapshot-source.js";
-import { createRetainedAgentDatabaseMatcher } from "../../../state/agent-deletion-discovery.js";
 import { isArtifactPreservingStateRead } from "../../../state/artifact-preserving-state-reads.js";
 import { getActiveOpenClawStateDatabaseReadSnapshotAsync } from "../../../state/openclaw-state-db-readonly.js";
 import { readCronStoreSelectionForDoctor } from "../cron/default-store-selection.js";
 import { loadLegacyCronRepairState } from "../cron/legacy-repair.js";
 import { createDoctorModelRefResolver } from "./model-reference-resolver.js";
+import { resolveDoctorModelSessionTargets } from "./model-session-targets.js";
 type DoctorModelReference = {
   path: string;
   modelRef: string;
@@ -74,13 +70,7 @@ export async function inspectDoctorModelReferences(params: {
     );
   }
   try {
-    const retained = createRetainedAgentDatabaseMatcher(env, () =>
-      resolveConfiguredAgentDatabaseTargets(params.cfg, { env }),
-    );
-    for (const target of resolveAllAgentSessionStoreTargetsSync(params.cfg, { env })) {
-      if (retained(target.storePath, target.agentId)) {
-        continue;
-      }
+    for (const target of resolveDoctorModelSessionTargets(params.cfg, env)) {
       if (isArtifactPreservingStateRead("agent")) {
         const sqlite = await prepareSqliteTargetFromSessionStorePath(target.storePath, {
           agentId: target.agentId,

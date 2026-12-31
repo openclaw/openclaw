@@ -518,7 +518,7 @@ describe("sessions.dispatch device targets", () => {
         });
         if (!afterAllocation) {
           const provision = vi.mocked(second.environments.createWithRequest).mock.calls[0]?.[0];
-          expect(provision?.idempotencyKey).toBe("session-dispatch:session-1:3");
+          expect(provision?.idempotencyKey).toMatch(/^session-dispatch:session-1:\d+:3$/u);
           expect(second.ready.environmentId).toBe(
             deriveEnvironmentIntent(provision?.idempotencyKey ?? "missing").environmentId,
           );

@@ -104,6 +104,10 @@ function hasReducedOperatorToken(device: PairedDevice | undefined): boolean {
   );
 }
 
+function hasProxyBoundOperatorToken(device: PairedDevice | undefined): boolean {
+  return device?.tokens?.[OPERATOR_ROLE]?.person?.authPolicy.authMethod === "trusted-proxy";
+}
+
 function tokenDigest(token: string): string {
   return createHash("sha256").update(token).digest("hex");
 }
@@ -288,8 +292,12 @@ export function decideBrowserPairRequestInWorker(
     return { ...describeRequest(row, "rejected"), superseded: [] };
   }
   const state = loadDevicePairingStateForMutation(input.nowMs);
-  if (hasReducedOperatorToken(state.pairedByDeviceId[row.device_id])) {
+  const paired = state.pairedByDeviceId[row.device_id];
+  if (hasReducedOperatorToken(paired)) {
     return { status: "reduced" as const, deviceId: row.device_id };
+  }
+  if (hasProxyBoundOperatorToken(paired)) {
+    return { status: "proxy-bound" as const, deviceId: row.device_id };
   }
   const superseded = Object.values(state.pendingById)
     .filter((pending) => pending.deviceId === row.device_id)

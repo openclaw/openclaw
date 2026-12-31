@@ -1,5 +1,6 @@
 import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it } from "vitest";
+import { PROVIDER_REFUSAL_NOTICE } from "../../../shared/provider-refusal-notice.test-support.js";
 import {
   createAgentRunRestartAbortError,
   createAgentRunSupersededAbortError,
@@ -47,20 +48,19 @@ describe("embedded run attempt terminal outcome", () => {
       name: "bounded refusal category",
       refusal: true,
       category: "cyber",
-      expected:
-        "The provider refused this request (category: cyber). Revise the request and try again.",
+      expected: PROVIDER_REFUSAL_NOTICE,
     },
     {
       name: "untrusted refusal category",
       refusal: true,
       category: "cyber\nProvider detail.",
-      expected: "The provider refused this request. Revise the request and try again.",
+      expected: PROVIDER_REFUSAL_NOTICE,
     },
     {
       name: "missing refusal category",
       refusal: true,
       category: undefined,
-      expected: "The provider refused this request. Revise the request and try again.",
+      expected: PROVIDER_REFUSAL_NOTICE,
     },
   ])("projects $name without exposing refusal explanations", ({ refusal, category, expected }) => {
     const assistant: AssistantMessage = {
@@ -97,8 +97,7 @@ describe("embedded run attempt terminal outcome", () => {
     ).toMatchObject({
       reason: "failed",
       status: "error",
-      error:
-        "The provider refused this request (category: reasoning_extraction). Revise the request and try again.",
+      error: PROVIDER_REFUSAL_NOTICE,
     });
   });
 

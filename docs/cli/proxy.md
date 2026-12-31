@@ -19,7 +19,7 @@ openclaw proxy coverage [--json]
 openclaw proxy sessions [--limit <count>] [--json]
 openclaw proxy query --preset <name> [--session <id>] [--json]
 openclaw proxy blob --id <blobId>
-openclaw proxy purge
+openclaw proxy purge [--json]
 ```
 
 ## Validate
@@ -72,7 +72,7 @@ Captures contain your traffic. Values from sensitive request headers are masked,
 Query presets: `double-sends`, `retry-storms`, `cache-busting`, `ws-duplicate-frames`, `missing-ack`, and
 `error-bursts`.
 
-`coverage`, `sessions`, and `query` print JSON by default. With `--json`, `sessions` and `query` put their rows
+`coverage`, `sessions`, `query`, and `purge` print JSON by default. With `--json`, `sessions` and `query` put their rows
 under `sessions` and `rows`.
 
 When OpenClaw's managed proxy is active, the debug proxy does not connect directly to destinations. Set

@@ -14,7 +14,7 @@ The official Android app is available on [Google Play](https://play.google.com/s
 
 ## Support snapshot
 
-The app is a companion node. It needs a running Gateway on macOS, Linux, or Windows (WSL2). Start with [Getting Started](/start/getting-started) for the Gateway, then connect the phone below.
+The app requires a Gateway on macOS, Linux, or Windows (WSL2). Follow [Getting Started](/start/getting-started), then connect below.
 
 ## Install outside Google Play
 
@@ -121,7 +121,7 @@ See [QR URL selection](/cli/qr#gateway-url-resolution) for `--url`, `--remote` a
 
 `wss://` setup defaults to full operator access; non-loopback `ws://` is limited. Check **Settings → Gateway**. Use **Limited access** or `openclaw qr --limited` to restrict access. To upgrade, scan a full-access `wss://` code.
 
-The app shows a persistent notification and reconnects on launch. **Settings → Gateway → Reconnect** retries; **Disconnect** preserves pairing. Authentication and pairing failures pause retries.
+The app reconnects on launch with a persistent notification. Visible chat retries wait up to eight seconds; background and other Gateways wait longer. Slow attempts can take longer. **Settings → Gateway → Reconnect** retries; **Disconnect** preserves pairing. Authentication and pairing failures pause retries.
 
 ### 4. Approve pairing (CLI)
 
@@ -155,7 +155,7 @@ openclaw gateway call node.list --params "{}"
 
 ## Chat
 
-Open **Home** from the sidebar's **Pages** menu, or select a session in the sidebar. The sidebar defaults to **Home → Threads → Skills → Overview**; use the pencil beside **Pages** to open or pin Agents, Automations, Usage, Skills, Skill Workshop, Terminal, or Desktop.
+**Home** opens the selected agent's main chat. **Overview → Chat** resumes your current chat. The sidebar defaults to **Home → Threads → Skills → Overview**; use the pencil beside **Pages** to open or pin Agents, Automations, Usage, Skills, Skill Workshop, Terminal, or Desktop.
 
 - **Send**: `chat.send`. While the agent is working you can send more text; the Gateway applies the [queue mode](/concepts/queue). An active run with no draft shows Stop.
 - **Offline queue**: every send is saved to a per-Gateway outbox first and delivered in order on reconnect. The queue holds 50 messages and 48 MB of attachments per Gateway; unsent rows expire after 48 hours. Uncertain outcomes show **Retry** and **Delete** instead of resending automatically. **Delete** does not undo a message the Gateway already accepted.
@@ -170,7 +170,7 @@ Open **Home** from the sidebar's **Pages** menu, or select a session in the side
 
 ### Attachments and dictation
 
-Tap the composer microphone to dictate; only the final transcript is added to the draft. Long-press it for **Record voice note**. Photos and files can come from **+** (Camera, Gallery, Files, Location) or the Android Sharesheet.
+Tap the microphone to dictate. Switching apps stops dictation and keeps the preview in your draft. Long-press for **Record voice note**. Attach files via **+** (Camera, Gallery, Files, Location) or the Android Sharesheet.
 
 | Limit               | Value                                                                  |
 | ------------------- | ---------------------------------------------------------------------- |
@@ -194,7 +194,7 @@ This uses the Gateway's Browser panel and `operator.admin` browser permission. T
 
 ### Sessions
 
-- Cron and system-created sessions are hidden from ordinary lists. Open **Threads → Automations** to find them.
+- **Threads → Automations** lists cron and system-created sessions, except the main chat, which stays in **Recent**. Active Memory helpers stay out of ordinary lists and Overview, even after interrupted recall; explicit searches still find them.
 - Long-press a thread and choose **Snooze**: **In 1 hour**, **In 3 hours**, **This evening** (18:00 local, when more than one hour away), **Tomorrow** (09:00 local), or **Next week** (next Monday at 09:00 local, omitted on Sundays). **Wake session** brings one back early; a real inbound message or completed run also wakes it. Snooze never stops runs, messages, or automations. Archived and protected sessions cannot be snoozed.
 - The sidebar marks sessions waiting for an answer or approval.
 
@@ -243,8 +243,8 @@ Chat shows pending Gateway questions as native cards for operator connections wi
 
 The Wear OS companion uses the paired phone's Gateway connection; the watch never stores Gateway credentials. It can select agents and sessions, read transcripts, send text or dictated replies, stop a run, start realtime Talk, and connect or disconnect the phone's Gateway. It also offers reply notifications and optional spoken replies. Update both apps for the full feature set.
 
-- Messages stay with the chat where you started them. If that Gateway is unavailable, the text stays as a draft.
-- **Reply not sent** or an unconfirmed message offers **Send again**. The first copy may still arrive, so check the chat first. If the chat confirms a failure, edit the draft and tap **Send**.
+- Messages stay with the chat where you started them. If your phone or that Gateway is unavailable, the text stays as a draft.
+- **Reply not sent** and unconfirmed replies offer **Send again**. Check the chat first; the original may still arrive. Opening an unconfirmed reply keeps its notification. After a confirmed failure, edit the draft and tap **Send**.
 - If a reply still shows as running after it ended elsewhere, refresh the chat.
 
 ## Assistant entrypoints

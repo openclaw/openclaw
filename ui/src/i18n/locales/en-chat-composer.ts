@@ -11,6 +11,9 @@ const catalog = {
       textOnlySuggestions: "Suggestions are text only.",
       composerInput: "Chat composer",
       workspaceRemoved: "This conversation’s workspace was removed.",
+      workspaceRestoring: "Restoring workspace…",
+      workspaceUnavailableDetail:
+        "OpenClaw can’t restore this conversation’s workspace automatically. Ask an administrator to recover the original workspace, or start a new conversation.",
       predictionHint: "Tab to complete",
       predictionAvailable:
         "Suggested message: {text}. Press Tab to use it, or Escape to dismiss. It won’t be sent automatically.",
@@ -40,7 +43,6 @@ const catalog = {
       emojiSuggestions: "Emoji suggestions",
       placeholder: "Message {name}",
       emptyHint: "Type a message first.",
-      preparingModel: "Preparing model",
       responding: "{name} is responding",
       sendingMessage: "Sending message",
       working: "{name} is working",
@@ -106,6 +108,8 @@ const catalog = {
         quotaAccountUnknown: "Quota account unknown",
         openUsage: "Open usage dashboard",
         resets: "Resets {time}",
+        runsOut: "Runs out ~{time}",
+        runsOutHint: "Runs out around {time} at this pace. Resets {reset}.",
         usageCredits: "Usage credits",
         budgetValue: "{used} of {limit}",
         limitFiveHour: "5-hour",
@@ -164,6 +168,7 @@ const catalog = {
       splitTalkProvidersUnavailable: "Talk needs a transcription provider and a speech provider.",
       splitTalkSpeechUnavailable: "No speech provider is configured.",
       dictationProviderUnavailableShort: "No transcription provider is configured.",
+      dictationDeferred: "Dictation isn’t available in external sessions.",
       talkCapabilityChecking: "Checking provider availability…",
       talkCapabilityUnknown: "Couldn’t check provider availability. Try again.",
       configureCapability: "Configure",
@@ -222,6 +227,9 @@ const catalog = {
         "The saved destination doesn’t match this queued message. Nothing was sent. Review or discard it.",
       recordingDestinationUnknown:
         "Chat couldn’t verify this recording’s destination. Choose Play to listen or Retry to send it here.",
+      savedRecording: "Saved on this device",
+      sendRecording: "Send",
+      recordingStorageFull: "This recording is only in this tab. Download it before leaving.",
       editSourceChanged:
         "The queued message changed. Your edit is still here. Copy it, cancel editing, then review the queue and try again.",
       editStorageFailed:
@@ -248,7 +256,8 @@ const catalog = {
       cancelEdit: "Cancel editing and keep the queued message",
       states: {
         followup: "Queued",
-        applyingSettings: "Applying session settings",
+        waitingForAutomation: "Waiting for automation to finish",
+        waitingForBackground: "Waiting for background work to finish",
         blockedByReview:
           "Queue paused. Review or discard the earlier held message in the conversation.",
         pausedByStop: "Queue paused",
@@ -289,6 +298,7 @@ const catalog = {
     },
     permissions: {},
     voice: {
+      remoteEnded: "The remote Talk session ended.",
       asking: "Asking the agent…",
       replyFailed: "The voice reply was interrupted. Start Talk again to retry.",
       replyTimedOut: "Talk stopped waiting for the reply. Check Chat for a response.",

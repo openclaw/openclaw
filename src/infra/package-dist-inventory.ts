@@ -381,9 +381,10 @@ export async function collectPackageDistContentInventoryErrors(
   if (expected === null) {
     return [];
   }
+  const actual = await collectPackageDistContentInventory(packageRoot);
   return comparePackageDistContentInventory(
     expected,
-    await collectPackageDistContentInventory(packageRoot),
+    actual.filter((entry) => path.basename(entry.path) !== ".DS_Store"),
     warnings,
   );
 }

@@ -69,7 +69,12 @@ The plugin boundary keeps MCP SDK v1 result shapes for one stable release: the f
 
 This affects `SessionMcpRuntime.callTool`, `listTools`, `listResourceTemplates`, and `getPrompt` from `openclaw/plugin-sdk/agent-harness-runtime`, its `prepareHarnessNativeMcpAppPreview.toolResult` input, and the runtime accepted by `openclaw/plugin-sdk/codex-mcp-projection`. Keep the v1 types in these adapters during the window. Plugins that only register tools or MCP connection resolvers need no new dependency.
 
-A result that v1 cannot represent throws an error with `code: "MCP_SDK_RESULT_UNREPRESENTABLE"` and the MCP method name. Examples are non-object `structuredContent`, output schemas without `type: "object"`, non-object `properties` or non-string-array `required` in an output schema, and scalar or null values in schema `properties`.
+Results from MCP servers are fitted to the v1 types where that keeps what the server said:
+
+- **Fields that MCP does not define** inside a content block, its `annotations`, a tool, a resource template, or a prompt message are dropped. Put custom data in `_meta` or `structuredContent` to keep it.
+- **`structuredContent` that is not an object**, such as a list, is delivered as JSON in a text block. If a text block already has the same JSON, nothing is added.
+
+A result that still does not fit throws an error with `code: "MCP_SDK_RESULT_UNREPRESENTABLE"` and the MCP method name. Examples are output schemas without `type: "object"`, non-object `properties` or non-string-array `required` in an output schema, and scalar or null values in schema `properties`.
 
 When v2 types ship, import result and client types from `@modelcontextprotocol/client`, schema validators from `@modelcontextprotocol/core`, and the AJV adapter from `@modelcontextprotocol/client/validators/ajv`. Treat `structuredContent` as `unknown` and narrow it first:
 

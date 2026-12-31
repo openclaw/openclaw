@@ -64,6 +64,7 @@ data class ChatMessage(
   /** Display phase supplied by the Gateway, including signed text blocks. */
   val phase: String? = null,
   val isError: Boolean = false,
+  val interrupted: Boolean = false,
   /** Derived from current history; not retained by the offline transcript cache. */
   val sourceTools: List<ChatSourceTool> = emptyList(),
   @kotlinx.serialization.Transient val activity: List<ChatAgentActivity>? = null,
@@ -538,6 +539,7 @@ data class ChatSessionEntry(
     inputTokens != null || outputTokens != null || estimatedCostUsd != null,
   val hasRunMetadata: Boolean =
     status != null || startedAt != null || endedAt != null || runtimeMs != null || outputTokens != null,
+  internal val snapshotAtMs: Long? = null,
 ) {
   val localSnoozeWakeMs: Long? get() = snoozedUntil?.let { it + snoozeClockOffsetMs }
 

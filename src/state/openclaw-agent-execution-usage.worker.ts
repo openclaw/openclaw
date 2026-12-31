@@ -13,13 +13,28 @@ export async function loadUsageCacheOperations() {
     { withSqliteDatabaseWriteScope },
     { writeSessionCostUsageQuartersInDatabase },
     { readSessionUsageIndexInputs },
+    { claimMovedSessionUsageSourcesInDatabase, readMovedSessionUsageSourcesInDatabase },
   ] = await Promise.all([
     import("../infra/session-cost-usage-cache.kernel.js"),
     import("../infra/sqlite-database-admission.js"),
     import("../infra/session-cost-usage-quarters.worker.js"),
     import("./openclaw-agent-session-usage-schema.js"),
+    import("../infra/session-cost-usage-partitions.worker.js"),
   ]);
   return {
+    "usageCache.claimMoved": (
+      input: Parameters<typeof claimMovedSessionUsageSourcesInDatabase>[1],
+      { writeTransaction, admit, open },
+    ) => {
+      if (readMovedSessionUsageSourcesInDatabase(open().db, input).length === 0) {
+        return false;
+      }
+      return writeTransaction("session-cost-usage.moved.claim", "Usage cache", ({ db }) => {
+        claimMovedSessionUsageSourcesInDatabase(db, input);
+        admit("commit");
+        return true;
+      });
+    },
     "usageCache.retireLegacy": (_input: undefined, { writeTransaction, admit }) =>
       writeTransaction("session-cost-usage.legacy.retire", "Usage cache", ({ db }) => {
         retireLegacySessionCostUsageCacheInDatabase(db);

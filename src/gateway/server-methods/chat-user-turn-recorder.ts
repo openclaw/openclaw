@@ -183,7 +183,6 @@ export function createGatewayChatUserTurnController(params: {
         sessionKey: session.sessionKey,
         sessionEntry: session.entry,
         storePath: session.storePath,
-        userSenderLabel: request.clientInfo?.displayName,
         warn: params.warn,
       })
     : undefined;
@@ -268,6 +267,10 @@ export function createGatewayChatUserTurnController(params: {
       return {
         sessionId,
         expectedSessionId: sessionId,
+        ...(request.targetPrecondition &&
+        request.normalizedAttachments.some((attachment) => attachment.type === "native-audio")
+          ? { recordingLeaf: session.expectedLeafEntryId }
+          : {}),
         initialSessionEntry: admission.initialSessionEntry,
         sessionKey: target.storeKey,
         sessionEntry: undefined,
@@ -442,7 +445,11 @@ export function createGatewayChatUserTurnController(params: {
         }
       : {}),
   });
-  bindUserTurnInputActor(recorder, { phase: "acceptInput", acquire: admission.acquireInputActor });
+  bindUserTurnInputActor(recorder, {
+    phase: "acceptInput",
+    acquire: admission.acquireInputActor,
+    restoreSignal: admission.activeRunAbort.controller.signal,
+  });
   if (deferTranscript) {
     bindDeferredUserTurnAdmission(recorder);
   }
@@ -477,7 +484,7 @@ export function createGatewayChatUserTurnController(params: {
       if (submittedInput) {
         return submittedInput.promise.then(() => committedInput.promise);
       }
-      if (requiresRuntimeApproval) {
+      if (requiresRuntimeApproval || recordingRevision) {
         return committedInput.promise;
       }
       const anchor = recorder.getAdmissionReceipt();

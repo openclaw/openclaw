@@ -329,7 +329,12 @@ export function registerStatusHealthSessionsCommands(program: Command) {
       "Retire stale direct-DM session rows that no longer match session.dmScope=main",
       false,
     )
-    .option("--active-key <key>", "Protect this session key from budget-eviction")
+    .option("--active-key <key>", "Protect this session key from budget-eviction", (key) => {
+      if (!key.trim()) {
+        throwExpectedCliError("--active-key must not be blank");
+      }
+      return key;
+    })
     .option("--json", "Output JSON", false)
     .addHelpText(
       "after",
@@ -478,6 +483,62 @@ export function registerStatusHealthSessionsCommands(program: Command) {
               catalogId,
               threadId,
               agent: opts.agent ?? parentOpts?.agent,
+              json: Boolean(opts.json || parentOpts?.json),
+            },
+            defaultRuntime,
+          );
+        });
+      },
+    );
+
+  addSessionsGatewayOptions(sessionsCmd.command("force-kill <key>"))
+    .description(
+      "Emergency: tell a stuck session, its subagents and its commands to stop without waiting, and drop its queued messages",
+    )
+    .addHelpText(
+      "after",
+      () =>
+        `\n${theme.heading("Examples:")}\n${formatHelpExamples([
+          [
+            'openclaw sessions force-kill "agent:main:main"',
+            "Tell a stuck session's work to stop when Stop takes too long.",
+          ],
+        ])}\n\n${theme.muted(
+          "Use Stop first. Force-kill requires operator.admin. If storage stalls, pass the full key (agent:<id>:<name>). Force-kill uses the running turn to find the session and drops its queued messages. Saved history stays readable. Use Stop for turns waiting to resume after a restart or external subagents with no running parent turn. If the session stays stuck, restart the Gateway.",
+        )}`,
+    )
+    .addHelpText("after", () => formatDocsHelp("/cli/sessions#force-kill"))
+    .action(
+      async (
+        key: string,
+        opts: {
+          agent?: string;
+          timeout?: string;
+          url?: string;
+          token?: string;
+          password?: string;
+          json?: boolean;
+        },
+        command: Command,
+      ) => {
+        const parentOpts = command.parent?.opts<SessionsListCliOptions>();
+        rejectUnsupportedSessionsParentOptions(
+          "force-kill",
+          parentOpts,
+          ["store", "allAgents", "active", "limit", "statusOnly", "verbose"],
+          "the gateway resolves the target session from <key> and --agent",
+        );
+        await runCommandWithRuntime(defaultRuntime, async () => {
+          const { sessionsForceKillCommand } =
+            await import("../../commands/sessions-force-kill.js");
+          await sessionsForceKillCommand(
+            {
+              key,
+              agent: opts.agent ?? parentOpts?.agent,
+              timeout: opts.timeout,
+              url: opts.url,
+              token: opts.token,
+              password: opts.password,
               json: Boolean(opts.json || parentOpts?.json),
             },
             defaultRuntime,

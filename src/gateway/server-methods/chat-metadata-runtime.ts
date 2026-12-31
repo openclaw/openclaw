@@ -20,7 +20,10 @@ import {
 import { createDeferredCore, type Deferred } from "../../shared/deferred.js";
 import { assertAgentDatabaseReadAdmitted } from "../../state/agent-database-admission.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
-import { listUserProfileAuthLinksAsync } from "../../state/user-model-accounts.js";
+import {
+  listUserProfileAuthLinksAsync,
+  readUserProfileAuthLinksAsync,
+} from "../../state/user-model-accounts.js";
 import { prepareChatAccountSelection } from "./chat-account-selection.js";
 import type {
   ChatMetadataReadParams,
@@ -56,9 +59,10 @@ import type {
   ChatStartupProjectionReadParams,
   ChatStartupProjectionResult,
 } from "./chat-startup-projection-contract.js";
-import type {
-  GatewayModelCatalogContext,
-  PreparedModelsListRequest,
+import {
+  type GatewayModelCatalogContext,
+  type PreparedModelsListRequest,
+  usesRequesterModelDefaults,
 } from "./models-list-context.js";
 
 type PreparedAgentMetadata = PreparedChatMetadataProjection["agent"];
@@ -423,12 +427,13 @@ export function createGatewayChatMetadataRuntime(params: {
     if (!published) {
       return undefined;
     }
-    if (
-      request.requesterProfileId &&
-      request.params.view !== "provider-config" &&
-      (await listUserProfileAuthLinksAsync(request.requesterProfileId)).length > 0
-    ) {
-      return undefined;
+    const { requesterProfileId } = request;
+    if (requesterProfileId && usesRequesterModelDefaults(request)) {
+      const { links, isCurrent } = await readUserProfileAuthLinksAsync(requesterProfileId);
+      if (!isCurrent() || links.length > 0) {
+        return undefined;
+      }
+      request.bindAccountLinks?.(isCurrent);
     }
     assertAgentDatabaseReadAdmitted(request.agentId);
     return retainPublishedModelsList(published.result, published.source, {
@@ -567,6 +572,7 @@ export function createGatewayChatMetadataRuntime(params: {
       );
       const readAccountSelection = await withCurrentReadAuthority(authority, () =>
         prepareChatAccountSelection({
+          cfg: params.getConfig(),
           authStore: agent.authStore,
           sessionEntry,
           requesterProfileId: draft?.owner ?? readParams.requesterProfileId,

@@ -102,6 +102,26 @@ Set the default model in `~/.openclaw/openclaw.json`:
 
 You do not need a `models.providers` entry or an API key for ADC.
 
+### Audio transcription
+
+Vertex AI is never picked automatically for audio. Add an entry with the `audio`
+capability to use it:
+
+```json5
+{
+  tools: {
+    media: {
+      models: [{ provider: "google-vertex", model: "gemini-2.5-flash", capabilities: ["audio"] }],
+    },
+  },
+}
+```
+
+Without `capabilities`, a `google-vertex` entry is used for images only. Audio uses
+the same credentials as chat: a selected API key is sent as `x-goog-api-key`,
+otherwise ADC is used. Without a recognized ADC file, store the marker described
+above, including when a proxy adds its own authentication.
+
 ### Environment variables
 
 | Variable                         | Purpose                                                                                                                                                        |

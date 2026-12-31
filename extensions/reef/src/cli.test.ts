@@ -1,4 +1,5 @@
 import { Command } from "commander";
+import * as stateOwner from "openclaw/plugin-sdk/cli-state-owner";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { registerReefCli } from "./cli.js";
 
@@ -25,6 +26,17 @@ function register(args: string[]) {
   registerReefCli({ program });
   return program.parseAsync(["reef", "register", "--email", "invalid", ...args], { from: "user" });
 }
+
+it("does not submit a friend request locally when the running Gateway refuses it", async () => {
+  vi.spyOn(stateOwner, "runWithLocalStateOwner").mockRejectedValueOnce(new Error("owner refused"));
+  const program = new Command().exitOverride();
+  registerReefCli({ program });
+  await expect(
+    program.parseAsync(["reef", "friend", "request", "@leo", "--code", "invite", "--json"], {
+      from: "user",
+    }),
+  ).rejects.toThrow("owner refused");
+});
 
 it("leaves JSON failures to the root CLI renderer without writing a second document", async () => {
   await expect(register(["--json"])).rejects.toThrow("A valid --email is required.");

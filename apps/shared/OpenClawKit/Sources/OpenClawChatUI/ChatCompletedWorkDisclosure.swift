@@ -1,7 +1,21 @@
 import SwiftUI
 
+#if os(iOS)
+extension ChatTranscriptRow.CompletedWork {
+    /// What the open disclosure lists, under the same display options as the transcript.
+    func disclosureRows(options: OpenClawChatDisplayOptions) -> [ChatTranscriptRow] {
+        let parts = self.messages.flatMap(\.workPresentationParts).map(ChatTranscriptRow.message)
+        return ChatTranscriptRow.coalescingActivityRuns(
+            ChatTranscriptRow.hidingProgressUpdates(in: parts, options: options))
+    }
+}
+#endif
+
 struct ChatCompletedWorkDisclosure<Content: View>: View {
     let work: ChatTranscriptRow.CompletedWork
+    #if os(iOS)
+    let displayOptions: OpenClawChatDisplayOptions
+    #endif
     @ViewBuilder let messageContent: (OpenClawChatMessage) -> Content
     // periphery:ignore - Read and written through $isExpanded; Xcode 27 omits the projected-binding reference.
     @State private var isExpanded = false
@@ -10,8 +24,7 @@ struct ChatCompletedWorkDisclosure<Content: View>: View {
         DisclosureGroup(isExpanded: self.$isExpanded) {
             VStack(alignment: .leading, spacing: 12) {
                 #if os(iOS)
-                let parts = self.work.messages.flatMap(\.workPresentationParts).map(ChatTranscriptRow.message)
-                ForEach(ChatTranscriptRow.coalescingActivityRuns(parts)) { row in
+                ForEach(self.work.disclosureRows(options: self.displayOptions)) { row in
                     switch row {
                     case let .message(message):
                         self.messageContent(message)
@@ -32,7 +45,7 @@ struct ChatCompletedWorkDisclosure<Content: View>: View {
         } label: {
             Text(ChatCompletedWorkSummary.label(work: self.work))
                 #if os(iOS)
-                    .font(OpenClawChatTypography.callout)
+                    .font(OpenClawChatTypography.transcriptWork)
                 #else
                     .font(OpenClawChatTypography.caption)
                     .fixedSize(horizontal: false, vertical: true)
@@ -54,19 +67,19 @@ struct ChatCompletedWorkDisclosure<Content: View>: View {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(group.messages, id: \.presentationID, content: self.messageContent)
             }
-            .padding(.leading, commands ? 32 : 0)
+            .padding(.leading, commands ? 24 : 0)
             .overlay(alignment: .leading) {
                 if commands {
                     Rectangle().fill(Color(uiColor: .separator))
                         .frame(width: 1.5)
-                        .padding(.leading, 10)
+                        .padding(.leading, 7)
                         .padding(.vertical, 8)
                         .accessibilityHidden(true)
                 }
             }
         } label: {
             Text(verbatim: ChatCompletedWorkSummary.headline(items))
-                .font(OpenClawChatTypography.callout)
+                .font(OpenClawChatTypography.transcriptWork)
         }
         .disclosureGroupStyle(ChatInlineDisclosureStyle(header: .activity))
     }
