@@ -71,11 +71,10 @@ declarations, and follow imported dependencies. Every existing lint target and
 rule still runs, including source CommonJS test preloads. The CLI `--tsconfig`
 option controls import resolution; it does not replace these discovery projects.
 
-Current CI core-test rows combine their paired stripes into one queue of fresh
-compiler processes, with the same two-child limit. Each independent graph runs
-in incremental project mode: solution-build mode can miss an added root whose
-timestamp predates restored build information. Frozen targets keep their
-original stripe invocations. Per-graph elapsed times appear in the job log.
+Each core type job runs up to two compiler processes. See [type-check jobs by target](runners.md#type-check-jobs-by-target)
+for the full and paired layouts. Each graph uses incremental project mode because
+solution-build mode can miss an added root whose timestamp predates restored
+build information. The job log shows elapsed time per graph.
 
 CI type jobs start without restored compiler state. Updating older build information
 can require declaration-signature computation and dependency invalidation that a
@@ -83,8 +82,7 @@ fresh check avoids. A same-checkout six-graph comparison with one-hour-old state
 took 295.27 seconds versus 157.81 seconds cold; both runs checked every graph.
 CI therefore does not publish or restore `.artifacts/tsgo-cache`, including in the
 changed-graph queue. Local commands retain incremental state for repeated checks
-in the same checkout. Compiler selection, graph membership, concurrency, and
-frozen-target commands remain unchanged.
+in the same checkout.
 
 Oxlint keeps `eslint/no-redeclare` enabled for JavaScript. For `.ts`, `.tsx`,
 `.mts`, and `.cts`, `tsgo` owns declaration validity, including intentional
@@ -333,10 +331,13 @@ Changed snapshots retain both full analyses and historical-cache validation.
 Frozen targets without the aggregate command retain their original commands.
 
 For per-file count ratchets, `--prune` lowers existing allowances and removes
-entries that reach zero. Counts inherited from the base commit can pass the
-local comparison without becoming new allowances. CI still reports the excess
-against the saved limits. If the base commit predates the baseline, pruning
-initializes it only when the working tree also lacks the file.
+entries that reach zero. CI and local checks reject unused allowances and
+growth beyond the effective allowance. Where the checker counts the base
+commit, that count can cover inherited excess in both the source and a
+proposed baseline. Review any increase in a saved allowance even when CI
+passes. Pruning never absorbs inherited excess. If the base commit predates
+the baseline, pruning initializes it only when the working tree also lacks
+the file.
 
 `pnpm check:session-identity-ratchet` rejects growth in identity comparisons and
 pins outside the session-store owner. Direct `null`/`undefined` presence checks
@@ -352,14 +353,16 @@ behavior as model compat in the owning plugin instead. Its per-file allowlist
 may only shrink; after removing branches, run the checker with `--prune`.
 
 On pull requests to `main`, pushes to `main`, and scheduled runs on `main`,
-CI reports new and existing findings as warnings in the job summary. This
-applies to the per-file limits for assertions, session identity, provider
-branches, UI calls, docs and timeouts, as well as mock factories, SQLite
-inventory growth, config entry counts, environment names and updater size.
-Local checks, including staged checks and pruning, keep their usual enforcement.
-The pre-commit check warns about an existing config count mismatch when both
-the config hash and the budget file match `HEAD`. Local `pnpm config:docs:check`
-and release verification still reject that mismatch.
+each selected check also reports differences from the saved per-file limits
+in the CI job summary.
+Violations of the per-file limits still fail the job. CI also rejects growth
+in main-thread SQLite calls or any SQLite dialect group, new mock factory
+violations, expanded mock baselines and unused mock allowances.
+Environment name counts and config entry counts must match their saved budgets
+exactly, including when counts drop. The pre-commit config check enforces
+the same rule even when the hash and budget files match `HEAD`.
+The updater size check fails whenever production lines exceed the saved
+budget, even if the base already exceeds it.
 Missing inputs, invalid budgets, config hash drift, SQL portability errors
 and scanner failures still fail the job.
 
@@ -565,7 +568,7 @@ without downloading pnpm again. These archives do not replace the frozen-lockfil
 dependency install.
 
 With `install-bun: "true"`, `setup-node-env` can also reuse the original pinned
-Bun 1.4.4 ZIPs from `/opt/crabbox/toolchain-archives` on Linux glibc x64.
+Bun 1.5.0 ZIPs from `/opt/crabbox/toolchain-archives` on Linux glibc x64.
 It authenticates a private copy before extracting a fresh job-private `bun`
 and `bunx`, then publishes their directory after the Node PATH entry.
 The baseline archive is the default; the optimized x64 archive requires AVX
@@ -787,7 +790,7 @@ Crabbox path before treating a direct Blacksmith run as maintainer proof.
 
 For admission/queue handling, follow the canonical proof policy above.
 For explicitly selected AWS capacity, use the
-[direct-provider commands](https://github.com/openclaw/agent-skills/blob/main/skills/crabbox/references/providers-and-desktop.md#direct-aws).
+[AWS provider commands](https://github.com/openclaw/crabbox/blob/main/docs/providers/aws.md#commands).
 
 Under AWS pressure, avoid `class=beast` unless the task really needs 48xlarge-class CPU. A `beast` request starts at 192 vCPUs and is the easiest way to trip regional EC2 Spot or On-Demand Standard quota. The repo-owned `.crabbox.yaml` keeps `class: standard` for explicit AWS proof; on-demand market and `capacity.hints: true` retain AWS capacity diagnostics. Use `fast` for heavier broad checks, `large` only after standard/fast are not enough, and `beast` only for exceptional CPU-bound lanes such as full-suite or all-plugin Docker matrices, explicit release/blocker validation, or high-core performance profiling. Do not use `beast` for `pnpm check:changed`, focused tests, docs-only work, ordinary lint/typecheck, small E2E repros, or Blacksmith outage triage. Use `--market on-demand` for capacity diagnosis so Spot market churn is not mixed into the signal.
 

@@ -4,6 +4,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { WorkspaceFilesystemEvidence } from "../agents/workspace-state-guard.js";
 import type { SessionStoreReadCustody } from "../config/sessions/session-store-read-candidates.js";
+import type { TranscriptStorage } from "../config/sessions/transcript-storage-policy.js";
 import { SqliteWorkerOpenRefusedError } from "../infra/sqlite-worker-contract.js";
 import {
   assertExistingDatabaseIdentity,
@@ -35,6 +36,7 @@ export function readAgentDatabaseRequestPreparation(): {
   startupJournal: boolean;
   startupCancellation?: Int32Array<SharedArrayBuffer>;
   deletion?: AgentDeletionWorkerGuard;
+  transcriptStorage: TranscriptStorage;
 } {
   const attachment = takeSqliteWorkerOperationAdmissionAttachment();
   if (
@@ -52,6 +54,7 @@ export function readAgentDatabaseRequestPreparation(): {
       | readonly WorkspaceFilesystemEvidence[]
       | undefined,
     startupJournal: attachment.startupJournal,
+    transcriptStorage: attachment.transcriptStorage === "v2" ? "v2" : "v1",
     // SAFETY: The private host admission owns this Gateway-lifetime cancellation cell.
     startupCancellation: attachment.startupCancellation as
       | Int32Array<SharedArrayBuffer>

@@ -237,13 +237,14 @@ it("keeps cwd authority with the selected local or remote workspace owner", () =
 it("refuses a retired admitted run before creating or preparing its workspace", async () => {
   await withOpenClawTestState({ label: "retired-workspace" }, async (state) => {
     const workspaceDir = state.path("must-not-exist");
-    await expect(
+    const refusal = expect(
       resolveAttemptWorkspaceSandbox({
         ...runParams(workspaceDir, "retired"),
         config: { agents: { entries: { main: { workspace: workspaceDir } } } },
         admittedRunContext: { operationalRunInstance: { runId: "retired", instanceId: "retired" } },
       }),
-    ).rejects.toThrow("active admitted run");
+    ).rejects;
+    await refusal.toThrow("Sandbox preparation requires an active admitted run");
     await expect(fs.stat(workspaceDir)).rejects.toMatchObject({ code: "ENOENT" });
   });
 });

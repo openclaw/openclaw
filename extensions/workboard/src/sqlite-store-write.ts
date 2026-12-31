@@ -5,6 +5,7 @@ import {
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
+import { sessionKeyLookup } from "./session-key-lookup.js";
 import {
   jsonValue,
   type CARD_CHILD_TABLES,
@@ -134,6 +135,7 @@ export function insertCard(
     priority: () => card.priority,
     agent_id: () => bindNull(card.agentId),
     session_key: () => bindNull(card.sessionKey),
+    session_key_lookup: () => sessionKeyLookup(card.sessionKey),
     run_id: () => bindNull(card.runId),
     source_url: () => bindNull(card.sourceUrl),
     position: () => card.position,
@@ -148,6 +150,7 @@ export function insertCard(
     execution_status: () => bindNull(execution?.status),
     execution_model: () => bindNull(execution?.model),
     execution_session_key: () => bindNull(execution?.sessionKey),
+    execution_session_key_lookup: () => sessionKeyLookup(execution?.sessionKey),
     execution_run_id: () => bindNull(execution?.runId),
     execution_started_at: () => bindNull(execution?.startedAt),
     execution_updated_at: () => bindNull(execution?.updatedAt),
@@ -172,6 +175,7 @@ export function insertCard(
     from_status: (event) => bindNull(event.fromStatus),
     to_status: (event) => bindNull(event.toStatus),
     session_key: (event) => bindNull(event.sessionKey),
+    session_key_lookup: (event) => sessionKeyLookup(event.sessionKey),
     run_id: (event) => bindNull(event.runId),
   });
   insertChildren(db, "workboard_card_attempts", card.id, metadata?.attempts, {
@@ -184,6 +188,7 @@ export function insertCard(
     mode: (entry) => bindNull(entry.mode),
     model: (entry) => bindNull(entry.model),
     session_key: (entry) => bindNull(entry.sessionKey),
+    session_key_lookup: (entry) => sessionKeyLookup(entry.sessionKey),
     run_id: (entry) => bindNull(entry.runId),
     error: (entry) => bindNull(entry.error),
   });

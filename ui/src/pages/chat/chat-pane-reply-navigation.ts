@@ -22,7 +22,7 @@ export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
     { message?: unknown; status?: "missing" | "oversized" }
   >();
 
-  protected abstract loadOlderMessages(): Promise<boolean>;
+  protected abstract loadOlderMessagesForNavigation(): Promise<boolean>;
 
   private synchronizeReplyMessages(): void {
     const messages = this.state?.chatMessages;
@@ -95,8 +95,8 @@ export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
   }
 
   revealHistoryRetry(): void {
-    this.transcript.scrollToOffset(0, ({ scrollTop }) => {
-      this.transcriptScrollTop = scrollTop;
+    this.transcript.scrollToOffset(0, () => {
+      this.transcriptEndDistance = null;
     });
   }
 
@@ -128,7 +128,7 @@ export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
         () => import("./reveal-original-message.ts"),
       );
       await revealOriginalMessage(this, state, messageId, route, current, () =>
-        this.loadOlderMessages(),
+        this.loadOlderMessagesForNavigation(),
       );
     } finally {
       if (this.activeReplyNavigation === navigation) {

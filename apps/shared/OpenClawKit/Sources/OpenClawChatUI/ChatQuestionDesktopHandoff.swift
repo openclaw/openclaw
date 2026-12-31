@@ -51,8 +51,28 @@ extension EnvironmentValues {
 
 extension OpenClawQuestionCardModel {
     public var desktopHandoffs: [OpenClawQuestionDesktopHandoff] {
+        guard !self.awaitsDesktopConfirmation else { return [] }
         let status = self.status()
         guard status == .pending || status == .submitting else { return [] }
         return self.record.questions.compactMap { OpenClawQuestionDesktopHandoff(record: self.record, question: $0) }
+    }
+}
+
+extension OpenClawChatViewModel {
+    public func suspendDesktopHandoffs() {
+        self.questionRefreshGeneration &+= 1
+        self.questionRefreshRetryTask?.cancel()
+        self.questionRefreshRetryTask = nil
+        for card in self.questionCards where !card.desktopHandoffs.isEmpty {
+            card.awaitsDesktopConfirmation = true
+        }
+    }
+
+    public var activeDesktopHandoffs: [OpenClawQuestionDesktopHandoff] {
+        self.visibleQuestionCards.flatMap(\.desktopHandoffs)
+    }
+
+    public var pendingDesktopHandoffs: [OpenClawQuestionDesktopHandoff] {
+        self.visibleQuestionCards.filter { $0.status() == .pending }.flatMap(\.desktopHandoffs)
     }
 }

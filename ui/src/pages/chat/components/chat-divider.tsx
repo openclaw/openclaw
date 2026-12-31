@@ -29,16 +29,11 @@ registerEnglishCatalog(registerChatMessageMetadataEnglish);
 
 export type ChatNoticeProps = {
   item: Extract<ChatItem, { kind: "notice" }>;
-  allowTextRecovery?: boolean;
+  onOpenHelper?: (sessionKey: string) => void;
   onPermissionRetry?: (message: string) => void;
   modelCatalog?: ModelCatalogEntry[];
   presented?: boolean;
-  recovery?: Partial<
-    Pick<
-      ChatThreadProps,
-      "sessionKey" | "messages" | "connected" | "selectedSession" | "historyState" | "userId"
-    >
-  > &
+  recovery?: Partial<Pick<ChatThreadProps, "sessionKey">> &
     Pick<
       ChatThreadProps,
       | "currentAgentId"
@@ -54,6 +49,9 @@ export type ChatNoticeProps = {
       | "onStartNewSession"
       | "runFailureModelsAction"
       | "onRefreshRunFailure"
+      | "readUsageLimitDetails"
+      | "onRefresh"
+      | "connected"
       | "onDismissPendingInput"
     >;
 };
@@ -128,7 +126,7 @@ function NoticeBody(props: { text: string }) {
       class="chat-text chat-notice__body"
       dir={detectTextDirection(props.text)}
       markdown={props.text}
-      options={{ codeBlockChrome: "none" }}
+      options={{ codeBlockChrome: "none", codeBlockInteraction: "wrap" }}
     />
   );
 }
@@ -273,7 +271,9 @@ function OrdinaryNotice(props: ChatNoticeProps) {
     <div
       class={[
         "chat-notice",
-        { "chat-notice--model-change": Boolean(props.item.modelChange || props.item.sentenceCase) },
+        {
+          "chat-notice--model-change": Boolean(props.item.modelChange || props.item.sentenceCase),
+        },
         props.item.tone === "danger" ? "chat-notice--danger callout danger" : "",
       ]}
       data-chat-row-key={props.item.key}
@@ -307,6 +307,19 @@ function OrdinaryNotice(props: ChatNoticeProps) {
       <Show when={props.item.text}>
         <NoticeBody text={props.item.text} />
       </Show>
+      <Show when={props.onOpenHelper && props.item.helperSessionKey}>
+        {(sessionKey) => (
+          <div class="chat-notice__actions">
+            <button
+              type="button"
+              class="btn btn--sm"
+              onClick={() => props.onOpenHelper?.(sessionKey())}
+            >
+              {t("chat.systemNotice.viewTaskUpdate")}
+            </button>
+          </div>
+        )}
+      </Show>
       <Show when={props.item.retiredPendingInput}>
         {(retired) => (
           <Show when={props.recovery?.onDismissPendingInput}>
@@ -315,9 +328,10 @@ function OrdinaryNotice(props: ChatNoticeProps) {
                 <button
                   class="btn btn--sm"
                   type="button"
-                  aria-label={t("chat.pendingInputs.dismissCancelled", {
-                    preview: retired().preview,
-                  })}
+                  aria-label={
+                    retired().preview &&
+                    t("chat.pendingInputs.dismissCancelled", { preview: retired().preview! })
+                  }
                   onClick={() => dismiss()(retired().id)}
                 >
                   {t("chat.pendingInputs.dismiss")}
@@ -338,6 +352,7 @@ export function ChatNoticeDetails(props: ChatNoticeProps) {
         <OrdinaryNotice
           item={props.item}
           recovery={props.recovery}
+          onOpenHelper={props.onOpenHelper}
           modelCatalog={props.modelCatalog}
         />
       }

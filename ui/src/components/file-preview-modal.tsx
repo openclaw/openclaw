@@ -1,7 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, Errored, For, isPending, latest, Loading, Show } from "solid-js";
 import { foldSearchCase } from "../../../src/shared/search-case.js";
-import { registerFilePreviewEnglish } from "../i18n/locales/en-file-preview.ts";
+import { registerFilePreviewOptionalEnglish } from "../i18n/locales/en-file-preview-optional.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { elementRef } from "../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
@@ -18,7 +18,7 @@ import styles from "./file-preview-modal.styles.css?inline";
 import "./modal-dialog.tsx";
 import kbdStyles from "./kbd.css?inline";
 
-registerEnglishCatalog(registerFilePreviewEnglish);
+registerEnglishCatalog(registerFilePreviewOptionalEnglish);
 
 type FilePreviewModalFile = {
   path: string;

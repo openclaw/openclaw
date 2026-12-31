@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { constants, type BigIntStats, type Stats } from "node:fs";
+import { constants, type BigIntStats } from "node:fs";
 import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
@@ -12,7 +12,7 @@ export async function* walkBackupTar(params: {
   paths: readonly string[];
   signal?: AbortSignal;
   skip: (sourcePath: string) => boolean;
-  filter: (sourcePath: string, stat: Stats, identity: BigIntStats) => boolean;
+  filter: (sourcePath: string, identity: BigIntStats) => boolean;
   onEntry: (sourcePath: string, header: HeaderData) => void;
   onVanished: (sourcePath: string) => void;
   onProgress: (sourcePath: string, bytes?: number) => void;
@@ -35,36 +35,40 @@ export async function* walkBackupTar(params: {
       return;
     }
     let handle: FileHandle | undefined;
-    let stat: Stats;
     let identity: BigIntStats;
+    let mode: number;
+    let mtime: Date | undefined;
+    let size = 0;
     let names: string[] | undefined;
     let linkpath: string | undefined;
     try {
       try {
         identity = await fs.lstat(sourcePath, { bigint: true });
-        stat = await fs.lstat(sourcePath);
         if (parent) {
           await assertDirectory(parent);
         }
-        if (!params.filter(sourcePath, stat, identity)) {
+        if (!params.filter(sourcePath, identity)) {
           return;
         }
-        if (stat.isDirectory()) {
+        if (identity.isDirectory()) {
+          mode = Number(identity.mode);
           names = await fs.readdir(sourcePath);
           await assertDirectory({ sourcePath, identity });
-        } else if (stat.isSymbolicLink()) {
+        } else if (identity.isSymbolicLink()) {
+          // Keep Node's numeric Stats timestamp rounding for link and file headers.
+          ({ mode, mtime } = await fs.lstat(sourcePath));
           linkpath = await fs.readlink(sourcePath);
           if (process.platform === "win32") {
             linkpath = linkpath.replaceAll("\\", "/");
           }
-        } else if (stat.isFile()) {
+        } else if (identity.isFile()) {
           handle = await fs.open(sourcePath, constants.O_RDONLY | noFollow | nonBlocking);
-          const openedIdentity = await handle.stat({ bigint: true });
           const opened = await handle.stat();
           if (!opened.isFile()) {
             throw new Error(`Backup source changed while opening: ${sourcePath}`);
           }
           if (!noFollow) {
+            const openedIdentity = await handle.stat({ bigint: true });
             const current = await fs.lstat(sourcePath, { bigint: true }).catch(ignoreMissingPath);
             if (current?.isSymbolicLink()) {
               throw new Error(`Backup source became a symbolic link while opening: ${sourcePath}`);
@@ -76,7 +80,7 @@ export async function* walkBackupTar(params: {
               throw new Error(`Backup source identity changed while opening: ${sourcePath}`);
             }
           }
-          stat = opened;
+          ({ mode, mtime, size } = opened);
         } else {
           return;
         }
@@ -89,17 +93,17 @@ export async function* walkBackupTar(params: {
         return;
       }
       params.signal?.throwIfAborted();
-      const directory = stat.isDirectory();
-      let mode = ((stat.mode & 0o7777) | 0o600) & ~0o22;
+      const directory = identity.isDirectory();
+      mode = ((mode & 0o7777) | 0o600) & ~0o22;
       if (directory) {
         mode |= (mode & 0o444) >> 2;
       }
       const header: HeaderData = {
         path: sourcePath,
-        type: directory ? "Directory" : stat.isSymbolicLink() ? "SymbolicLink" : "File",
+        type: directory ? "Directory" : identity.isSymbolicLink() ? "SymbolicLink" : "File",
         mode,
-        size: handle ? stat.size : 0,
-        mtime: directory ? undefined : stat.mtime,
+        size,
+        mtime,
         linkpath,
       };
       params.onEntry(sourcePath, header);
@@ -116,9 +120,9 @@ export async function* walkBackupTar(params: {
         const expected = params.contentChecks?.get(resolvedPath);
         const hash = expected ? createHash("sha256") : undefined;
         let position = 0;
-        while (position < stat.size) {
+        while (position < size) {
           params.signal?.throwIfAborted();
-          const buffer = Buffer.allocUnsafe(Math.min(1024 * 1024, stat.size - position));
+          const buffer = Buffer.allocUnsafe(Math.min(1024 * 1024, size - position));
           const { bytesRead } = await handle.read(buffer, 0, buffer.length, position);
           params.signal?.throwIfAborted();
           if (!bytesRead) {
@@ -141,7 +145,7 @@ export async function* walkBackupTar(params: {
           );
           params.onContentVerified?.(resolvedPath);
         }
-        const padding = (512 - (stat.size % 512)) % 512;
+        const padding = (512 - (size % 512)) % 512;
         if (padding) {
           yield Buffer.alloc(padding);
         }

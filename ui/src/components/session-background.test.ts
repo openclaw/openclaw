@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 import { Dynamic } from "@solidjs/web";
 import { createComponent, createSignal, Show } from "solid-js";
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { selectBackgroundSource } from "../../../packages/gateway-protocol/src/schema/background-preferences.ts";
 import { resolveThemeBranding } from "../../../packages/gateway-protocol/src/theme.ts";
 import { createDeferred } from "../../../test/helpers/promise.js";
@@ -14,6 +14,7 @@ import type {
 import { loadSettings } from "../app/settings.ts";
 import { createApplicationGatewaySnapshot } from "../test-helpers/application-context-fixtures.ts";
 import { createApplicationGateway } from "../test-helpers/application-context.ts";
+import { useMockCleanup } from "../test-helpers/mock-cleanup.ts";
 import { mountSolid } from "../test-helpers/mount-solid.ts";
 import { createSolidApplicationContextProvider } from "../test-helpers/solid-application-context.tsx";
 import { flush, waitForSolid } from "../test-helpers/solid-settle.ts";
@@ -123,11 +124,7 @@ beforeEach(() => {
   vi.spyOn(URL, "revokeObjectURL").mockImplementation(revokeObjectUrl);
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(getCanvasContext);
 });
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+useMockCleanup({ clearBody: true, unstubGlobals: true });
 
 it("keeps the fade centered on the composer after resizing and releases its observer", async () => {
   const observe = vi.fn();

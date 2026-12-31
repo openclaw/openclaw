@@ -11,6 +11,7 @@ export type RequesterOrigin = Readonly<{
   accountId?: string | null;
   chatType?: ChatType;
   conversationId?: string | null;
+  asker?: RequesterOrigin;
   messageThreadId?: string | number | null;
   groupId?: string | null;
   groupParentId?: string | null;
@@ -36,6 +37,13 @@ export const NO_REQUESTER_SENDER = {
   senderUsername: undefined,
   senderE164: undefined,
 } as const satisfies { readonly [K in RequesterSenderKey]-?: undefined };
+
+export function hasRequesterSender(origin: RequesterOrigin | undefined): boolean {
+  return (
+    origin !== undefined &&
+    Object.keys(NO_REQUESTER_SENDER).some((key) => Reflect.get(origin, key) !== undefined)
+  );
+}
 
 type RequesterOriginCaptureInput = Omit<Partial<RequesterOrigin>, "accountId" | "chatType"> & {
   requesterOrigin?: RequesterOrigin;
@@ -102,6 +110,7 @@ export function captureRequesterOrigin(
     accountId: normalizeOptionalAccountId(source ? source.accountId : params.agentAccountId),
     chatType: normalizeChatType(facts.chatType),
     conversationId: facts.conversationId?.trim() || undefined,
+    asker: source?.asker,
     messageThreadId: facts.messageThreadId,
     groupId: facts.groupId,
     groupParentId: facts.groupParentId,
@@ -150,6 +159,9 @@ export function decodeRequesterOrigin(value: unknown): RequesterOrigin | undefin
     return undefined;
   }
   facts.operatorProfileId = record.operatorProfileId;
+  if (record.asker !== undefined && !(facts.asker = decodeRequesterOrigin(record.asker))) {
+    return undefined;
+  }
   if (
     record.delegatedCreatorProfileId !== undefined &&
     record.delegatedCreatorProfileId !== null &&

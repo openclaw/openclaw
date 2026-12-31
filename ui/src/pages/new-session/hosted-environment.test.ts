@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
 import type { ModelCatalogEntry, ModelCatalogResult } from "../../api/types.ts";
+import { invalidateModelCatalogCache } from "../../lib/model-catalog-cache.ts";
 import { nativeRuntime } from "../../test-helpers/chat-model.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { buildSelectedSessionCreateParams } from "./draft-create-params.ts";
@@ -69,6 +70,18 @@ it("keeps an unavailable hosted workspace distinct from an available one", () =>
     "This hosted workspace isn’t available. Check its setup or choose another workspace.",
   );
 });
+it("names the Agents API requirements only on an unavailable Agents API workspace", () => {
+  const choices = resolveHostedEnvironments(
+    [{ ...model, runtimeChoices: [{ agentRuntime: runtime, available: false }] }],
+    modelRef,
+    true,
+  );
+  expect(choices.find((choice) => choice.id === runtime.id)?.disabledReason).toBe(
+    "This hosted workspace isn’t available. Check its setup or choose another workspace. " +
+      "Requires the enabled Agents API plugin, a compatible API-key model, and a hosted environment. " +
+      "ChatGPT subscriptions are not supported.",
+  );
+});
 
 const catalog = (overrides: Partial<ModelCatalogEntry>) => ({
   models: [{ ...model, ...overrides }],
@@ -97,6 +110,7 @@ it("keeps explicit runtime intent across a late catalog, permission loss, and re
   await vi.waitFor(() => expect(control.hostedEnvironments()[0]?.model).toBe(modelRef));
   const refresh = createDeferred<{ models: ModelCatalogEntry[] }>();
   request.mockReturnValueOnce(refresh.promise);
+  invalidateModelCatalogCache(context.gateway.snapshot.client!);
   control.invalidate();
   control.load(context, "main", true, { agent, preference: { model: modelRef } });
   control.selectHostedEnvironment("agentsapi");
@@ -104,6 +118,7 @@ it("keeps explicit runtime intent across a late catalog, permission loss, and re
   await vi.waitFor(() => expect(control.resolveAgentRuntime()?.id).toBe("agentsapi"));
   expect(control.modelForSubmission()).toBe(modelRef);
   request.mockResolvedValue(unavailableCatalog("missing-auth"));
+  invalidateModelCatalogCache(context.gateway.snapshot.client!);
   control.invalidate();
   control.load(context, "main", true, { agent });
   await vi.waitFor(() => expect(control.hostedEnvironments()[0]?.disabledReason).toBeTruthy());

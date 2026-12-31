@@ -1,3 +1,4 @@
+import path from "node:path";
 import { resolvePathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import { collectNestedErrorCandidates } from "../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -7,7 +8,9 @@ import { findStartupMaintenanceRequiredError } from "../infra/startup-maintenanc
 import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metadata-snapshot.js";
 import { getProcessGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
 import { preparePluginMetadataMachineStateAsync } from "../plugins/installed-plugin-index-record-state.js";
+import { shellEscape } from "../shared/shell-quote.js";
 import { withArtifactPreservingStateReads } from "../state/openclaw-state-db-readonly.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import {
   includeContributionOwnsAgentRoster,
   includeContributionOwnsBindings,
@@ -420,21 +423,36 @@ async function readConfigSnapshot(
       throw error;
     }
     const nodeError = error as NodeJS.ErrnoException;
-    let message: string;
+    const errorText = String(error);
+    let message = `read failed at ${configPath}: ${errorText}`;
     if (nodeError?.code === "EACCES") {
       const uid = process.getuid?.();
       const uidHint = typeof uid === "number" ? String(uid) : "$(id -u)";
-      message = [
-        `read failed at ${configPath}: ${String(error)}`,
-        "",
-        "Config file is not readable by the current process. If running in a container",
-        "or 1-click deployment, fix ownership with:",
-        `  chown ${uidHint} "${configPath}"`,
-        "Then restart the gateway.",
-      ].join("\n");
-      deps.logger.error(message);
-    } else {
-      message = `read failed at ${configPath}: ${String(error)}`;
+      const stateDatabasePath = resolveOpenClawStateSqlitePath(
+        fallbackEnvSnapshotForRestore ?? deps.env,
+      );
+      if (errorText.includes(`'${stateDatabasePath}'`)) {
+        message = [
+          message,
+          "",
+          "OpenClaw's state database is not readable by the current user. Check read access to",
+          "the database and its directory. If they belong to another user, for example after a",
+          "command ran with sudo, and this user should own OpenClaw's state, fix ownership with:",
+          `  sudo chown -R ${uidHint} ${shellEscape(path.dirname(stateDatabasePath))}`,
+          "Then restart the gateway. If another user should own it, run OpenClaw as that user.",
+        ].join("\n");
+        deps.logger.error(message);
+      } else if (fallbackRaw === null) {
+        message = [
+          message,
+          "",
+          "Config file is not readable by the current process. If running in a container",
+          "or 1-click deployment, fix ownership with:",
+          `  chown ${uidHint} "${configPath}"`,
+          "Then restart the gateway.",
+        ].join("\n");
+        deps.logger.error(message);
+      }
     }
     return await finalizeReadConfigSnapshotInternalResult(deps, {
       snapshot: invalidSourceSnapshot(

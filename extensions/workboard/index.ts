@@ -178,12 +178,13 @@ export default definePluginEntry({
     }
     api.on("gateway_start", (_event, context) => lifecycleSync.onGatewayStart(context.abortSignal));
     api.on("gateway_stop", () => lifecycleSync.onGatewayStop());
-    api.on("subagent_ended", (event) =>
+    api.on("subagent_ended", (event, context) =>
       store.runOperation(async () => {
         await syncWorkboardSubagentEnded({
           store,
           runtime: api.runtime,
           event,
+          requesterSessionKey: context.requesterSessionKey,
           onMatched: automationNudge.nudge,
         });
       }),
@@ -200,7 +201,6 @@ export default definePluginEntry({
         guardWorkboardToolsForWorkspaceAccess(
           createWorkboardTools({ context, store, gateway: api.runtime.gateway }),
           context,
-          api.runtime.sandbox.resolveWorkspaceAuthority,
         ),
       {
         names: [...WORKBOARD_CARD_TOOL_NAMES],

@@ -415,9 +415,10 @@ describe("gateway settings and layout persistence", () => {
     writeStored({ gatewayUrl, ...retained }, gatewayUrl);
     expect(loadSettings().openLinksExternally).not.toBe(true);
     for (const enabled of [true, false]) {
-      patchSettings({ openLinksExternally: enabled });
+      patchSettings({ openLinksExternally: enabled, openGitHubLinksExternally: !enabled });
       const reloaded = loadUiPreferences(gatewayUrl);
       expect(reloaded.openLinksExternally === true).toBe(enabled);
+      expect(reloaded.openGitHubLinksExternally).toBe(!enabled);
       expect(reloaded).toMatchObject(retained);
       expect(readStored(gatewayUrl)).toMatchObject(retained);
     }

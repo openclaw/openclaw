@@ -12,6 +12,46 @@ function claudePartialSnapshot(id: string, content: unknown[]) {
 }
 
 describe("Claude CLI assistant snapshots", () => {
+  it.each([
+    ["rate_limit", null],
+    ["rate_limit", "stop_sequence"],
+    ["server_error", null],
+  ] as const)("keeps Claude %s out of replies with stop reason %s", (error, stopReason) => {
+    const streamed: string[] = [];
+    const mirrored: string[] = [];
+    const parser = createClaudeParser({
+      onAssistantDelta: ({ text }) => streamed.push(text),
+      onNativeReply: ({ text }) => mirrored.push(text),
+    });
+    const diagnostic =
+      error === "server_error"
+        ? "API Error: 500 Internal server error"
+        : "You've hit your 5-hour limit · resets 7am (UTC)";
+    const snapshot = claudePartialSnapshot("first", [{ type: "text", text: diagnostic }]);
+    parser.push(
+      joinJsonlFrames(
+        { ...snapshot, session_id: "native", uuid: "answer" },
+        {
+          type: "assistant",
+          error,
+          session_id: "native",
+          uuid: "failure",
+          message: {
+            ...snapshot.message,
+            id: "second",
+            model: "<synthetic>",
+            stop_reason: stopReason,
+          },
+        },
+        { type: "result", subtype: "success", is_error: true, result: diagnostic },
+      ),
+    );
+    parser.finish();
+    expect(streamed).toEqual([diagnostic]);
+    expect(mirrored).toEqual([diagnostic]);
+    expect(parser.getOutput()?.errorText).toBe(diagnostic);
+  });
+
   it("keeps earlier prose without streaming or mirroring the sign-in diagnostic", () => {
     const streamed: string[] = [];
     const mirrored: string[] = [];
@@ -36,38 +76,6 @@ describe("Claude CLI assistant snapshots", () => {
     expect(streamed).toEqual(["Earlier reply"]);
     expect(mirrored).toEqual(streamed);
     expect(parser.getOutput()?.errorText).toBe(diagnostic);
-  });
-
-  it("does not mirror a Claude API error notice as a native reply", () => {
-    const streamed: string[] = [];
-    const mirrored: string[] = [];
-    const parser = createClaudeParser({
-      onAssistantDelta: ({ text }) => streamed.push(text),
-      onNativeReply: ({ text }) => mirrored.push(text),
-    });
-    const notice = "You've hit your weekly limit · resets 3pm (Asia/Jerusalem)";
-    parser.push(
-      joinJsonlFrames(
-        { type: "system", subtype: "init", session_id: "native" },
-        {
-          type: "assistant",
-          message: {
-            id: "synthetic-limit",
-            model: "<synthetic>",
-            role: "assistant",
-            content: [{ type: "text", text: notice }],
-          },
-          session_id: "native",
-          uuid: "limit",
-          error: "rate_limit",
-        },
-        { type: "result", subtype: "success", is_error: true, result: notice },
-      ),
-    );
-    parser.finish();
-    expect(mirrored).toEqual([]);
-    expect(streamed).toEqual([]);
-    expect(parser.getOutput()?.errorText).toBe(notice);
   });
 
   it("leaves only streamed text after the last native record as an interrupted tail", () => {

@@ -5,7 +5,6 @@ import {
   hasCommittedSourceReplyDeliveryEvidence,
   hasCompletedSourceReplyDeliveryEvidence,
   hasVisibleCommittedMessagingToolDeliveryEvidence,
-  resolveExplicitFinalSourceReplyDeliveryEvidence,
   resolveSourceReplyDelivery,
 } from "../../agents/embedded-agent-runner/delivery-evidence.js";
 import {
@@ -44,6 +43,7 @@ import {
 import type { AccountedAgentTurn } from "./agent-runner-result-accounting.js";
 import { appendUsageLine, resolveResponseUsageLine } from "./agent-runner-usage-line.js";
 import {
+  canCompleteMessagingToolDuplicate,
   resolveAutomationReplyState,
   retainAutomationReasoningWithFinal,
 } from "./automation-reply-payloads.js";
@@ -62,6 +62,7 @@ import { canOfferLogs, prepareProviderFailurePayload } from "./provider-failure-
 import { enqueueFollowupRun, resolveQueueSettings, type FollowupRun } from "./queue.js";
 import { resolveFollowupSourceMessageId } from "./queue/delivery-context.js";
 import type { ReplyDispatchKind } from "./reply-dispatcher.types.js";
+import { omitRewrittenSentMedia } from "./reply-payloads-dedupe.js";
 import type { AdmittedFollowupTurn, FollowupRunnerParams } from "./reply-turn-admission.types.js";
 import { isRoutableChannel, routeReply } from "./route-reply.js";
 import {
@@ -227,6 +228,43 @@ export async function resolveFollowupDeliveryDecision(params: {
     }),
   );
   let completion = resolveCompletion(terminalReplyExpectation, sourceReplyDelivery);
+  const waitingStatusParams = {
+    completion,
+    continuationPending: result.meta?.continuationPending === true,
+    mediaContinuation:
+      result.meta?.continuationPending === true &&
+      !hasCompletionMessageSessionSpawn(result.acceptedSessionSpawns),
+    yielded: result.meta?.yielded === true,
+    yieldAcknowledgment: result.meta?.yieldAcknowledgment,
+    runId: execution.runId,
+    hasVisibleMessageDelivery:
+      hasCommittedSourceReplyDeliveryEvidence(result) ||
+      hasVisibleCommittedMessagingToolDeliveryEvidence(result) ||
+      result.didSendDeterministicApprovalPrompt === true,
+    steeredInputUnanswered: hasUnansweredSteeredUserInput(turn.operation),
+  };
+  const waitingStatusPayload = terminalRunFailed
+    ? undefined
+    : buildWaitingStatusPayload(waitingStatusParams);
+  const suppress = async (reason: "silent" | "message-tool-only") => {
+    if (!terminalRunFailed && pendingContinuation && opts?.adoptContinuationProgressDraft) {
+      await attachWaitingStatusProgressContinuation({
+        adoptContinuationProgressDraft: opts.adoptContinuationProgressDraft,
+        runId: execution.runId,
+        acceptedSessionSpawns: result.acceptedSessionSpawns,
+        operation: turn.operation,
+      });
+    }
+    return { kind: "suppress" as const, reason };
+  };
+  if (waitingStatusPayload) {
+    await attachWaitingStatusProgressContinuation({
+      payload: waitingStatusPayload,
+      runId: execution.runId,
+      acceptedSessionSpawns: result.acceptedSessionSpawns,
+      operation: turn.operation,
+    });
+  }
   const quietFinal =
     (completion.outcome === "silent" || automationNoChange) && completion.outcome !== "missing";
   const sourcePayloads = selectAutomationReplyPayloads(
@@ -235,31 +273,33 @@ export async function resolveFollowupDeliveryDecision(params: {
     authoredSilence,
   );
   if (quietFinal && sourcePayloads.length === 0) {
-    return { kind: "suppress" as const, reason: "silent" as const };
+    return suppress("silent");
   }
   const completedSourceDelivery = hasCompletedSourceReplyDeliveryEvidence(result);
-  const canCompleteFromMessagingToolDuplicate =
-    result.sourceReplyDeliveryState === undefined &&
-    (resolveExplicitFinalSourceReplyDeliveryEvidence(result) === undefined ||
-      (successfulTerminal &&
-        !pendingContinuation &&
-        sourcePolicy.sourceReplyDeliveryMode !== "message_tool_only"));
   const assistantFinalText = normalizeAssistantFinalDeliveryText(
     result.meta?.finalAssistantVisibleText ?? "",
   );
+  const unchangedSent = await omitRewrittenSentMedia(result, sourcePayloads);
   let payloads = preparePayloads(sourcePayloads, {
     reasoningPayloadsEnabled,
     commentaryPayloadsEnabled: opts?.commentaryPayloadsEnabled === true,
-    sentMediaUrls: result.messagingToolSentMediaUrls,
-    sentTargets: result.messagingToolSentTargets,
+    sentMediaUrls: unchangedSent.sentMediaUrls,
+    sentTargets: unchangedSent.messagingToolSentTargets,
     sentTexts: result.messagingToolSentTexts,
-    onDeliveredTerminalDuplicate: canCompleteFromMessagingToolDuplicate
-      ? () => {
-          if (completion.outcome !== "blocked") {
-            completion = resolveReplyCompletion(terminalReplyExpectation, "delivered");
-          }
-        }
-      : undefined,
+    onDeliveredTerminalDuplicate: () => {
+      if (
+        canCompleteMessagingToolDuplicate({
+          result,
+          completion,
+          successfulTerminal,
+          pendingContinuation,
+          sourceReplyDeliveryMode: sourcePolicy.sourceReplyDeliveryMode,
+          steeredInputUnanswered: hasUnansweredSteeredUserInput(turn.operation),
+        })
+      ) {
+        completion = resolveReplyCompletion(terminalReplyExpectation, "delivered");
+      }
+    },
   });
   if (successfulTerminal && !completedSourceDelivery && completion.outcome === "delivered") {
     await opts?.onObservedReplyDelivery?.();
@@ -307,30 +347,6 @@ export async function resolveFollowupDeliveryDecision(params: {
     turn.operation.fail("run_failed", new Error(MISSING_REPLY_NOTICE_TEXT));
     opts?.onAgentRunTerminalOutcome?.("failed");
   }
-  const waitingStatusParams = {
-    completion,
-    continuationPending: result.meta?.continuationPending === true,
-    mediaContinuation:
-      result.meta?.continuationPending === true &&
-      !hasCompletionMessageSessionSpawn(result.acceptedSessionSpawns),
-    yielded: result.meta?.yielded === true,
-    yieldAcknowledgment: result.meta?.yieldAcknowledgment,
-    hasVisibleMessageDelivery:
-      hasCommittedSourceReplyDeliveryEvidence(result) ||
-      hasVisibleCommittedMessagingToolDeliveryEvidence(result) ||
-      result.didSendDeterministicApprovalPrompt === true,
-    steeredInputUnanswered: hasUnansweredSteeredUserInput(turn.operation),
-  };
-  const waitingStatusPayload = terminalRunFailed
-    ? undefined
-    : buildWaitingStatusPayload(waitingStatusParams);
-  if (waitingStatusPayload && result.acceptedSessionSpawns?.length) {
-    await attachWaitingStatusProgressContinuation({
-      payload: waitingStatusPayload,
-      acceptedSessionSpawns: result.acceptedSessionSpawns,
-      operation: turn.operation,
-    });
-  }
   const fallbackPayload = terminalRunFailed
     ? accounting.terminalFailurePayload &&
       isInteractive &&
@@ -357,26 +373,29 @@ export async function resolveFollowupDeliveryDecision(params: {
   if (accounting.diagnosticsPayload && payloads.length > 0) {
     payloads.push(...preparePayloads([accounting.diagnosticsPayload]));
   }
-  const responseUsageLine = await resolveResponseUsageLine({
-    preparePricing: accounting.preparePricing,
-    config: turn.config,
-    sessionRaw: turn.session.current()?.responseUsage,
-    channel: resolveOriginMessageProvider({
-      originatingChannel: turn.queued.originatingChannel,
-      provider: turn.queued.run.messageProvider,
-    }),
-    usage: accounting.usage,
-    provider: accounting.providerUsed,
-    model: accounting.modelUsed,
-    preserveUserFacingSessionState: accounting.preserveUserFacingSessionState,
-    replyUsageState: accounting.replyUsageState,
-  });
+  const completedSourceUsageFooter =
+    sourcePolicy.sourceReplyDeliveryMode === "message_tool_only" && completedSourceDelivery;
+  const skipEmptyPendingUsageFooter =
+    payloads.length === 0 && completion.outcome === "pending" && !completedSourceUsageFooter;
+  const responseUsageLine = skipEmptyPendingUsageFooter
+    ? undefined
+    : await resolveResponseUsageLine({
+        preparePricing: accounting.preparePricing,
+        config: turn.config,
+        sessionRaw: turn.session.current()?.responseUsage,
+        channel: resolveOriginMessageProvider({
+          originatingChannel: turn.queued.originatingChannel,
+          provider: turn.queued.run.messageProvider,
+        }),
+        usage: accounting.usage,
+        provider: accounting.providerUsed,
+        model: accounting.modelUsed,
+        preserveUserFacingSessionState: accounting.preserveUserFacingSessionState,
+        replyUsageState: accounting.replyUsageState,
+      });
   let sourceUsageFooter: ReplyPayload | undefined;
   if (responseUsageLine) {
-    if (
-      sourcePolicy.sourceReplyDeliveryMode === "message_tool_only" &&
-      hasCompletedSourceReplyDeliveryEvidence(result)
-    ) {
+    if (completedSourceUsageFooter) {
       sourceUsageFooter = markReplyPayloadForSourceSuppressionDelivery({
         text: responseUsageLine,
         isStatusNotice: true,
@@ -394,7 +413,7 @@ export async function resolveFollowupDeliveryDecision(params: {
       (payload) => getReplyPayloadMetadata(payload)?.deliverDespiteSourceReplySuppression === true,
     );
     if (payloads.length === 0) {
-      return { kind: "suppress" as const, reason: "message-tool-only" as const };
+      return suppress("message-tool-only");
     }
   }
   if (execution.outcome.automation) {
@@ -402,7 +421,7 @@ export async function resolveFollowupDeliveryDecision(params: {
   }
   return payloads.length > 0
     ? { kind: "deliver" as const, payloads, resolved: runtimeResolved }
-    : { kind: "suppress" as const, reason: "silent" as const };
+    : suppress("silent");
 }
 
 export async function deliverFollowupDecision(params: {
@@ -483,7 +502,10 @@ export async function deliverFollowupDecision(params: {
   const kind = params.kind ?? "final";
   const observe = (payload: ReplyPayload) =>
     onObservedReplyDelivery?.(
-      kind === "final" && isReplyPayloadTerminalContent(payload) && !isHostNoticePayload(payload),
+      kind === "final" &&
+        isReplyPayloadTerminalContent(payload) &&
+        !isHostNoticePayload(payload) &&
+        !getReplyPayloadMetadata(payload)?.continuationStatus,
     );
   const mirror =
     decision.kind === "deliver" && params.kind && params.kind !== "final" ? false : undefined;

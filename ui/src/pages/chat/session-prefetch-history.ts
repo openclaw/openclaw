@@ -10,6 +10,7 @@ import {
   resolveChatHistoryPagination,
   historySessionId,
 } from "./chat-history-snapshot.ts";
+import { sessionActivityAt, type ChatHistoryState } from "./chat-transcript-metadata.ts";
 import {
   appendChatMessageToCache,
   cacheChatSessionSnapshot,
@@ -24,6 +25,25 @@ type ChatSessionSnapshotRequestResult =
   | { kind: "snapshot"; snapshot: ChatSessionSnapshot }
   | (ChatHistoryDeltaResult & { sessionInfo: GatewaySessionRow })
   | ChatHistoryResetResult;
+
+function projectHistoryState(
+  result: Pick<ChatHistoryDeltaResult, "stateRevision" | "pendingInputs">,
+  sessionInfo: GatewaySessionRow | undefined,
+  previous?: ChatHistoryState,
+): ChatHistoryState | undefined {
+  if (!result.stateRevision) {
+    return undefined;
+  }
+  return {
+    stateRevision: {
+      ...result.stateRevision,
+      ...(previous?.commands ? { commands: previous.stateRevision.commands } : {}),
+    },
+    ...(previous?.commands ? { commands: previous.commands } : {}),
+    pendingInputs: result.pendingInputs,
+    sessionInfo,
+  };
+}
 
 async function requestChatSessionSnapshot(
   client: GatewayBrowserClient,
@@ -68,60 +88,46 @@ async function requestChatSessionSnapshot(
       messages: visibleChatHistoryMessages(result.messages),
       pagination: resolveChatHistoryPagination(result),
       sessionId: historySessionId(result),
-      historyState: result.stateRevision
-        ? {
-            stateRevision: result.stateRevision,
-            pendingInputs: result.pendingInputs,
-            sessionInfo,
-          }
-        : undefined,
+      historyState: projectHistoryState(result, sessionInfo),
     },
   };
 }
 
-export async function prefetchSessionHistory({
+export async function refreshSessionHistory({
   client,
   sessionKey,
   snapshotKey,
+  activityAt,
   cache,
   snapshotHost,
   store,
   owner,
   signal,
   isTargetCurrent,
-  stillIntended,
-  isOpen,
-  noteAttempt,
 }: {
   client: GatewayBrowserClient;
   sessionKey: string;
   snapshotKey: string;
+  activityAt: number;
   cache: ChatMessageCache;
   snapshotHost: Parameters<typeof readChatSessionSnapshot>[1];
   store: SessionSnapshotStore;
   owner: object;
   signal: AbortSignal;
   isTargetCurrent: () => boolean;
-  stillIntended: () => boolean;
-  isOpen: () => boolean;
-  noteAttempt: () => void;
-}) {
+}): Promise<boolean> {
   let ownsCache = store.captureReadScope(snapshotKey);
   const isCurrent = () => !signal.aborted && isTargetCurrent() && ownsCache.isCurrent();
-  const mayRequest = () => isCurrent() && stillIntended();
   const target = { sessionKey };
   const readSnapshot = () => readChatSessionSnapshot(cache, snapshotHost, target);
   const cacheSnapshot = (value: ChatSessionSnapshot) =>
     cacheChatSessionSnapshot(cache, snapshotHost, target, value);
   try {
-    if (!mayRequest() || isOpen()) {
-      return;
-    }
     let existing = readSnapshot();
     if (!existing && store.readSavedAt(snapshotKey) !== null) {
       existing = await store.warm(snapshotKey);
-      if (!mayRequest()) {
-        return;
+      if (!isCurrent()) {
+        return false;
       }
       if (existing) {
         cacheSnapshot(existing);
@@ -129,17 +135,20 @@ export async function prefetchSessionHistory({
         ownsCache = store.captureReadScope(snapshotKey);
       }
     }
-    noteAttempt();
+    const savedInfo = existing?.historyState?.sessionInfo;
+    if (savedInfo && sessionActivityAt(savedInfo) >= activityAt) {
+      return false;
+    }
     let result = await requestChatSessionSnapshot(
       client,
       sessionKey,
       owner,
-      mayRequest,
+      isCurrent,
       existing?.deltaCursor,
       signal,
     );
     if (!isCurrent()) {
-      return;
+      return true;
     }
     if (result.kind === "reset") {
       if (existing?.deltaCursor !== undefined) {
@@ -149,23 +158,17 @@ export async function prefetchSessionHistory({
         ownsCache.dispose();
         ownsCache = store.captureReadScope(snapshotKey);
       }
-      if (!mayRequest()) {
-        return;
-      }
       result = await requestChatSessionSnapshot(
         client,
         sessionKey,
         owner,
-        mayRequest,
+        isCurrent,
         undefined,
         signal,
       );
       if (!isCurrent()) {
-        return;
+        return true;
       }
-    }
-    if (isOpen()) {
-      return;
     }
     let cached: ChatSessionSnapshot;
     if (result.kind === "delta") {
@@ -178,7 +181,7 @@ export async function prefetchSessionHistory({
       }
       const updated = readSnapshot();
       if (!updated) {
-        return;
+        return true;
       }
       cached = {
         ...updated,
@@ -188,6 +191,7 @@ export async function prefetchSessionHistory({
           : {}),
         sessionId: result.sessionInfo.sessionId?.trim() || updated.sessionId,
         transcriptMetadata: projectChatTranscriptMetadata(result.sessionInfo),
+        historyState: projectHistoryState(result, result.sessionInfo, updated.historyState),
       };
     } else if (result.kind === "snapshot") {
       cached = result.snapshot;
@@ -202,4 +206,5 @@ export async function prefetchSessionHistory({
   } finally {
     ownsCache.dispose();
   }
+  return true;
 }
