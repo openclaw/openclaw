@@ -1769,6 +1769,7 @@ test(
       "entities",
       "execa",
       "hosted-git-info",
+      "iconv-lite",
       "import-meta-resolve",
       "ipaddr.js",
       "jiti",
@@ -1979,6 +1980,15 @@ test(
           readdirSync(cache).some((name) => /^(?:install-|[a-f0-9]{64}$)/.test(name)),
           false,
         );
+        const ledgerDb = new DatabaseSync(join(cache, "lifetime.sqlite"), { readOnly: true });
+        try {
+          assert.equal(
+            ledgerDb.prepare("SELECT count(*) AS n FROM dependency_transitions").get().n,
+            0,
+          );
+        } finally {
+          ledgerDb.close();
+        }
       }
       const older = join(f.root, "older-helper/scripts/pr-lib");
       mkdirSync(older, { recursive: true });
@@ -2418,7 +2428,8 @@ assert.throws(() => ${create}, error => error === failure);`
       succeeded(
         run(
           `publisher-${suffix}`,
-          `api.withDependencyCacheLock(cache, lock => api.publishDependencyCache(lock, ${JSON.stringify(path)}, entry, anchor));`,
+          `const published = api.withDependencyCacheLock(cache, lock => api.publishDependencyCache(lock, ${JSON.stringify(path)}, entry, anchor));
+if (!published) api.discardDependencyCacheStage(cache, ${JSON.stringify(path)}, anchor);`,
           lease,
           fd,
         ),
@@ -2428,7 +2439,24 @@ assert.throws(() => ${create}, error => error === failure);`
       succeeded(nested);
       return nested.stdout;
     };
-    return { path, release, publish, nestedStage };
+    const discard = (targetPath = path) =>
+      run(
+        `publisher-${suffix}`,
+        `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const remove = fs.rmSync;
+fs.rmSync = (name, options) => {
+  if (name === ${JSON.stringify(targetPath)} && fs.existsSync(cache + "/.metadata-lock")) {
+    throw new Error("recursive stage removal under cache lock");
+  }
+  return remove(name, options);
+};
+syncBuiltinESMExports();
+process.stdout.write(String(api.discardDependencyCacheStage(cache, ${JSON.stringify(targetPath)}, anchor)));`,
+        lease,
+        fd,
+      );
+    return { path, release, publish, nestedStage, discard };
   };
   const miss = (role, remaining = [], target = requested) => {
     const result = run(
@@ -2477,6 +2505,10 @@ test(
     const marker = join(requested, "interrupted");
     writeFileSync(join(publisher.path, "interrupted"), "old");
     api.withDependencyCacheLock(cache, () => renameSync(publisher.path, requested));
+    const cleanup = publisher.discard();
+    succeeded(cleanup);
+    assert.equal(cleanup.stdout, "false");
+    assert.deepEqual(kinds(), ["install"]);
     const launch = (defer) =>
       f.run(
         "/bin/bash",
@@ -3401,7 +3433,7 @@ test("capacity uses available blocks and rejects unknown or invalid measurements
     reading = { bsize: 1n, bavail: BigInt(floor - 1), bfree: BigInt(floor * 2) };
     assert.throws(
       () => assertDependencyInstallSpace("synthetic-installation"),
-      /Insufficient disk space/,
+      /Insufficient disk space.*8\.00 GiB.*scripts\/pr gc.*OPENCLAW_PR_TOOLING_ROOT/,
     );
     reading = { bsize: 4096n, bavail: BigInt(floor / 4096) };
     assertDependencyInstallSpace("synthetic-installation");
@@ -3410,3 +3442,65 @@ test("capacity uses available blocks and rejects unknown or invalid measurements
     syncBuiltinESMExports();
   }
 });
+
+test(
+  "a concurrent publication discards only the losing stage and transition",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const { stage, requested, kinds } = await replayFixture(t);
+    const winner = stage("a");
+    const loser = stage("b");
+    const before = identity(winner.path);
+    winner.publish();
+    loser.publish();
+    assert.equal(existsSync(loser.path), false);
+    assert.deepEqual(identity(requested), before);
+    assert.deepEqual(kinds(), []);
+    loser.release();
+    winner.release();
+  },
+);
+
+test(
+  "discardDependencyCacheStage removes owned unpublished stages and refuses foreign or tampered stages",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const { db, stage } = await replayFixture(t);
+    const owned = stage("a");
+    const foreign = stage("b");
+    writeFileSync(join(owned.path, "partial-artifact"), "partial\n");
+    assert.equal(existsSync(owned.path), true);
+    assert.equal(
+      db.prepare("SELECT count(*) AS n FROM dependency_transitions WHERE path = ?").get(owned.path)
+        .n,
+      1,
+    );
+
+    const foreignReject = foreign.discard(owned.path);
+    assert.equal(foreignReject.status, 1);
+    assert.match(foreignReject.stderr, /different anchor/);
+    assert.equal(existsSync(owned.path), true);
+
+    const ownerDiscard = owned.discard();
+    assert.equal(ownerDiscard.status, 0, ownerDiscard.stderr);
+    assert.equal(ownerDiscard.stdout, "true");
+    assert.equal(existsSync(owned.path), false);
+    assert.equal(
+      db.prepare("SELECT count(*) AS n FROM dependency_transitions WHERE path = ?").get(owned.path)
+        .n,
+      0,
+    );
+    const repeatDiscard = owned.discard();
+    assert.equal(repeatDiscard.status, 0, repeatDiscard.stderr);
+    assert.equal(repeatDiscard.stdout, "false");
+
+    renameSync(foreign.path, foreign.path + "-original");
+    mkdirSync(foreign.path, { mode: 0o700 });
+    const tampered = foreign.discard();
+    assert.equal(tampered.status, 1);
+    assert.match(tampered.stderr, /stage identity changed/);
+    assert.equal(existsSync(foreign.path), true);
+    owned.release();
+    foreign.release();
+  },
+);
