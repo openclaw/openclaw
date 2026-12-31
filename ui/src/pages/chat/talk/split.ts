@@ -204,8 +204,12 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
       if (droppedProgress) {
         const offset = streamed.length - answer.length;
         const first = queued.findIndex((item) => item.start === offset);
-        if (first > 0 && queued[first]?.text !== queued[0]?.text) {
-          for (const item of queued.splice(0, first)) {
+        if (first > 0) {
+          let overlap = 0;
+          while (overlap < first && queued[overlap]?.text === queued[first + overlap]?.text) {
+            overlap += 1;
+          }
+          for (const item of queued.splice(overlap, first)) {
             item.withdraw.abort();
           }
           prefix = prefix.slice(offset);

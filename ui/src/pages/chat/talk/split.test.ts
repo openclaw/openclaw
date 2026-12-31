@@ -383,7 +383,7 @@ it("keeps intentional repeats when the final reply drops streamed progress", asy
 });
 
 it.each(["Checking.", "Checking.\n\nReading the notes."])(
-  "speaks cleared paragraphs once before the rest of the answer: %s",
+  "keeps cleared paragraphs when the final arrives before playback: %s",
   async (progress) => {
     const h = harness();
     const [first = "", ...rest] = progress.split("\n\n");
@@ -394,8 +394,8 @@ it.each(["Checking.", "Checking.\n\nReading the notes."])(
       streamDelta(h, "");
     }
     streamDelta(h, "Try again. Try again.");
-    await speechStarted.promise;
     streamDelta(h, "");
+    expect(createSpeechObjectUrl).not.toHaveBeenCalled();
     h.answer(`${progress}\n\nTry again. Try again.`);
     const expected = [first, ...rest, "Try again.", "Try again."];
     const audio = await finishPlayback(expected.length);
@@ -417,6 +417,29 @@ it("keeps the opening clip already playing when a duplicate paragraph disappears
     { text: "Keep going." },
   ]);
   expect(audio.play).toHaveBeenCalledTimes(3);
+  await h.nextCapture.promise;
+});
+
+it("keeps later steps when playback has passed the matching opening", async () => {
+  const h = harness();
+  const answer = "Try again. Step one. Step two. Step three. Step four.";
+  await startStream(h, "Try again.");
+  streamDelta(h, "");
+  streamDelta(h, answer);
+  await speechStarted.promise;
+  const audio = await finishPlayback(3);
+  expect(audio.play).toHaveBeenCalledTimes(5);
+  h.answer(answer);
+  await finishPlayback(5);
+  expect(h.spoken()).toEqual([
+    { text: "Try again." },
+    { text: "Try again." },
+    { text: "Step one." },
+    { text: "Step two." },
+    { text: "Step three." },
+    { text: "Step four." },
+  ]);
+  expect(audio.play).toHaveBeenCalledTimes(7);
   await h.nextCapture.promise;
 });
 
