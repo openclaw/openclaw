@@ -6,7 +6,10 @@ import { SessionManager } from "openclaw/plugin-sdk/agent-sessions";
 import { resetGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
 import { runInHarnessToolAuthorityForTest } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { resolveStorePath, upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
-import { appendSessionTranscriptMessageByIdentity } from "openclaw/plugin-sdk/session-transcript-runtime";
+import {
+  appendSessionTranscriptMessageByIdentity,
+  type SessionTurnHistory,
+} from "openclaw/plugin-sdk/session-transcript-runtime";
 import { appendSqliteSessionTranscriptEventForTest } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -22,7 +25,18 @@ vi.mock("openclaw/plugin-sdk/acp-runtime", async (importOriginal) => ({
 const transcriptMock = vi.hoisted(() => ({ appendStrict: vi.fn() }));
 vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/session-transcript-runtime")>()),
-  appendSessionTranscriptMessageByIdentityStrict: transcriptMock.appendStrict,
+  createSessionTurnHistory: (scope: object): SessionTurnHistory => ({
+    append: async (messages) => {
+      const saved = [];
+      for (const message of messages) {
+        saved.push((await transcriptMock.appendStrict({ ...scope, message })).result);
+      }
+      return saved;
+    },
+    user: async (persist) => {
+      await persist();
+    },
+  }),
 }));
 
 let state: OpenClawTestState;
@@ -266,6 +280,22 @@ it("does not resend steers the interrupted request received", async () => {
   expect(count("ORIGINAL")).toBe(0);
   expect(count("MISSED-BEFORE")).toBe(1);
   expect(count("MISSED-AFTER")).toBe(1);
+  expect(count("CURRENT")).toBe(1);
+});
+
+it("does not resend work a stopped request already saved", async () => {
+  const count = await resumeAfterInterruptedRequest([
+    input("original", "ORIGINAL review the change", "run-0"),
+    reply("first", "SAVED-FIRST looking", (request) => `${request}:acp:text:1`),
+    steer("steer", "STEER also check the tests", "run-0"),
+    reply("second", "SAVED-SECOND answer", (request) => `${request}:acp:text:2`),
+    reply("stopped", "UNSAVED-TAIL half a line", () => "run-0:aborted"),
+    input("current", "CURRENT question", "run-current"),
+  ]);
+  expect(count("SAVED-FIRST")).toBe(0);
+  expect(count("STEER")).toBe(0);
+  expect(count("SAVED-SECOND")).toBe(0);
+  expect(count("UNSAVED-TAIL")).toBe(1);
   expect(count("CURRENT")).toBe(1);
 });
 
