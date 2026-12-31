@@ -2,8 +2,14 @@ package ai.openclaw.app.ui
 
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawTheme
+import ai.openclaw.app.ui.design.LARGE_FONT_SCALE
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -24,6 +30,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.window.PopupProperties
@@ -153,12 +160,13 @@ internal fun AppModalBottomSheet(
   content: @Composable ColumnScope.() -> Unit,
 ) {
   val density = LocalDensity.current
+  val topGap = if (density.fontScale >= LARGE_FONT_SCALE) 0.dp else 16.dp
   PlatformModalBottomSheet(
     onDismissRequest = onDismissRequest,
     sheetState = sheetState,
     containerColor = containerColor,
     contentColor = contentColor,
-    modifier = modifier,
+    modifier = modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)).padding(top = topGap),
     shape = shape,
     dragHandle = dragHandle,
     scrimColor = MaterialTheme.colorScheme.scrim,
