@@ -142,8 +142,8 @@ history.
 
 ### Automations and subagents
 
-- A Gateway owner with `operator.admin` can steer an active automation, loop, or visible subagent turn in a session they can access.
-- When a subagent completion or a background command resumes your conversation, you can steer that turn from the channel it answers on. Other people and other channels wait for the next turn.
+- A Gateway owner with `operator.admin` can steer an active automation, loop, or visible subagent turn in a session they can access. The same goes for the turn that handles a subagent's result, also when that turn answers in another channel.
+- When a subagent completion or a background command resumes your conversation, you can steer that turn from the channel it answers on. Except for the owner in the first case, other people and other channels wait for the next turn.
 - In web chat, a message sent during a scheduled job waits for its own turn, even if the job normally announces results. This keeps your answer separate when the job has nothing to report.
 - In messaging channels, your message waits for its own reply during a silent job. Owners can still steer a job that announces its result.
 - Messages wait for a follow-up turn during private or silent wakes, recovery turns with no original requester, and turns that run with a narrower tool list than the conversation.

@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import { attachCliReplyBackend } from "../agents/cli-runner/execution-target.js";
 import { bindWorkerToolPreparation } from "../agents/harness/host-private-capabilities.js";
 import { bindPreparedToolAuthority } from "../agents/harness/tool-authority-preparation.js";
@@ -51,6 +52,8 @@ type Case = {
   settleCwd?: "workspace" | "other";
   ordinary?: true;
   unattested?: true;
+  controlUi?: true;
+  operator?: "owner" | "member";
 };
 
 const webchatBob: Case = {
@@ -128,6 +131,36 @@ it.each<[string, "accepted" | "deferred" | "rejected", Case]>([
     "requester in the same topic waits for a tool-restricted CLI completion",
     "deferred",
     { backend: "cli", sameChat: true, toolsAllow: ["message"] },
+  ],
+  [
+    "owner in web chat guides a completion that answers on Telegram",
+    "accepted",
+    { controlUi: true, operator: "owner" },
+  ],
+  [
+    "owner in web chat guides a public announce",
+    "accepted",
+    { controlUi: true, operator: "owner", sourceTool: "subagent_announce" },
+  ],
+  [
+    "member in web chat keeps a followup",
+    "deferred",
+    { controlUi: true, operator: "member", collaborative: true },
+  ],
+  [
+    "owner in web chat waits for a tool-restricted completion",
+    "deferred",
+    { controlUi: true, operator: "owner", toolsAllow: ["message"] },
+  ],
+  [
+    "owner in web chat waits for a private completion",
+    "rejected",
+    { controlUi: true, operator: "owner", hidden: true },
+  ],
+  [
+    "owner in web chat keeps a followup for other inter-session input",
+    "deferred",
+    { controlUi: true, operator: "owner", sourceTool: "sessions_send" },
   ],
   ["other inter-session input keeps a followup", "deferred", { sourceTool: "sessions_send" }],
   ["private completion keeps a followup", "rejected", { hidden: true }],
@@ -277,18 +310,32 @@ it.each<[string, "accepted" | "deferred" | "rejected", Case]>([
       if (!target) {
         throw new Error("Expected captured completion target");
       }
-      const ingress = c.ingress ?? "telegram";
+      const ingress = c.controlUi ? "webchat" : (c.ingress ?? "telegram");
+      const incomingConversationId = c.controlUi
+        ? internalSessionConversationId("webchat", key)
+        : conversationId;
+      const operatorAuthority = c.operator
+        ? createTestOperatorAuthority({
+            profileId: `${c.operator}-profile`,
+            scopes: [
+              "operator.read",
+              "operator.write",
+              ...(c.operator === "owner" ? ["operator.admin"] : []),
+            ],
+          })
+        : undefined;
       const incoming: typeof run = {
         ...run,
         prompt: "also check the docs",
         originatingChannel: ingress,
+        operatorAuthority,
         toolsAllow: undefined,
         run: {
           ...run.run,
           cwd: undefined,
           messageProvider: ingress,
           senderId: c.sender ?? "alice",
-          conversationId,
+          conversationId: incomingConversationId,
           traceAuthorized: true,
           inputProvenance: undefined,
           requesterOrigin: undefined,
@@ -300,9 +347,10 @@ it.each<[string, "accepted" | "deferred" | "rejected", Case]>([
           OriginatingChannel: ingress,
           SenderId: incoming.run.senderId,
           SessionKey: key,
-          ChatId: conversationId,
-          ...(isWebchat ? {} : { MessageThreadId: c.thread ?? 42 }),
+          ChatId: incomingConversationId,
+          ...(ingress === "webchat" ? {} : { MessageThreadId: c.thread ?? 42 }),
         }),
+        operatorAuthority,
         sessionEntry: entry,
         senderIsOwner: c.senderIsOwner ?? true,
         disableTools: false,
@@ -339,7 +387,11 @@ it.each<[string, "accepted" | "deferred" | "rejected", Case]>([
           expect(delivered).not.toHaveBeenCalled();
           return;
         }
-        const expectedKind = c.ordinary ? undefined : "completion-requester";
+        const expectedKind = c.ordinary
+          ? undefined
+          : c.operator
+            ? "owner-guidance"
+            : "completion-requester";
         expect(joined).toMatchObject({
           kind: "prepared",
           continuationKind: expectedKind,

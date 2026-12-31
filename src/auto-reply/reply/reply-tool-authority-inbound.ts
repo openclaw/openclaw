@@ -104,6 +104,7 @@ export function captureReplyToolAuthorityContinuation({
     continuation &&
     readReplyInputChannel(continuation.caller) &&
     (isSubagentSessionKey(snapshot.run.sessionKey) ||
+      isSubagentCompletion ||
       (provenance?.kind === "internal_system" &&
         (provenance.sourceTool === "cron" ||
           provenance.sourceTool === CRON_EXECUTION_SOURCE_TOOL))) &&
