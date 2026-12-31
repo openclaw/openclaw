@@ -1,5 +1,3 @@
-// Focused public test contracts for native agent-runtime adapters.
-
 export {
   gateAgentToolExecution,
   markAgentToolExecutionUnavailable,
@@ -27,6 +25,7 @@ export {
   installCodexToolResultMiddleware,
   installOpenClawOwnedToolHooks,
   resetOpenClawOwnedToolHooks,
+  sentMediaDeliveryEvidence,
   textToolResult,
 } from "./test-helpers/agents/openclaw-owned-tool-runtime-contract.js";
 export {

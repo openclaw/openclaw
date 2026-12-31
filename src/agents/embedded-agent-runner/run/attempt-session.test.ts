@@ -130,7 +130,13 @@ function createInput(options?: {
   const setPromptPreparation = vi.fn<AgentSession[typeof agentSessionSetPromptPreparation]>();
   const queuePromptContext = vi.fn<
     (message: Parameters<AgentSession[typeof agentSessionQueuePromptContext]>[0]) => () => void
-  >(() => () => {});
+  >((message) => {
+    const messages: unknown = Reflect.get(activeSession.agent.state, "messages");
+    if (Array.isArray(messages)) {
+      messages.push(message);
+    }
+    return () => {};
+  });
   const activeSession = {
     [agentSessionSetPromptPreparation]: setPromptPreparation,
     [agentSessionQueuePromptContext]: queuePromptContext,
@@ -246,13 +252,15 @@ function createSystemUpdateInput() {
   const promptStateLease = retainEmbeddedSessionPromptState("permission-system-updates");
   onTestFinished(() => promptStateLease[Symbol.dispose]());
   const state = promptStateLease.state;
-  const prepareSystemPromptUpdate = vi.fn((systemPrompt: string, _freshlyRendered?: boolean) =>
-    prepareSessionSystemPrompt({
-      state,
-      routeKey: "anthropic/claude-opus-5/anthropic-messages",
-      systemPrompt,
-      entries: [],
-    }),
+  const prepareSystemPromptUpdate = vi.fn(
+    (systemPrompt: string, _freshlyRendered?: boolean, permissionNotice?: string) =>
+      prepareSessionSystemPrompt({
+        state,
+        routeKey: "anthropic/claude-opus-5/anthropic-messages",
+        systemPrompt,
+        permissionNotice,
+        entries: [],
+      }),
   );
   prepareSystemPromptUpdate(pinnedPrompt).commit();
   prepareSystemPromptUpdate.mockClear();
@@ -371,7 +379,6 @@ describe("prepareEmbeddedAttemptAgentSession", () => {
       tools: [...harness.tools, ...targets],
     });
     await prepareEmbeddedAttemptAgentSession(fixture.input);
-    // Permission refresh removes the previously registered tool, not just an invented unknown.
     toolSearch.restrictToolSearchCatalog({
       catalogRef: harness.catalogRef,
       allowedToolNames: new Set(["llm-task", "llm_task", "mcp_remote_write"]),
@@ -605,16 +612,24 @@ describe("prepareEmbeddedAttemptAgentSession", () => {
     const signal = new AbortController().signal;
     await prepareNextRequest(signal);
     expect(steer).not.toHaveBeenCalled();
-    expect(prepareSystemPromptUpdate).toHaveBeenLastCalledWith(pinnedPrompt, false);
+    expect(prepareSystemPromptUpdate).toHaveBeenLastCalledWith(pinnedPrompt, false, undefined);
 
-    currentPrompt =
-      "## Tools\nread\n\n<!-- openclaw:attempt:PERMISSION -->\n## Permission change\nThe operator changed workspace permissions to read-only.\n<!-- /openclaw:attempt:PERMISSION -->";
+    currentPrompt = "## Tools\nread";
+    const permissionNotice =
+      "## Workspace permissions\nThe current workspace permission mode is read-only.";
     prepared.setPermissionPromptPreparation(async () =>
-      Object.assign(() => currentPrompt, { freshlyRendered: true }),
+      Object.assign(() => `${currentPrompt}\n\n${permissionNotice}`, {
+        freshlyRendered: true,
+        permissionNotice,
+      }),
     );
     await prepareNextRequest(signal);
     expect(fixture.activeSession.agent.state.systemPrompt).toBe(pinnedPrompt);
-    expect(prepareSystemPromptUpdate).toHaveBeenLastCalledWith(currentPrompt, true);
+    expect(prepareSystemPromptUpdate).toHaveBeenLastCalledWith(
+      `${currentPrompt}\n\n${permissionNotice}`,
+      true,
+      permissionNotice,
+    );
     expect(steer).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         role: "custom",
@@ -623,9 +638,7 @@ describe("prepareEmbeddedAttemptAgentSession", () => {
         details: { kind: "prompt-update", turnScoped: false },
       }),
     );
-    expect(steer.mock.calls[0]?.[0].content).toContain(
-      "## Permission change\nThe operator changed workspace permissions to read-only.",
-    );
+    expect(steer.mock.calls[0]?.[0].content).toContain(permissionNotice);
     await prepareNextRequest(signal);
     expect(steer).toHaveBeenCalledTimes(1);
 

@@ -7,7 +7,11 @@ import { projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts"
 import { useGatewayPage } from "../../lib/reactive/gateway-page.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { TemplatesCatalogDialog } from "../agents-home/templates-catalog-dialog.tsx";
-import type { TemplatesExploreSelection } from "../agents-home/templates-explore.tsx";
+import {
+  TemplateOverviewReturn,
+  type TemplateOverviewHandoff,
+  type TemplatesExploreSelection,
+} from "../agents-home/templates-explore.tsx";
 import { PluginDetailLoadingHero } from "../plugins/detail-loading-hero.tsx";
 import { isTemplatesAvailable } from "./availability.ts";
 import { templateCreatorFlow } from "./creator-flow.ts";
@@ -48,8 +52,10 @@ function TemplatesLoading() {
 export function TemplatesPage(props: { routeData: TemplatesRouteData | undefined }) {
   const context = useApplication();
   const runtimeConfig = projectRuntimeConfig(context.runtimeConfig);
-  const available = () => isTemplatesAvailable(runtimeConfig.read().state);
-  // Keep filters while a detail replaces Explore, but never carry them to another Gateway identity.
+  const available = createMemo(() => isTemplatesAvailable(runtimeConfig.read().state));
+  const overviewReturn = createMemo<TemplateOverviewHandoff | null>(() =>
+    available() ? {} : null,
+  );
   const [selection, setSelection] = createStore<TemplatesExploreSelection>({
     query: "",
     category: "",
@@ -65,7 +71,6 @@ export function TemplatesPage(props: { routeData: TemplatesRouteData | undefined
     getGateway: () => context.gateway,
     onIdentityChange: () => explore.onSelectionChange({ query: "", category: "" }),
   });
-  // Query changes select a different draft; gateway reconnects may only resume the same one.
   const draftSearch = createMemo(() => props.routeData?.location.search ?? "");
   const draftTarget = createMemo(() => templateDraftTargetFromSearch(draftSearch()));
   const connectedDraftTarget = () => (gateway.snapshot?.client ? draftTarget() : null);
@@ -103,19 +108,21 @@ export function TemplatesPage(props: { routeData: TemplatesRouteData | undefined
           when={connectedDraftTarget()}
           keyed
           fallback={
-            <Show when={source()} keyed fallback={<TemplatesCatalogDialog explore={explore} />}>
-              {(selectedSource) => (
-                <TemplatesCatalogDialog
-                  initialPackageName={selectedSource.packageName}
-                  initialVersion={selectedSource.version}
-                  onClose={() =>
-                    context.navigate("templates", {
-                      pathname: pathForRoute("templates", context.basePath),
-                    })
-                  }
-                />
-              )}
-            </Show>
+            <TemplateOverviewReturn value={overviewReturn()}>
+              <Show when={source()} keyed fallback={<TemplatesCatalogDialog explore={explore} />}>
+                {(selectedSource) => (
+                  <TemplatesCatalogDialog
+                    initialPackageName={selectedSource.packageName}
+                    initialVersion={selectedSource.version}
+                    onClose={() =>
+                      context.navigate("templates", {
+                        pathname: pathForRoute("templates", context.basePath),
+                      })
+                    }
+                  />
+                )}
+              </Show>
+            </TemplateOverviewReturn>
           }
         >
           {(target) => <TemplateDraftOpening target={target} />}

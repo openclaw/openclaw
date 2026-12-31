@@ -3,6 +3,7 @@ import { projectSessionEntryMessage } from "../../../packages/agent-core/src/har
 import {
   getOpenClawSystemUpdateKind,
   isSystemPromptUpdateBoundary,
+  retireRuntimeContextPromptUpdate,
   SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE,
 } from "../../../packages/agent-core/src/operator-messages.js";
 import { createSessionActorMemoryHistoryNavigation } from "./session-actor-memory-history-navigation.js";
@@ -15,7 +16,6 @@ import {
   type SessionTranscriptReplaySelection,
 } from "./session-transcript-replay.types.js";
 
-/** Select the full active path, then apply the actor's validated admission fence. */
 export function readSessionActorMemoryReplayGroups(
   window: SessionActorMemoryWindow,
   selection: SessionTranscriptReplaySelection,
@@ -41,8 +41,6 @@ export function readSessionActorMemoryReplayGroups(
   };
   const groups: SessionTranscriptReplayGroup[] = [];
   for (const entryId of new Set(selection.entryIds)) {
-    // The fence hides the admitted turn from imports. A context engine that already holds it
-    // (for example after compacting mid-turn) may still request that one entry by ID.
     const bound = entryId === admittedEntryId ? Number.MAX_SAFE_INTEGER : beforeRawSeq;
     const operatorBoundary =
       bound === beforeRawSeq ? fencedOperatorBoundary : operatorBoundaryBefore(bound);
@@ -61,7 +59,6 @@ export function readSessionActorMemoryReplayGroups(
       continue;
     }
     const group: SessionTranscriptReplayGroup = { entryId, message, carriers: [] };
-    // Skip bookkeeping, but never cross a model message or history boundary to borrow context.
     for (let position = row.activePosition + 1; position < active.length; position++) {
       const next = active[position]!;
       if (!isIndexedSessionEntry(next.event) || next.rawSeq >= bound) {
@@ -88,7 +85,11 @@ export function readSessionActorMemoryReplayGroups(
       ) {
         continue;
       }
-      const carrier = hydrate(next);
+      const hydrated = hydrate(next);
+      const carrier =
+        hydrated?.role === "custom" && position < operatorBoundary
+          ? retireRuntimeContextPromptUpdate(hydrated)
+          : hydrated;
       if (carrier) {
         group.carriers.push(carrier);
       }

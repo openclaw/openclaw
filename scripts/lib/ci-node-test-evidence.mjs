@@ -6,7 +6,6 @@ export function isNodeTestEvidencePath(file) {
   return typeof file === "string" && FILE.test(file) && !file.includes("..");
 }
 
-/** Rerun discovery only; incomplete reports never become admission signatures. */
 export function extractNodeFailedTests(log) {
   const files = new Map();
   const streams = new Map();
@@ -75,7 +74,6 @@ function completeInvocations(rows) {
     if (!stream || stream === "completion") {
       continue;
     }
-    // Precise targets use the same label for the outer framing and child output.
     if (text === "begin" || /^end \(exit \d+\)$/u.test(text)) {
       continue;
     }
@@ -87,8 +85,6 @@ function completeInvocations(rows) {
       }
     }
     if (!state) {
-      // Before a child starts, only native preparation and outer telemetry are
-      // evidence. An unaccounted stream must not hide an additional failure.
       if (
         text === "" ||
         /^\[test\] inner parallelism [1-9]\d*$/u.test(text) ||
@@ -143,7 +139,6 @@ function completeInvocations(rows) {
       if (!current || current.files !== undefined || current.tests !== undefined) {
         return false;
       }
-      // Vitest emits no summary for a successfully completed empty selection.
       current.empty = true;
       current.files = false;
       current.tests = false;
@@ -192,7 +187,6 @@ function completeInvocations(rows) {
   return streams.size === receipt.invocations && failedStreams === receipt.failedInvocations;
 }
 
-/** Parse native reports; PR acceptance additionally requires complete execution evidence. */
 export function parseNodeFailureReport(log, requireComplete) {
   const rows = stripVTControlCharacters(log)
     .split("\n")
@@ -240,7 +234,6 @@ export function parseNodeFailureReport(log, requireComplete) {
       failureHeaders++;
       const failure =
         /^FAIL\s+(?:\S+(?:\s+\([^()\r\n]+\))?\s+)?(\S+?)(?::\d+(?::\d+)?)? > (.+)$/u.exec(line);
-      // Native reporters separate a failure header from its error with blank lines.
       let messageIndex = index + 1;
       while (lines[messageIndex] === "") {
         messageIndex++;
@@ -261,7 +254,6 @@ export function parseNodeFailureReport(log, requireComplete) {
         end++;
       }
       const assertion = lines.slice(messageIndex, end).join("\n").trim();
-      // The consumed error belongs to this header, not a second loose error.
       index = messageIndex;
       assertionMessages.add(message);
       signatures.push({ kind: "vitest", file: failure[1], test: `${failure[2]} :: ${assertion}` });

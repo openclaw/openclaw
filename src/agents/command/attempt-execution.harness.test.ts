@@ -174,8 +174,6 @@ describe("embedded attempt harness pinning", () => {
         context: { channel: "telegram", to: "111" },
         origin: { provider: "telegram", surface: "telegram", chatType: "direct" },
       });
-      // sessions_send turns run on the internal channel with no route of their own; the session's
-      // stored route decides whichever channel the turn names.
       await runHarnessAttempt({
         cfg,
         sessionEntry: makeSessionEntry("peer-owner-session", { delivery }),
@@ -191,9 +189,14 @@ describe("embedded attempt harness pinning", () => {
     },
   );
 
-  it.each(["saved", "run-scoped"] as const)(
-    "runs a non-OpenAI CLI turn as Standard when a %s Daybreak choice is set",
-    async (source) => {
+  it.each([
+    { source: "saved", provider: "claude-cli" },
+    { source: "run-scoped", provider: "claude-cli" },
+    { source: "saved", provider: "codex-cli" },
+    { source: "run-scoped", provider: "codex-cli" },
+  ] as const)(
+    "completes a $provider CLI turn with a $source Daybreak choice",
+    async ({ source, provider }) => {
       const sessionKey = "agent:main:access-cli";
       const sessionEntry = makeSessionEntry(
         "access-cli",
@@ -206,8 +209,8 @@ describe("embedded attempt harness pinning", () => {
       } satisfies EmbeddedAgentRunResult);
       await runHarnessAttempt(
         {
-          providerOverride: "claude-cli",
-          modelOverride: "opus",
+          providerOverride: provider,
+          modelOverride: "test-model",
           sessionEntry,
           storePath,
           ...(source === "run-scoped" ? { cyberAccessProgram: "daybreak_blue" as const } : {}),
@@ -215,7 +218,7 @@ describe("embedded attempt harness pinning", () => {
         sessionKey,
       );
       expect(runCliAgentMock).toHaveBeenCalledOnce();
-      // The saved choice stays for a later OpenAI turn; this turn simply carries none.
+      expect(runCliAgentMock.mock.calls[0]?.[0].cyberAccessProgram).toBe("daybreak_blue");
       expect(sessionEntry.cyberAccessProgram).toBe(
         source === "saved" ? "daybreak_blue" : undefined,
       );
@@ -297,8 +300,6 @@ describe("embedded attempt harness pinning", () => {
       agentHarnessId: "codex",
       agentHarnessRuntimeOverride: "codex",
       modelSelectionLocked: true,
-      permissionMode: "guarded",
-      sessionRoot: tmpDir,
       blindPrompt: true,
       toolsAllow: ["read", "web_search"],
       codeModeOverride: false,

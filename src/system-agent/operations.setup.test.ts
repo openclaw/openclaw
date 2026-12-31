@@ -140,7 +140,7 @@ type ApplySetup = typeof applySystemAgentSetup;
 const applySetup = vi.mocked(applySystemAgentSetup);
 type Verify = typeof verifySetupInferenceConfig;
 type Options = NonNullable<Parameters<typeof executeOperation>[2]>;
-function run(operation: Parameters<typeof executeOperation>[0], options: Options = {}) {
+function run(operation: Parameters<typeof executeOperation>[0], options: Options) {
   return metadata.run(() => executeOperation(operation, runtime, { approved: true, ...options }));
 }
 function setup(

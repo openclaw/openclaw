@@ -129,7 +129,6 @@ describe.skipIf(!connection)("independent PostgreSQL installation namespaces", (
       worker.run({ op: "write", id: "same-id", text: i ? "café beta" : "café alpha", hold: true }),
     );
     await Promise.all(writers.map((worker) => worker.event("holding")));
-    // Both transactions reached their held write before either is released.
     writers.forEach((worker) => worker.release(1));
     await Promise.all(writes);
     for (const worker of [workers[1]!, workers[0]!]) {

@@ -45,33 +45,19 @@ export {
   streamWithPayloadPatch,
 } from "./provider-stream-shared.js";
 
-/** Named stream-wrapper bundles that provider plugins can opt into without duplicating policy. */
 export type ProviderStreamFamily =
-  /** Requests opaque xAI reasoning while respecting the route's effort controls. */
   | "xai-responses-reasoning"
-  /** Applies the native Cohere Compatibility API instruction and tool-choice policy. */
   | "cohere-compatibility"
-  /** Applies Console Responses tool schemas and restores tool-call results. */
   | "opencode-responses"
-  /** Applies DeepSeek V4 pro thinking, effort and replay on a caller-qualified route. */
   | "deepseek-v4-pro-thinking"
-  /** Applies DeepSeek V4 Flash thinking, effort and replay on a caller-qualified route. */
   | "deepseek-v4-flash-thinking"
-  /** Applies Google thinking-level payload normalization. */
   | "google-thinking"
-  /** Applies Kilocode proxy reasoning payload normalization. */
   | "kilocode-thinking"
-  /** Applies Moonshot thinking type/keep normalization. */
   | "moonshot-thinking"
-  /** Enables MiniMax high-speed model routing when requested. */
   | "minimax-fast-mode"
-  /** Applies the default OpenAI Responses wrapper stack. */
   | "openai-responses-defaults"
-  /** Applies tier preferences to provider-qualified OpenAI Responses proxy routes. */
   | "openai-responses-service-tier"
-  /** Applies OpenRouter proxy reasoning payload normalization. */
   | "openrouter-thinking"
-  /** Enables tool-call event streaming unless explicitly disabled. */
   | "tool-stream-default-on";
 
 type ProviderStreamFamilyHooks = Pick<ProviderPlugin, "wrapStreamFn">;
@@ -101,7 +87,6 @@ function createResponsesServiceTierStream(
     return underlying;
   }
   return (model, context, options) => {
-    // Snapshot timed Auto once per request, including async replacement payloads.
     const fastMode = resolveOpenAIFastMode(ctx.extraParams);
     const tier = fastMode
       ? fastMode === "ultrafast"
@@ -110,8 +95,6 @@ function createResponsesServiceTierStream(
       : fastMode === false && serviceTier
         ? "default"
         : serviceTier;
-    // Proxies opt in only after qualifying their upstream route. Native callers
-    // retain their existing endpoint and Fast eligibility policy.
     const eligible = routed
       ? model.api === "openai-responses"
       : resolveOpenAIResponsesPayloadPolicy(model, { storeMode: "disable" }).allowsServiceTier &&
@@ -127,11 +110,7 @@ function createResponsesServiceTierStream(
   };
 }
 
-/** Builds provider hook objects for one supported stream-wrapper family. */
 export function buildProviderStreamFamilyHooks(
-  /**
-   * Family key selecting the exact wrapper bundle to attach to a provider.
-   */
   family: ProviderStreamFamily,
 ): ProviderStreamFamilyHooks {
   switch (family) {
@@ -189,10 +168,7 @@ export function buildProviderStreamFamilyHooks(
                 return record?.role === "system" ? { ...record, role: "developer" } : message;
               });
             }
-            // Cohere chooses tools when omitted; its Compatibility API does not accept tool_choice.
             delete payload.tool_choice;
-            // Native catalog rows already declare these fields. Apply the same wire contract
-            // to credential-scoped routing catalogs without borrowing another route's facts.
             if (payload.max_tokens === undefined && payload.max_completion_tokens !== undefined) {
               payload.max_tokens = payload.max_completion_tokens;
             }
@@ -237,8 +213,6 @@ export function buildProviderStreamFamilyHooks(
     case "openai-responses-defaults":
       return {
         wrapStreamFn: (ctx: ProviderWrapStreamFnContext) => {
-          // Wrapper order is observable: header/default params must be in place
-          // before payload-shape and context-management compatibility rewrites.
           let nextStreamFn = createOpenAIAttributionHeadersWrapper(ctx.streamFn);
 
           nextStreamFn = createResponsesServiceTierStream({ ...ctx, streamFn: nextStreamFn });
@@ -299,6 +273,7 @@ export {
 export { createOpenRouterSystemCacheWrapper } from "../llm/providers/stream-wrappers/proxy.js";
 /** @deprecated Retained for plugins built against OpenClaw 2026.10.4 and earlier; tracked by `plugin-sdk-private-runtime-shipped-exports`. */
 export { resolveMoonshotThinkingType } from "./provider-stream-shared.js";
+/** @deprecated MiniMax retired MiniMax-M2.7; no bundled plugin uses this rewrite. */
 export { createMinimaxFastModeWrapper } from "../llm/providers/stream-wrappers/minimax.js";
 export {
   createOpenAIAttributionHeadersWrapper,

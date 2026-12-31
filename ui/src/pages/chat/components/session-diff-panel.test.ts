@@ -3,6 +3,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SessionsDiffResult } from "../../../../../packages/gateway-protocol/src/index.js";
 import { createDeferred as deferred } from "../../../../../test/helpers/promise.js";
+import * as diffSplit from "../../../lib/chat/session-diff-split.ts";
+import * as diffParser from "../../../lib/chat/session-diff.ts";
 import {
   clearNativeGatewayTestState,
   setNativeGatewayTestState,
@@ -256,7 +258,7 @@ describe("SessionDiffPanel", () => {
     await settlePanel(panel);
 
     expect(panel.textContent).not.toContain("No changes yet in this session’s checkout.");
-    expect(panel.textContent).toContain("Some changes could not be displayed.");
+    expect(panel.textContent).toContain("This view doesn’t show all changes.");
     expect(panel.querySelector(".session-diff__file")).toBeNull();
 
     update({
@@ -271,8 +273,8 @@ describe("SessionDiffPanel", () => {
     await settlePanel(panel);
 
     expect(panel.querySelector(".session-diff__filename")?.textContent).toBe("example.txt");
-    expect(panel.textContent).toContain("Diff preview is unavailable.");
-    expect(panel.textContent).toContain("Some changes could not be displayed.");
+    expect(panel.textContent).toContain("There’s no change preview for this file.");
+    expect(panel.textContent).toContain("This view doesn’t show all changes.");
     expect(panel.textContent).not.toContain("No changes yet in this session’s checkout.");
 
     update({ loader: async () => ({ ...fileResult(SNAPSHOT_PATCH), truncated: true }) });
@@ -280,15 +282,15 @@ describe("SessionDiffPanel", () => {
 
     expect(panel.querySelector(".session-diff__filename")?.textContent).toBe("example.txt");
     expect(panel.textContent).toContain("snapshot line");
-    expect(panel.textContent).not.toContain("Diff preview is unavailable.");
-    expect(panel.textContent).toContain("Some changes could not be displayed.");
+    expect(panel.textContent).not.toContain("There’s no change preview for this file.");
+    expect(panel.textContent).toContain("This view doesn’t show all changes.");
     expect(panel.textContent).not.toContain("No changes yet in this session’s checkout.");
 
     update({ loader: async () => result("feature/test") });
     await settlePanel(panel);
 
     expect(panel.textContent).toContain("No changes yet in this session’s checkout.");
-    expect(panel.textContent).not.toContain("Some changes could not be displayed.");
+    expect(panel.textContent).not.toContain("This view doesn’t show all changes.");
     expect(panel.querySelector(".session-diff__file")).toBeNull();
   });
 
@@ -351,7 +353,6 @@ describe("SessionDiffPanel", () => {
     const textSelector = split ? ".session-diff-split__text" : ".chat-diff__text";
     expect([...panel.querySelectorAll(textSelector)].map((line) => line.textContent)).toContain("");
 
-    // Reusing the panel for an unknown file type must discard the prior language.
     update({
       loader: async () => ({ ...data, files: [{ ...data.files[0]!, path: "example.txt" }] }),
     });
@@ -734,5 +735,79 @@ describe("manual code folding", () => {
     await waitForSolid(() => expect(panel.textContent).not.toContain("return 4;"));
     await menu(".session-diff__file-menu", "expand-code");
     await waitForSolid(() => expect(panel.textContent).toContain("return 4;"));
+  });
+
+  it("defers patch parsing for collapsed desktop files until expanded", async () => {
+    setNativeGatewayTestState(null);
+    stubResizeObserver();
+    const parseSpy = vi.spyOn(diffParser, "parseSessionDiffPatch");
+    const { panel, update } = mountPanel();
+    const paths = Array.from({ length: 12 }, (_, index) => `src/file-${index}.ts`);
+    update({ mobile: false, loader: async () => namedFileResult(paths) });
+    await settlePanel(panel);
+    expect(parseSpy).not.toHaveBeenCalled();
+
+    const toggles = [...panel.querySelectorAll<HTMLButtonElement>(".session-diff__file-toggle")];
+    toggles[0]!.click();
+    await waitForSolid(() => expect(toggles[0]!.getAttribute("aria-expanded")).toBe("true"));
+    expect(parseSpy).toHaveBeenCalledTimes(1);
+
+    toggles[0]!.click();
+    await waitForSolid(() => expect(toggles[0]!.getAttribute("aria-expanded")).toBe("false"));
+    toggles[0]!.click();
+    await waitForSolid(() => expect(toggles[0]!.getAttribute("aria-expanded")).toBe("true"));
+    expect(parseSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("retains paired rows and DOM nodes for open sibling files when toggling another file", async () => {
+    setNativeGatewayTestState(null);
+    stubResizeObserver();
+    vi.spyOn(diffSyntax, "analyzeDiffSyntax").mockResolvedValue({
+      highlighted: new Map(),
+      folds: [],
+    });
+    const pairSpy = vi.spyOn(diffSplit, "pairSessionDiffLines");
+    const { panel, update } = mountPanel();
+    const paths = ["src/alpha.ts", "src/bravo.ts", "src/charlie.ts"];
+    update({ mobile: false, loader: async () => namedFileResult(paths) });
+    await settlePanel(panel);
+    const toggles = () => [
+      ...panel.querySelectorAll<HTMLButtonElement>(".session-diff__file-toggle"),
+    ];
+    toggles()[0]!.click();
+    toggles()[1]!.click();
+    await waitForSolid(() =>
+      expect(toggles().map((toggle) => toggle.getAttribute("aria-expanded"))).toEqual([
+        "true",
+        "true",
+        "false",
+      ]),
+    );
+    const sections = () => [...panel.querySelectorAll<HTMLElement>(".session-diff__file")];
+    const alphaRowBefore = sections()[0]!.querySelector(
+      ".session-diff-split__row, .chat-diff__line",
+    );
+    const bravoRowBefore = sections()[1]!.querySelector(
+      ".session-diff-split__row, .chat-diff__line",
+    );
+    expect(alphaRowBefore).not.toBeNull();
+    expect(bravoRowBefore).not.toBeNull();
+
+    pairSpy.mockClear();
+    toggles()[2]!.click();
+    await waitForSolid(() =>
+      expect(toggles().map((toggle) => toggle.getAttribute("aria-expanded"))).toEqual([
+        "true",
+        "true",
+        "true",
+      ]),
+    );
+    expect(pairSpy).toHaveBeenCalledTimes(1);
+    expect(sections()[0]!.querySelector(".session-diff-split__row, .chat-diff__line")).toBe(
+      alphaRowBefore,
+    );
+    expect(sections()[1]!.querySelector(".session-diff-split__row, .chat-diff__line")).toBe(
+      bravoRowBefore,
+    );
   });
 });

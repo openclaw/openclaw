@@ -39,7 +39,6 @@ vi.mock("../../config/config.js", async (importOriginal) => ({
   },
 }));
 
-// Real provider activation is covered by model-selection.runtime.test.ts.
 vi.mock("./model-selection.runtime.js", () => ({
   withModelCommandProviderRuntime: (_params: unknown, run: () => unknown) => run(),
 }));
@@ -136,6 +135,35 @@ it.each(["json", "plain", "text"] as const)(
   },
 );
 
+it("removes a configured slash-form alias while preserving model settings", async () => {
+  const params = { temperature: 0.2 };
+  configureModels({
+    "openai/fixture": { alias: "team/fast", params },
+    "openai/other": { alias: "steady" },
+  });
+  await modelsAliasesRemoveCommand(" Team/Fast ", runtime);
+  expect(writtenConfig().agents?.defaults?.models).toEqual({
+    "openai/fixture": { params },
+    "openai/other": { alias: "steady" },
+  });
+});
+
+it("rejects blank removal before opening a config write", async () => {
+  configureModels({ "openai/gpt-5.4": { alias: "" } });
+  await expect(modelsAliasesRemoveCommand("  ", runtime)).rejects.toThrow("Alias cannot be empty");
+  expect(mocks.readConfigFileSnapshot).not.toHaveBeenCalled();
+  expect(mocks.replaceConfigFile).not.toHaveBeenCalled();
+});
+
+it("rejects unmatched out-of-syntax removal before opening a config write", async () => {
+  configureModels({ "openai/fixture": { alias: "team/fast" } });
+  await expect(modelsAliasesRemoveCommand("team/missing", runtime)).rejects.toThrow(
+    "Alias must use letters, numbers, dots, underscores, colons, or dashes.",
+  );
+  expect(mocks.readConfigFileSnapshot).toHaveBeenCalledOnce();
+  expect(mocks.replaceConfigFile).not.toHaveBeenCalled();
+});
+
 it("removes every case-colliding user alias even when it shadows a built-in", async () => {
   configureModels({
     "openai/gpt-5.4-mini": { alias: "Gpt-Mini" },
@@ -153,7 +181,7 @@ it("removes every case-colliding user alias even when it shadows a built-in", as
 });
 
 it("reports removal of the last explicit alias even when a built-in alias still applies", async () => {
-  const target = "google/gemini-4-argon";
+  const target = "google/gemini-4-carbon";
   configureModels({ [target]: { alias: "Harbor" } });
   await modelsAliasesRemoveCommand("Harbor", runtime);
 
@@ -167,11 +195,11 @@ it.each([
   [
     "normalizes built-in keys",
     { "google/gemini-4": {} },
-    /built-in alias for "google\/gemini-4-argon"/,
+    /built-in alias for "google\/gemini-4-carbon"/,
   ],
   [
     "honors built-in opt-outs",
-    { "google/gemini-4-argon": { alias: "" } },
+    { "google/gemini-4-carbon": { alias: "" } },
     /Alias not found: gemini/,
   ],
 ])("rejects removal and %s", async (_label, models, error) => {
@@ -216,4 +244,32 @@ it("resolves alias targets from the CAS-fenced snapshot", async () => {
     "anthropic/claude-opus-5": { alias: "new-alias" },
   });
   expect(runtime.logs).toContain("Alias new-alias -> anthropic/claude-opus-5");
+});
+
+it("reports alias add as JSON without plain-text lines when json is set", async () => {
+  configureModels({});
+  await modelsAliasesAddCommand("fast", "openai/gpt-5.4", runtime, { json: true });
+  expect(writtenConfig().agents?.defaults?.models).toMatchObject({
+    "openai/gpt-5.4": { alias: "fast" },
+  });
+  expect(runtime.logs).toHaveLength(1);
+  expect(JSON.parse(runtime.logs[0] ?? "")).toEqual({
+    ok: true,
+    alias: "fast",
+    model: "openai/gpt-5.4",
+  });
+});
+
+it("reports alias removal as JSON without plain-text lines when json is set", async () => {
+  configureModels({ "openai/gpt-5.4": { alias: "fast" } });
+  await modelsAliasesRemoveCommand("FAST", runtime, { json: true });
+  expect(writtenConfig().agents?.defaults?.models?.["openai/gpt-5.4"]).toEqual({
+    alias: undefined,
+  });
+  expect(runtime.logs).toHaveLength(1);
+  expect(JSON.parse(runtime.logs[0] ?? "")).toEqual({
+    ok: true,
+    alias: "fast",
+    removed: true,
+  });
 });

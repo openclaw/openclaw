@@ -13,7 +13,6 @@ type StateMigrationConfigInput = {
 export async function resolveStateMigrationConfigInput(params: {
   snapshot: ConfigFileSnapshot;
   baseConfig: OpenClawConfig;
-  /** Validated runtime projection from the guarded post-convergence repair plan. */
   postConvergenceConfig?: OpenClawConfig;
 }): Promise<StateMigrationConfigInput | null> {
   const pluginDoctorConfig = (params.snapshot.sourceConfig ??
@@ -44,8 +43,6 @@ export async function resolveStateMigrationConfigInput(params: {
       surface: "configRepair",
     }),
   });
-  // Plugin config repair may retain a legacy locator until its state migration
-  // completes. No config mutation must not prevent that owner from retrying.
   if (!migrated.config || migrated.partiallyValid) {
     return {
       pluginDoctorConfig: (pluginDoctorConfig ?? migrationSource) as OpenClawConfig,

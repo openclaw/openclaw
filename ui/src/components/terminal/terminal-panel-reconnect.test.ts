@@ -24,9 +24,20 @@ vi.mock("../../app/sw-refresh.runtime.ts", () => ({
 const createGhosttyTerminalMock: CreateGhosttyTerminalMock = vi.fn();
 const TERMINAL_PANEL_ELEMENT_NAME = defineTestTerminalPanelElement(createGhosttyTerminalMock);
 
+function recordingGateway(
+  respond: (method: string, params?: unknown) => unknown,
+  addEventListener?: TerminalGatewayClient["addEventListener"],
+) {
+  const requests: Array<{ method: string; params: unknown }> = [];
+  const client = createTerminalGatewayClient(async <T>(method: string, params?: unknown) => {
+    requests.push({ method, params });
+    return respond(method, params) as T;
+  }, addEventListener);
+  return { client, requests };
+}
+
 describe("OpenClawTerminalPanel reconnect", () => {
   beforeAll(async () => {
-    // Load the real responder before short RPC assertions begin on a cold worker.
     await import("@openclaw/libterminal/browser");
   });
 
@@ -108,15 +119,9 @@ describe("OpenClawTerminalPanel reconnect", () => {
       JSON.stringify({ open: true, dock: "bottom", height: 320, width: 520 }),
     );
     createGhosttyTerminalMock.mockImplementation(async () => createTerminalController());
-    const requests: Array<{ method: string; params: unknown }> = [];
-    const client: TerminalGatewayClient = createTerminalGatewayClient(
-      async <T>(method: string, params?: unknown) => {
-        requests.push({ method, params });
-        return (
-          method === "terminal.open" ? terminalOpenResult("upgraded-session") : { ok: true }
-        ) as T;
-      },
-    );
+    const { client, requests } = recordingGateway((method) => {
+      return method === "terminal.open" ? terminalOpenResult("upgraded-session") : { ok: true };
+    });
     const mountPanel = () => mount(TERMINAL_PANEL_ELEMENT_NAME, { client, available: true }, false);
     const panel = mountPanel();
     await panel.updateComplete;
@@ -266,7 +271,6 @@ describe("OpenClawTerminalPanel reconnect", () => {
       terminal.readOnly = readOnly;
     });
     createGhosttyTerminalMock.mockImplementation(async (options) => {
-      // The emulator emits bytes; the real startup-input owner admits or rejects them.
       terminal.terminal.paste.mockImplementation((text: string) => {
         options.onData?.(new TextEncoder().encode(text));
       });
@@ -462,55 +466,51 @@ describe("OpenClawTerminalPanel reconnect", () => {
       createGhosttyTerminalMock
         .mockResolvedValueOnce(controllers[0])
         .mockResolvedValueOnce(controllers[1]);
-      const requests: Array<{ method: string; params: unknown }> = [];
-      const client: TerminalGatewayClient = createTerminalGatewayClient(
-        async <T>(method: string, params?: unknown) => {
-          requests.push({ method, params });
-          if (method === "terminal.open") {
-            return terminalOpenResult("current-1") as T;
-          }
-          if (method === "terminal.list") {
-            return {
-              sessions: [
-                { ...terminalOpenResult("current-1"), attached: true, createdAtMs: 1 },
-                {
-                  sessionId: "detached-1",
-                  agentId: "detached-agent",
-                  shell: "/bin/bash",
-                  cwd: "/work/detached",
-                  confined: false,
-                  attached: false,
-                  owner,
-                  createdAtMs: 2,
-                },
-                {
-                  sessionId: "remote-1",
-                  agentId: "remote-agent",
-                  shell: "/bin/zsh",
-                  cwd: "/work/remote",
-                  confined: false,
-                  attached: true,
-                  createdAtMs: 3,
-                },
-              ],
-            } as T;
-          }
-          if (method === "terminal.attach") {
-            return {
-              sessionId: "detached-1",
-              agentId: "detached-agent",
-              shell: "/bin/bash",
-              cwd: "/work/detached",
-              confined: false,
-              title: "codex",
-              owner,
-              buffer: "detached history",
-              seq: "detached history".length,
-            } as T;
-          }
-          return { ok: true } as T;
-        },
-      );
+      const { client, requests } = recordingGateway((method) => {
+        if (method === "terminal.open") {
+          return terminalOpenResult("current-1");
+        }
+        if (method === "terminal.list") {
+          return {
+            sessions: [
+              { ...terminalOpenResult("current-1"), attached: true, createdAtMs: 1 },
+              {
+                sessionId: "detached-1",
+                agentId: "detached-agent",
+                shell: "/bin/bash",
+                cwd: "/work/detached",
+                confined: false,
+                attached: false,
+                owner,
+                createdAtMs: 2,
+              },
+              {
+                sessionId: "remote-1",
+                agentId: "remote-agent",
+                shell: "/bin/zsh",
+                cwd: "/work/remote",
+                confined: false,
+                attached: true,
+                createdAtMs: 3,
+              },
+            ],
+          };
+        }
+        if (method === "terminal.attach") {
+          return {
+            sessionId: "detached-1",
+            agentId: "detached-agent",
+            shell: "/bin/bash",
+            cwd: "/work/detached",
+            confined: false,
+            title: "codex",
+            owner,
+            buffer: "detached history",
+            seq: "detached history".length,
+          };
+        }
+        return { ok: true };
+      });
       const panel = mount(TERMINAL_PANEL_ELEMENT_NAME, { client, available: true }, false);
       panel.toggle();
       await panel.updateComplete;
@@ -574,24 +574,22 @@ describe("OpenClawTerminalPanel reconnect", () => {
       return controller;
     });
 
-    const requests: Array<{ method: string; params: unknown }> = [];
     let listener: ((event: { event: string; payload: unknown }) => void) | undefined;
     const replay = "reconnected shell\r\n$ ";
     const recoveredReplay = `${replay}?gap`;
     const attachReplays = [replay, recoveredReplay] as const;
     let attachCount = 0;
-    const client: TerminalGatewayClient = createTerminalGatewayClient(
-      async <T>(method: string, params?: unknown) => {
-        requests.push({ method, params });
+    const { client, requests } = recordingGateway(
+      (method) => {
         if (method === "terminal.open") {
-          return terminalOpenResult("surviving-session") as T;
+          return terminalOpenResult("surviving-session");
         }
         if (method === "terminal.list") {
           return {
             sessions: [
               { ...terminalOpenResult("surviving-session"), attached: false, createdAtMs: 1 },
             ],
-          } as T;
+          };
         }
         if (method === "terminal.attach") {
           const buffer = attachReplays[attachCount++];
@@ -602,9 +600,9 @@ describe("OpenClawTerminalPanel reconnect", () => {
             ...terminalOpenResult("surviving-session"),
             buffer,
             seq: buffer.length,
-          } as T;
+          };
         }
-        return { ok: true } as T;
+        return { ok: true };
       },
       (nextListener) => {
         listener = nextListener;
@@ -681,27 +679,23 @@ describe("OpenClawTerminalPanel reconnect", () => {
       .mockResolvedValueOnce(createTerminalController())
       .mockResolvedValueOnce(createTerminalController())
       .mockResolvedValueOnce(createTerminalController());
-    const requests: Array<{ method: string; params: unknown }> = [];
     let opened = 0;
-    const client: TerminalGatewayClient = createTerminalGatewayClient(
-      async <T>(method: string, params?: unknown) => {
-        requests.push({ method, params });
-        if (method === "terminal.attach") {
-          const sessionId = (params as { sessionId: string }).sessionId;
-          const buffer = `${sessionId} ready`;
-          return {
-            ...terminalOpenResult(sessionId),
-            buffer,
-            seq: buffer.length,
-          } as T;
-        }
-        if (method === "terminal.open") {
-          opened += 1;
-          return terminalOpenResult(`opened-terminal-${opened}`) as T;
-        }
-        return { ok: true } as T;
-      },
-    );
+    const { client, requests } = recordingGateway((method, params) => {
+      if (method === "terminal.attach") {
+        const sessionId = (params as { sessionId: string }).sessionId;
+        const buffer = `${sessionId} ready`;
+        return {
+          ...terminalOpenResult(sessionId),
+          buffer,
+          seq: buffer.length,
+        };
+      }
+      if (method === "terminal.open") {
+        opened += 1;
+        return terminalOpenResult(`opened-terminal-${opened}`);
+      }
+      return { ok: true };
+    });
     const panel = mount(
       TERMINAL_PANEL_ELEMENT_NAME,
       { agentId: "research", client, available: true },
@@ -768,15 +762,9 @@ describe("OpenClawTerminalPanel reconnect", () => {
 
   it("cancels captured restore and explicit actions when the panel closes during the fence", async () => {
     createGhosttyTerminalMock.mockResolvedValue(createTerminalController());
-    const requests: Array<{ method: string; params: unknown }> = [];
-    const client: TerminalGatewayClient = createTerminalGatewayClient(
-      async <T>(method: string, params?: unknown) => {
-        requests.push({ method, params });
-        return (
-          method === "terminal.open" ? terminalOpenResult("initial-terminal") : { ok: true }
-        ) as T;
-      },
-    );
+    const { client, requests } = recordingGateway((method) => {
+      return method === "terminal.open" ? terminalOpenResult("initial-terminal") : { ok: true };
+    });
     const panel = mount(TERMINAL_PANEL_ELEMENT_NAME, { client, available: true }, false);
     panel.toggle();
     await waitForFast(() => {
@@ -812,20 +800,16 @@ describe("OpenClawTerminalPanel reconnect", () => {
 
   it("retires an older refresh generation without losing its queued action", async () => {
     createGhosttyTerminalMock.mockResolvedValue(createTerminalController());
-    const requests: Array<{ method: string; params: unknown }> = [];
-    const client: TerminalGatewayClient = createTerminalGatewayClient(
-      async <T>(method: string, params?: unknown) => {
-        requests.push({ method, params });
-        if (method === "terminal.attach") {
-          return {
-            ...terminalOpenResult("generation-terminal"),
-            buffer: "ready",
-            seq: 5,
-          } as T;
-        }
-        return { ok: true } as T;
-      },
-    );
+    const { client, requests } = recordingGateway((method) => {
+      if (method === "terminal.attach") {
+        return {
+          ...terminalOpenResult("generation-terminal"),
+          buffer: "ready",
+          seq: 5,
+        };
+      }
+      return { ok: true };
+    });
     const releases: Array<(replacementActivated: boolean) => void> = [];
     vi.mocked(refreshControlUiServiceWorker).mockImplementation(
       () =>
@@ -916,20 +900,16 @@ describe("OpenClawTerminalPanel reconnect", () => {
 
   it("carries an explicit terminal action through an activated-worker reload", async () => {
     createGhosttyTerminalMock.mockResolvedValue(createTerminalController());
-    const requests: Array<{ method: string; params: unknown }> = [];
-    const client: TerminalGatewayClient = createTerminalGatewayClient(
-      async <T>(method: string, params?: unknown) => {
-        requests.push({ method, params });
-        if (method === "terminal.attach") {
-          return {
-            ...terminalOpenResult("requested-after-reload"),
-            buffer: "reloaded terminal ready",
-            seq: 23,
-          } as T;
-        }
-        return { ok: true } as T;
-      },
-    );
+    const { client, requests } = recordingGateway((method) => {
+      if (method === "terminal.attach") {
+        return {
+          ...terminalOpenResult("requested-after-reload"),
+          buffer: "reloaded terminal ready",
+          seq: 23,
+        };
+      }
+      return { ok: true };
+    });
     const stalePanel = mount(TERMINAL_PANEL_ELEMENT_NAME, { client, available: true }, false);
     await stalePanel.updateComplete;
 

@@ -235,7 +235,6 @@ describe("node-host state readiness", () => {
 
   it("names the owner's Doctor repair when a managed node finds stale credential state", async () => {
     await admitManagedNode();
-    // A restored state database keeps its bytes but not the receipt's recorded file identity.
     fs.copyFileSync(databasePath(), `${databasePath()}.restored`);
     fs.renameSync(`${databasePath()}.restored`, databasePath());
     vi.clearAllMocks();

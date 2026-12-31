@@ -40,6 +40,7 @@ import {
   assertCodexTurnStartResponse,
 } from "./protocol-validators.js";
 import {
+  assistantMessage,
   bindProductionHarnessHostCapabilitiesForTest,
   createCodexRuntimePlanFixture,
   createNativeRunParams,
@@ -51,6 +52,7 @@ import {
   readCodexAppServerBinding,
   registerCodexTestSessionIdentity,
   seedCodexTestBinding,
+  testCodexAppServerBindingStore,
 } from "./session-binding.test-helpers.js";
 import * as settledContext from "./settled-turn-context.js";
 import { runCodexSettledTurnFinalization } from "./settled-turn-finalizer.js";
@@ -308,6 +310,147 @@ async function createRunFixture(
   return { params, shared, run: (attempt = params) => runCodexAppServerAttempt(attempt, options) };
 }
 
+async function writePressureRollout(fixture: NativeFixture, threadId: string) {
+  const rolloutPath = path.join(
+    fixture.agentDir,
+    "codex-home",
+    "sessions",
+    `rollout-pressure-${threadId}.jsonl`,
+  );
+  await fs.mkdir(path.dirname(rolloutPath), { recursive: true });
+  await fs.writeFile(
+    rolloutPath,
+    `${JSON.stringify({
+      type: "event_msg",
+      payload: {
+        type: "token_count",
+        info: {
+          last_token_usage: { total_tokens: 100_000 },
+          model_context_window: 100_000,
+        },
+      },
+    })}\n`,
+  );
+  return rolloutPath;
+}
+
+it.skipIf(process.platform === "win32")(
+  "keeps a token-fuse predecessor through lazy seed and CAS failures, then delivers selected history",
+  { timeout: 60_000 },
+  nativeCase(async (fixture, cleanups) => {
+    await writeNativeConfig(
+      fixture,
+      authBridge.resolveCodexAppServerHomeDir(fixture.agentDir),
+      "openai",
+    );
+    const { params, run } = await createRunFixture(fixture, cleanups, {
+      ...fixture.pluginConfig,
+      appServer: { ...fixture.pluginConfig.appServer, homeScope: "agent" },
+    });
+    usePreparedApiKey(params, fixture.baseUrl);
+    params.authoredContextTokenCap = 32_000;
+    params.config = {
+      ...params.config,
+      agents: { defaults: { compaction: { maxActiveTranscriptBytes: "128kb" } } },
+    };
+    const baseline = { ...params, runId: "lazy-seed-baseline" };
+    const releaseBaseline = await bindProductionHarnessHostCapabilitiesForTest(baseline);
+    try {
+      expect((await run(baseline)).terminal.kind).toBe("ok");
+    } finally {
+      releaseBaseline();
+    }
+    const bound = await readCodexAppServerBinding(params.sessionFile);
+    if (!bound) {
+      throw new Error("Expected the token-fuse predecessor");
+    }
+    const rolloutPath = await writePressureRollout(fixture, bound.threadId);
+    const predecessor = { ...bound, rolloutPath };
+    seedCodexTestBinding(params.sessionFile, predecessor);
+    const history = "The native replacement keeps this selected assistant history.";
+    const now = Date.now();
+    await appendSessionTranscriptMessageByIdentity({
+      ...transcriptTarget(params),
+      now,
+      message: assistantMessage(history, now),
+    });
+    const nativeRequests = vi.spyOn(CodexAppServerClient.prototype, "request");
+    const attempt = async (phase: "seed-failure" | "cas-failure" | "recover" | "retry") => {
+      const input = {
+        ...params,
+        runId: `lazy-seed-${phase}`,
+        config:
+          phase === "seed-failure"
+            ? {
+                ...params.config,
+                agents: { defaults: { compaction: { maxActiveTranscriptBytes: 1 } } },
+              }
+            : params.config,
+      };
+      const release = await bindProductionHarnessHostCapabilitiesForTest(input);
+      try {
+        expect(input.hostCapabilities.prepareBoundedSeed).toBeTypeOf("function");
+        return await run(input);
+      } finally {
+        release();
+      }
+    };
+    const requestsBefore = fixture.requests.length;
+    await expect(attempt("seed-failure")).rejects.toThrow(
+      "Native history allowance cannot fit its omission notice",
+    );
+    expect(callsFor(nativeRequests, "thread/start")).toHaveLength(1);
+    expect(callsFor(nativeRequests, "thread/inject_items")).toHaveLength(0);
+    expect(fixture.requests).toHaveLength(requestsBefore);
+    expect(await readCodexAppServerBinding(params.sessionFile)).toMatchObject(predecessor);
+
+    const mutate = testCodexAppServerBindingStore.mutate.bind(testCodexAppServerBindingStore);
+    const refuseReplacement = vi
+      .spyOn(testCodexAppServerBindingStore, "mutate")
+      .mockImplementation((identity, mutation, ...options) =>
+        mutation.kind === "replace-thread"
+          ? Promise.resolve(false)
+          : mutate(identity, mutation, ...options),
+      );
+    try {
+      await expect(attempt("cas-failure")).rejects.toThrow("committing a fresh thread");
+      expect(
+        refuseReplacement.mock.calls.some(([, mutation]) => mutation.kind === "replace-thread"),
+      ).toBe(true);
+    } finally {
+      refuseReplacement.mockRestore();
+    }
+    expect(fixture.requests).toHaveLength(requestsBefore);
+    expect(await readCodexAppServerBinding(params.sessionFile)).toMatchObject(predecessor);
+    expect(callsFor(nativeRequests, "thread/inject_items")).toHaveLength(1);
+
+    await fs.unlink(rolloutPath);
+    expect((await attempt("recover")).terminal.kind).toBe("ok");
+    const recovered = await readCodexAppServerBinding(params.sessionFile);
+    expect(recovered?.threadId).toBe(bound.threadId);
+    expect(callsFor(nativeRequests, "thread/resume")).toHaveLength(1);
+    if (!recovered) {
+      throw new Error("Expected the recovered native predecessor");
+    }
+    const retryRollout = await writePressureRollout(fixture, recovered.threadId);
+    seedCodexTestBinding(params.sessionFile, { ...recovered, rolloutPath: retryRollout });
+    const seedsBeforeRetry = callsFor(nativeRequests, "thread/inject_items")?.length ?? 0;
+
+    expect((await attempt("retry")).terminal.kind).toBe("ok");
+    expect(callsFor(nativeRequests, "thread/start")).toHaveLength(3);
+    expect(callsFor(nativeRequests, "thread/inject_items")).toHaveLength(seedsBeforeRetry + 1);
+    const replacement = await readCodexAppServerBinding(params.sessionFile);
+    expect(replacement?.threadId).toBeDefined();
+    expect(replacement?.threadId).not.toBe(bound.threadId);
+    expect(fixture.requests.at(-1)?.body.input).toEqual(
+      containsObject({
+        type: "message",
+        content: containsObject({ text: expect.stringContaining(`[assistant]\n${history}`) }),
+      }),
+    );
+  }),
+);
+
 it.skipIf(process.platform === "win32")(
   "rejects a native patch before accessing the finalizer filesystem",
   { timeout: 60_000 },
@@ -329,7 +472,7 @@ it.skipIf(process.platform === "win32")(
         expect.objectContaining({
           type: "custom_tool_call_output",
           call_id: "denied-patch",
-          output: expect.stringContaining("No usable execution environment is available"),
+          output: "No execution environment is selected for this turn.",
         }),
       ]),
     );
@@ -343,8 +486,6 @@ it.skipIf(process.platform === "win32")(
   nativeCase(async (fixture, cleanups) => {
     const { native, pluginConfig, agentDir, requests } = fixture;
     await writeNativeConfig(fixture, native.codexHome, "settled-fixture");
-    // A successful private turn makes wrong-account fallback an available path,
-    // rather than letting this regression pass only because host auth is broken.
     const hostProbe = await runBoundedCodexAppServerTurn({
       ...boundedParams(fixture, pluginConfig),
       taskLabel: "host auth proof",
@@ -527,11 +668,9 @@ async function runSummary(
     params.thinkLevel = "low";
   }
   if (prepared) {
-    // The prepared key wins over a usable, differently authenticated profile.
     params.authProfileId = OTHER_PROFILE;
     usePreparedApiKey(params, fixture.baseUrl);
   }
-  // Both turns use production process policy with separate run authorities.
   const initialParams = { ...params, prompt: "Initialize the source." };
   const closeInitialHost = await bindProductionHarnessHostCapabilitiesForTest(initialParams);
   cleanups.push(async () => closeInitialHost());
@@ -593,8 +732,6 @@ async function runSummary(
       "then report the command output. Do not run any other command.";
   }
   if (promptSuppressed) {
-    // A stranded-reply retry suppresses its system prompt and carries no transcript recorder
-    // (src/auto-reply/reply/stranded-reply-recovery.ts), so the turn mirrors no prompt row.
     params.suppressNextUserMessagePersistence = true;
   }
   if (hidden || continuation) {
@@ -620,7 +757,6 @@ async function runSummary(
     await params.userTurnTranscriptRecorder.persistApproved();
   }
   if (continuation) {
-    // Same-run retries keep the recorder while suppressing the new native turn's prompt.
     fixture.setPhase("overload");
     const closeFirstHost = await bindProductionHarnessHostCapabilitiesForTest(params);
     cleanups.push(async () => closeFirstHost());

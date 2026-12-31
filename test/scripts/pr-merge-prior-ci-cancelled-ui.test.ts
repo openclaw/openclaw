@@ -13,7 +13,6 @@ import { createPriorCiCandidateFactory } from "./pr-merge-prior-ci.test-support.
 const { describePosix, fixture } = createMergeOutcomeFixtureHarness();
 const { preExistingCandidate } = createPriorCiCandidateFactory(fixture);
 const workflowJob = "checks-ui-e2e-real-gateway";
-// Actual test entrypoint at CI merge c8ab5a2b5e1cfa3870810d90f8c4bca8ba353944.
 const historicalRun = readFileSync(
   new URL("../fixtures/pr-prior-ci-ui-real-gateway-step.txt", import.meta.url),
   "utf8",

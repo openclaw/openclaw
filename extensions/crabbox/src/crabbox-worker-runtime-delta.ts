@@ -1,4 +1,3 @@
-/** Runs inside the credential-stripped native installer, before executing any retained bytes. */
 export const CRABBOX_RUNTIME_DELTA_SOURCE = `
   const acquireWorkerArchive = async (destination, reportPhase) => {
     for (const entry of fs.readdirSync(runtimeRoot, { withFileTypes: true })) {
@@ -115,9 +114,7 @@ export const CRABBOX_RUNTIME_DELTA_SOURCE = `
     // package's compressed-byte integrity changes; the pinned payload was verified above.
     if (bootstrap.install !== "npm") return { root: packageRoot };
     setPhase("runtime package preparation");
-    await runTar(["-czf", archive, "-C", stage, "package"]);
-    const hash = crypto.createHash("sha512");
-    for await (const chunk of fs.createReadStream(archive, { signal: downloadAbort.signal })) hash.update(chunk);
-    return { root: packageRoot, integrity: hash.digest("base64") };
+    const integrity = await runTar(["-cf", "-", "-C", stage, "package"], archive);
+    return { root: packageRoot, integrity };
   };
 `;

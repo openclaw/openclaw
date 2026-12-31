@@ -219,8 +219,6 @@ export async function runMantisBeforeAfter(
         execution: worktreeAddExecution,
         lane,
       });
-      // The launcher's interrupt timer starts before command settlement or artifact
-      // staging finishes. Charge that transition to the same cleanup budget.
       let interruptedCleanupDeadline: number | undefined;
       const onAbort = () => {
         interruptedCleanupDeadline ??= Date.now() + commandTimeouts["worktree-cleanup"];
@@ -282,9 +280,7 @@ export async function runMantisBeforeAfter(
           scenario,
           "--allow-failures",
         ]);
-        // Git owns worktree removal, so preserve the lane artifacts before cleanup.
         await stageMantisLaneOutput(path.join(worktreeDir, worktreeOutputDir), stagedLaneDir);
-        // Resolve producer coordinates and preserve referenced media before Git removes the worktree.
         const result = await readMantisLaneResult({
           laneOutputDir: path.join(worktreeDir, worktreeOutputDir),
           laneRepoRoot: worktreeDir,
@@ -296,8 +292,6 @@ export async function runMantisBeforeAfter(
         workloadFailed = true;
         workloadError = error;
       }
-      // Both failures are collected before either is rethrown, so cleanup cannot
-      // overwrite the workload failure or lose its diagnostic cause.
       try {
         if (worktreeOwnership) {
           if (workloadError instanceof MantisCommandCleanupError) {
@@ -354,8 +348,6 @@ export async function runMantisBeforeAfter(
       if (!stagedResult) {
         throw new Error("Mantis lane artifacts were not staged");
       }
-      // Reports are rendered before publication, so expose final stable paths while
-      // the bytes remain in this run's private staging directory.
       return remapMantisLaneResult({
         publishedLaneDir,
         result: stagedResult,

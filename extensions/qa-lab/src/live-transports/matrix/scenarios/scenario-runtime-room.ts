@@ -197,13 +197,11 @@ export async function runMembershipLossScenario(context: MatrixQaScenarioContext
       ].join("\n"),
     } satisfies MatrixQaScenarioExecution;
   } catch (error) {
-    // A lost kick response can still mean the kick applied.
     if (!membershipRestored) {
       try {
         try {
           await sutClient.joinRoom(roomId);
         } catch {
-          // A kicked member needs an invite; an already joined member succeeds above.
           await driverClient.inviteUserToRoom({ roomId, userId: context.sutUserId });
           await sutClient.joinRoom(roomId);
         }

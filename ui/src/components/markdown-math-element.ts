@@ -1,4 +1,3 @@
-// Share settled failures as well, so multiple leaves do not start retry storms.
 let runtime: ReturnType<typeof loadMath> | undefined;
 const renderedSources = new WeakMap<Node, { source: string; literal: string }>();
 
@@ -14,33 +13,70 @@ export function getRenderedMarkdownMathSource(node: Node | null) {
   return node ? renderedSources.get(node) : undefined;
 }
 
-/** Read prose and original equation literals in alternating parts. */
-export function selectedMathParts(range: Range, readText = (part: Range) => part.toString()) {
-  const parts: string[] = [];
-  const part = range.cloneRange();
+function selectedMathElements(range: Range) {
   const ancestor = range.commonAncestorContainer;
   const root = ancestor instanceof Element ? ancestor : ancestor.parentElement;
   const enclosing = root?.closest("openclaw-markdown-math");
   const leaves = enclosing
     ? [enclosing]
     : (root ?? document).getElementsByTagName("openclaw-markdown-math");
-  for (const leaf of leaves) {
+  return Array.from(leaves).filter((leaf) => range.intersectsNode(leaf));
+}
+
+export function selectedMathHtml(range: Range, text: string) {
+  const html = document.createElement("div");
+  html.append(range.cloneContents());
+  const copies = Array.from(html.getElementsByTagName("openclaw-markdown-math"));
+  if (copies.length === 0) {
+    html.textContent = text;
+  } else {
+    const originals = selectedMathElements(range);
+    copies.forEach((copy, index) => {
+      const source = getRenderedMarkdownMathSource(originals[index] ?? null);
+      if (source) {
+        copy.textContent = source.literal;
+      }
+    });
+  }
+  const ancestor = range.commonAncestorContainer;
+  const root = ancestor instanceof Element ? ancestor : ancestor.parentElement;
+  const link = root?.closest("a");
+  if (link) {
+    const copy = link.cloneNode(false);
+    while (html.firstChild) {
+      copy.appendChild(html.firstChild);
+    }
+    html.append(copy);
+  }
+  for (const anchor of html.getElementsByTagName("a")) {
+    anchor.setAttribute("href", anchor.href);
+  }
+  return html.innerHTML;
+}
+
+export function selectedMathParts(range: Range, readText = (part: Range) => part.toString()) {
+  const parts: string[] = [];
+  const part = range.cloneRange();
+  let previousDisplay = false;
+  for (const leaf of selectedMathElements(range)) {
     const math = getRenderedMarkdownMathSource(leaf);
-    if (math && range.intersectsNode(leaf)) {
+    if (math) {
       part.setEndBefore(leaf);
-      parts.push(readText(part), math.literal);
+      const text = readText(part);
+      parts.push(previousDisplay && !text.startsWith("\n") ? `\n${text}` : text, math.literal);
+      previousDisplay = leaf.getAttribute("data-display") === "true";
       part.setStartAfter(leaf);
     }
   }
   if (parts.length) {
     part.setEnd(range.endContainer, range.endOffset);
-    parts.push(readText(part));
+    const text = readText(part);
+    parts.push(previousDisplay && text && !text.startsWith("\n") ? `\n${text}` : text);
     return parts;
   }
   return undefined;
 }
 
-/** Read prose with the browser's rendered spacing and leave the selection in place. */
 export function selectedRenderedMathParts(selection: Selection) {
   if (selection.rangeCount !== 1) {
     return undefined;
@@ -64,9 +100,6 @@ export function rememberRenderedMarkdownMathSource(
   renderedSources.set(node, source);
 }
 
-// Markdown parsing also runs without a DOM (Node tests, non-browser callers); the
-// leaf element exists only where custom elements do, and parsed output stays
-// readable source text until a connected leaf upgrades it.
 function defineMarkdownMathElement(): void {
   if (typeof customElements === "undefined" || customElements.get("openclaw-markdown-math")) {
     return;
@@ -80,7 +113,6 @@ function defineMarkdownMathElement(): void {
         return;
       }
       const generation = ++this.generation;
-      // Parser/DOM insertion can connect a leaf before its text children arrive.
       queueMicrotask(() => {
         if (!this.isConnected || generation !== this.generation) {
           return;

@@ -1,13 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { prepareAgentRunTerminalReply } from "../agents/agent-run-terminal-reply.js";
-import type { AgentCommandGatewayIngressOpts as IngressCommand } from "../agents/command/types.js";
+import type {
+  AgentCommandOpts,
+  AgentCommandGatewayIngressOpts as IngressCommand,
+} from "../agents/command/types.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import * as preparedRuntime from "../agents/prepared-model-runtime.js";
 import { createAgentRunDirectAbortError } from "../agents/run-termination.js";
 import * as replyDelivery from "../agents/tools/sessions-send-tool.a2a.js";
@@ -55,12 +55,18 @@ installGatewayTestHooks({
   cleanup: async () => harness?.close(),
 });
 
+function persistApprovedInput(command: AgentCommandOpts) {
+  return expectDefined(command.userTurnTranscriptRecorder, "real input recorder").persistApproved();
+}
+
+async function acceptGuestInput(input: AgentCommandOpts) {
+  await persistApprovedInput(input);
+  return { payloads: [], meta: { durationMs: 1 } };
+}
+
 async function withFollowup(
   run: (fixture: {
-    send: (
-      sessionKey?: string,
-      args?: { timeoutSeconds?: number; watch?: boolean },
-    ) => Promise<unknown>;
+    send: (sessionKey?: string, args?: { timeoutSeconds?: number }) => Promise<unknown>;
     revoke: () => void;
     profileId: string;
     child: string;
@@ -215,14 +221,7 @@ async function withFollowup(
 
 it("persists narrow followups but denies raw agent calls", async ({ signal }) => {
   await withFollowup(async ({ send, profileId, child, runId, readInput, waitForCompletion }) => {
-    agentCommandMock.mockImplementation(async (input) => {
-      const command = input as IngressCommand;
-      await expectDefined(
-        command.userTurnTranscriptRecorder,
-        "real input recorder",
-      ).persistApproved();
-      return { payloads: [], meta: { durationMs: 1 } };
-    });
+    agentCommandMock.mockImplementation(acceptGuestInput);
     await expect(send()).resolves.toMatchObject({ details: { status: "accepted", runId } });
     await waitForCompletion(signal);
     const command = agentCommandMock.mock.calls[0]?.[0] as IngressCommand;
@@ -259,12 +258,8 @@ it.for(["success", "failure", "cancelled"] as const)(
     });
     try {
       await withFollowup(async ({ send, parent, runId, readInput, waitForCompletion, observe }) => {
-        agentCommandMock.mockImplementation(async (input) => {
-          const command = input as IngressCommand;
-          await expectDefined(
-            command.userTurnTranscriptRecorder,
-            "real input recorder",
-          ).persistApproved();
+        agentCommandMock.mockImplementation(async (command) => {
+          await persistApprovedInput(command);
           if (outcome === "failure" && command.runId === runId) {
             throw new Error("The saved review could not be read.");
           }
@@ -288,7 +283,7 @@ it.for(["success", "failure", "cancelled"] as const)(
         return async () => {
           await waitForCompletion(signal);
           expect((await waitForGatewayActiveWork(10_000)).drained).toBe(true);
-          expect(agentCommandMock).toHaveBeenCalledTimes(outcome === "success" ? 1 : 2);
+          expect(agentCommandMock).toHaveBeenCalledOnce();
           expect(agentCommandMock.mock.calls[0]?.[0]).toMatchObject({ sessionKey: parent, runId });
           const accepted = await readInput();
           expect(JSON.stringify(accepted.transcript)).toContain(MESSAGE);
@@ -303,10 +298,6 @@ it.for(["success", "failure", "cancelled"] as const)(
             expect(await observe()).toMatchObject({
               status: "error",
               error: "The saved review could not be read.",
-            });
-            expect(agentCommandMock.mock.calls[1]?.[0]).toMatchObject({
-              sessionKey: parent,
-              message: expect.stringContaining("The saved review could not be read."),
             });
           } else {
             expect(await observe()).toMatchObject({ status: "error", stopReason: "rpc" });
@@ -323,19 +314,13 @@ it.for(["success", "failure", "cancelled"] as const)(
 it("rejects late self-followup delivery after the accepted session is replaced", async ({
   signal,
 }) => {
-  const entered = createDeferred();
-  const finish = createDeferred();
+  const gate = createEnteredGate();
   const delivery = vi.spyOn(replyDelivery, "runSessionsSendA2AFlow");
   try {
     await withFollowup(async ({ send, runId, waitForCompletion, invalidateAccepted }) => {
       agentCommandMock.mockImplementation(async (input) => {
-        const command = input as IngressCommand;
-        await expectDefined(
-          command.userTurnTranscriptRecorder,
-          "real input recorder",
-        ).persistApproved();
-        entered.resolve();
-        await finish.promise;
+        await persistApprovedInput(input);
+        await gate.hold();
         throw new Error("The accepted review failed after its requester changed.");
       });
       await expect(send()).resolves.toMatchObject({
@@ -348,21 +333,20 @@ it("rejects late self-followup delivery after the accepted session is replaced",
       });
       return async () => {
         try {
-          await withinTest(entered.promise, signal);
+          await withinTest(gate.entered, signal);
           await invalidateAccepted();
-          finish.resolve();
+          gate.release();
           await waitForCompletion(signal);
           expect((await waitForGatewayActiveWork(10_000)).drained).toBe(true);
           expect(agentCommandMock).toHaveBeenCalledOnce();
-          // Session replacement must not redirect the returned notice or source-channel send.
           expect(delivery).not.toHaveBeenCalled();
         } finally {
-          finish.resolve();
+          gate.release();
         }
       };
     }, true);
   } finally {
-    finish.resolve();
+    gate.release();
     delivery.mockRestore();
   }
 });
@@ -382,17 +366,12 @@ it("returns a delivered send as accepted when the guest may not wait for its rep
   await withFollowup(async ({ send, runId, waitForCompletion }) => {
     const finish = createDeferred();
     agentCommandMock.mockImplementation(async (input) => {
-      const command = input as IngressCommand;
-      await expectDefined(
-        command.userTurnTranscriptRecorder,
-        "real input recorder",
-      ).persistApproved();
+      await persistApprovedInput(input);
       await finish.promise;
       return { payloads: [], meta: { durationMs: 1 } };
     });
     try {
-      // agent.wait needs operator.write, which this guest lacks; the input is already accepted.
-      const sent = (await send(undefined, { timeoutSeconds: 30, watch: true })) as {
+      const sent = (await send(undefined, { timeoutSeconds: 30 })) as {
         details: Record<string, unknown>;
       };
       expect(sent.details).toMatchObject({
@@ -416,15 +395,8 @@ it("returns a delivered send as accepted when the guest may not wait for its rep
 
 it("delivers a guest send with a reply wait exactly once", async ({ signal }) => {
   await withFollowup(async ({ send, runId, readInput, waitForCompletion }) => {
-    agentCommandMock.mockImplementation(async (input) => {
-      const command = input as IngressCommand;
-      await expectDefined(
-        command.userTurnTranscriptRecorder,
-        "real input recorder",
-      ).persistApproved();
-      return { payloads: [], meta: { durationMs: 1 } };
-    });
-    await expect(send(undefined, { timeoutSeconds: 30, watch: true })).resolves.toMatchObject({
+    agentCommandMock.mockImplementation(acceptGuestInput);
+    await expect(send(undefined, { timeoutSeconds: 30 })).resolves.toMatchObject({
       details: { runId },
     });
     await waitForCompletion(signal);
@@ -437,46 +409,30 @@ it("retains an admitted followup through runtime preparation after access revoca
   signal,
 }) => {
   await withFollowup(async ({ send, revoke, readInput, waitForCompletion }) => {
-    agentCommandMock.mockImplementation(async (input) => {
-      const command = input as IngressCommand;
-      await expectDefined(
-        command.userTurnTranscriptRecorder,
-        "real input recorder",
-      ).persistApproved();
-      return { payloads: [], meta: { durationMs: 1 } };
-    });
-    const entered = createDeferred();
-    const release = createDeferred();
+    agentCommandMock.mockImplementation(acceptGuestInput);
+    const gate = createEnteredGate();
     const load = preparedRuntime.loadPublishedGatewayReplyDispatchRuntime;
     const held = vi
       .spyOn(preparedRuntime, "loadPublishedGatewayReplyDispatchRuntime")
       .mockImplementationOnce(async (params) => {
         const runtime = await load(params);
-        entered.resolve();
-        await release.promise;
+        await gate.hold();
         return runtime;
       });
     const stage = vi.spyOn(pendingInputs, "stageSessionPendingInput");
     const sending = send();
     const settled = sending.catch(() => undefined);
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          entered.promise,
-          settled,
-          "Followup ended before real runtime preparation",
-        ),
-        signal,
-      );
+      await gate.waitForEntry(settled, "Followup ended before real runtime preparation", signal);
       revoke();
-      release.resolve();
+      gate.release();
       await expect(sending).resolves.toMatchObject({ details: { status: "accepted" } });
       await waitForCompletion(signal);
       expect(stage).toHaveBeenCalledOnce();
       expect(agentCommandMock).toHaveBeenCalledOnce();
       expect(JSON.stringify((await readInput()).transcript)).toContain(MESSAGE);
     } finally {
-      release.resolve();
+      gate.release();
       await settled;
       held.mockRestore();
       stage.mockRestore();

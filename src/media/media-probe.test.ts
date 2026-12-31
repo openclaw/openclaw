@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { readImageMetadataFromPrefix } from "./image-header-metadata.js";
 import type { MediaProbeKind, MediaProbeResult } from "./media-probe.js";
 
 const { runFfprobe } = vi.hoisted(() => ({
@@ -50,7 +51,26 @@ beforeEach(() => {
   runFfprobe.mockReset();
 });
 
-async function probeMediaFile(filePath: string, kind: MediaProbeKind): Promise<MediaProbeResult> {
+function mockPalVideoProbe(sampleAspectRatio: string, rotation: number) {
+  runFfprobe.mockResolvedValueOnce(
+    JSON.stringify({
+      streams: [
+        {
+          codec_type: "video",
+          width: 720,
+          height: 576,
+          sample_aspect_ratio: sampleAspectRatio,
+          side_data_list: [{ rotation }],
+        },
+      ],
+    }),
+  );
+}
+
+async function probeMediaFile(
+  filePath: string,
+  kind: MediaProbeKind | "image",
+): Promise<MediaProbeResult> {
   const [result] = await probeMediaFilesWithinBudget([{ filePath, kind }], {
     budgetMs: 3000,
     concurrency: 1,
@@ -60,15 +80,52 @@ async function probeMediaFile(filePath: string, kind: MediaProbeKind): Promise<M
 }
 
 describe("probeMediaFile", () => {
-  it("identifies audio-only WebM without admitting video with a soundtrack", async () => {
-    const { probeAudioWebmMime } = await import("./media-probe.js");
-    const audio = { index: 0, codec_type: "audio" };
-    const video = { index: 1, codec_type: "video" };
-    runFfprobe.mockResolvedValueOnce(JSON.stringify({ streams: [audio] }));
-    await expect(probeAudioWebmMime(voicePath)).resolves.toBe("audio/webm");
-    runFfprobe.mockResolvedValueOnce(JSON.stringify({ streams: [audio, video] }));
-    await expect(probeAudioWebmMime(voicePath)).resolves.toBeUndefined();
+  it("leaves JPEG dimensions unknown until the first scan", async () => {
+    const incomplete = path.join(testDir, "incomplete.jpg");
+    await fs.writeFile(
+      incomplete,
+      Buffer.from("ffd8ffc00011080280012803011100021100031100", "hex"),
+    );
+    await expect(probeMediaFile(incomplete, "image")).resolves.toEqual({});
+    expect(runFfprobe).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["SOS at end", "ffda", { width: 296, height: 640 }],
+    ["SOS with 2 trailing bytes", "ffda000c", { width: 296, height: 640 }],
+    ["fill 0xFF before SOS at end", "ffffda", { width: 296, height: 640 }],
+    ["EOI at end", "ffd9", { width: 296, height: 640 }],
+  ] as const)("reads JPEG dimensions cleanly for %s", async (label, tailHex, expected) => {
+    const file = path.join(testDir, `${label.replaceAll(" ", "-")}.jpg`);
+    await fs.writeFile(
+      file,
+      Buffer.from(`ffd8ffc00011080280012803011100021100031100${tailHex}`, "hex"),
+    );
+    await expect(probeMediaFile(file, "image")).resolves.toEqual(expected);
+    expect(runFfprobe).not.toHaveBeenCalled();
+  });
+
+  it("returns null without throwing when a JPEG segment header is truncated at prefix end", () => {
+    const base = "ffd8ffc00011080280012803011100021100031100";
+    expect(readImageMetadataFromPrefix(Buffer.from(`${base}ffe1`, "hex"))).toBeNull();
+    expect(readImageMetadataFromPrefix(Buffer.from(`${base}ffe100`, "hex"))).toBeNull();
+  });
+
+  it.each([
+    ["video/webm", "audio/webm"],
+    ["video/mp4", "audio/mp4"],
+  ] as const)(
+    "identifies audio-only %s without admitting video with a soundtrack",
+    async (containerMime, audioMime) => {
+      const { probeAudioContainerMime } = await import("./media-probe.js");
+      const audio = { index: 0, codec_type: "audio" };
+      const video = { index: 1, codec_type: "video" };
+      runFfprobe.mockResolvedValueOnce(JSON.stringify({ streams: [audio] }));
+      await expect(probeAudioContainerMime(voicePath, containerMime)).resolves.toBe(audioMime);
+      runFfprobe.mockResolvedValueOnce(JSON.stringify({ streams: [audio, video] }));
+      await expect(probeAudioContainerMime(voicePath, containerMime)).resolves.toBeUndefined();
+    },
+  );
 
   it("returns audio duration from one bounded file probe", async () => {
     runFfprobe.mockResolvedValueOnce(JSON.stringify({ format: { duration: "12.3456" } }));
@@ -138,19 +195,7 @@ describe("probeMediaFile", () => {
   ])(
     "returns display dimensions for SAR $sampleAspectRatio at rotation $rotation",
     async (testCase) => {
-      runFfprobe.mockResolvedValueOnce(
-        JSON.stringify({
-          streams: [
-            {
-              codec_type: "video",
-              width: 720,
-              height: 576,
-              sample_aspect_ratio: testCase.sampleAspectRatio,
-              side_data_list: [{ rotation: testCase.rotation }],
-            },
-          ],
-        }),
-      );
+      mockPalVideoProbe(testCase.sampleAspectRatio, testCase.rotation);
       const display = { width: testCase.width, height: testCase.height };
       await expect(probeMediaFile(clipPath, "video")).resolves.toEqual(display);
     },
@@ -216,7 +261,6 @@ describe("probeMediaFile", () => {
       "fd option unrecognized",
       "Unrecognized option 'fd'.\nError splitting the argument list: Option not found",
     ],
-    // ffprobe 4.4 (Ubuntu 22.04) and 5.x report the `-fd` option this way.
     ["fd option value rejected", "Failed to set value '0' for option 'fd': Option not found"],
   ])(
     "falls back to pipe input when older ffprobe lacks fd support (%s)",
@@ -275,6 +319,8 @@ describe("probeMediaFile", () => {
 
 describe("probeMediaFilesWithinBudget", () => {
   it("caps concurrent probes and leaves excess results empty", async () => {
+    const stdinFiles = await import("../process/command-stdin-file.js");
+    using opens = vi.spyOn(stdinFiles, "openCommandStdinFile");
     const inputs = Array.from({ length: 10 }, () => ({
       filePath: songPath,
       kind: "audio" as const,
@@ -301,7 +347,7 @@ describe("probeMediaFilesWithinBudget", () => {
     });
     try {
       await awaitGateBeforeSettlement(entered.promise, probing, "Two probes must run concurrently");
-      expect(runFfprobe).toHaveBeenCalledTimes(2);
+      expect(opens).toHaveBeenCalledTimes(2);
       release.resolve();
       const results = await probing;
 
@@ -357,19 +403,7 @@ describe("probeMediaFilesWithinBudget", () => {
 describe("probeVideoDimensions", () => {
   it("returns rotated anamorphic display dimensions through the buffer probe", async () => {
     const buffer = Buffer.from("video");
-    runFfprobe.mockResolvedValueOnce(
-      JSON.stringify({
-        streams: [
-          {
-            codec_type: "video",
-            width: 720,
-            height: 576,
-            sample_aspect_ratio: "64:45",
-            side_data_list: [{ rotation: -90 }],
-          },
-        ],
-      }),
-    );
+    mockPalVideoProbe("64:45", -90);
 
     await expect(probeVideoDimensions(buffer)).resolves.toEqual({ width: 576, height: 1024 });
     expect(runFfprobe).toHaveBeenCalledWith(

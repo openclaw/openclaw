@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import { readBedrockRejectedEarlierItem } from "./bedrock-error.js";
 
 describe("Bedrock rejection of an earlier history item", () => {
-  // A request of three messages: the newest one is this request's own input.
   it.each([
     [
       "an earlier thinking block",

@@ -49,8 +49,6 @@ export async function runUpdateSnapshotIsolationProof(
   };
   selectHome(homeA);
 
-  // Guard before importing production: even the broken owner may only write synthetic fixtures.
-  // Deny other mutation APIs, and check real parents so a symlink cannot escape the fixture.
   const writes: string[] = [];
   const blocked: string[] = [];
   function checkTarget(value: unknown): asserts value is string {
@@ -65,8 +63,6 @@ export async function runUpdateSnapshotIsolationProof(
   const copyFile = fsp.copyFile.bind(fsp);
   const rename = fsp.rename.bind(fsp);
   const openSync = fs.openSync.bind(fs);
-  // Rename stays available (the snapshot publishes through it) but both of its
-  // endpoints must stay inside the fixture.
   const mutationAPIs = (
     "appendFile chmod chown lchmod lchown lutimes mkdir mkdtemp open rm rmdir " +
     "symlink link truncate unlink utimes write writev writeFile copyFile cp createWriteStream"
@@ -144,7 +140,6 @@ export async function runUpdateSnapshotIsolationProof(
   if (process.platform !== "win32") {
     assert.equal(fs.statSync(`${configB}.pre-update`).mode & 0o777, 0o600);
   }
-  // Publication must stage bytes beside the rollback point without overwriting it.
   assert.equal(writes.length, 1);
   assert.equal(path.dirname(writes[0]!), path.dirname(configB));
   assert.notEqual(writes[0], `${configB}.pre-update`);

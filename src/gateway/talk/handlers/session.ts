@@ -1,7 +1,12 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
+  GATEWAY_CLIENT_IDS,
+  GATEWAY_CLIENT_MODES,
+} from "../../../../packages/gateway-protocol/src/client-info.js";
+import {
   ErrorCodes,
   errorShape,
+  validateTalkDictationRecoveryParams,
   validateTalkSessionAcknowledgeMarkParams,
   validateTalkSessionAppendAudioParams,
   validateTalkSessionCancelOutputParams,
@@ -27,7 +32,11 @@ import { prepareGatewayOperatorRunAuthority } from "../../operator-run-authority
 import { ADMIN_SCOPE, hasGatewayAdminScope } from "../../operator-scopes.js";
 import { resolveSandboxedSessionCreation } from "../../operator-session-run.js";
 import { readGatewayRequestMutationAuthority } from "../../server-methods/session-mutation-guards.js";
-import type { GatewayRequestHandlers, RespondFn } from "../../server-methods/types.js";
+import type {
+  GatewayRequestHandlerOptions,
+  GatewayRequestHandlers,
+  RespondFn,
+} from "../../server-methods/types.js";
 import { defineValidatedGatewayHandler } from "../../server-methods/validation.js";
 import { resolveOperatorSessionCreation } from "../../session-creation-provenance.js";
 import { getSessionRowProjection } from "../../session-row-projection-access.js";
@@ -68,6 +77,7 @@ import { restoreTalkSessionTarget } from "../session-start.js";
 import { prepareTalkSessionTarget, requirePreparedTalkSessionTarget } from "../session-target.js";
 import {
   createTalkTranscriptionRelaySession,
+  readTalkDictationRecovery,
   sendTalkTranscriptionRelayAudio,
   stopTalkTranscriptionRelaySession,
 } from "../transcription-relay.js";
@@ -83,7 +93,43 @@ function respondOk(respond: RespondFn, payload: unknown = { ok: true }) {
   respond(true, payload, undefined);
 }
 
+function resolveDictationRecoveryBinding({
+  client,
+  sessionMutationAuthorization,
+}: GatewayRequestHandlerOptions) {
+  const target = sessionMutationAuthorization?.dictationRecoveryTarget;
+  if (
+    !client?.recoveryScope ||
+    client.connect.client?.id !== GATEWAY_CLIENT_IDS.CONTROL_UI ||
+    client.connect.client.mode !== GATEWAY_CLIENT_MODES.WEBCHAT ||
+    !target
+  ) {
+    return undefined;
+  }
+  return {
+    key: JSON.stringify([client.recoveryScope, target.identity]),
+    assertCurrent: target.assertCurrent,
+  };
+}
+
 export const talkSessionHandlers: GatewayRequestHandlers = {
+  "talk.dictation.recovery": defineValidatedGatewayHandler(
+    "talk.dictation.recovery",
+    validateTalkDictationRecoveryParams,
+    (request) => {
+      const binding = resolveDictationRecoveryBinding(request);
+      if (!binding) {
+        return respondOk(request.respond, { status: "unavailable" });
+      }
+      readGatewayRequestMutationAuthority(request).assertCurrent();
+      request.sessionMutationAuthorization?.assertCurrent();
+      return respondOk(
+        request.respond,
+        readTalkDictationRecovery(request.context, binding.key, request.params.recordingId),
+      );
+    },
+    talkSessionError,
+  ),
   "talk.session.create": defineValidatedGatewayHandler(
     "talk.session.create",
     validateTalkSessionCreateParams,
@@ -275,11 +321,9 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
           autoRespondToAudio: !forceAgentConsultOnFinalTranscript,
         });
         if (launchError) {
-          // GPT-Live delegates natively; forced transcript consults are a GA-model mode.
           return respondInvalidRequest(respond, launchError);
         }
         const capabilities = resolution.capabilities;
-        // Shipped clients request agent-consult even for direct providers.
         const { brain: effectiveBrain, controlSource } = resolveTalkRealtimeControl(
           capabilities,
           "gateway-relay",
@@ -360,7 +404,6 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
           hasCurrentClientAuthority,
         }).then((runAuthority) => {
           try {
-            // The realtime model runs on the Gateway's provider credential under the caller's role.
             if (runAuthority.operatorAuthority?.modelPolicy) {
               admitOperatorTurnModel(
                 runAuthority.operatorAuthority,
@@ -449,8 +492,6 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
         }
         const assertCurrent = () => {
           requester.assertCurrent();
-          // Retain the admitted session authority, not only its routing facts:
-          // provider callbacks can arrive after deletion, replacement, or revocation.
           sessionMutationAuthorization?.assertCurrent();
           if (target) {
             target.assertCurrent(context.getRuntimeConfig());
@@ -479,7 +520,6 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
               requestedModel: normalizeOptionalString(params.model),
               defaultModel: transcriptionConfig.model,
             });
-        // The streaming transcription model runs on the Gateway's provider credential under the caller's role.
         if ("provider" in resolution) {
           const runAuthority = await retainTalkClientRunAuthority({
             client,
@@ -507,14 +547,22 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
           }
         }
         assertCurrent();
+        const recovery = params.recoverDraft ? resolveDictationRecoveryBinding(request) : undefined;
         const releaseAuthority = sessionMutationAuthorization?.retain?.();
         let session: ReturnType<typeof createTalkTranscriptionRelaySession>;
         try {
           session = createTalkTranscriptionRelaySession({
             context,
             connId,
-            assertCurrent,
+            assertCurrent: recovery
+              ? () => {
+                  requester.assertLifetimeCurrent();
+                  recovery.assertCurrent();
+                }
+              : assertCurrent,
             releaseAuthority,
+            recoveryKey: recovery?.key,
+            signal: recovery ? request.signal : undefined,
             ...(target ? { sessionKey: target.canonicalKey } : {}),
             ...resolution,
           });
@@ -532,6 +580,7 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
           ...session,
           sessionId: session.transcriptionSessionId,
           brain,
+          ...(recovery ? { recoverDraft: true } : {}),
         });
         return;
       }
@@ -696,7 +745,6 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
         respondInvalidRequest(respond, "talk.session.steer requires an agent-backed Talk session");
         return;
       }
-      // Managed rooms have no client admission route; creating a handoff grants no run authority.
       if (client?.connId) {
         getTalkHandoff(session.handoffId);
       }
@@ -737,7 +785,6 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
         getTalkHandoff(session.handoffId);
         revokeTalkHandoff(session.handoffId);
       }
-      // Transcription owns its final drain and accepts discard until that drain ends.
       if (session.kind !== "transcription-relay") {
         forgetUnifiedTalkSession(params.sessionId);
       }

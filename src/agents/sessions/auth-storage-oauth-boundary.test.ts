@@ -21,9 +21,6 @@ import * as sdkRefresh from "./auth-storage-oauth-refresh.js";
 import { getAuthStorageOAuthProviderRegistry } from "./auth-storage-oauth-registry.js";
 import { AuthStorage } from "./auth-storage.js";
 
-// One test root for the SQLite OAuth refresh owner boundary keeps the agents-sessions
-// type shard within budget; each suite keeps its own fixtures and cleanup hooks.
-// Shared unit setup stubs this facade; these integrations exercise the real builtin adapters.
 vi.unmock("../../llm/oauth.js");
 
 describe("bundled xAI adapter through the SQLite owner", () => {
@@ -270,7 +267,6 @@ describe("bundled xAI adapter through the SQLite owner", () => {
               } else {
                 const admitted = createDeferredCore();
                 if (owner === "SDK AuthStorage") {
-                  // Observe the real serialized entry, without replacing its backend or refresh.
                   const refresh = sdkRefresh.refreshAuthStorageOAuthCredential;
                   vi.spyOn(sdkRefresh, "refreshAuthStorageOAuthCredential").mockImplementation(
                     (params) => {
@@ -494,8 +490,6 @@ describe("third-party plugin refresh outcomes", () => {
     expires: 1,
   };
   const endpoint = "https://oauth.example.test/token";
-  // The fixture is admitted as a third-party plugin and imports only the public SDK.
-  // The real runtime, HTTP parser, and SQLite refresh owner remain in the path.
   const body = [
     'const { createOAuthRefreshError, createOAuthRefreshResponseError } = require("openclaw/plugin-sdk/provider-oauth-runtime");',
     'module.exports = { id: "fixture-oauth", register(api) {',
@@ -814,7 +808,6 @@ describe("bundled provider refresh composition", () => {
   });
 
   for (const owner of ["model manager", "SDK AuthStorage"] as const) {
-    // Exercise each adapter failure through SDK storage; native keeps builtin, facade, and plugin paths.
     const failureRoutes =
       owner === "SDK AuthStorage"
         ? routes
@@ -992,7 +985,6 @@ describe("bundled provider refresh composition", () => {
             expect(isOAuthRefreshFence(persisted?.type === "oauth" ? persisted : undefined)).toBe(
               true,
             );
-            // A new call observes the terminal durable generation, not another provider attempt.
             await expect(resolve()).resolves.toBeUndefined();
           }
           expect(grantsConsumed).toBe(1);

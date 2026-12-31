@@ -10,7 +10,7 @@ import {
 } from "./preferences.ts";
 import type { DraftRemoteProject } from "./project-chip.ts";
 
-export type DraftPlaceRestoreState = {
+type DraftPlaceRestoreState = {
   deviceId: string;
   autoDevice: boolean;
   cloudProfileId: string;
@@ -51,7 +51,6 @@ export function resolveDraftPlacePreferenceSelection(
   workspace: string,
   folder: string,
 ): NewSessionPreference {
-  // Remember selection intent, not temporary hosted or required-placement projections.
   const where = state.preferredWhereRestore ?? resolveNewSessionWhere(state);
   return {
     workspace,
@@ -236,8 +235,6 @@ export function restoreDraftPlacePreferences(params: {
   }
 
   if (preferredRemoteProject && !browser.canOpenRemoteProjects) {
-    // Remote repositories open through operator.write projectGitUrl; never restore
-    // a selection this caller cannot create from.
     state.preferredRemoteProjectRestore = null;
     changed = true;
   } else if (preferredRemoteProject) {
@@ -272,7 +269,7 @@ export function restoreDraftPlacePreferences(params: {
   if (preferredProject && !preferredRemoteProject) {
     const project = browser.projects.find((candidate) => candidate.id === preferredProject);
     if (project) {
-      browser.selectProject({ kind: "local", id: project.id });
+      browser.selectProject({ kind: "local", project });
       state.folderSelectedByUser = false;
     }
     if (project || browser.projectsReady) {

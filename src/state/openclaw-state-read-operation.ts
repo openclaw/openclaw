@@ -8,7 +8,6 @@ import {
 } from "../infra/gateway-state-owner.js";
 import { statIfExists } from "../infra/path-existence.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
-import { readSqliteDatabaseCleanClose } from "../infra/sqlite-database-admission.js";
 import { throwSqliteLifecycleErrors } from "../infra/sqlite-lifecycle-errors.js";
 import { hasVerifiedLiveSqliteOwner } from "../infra/sqlite-live-owner.js";
 import { retainSnapshotTempDirectory } from "../infra/sqlite-readonly-location-cleanup.js";
@@ -30,7 +29,10 @@ import {
 } from "../infra/sqlite-snapshot-source.js";
 import type { DatabaseFileIdentity } from "../infra/sqlite-worker-identity.js";
 import { isUpdateRunAdmissionReadCommand } from "../infra/update-run-admission.types.js";
-import { prepareStateReadAdmission } from "./artifact-preserving-state-reads.js";
+import {
+  cliStateReadTimeoutMs,
+  prepareStateReadAdmission,
+} from "./artifact-preserving-state-reads.js";
 import {
   borrowOpenClawStateDatabaseForAsyncRead,
   retainOpenClawStateDatabaseForIndependentRead,
@@ -70,10 +72,6 @@ export function isStateReadReply<Type extends OpenClawStateReadCommand["type"]>(
   return reply.ok && reply.type === type;
 }
 
-/**
- * Reads repeat far more often than this owner commits, and each backup copies the whole
- * file. A retained owner of a replaced path keeps its own bytes, so it never shares them.
- */
 async function prepareOwnedStateReadImage(
   database: DatabaseSync,
   pathname: string,
@@ -124,7 +122,6 @@ type Selection = {
   mapError: OpenClawStateReadOptions["mapError"];
 };
 
-/** Adopts the producer's command and joins the query and cleanup before releasing its snapshot. */
 export function startOpenClawStateReadOperation(
   command: OpenClawStateReadCommand,
   selection: Selection,
@@ -146,7 +143,12 @@ export function startOpenClawStateReadOperation(
   let closing: Promise<void> | undefined;
   let stateAccess: Awaited<ReturnType<typeof prepareStateDatabaseReadAccess>>;
   let cleaned = false;
+  const cliTimeoutMs = cliStateReadTimeoutMs();
   const authority: OpenClawStateReadAuthority = {
+    cliAdmissionDeadlineNs:
+      cliTimeoutMs === undefined
+        ? undefined
+        : process.hrtime.bigint() + BigInt(cliTimeoutMs) * 1_000_000n,
     signal,
     assertCurrent() {
       signal.throwIfAborted();
@@ -220,12 +222,10 @@ export function startOpenClawStateReadOperation(
   const resource: ReadResource = {
     async close() {
       controller.abort(new Error("Shared-state read admission closed"));
-      // Pending preparation must stop, but a published snapshot still belongs to its reader.
       if (!prepared) {
         preparationClose ??= preparation?.startClose();
       }
       await closeTransport();
-      // The public result reports query failures; shutdown still joins native cleanup.
       await producer.catch(() => undefined);
       await cleanup();
     },
@@ -250,7 +250,9 @@ export function startOpenClawStateReadOperation(
     const admitted =
       "error" in read
         ? read.sourceAdmitted
-        : read.value.type !== "admit" && read.value.sourceAdmitted;
+        : read.value.type !== "admit" &&
+          read.value.type !== "source.snapshotRequired" &&
+          read.value.sourceAdmitted;
     if (admitted === true) {
       receipt.phase = "read";
     } else if (admitted === false && receipt.phase !== "read") {
@@ -265,7 +267,7 @@ export function startOpenClawStateReadOperation(
     return read.value;
   }
 
-  async function query(selectedTransport: ReadTransport) {
+  async function query(selectedTransport: ReadTransport, checkSnapshotRequirement?: true) {
     if (prepared) {
       releasePreparedSource = retainSnapshotTempDirectory(
         prepared.cleanupRoot ?? path.dirname(prepared.location),
@@ -283,6 +285,7 @@ export function startOpenClawStateReadOperation(
             : undefined,
         snapshotRoot: prepared?.cleanupRoot ?? snapshot?.cleanupRoot,
         postgresSnapshot: snapshot?.postgresSnapshot,
+        checkSnapshotRequirement,
       },
       authority,
     );
@@ -310,7 +313,6 @@ export function startOpenClawStateReadOperation(
       command.type === "plugins.metadata.read" ||
       command.type === "config.health.read" ||
       isUpdateRunAdmissionReadCommand(command);
-    // The command holds this database, but its snapshot child cannot prove that from a PID alone.
     const privateMetadata =
       metadataRead &&
       !isStatePostgres() &&
@@ -335,11 +337,10 @@ export function startOpenClawStateReadOperation(
         context.admission.identity.key,
       );
     if (!snapshot && !borrowed) {
-      const admitExisting = prepareStateReadAdmission(pathname, signal, async () => {
+      const admitExisting = prepareStateReadAdmission(pathname, authority, async () => {
         if (await statIfExists(pathname)) {
           return true;
         }
-        // A schema owner can create the missing database. Check again after it releases.
         authority.assertCurrent();
         return false;
       });
@@ -348,8 +349,6 @@ export function startOpenClawStateReadOperation(
       }
     }
     if (!snapshot && !independentWarmSource) {
-      // The live Gateway reads its own plugin ledger through the shared-state worker.
-      // External and sealed readers still need the isolated startup inspection.
       const ownedPluginRead = context.liveStateReads && stateAccess?.role === "gateway";
       const currentMetadata =
         !isStatePostgres() &&
@@ -366,14 +365,11 @@ export function startOpenClawStateReadOperation(
               pathname,
               context.admission.identity.key,
             ))) &&
-        (hasVerifiedLiveSqliteOwner(pathname) || readSqliteDatabaseCleanClose(pathname));
+        hasVerifiedLiveSqliteOwner(pathname);
       if (preserveArtifacts && (!native || currentMetadata)) {
         await selectedTransport.startValidateFresh(context, authority);
       }
       if (currentMetadata) {
-        // Metadata reads pin the admitted source in a child before copying a warm
-        // writer's unrelated state. Replaced paths and retained/private snapshots
-        // keep their original recovery owner; the native borrow lasts through close.
         authority.assertCurrent();
         const inspected = await runSqliteReadOnlyOperation(
           pathname,
@@ -406,24 +402,7 @@ export function startOpenClawStateReadOperation(
         }
       }
     }
-    if (native && !independentWarmSource) {
-      if (isPostgresSqlConnection(native.database.db)) {
-        requireNativeDatabaseFile("postgres", "file-snapshot");
-      }
-      prepared = await prepareOwnedStateReadImage(
-        native.database.db,
-        pathname,
-        canReadWarmNativeSourceIndependently(
-          native.database,
-          pathname,
-          context.admission.identity.key,
-        )
-          ? context.admission.identity
-          : undefined,
-        authority,
-        signal,
-      );
-    } else if (!snapshot && preserveArtifacts && !independentWarmSource) {
+    const prepareSnapshot = async () => {
       const sourceIdentity = { key: context.admission.identity.key };
       if (selection.snapshotPreparation === "awaited" || isSqliteSnapshotReuseActive()) {
         prepared = await prepareSqliteReadOnlyLocationAwaited(pathname, {
@@ -448,8 +427,36 @@ export function startOpenClawStateReadOperation(
         prepared = location;
         startSnapshotCleanup = () => location.startCleanup();
       }
+    };
+    if (native && !independentWarmSource) {
+      if (isPostgresSqlConnection(native.database.db)) {
+        requireNativeDatabaseFile("postgres", "file-snapshot");
+      }
+      prepared = await prepareOwnedStateReadImage(
+        native.database.db,
+        pathname,
+        canReadWarmNativeSourceIndependently(
+          native.database,
+          pathname,
+          context.admission.identity.key,
+        )
+          ? context.admission.identity
+          : undefined,
+        authority,
+        signal,
+      );
+    } else if (!snapshot && !independentWarmSource && preserveArtifacts) {
+      await prepareSnapshot();
     }
-    return query(selectedTransport);
+    const inspectSource =
+      !snapshot && !independentWarmSource && !prepared && !borrowed && !isStatePostgres();
+    const result = await query(selectedTransport, inspectSource ? true : undefined);
+    if (result.ok && result.type === "source.snapshotRequired") {
+      authority.assertCurrent();
+      await prepareSnapshot();
+      return query(selectedTransport);
+    }
+    return result;
   }
 
   const producer = run();

@@ -11,6 +11,7 @@ import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gate
 import { captureSessionTarget } from "../sessions/session-controller.lifecycle.js";
 import {
   captureSessionControllerSourceSettlement,
+  retireSessionControllerInput,
   trackSessionControllerSourceWork,
 } from "../sessions/session-controller.mailbox.js";
 import {
@@ -26,6 +27,7 @@ import {
 } from "./chat-abort-lifecycle-internal.js";
 import { abortChatRunById, registerChatAbortController, type ChatAbortOps } from "./chat-abort.js";
 import { createChatRunState } from "./server-chat-state.js";
+import { createGatewayTerminalTracking } from "./server-runtime-terminal-tracking.js";
 
 afterEach(() => resetSessionControllerStateForTest());
 
@@ -105,6 +107,26 @@ it("finishes an empty selection without draining unrelated registrations", async
   const { runId } = registeredRun();
   expect(await waitForChatAbortControllerRemoval({ targets: [], timeoutMs: 1_000 })).toBe(true);
   expect(rpcSourceTesting.has(runId)).toBe(true);
+});
+
+it("waits for an accepted final save after the run registration is removed", async () => {
+  const { runId, entry, drain } = registeredRun();
+  const save = createDeferred();
+  const tracking = createGatewayTerminalTracking({ getScopedRpcSource: rpcSourceTesting.get });
+  retireSessionControllerInput(entry.input);
+  expect(
+    tracking.trackTrackedRunTerminalPersistence({
+      runId,
+      clientRunId: runId,
+      persistence: save.promise,
+    }),
+  ).toBe(true);
+  await entry.input.settlement.promise;
+  expect(rpcSourceTesting.has(runId)).toBe(false);
+
+  const draining = drain();
+  save.resolve();
+  await expect(draining).resolves.toBe(true);
 });
 
 it("releases the reserved terminal owner when no lifecycle subscriber adopts it", async () => {
@@ -191,7 +213,6 @@ it("joins accepted dispatch before reporting an already-rejected prepared write"
     (error: unknown) => observed({ ok: false, error }),
   );
   try {
-    // Give an early rejection a complete event-loop turn while dispatch is still owned.
     await new Promise<void>((resolve) => {
       setImmediate(resolve);
     });
@@ -344,26 +365,22 @@ describe("delegated abort authority", () => {
     expect(authorities.map(releaseAgentRunDelegatedAuthority)).toEqual([true, true]);
   });
 
-  it("prepares before cancellation and publishes only after exact authority retirement", () => {
+  it("marks the run before cancellation and publishes only after exact authority retirement", () => {
     const runId = "run-authority-abort";
     const { authority, chatRunState, ops, registration, abort } =
       createAuthorityAbortFixture("run-authority-abort");
     const entry = registration.entry!;
+    const markedAtAbort = vi.fn(() => chatRunState.hasAbortMarker(runId));
+    entry.input.abortSignal.addEventListener("abort", markedAtAbort);
     const expectRetired = () => {
       expect(validateAgentRunDelegatedAuthority(authority)).toBe(false);
       expect(entry.input.abortSignal.aborted).toBe(true);
     };
-    const onAbortPrepared = vi.fn(() => {
-      expect(validateAgentRunDelegatedAuthority(authority)).toBe(true);
-      expect(entry.input.abortSignal.aborted).toBe(false);
-      expect(chatRunState.hasAbortMarker(runId)).toBe(true);
-    });
     const onAbortCommitted = vi.fn(expectRetired);
     ops.onRunAborted = vi.fn(expectRetired);
 
-    expect(abort({ stopReason: "user", onAbortPrepared, onAbortCommitted })).toEqual({
-      aborted: true,
-    });
+    expect(abort({ stopReason: "user", onAbortCommitted })).toEqual({ aborted: true });
+    expect(markedAtAbort).toHaveReturnedWith(true);
     expect(ops.onRunAborted).toHaveBeenCalledOnce();
     expect(abort({ onAbortCommitted })).toEqual({ aborted: false });
     expect(onAbortCommitted).toHaveBeenCalledOnce();

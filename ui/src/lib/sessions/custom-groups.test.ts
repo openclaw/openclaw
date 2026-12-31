@@ -50,8 +50,11 @@ describe("session group catalog data", () => {
         "category: Alpha ",
         " catalog: codex ",
         "catalog:",
+        "category:Alpha",
+        "catalog:codex",
       ]),
     ).toEqual(["work", "category:Alpha", "catalog:codex"]);
+    expect(normalizeSessionSectionOrderTokens([])).toEqual([]);
     expect(normalizeSessionSectionOrderTokens(undefined)).toBeNull();
   });
 });

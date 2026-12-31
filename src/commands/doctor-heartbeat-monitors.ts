@@ -21,7 +21,6 @@ export function selectDoctorHeartbeatMonitor(jobs: readonly DoctorCronJob[], age
   return matches[0];
 }
 
-/** A receipt selects the same surviving job for read-only admission and live cutover. */
 export function resolveDoctorHeartbeatReceiptJob(
   cfg: OpenClawConfig,
   jobs: readonly DoctorCronJob[],
@@ -56,7 +55,6 @@ export function resolveDoctorHeartbeatReceiptJob(
   return current ? { ...current, payload: current.payload } : undefined;
 }
 
-/** Plan enrollment from the same legacy owners and receipts before inspecting or writing jobs. */
 export function planDoctorHeartbeatMonitors(
   cfg: OpenClawConfig,
   jobs: readonly DoctorCronJob[],
@@ -66,7 +64,6 @@ export function planDoctorHeartbeatMonitors(
   const configuredAgentIds = new Set(listAgentIds(cfg));
   const heartbeatAgents = resolveLegacyHeartbeatAgents(cfg);
   const enrolledAgentIds = new Set(heartbeatAgents.map((agent) => agent.agentId));
-  // Implicit cadence controls existing work but alone must not provision a job.
   const agentIds = new Set([
     ...heartbeatAgents
       .filter((agent) => agent.heartbeat !== undefined)

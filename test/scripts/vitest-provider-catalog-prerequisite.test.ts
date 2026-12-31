@@ -11,13 +11,14 @@ const unitFile = "src/agents/tool-surface-plan.test.ts";
 
 it.each([
   { file: integrationFile, build: "runtime" },
+  { file: "src/agents/runtime-plugins.context-engine.integration.test.ts", build: "runtime" },
   {
     file: "src/agents/prepared-model-catalog-worker.oauth-peers.integration.test.ts",
     build: "runtime",
   },
   { file: "test/openai-model-discovery-auth-order.test.ts", build: "runtime" },
   { file: unitFile, build: undefined },
-])("prepares only the selected provider runtime consumer: $file", ({ file, build }) => {
+])("prepares only the selected runtime consumer: $file", ({ file, build }) => {
   const plans = buildVitestRunPlans([file]);
   expect(plans).toMatchObject([{ includePatterns: [file] }]);
   const configs = plans.map((plan) => plan.config);

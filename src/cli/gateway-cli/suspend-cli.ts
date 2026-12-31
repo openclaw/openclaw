@@ -9,6 +9,7 @@ import type { OutputRuntimeEnv } from "../../runtime.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { monotonicNow } from "../../shared/monotonic-time.js";
 import { formatCliCommand } from "../command-format.js";
+import { throwExpectedCliError } from "../expected-cli-error.js";
 import type { callGatewayFromCliWithTransport } from "../gateway-rpc.js";
 
 type SuspendRpcOpts = Parameters<typeof callGatewayFromCliWithTransport>[1];
@@ -50,9 +51,6 @@ export async function runGatewaySuspend(
       throw new Error("--wait is too large");
     }
   }
-  // The wait window is consumed by sleeps on the monotonic clock; the
-  // deadline must live there too, or a wall-clock step (NTP correction, VM
-  // resume) keeps issuing prepares past the operator-advertised --wait.
   const deadlineMs = waitMs === undefined ? undefined : monotonicNow() + waitMs;
   const maxAttempts = waitMs === undefined ? 1 : Math.ceil(waitMs / MIN_SUSPEND_POLL_DELAY_MS) + 1;
   let latest: GatewaySuspendPrepareResult | undefined;
@@ -62,8 +60,6 @@ export async function runGatewaySuspend(
     if (signal?.aborted) {
       return;
     }
-    // A sleep can overshoot the deadline; never issue a prepare that could
-    // suspend the Gateway after the operator's advertised --wait window.
     if (attempt > 0 && deadlineMs !== undefined && monotonicNow() >= deadlineMs) {
       break;
     }
@@ -71,8 +67,6 @@ export async function runGatewaySuspend(
       requestId,
     })) as GatewaySuspendPrepareResult;
     if (latest.status === "ready") {
-      // A dispatched prepare may acquire a lease; retain its receipt even if
-      // interruption was accepted while the mutating request was in flight.
       if (options.json) {
         deps.runtime.writeJson({ ...latest, requestId });
         return;
@@ -149,6 +143,11 @@ export async function runGatewayResume(
   const result = (await deps.callGateway("gateway.suspend.resume", options.rpcOpts, {
     suspensionId: options.suspensionId,
   })) as GatewaySuspendResumeResult;
+  if (typeof result?.resumed !== "boolean") {
+    throwExpectedCliError(
+      "The Gateway reply didn’t confirm whether it resumed. Try again, or contact the Gateway admin if the problem persists.",
+    );
+  }
   if (options.json) {
     deps.runtime.writeJson(result);
     return;

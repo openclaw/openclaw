@@ -126,7 +126,6 @@ export function revokePluginAccessGrant(c: AdmissionCase): void {
       expect(owner.currentGrantId).not.toBe(owner.savedGrantId);
       return;
     default:
-      // Revoke the held authority after start, not merely its ability to resume.
       owner.ended = true;
       if (c.scenario === "after-start") {
         owner.revocation.abort(new GatewayOperatorAccessDeniedError("grant-revoked"));

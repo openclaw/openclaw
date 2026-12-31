@@ -1,4 +1,3 @@
-/** Filesystem ownership guards for isolated Computer Use service provisioning. */
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
@@ -140,7 +139,6 @@ async function ensureRealDirectoryTree(
   const target = path.resolve(directoryPath);
   assertPathAtOrInside(root, target, label);
   if (root !== target) {
-    // The separator preserves literal trailing whitespace through pathScope's input trimming.
     const prepared = await pathScope(root, { label }).ensureDir(`${target}${path.sep}`, {
       mode: 0o700,
     });

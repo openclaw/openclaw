@@ -25,7 +25,6 @@ export function inspectDiscordSetupAccount(params: {
   accountId?: string | null;
 }) {
   return inspectDiscordAccountConfig(params, {
-    // Known divergence: setup keeps the runtime-aware resolver for its final branch.
     resolveFallbackToken: (accountId) => resolveDiscordToken(params.cfg, { accountId }),
   });
 }

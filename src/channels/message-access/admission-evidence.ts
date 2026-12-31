@@ -258,7 +258,6 @@ function unsupportedChannelAdmissionEvidence(
     kind: "leaf" as const,
     contribution: { participant: { state: "unsupported" as const } },
   };
-  // A capability-absence marker carries no participant facts and needs no ambient collector.
   return audit
     ? mintChannelAdmissionEvidence(audit, payload)
     : new AdmissionEvidence({ ...payload, createdAt: Date.now() }, undefined);
@@ -315,7 +314,6 @@ function unknownChannelAdmissionEvidence(
   });
 }
 
-/** Facts the host recorded when it admitted the final ingress result; the context is built from these. */
 export type AdmittedChannelIngressScope = Readonly<{
   accountId?: string;
   rawPrincipalRef: string | number | null | undefined;
@@ -323,7 +321,6 @@ export type AdmittedChannelIngressScope = Readonly<{
   contextBinding: Readonly<ChannelIngressContextBinding>;
 }>;
 
-/** Consume the exact resolver-to-context handoff before context construction. */
 export function prepareHostChannelContextAdmissionEvidence(params: {
   owner?: ChannelIngressHostOwner;
   channelId: string;
@@ -350,14 +347,11 @@ export function prepareHostChannelContextAdmissionEvidence(params: {
         : [params.ingress as ResolvedChannelMessageIngress];
   const seen = new Set<object>();
   const validBindings: ChannelIngressResolutionBinding[] = [];
-  // Batch size never decides the handoff: it carries the requester's authority. Evidence is
-  // bounded separately by combineChannelAdmissionEvidence.
   let valid = results.length > 0;
   for (const result of results) {
     const binding = HostIngressResolution.read(result);
     const firstUse = binding !== undefined && !binding.handoff.consumed && !seen.has(result);
     if (binding && !binding.handoff.consumed) {
-      // Consume before validation and before the ordinary context builder runs.
       binding.handoff.consumed = true;
     }
     seen.add(result);
@@ -386,7 +380,6 @@ export function prepareHostChannelContextAdmissionEvidence(params: {
       validBindings.push(binding);
     }
   }
-  // One context carries a batch only when every source was admitted into the same conversation and route.
   const conversationKey = (binding: ChannelIngressResolutionBinding) => {
     const { agentId, sessionKey, nativeChannelId, inboundEventKind } = binding.contextBinding ?? {};
     return JSON.stringify([
@@ -441,7 +434,6 @@ export function prepareHostChannelContextAdmissionEvidence(params: {
   };
 }
 
-/** Attach one prepared private carrier to the exact finalized context scope. */
 export function bindHostChannelContextAdmissionEvidence(params: {
   context: object;
   preparation: PreparedChannelAdmissionEvidence;
@@ -466,7 +458,6 @@ export function readChannelContextGatewayContextResolver(
   return readContextAdmission(context)?.resolver;
 }
 
-/** Preserve private evidence only when its owner explicitly replaces an unchanged context. */
 export function copyChannelParticipantAdmissionEvidence(source: object, target: object): void {
   const original = readContextAdmission(source);
   if (!original) {
@@ -502,7 +493,6 @@ function activePayload(
   return now - payload.createdAt <= CHANNEL_ADMISSION_EVIDENCE_MAX_AGE_MS ? payload : undefined;
 }
 
-/** Preserve one source exactly; collected sources get one new bounded opaque aggregate. */
 export function combineChannelAdmissionEvidence(
   evidence: readonly (ChannelAdmissionEvidence | undefined)[],
 ): ChannelAdmissionEvidence | undefined {
@@ -563,7 +553,6 @@ function sharedParticipantRef(contributions: readonly ChannelAdmissionContributi
     : undefined;
 }
 
-/** Compare opaque participants without exposing or consuming their raw references. */
 export function compareChannelAdmissionParticipants(
   evidence: readonly (ChannelAdmissionEvidence | undefined)[],
 ): "same" | "mixed-or-unknown" {
@@ -586,7 +575,6 @@ function freezeConsumed(value: ConsumedChannelAdmissionEvidence): ConsumedChanne
   });
 }
 
-/** Consume one aggregate at run admission. Missing, forged, stale, or reused carriers are unknown. */
 export function consumeChannelAdmissionEvidence(
   evidence: ChannelAdmissionEvidence | undefined,
 ): ConsumedChannelAdmissionEvidence {
@@ -635,7 +623,6 @@ export function consumeChannelAdmissionEvidence(
   });
 }
 
-/** Queue the channel decision after its exact identity tuple on the shared audit FIFO. */
 export function recordChannelAdmissionDecision(
   evidence: ChannelAdmissionEvidence | undefined,
   params: ChannelAdmissionDecisionReceiptInput,

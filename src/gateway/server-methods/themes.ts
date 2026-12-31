@@ -121,7 +121,6 @@ function selectionMode(
       `This theme does not provide ${effective} mode. Choose system or ${modes.join(" or ")}.`,
     );
   }
-  // Selecting a single-mode theme also selects its palette when the old mode cannot render it.
   return modes.includes("dark") ? "dark" : "light";
 }
 

@@ -16,6 +16,7 @@ import {
 } from "../shared/device-bootstrap-profile.js";
 import { PROXY_FIXTURE_CERTIFICATE } from "../test-helpers/proxy-tls-fixture.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
+import { expectNoCalls } from "../test-utils/mock-call-assertions.js";
 import { createCliRuntimeCapture, mockRuntimeModule } from "./test-runtime-capture.js";
 
 const mocks = vi.hoisted(() => ({
@@ -253,8 +254,7 @@ describe("registerQrCli", () => {
         const gatewayLock = await import("../infra/gateway-lock.js");
         using _ = vi.spyOn(gatewayLock, "readActiveGatewayLockPort").mockResolvedValue(port);
         await expect(runQr(["--setup-code-only"])).rejects.toThrow(/certificate/i);
-        expect(issueDevicePairSetupBootstrapToken).not.toHaveBeenCalled();
-        expect(runtimeLog).not.toHaveBeenCalled();
+        expectNoCalls(issueDevicePairSetupBootstrapToken, runtimeLog);
       } finally {
         await closeHttpServer(server);
       }
@@ -272,7 +272,7 @@ describe("registerQrCli", () => {
 
     await runQr(["--no-ascii"]);
 
-    expect(runtimeLog).toHaveBeenCalledWith(
+    expect(runtime.writeStdout).toHaveBeenCalledWith(
       expect.stringContaining(
         `  ${command} devices list\n  ${command} devices approve <requestId>`,
       ),
@@ -344,9 +344,7 @@ describe("registerQrCli", () => {
   it.each(conflictingQrOptions)("rejects conflicting $name in human mode", async (testCase) => {
     await expect(runQr(["--setup-code-only", ...testCase.args])).rejects.toThrow(testCase.message);
 
-    expect(runtimeError).not.toHaveBeenCalled();
-    expect(runtimeExit).not.toHaveBeenCalled();
-    expect(loadConfig).not.toHaveBeenCalled();
+    expectNoCalls(runtimeError, runtimeExit, loadConfig);
   });
 
   it("fails fast for insecure remote mobile pairing setup urls", async () => {
@@ -558,8 +556,7 @@ describe("registerQrCli", () => {
     loadConfig.mockReturnValue(createTokenGatewayConfig("gateway.local"));
 
     await expect(runQr(["--remote"])).rejects.toThrow("qr --remote requires");
-    expect(issueDevicePairSetupBootstrapToken).not.toHaveBeenCalled();
-    expect(resolveCommandSecretRefsViaGateway).not.toHaveBeenCalled();
+    expectNoCalls(issueDevicePairSetupBootstrapToken, resolveCommandSecretRefsViaGateway);
   });
 
   it("preserves --remote Tailscale Serve with publicOrigin and no remote URL", async () => {

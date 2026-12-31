@@ -10,7 +10,6 @@ const composer = `${activePane} .agent-chat__composer-combobox textarea`;
 
 async function closePanels(page: Page) {
   const pane = page.locator(activePane);
-  // Keep the exiting host matched until its visibility transition completes.
   const mobileHost = pane.locator(".chat-mobile-host");
   if (await pane.locator(".agent-chat__header--mobile").isVisible()) {
     await mobileHost
@@ -190,7 +189,7 @@ export function createChatPanelScenarios(): readonly EngineScenario[] {
           return (
             cells.length === 2 &&
             [...cells].every((cell) => {
-              const rows = cell.querySelector<HTMLElement>(".chat-thread-inner--virtual");
+              const rows = cell.querySelector<HTMLElement>(".chat-thread-inner");
               return (
                 rows &&
                 getComputedStyle(rows).visibility === "visible" &&

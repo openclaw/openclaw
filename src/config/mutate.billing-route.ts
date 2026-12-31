@@ -13,15 +13,10 @@ const pickModelRouteKeys = (value: ModelRouteFields | undefined) => [
   value?.heartbeat,
 ];
 
-/**
- * The config inputs a billing route depends on: model selections, provider connections, and
- * `auth.profiles`/`auth.order`. Workspace, tools, and identity edits are not.
- */
 function billingRouteInputs(cfg: OpenClawConfig) {
   return {
     models: cfg.models,
     auth: cfg.auth,
-    // A required cloud worker profile forces the embedded runtime for every model.
     requiredProfile: cfg.cloudWorkers?.requiredProfile,
     defaults: pickModelRouteKeys(cfg.agents?.defaults),
     entries: Object.entries(cfg.agents?.entries ?? {}).map(([id, entry]) => [
@@ -32,24 +27,41 @@ function billingRouteInputs(cfg: OpenClawConfig) {
   };
 }
 
-/**
- * Names and logs the model consumers whose billing route (API key, subscription, or a CLI
- * runtime's own login) a committed config write moved. Every config writer commits through
- * here, so agent, credential, sign-in, and Doctor writes report the same lines as `config.*`.
- * Advisory: the write already succeeded, so a comparison failure is logged and returns none.
- */
+export async function captureBillingRoutesBeforeAuthStoreWrite(cfg: OpenClawConfig) {
+  try {
+    const [{ collectModelBillingRoutes }, { getCurrentPluginMetadataSnapshot }] = await Promise.all(
+      [
+        import("../commands/doctor/shared/model-billing-route-migration.js"),
+        import("../plugins/current-plugin-metadata-snapshot.js"),
+      ],
+    );
+    return await collectModelBillingRoutes({
+      cfg,
+      metadataSnapshot: getCurrentPluginMetadataSnapshot({ config: cfg }),
+    });
+  } catch (error) {
+    log.warn(`billing route comparison skipped: ${String(error)}`);
+    return undefined;
+  }
+}
+
+type CapturedBillingRoutes = NonNullable<
+  Awaited<ReturnType<typeof captureBillingRoutesBeforeAuthStoreWrite>>
+>;
+
 export async function reportCommittedBillingRouteChanges(params: {
   before: OpenClawConfig;
   after: OpenClawConfig;
+  authStoreChange?: { before: CapturedBillingRoutes; profileId?: string };
 }): Promise<string[]> {
   const { before, after } = params;
   try {
-    // Most writes touch no model or credential input; skip the auth-store reads for them.
-    if (isDeepStrictEqual(billingRouteInputs(before), billingRouteInputs(after))) {
+    if (
+      !params.authStoreChange &&
+      isDeepStrictEqual(billingRouteInputs(before), billingRouteInputs(after))
+    ) {
       return [];
     }
-    // Lazy: the comparator and plugin metadata pull the agent auth, model and plugin stack,
-    // which config writes that touch no route input (and config readers) must not load.
     const [{ collectModelBillingRouteMigrationWarnings }, { getCurrentPluginMetadataSnapshot }] =
       await Promise.all([
         import("../commands/doctor/shared/model-billing-route-migration.js"),
@@ -58,8 +70,7 @@ export async function reportCommittedBillingRouteChanges(params: {
     const warnings = await collectModelBillingRouteMigrationWarnings({
       before,
       after,
-      // The published snapshot can predate this write's plugin changes; a write that also
-      // installs or removes a provider plugin may compare that provider's refs without it.
+      authStoreChange: params.authStoreChange,
       metadataSnapshot: getCurrentPluginMetadataSnapshot({ config: after }),
     });
     for (const warning of warnings) {

@@ -123,7 +123,6 @@ async function inspectStates(
       samples.push({ state, ...sample });
     } finally {
       if (state === "pressed") {
-        // Release outside the action so measuring :active cannot submit or navigate.
         await page.mouse.move(0, 0);
         await page.mouse.up();
       }
@@ -204,7 +203,6 @@ suite.define(() => {
           .fill("Review this draft.");
         const send = page.getByRole("button", { name: "Send message", exact: true });
         const sendSamples = [];
-        // Hold each real lifecycle state while checking every palette.
         for (const appearance of themes) {
           await page.setViewportSize({ width: 1440, height: 900 });
           const id = await applyAppearance(appearance);
@@ -236,7 +234,6 @@ suite.define(() => {
           );
           await screenshot(page, `${id}-mobile-send`, [chatInput]);
           if (appearance.theme === "crt" && appearance.mode === "dark") {
-            // An explicit theme token must reach the SVG, not only its button.
             await page.evaluate(() =>
               document.documentElement.style.setProperty("--chat-send-foreground", "#000000"),
             );
@@ -251,23 +248,22 @@ suite.define(() => {
         await send.click();
         const sent = await gateway.waitForRequest("chat.send", { after: sendCount });
         expect(sent.params, "submitted draft").toMatchObject({ message: "Review this draft." });
-        const mobileStop = chatInput.getByRole("button", { name: "Stop generating", exact: true });
-        const desktopStop = chatInput.getByRole("button", { name: "Stop", exact: true });
-        await mobileStop.waitFor({ state: "visible" });
+        const stop = chatInput.getByRole("button", { name: "Stop", exact: true });
+        await stop.waitFor({ state: "visible" });
         const stopSamples = [];
         for (const appearance of themes) {
           await page.setViewportSize({ width: 390, height: 844 });
           const id = await applyAppearance(appearance);
-          const stopMobile = await inspectStates(page, mobileStop, `${id} stop`, "var(--danger)");
+          const stopMobile = await inspectStates(page, stop, `${id} stop`, "var(--danger)");
           await screenshot(page, `${id}-mobile-stop`, [chatInput]);
           await page.setViewportSize({ width: 1440, height: 900 });
-          const stopDesktop = await inspectStates(page, desktopStop, `${id} stop`, "var(--danger)");
+          const stopDesktop = await inspectStates(page, stop, `${id} stop`, "var(--danger)");
           stopSamples.push({ stopMobile, stopDesktop });
         }
-        const abortCount = (await gateway.getRequests("chat.abort")).length;
-        await desktopStop.click();
-        await gateway.waitForRequest("chat.abort", { after: abortCount });
-        await desktopStop.waitFor({ state: "detached" });
+        const abortCount = (await gateway.getRequests("sessions.abort")).length;
+        await stop.click();
+        await gateway.waitForRequest("sessions.abort", { after: abortCount });
+        await stop.waitFor({ state: "detached" });
         await evaluateControlUiContext(page, (app) => app.navigate("new-session"));
         await waitForControlUiRoute(page, { routeId: "new-session" });
         await page.setViewportSize({ width: 390, height: 844 });

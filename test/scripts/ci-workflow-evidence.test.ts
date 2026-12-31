@@ -31,7 +31,6 @@ import {
 const MATURITY_SCORECARD_WORKFLOW_REF =
   "openclaw/openclaw/.github/workflows/maturity-scorecard.yml@refs/heads/main";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-// Reuse reader transforms while evidence and API fixtures remain local to each case.
 const evidenceCompilerTempDir = useAutoCleanupTempDirTracker(afterAll).make(
   "openclaw-workflow-evidence-compiler-",
 );
@@ -163,7 +162,6 @@ function workflowOccurrenceEvidence(
 function writeWorkflowEvidenceApi(root: string, accessors = true) {
   writeJson(path.join(root, "tsconfig.json"), { extends: path.resolve("tsconfig.json") });
   const source = pathToFileURL(path.resolve("extensions/qa-lab/src/evidence-summary.ts")).href;
-  // Historical checkouts can validate v2 without exporting the v3 readers.
   writeFixture(
     path.join(root, "extensions/qa-lab/api.ts"),
     `export { validateQaEvidenceSummaryJson${accessors ? ", getEffectiveQaEvidenceEntries, projectQaEvidenceScenarioOutcomes" : ""} } from ${JSON.stringify(source)};\n`,
@@ -186,7 +184,6 @@ function runMantisEvidenceReader(
   const outputDir = path.join(root, "evidence/baseline");
   const moduleRoot = kind === "status-reactions" ? root : laneRoot;
   writeWorkflowEvidenceApi(moduleRoot, accessors);
-  // A reader must not silently use a newer neighboring checkout's API.
   const otherRoot = kind === "status-reactions" ? laneRoot : root;
   writeWorkflowEvidenceApi(otherRoot);
   writeFixture(
@@ -341,8 +338,6 @@ esac
   const timeoutClassificationStart = `supervisor_tee_pid=""
 
 timeout_outcome="none"`;
-  // Bash writes killed-job diagnostics outside timeout's redirected stream. Capture the
-  // authoritative supervisor log before the workflow's EXIT trap removes it.
   const capturedScript = script.replace(
     timeoutClassificationStart,
     `supervisor_tee_pid=""
@@ -489,6 +484,7 @@ function runProtocolSinceFixture(checkout: string, baseSha: string) {
   for (const scriptPath of [
     "packages/normalization-core/src/record-coerce.ts",
     "scripts/check-protocol-since.mts",
+    "scripts/lib/local-check-runtime.mts",
     "scripts/lib/native-typescript.mts",
     "scripts/lib/repo-root.mjs",
     "scripts/lib/direct-run.mjs",
@@ -718,8 +714,40 @@ describe("ci workflow guards", () => {
     );
   });
 
-  // Projection and schema variants belong to evidence-summary.test.ts; these
-  // exercise each workflow's historical API, selected API and absent-artifact paths.
+  it.skipIf(process.platform === "win32")(
+    "downloads only the selected aggregate from a provided QA run",
+    () => {
+      const download = step(
+        readMaturityScorecardWorkflow().jobs.publish,
+        "Download provided QA evidence artifact",
+      );
+      expect(download.env?.TARGET_SHA).toBe(
+        "${{ needs.validate_selected_ref.outputs.selected_revision }}",
+      );
+      const targetSha = "a".repeat(40);
+      const result = runBash(
+        'gh() { printf "%s\\n" "$@"; }\n' + expectDefined(download.run, "QA evidence download"),
+        { GITHUB_REPOSITORY: "fixture/project", QA_EVIDENCE_RUN_ID: "42", TARGET_SHA: targetSha },
+        tempDirs.make("openclaw-maturity-download-"),
+      );
+      expectSuccess(result);
+      expect(result.stdout).toContain(`\n--name\nqa-profile-evidence-all-${targetSha}\n`);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "accepts valid maturity score sources before rendering",
+    () => {
+      const { run } = step(
+        readMaturityScorecardWorkflow().jobs.publish,
+        "Validate maturity score sources",
+      );
+      expectSuccess(
+        runWorkflowShellScript(expectDefined(run, "maturity score source validation"), {}),
+      );
+    },
+  );
+
   it.skipIf(process.platform === "win32").each(["v2", "v3", "absent"] as const)(
     "Mantis readers use the owning API for %s evidence",
     (mode) => {
@@ -971,7 +999,6 @@ describe("ci workflow guards", () => {
     },
   );
 
-  // Replay the Ubuntu workflow shell only where its Bash 4 and GNU install contract exists.
   it.skipIf(process.platform !== "linux")(
     "copies only regular allowlisted maturity publication files",
     () => {

@@ -1,8 +1,8 @@
 import {
   isOpenClawRuntimeContextCustomMessage,
-  isTranscriptOnlyOpenClawAssistantMessage,
   type AgentMessage,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { projectTranscriptForModel } from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 const HISTORY_GUIDANCE =
@@ -11,12 +11,13 @@ const OMISSION =
   "[Older history omitted to fit the context budget; do not infer missing outcomes.]";
 type HistoryRecord = { role: string; text: string };
 
-/** A retained native conversation needs only work recorded since its last completed reply. */
 export function buildAgentsApiHistoryContext(
-  messages: readonly AgentMessage[],
+  transcript: readonly AgentMessage[],
   nativeSessionId: string | undefined,
   contextTokens: number,
+  currentTurn?: unknown,
 ): string {
+  const messages = projectTranscriptForModel(transcript, currentTurn);
   const prefix = nativeSessionId && `agentsapi:${nativeSessionId}:`;
   const checkpoint = prefix
     ? messages.findLastIndex((message) => {
@@ -32,14 +33,10 @@ export function buildAgentsApiHistoryContext(
         );
       })
     : -1;
-  // A bounded window can omit the native checkpoint. Repeating quoted reference
-  // context is recoverable; replacing its environment or replaying tools is not.
   const records = messages.slice(checkpoint + 1).flatMap(projectHistoryMessage);
   if (!records.length) {
     return "";
   }
-  // Reserve half the approximate text window for instructions, the active request
-  // and the native conversation. Count serialized text, not just source records.
   const maxChars = Math.max(1024, Math.floor(contextTokens * 2));
   const budget = Math.max(0, maxChars - HISTORY_GUIDANCE.length - OMISSION.length - 8);
   const summary = records.findLast((record) => record.role === "compactionSummary");
@@ -55,8 +52,6 @@ export function buildAgentsApiHistoryContext(
     if (serialized.length + 1 > remaining) {
       omitted = true;
       if (!selected.length && remaining > 100) {
-        // Retain an explicit excerpt of an oversized most-recent record, never
-        // an apparently complete tool receipt or a broken JSON object.
         selected.unshift(serializeBoundedRecord(record, remaining));
       }
       break;
@@ -95,9 +90,6 @@ function serializeBoundedRecord(record: HistoryRecord, maxChars: number): string
 }
 
 function projectHistoryMessage(message: AgentMessage): HistoryRecord[] {
-  if (message.role === "assistant" && isTranscriptOnlyOpenClawAssistantMessage(message)) {
-    return [];
-  }
   if (message.role === "custom" && isOpenClawRuntimeContextCustomMessage(message)) {
     return [];
   }

@@ -37,7 +37,6 @@ export const STALLED_CATALOG_MODEL_ID = "bench-model";
 export const BASE_GATEWAY_BENCH_CONFIG = {
   browser: { enabled: false },
   update: { checkOnStart: false },
-  // Loopback listener binding does not suppress LAN discovery.
   discovery: { mdns: { mode: "off" } },
   gateway: {
     mode: "local",
@@ -578,7 +577,6 @@ export function flushOutputLineBuffers(
   }
 }
 
-/** Source-only authority counts; keep this observer out of timing/allocation passes. */
 export function writeGatewayAuthorityCountsPreload(
   destination: string,
   active = false,
@@ -621,7 +619,7 @@ if (isMainThread) {
     "session-delivery-generation", "session-entry-source-authority", "session-event-handoff",
     "session-tool-overrides", "auth-policy", "sqlite-worker-identity",
     "user-profile-events", "user-profile-authority", "operator-run-recovery", "user-profiles-internal",
-    "server-cron", "cron-operator-source", "cron-delivery-attempt-fence"
+    "server-cron", "cron-owner-admission", "cron-delivery-attempt-fence"
   ]);
   registerHooks({ load(url, context, nextLoad) {
     const loaded = nextLoad(url, context);

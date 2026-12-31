@@ -57,31 +57,6 @@ export function getAgentList(cfg: unknown): MockAgentEntry[] {
   );
 }
 
-export function mergeAgentConfig(cfg: unknown, opts: unknown): MockConfig {
-  const config = (cfg as MockConfig | undefined) ?? {};
-  const params = (opts as Partial<Omit<MockAgentEntry, "id" | "model">> & {
-    agentId?: string;
-    model?: string | null;
-  }) ?? { agentId: "" };
-  const agentId = params.agentId ?? "";
-  const base = config.agents?.entries?.[agentId];
-  const nextEntry: Omit<MockAgentEntry, "id"> = {
-    ...base,
-    ...(params.name ? { name: params.name } : {}),
-    ...(params.workspace ? { workspace: params.workspace } : {}),
-    ...(params.agentDir ? { agentDir: params.agentDir } : {}),
-    ...(params.model ? { model: params.model } : {}),
-    ...(params.identity ? { identity: { ...base?.identity, ...params.identity } } : {}),
-  };
-  if (params.model === null) {
-    delete nextEntry.model;
-  }
-  return {
-    ...config,
-    agents: { ...config.agents, entries: { ...config.agents?.entries, [agentId]: nextEntry } },
-  };
-}
-
 export function cleanupPath(
   pathname: string,
   overrides: Partial<AgentDeletionJournalCleanupPath> = {},

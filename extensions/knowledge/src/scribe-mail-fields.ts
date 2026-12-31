@@ -1,4 +1,3 @@
-/** The Mail scribe's start dialog choices: how often, whether sent mail is listed, and how far back. */
 import { choice, el } from "./page-dom.js";
 import {
   defaultOptions,
@@ -9,10 +8,6 @@ import {
 
 const MAIL_SINCE: readonly MailSince[] = ["7d", "30d", "today"];
 
-/**
- * "How often", "Which mail" and "Starting from" for the Mail scribe, from `initial` options
- * when given (sent mail included by default).
- */
 export function mailFields(changed: () => void, initial = defaultOptions("mail")) {
   const state: { mode: ScribeMode; since: MailSince; sent: boolean } = {
     mode: "ongoing",

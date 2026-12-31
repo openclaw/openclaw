@@ -1,18 +1,18 @@
-// Channel plugin reads that include registry handles carried in the runtime
-// scope. Kept import-light so leaf modules (target prefixes, selection) can use
-// them without pulling the plugin bootstrap/loader graph into their consumers.
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import {
   getChannelPlugin,
   getLoadedChannelPlugin,
   listChannelPlugins,
 } from "../../channels/plugins/index.js";
+import {
+  channelRegistrationAliases,
+  channelRegistrationId,
+} from "../../channels/plugins/registry-loader.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type { ChannelId } from "../../channels/plugins/types.public.js";
 import type { PluginRegistry } from "../../plugins/registry-types.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 
-/** Finds a channel plugin in a registry by id or channel alias. */
 export function findChannelPluginInRegistry(
   registry: PluginRegistry | null | undefined,
   channel: string,
@@ -24,20 +24,15 @@ export function findChannelPluginInRegistry(
   if (!normalizedChannel) {
     return undefined;
   }
-  return registry.channels.find((entry) => {
-    const plugin = entry.plugin;
-    return (
-      normalizeOptionalLowercaseString(plugin.id) === normalizedChannel ||
-      plugin.meta.aliases?.some(
+  return registry.channels.find(
+    (entry) =>
+      normalizeOptionalLowercaseString(channelRegistrationId(entry)) === normalizedChannel ||
+      channelRegistrationAliases(entry)?.some(
         (alias) => normalizeOptionalLowercaseString(alias) === normalizedChannel,
-      )
-    );
-  })?.plugin;
+      ),
+  )?.plugin;
 }
 
-// Message CLI actions run against a scoped registry handle without process-root
-// activation, so bare getChannelPlugin cannot see installed channel plugins there.
-/** Resolves a channel plugin visible to this process, including registry handles in scope. */
 export function getRuntimeVisibleChannelPlugin(channel: ChannelId): ChannelPlugin | undefined {
   return (
     findChannelPluginInRegistry(getPluginRuntimeGatewayRequestScope()?.pluginRegistry, channel) ??
@@ -46,22 +41,19 @@ export function getRuntimeVisibleChannelPlugin(channel: ChannelId): ChannelPlugi
   );
 }
 
-/** Lists channel plugins visible to this process, including registry handles in scope. */
 export function listRuntimeVisibleChannelPlugins(): ChannelPlugin[] {
   const scopedRegistry = getPluginRuntimeGatewayRequestScope()?.pluginRegistry;
   const plugins = listChannelPlugins();
   if (!scopedRegistry) {
     return plugins;
   }
-  // The request handle is the active operation-local view. Replace same-id
-  // process-root entries while retaining unrelated root channels.
   const scopedPlugins = new Map<string, ChannelPlugin>();
   for (const entry of scopedRegistry.channels) {
-    const plugin = entry.plugin;
-    if (!plugin.id || scopedPlugins.has(plugin.id)) {
+    const id = channelRegistrationId(entry);
+    if (!id || scopedPlugins.has(id)) {
       continue;
     }
-    scopedPlugins.set(plugin.id, plugin);
+    scopedPlugins.set(id, entry.plugin);
   }
   return [...plugins.filter((plugin) => !scopedPlugins.has(plugin.id)), ...scopedPlugins.values()];
 }

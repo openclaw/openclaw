@@ -3,6 +3,7 @@ import { setImmediate as nextEventLoopTurn } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import * as processTree from "../process/child-process-tree.js";
+import { restoreTimersAndMocks } from "../test-utils/mock-cleanup.js";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import {
   ensureProviderLocalService,
@@ -18,10 +19,7 @@ vi.mock("node:child_process", async (original) => ({
   ...(await original<typeof import("node:child_process")>()),
   spawn: mocks.spawn,
 }));
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+afterEach(restoreTimersAndMocks);
 
 let child: ChildProcess;
 let exitCode: number | null;
@@ -175,7 +173,6 @@ it.each([
           child.emit("close", 0, null);
         });
       } else {
-        // An unforced taskkill refuses a Node console process without stopping it.
         queueMicrotask(() => helper.emit("close", 1));
       }
       return helper;
@@ -196,8 +193,6 @@ it.each([
     });
     void stopped.catch(() => {});
     try {
-      // Two-second grace + two-second exit observation must not outrun the
-      // real taskkill owner's three-second completion contract.
       await vi.advanceTimersByTimeAsync(4_000);
       expect(child.exitCode).toBe(0);
       expect(settled).toBe(false);

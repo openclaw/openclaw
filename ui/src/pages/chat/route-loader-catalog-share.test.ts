@@ -187,7 +187,8 @@ describe("catalog share route resolution", () => {
 
     await expect(loadCatalog(ambiguous, "/beam/ABCDEF012345")).resolves.toMatchObject({
       kind: "route-error",
-      message: "This Beam share URL is invalid.",
+      message:
+        "The session ID in this Beam link has the wrong length or characters. Ask whoever shared it for a fresh link.",
     });
 
     await expect(loadCatalog({ catalogs: [] })).resolves.toMatchObject({

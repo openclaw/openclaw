@@ -1,7 +1,3 @@
-// node --import ./scripts/tsx.mjs scripts/perf/prepared-repository-startup.mts <new-root> [files] [samples] [prepared|snapshot|full|refreshed|refresh-full]
-// Synthetic-only, no provider. Measures real registration/bind and Gateway startup
-// through the node runtime and authenticated loopback workspace-transfer route.
-// Set the node's existing trusted-ancestor policy before launch if the scratch root needs it.
 import assert from "node:assert/strict";
 import { execFileSync, fork } from "node:child_process";
 import fs from "node:fs/promises";
@@ -17,7 +13,17 @@ const fileCount = Number(process.argv[3] ?? 64_000);
 const sampleCount = Number(process.argv[4] ?? 5);
 const mode = process.argv[5] ?? "prepared";
 const trustedAncestors = process.env.OPENCLAW_NODE_TRUSTED_WRITABLE_ANCESTORS;
-assert.ok(["prepared", "snapshot", "full", "refreshed", "refresh-full"].includes(mode));
+assert.ok(
+  [
+    "prepared",
+    "snapshot",
+    "full",
+    "refreshed",
+    "refresh-full",
+    "bind-witness",
+    "bind-idle",
+  ].includes(mode),
+);
 const refresh = mode === "refreshed" || mode === "refresh-full";
 const prepareArtifacts = mode === "prepared" || mode === "snapshot" || mode === "refreshed";
 assert.ok(Number.isSafeInteger(fileCount) && fileCount > 0);
@@ -99,12 +105,14 @@ function createFreshNode(env: NodeJS.ProcessEnv) {
       const id = ++sequence;
       pending.set(id, { resolve, reject });
       child.send({ id, method, args });
-    }) as Promise<T>; // The task-owned IPC endpoint dispatches only these typed runtime methods.
+    }) as Promise<T>;
   return {
     prepare: (...args: Parameters<Runtime["prepare"]>) =>
       call<Awaited<ReturnType<Runtime["prepare"]>>>("prepare", args),
     exec: (...args: Parameters<Runtime["exec"]>) =>
       call<Awaited<ReturnType<Runtime["exec"]>>>("exec", args),
+    launch: () => call<void>("launch", []),
+    inspect: () => call<void>("inspect", []),
     quiescence: {
       close: async () => {
         const exited = new Promise<void>((resolve) => {
@@ -196,6 +204,58 @@ try {
       ephemeral: true,
       filesystemIsolation: process.platform === "linux",
     };
+    if (mode === "bind-witness" || mode === "bind-idle") {
+      for (let pairSample = 0; pairSample < sampleCount; pairSample++) {
+        const node = createFreshNode({
+          ...env,
+          OPENCLAW_STATE_DIR: path.join(nodeHome, `witness-state-${pairSample}`),
+        });
+        const registration = {
+          action: "register" as const,
+          ...identity,
+          workspaceDir,
+          homeDir,
+          sourceManifestRef: base.manifestRef,
+          preparedManifestRef: prepared.manifestRef,
+        };
+        try {
+          if (mode === "bind-idle") {
+            await node.inspect();
+          }
+          const registerStart = performance.now();
+          await node.prepare(registration);
+          const registrationMs = performance.now() - registerStart;
+          if (mode === "bind-idle") {
+            await node.inspect();
+          }
+          const launched = pairSample % 2 === 0;
+          if (launched) {
+            await node.launch();
+          }
+          const start = performance.now();
+          const result = await node.prepare({
+            action: "bind",
+            ...identity,
+            sessionId: `session-${pairSample}`,
+            sessionKey: `agent:main:synthetic-${pairSample}`,
+            ownerEpoch: 1,
+          });
+          assert.equal(result.verifiedInitialState, true);
+          assert.equal(result.preparedManifestRef, prepared.manifestRef);
+          const row = {
+            sample: pairSample,
+            launched,
+            registrationMs,
+            bindMs: performance.now() - start,
+          };
+          rows.push(row);
+          console.log(JSON.stringify(row));
+        } finally {
+          await node.quiescence.close();
+        }
+      }
+      break;
+    }
     let runtime = snapshot ? createFreshNode(env) : new NodeWorkerWorkspaceRuntime(runtimeOptions);
     const phases: Record<string, number> = {};
     const timed = async <T,>(name: string, operation: () => Promise<T>) => {
@@ -285,8 +345,6 @@ try {
     assert.ok(address && typeof address !== "string");
     try {
       if (refresh) {
-        // A was already registered. Simulate the provider completing B in the
-        // same unbound checkout, then measure adoption of its replacement baseline.
         await runtime.prepare(registration);
         refreshing = true;
         await fs.writeFile(path.join(workspaceDir, "d0/f0.txt"), "advanced head\n");
@@ -346,8 +404,6 @@ try {
         await runtime.quiescence.close();
         identity.environmentId = `fork-${sample}`;
         registration.environmentId = identity.environmentId;
-        // Preparation has exited. The restored reserve registers on its serving
-        // node with a fresh process-global computation pool, then reports READY.
         runtime = createFreshNode({
           ...env,
           OPENCLAW_STATE_DIR: path.join(nodeHome, "fork-state"),
@@ -361,8 +417,6 @@ try {
         runSetupScript: true,
         assertCurrent,
       });
-      // Only source HTTP is substituted. The source/agent admission owners run
-      // normally, without reading this host's native GitHub credentials.
       const originalFetch = globalThis.fetch;
       const sourceRequests: string[] = [];
       const tree = git("rev-parse", "HEAD^{tree}");
@@ -553,10 +607,14 @@ console.log(
       sampleCount,
       mode,
       scope:
-        "Gateway source preparation, Node bind and repository startup bodies, with authenticated loopback artifact transfer",
+        mode === "bind-witness" || mode === "bind-idle"
+          ? "Node registration and bind bodies; fresh serving nodes alternate a launch after READY with no launch"
+          : "Gateway source preparation, Node bind and repository startup bodies, with authenticated loopback artifact transfer",
       omitted: [
         "Dispatch admission, placement attachment and credential writes",
-        "Source HTTP latency and credential probing: fixed anonymous source responses",
+        mode === "bind-witness" || mode === "bind-idle"
+          ? "Gateway source admission, repository startup and artifact transfer"
+          : "Source HTTP latency and credential probing: fixed anonymous source responses",
         "Runtime artifact qualification: existing deployment artifact producers are outside this fixture",
         "Node RPC transport latency",
         ...(process.platform === "linux" ? [] : ["Linux filesystem isolation"]),

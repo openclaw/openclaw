@@ -112,17 +112,21 @@ or split (the reason), plus any lines you could not account for.
 
 ## Scribe page choice
 
-The scribe keeps the note page `Knowledge scribe checkpoint · Knowledge
-Consolidation` (create it with `knowledge_save_page`, type `note`, on the
-first run): one line per reviewed page with its ID, title, date and result.
-Skip pages it lists from the last 30 days. Choose entity pages in this order:
+The scribe keeps its progress in `knowledge_scribe_checkpoint` under scribe
+`claim-consolidation`, not in the vault: one entry `page/<page ID>` per reviewed
+page, `{date, result}` (`YYYY-MM-DD` and the one-line result, in a few words).
+`read` the candidates' entries by `keys` and skip pages reviewed in the last
+30 days. When a `read` with prefix `meta` returns nothing and the vault has the
+note page `Knowledge scribe checkpoint · Knowledge Consolidation`, import it
+once: `record` each listed page as an entry, 100 per call, then `meta`
+(`{imported}`, today's date) last, and leave the page unchanged. Choose entity pages in this order:
 
 1. Pages with sections named for a date or source: `knowledge_grep` with
    `kind: "page"` and `mode: "phrase"` for `Context ·` and `Source context`,
    confirming the heading in the body. Largest first.
 2. Pages whose claims have outrun the body: among the recently active pages in
    the Knowledge index, the ones with the most new claims.
-3. One page the checkpoint has never listed, whatever its size, so ordinary
+3. One page with no entry, whatever its size, so ordinary
    pages are sampled too.
 
-Update the checkpoint after each page, so an interrupted run resumes.
+`record` its entry after each page, so an interrupted run resumes.

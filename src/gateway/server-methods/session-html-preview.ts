@@ -61,7 +61,6 @@ function recognizePolicy(content: string): void {
   }
 }
 
-/** Original HTML and CSS resolve from this synthetic document location without edits. */
 export function createSessionHtmlPreviewPaths(refs: Iterable<string>): {
   paths: Map<string, { path: string; fragment: string }>;
   documentPath: string;
@@ -133,13 +132,11 @@ export function createSessionHtmlPreviewPaths(refs: Iterable<string>): {
   return { paths, documentPath };
 }
 
-/** This is a closed declaration check; native browser CSP still owns every decision. */
 export function analyzeSessionHtmlPreview(
   source: string,
   allowScripts = true,
 ): { status: "no-policy" } | Unsupported | Supported {
   try {
-    // The admitted policy forbids inline CSS, so no inline resource graph is needed.
     const selection = collectHtmlPreviewAssets(source, allowScripts, { includeInlineCss: false });
     if (!selection.policies.length) {
       return { status: "no-policy" };

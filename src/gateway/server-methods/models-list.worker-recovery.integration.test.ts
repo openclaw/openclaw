@@ -28,7 +28,11 @@ import {
   expectAssistantReply,
   writeCatalogPlugin,
 } from "./models-catalog-fixture.test-support.js";
-import { serveModelsEndpoint, startModelsGateway } from "./models-integration.test-support.js";
+import {
+  serveModelsEndpoint,
+  settleModelsWork,
+  startModelsGateway,
+} from "./models-integration.test-support.js";
 
 it("model reads recover a failed shared-worker publication and retain the failed renewal", async ({
   signal,
@@ -41,7 +45,6 @@ it("model reads recover a failed shared-worker publication and retain the failed
     path: `models.providers.${provider}.apiKey`,
     ref: { source: "env", provider: "default", id: "UNRESOLVED_FIXTURE_KEY" },
   });
-  // Static preparation crosses native plugin and Vitest loaders; retain the host error identity.
   const failureKey = `__catalog_recovery_${state.root}`;
   Object.defineProperty(globalThis, failureKey, { configurable: true, value: preparationFailure });
   const events = new EventEmitter();
@@ -59,6 +62,9 @@ it("model reads recover a failed shared-worker publication and retain the failed
   let heldThread = 0;
   let hold = false;
   let failedPreparations = 0;
+  let heldPreparation: ServerResponse | undefined;
+  const recoveryEntered = createDeferred();
+  let holdPreparation = false;
   const inferenceRequests: Array<{ authorization?: string; model: string }> = [];
   const providerWork: Promise<void>[] = [];
   let advertised = ["original"];
@@ -76,6 +82,11 @@ it("model reads recover a failed shared-worker publication and retain the failed
       const failed = failedPreparations > 0;
       if (failed) {
         failedPreparations--;
+      }
+      if (!failed && holdPreparation && !heldPreparation) {
+        heldPreparation = response;
+        recoveryEntered.resolve();
+        return;
       }
       response.writeHead(failed ? 503 : 200).end();
       return;
@@ -216,15 +227,27 @@ it("model reads recover a failed shared-worker publication and retain the failed
       const worker = workers.get(heldThread);
       expect(worker).toBeDefined();
       expect(heldThread).toBeGreaterThan(0);
-      // Hold the discovery retry deadline still without faking Gateway I/O or RPC timers.
       vi.useFakeTimers({ toFake: ["Date"] });
-      // Fail real preparation after worker exit, without synthesizing publication events.
       failedPreparations = 1;
       await worker!.terminate();
       expect((await withinTest(recoveryFailed.promise, signal)).message).toContain(
         preparationFailure.message,
       );
-      // Picker and chat must repair stale errors without a Gateway restart or plugin reload.
+      holdPreparation = true;
+      const pendingModels = Array.from({ length: 4 }, () => settleModelsWork(list()));
+      try {
+        await withinTest(recoveryEntered.promise, signal);
+        const snapshot = client.request("sessions.subscribe", { limit: 1 }, { timeoutMs: 45_000 });
+        expect(await withinTest(snapshot, signal)).toMatchObject({ subscribed: true });
+        for (const read of await withinTest(Promise.all(pendingModels), signal)) {
+          expect(read.error).toBeUndefined();
+          expect(read.result?.models).toEqual(initial.models);
+        }
+      } finally {
+        holdPreparation = false;
+        heldPreparation?.writeHead(200).end();
+        await withinTest(Promise.all(pendingModels), signal);
+      }
       const [rechecked, metadata] = await Promise.all([
         list(),
         client.request<ChatMetadataResult>("chat.metadata", { agentId: "main" }),
@@ -255,7 +278,6 @@ it("model reads recover a failed shared-worker publication and retain the failed
       expect(reloaded.refreshFailed).toBe(true);
       expect(await fs.readFile(state.configPath, "utf8")).toBe(savedConfig);
       expect(requests).toBe(failedRequests);
-      // A real turn proves recovered model/auth usability after the static rebuild too.
       const session = await rpc.create(`${provider}/original`, "agent:main:recovered-runtime");
       const turn = await rpc.send(
         session.key,

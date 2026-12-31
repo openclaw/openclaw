@@ -4,10 +4,10 @@ import { isAcpSessionKey, isSubagentSessionKey } from "../sessions/session-key-u
 import { tryResolveSessionCompatibilityOwnerAgentId } from "./session-request-agent.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 
-/** Enrich chat publications from the existing projection's current prepared lineage. */
 export function resolveChatSessionSpawnedBy(
   sessionKey: string,
   getSessionRowProjection: (() => SessionRowProjection | undefined) | undefined,
+  readIncognitoRow?: () => ReturnType<SessionRowProjection["capture"]>,
 ): string | null {
   const parsed = parseAgentSessionKey(sessionKey);
   const isDashboardSession = parsed?.rest.startsWith("dashboard:") === true;
@@ -17,6 +17,9 @@ export function resolveChatSessionSpawnedBy(
   const agentId =
     parsed?.agentId ?? tryResolveSessionCompatibilityOwnerAgentId(getRuntimeConfig(), sessionKey);
   return agentId
-    ? (getSessionRowProjection?.()?.readPreparedSpawnedBy({ key: sessionKey, agentId }) ?? null)
+    ? (getSessionRowProjection?.()?.readPreparedSpawnedBy(
+        { key: sessionKey, agentId },
+        readIncognitoRow,
+      ) ?? null)
     : null;
 }

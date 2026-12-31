@@ -385,7 +385,6 @@ function createRawTarBuffer(entries: RawTarEntry[]): Buffer {
     const defaults = { mode: 0o644, uid: 0, gid: 0, mtime: new Date(0) };
     const size = payload.length;
     const header = new tar.Header({ path: name, type, linkpath, size, ...defaults });
-    // Ensure encoding preserves the raw security-test path without normalization or truncation.
     expect(Buffer.byteLength(name)).toBeLessThan(100);
     expect(header.encode(block)).toBe(false);
     expect(block.subarray(0, 100).toString("utf8").replace(/\0.*$/u, "")).toBe(name);
@@ -586,7 +585,6 @@ it.each([false, true])("extracts and renders a tree (truncated: %s)", async (lar
 it.each(["SymbolicLink", "Link"] as const)(
   "rejects a Fleet-shaped archive containing a %s",
   async (type) => {
-    // Regression: link entries must reject rather than hang extraction, including on Windows.
     await expectUnsafeArchive(
       [
         { path: "data", type: "Directory" },

@@ -9,7 +9,6 @@ import {
 import { waitForReplyRunSuccessorAdmission } from "../../sessions/session-controller.wait.js";
 import { bindReplyAdmissionRelease } from "./reply-turn-admission-lifecycle.js";
 
-/** Real physical admission for controller tests. */
 export function createReplyActorFixture(params: {
   agentId: string;
   sessionKey: string;

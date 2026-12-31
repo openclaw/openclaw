@@ -16,7 +16,6 @@ const REQUEST_OPERATIONS = new Set<PropertyKey>([
   "getPrompt",
 ]);
 
-/** A turn-owned view must not install its guard on a cached runtime used by later turns. */
 export function createMcpRunView(
   runtime: SessionMcpRuntime,
   assertCurrent?: () => void,
@@ -31,11 +30,7 @@ export function createMcpRunView(
   };
   const run = async <T>(request: () => Promise<T>, catalog = false) => {
     assertActive();
-    // An admitted operation settles under its original requester. A new participant
-    // can deny a later call, not discard a result the server already produced.
     const invoke = () => runWithSessionMcpToolCallAuthority(assertActive, request);
-    // Returning a cached catalog does not finish its refresh. Fence its fetches
-    // with the originating turn, not the lifetime of the cached read.
     return catalog
       ? await withGuardedFetchBeforeRequest(assertActive, invoke)
       : await withGuardedFetchRequestAuthority(assertActive, invoke);

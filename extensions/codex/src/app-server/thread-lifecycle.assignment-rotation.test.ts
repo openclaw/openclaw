@@ -503,8 +503,8 @@ describe("native assignment custody across parent rotation", () => {
 
   it("refreshes context while background cleanup retains the predecessor", async () => {
     const f = await fixture(true);
-    const debug = vi.spyOn(embeddedAgentLog, "debug").mockImplementation(() => {});
-    onTestFinished(() => debug.mockRestore());
+    const info = vi.spyOn(embeddedAgentLog, "info").mockImplementation(() => {});
+    onTestFinished(() => info.mockRestore());
     const claim = await claimCodexAppServerLiveThread(f.client, f.parent.threadId);
     assert(claim);
     const releaseProtection = protectCodexAppServerLiveThread(f.client, f.parent.threadId);
@@ -519,7 +519,7 @@ describe("native assignment custody across parent rotation", () => {
       assert(stored?.state === "active");
       expect(stored.binding.threadId).toBe(next.threadId);
       expect(next.contextEngine?.projection?.epoch).toBe("after");
-      expect(debug).toHaveBeenCalledWith(
+      expect(info).toHaveBeenCalledWith(
         "codex app-server context-engine binding changed; starting a new thread",
         expect.objectContaining({ backgroundRetentionReason: "retained" }),
       );
@@ -548,7 +548,11 @@ describe("native assignment custody across parent rotation", () => {
       );
       const before = f.readState();
       const debug = vi.spyOn(embeddedAgentLog, "debug").mockImplementation(() => {});
-      onTestFinished(() => debug.mockRestore());
+      const info = vi.spyOn(embeddedAgentLog, "info").mockImplementation(() => {});
+      onTestFinished(() => {
+        debug.mockRestore();
+        info.mockRestore();
+      });
       const claim = await claimCodexAppServerLiveThread(f.client, f.parent.threadId);
       assert(claim);
       const releaseProtection = protectCodexAppServerLiveThread(f.client, f.parent.threadId);
@@ -598,7 +602,7 @@ describe("native assignment custody across parent rotation", () => {
         expect(f.request.mock.calls.filter(([method]) => method === "thread/start")).toHaveLength(
           1,
         );
-        expect(debug).toHaveBeenCalledWith(
+        expect(info).toHaveBeenCalledWith(
           "codex app-server context-engine binding changed; starting a new thread",
           expect.objectContaining({ backgroundRetentionReason: reason }),
         );
@@ -609,7 +613,7 @@ describe("native assignment custody across parent rotation", () => {
           protected: true,
           backgroundOnly: reason !== "not-background-only",
         });
-        const diagnostic = debug.mock.calls.find(
+        const diagnostic = info.mock.calls.find(
           ([message]) =>
             message === "codex app-server context-engine binding changed; starting a new thread",
         );

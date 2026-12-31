@@ -12,22 +12,19 @@ import { createLayoutMeasurement } from "../../../lib/reactive/layout-measuremen
 
 export type ModelPickerRowRenderer = (key: string, render: () => JSX.Element) => JSX.Element;
 
-/** One scroll owner for grouped models, search results, targets, and accounts. */
 export function createModelPickerWindow(
   rows: () => readonly string[],
   highlighted: () => string | undefined,
   shortcuts: () => readonly string[],
-  pinHeading: () => boolean,
 ) {
   let viewport: HTMLDivElement;
   const [window, setWindow] = createSignal<{ items: VirtualItem[]; height: number }>({
     items: [],
     height: 0,
   });
-  // Only the leading provider heading sticks; later sections keep their virtual offset.
   const stickyHeading = () => {
     const first = rows()[0];
-    return pinHeading() && first?.startsWith("heading:") ? first : undefined;
+    return first?.startsWith("heading:") ? first : undefined;
   };
   const itemKey = createMemo(() => {
     const source = rows();
@@ -43,12 +40,10 @@ export function createModelPickerWindow(
     observeElementOffset,
     scrollToFn: elementScroll,
     overscan: 5,
-    // Row measurement changes the list height; apply it outside resize delivery.
     useAnimationFrameWithResizeObserver: true,
     onChange: publish,
   });
   onSettled(() => {
-    // Virtual-core exposes its adapter lifecycle as bound arrow functions.
     const { _didMount: mountVirtualizer } = virtualizer;
     return mountVirtualizer();
   });
@@ -70,7 +65,6 @@ export function createModelPickerWindow(
         ...virtualizer.options,
         count: next.rows.length,
         getItemKey: next.itemKey,
-        // Keep the active descendant and digit shortcuts addressable offscreen.
         rangeExtractor: (range) =>
           [...new Set([...defaultRangeExtractor(range), ...pinnedIndexes])].toSorted(
             (a, b) => a - b,
@@ -129,7 +123,6 @@ export function createModelPickerWindow(
         const row = virtualizer.measurementsCache[index];
         const top = virtualizer.scrollOffset ?? 0;
         const height = virtualizer.scrollRect?.height ?? 0;
-        // Leave any pending reveal to settle; an in-view key needs no new scroll.
         if (row && row.start >= top && row.end <= top + height) {
           return;
         }

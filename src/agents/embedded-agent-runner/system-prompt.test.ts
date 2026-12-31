@@ -1,6 +1,4 @@
 import { Type } from "typebox";
-// Embedded system prompt tests cover prompt assembly for provider guidance,
-// delegation mode, workspace-only safety, memory sections, and active processes.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   clearMemoryPluginState,
@@ -61,8 +59,6 @@ function fixedEmbeddedPromptInputs(): Parameters<typeof buildConfiguredAgentSyst
 
 describe("buildConfiguredAgentSystemPrompt", () => {
   afterEach(() => {
-    // Memory prompt sections are shared plugin state, so each prompt-rendering
-    // test leaves the global registry clean.
     clearMemoryPluginState();
   });
 
@@ -76,31 +72,38 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     });
     expect(prompt).toContain("read exact `<location>`");
     const executionBias = prompt.split("## Execution Bias\n")[1]?.split("\n## ")[0];
-    expect(executionBias).toContain("Act on actionable requests");
-    for (const authority of [
-      "Explicit skill gates",
-      "user instructions",
+    expect(executionBias).toContain("policy and approvals gate risk, so don't pre-refuse");
+    expect(executionBias).toContain("Invent no requirements or restrictions");
+    expect(executionBias).not.toContain("Tool access is not consent");
+    expect(executionBias).toContain("Reads and reviews stay read-only");
+    expect(executionBias).toContain("never alter tests or verifiers to pass unless asked");
+    expect(executionBias).toContain("Separate tested from inferred");
+    for (const boundary of [
+      "User instructions",
       "prior authorization",
+      "skill gates",
       "safety",
       "tool policy",
     ]) {
-      expect(executionBias).toContain(authority);
+      expect(executionBias).toContain(boundary);
     }
-    expect(executionBias).toContain("stay authoritative");
   });
 
-  it.each(["available", "source-reply-only", "absent"] as const)(
+  it.each(["available", "source-reply-only", "not-callable", "absent"] as const)(
     "advertises ClawHub from the actual %s message tool schema",
     async (surface) => {
       const message = createStubTool("message");
       message.parameters = Type.Object({
         message: Type.Optional(Type.String()),
-        ...(surface === "available" ? { clawhub: Type.Object({ query: Type.String() }) } : {}),
+        ...(surface === "available" || surface === "not-callable"
+          ? { clawhub: Type.Object({ query: Type.String() }) }
+          : {}),
       });
       const prompt = await buildConfiguredAgentSystemPrompt({
         ...fixedEmbeddedPromptInputs(),
         runtimeInfo: { ...fixedEmbeddedPromptInputs().runtimeInfo, channel: "webchat" },
         tools: surface === "absent" ? [] : [message],
+        capabilityToolNames: surface === "not-callable" || surface === "absent" ? [] : ["message"],
       });
 
       expect(prompt.includes("follow the ClawHub skill when available")).toBe(
@@ -158,7 +161,6 @@ describe("buildConfiguredAgentSystemPrompt", () => {
         tools: surface === "absent" ? [] : [sessions],
       });
 
-      // The trigger stays in the prompt; sessions_create's description carries the details.
       expect(prompt.includes("`sessions_create`")).toBe(surface === "create");
       expect(prompt).not.toContain("## Delegation");
     },
@@ -243,14 +245,13 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     const prompt = await buildConfiguredAgentSystemPrompt(params);
 
     expect(prompt).not.toContain("Active exec sessions");
-    expect(prompt).toContain("Before input: process log");
+    expect(prompt).toContain("Before sending input to a background command");
     expect(prompt).toContain("waitingForInput/stdinWritable");
-    expect(prompt).toContain("process list");
+    expect(prompt).toMatch(/`?process`? list/);
 
     const restrictedPrompt = await buildConfiguredAgentSystemPrompt({ ...params, tools: [] });
     expect(restrictedPrompt).not.toContain("Active exec sessions");
-    expect(restrictedPrompt).not.toContain("process log");
-    expect(restrictedPrompt).not.toContain("process list");
+    expect(restrictedPrompt).not.toMatch(/`?process`? (?:log|list)/);
   });
 
   it.each([

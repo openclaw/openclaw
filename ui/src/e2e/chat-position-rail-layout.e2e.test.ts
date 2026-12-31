@@ -11,6 +11,7 @@ import {
   installMockGateway,
   waitForChatScrollIdle,
 } from "./chat-flow.test-support.ts";
+import { installPaintedFrames } from "./painted-frames.test-support.ts";
 
 const suite = createChatFlowE2eSuite();
 const checkpoint = (index: number) =>
@@ -78,10 +79,8 @@ async function keepRailAnchored(page: Page, count: number, direction: string) {
   await page.goto(`${suite.server.baseUrl}chat`);
   await page.locator(`.chat-text[dir="${direction}"]`).first().waitFor();
   if (count === 1 || count === 5) {
-    // These fixtures end with a clamped user message; expose its scrollable content.
     await page.getByRole("button", { name: "Show more", exact: true }).click();
     await waitForChatScrollIdle(page);
-    // Expanding a message preserves the reader position, so establish the baseline explicitly.
     await page.locator(".chat-thread").focus();
     await page.keyboard.press("End");
     await waitForChatScrollIdle(page);
@@ -135,10 +134,8 @@ async function keepRailAnchored(page: Page, count: number, direction: string) {
     await page.mouse.wheel(0, -4);
     await expect
       .poll(() =>
-        transcript.evaluate(
-          // Fractional layout units can round the requested wheel delta by one pixel.
-          (element) =>
-            Math.abs(element.scrollHeight - element.clientHeight - element.scrollTop - 4),
+        transcript.evaluate((element) =>
+          Math.abs(element.scrollHeight - element.clientHeight - element.scrollTop - 4),
         ),
       )
       .toBeLessThanOrEqual(1);
@@ -155,11 +152,12 @@ async function keepRailAnchored(page: Page, count: number, direction: string) {
   });
   const anchorTick = markers.nth(anchorIndex).locator(".chat-position-rail__tick");
   const tickTop = (await anchorTick.boundingBox())!.y;
+  await installPaintedFrames(page);
   const probe = await track.evaluateHandle((element, index) => {
     const tick = element.querySelectorAll(".chat-position-rail__tick")[index]!;
     const frame = () =>
       new Promise<void>((resolve) => {
-        requestAnimationFrame(() => resolve());
+        window.requestPaintedFrame(resolve);
       });
     const anchor = () => ({
       track: element.getBoundingClientRect().top,

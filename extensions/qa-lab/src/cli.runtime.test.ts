@@ -3,9 +3,9 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { isCrablineServerChannel, OPENCLAW_CRABLINE_DEFAULT_CHANNEL } from "@openclaw/crabline";
 import { Command } from "commander";
-import type { QaRunnerCliContribution } from "openclaw/plugin-sdk/qa-runner-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeSingleRuntimeParitySummary as runtimeSummary } from "./agentic-parity-report-test-helpers.js";
+import { QA_GOOGLE_ULTRA_LIVE_MODEL } from "./google-ultra-admission.js";
 import type { QaScenarioPack } from "./scenario-catalog.js";
 import * as taxonomyModule from "./scorecard-taxonomy.js";
 import { createTempDirHarness } from "./temp-dir.test-helper.js";
@@ -14,6 +14,7 @@ const {
   runQaManualLane,
   runQaFlowSuiteFromRuntime,
   runQaSuite,
+  runQaSuiteFromLocalCli,
   runQaCharacterEval,
   runQaMultipass,
   listLiveTransportQaAdapterFactories,
@@ -26,6 +27,7 @@ const {
   runQaManualLane: vi.fn(),
   runQaFlowSuiteFromRuntime: vi.fn(),
   runQaSuite: vi.fn(),
+  runQaSuiteFromLocalCli: vi.fn(),
   runQaCharacterEval: vi.fn(),
   runQaMultipass: vi.fn(),
   listLiveTransportQaAdapterFactories: vi.fn(),
@@ -36,26 +38,9 @@ const {
   readQaScenarioPack: vi.fn<() => QaScenarioPack>(),
 }));
 
-const {
-  listQaRunnerCliContributions,
-  runMantisBeforeAfterCommand,
-  runMantisDesktopBrowserSmokeCommand,
-  runMantisSlackDesktopSmokeCommand,
-} = vi.hoisted(() => ({
-  listQaRunnerCliContributions: vi.fn<() => QaRunnerCliContribution[]>(),
-  runMantisBeforeAfterCommand: vi.fn(),
-  runMantisDesktopBrowserSmokeCommand: vi.fn(),
-  runMantisSlackDesktopSmokeCommand: vi.fn(),
-}));
 vi.mock("openclaw/plugin-sdk/qa-runner-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/qa-runner-runtime")>()),
-  listQaRunnerCliContributions,
-}));
-
-vi.mock("./mantis/cli.runtime.js", () => ({
-  runMantisBeforeAfterCommand,
-  runMantisDesktopBrowserSmokeCommand,
-  runMantisSlackDesktopSmokeCommand,
+  listQaRunnerCliContributions: () => [],
 }));
 
 vi.mock("./manual-lane.runtime.js", () => ({
@@ -66,6 +51,7 @@ vi.mock("./suite-launch.runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./suite-launch.runtime.js")>()),
   runQaFlowSuiteFromRuntime,
   runQaSuite,
+  runQaSuiteFromLocalCli,
 }));
 
 vi.mock("./character-eval.js", () => ({
@@ -122,7 +108,7 @@ import { QaSuiteInfraError } from "./errors.js";
 import type { QaEvidenceSummaryJson } from "./evidence-summary.js";
 import { runQaTelegramCommand } from "./live-transports/telegram/cli.runtime.js";
 import type { QaTransportAdapterFactory } from "./qa-transport-registry.js";
-import { expandQaScenarioExecutionCells, type QaScenarioExecutionCell } from "./scenario-lane.js";
+import { expandQaScenarioExecutionCells } from "./scenario-lane.js";
 import type { QaSuiteRunParams } from "./suite.js";
 
 const LEGACY_TEST_REPO_ROOT = path.resolve("/tmp/openclaw-repo");
@@ -271,28 +257,22 @@ describe("qa cli", () => {
     return { entryPath, repoRoot };
   }
 
-  function mockSuiteRuntimeResult(
-    executionKind: "flow" | "suite" = "flow",
-    params: {
-      evidencePath?: string;
-      expectedCells?: QaScenarioExecutionCell[];
-      observedCells?: QaScenarioExecutionCell[];
-      scenarios?: unknown[];
-    } = {},
-  ) {
+  function flowResult() {
     return {
-      executionKind,
-      expectedCells: params.expectedCells ?? params.observedCells ?? [],
-      observedCells: params.observedCells ?? [],
-      result: {
-        outputDir: suiteArtifactsDir,
-        evidencePath: params.evidencePath ?? suiteEvidencePath,
-        reportPath: suiteReportPath,
-        summaryPath: suiteSummaryPath,
-        report: "# QA Suite Report\n",
-        scenarios: params.scenarios ?? [QA_PASSING_SUITE_SCENARIO],
-        ...(executionKind === "flow" ? { watchUrl: "http://127.0.0.1:43124" } : {}),
-      },
+      evidencePath: suiteEvidencePath,
+      reportPath: suiteReportPath,
+      summaryPath: suiteSummaryPath,
+      watchUrl: "http://127.0.0.1:43124",
+    };
+  }
+
+  async function runPassingSuite(params: QaSuiteRunParams) {
+    const cells = executionCellsForSuiteParams(params);
+    return {
+      executionKind: "flow",
+      expectedCells: cells,
+      observedCells: cells,
+      result: flowResult(),
     };
   }
 
@@ -329,19 +309,6 @@ describe("qa cli", () => {
   }
 
   beforeEach(async () => {
-    listQaRunnerCliContributions.mockReturnValue([
-      {
-        pluginId: "qa-runner-test",
-        commandName: "runner-test",
-        status: "available",
-        registration: {
-          commandName: "runner-test",
-          register(qa) {
-            qa.command("runner-test");
-          },
-        },
-      },
-    ]);
     program = new Command().exitOverride().configureOutput({ writeErr() {}, writeOut() {} });
     registerQaLabCli(program);
     priorExitCode = process.exitCode;
@@ -355,7 +322,6 @@ describe("qa cli", () => {
     suiteReportPath = path.join(suiteArtifactsDir, "qa-suite-report.md");
     suiteSummaryPath = path.join(suiteArtifactsDir, "qa-suite-summary.json");
     telegramArtifactsDir = await tempDirs.makeTempDir("qa-telegram-runtime-");
-    await fs.writeFile(suiteReportPath, "# QA Suite Report\n", "utf8");
     await writeJson(
       suiteEvidencePath,
       makeQaEvidence([makeEvidenceEntry("channel-chat-baseline", "Channel chat baseline")]),
@@ -388,13 +354,8 @@ describe("qa cli", () => {
       mock.mockReset();
     }
     readQaScenarioPack.mockClear();
-    runQaSuite.mockImplementation(async (params) => {
-      const observedCells = executionCellsForSuiteParams(params);
-      return mockSuiteRuntimeResult("flow", {
-        observedCells,
-      });
-    });
-    runQaFlowSuiteFromRuntime.mockResolvedValue(mockSuiteRuntimeResult().result);
+    runQaSuite.mockImplementation(runPassingSuite);
+    runQaFlowSuiteFromRuntime.mockResolvedValue(flowResult());
     runQaCharacterEval.mockResolvedValue({
       reportPath: "/tmp/character-report.md",
       summaryPath: "/tmp/character-summary.json",
@@ -441,6 +402,36 @@ describe("qa cli", () => {
     vi.unstubAllEnvs();
     vi.clearAllMocks();
     await tempDirs.cleanup();
+  });
+
+  it("uses local CLI admission for an explicit Google Ultra live suite only", async () => {
+    runQaSuiteFromLocalCli.mockImplementationOnce(runPassingSuite);
+    await parseAtRepo("suite", {
+      "provider-mode": "live-frontier",
+      model: QA_GOOGLE_ULTRA_LIVE_MODEL,
+      scenario: "google-ai-ultra-oauth",
+    });
+    expect(runQaSuiteFromLocalCli).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerMode: "live-frontier",
+        primaryModel: QA_GOOGLE_ULTRA_LIVE_MODEL,
+        scenarioIds: ["google-ai-ultra-oauth"],
+      }),
+      ["google-ai-ultra-oauth"],
+    );
+    expect(runQaSuite).not.toHaveBeenCalled();
+
+    await parseAtRepo("suite", {
+      "provider-mode": "mock-openai",
+      scenario: "google-ai-ultra-oauth",
+    });
+    expect(runQaSuite).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerMode: "mock-openai",
+        scenarioIds: ["google-ai-ultra-oauth"],
+      }),
+    );
+    expect(runQaSuiteFromLocalCli).toHaveBeenCalledTimes(1);
   });
 
   it("fails clearly when the QA harness package root cannot be resolved", async () => {
@@ -516,9 +507,7 @@ describe("qa cli", () => {
             ),
           ]),
         );
-        return mockSuiteRuntimeResult("flow", {
-          observedCells: executionCellsForSuiteParams(params),
-        });
+        return runPassingSuite(params);
       });
 
       await parseQa(["run"], {
@@ -579,13 +568,6 @@ describe("qa cli", () => {
       counts: { total: 2, passed: 1, failed: 0, skipped: 1 },
       scenarios: [QA_PASSING_SUITE_SCENARIO, optionalScenario],
     });
-    runQaSuite.mockImplementationOnce(async (params) =>
-      mockSuiteRuntimeResult("flow", {
-        observedCells: executionCellsForSuiteParams(params),
-        scenarios: [QA_PASSING_SUITE_SCENARIO, optionalScenario],
-      }),
-    );
-
     await runProfile({
       profile: "all",
       surface: "media",
@@ -599,13 +581,7 @@ describe("qa cli", () => {
   });
 
   it("filters QA-channel-pinned scenarios from an implicit Crabline driver profile", async () => {
-    runQaSuite.mockImplementationOnce(async (params) => {
-      await fs.writeFile(suiteEvidencePath, JSON.stringify(makeQaEvidence()), "utf8");
-      return mockSuiteRuntimeResult("flow", {
-        observedCells: executionCellsForSuiteParams(params),
-      });
-    });
-
+    await writeJson(suiteEvidencePath, makeQaEvidence());
     await runProfile({
       profile: "smoke-ci",
     });
@@ -639,7 +615,7 @@ describe("qa cli", () => {
     {
       options: { profile: "nightly" },
       error:
-        '--qa-profile must be one of smoke-ci, personal-agent, observability, release, all, got "nightly".',
+        '--qa-profile must be one of smoke-ci, personal-agent, observability, release, beta, all, got "nightly".',
     },
   ])("rejects invalid profile selection $options", async ({ options, error }) => {
     await expect(runQaProfileCommand(options)).rejects.toThrow(error);
@@ -848,14 +824,12 @@ describe("qa cli", () => {
   });
 
   it("retries host parity preflight once for qa-channel readiness timeouts", async () => {
-    runQaFlowSuiteFromRuntime
-      .mockRejectedValueOnce(
-        new QaSuiteInfraError(
-          "transport_ready_timeout",
-          "timed out after 180000ms waiting for qa-channel ready; last status: no qa-channel accounts reported",
-        ),
-      )
-      .mockResolvedValueOnce(mockSuiteRuntimeResult("flow", { scenarios: [] }).result);
+    runQaFlowSuiteFromRuntime.mockRejectedValueOnce(
+      new QaSuiteInfraError(
+        "transport_ready_timeout",
+        "timed out after 180000ms waiting for qa-channel ready; last status: no qa-channel accounts reported",
+      ),
+    );
 
     await runSuite({ preflight: true });
 
@@ -875,9 +849,6 @@ describe("qa cli", () => {
         counts: { total: 1, passed: 0, failed: 1 },
         scenarios: [scenario],
       });
-      runQaFlowSuiteFromRuntime.mockResolvedValueOnce(
-        mockSuiteRuntimeResult("flow", { scenarios: [scenario] }).result,
-      );
       const run = runSuite({ preflight: true, allowFailures });
       if (allowFailures) {
         await run;
@@ -1149,7 +1120,7 @@ describe("qa cli", () => {
     expect(tokenSummary.aggregate?.flaggedScenarios).toEqual(["runtime-tool-fs-read"]);
   });
 
-  it("writes a curated mock JSONL replay report and summary", async () => {
+  it("reports that curated JSONL fixtures were inspected, not replayed", async () => {
     const repoRoot = await tempDirs.makeTempDir("qa-jsonl-replay-cli-");
     await parseQa(["jsonl-replay"], {
       "repo-root": repoRoot,
@@ -1164,11 +1135,16 @@ describe("qa cli", () => {
     );
     const summary = JSON.parse(
       await readArtifact(path.join(repoRoot, "jsonl-output", "qa-jsonl-replay-summary.json")),
-    ) as { transcripts?: Array<{ userTurnCount?: number }> };
+    ) as { status?: string; transcripts?: unknown[] };
 
-    expect(report).toContain("# OpenClaw JSONL Replay Report - openclaw vs codex");
-    expect(report).toContain("| plan-mode-boundaries.jsonl | 3 |  | none, none, none |");
-    expect(summary.transcripts).toHaveLength(7);
+    expect(process.exitCode).toBe(1);
+    expect(report).toContain("No runtime replay was run.");
+    expect(report).toContain("| plan-mode-boundaries.jsonl | 3 |");
+    expect(summary.status).toBe("not-executed");
+    expect(summary.transcripts).toContainEqual({
+      transcriptPath: path.resolve("qa/scenarios/jsonl-replay/plan-mode-boundaries.jsonl"),
+      userTurnCount: 3,
+    });
   });
 
   it("parses candidate and judge model options independently", async () => {

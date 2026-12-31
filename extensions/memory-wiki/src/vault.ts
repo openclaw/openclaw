@@ -114,7 +114,6 @@ export async function initializeMemoryWikiVault(
     )
   ).every(Boolean);
   if (!hadVaultScaffold) {
-    // Missing scaffold means a new/recreated vault, even when its parent directory survived.
     await invalidateMemoryWikiCompiledCache(config);
   }
 
@@ -148,8 +147,6 @@ export async function initializeMemoryWikiVault(
   }
   const vaultGeneration = await ensureMemoryWikiVaultGeneration(rootDir);
   options?.signal?.throwIfAborted();
-  // Ordinary requests reuse the active owner. Cold activation and explicit
-  // lifecycle refresh validate source hashes; scaffold/generation replacement retires it.
   if (!isMemoryWikiCompiledCacheOwnerActive(config, vaultGeneration)) {
     await activateExistingMemoryWikiVault(config, options?.signal);
   }

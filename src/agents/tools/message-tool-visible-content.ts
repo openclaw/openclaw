@@ -21,13 +21,10 @@ export function normalizeEscapedLineBreaksForVisibleText(text: string): string {
   if (!text.includes("\\")) {
     return text;
   }
-  // The send path turns literal "\n" sequences into line breaks later; match
-  // that before privacy stripping so escaped delimiter lines cannot bypass it.
   return text.replace(ESCAPED_LINE_BREAKS, "\n");
 }
 
 function sliceLiteralPollBody(literal: string, start: number, end: number): string {
-  // Map the formatter's two UTF-16 boundaries back across the decoded escapes.
   let literalStart = start;
   let literalEnd = end;
   for (const match of literal.matchAll(ESCAPED_LINE_BREAKS)) {
@@ -172,8 +169,6 @@ function sanitizePresentationTextFields(
                 delete sanitizedAction.url;
                 sanitizedButton.action = sanitizedAction;
               } else {
-                // Explicit typed actions own the control. If sanitization removes
-                // the target, legacy shadow fields must not become active fallbacks.
                 delete sanitizedButton.action;
                 delete sanitizedButton.value;
                 delete sanitizedButton.url;
@@ -220,7 +215,6 @@ function readStructuredAttachmentMediaParam(value: unknown): string | undefined 
       continue;
     }
     for (const key of ["media", "mediaUrl", "path", "filePath", "fileUrl", "url"]) {
-      // Preserve eager alias reads; earlier content must not hide a later accessor error.
       media = readToolStringParam(attachment, key) || media;
     }
   }
@@ -245,7 +239,6 @@ export function hasSanitizedSendPayloadContent(params: Record<string, unknown>):
     interactive: params.interactive,
     location: params.location,
   });
-  // Inline buffers are staged by the outbound media owner after sanitization.
   return hasPayload || Boolean(readToolStringParam(params, "buffer"));
 }
 
@@ -257,7 +250,6 @@ export function sanitizeMessageToolVisiblePayload(
   let suppressedVisiblePayloadReason: VisibleTextSuppressionReason | undefined;
   const filterVisibleText = (text: string) => {
     const sanitized = sanitizeUserVisibleToolTextResult(text, bootPromptForSession);
-    // Keep sanitizing after suppression; the first reason only labels the outcome.
     suppressedVisiblePayloadReason ??= sanitized.suppressionReason;
     return sanitized.text;
   };

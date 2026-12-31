@@ -198,7 +198,6 @@ describe.skipIf(!mixedAgentConnection)("reserved-incognito adoption preflight", 
           const recovery = state.statePath("recovery", "database-port");
           expect(fs.existsSync(recovery) ? await files(recovery) : []).toEqual([]);
 
-          // Missing deletion history has its own Doctor safety hold; this case proves refusal only.
           if (withoutShared) {
             return;
           }

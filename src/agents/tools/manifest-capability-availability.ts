@@ -13,6 +13,7 @@ import {
 import { resolvePluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { getActivePluginRegistryWorkspaceDirFromState } from "../../plugins/runtime-state.js";
+import { resolveAuthProfileOrder } from "../auth-profiles/order.js";
 import { listProfilesForProvider } from "../auth-profiles/profile-list.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import { isAuthModeAllowedForModel } from "../model-auth-policy.js";
@@ -28,7 +29,6 @@ const CAPABILITY_METADATA = {
   imageGenerationProviders: ["imageGenerationProviderMetadata", "image-generation"],
   videoGenerationProviders: ["videoGenerationProviderMetadata", "video-generation"],
   musicGenerationProviders: ["musicGenerationProviderMetadata", "music-generation"],
-  // Media understanding has separate image-input and transcription operations.
   mediaUnderstandingProviders: [undefined, undefined],
 } as const;
 
@@ -66,6 +66,7 @@ function hasAvailableCapabilityPlugin(
 }
 
 function hasConfiguredCapabilityProviderSignal(params: {
+  snapshot: CapabilityMetadataSnapshot;
   plugin: PluginManifestRecord;
   key: CapabilityContractKey;
   providerId: string;
@@ -85,7 +86,6 @@ function hasConfiguredCapabilityProviderSignal(params: {
   ) {
     return true;
   }
-  // Older manifests only declare provider ids; derive auth signals from aliases/providers.
   const authSignals = metadata?.authSignals?.length
     ? metadata.authSignals
     : [params.providerId, ...(metadata?.aliases ?? []), ...(metadata?.authProviders ?? [])].map(
@@ -107,10 +107,9 @@ function hasConfiguredCapabilityProviderSignal(params: {
             cfg: params.config,
             provider: signal.provider,
             store: params.authStore,
+            authAliasLookupParams: { metadataSnapshot: params.snapshot },
           })
         : undefined;
-    // Explicit bindings own execution; another account cannot make a rejected
-    // selection available just because it supports the same capability.
     if (binding?.kind === "profile-incompatible") {
       continue;
     }
@@ -118,7 +117,15 @@ function hasConfiguredCapabilityProviderSignal(params: {
       binding?.kind === "profile"
         ? [binding.profileId]
         : params.authStore
-          ? listProfilesForProvider(params.authStore, signal.provider)
+          ? capability
+            ? resolveAuthProfileOrder({
+                cfg: params.config,
+                store: params.authStore,
+                provider: signal.provider,
+                authAliasLookupParams: { metadataSnapshot: params.snapshot },
+                readinessMode: "read-only",
+              })
+            : listProfilesForProvider(params.authStore, signal.provider)
           : [];
     if (
       profileIds.some((profileId) => {
@@ -159,7 +166,6 @@ function hasConfiguredCapabilityProviderSignal(params: {
   return false;
 }
 
-/** Returns the active capability metadata snapshot when one is already loaded. */
 export function getCurrentCapabilityMetadataSnapshot(params: {
   config?: OpenClawConfig;
   workspaceDir?: string;
@@ -171,7 +177,6 @@ export function getCurrentCapabilityMetadataSnapshot(params: {
   });
 }
 
-/** Loads capability metadata from current config/workspace plugin state. */
 export function loadCapabilityMetadataSnapshot(params: {
   config?: OpenClawConfig;
   workspaceDir?: string;

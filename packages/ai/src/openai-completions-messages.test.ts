@@ -239,6 +239,14 @@ it("counts every reply when labeling sparse images from an unnamed tool", () => 
   };
   const converted = convert(context, imageModel);
 
+  expect(converted.map((message) => message.role)).toEqual([
+    "assistant",
+    "tool",
+    "tool",
+    "tool",
+    "tool",
+    "user",
+  ]);
   expect(
     converted.filter((message) => message.role === "tool").map((message) => message.tool_call_id),
   ).toEqual(callIds);
@@ -339,7 +347,6 @@ describe("convertMessages relocatable region", () => {
     ({ reasoning, supportsDeveloperRole, noticeRole }) => {
       const noticeModel = { ...model, reasoning };
       const noticeCompat = { ...compat(), supportsDeveloperRole };
-      // Moving Runtime to the last user turn used to rewrite the earlier cached prefix.
       const toolResult = "X".repeat(30000);
       const turn1 = runtimeContext([user("user1")], {
         tools: tools("read"),

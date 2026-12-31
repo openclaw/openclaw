@@ -1,4 +1,3 @@
-// Machine-owned values retired from openclaw.json live in the shared state database.
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { readConfigMachineStateRowInDatabase } from "./config-machine-state-row.js";
 import { isStateSchemaVersionAtLeast } from "./openclaw-state-db-admission.js";
@@ -49,7 +48,6 @@ export function readConfigMachineStateCommandInDatabase(
 ) {
   return {
     type: command.type,
-    // Activation may precede deferred publication; never issue authority before v19.
     row:
       command.type === "operator.channelPolicy" && !isStateSchemaVersionAtLeast(database, 19)
         ? undefined
