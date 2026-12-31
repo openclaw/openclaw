@@ -20,10 +20,10 @@ To refresh the full list, use **Refresh** on the Models page, or call `models.li
 
 ### Settings
 
-| `plugins.entries.codex.config` field | Default | Meaning                                                                                                                                        |
-| ------------------------------------ | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `discovery.enabled`                  | `true`  | `false` skips native model and account checks completely.                                                                                      |
-| `discovery.timeoutMs`                | `10000` | Total time for discovery. Codex needs up to five seconds for its own refresh or fallback; a shorter limit can leave native models unavailable. |
+| `plugins.entries.codex.config` field | Default | Meaning                                                                                                                   |
+| ------------------------------------ | ------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `discovery.enabled`                  | `true`  | `false` skips native model and account checks completely.                                                                 |
+| `discovery.timeoutMs`                | `10000` | Time in milliseconds for account checks and all catalog pages together. Shared app-server startup has a separate timeout. |
 
 ```json5
 {
@@ -37,6 +37,8 @@ To refresh the full list, use **Refresh** on the Models page, or call `models.li
   },
 }
 ```
+
+If you omit `discovery.timeoutMs`, OpenClaw uses `timeouts["plugin.codex.model-discovery"]`, then 10 seconds. An explicit value takes precedence, even if it is 10 seconds. Codex can need five seconds to refresh its list or fall back. If a cold start is slow, check the [shared startup timeout](/plugins/codex-harness/timeouts) before raising the discovery limit.
 
 ### A model fails or is missing
 

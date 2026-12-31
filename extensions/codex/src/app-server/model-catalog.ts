@@ -158,7 +158,7 @@ function codexAppServerModelsToCatalogEntries(
   });
 }
 
-function createDiscoveryDeadline(timeoutMs: number) {
+function createDiscoveryPreflight(timeoutMs: number) {
   const deadline = performance.now() + timeoutMs;
   const { signal, cleanup } = buildTimeoutAbortSignal({ timeoutMs, logTimeout: false });
   const remainingMs = () => {
@@ -174,6 +174,11 @@ function createDiscoveryDeadline(timeoutMs: number) {
     remainingMs,
     wait: <T>(operation: Promise<T>) =>
       racePromiseWithAbortSignal(operation, signal, (aborted) => aborted.reason),
+    finish() {
+      const remaining = remainingMs();
+      cleanup();
+      return remaining;
+    },
     [Symbol.dispose]: cleanup,
   };
 }
@@ -249,7 +254,7 @@ export function createCodexAppServerModelCatalog(runtime: string) {
       if (discovery?.enabled === false) {
         return { entries: [] };
       }
-      using deadline = createDiscoveryDeadline(
+      using deadline = createDiscoveryPreflight(
         discovery?.timeoutMs ??
           resolveTimeoutMs(
             "plugin.codex.model-discovery",
@@ -295,7 +300,7 @@ export function createCodexAppServerModelCatalog(runtime: string) {
             }),
           )
         : undefined;
-      const remainingMs = deadline.remainingMs();
+      const remainingMs = deadline.finish();
       if ((usesNativeHome && !native) || disposed || observations.get(key) !== observation) {
         return { entries: [] };
       }
@@ -307,14 +312,12 @@ export function createCodexAppServerModelCatalog(runtime: string) {
           config: params.config,
           agentDir: params.agentDir,
           timeoutMs: remainingMs,
-          signal: deadline.signal,
-          assertCurrent: deadline.remainingMs,
           ...(authProfileStore ? { authProfileStore, authProfileId } : {}),
           ...(ownsLocalProcess && start.homeScope === "agent" && !authProfileId
             ? { authRequirement: "environment-api-key" as const }
             : {}),
         },
-        async (request, client): Promise<Discovery> => {
+        async (request, client, requestScope): Promise<Discovery> => {
           try {
             const startupIsCurrent = captureSharedCodexAppServerCatalogLifetime(client);
             let current = await request<CodexGetAccountResponse>({
@@ -334,6 +337,7 @@ export function createCodexAppServerModelCatalog(runtime: string) {
               reusable.isCurrent() &&
               performance.now() - reusable.listedAt < CODEX_MODEL_CACHE_TTL_MS
             ) {
+              requestScope.assertCurrent();
               return reusable;
             }
             const isCurrent = captureSharedCodexAppServerCatalogLifetime(client);
@@ -359,6 +363,7 @@ export function createCodexAppServerModelCatalog(runtime: string) {
                 : undefined
               : undefined;
             const sameAccount = account === JSON.stringify(settled);
+            requestScope.assertCurrent();
             return {
               models: listed.models,
               scope,
@@ -379,7 +384,6 @@ export function createCodexAppServerModelCatalog(runtime: string) {
           }
         },
       );
-      deadline.remainingMs();
       if (disposed || observations.get(key) !== observation || !result.isCurrent()) {
         return { entries: [] };
       }

@@ -1,4 +1,7 @@
+import { validateJsonSchemaValue } from "openclaw/plugin-sdk/json-schema-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import manifest from "../../openclaw.plugin.json" with { type: "json" };
+import { withCodexAppServerAcquireDeadline } from "./client-startup-retry.js";
 import { createCodexAppServerModelCatalog } from "./model-catalog.js";
 import { createModelFixture } from "./model-fixture.test-support.js";
 import { listAllCodexAppServerModels } from "./models.js";
@@ -92,6 +95,79 @@ describe("Codex catalog refresh deadline", () => {
 
   it.each([
     {
+      name: "unset",
+      saved: undefined,
+      mapped: undefined,
+      startup: 8_000,
+      listing: 4_000,
+      ready: true,
+    },
+    {
+      name: "saved default",
+      saved: 10_000,
+      mapped: 750,
+      startup: 8_000,
+      listing: 4_000,
+      ready: true,
+    },
+    { name: "short map", saved: undefined, mapped: 750, startup: 0, listing: 800, ready: false },
+    {
+      name: "long map",
+      saved: undefined,
+      mapped: 15_000,
+      startup: 0,
+      listing: 12_000,
+      ready: true,
+    },
+    { name: "short saved", saved: 750, mapped: 15_000, startup: 0, listing: 800, ready: false },
+  ])(
+    "applies $name to catalog RPCs after shared startup",
+    async ({ saved, mapped, startup, listing, ready }) => {
+      const owner = createCodexAppServerModelCatalog("codex");
+      const config =
+        mapped === undefined ? {} : { timeouts: { "plugin.codex.model-discovery": mapped } };
+      const validated = validateJsonSchemaValue({
+        schema: manifest.configSchema,
+        applyDefaults: true,
+        value: {
+          ...pluginConfig,
+          discovery: { enabled: true, ...(saved && { timeoutMs: saved }) },
+        },
+      });
+      if (!validated.ok) {
+        throw new Error("Invalid catalog fixture");
+      }
+      const acquiring = Promise.withResolvers<void>();
+      transport.acquire.mockImplementationOnce(async () => {
+        acquiring.resolve();
+        await delay(startup);
+        return { request: transport.request };
+      });
+      waitForListing = () => delay(listing);
+      const result = owner
+        .load({ ...params, config }, validated.value)
+        .catch((error: unknown) => error);
+      await acquiring.promise;
+      await vi.advanceTimersByTimeAsync(startup);
+      await advance(listing);
+      const readiness = owner.read({ ...readParams, config }, validated.value);
+      if (ready) {
+        expect(await result).toMatchObject({
+          entries: [{ id: model.id }],
+          outcomes: [{ status: "ready" }],
+        });
+        expect(readiness).toEqual({ accountType: "chatgpt" });
+        expectReleasedAfter("account/read", "config/read", "model/list", "account/read");
+      } else {
+        expect(await result).toBeInstanceOf(Error);
+        expect(readiness).toBeUndefined();
+        expectReleasedAfter("account/read", "config/read", "model/list");
+      }
+    },
+  );
+
+  it.each([
+    {
       name: "default",
       configuredMs: undefined,
       overrideMs: undefined,
@@ -100,7 +176,7 @@ describe("Codex catalog refresh deadline", () => {
     },
     { name: "shorter", configuredMs: 750, overrideMs: undefined, total: 750, probe: 750 },
     { name: "longer override", configuredMs: 750, overrideMs: 12_000, total: 12_000, probe: 350 },
-  ])("shares the $name budget across login, startup and RPCs", async (testCase) => {
+  ])("shares the $name budget across login and RPCs but not shared startup", async (testCase) => {
     const owner = createCodexAppServerModelCatalog("codex");
     const config = {
       timeouts: {
@@ -137,6 +213,8 @@ describe("Codex catalog refresh deadline", () => {
     const signal = transport.request.mock.calls.at(-1)?.[2].signal as AbortSignal;
     await vi.advanceTimersByTimeAsync(testCase.total - 301);
     expect(signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(signal.aborted).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
     expect(signal.aborted).toBe(true);
     expect(await result).toBeInstanceOf(Error);
@@ -146,7 +224,7 @@ describe("Codex catalog refresh deadline", () => {
     expect(owner.read({ ...readParams, config }, configured)).toBeUndefined();
   });
 
-  it.each(["login", "startup"] as const)(
+  it.each(["login", "startup", "late lease"] as const)(
     "cancels a stalled %s without starting late work",
     async (phase) => {
       const owner = createCodexAppServerModelCatalog("codex");
@@ -162,20 +240,38 @@ describe("Codex catalog refresh deadline", () => {
       });
       transport.acquire.mockImplementationOnce(async (options) => {
         started.resolve(options.abandonSignal);
-        await finish.promise;
+        if (phase === "startup") {
+          await withCodexAppServerAcquireDeadline(
+            options.timeoutMs,
+            finish.promise,
+            options.abandonSignal,
+          );
+        } else {
+          await finish.promise;
+        }
         return { request: transport.request };
       });
-      const result = owner.load(params, configured).catch((error: unknown) => error);
+      const input = { ...params, config: { timeouts: { "plugin.codex.app-server.startup": 750 } } };
+      const result = owner.load(input, configured).catch((error: unknown) => error);
       const signal = await started.promise;
-      await vi.advanceTimersByTimeAsync(750);
+      if (phase !== "login") {
+        expect(transport.acquire.mock.calls[0]?.[0].timeoutMs).toBe(750);
+      }
+      await vi.advanceTimersByTimeAsync(749);
+      expect(signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      if (phase === "late lease") {
+        finish.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+      }
       expect(signal?.aborted).toBe(true);
       expect(await result).toBeInstanceOf(Error);
       finish.resolve();
       await vi.advanceTimersByTimeAsync(1);
-      expect(transport.acquire).toHaveBeenCalledTimes(phase === "startup" ? 1 : 0);
-      expect(transport.release).toHaveBeenCalledTimes(phase === "startup" ? 1 : 0);
+      expect(transport.acquire).toHaveBeenCalledTimes(phase === "login" ? 0 : 1);
+      expect(transport.release).toHaveBeenCalledTimes(phase === "late lease" ? 1 : 0);
       expect(transport.request).not.toHaveBeenCalled();
-      expect(owner.read(readParams, configured)).toBeUndefined();
+      expect(owner.read({ ...readParams, config: input.config }, configured)).toBeUndefined();
     },
   );
 

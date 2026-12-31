@@ -32,10 +32,11 @@ vi.mock("./auth-profile.js", async () => {
 });
 
 const rpc = vi.hoisted(() => ({ request: vi.fn(), retire: vi.fn(), epoch: 0, client: {} }));
-vi.mock("./request.js", () => ({
+vi.mock("./request.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./request.js")>()),
   withCodexAppServerJsonClient: vi.fn(
-    (_options: unknown, run: (request: unknown, client: unknown) => unknown) =>
-      run(rpc.request, rpc.client),
+    (_options: unknown, run: (request: unknown, client: unknown, scope: unknown) => unknown) =>
+      run(rpc.request, rpc.client, { assertCurrent: vi.fn(), abort: vi.fn() }),
   ),
 }));
 // mock-isolation: Keep physical clients and shared lease state outside catalog projection tests.
