@@ -8,9 +8,12 @@ import type {
 } from "../../packages/gateway-protocol/src/schema/artifacts.js";
 import { findMarkdownImageSpans } from "../../packages/markdown-core/src/image-spans.js";
 import type { SessionTranscriptReadScope } from "../config/sessions/session-accessor.sqlite-contract.js";
-import type { CurrentTranscriptProjection } from "../config/sessions/session-accessor.sqlite-projection-read.js";
 import {
-  iterateVisibleMessageRange,
+  type CurrentTranscriptProjection,
+  parseActiveTranscriptMessageRow,
+} from "../config/sessions/session-accessor.sqlite-projection-read.js";
+import {
+  iterateVisibleMessageRows,
   resolveVisibleMessagePositions,
 } from "../config/sessions/session-accessor.sqlite-reset-window.js";
 import { SessionTranscriptProjectionUnavailableError } from "../config/sessions/session-transcript-projection-error.js";
@@ -158,6 +161,9 @@ function resolveMessageSeq(message: Record<string, unknown>, fallback: number): 
   return typeof seq === "number" && Number.isInteger(seq) && seq > 0 ? seq : fallback;
 }
 
+const artifactCandidate = /\\u|image|audio|video|file|attachment|"(?:data|url|openUrl|source)"/i;
+const attachmentCandidate = /"media"|MEDIA:|!\[/;
+
 function isArtifactBlock(block: Record<string, unknown>): boolean {
   const type = asNonEmptyString(block.type)?.toLowerCase();
   return (
@@ -182,15 +188,15 @@ function collectArtifactsFromMessage(
     | { imagesOnly: true; collection: { artifacts: (ArtifactRecord | undefined)[]; count: number } }
     | { imagesOnly?: false; collection: { artifacts: ArtifactRecord[]; count: number } }
   ),
-): void {
+): Record<string, unknown>[] | undefined {
   const msg = asOptionalRecord(params.message);
   if (!msg) {
-    return;
+    return undefined;
   }
   const messageSeq = resolveMessageSeq(msg, params.messageFallbackSeq);
   const messageRunId = resolveMessageRunId(msg);
   if (params.runId && messageRunId !== params.runId) {
-    return;
+    return undefined;
   }
   const content = readAssistantDisplayContent(msg);
   if (params.imagesOnly) {
@@ -324,6 +330,7 @@ function collectArtifactsFromMessage(
     params.collection.artifacts.push(summary);
     params.byBlock?.set(contentIndex, summary);
   }
+  return content;
 }
 
 type AttachmentProjector =
@@ -362,7 +369,7 @@ function createArtifactListCollector(
   const visit = (message: unknown, seq: number, entry?: Parameters<AttachmentProjector>[2]) => {
     const byBlock = attachments?.truncated ? undefined : blockRows;
     byBlock?.clear();
-    collectArtifactsFromMessage({
+    const displayContent = collectArtifactsFromMessage({
       message,
       messageFallbackSeq: seq,
       byBlock,
@@ -373,9 +380,12 @@ function createArtifactListCollector(
       includeDownloadData: query.includeDownloadData,
       downloadArtifactIds,
     });
-    const record = asOptionalRecord(message);
-    if (attachments && byBlock && record && projectAttachment) {
-      const projected = projectAttachment(record, byBlock, entry);
+    if (attachments && byBlock && projectAttachment) {
+      const record = asOptionalRecord(message);
+      if (!record) {
+        return;
+      }
+      const projected = projectAttachment(record, byBlock, entry, displayContent);
       if (projected) {
         metadataBytes += Buffer.byteLength(JSON.stringify(projected));
         if (metadataBytes <= 4 * 1024 * 1024) {
@@ -751,8 +761,20 @@ function collectArtifactSummaryRange(
   );
   let roles = options.initialRoles;
   let lastVisibleSeq = options.initialLastVisibleSeq;
-  for (const row of iterateVisibleMessageRange(projection, options.start, options.endExclusive)) {
-    lastVisibleSeq = row.eventSeq;
+  for (const payload of iterateVisibleMessageRows(
+    projection,
+    options.start,
+    options.endExclusive,
+  )) {
+    lastVisibleSeq = payload.event_seq;
+    if (
+      typeof payload.event_json === "string" &&
+      !artifactCandidate.test(payload.event_json) &&
+      (!attachments || attachments.truncated || !attachmentCandidate.test(payload.event_json))
+    ) {
+      continue;
+    }
+    const row = parseActiveTranscriptMessageRow(payload, projection);
     const message = asOptionalRecord(row.event)?.message;
     if (message !== undefined) {
       visit(message, row.seq, row);

@@ -104,9 +104,9 @@ owner's time zone).
    with its returned offset, not a retry of the original larger page.
    For `contentTruncated: true`, retry the same offset once with
    `conversationOnly: true`, `limit: 1`, `maxChars: 64000` (unless already tried).
-   Discard the incomplete attempt and consume the replacement page and its
-   continuation. The 80 KiB result budget still applies: an oversized placeholder
-   or still-clipped message is not recovered by reducing the count again.
+   Replace only the incomplete page. For scheduled batches, return to `limit: 200`
+   at the next offset and on the next chat. The 80 KiB result budget still applies:
+   reducing the count again cannot recover an oversized placeholder or clipped text.
    After that targeted `limit: 1`, `maxChars: 64000` retry at the affected offset
    still returns an oversized placeholder or clipped text, continue paging the
    remaining offsets for that conversation so normal messages can be learned and
@@ -138,6 +138,11 @@ owner's time zone).
    operation publishes the new claims and this window's checkpoint in the same
    batch. It supplies the mutation UUID. Inspect and recover an uncertain
    receipt before moving on.
+   When resuming `partialBefore`, do not save another partial window until you
+   read a message strictly older than `partialBefore`. New arrivals and messages
+   tied at the boundary do not move it. If the tool says no additional unread
+   pages were reached and nothing was published, continue reading at its offset
+   instead of repeating the save or failing the batch.
    For a long multi-page history that cannot finish in one run, after reading
    contiguous pages from `offset: 0` with `contentTruncated: false` while
    `hasMore: true`, pass `partial: true` to `knowledge_finish_conversation` with
