@@ -772,7 +772,10 @@ it.each([
   },
 );
 
-async function heldResponseFixture(privateExecWake?: "unmarked" | "withheld") {
+async function heldResponseFixture(
+  privateExecWake?: "unmarked" | "withheld",
+  boundary?: "empty-first" | "later-error",
+) {
   const { runParams, target, persist } = await transcriptFixture("derived-held");
   const collector = collectCliNativeReplies(runParams, "fixture-model");
   const parser = createClaudeParser(collector.callbacks);
@@ -810,10 +813,19 @@ async function heldResponseFixture(privateExecWake?: "unmarked" | "withheld") {
     ]),
     stop("end_turn"),
     { type: "system", subtype: "notification", key: "stop-hook-error" },
+    ...(boundary === "empty-first" ? [finish("", true)] : []),
     finish("Alpha.Beta.", true),
   );
   expect(parser.getOutput()?.resumeCheckpointId).toBe("held-thinking");
   push(finish("", true), finish("Alpha.Beta.", true));
+  if (boundary === "later-error") {
+    push({
+      ...finish("failed", true),
+      is_error: true,
+      subtype: "error_during_execution",
+      errors: ["failed"],
+    });
+  }
   push(
     snapshot("later-text", "response-work", [{ type: "text", text: "Beta." }]),
     snapshot("later-tool", "response-work", [
@@ -847,10 +859,15 @@ async function heldResponseFixture(privateExecWake?: "unmarked" | "withheld") {
   return transcriptMessages(target);
 }
 
-it.each(["unmarked", "withheld"] as const)(
-  "keeps both held answer records private after NO_REPLY on a %s wake",
-  async (privateExecWake) => {
-    const messages = await heldResponseFixture(privateExecWake);
+it.each([
+  ["unmarked", undefined],
+  ["withheld", undefined],
+  ["unmarked", "empty-first"],
+  ["unmarked", "later-error"],
+] as const)(
+  "keeps both held answer records private after NO_REPLY on a %s wake (%s)",
+  async (privateExecWake, boundary) => {
+    const messages = await heldResponseFixture(privateExecWake, boundary);
     expect(messages.slice(0, 2)).toMatchObject([
       { display: false, __openclaw: { externalId: "held-a" } },
       { display: false, __openclaw: { externalId: "held-b" } },

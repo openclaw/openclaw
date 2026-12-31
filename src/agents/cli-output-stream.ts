@@ -82,6 +82,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let preToolText: CliPreToolText[] | undefined;
   let lastAnswerText: string | undefined;
   let boundaryReplyIds: string[] | undefined;
+  const heldReplyIds = new Set<string>();
   let segmentStart = 0;
   let preserveFrom = 0;
   let flushedMessageStart = 0;
@@ -450,11 +451,10 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       const answerIds = params.onNativeReply
         ? (nativeReplies.finalReplyIds() ?? boundaryReplyIds)
         : undefined;
-      boundaryReplyIds = undefined;
       pendingNativeText &&= "";
       const stoppedTurn = result.terminalFailure?.reason === "turn_stopped";
       if (result.errorText && !stoppedTurn) {
-        output = result;
+        output = heldReplyIds.size ? { ...result, finalNativeReplyIds: [...heldReplyIds] } : result;
         return;
       }
       if (claudeStreamJson && result.text) {
@@ -523,11 +523,11 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         resumeCheckpointId,
       );
       const currentReplyIds = finalReplies && answerIds;
-      const heldReplyIds = output?.finalNativeReplyIds;
-      const finalNativeReplyIds = heldReplyIds
+      const finalNativeReplyIds = heldReplyIds.size
         ? [...heldReplyIds, ...(currentReplyIds ?? [])]
         : currentReplyIds;
       const completedInterim = interim && completedText;
+      boundaryReplyIds = interim && !completedText ? answerIds : undefined;
       const diagnosticUsage = usageObserver.diagnosticUsage();
       const settled: CliOutput = {
         ...result,
@@ -554,7 +554,10 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
           ) {
             settled.answerTextParts = [...answers, partIndex];
             if (answerIds) {
-              settled.finalNativeReplyIds = [...(heldReplyIds ?? []), ...answerIds];
+              for (const id of answerIds) {
+                heldReplyIds.add(id);
+              }
+              settled.finalNativeReplyIds = [...heldReplyIds];
             }
           } else if (answers.length) {
             settled.answerTextParts = answers;
