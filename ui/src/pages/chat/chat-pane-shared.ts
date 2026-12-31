@@ -33,6 +33,7 @@ export type SplitPaneRestore = {
 };
 export type PendingSplitPane = {
   id: string;
+  hasPane: (paneId: string) => boolean;
   visible: () => boolean;
   activate: () => void;
   selected: () => boolean;

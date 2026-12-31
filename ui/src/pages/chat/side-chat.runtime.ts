@@ -72,27 +72,36 @@ const latestOpen = new WeakMap<object, symbol>();
 type SetAsideDraft = { paneId: string; composer: CreationComposer; submit: { run: () => void } };
 const setAsideDrafts = new WeakMap<
   ApplicationContext["chatSubmissions"],
-  { scope: ReturnType<typeof gatewayPresentationScope>; drafts: Map<string, SetAsideDraft[]> }
+  Map<string, SetAsideDraft[]>
 >();
 
-function draftsSetAside(context: ApplicationContext): Map<string, SetAsideDraft[]> {
-  const scope = gatewayPresentationScope(context.gateway);
-  const kept = setAsideDrafts.get(context.chatSubmissions);
-  if (kept?.scope === scope) {
-    return kept.drafts;
+function setDraftAside(context: ApplicationContext, parentKey: string, draft: SetAsideDraft): void {
+  const { chatSubmissions, gateway } = context;
+  let drafts = setAsideDrafts.get(chatSubmissions);
+  if (!drafts) {
+    const kept = new Map<string, SetAsideDraft[]>();
+    drafts = kept;
+    setAsideDrafts.set(chatSubmissions, kept);
+    const scope = gatewayPresentationScope(gateway);
+    const stop = gateway.subscribe(() => {
+      if (gatewayPresentationScope(gateway) === scope) {
+        return;
+      }
+      stop();
+      setAsideDrafts.delete(chatSubmissions);
+      for (const { composer } of [...kept.values()].flat()) {
+        composer.dispose();
+      }
+    });
   }
-  for (const { composer } of [...(kept?.drafts.values() ?? [])].flat()) {
-    composer.dispose();
-  }
-  const drafts = new Map<string, SetAsideDraft[]>();
-  setAsideDrafts.set(context.chatSubmissions, { scope, drafts });
-  return drafts;
+  drafts.set(parentKey, [...(drafts.get(parentKey) ?? []), draft]);
 }
 
-function takeSetAside(host: SideChatHost, paneId: string): SetAsideDraft | undefined {
-  const kept = draftsSetAside(host.context).get(host.parentSessionKey) ?? [];
-  const own = kept.findLastIndex((draft) => draft.paneId === paneId);
-  return kept.splice(own < 0 ? -1 : own, 1)[0];
+function takeSetAside(host: SideChatHost, pane: PendingSplitPane): SetAsideDraft | undefined {
+  const kept = setAsideDrafts.get(host.context.chatSubmissions)?.get(host.parentSessionKey) ?? [];
+  const own = kept.findLastIndex((draft) => draft.paneId === pane.id);
+  const index = own < 0 ? kept.findLastIndex((draft) => !pane.hasPane(draft.paneId)) : own;
+  return index < 0 ? undefined : kept.splice(index, 1)[0];
 }
 
 function prepareTurn(context: ApplicationContext, input: SideChatInput): SideChatTurn {
@@ -218,11 +227,7 @@ function openDraft(host: SideChatHost, options: DraftOptions): boolean {
         const parked = composer.hasInput && pane !== undefined;
         if (parked) {
           submit.run = () => {};
-          const setAside = draftsSetAside(context);
-          setAside.set(host.parentSessionKey, [
-            ...(setAside.get(host.parentSessionKey) ?? []),
-            { paneId: pane!.id, composer, submit },
-          ]);
+          setDraftAside(context, host.parentSessionKey, { paneId: pane!.id, composer, submit });
         }
         setDrafting(false);
         pane?.select(sessionKey);
@@ -365,7 +370,7 @@ function openDraft(host: SideChatHost, options: DraftOptions): boolean {
     );
     return true;
   }
-  const kept = takeSetAside(host, pane.id);
+  const kept = takeSetAside(host, pane);
   if (kept) {
     composer.dispose();
     ({ composer, submit } = kept);
@@ -432,7 +437,7 @@ async function create(
   draft: string,
 ): Promise<boolean> {
   const { state, parentSessionKey, agentId, current } = host;
-  const row = current()
+  const loaded = current()
     ? selectedChatSessionRow(state)
     : state.sessionsResult?.sessions.find((candidate) => candidate.key === parentSessionKey);
   const fail = (error: string) => {
@@ -444,13 +449,21 @@ async function create(
   const message = turn?.message ?? question;
   forking.add(host.owner);
   try {
+    const row =
+      loaded ??
+      (
+        await state.client?.request<{ session: GatewaySessionRow | null }>("sessions.describe", {
+          key: parentSessionKey,
+          agentId,
+        })
+      )?.session;
     const created = await state.sessions.createResult({
       agentId,
       parentSessionKey,
       fork: true,
       surface: "side-chat",
       ...(key && pendingPane ? { key } : {}),
-      ...(!row || row.hasActiveRun || (current() && state.chatRunId)
+      ...(row?.hasActiveRun || (current() && state.chatRunId)
         ? { forkFrom: "last-completed" as const }
         : {}),
       ...(isIncognitoSessionKey(parentSessionKey) ? { incognito: true } : {}),
@@ -536,6 +549,7 @@ export async function openSideChat(
       return host.focusComposer?.() ?? true;
     }
     const ownsFocus = focusUnchanged(host.focused);
+    const { chatMessage } = host.state;
     const existing = await findSideChats(host);
     if (!host.current() || latestOpen.get(host.owner) !== request) {
       return false;
@@ -548,6 +562,7 @@ export async function openSideChat(
         splitRight: reopenSplitPane(
           existing.map((row) => row.key),
           ownsFocus(),
+          host.state.chatMessage === chatMessage,
         ),
       });
       return opened !== false;

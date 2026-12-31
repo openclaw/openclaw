@@ -22,13 +22,19 @@ export function openSplitPane(draft: string, restore?: SplitPaneRestore) {
   };
 }
 
-export function reopenSplitPane(keys: readonly string[], focus: boolean) {
+export function reopenSplitPane(keys: readonly string[], focus: boolean, foreground: boolean) {
   return (page: SplitPanePage): boolean => {
     const layout = page.layout();
     const panes = layout ? panesOf(layout) : [];
-    const shown = keys
+    const shown = (page.narrow() ? keys.slice(0, 1) : keys)
       .map((key) => panes.find((pane) => areUiSessionKeysEquivalent(key, pane.sessionKey)))
       .find((pane) => pane !== undefined);
+    if (!foreground) {
+      if (!shown && !page.narrow()) {
+        page.persist(setActivePane(page.next, page.paneId));
+      }
+      return true;
+    }
     if (layout && shown) {
       page.persist(setActivePane(layout, shown.id));
       page.navigate(shown.sessionKey);
@@ -75,6 +81,10 @@ export function openPendingSplitPane(pending: (pane: PendingSplitPane) => void) 
     page.persist(setActivePane(next, paneId));
     pending({
       id: newPaneId,
+      hasPane: (id) => {
+        const layout = page.layout();
+        return layout !== undefined && findPane(layout, id) !== undefined;
+      },
       visible: () => !page.narrow() || page.layout()?.activePaneId === newPaneId,
       selected: () => {
         const active = page.layout()?.activePaneId;

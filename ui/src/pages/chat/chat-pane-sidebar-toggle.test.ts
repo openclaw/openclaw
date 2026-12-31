@@ -119,7 +119,7 @@ describe("chat pane sidebar toggles", () => {
     expect(visible("companion")).toBe(false);
     expect(menuActions()).not.toContain("session-companion");
   });
-  it("opens a draft Side chat pane and leaves the fork for the first message", async () => {
+  it("opens a draft Side chat pane, forks on the first message, and drops a parked draft with its Gateway", async () => {
     const { pane, state, dispatch, visible } = shortcutPane();
     const createResult = vi.fn();
     state.sessions.createResult = createResult;
@@ -156,6 +156,20 @@ describe("chat pane sidebar toggles", () => {
     expect(pane.context.chatSubmissions.readCreateFor(key)?.draft).toBeDefined();
     expect(createResult).not.toHaveBeenCalled();
     expect(visible("companion")).toBe(false);
+
+    const { composer, draft } = pane.context.chatSubmissions.readCreateFor(key)!;
+    const gateway = pane.context.gateway;
+    const listeners: (() => void)[] = [];
+    vi.spyOn(gateway, "subscribe").mockImplementation((listener) => {
+      listeners.push(() => listener(gateway.snapshot));
+      return () => {};
+    });
+    composer!.message = "Unsent";
+    draft!.sideChat!.select("agent:main:dashboard:other");
+    expect(composer!.hasInput).toBe(true);
+    Object.assign(gateway, { connectionRevision: (gateway.connectionRevision ?? 0) + 1 });
+    listeners.forEach((notify) => notify());
+    expect(composer!.hasInput).toBe(false);
   });
   it("ignores a side chat lookup that a newer one replaced", async () => {
     const { pane, state, dispatch } = shortcutPane();
