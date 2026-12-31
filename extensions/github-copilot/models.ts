@@ -16,6 +16,7 @@ import {
 import {
   asPositiveSafeInteger,
   normalizeOptionalLowercaseString,
+  normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   resolveCopilotModelCompat,
@@ -107,9 +108,14 @@ type CopilotModelSelectionMetadata = {
   preview: boolean;
   streaming?: boolean;
   toolCalls: boolean;
+  accountReasoningEfforts?: readonly string[];
 };
 
 const copilotModelSelectionMetadata = new WeakMap<object, CopilotModelSelectionMetadata>();
+
+export function readCopilotAccountReasoningEfforts(model: CopilotCatalogModel) {
+  return copilotModelSelectionMetadata.get(model)?.accountReasoningEfforts;
+}
 
 export function isCopilotCatalogModelVisible(model: CopilotCatalogModel): boolean {
   const metadata = copilotModelSelectionMetadata.get(model);
@@ -312,7 +318,19 @@ function mapCopilotApiModelToDefinition(
     ...(compat ? { compat } : {}),
     ...(params ? { params } : {}),
   };
+  const reportedEfforts = supports?.reasoning_effort;
+  const observedEfforts = Array.isArray(reportedEfforts)
+    ? reportedEfforts.flatMap((effort) => {
+        const normalized = normalizeOptionalString(effort);
+        return normalized ? [normalized] : [];
+      })
+    : undefined;
   copilotModelSelectionMetadata.set(definition, {
+    ...(api === "openai-responses" &&
+    observedEfforts !== undefined &&
+    observedEfforts.length === reportedEfforts?.length
+      ? { accountReasoningEfforts: observedEfforts }
+      : {}),
     category: normalizeOptionalLowercaseString(entry.model_picker_category),
     pickerEnabled: entry.model_picker_enabled === true,
     policyState: normalizeOptionalLowercaseString(entry.policy?.state),

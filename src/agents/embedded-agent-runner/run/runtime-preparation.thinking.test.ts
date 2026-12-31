@@ -1,11 +1,20 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import path from "node:path";
+import { APIError } from "openai";
+import * as ssrfRuntime from "openclaw/plugin-sdk/ssrf-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resolveAgentReasoningOption } from "../../../../packages/agent-core/src/reasoning.js";
+import { getAiTransportHost, runWithAiTransportHost } from "../../../../packages/ai/src/host.js";
+import { createOpenAIResponsesTransportStreamFn } from "../../../../packages/ai/src/transports/openai-responses-client.js";
+import type { OpenClawConfig } from "../../../config/config.js";
 import { setCurrentPluginMetadataSnapshot } from "../../../plugins/current-plugin-metadata.test-support.js";
 import { loadPluginManifest } from "../../../plugins/manifest.js";
 import { clearPluginMetadataLifecycleCaches } from "../../../plugins/plugin-metadata-lifecycle.js";
 import { createPluginMetadataSnapshotFixture } from "../../../plugins/plugin-metadata.test-support.js";
 import * as providerRuntime from "../../../plugins/provider-runtime.js";
+import { readAccountReasoningEfforts } from "../../../plugins/provider-thinking-attempt.js";
 import * as providerThinking from "../../../plugins/provider-thinking.js";
 import { createEmptyPluginRegistry } from "../../../plugins/registry-empty.js";
 import {
@@ -19,6 +28,7 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../../../test-utils/openclaw-test-state.js";
+import { registerSingleProviderPlugin } from "../../../test-utils/plugin-registration.js";
 import { createTestAdmittedRunContext } from "../../admitted-run-context.test-support.js";
 import {
   clearRuntimeAuthProfileStoreSnapshots,
@@ -37,15 +47,21 @@ import type { PreparedModelThinkingCapability } from "../../model-catalog-lookup
 import { prepareCandidateModelProfile } from "../../model-profile-selection.js";
 import type { ProviderModelProfilePolicy } from "../../model-profile.types.js";
 import type { PreparedModelRuntimeSnapshot } from "../../prepared-model-runtime.js";
+import { swapSecretSentinelsForEgress } from "../../provider-transport-secret-egress.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import { makeEmbeddedRunnerAttempt } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import { createEmptyPreparedModelRuntimeFixture } from "../model.fixture.test-support.js";
 import { createEmptyAgentDiscoveryStores } from "../model.js";
 import { createRunEntryCandidatePlanner } from "../run-entry-runtime.js";
+import { resolveEmbeddedAgentApiKey } from "../stream-resolution.js";
 import { prepareEmbeddedThinking } from "../utils.js";
+import { handleEmbeddedAssistantFailure } from "./assistant-failure.js";
+import { makeAssistantFailureInput } from "./assistant-failure.test-support.js";
+import { resolveAttemptDispatchApiKey } from "./auth-store.js";
 import { RUNTIME_AUTH_REFRESH_MIN_DELAY_MS } from "./helpers.js";
 import * as modelHarness from "./model-harness.js";
 import { createModelOwnershipFixture } from "./model-setup.ownership.test-support.js";
+import { handleEmbeddedPromptFailure } from "./prompt-failure.js";
 import { prepareEmbeddedRunRuntime } from "./runtime.js";
 import type { NativeAwareEmbeddedRunAttemptParams } from "./types.js";
 
@@ -288,6 +304,317 @@ describe("selected route thinking metadata at runtime preparation", () => {
     } finally {
       runtime.stopRuntimeAuthRefreshTimer();
       selectedHarness.id = "codex";
+    }
+  });
+
+  it("honors the active Copilot account for provider-requested reasoning retries", async () => {
+    const providerId = "github-copilot";
+    const modelId = "gpt-5.6-sol";
+    const baseUrl = "https://api.individual.githubcopilot.com";
+    const profileId = "github-copilot:fixture";
+    const apiKey = "fixture-token";
+    await state.writeAuthProfiles({
+      version: 1,
+      profiles: { [profileId]: { type: "token", provider: providerId, token: apiKey } },
+    } satisfies AuthProfileStore);
+    const facade = await loadBundledPluginFacade<{
+      default: Parameters<typeof registerSingleProviderPlugin>[0];
+    }>({ pluginId: providerId, artifactBasename: "index.js" });
+    const provider = await registerSingleProviderPlugin(facade.default);
+    const pluginDir = path.resolve("extensions/github-copilot");
+    const loaded = loadPluginManifest(pluginDir);
+    assert(loaded.ok);
+    const metadataSnapshot = createPluginMetadataSnapshotFixture({
+      plugins: [{ ...loaded.manifest, origin: "bundled", rootDir: pluginDir }],
+    });
+    const pluginRegistry = createEmptyPluginRegistry();
+    pluginRegistry.providers.push({ pluginId: providerId, source: pluginDir, provider });
+    const configuredEfforts = ["none", "low", "medium"];
+    const config: OpenClawConfig = {
+      auth: { order: { [providerId]: [profileId] } },
+      models: {
+        providers: {
+          [providerId]: {
+            baseUrl,
+            api: "openai-responses",
+            models: [
+              {
+                id: modelId,
+                name: "Copilot fixture",
+                reasoning: true,
+                input: ["text"],
+                compat: { supportedReasoningEfforts: configuredEfforts },
+              },
+            ],
+          },
+        },
+      },
+    };
+    setCurrentPluginMetadataSnapshot(metadataSnapshot, { config, workspaceDir: root });
+    setActivePluginRegistry(pluginRegistry, "copilot-retry", "default", root);
+    const copilotRuntime = {
+      ...createEmptyPreparedModelRuntimeFixture({
+        agentDir: state.agentDir(),
+        config,
+        metadataSnapshot,
+        createStores: createEmptyAgentDiscoveryStores,
+      }),
+      workspaceDir: root,
+      pluginRegistry,
+    };
+    const discoveryFetch = vi.fn<typeof fetch>(async (input, init) => {
+      const request = new Request(input, init);
+      expect(request.headers.get("authorization")).toBe("Bearer fixture-token");
+      if (request.url === "https://api.github.com/copilot_internal/user") {
+        return Response.json({ endpoints: { api: baseUrl } });
+      }
+      expect(request.url).toBe(`${baseUrl}/models`);
+      return Response.json({
+        data: [
+          {
+            id: modelId,
+            object: "model",
+            supported_endpoints: ["/responses"],
+            policy: { state: "enabled" },
+            model_picker_enabled: true,
+            capabilities: {
+              type: "chat",
+              supports: { tool_calls: true, streaming: true, reasoning_effort: [" NONE ", "LoW"] },
+              limits: { max_context_window_tokens: 200_000, max_output_tokens: 8_192 },
+            },
+          },
+        ],
+      });
+    });
+    using guardedFetch = vi
+      .spyOn(ssrfRuntime, "fetchWithSsrFGuard")
+      .mockImplementation(async ({ url, init }) => ({
+        response: await discoveryFetch(url, init),
+        finalUrl: url,
+        release: async () => {},
+      }));
+    const realFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", discoveryFetch);
+    const requests: { body: unknown; authorization: string | undefined }[] = [];
+    let currentlyOffered: "low" | "medium" | undefined;
+    const server = createServer((request, response) => {
+      request.setEncoding("utf8");
+      let body = "";
+      request.on("data", (chunk: string) => {
+        body += chunk;
+      });
+      request.on("end", () => {
+        requests.push({ body: JSON.parse(body), authorization: request.headers.authorization });
+        const offered = currentlyOffered;
+        currentlyOffered = undefined;
+        if (offered) {
+          response.writeHead(400, { "content-type": "application/json" });
+          response.end(
+            JSON.stringify({
+              error: {
+                type: "invalid_request_error",
+                param: "reasoning_effort",
+                message: `Reasoning is mandatory for this endpoint. Supported values are: ${offered}.`,
+              },
+            }),
+          );
+          return;
+        }
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.end(`data: ${JSON.stringify({
+          type: "response.completed",
+          response: {
+            status: "completed",
+            output: [],
+            usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+          },
+        })}
+
+`);
+      });
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    assert(address && typeof address !== "string");
+    const loopbackUrl = `http://127.0.0.1:${address.port}/responses`;
+    const stream = createOpenAIResponsesTransportStreamFn();
+    let sdkError: APIError | undefined;
+    const previousHarness = selectedHarness.id;
+    selectedHarness.id = "openclaw";
+    const fetchLoopback: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      expect(request.url).toBe(`${baseUrl}/responses`);
+      const egress = swapSecretSentinelsForEgress({ url: request.url, headers: request.headers });
+      const response = await realFetch(loopbackUrl, {
+        method: request.method,
+        headers: egress.headers ?? request.headers,
+        body: await request.text(),
+        signal: request.signal,
+      });
+      if (!response.ok) {
+        sdkError = APIError.generate(
+          response.status,
+          await response.clone().json(),
+          undefined,
+          response.headers,
+        );
+      }
+      return response;
+    };
+    const modelsContext = { agentDir: copilotRuntime.agentDir, config, workspaceDir: root };
+    try {
+      for (const caller of ["assistant", "prompt"] as const) {
+        for (const offered of ["medium", "low"] as const) {
+          const runId = `copilot-retry-${caller}-${offered}`;
+          const runParams = {
+            runId,
+            admittedRunContext: createTestAdmittedRunContext(runId),
+            sessionId: runId,
+            sessionFile: state.path(`${runId}.jsonl`),
+            workspaceDir: root,
+            prompt: "Reply briefly.",
+            timeoutMs: 5_000,
+            config,
+            authProfileId: profileId,
+            authProfileIdSource: "user" as const,
+            requestedThinkLevel: "off" as const,
+            thinkLevel: "off" as const,
+            thinkingExplicit: true,
+          };
+          const runtime = await withPluginRuntimeGenerationScope(copilotRuntime, () =>
+            prepareEmbeddedRunRuntime({
+              ...modelsContext,
+              assertCurrent: () => {},
+              runParams,
+              provider: providerId,
+              modelId,
+              globalLane: "test",
+              hookRunner: undefined,
+              hookContext: { sessionId: runId, workspaceDir: root },
+              markStartupStage: () => {},
+              notifyExecutionPhase: () => {},
+              fallbackConfigured: false,
+              preparedModelRuntime: copilotRuntime,
+            }),
+          );
+          try {
+            const selected = runtime.snapshot();
+            expect(selected.lastProfileId).toBe(profileId);
+            expect(selected.effectiveModel.compat).toMatchObject({
+              supportedReasoningEfforts: configuredEfforts,
+            });
+            expect(readAccountReasoningEfforts(selected.effectiveModel)).toEqual(["none", "low"]);
+            expect(selected.effectiveModel).not.toHaveProperty("accountReasoningEfforts");
+            expect(selected.canRetryThinkingLevel("medium")).toBe(true);
+            const send = async () => {
+              const attempt = runtime.snapshot();
+              const model = attempt.effectiveModel;
+              const selectedKey = await resolveEmbeddedAgentApiKey({
+                provider: model.provider,
+                resolvedApiKey: resolveAttemptDispatchApiKey({
+                  apiKeyInfo: attempt.apiKeyInfo,
+                  runtimeAuthState: attempt.runtimeAuthState,
+                }),
+                authStorage: runtime.authStorage,
+              });
+              const thinking = prepareEmbeddedThinking(
+                attempt.thinkLevel,
+                attempt.projectThinkingLevel ?? model,
+              );
+              return runWithAiTransportHost(
+                { ...getAiTransportHost(), buildModelFetch: () => fetchLoopback },
+                () =>
+                  stream(
+                    model,
+                    {
+                      messages: [{ role: "user", content: "Reply briefly.", timestamp: 1 }],
+                    },
+                    {
+                      apiKey: selectedKey,
+                      transport: "sse",
+                      reasoning: resolveAgentReasoningOption(
+                        model,
+                        thinking.agentCoreThinkingLevel,
+                      ),
+                    },
+                  ).result(),
+              );
+            };
+            const baseline = requests.length;
+            currentlyOffered = offered;
+            sdkError = undefined;
+            selected.attemptedThinking.add("off");
+            const failed = await send();
+            expect(failed.stopReason).toBe("error");
+            assert(sdkError);
+            const fixture = makeAssistantFailureInput(failed, { fallbackConfigured: false });
+            const shared = {
+              runInput: { ...fixture.runInput, runParams },
+              runtime: selected,
+              preparedRuntime: runtime,
+              getThinkLevel: () => runtime.snapshot().thinkLevel,
+            };
+            const recover = () =>
+              caller === "assistant"
+                ? handleEmbeddedAssistantFailure({ ...fixture, ...shared })
+                : handleEmbeddedPromptFailure({
+                    ...shared,
+                    runInput: { ...shared.runInput, globalLane: "test", startedAtMs: Date.now() },
+                    normalizedAttempt: {
+                      attempt: fixture.normalizedAttempt.attempt,
+                      activeErrorContext: fixture.normalizedAttempt.activeErrorContext,
+                      sessionIdUsed: runId,
+                      resolveReplayInvalidForAttempt: () => undefined,
+                      setTerminalLifecycleMeta: () => {},
+                    },
+                    terminal: {
+                      promptError: sdkError,
+                      promptErrorSource: "prompt",
+                      aborted: false,
+                      externalAbort: false,
+                      timedOutByRunBudget: false,
+                    },
+                    failover: fixture.failover,
+                    suspensionSessionId: runId,
+                    runtimeAuthRetry: false,
+                    buildErrorAgentMeta: () => ({
+                      sessionId: runId,
+                      provider: providerId,
+                      model: modelId,
+                    }),
+                    previousRetryFailoverReason: null,
+                    traceAttempts: [],
+                  });
+            if (offered === "medium" && caller === "prompt") {
+              await expect(recover()).rejects.toBe(sdkError);
+            } else {
+              const outcome = await recover();
+              expect(outcome.action).toBe(offered === "low" ? "retry" : "proceed");
+              if (outcome.action === "retry") {
+                expect(outcome.thinkLevel).toBe("low");
+                runtime.setThinkLevel(outcome.thinkLevel, selected);
+                expect((await send()).stopReason).toBe("stop");
+              }
+            }
+            expect(requests.slice(baseline)).toEqual(
+              (offered === "low" ? ["none", "low"] : ["none"]).map((effort) => ({
+                body: expect.objectContaining({ reasoning: expect.objectContaining({ effort }) }),
+                authorization: "Bearer fixture-token",
+              })),
+            );
+          } finally {
+            runtime.stopRuntimeAuthRefreshTimer();
+          }
+        }
+      }
+      expect(discoveryFetch.mock.calls.some(([url]) => url === `${baseUrl}/models`)).toBe(true);
+    } finally {
+      selectedHarness.id = previousHarness;
+      const closed = once(server, "close");
+      server.close();
+      server.closeAllConnections();
+      await closed;
     }
   });
 

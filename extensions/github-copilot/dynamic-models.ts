@@ -2,9 +2,9 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type {
   ProviderCatalogContext,
   ProviderCatalogResult,
+  ProviderPlugin,
   ProviderPrepareDynamicModelContext,
   ProviderResolveDynamicModelContext,
-  ProviderRuntimeModel,
 } from "openclaw/plugin-sdk/plugin-entry";
 import {
   LiveModelCatalogHttpError,
@@ -17,6 +17,7 @@ import {
   PROVIDER_ID,
   fetchCopilotModelCatalog,
   isCopilotCatalogModelVisible,
+  readCopilotAccountReasoningEfforts,
   resolveCopilotForwardCompatModel,
 } from "./models.js";
 import { CopilotRuntimeAuthError } from "./runtime-auth-error.js";
@@ -29,6 +30,10 @@ type GithubCopilotCatalogContext = {
   profileId?: string;
   authProfileMode?: ProviderPrepareDynamicModelContext["authProfileMode"];
 };
+
+type CopilotDynamicModel = NonNullable<
+  ReturnType<NonNullable<ProviderPlugin["resolveDynamicModel"]>>
+>;
 
 function dynamicModelScope(
   profileId?: string,
@@ -45,7 +50,7 @@ function dynamicModelScope(
 export function createGithubCopilotDynamicModelHooks() {
   const preparedDynamicModels = new WeakMap<
     object,
-    Map<string, ReadonlyMap<string, ProviderRuntimeModel>>
+    Map<string, ReadonlyMap<string, CopilotDynamicModel>>
   >();
 
   async function loadCatalog(
@@ -118,13 +123,18 @@ export function createGithubCopilotDynamicModelHooks() {
           buildCopilotRuntimeHeaders({ config: ctx.config }),
         ).catch(() => null)
       : null;
-    const models = new Map<string, ProviderRuntimeModel>();
+    const models = new Map<string, CopilotDynamicModel>();
     if (catalog) {
       for (const model of catalog.models) {
+        const accountReasoningEfforts =
+          ctx.authProfileId?.trim() || ctx.authProfileMode
+            ? readCopilotAccountReasoningEfforts(model)
+            : undefined;
         models.set(model.id, {
           ...model,
           provider: PROVIDER_ID,
           baseUrl: catalog.baseUrl,
+          ...(accountReasoningEfforts === undefined ? {} : { accountReasoningEfforts }),
         });
       }
     }

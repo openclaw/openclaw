@@ -44,6 +44,7 @@ import {
   wrapProviderSimpleCompletionStreamFn,
   type ProviderRuntimePluginHandle,
 } from "./provider-hook-runtime.js";
+import type { ProviderDynamicModelResult } from "./provider-plugin.types.js";
 import {
   resolveBundledProviderPolicySurface,
   resolveProviderPolicySurface,
@@ -57,6 +58,10 @@ import {
   type PreparedSyntheticAuthFact,
   type PreparedSyntheticAuthFacts,
 } from "./provider-synthetic-auth.js";
+import {
+  attachAccountReasoningEfforts,
+  stripProviderDynamicModelFacts,
+} from "./provider-thinking-attempt.js";
 import {
   resolveOwningPluginIdsForProviderRef,
   resolveUsageHookProviderPluginContracts,
@@ -157,7 +162,24 @@ export {
   wrapProviderSimpleCompletionStreamFn,
 };
 
-export const runProviderDynamicModel = normalizedRuntimeHook("resolveDynamicModel");
+const resolveProviderDynamicModel = normalizedRuntimeHook("resolveDynamicModel");
+
+function materializeProviderDynamicModel(
+  result: ProviderDynamicModelResult,
+  context: Parameters<typeof resolveProviderDynamicModel>[0]["context"],
+): ProviderRuntimeModel {
+  const model = stripProviderDynamicModelFacts(result);
+  return model !== result && (context.authProfileId?.trim() || context.authProfileMode)
+    ? attachAccountReasoningEfforts(model, result.accountReasoningEfforts)
+    : model;
+}
+
+export function runProviderDynamicModel(
+  params: Parameters<typeof resolveProviderDynamicModel>[0],
+): ProviderRuntimeModel | undefined {
+  const result = resolveProviderDynamicModel(params);
+  return result && materializeProviderDynamicModel(result, params.context);
+}
 
 export function resolveProviderSystemPromptContribution(
   params: ProviderRuntimeLookup & {
@@ -250,10 +272,11 @@ export async function prepareProviderDynamicModel(
   params: ProviderRuntimeLookup & {
     context: Parameters<NonNullable<ProviderPlugin["prepareDynamicModel"]>>[0];
   },
-) {
+): Promise<ProviderRuntimeModel | undefined> {
   const plugin = resolveProviderRuntimePlugin(params);
   try {
-    return await plugin?.prepareDynamicModel?.(params.context);
+    const result = await plugin?.prepareDynamicModel?.(params.context);
+    return result ? materializeProviderDynamicModel(result, params.context) : undefined;
   } catch (error) {
     if (plugin && typeof error === "object" && error !== null) {
       dynamicModelRefusalOwners.set(error, plugin);
