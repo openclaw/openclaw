@@ -35,6 +35,25 @@ describe("write tool", () => {
     return filePath;
   }
 
+  it.each([
+    ["chapter.md", "# Title\n\nOne  two\tthree\r\n四 五\n", 7],
+    ["notes.MARKDOWN", "  \n\t", 0],
+    ["story.txt", "hello\u00a0there 🦊\n".repeat(500), 1500],
+  ] as const)(
+    "reports whitespace-delimited words for %s on write and retry",
+    async (name, content, count) => {
+      const filePath = await createTempPath(name);
+      for (const changed of [true, false]) {
+        const result = await write(filePath, content);
+        expect(result.details).toMatchObject({ changed, whitespaceWordCount: count });
+        expect(result.content[0]).toMatchObject({
+          text: expect.stringContaining(`${count} words`),
+        });
+        expect(await fs.readFile(filePath, "utf8")).toBe(content);
+      }
+    },
+  );
+
   function createRecoverableOperations(writeFile: WriteOperations["writeFile"]): WriteOperations {
     return {
       mkdir: (dir) => fs.mkdir(dir, { recursive: true }).then(() => {}),
@@ -204,7 +223,12 @@ describe("write tool", () => {
   it("writes file URL paths through the shared session path resolver", async () => {
     const filePath = await createTempPath("notes.md");
 
-    await write(pathToFileURL(filePath).href, "finished\n");
+    const url = pathToFileURL(filePath).href.replace(".md", "%2Emd");
+    for (const changed of [true, false]) {
+      const result = await write(url, "finished\n");
+      expect(result.details).toMatchObject({ changed, whitespaceWordCount: 1 });
+      expect(result.content[0]).toMatchObject({ text: expect.stringContaining(`${url} (1 word)`) });
+    }
 
     await expect(fs.readFile(filePath, "utf-8")).resolves.toBe("finished\n");
   });
@@ -317,9 +341,14 @@ describe("write tool", () => {
           created: false,
           diff: expect.stringContaining("    1 anchor\n+   2 added"),
           firstChangedLine: 2,
+          whitespaceWordCount: editDistance + 1,
         });
       } else {
-        expect(result.details).toEqual({ changed: true, created: false });
+        expect(result.details).toEqual({
+          changed: true,
+          created: false,
+          whitespaceWordCount: editDistance + 1,
+        });
       }
       await expect(fs.readFile(filePath)).resolves.toEqual(Buffer.from(content, "utf8"));
     },
@@ -340,7 +369,13 @@ describe("write tool", () => {
   ])("bounds receipts for %s", async (_name, original, content) => {
     const filePath = await createTempPath(undefined, original);
     const result = await write(filePath, content);
-    expect(result.details).toEqual({ changed: true, created: original === undefined });
+    expect(result.details).toEqual({
+      changed: true,
+      created: original === undefined,
+      ...(content.length >= 1024
+        ? { whitespaceWordCount: content.trim().split(/\s+/u).length }
+        : {}),
+    });
   });
 
   it("reports an overwrite without a fabricated diff when the old file is too large", async () => {

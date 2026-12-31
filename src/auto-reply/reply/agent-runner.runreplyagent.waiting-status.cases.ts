@@ -144,18 +144,27 @@ export function registerWaitingStatusCases({
         terminalReply: { disposition: "silent" as const },
       },
     },
-  ])("delivers only a model-authored waiting acknowledgment for $label", async ({ meta }) => {
+  ])("offers progress without inventing a waiting reply for $label", async ({ meta }) => {
     await mockAcceptedWaitingStatusRun(runEmbeddedAgentMock, {
       payloads: [],
       meta: { durationMs: 0, ...meta },
     });
     const onPendingContinuation = vi.fn();
-    const { run } = createMinimalRun({ opts: { onPendingContinuation } });
+    const draft = { push: vi.fn(), retire: vi.fn() };
+    const adoptContinuationProgressDraft = vi.fn<
+      NonNullable<InternalGetReplyOptions["adoptContinuationProgressDraft"]>
+    >((adopt) => adopt(draft));
+    const { run } = createMinimalRun({
+      opts: { onPendingContinuation, adoptContinuationProgressDraft },
+    });
 
     const result = await run();
     expect(onPendingContinuation).toHaveBeenCalledOnce();
     if ("terminalReply" in meta || !("yieldAcknowledgment" in meta)) {
       expect(result).toBeUndefined();
+      if (!("continuationPending" in meta)) {
+        expect(adoptContinuationProgressDraft).toHaveReturnedWith(true);
+      }
     } else {
       expect(result).toMatchObject({
         text: meta.yieldAcknowledgment,
