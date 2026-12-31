@@ -424,6 +424,9 @@ async function fixture(
     model?: Model;
     maxOutputTokens?: number;
     outputProvider?: string | null;
+    createLateSummaryWriter?: Parameters<
+      typeof createRequestBoundaryCompaction
+    >[0]["createLateSummaryWriter"];
     resolveOutputTokens?: Parameters<
       typeof createRequestBoundaryCompaction
     >[0]["resolveOutputTokens"];
@@ -528,6 +531,7 @@ async function fixture(
           shortenedHistory: options.shortenedHistory,
           runId: "warm-run",
           timeoutMs: options.timeoutMs ?? 30_000,
+          createLateSummaryWriter: options.createLateSummaryWriter,
           assertActive: () => {},
           withTranscriptWrite,
           onCompacted,
@@ -3145,6 +3149,9 @@ describe("idle summary held by keep-warm", () => {
       extension?: NonNullable<Parameters<typeof fixture>[0]>["extension"];
       summary?: string;
       resolveOutputTokens?: NonNullable<Parameters<typeof fixture>[0]>["resolveOutputTokens"];
+      createLateSummaryWriter?: NonNullable<
+        Parameters<typeof fixture>[0]
+      >["createLateSummaryWriter"];
     } = {},
     store?: Awaited<ReturnType<typeof storedManager>>,
   ) {
@@ -3189,6 +3196,7 @@ describe("idle summary held by keep-warm", () => {
         modelSwitch: options.modelSwitch,
         extension: options.extension,
         resolveOutputTokens: options.resolveOutputTokens,
+        createLateSummaryWriter: options.createLateSummaryWriter,
       })),
     };
   }
@@ -3700,6 +3708,149 @@ describe("idle summary held by keep-warm", () => {
     expect(heldFor(f.manager)).toBe(held);
     expect(compactionEntries(f.manager)).toHaveLength(0);
     expect(requests).toHaveLength(0);
+  });
+
+  it("rebuilds a cold return without asking the utility model after a plugin cancels", async () => {
+    const before = vi.fn().mockReturnValueOnce({ cancel: true });
+    const createLateSummaryWriter = vi.fn(async () => undefined);
+    const f = await idleSession({
+      createLateSummaryWriter,
+      extension(api) {
+        api.on("session_before_compact", before);
+      },
+    });
+    expect(waitForHeldSummary("warm-run", true)).toBe(true);
+    await expect(f.prepareRequest(100)).rejects.toMatchObject({
+      name: "RequestBoundaryCompactedSignal",
+    });
+    expect(before).toHaveBeenCalledOnce();
+    expect(createLateSummaryWriter).not.toHaveBeenCalled();
+    expect(compactionEntries(f.manager)).toHaveLength(0);
+  });
+
+  it("rebuilds a cold return when the utility model cannot be prepared", async () => {
+    const f = await idleSession({
+      createLateSummaryWriter: async () => {
+        throw new Error("The account store cannot be read.");
+      },
+    });
+    promptCacheKeepWarmState.held.clear();
+    expect(waitForHeldSummary("warm-run", true)).toBe(true);
+    await expect(f.prepareRequest(100)).rejects.toMatchObject({
+      name: "RequestBoundaryCompactedSignal",
+    });
+    expect(compactionEntries(f.manager)).toHaveLength(0);
+  });
+
+  it("keeps the notes of a late summary when an older held summary goes away", async () => {
+    const f = await idleSession({
+      createLateSummaryWriter: async () => ({
+        route: { provider: "utility", model: "small" },
+        createRequest: () => async () => ({
+          content: [{ type: "text", text: checkpointText({ Goal: "Keep the codeword copper." }) }],
+          stopReason: "stop",
+        }),
+      }),
+    });
+    const held = expectDefined(heldFor(f.manager), "held summary");
+    held.row = f.scope;
+    await f.manager.appendMessageAsync({ role: "user", content: "and silver?", timestamp: 11 });
+    const lastReply = await f.manager.appendMessageAsync(
+      createAssistant(model, [{ type: "text", text: "silver too" }], "stop", 12),
+    );
+    await f.manager.appendMessageAsync({ role: "user", content: "I am back", timestamp: 13 });
+    f.session.agent.state.messages = f.manager.buildSessionContext().messages;
+    expect(waitForHeldSummary("warm-run", true)).toBe(true);
+    await expect(f.prepareRequest(100)).rejects.toMatchObject({
+      name: "RequestBoundaryCompactedSignal",
+    });
+    expect(compactionEntries(f.manager)).toHaveLength(1);
+    expect(heldFor(f.manager)).toBeUndefined();
+    await f.prepareRequest(100);
+    expect(loadSessionEntry(f.scope)?.idleSummary).toMatchObject({
+      applied: true,
+      source: { entryId: lastReply },
+    });
+  });
+
+  it.each([
+    ["cannot be read", undefined],
+    ["is no longer in the transcript", "gone"],
+  ])("rebuilds a cold return when its last reply %s", async (_name, missingReply) => {
+    let breakHistory = () => {};
+    const lookup = vi.fn(() => {
+      if (!missingReply) {
+        throw new Error("history unavailable");
+      }
+      return [{ ...reply, id: missingReply }];
+    });
+    const request = vi.fn();
+    const f = await idleSession({
+      createLateSummaryWriter: async () => {
+        breakHistory();
+        return {
+          route: { provider: "utility", model: "small" },
+          createRequest: () => request,
+        };
+      },
+    });
+    const branch = f.manager[sessionManagerReadTranscriptBranch]();
+    const reply = expectDefined(
+      branch.findLast((entry) => entry.type === "message" && entry.message.role === "assistant"),
+      "last reply",
+    );
+    breakHistory = () => {
+      vi.spyOn(f.manager, sessionManagerReadTranscriptBranch).mockImplementationOnce(lookup);
+    };
+    promptCacheKeepWarmState.held.clear();
+    expect(waitForHeldSummary("warm-run", true)).toBe(true);
+    await expect(f.prepareRequest(100)).rejects.toMatchObject({
+      name: "RequestBoundaryCompactedSignal",
+    });
+    expect(lookup).toHaveBeenCalledOnce();
+    expect(request).not.toHaveBeenCalled();
+    expect(compactionEntries(f.manager)).toEqual([]);
+  });
+
+  it("asks for no late summary while a ready one is kept after a failed append", async () => {
+    const createLateSummaryWriter = vi.fn(async () => undefined);
+    const f = await idleSession({ createLateSummaryWriter });
+    vi.spyOn(f.manager, "appendCompactionAsync").mockRejectedValueOnce(new Error("disk is busy"));
+    expect(waitForHeldSummary("warm-run", true)).toBe(true);
+    await expect(f.prepareRequest(100)).rejects.toMatchObject({
+      name: "RequestBoundaryCompactedSignal",
+    });
+    expect(heldFor(f.manager)).toBeDefined();
+    expect(compactionEntries(f.manager)).toEqual([]);
+    expect(createLateSummaryWriter).not.toHaveBeenCalled();
+  });
+
+  it("keeps the notes of a late summary that was saved although its append failed", async () => {
+    const f = await idleSession({
+      createLateSummaryWriter: async () => ({
+        route: { provider: "utility", model: "small" },
+        createRequest: () => async () => ({
+          content: [{ type: "text", text: checkpointText({ Goal: "Keep the codeword copper." }) }],
+          stopReason: "stop",
+        }),
+      }),
+    });
+    const held = expectDefined(heldFor(f.manager), "held summary");
+    promptCacheKeepWarmState.held.clear();
+    const append = f.manager.appendCompactionAsync.bind(f.manager);
+    vi.spyOn(f.manager, "appendCompactionAsync").mockImplementationOnce(async (...args) => {
+      await append(...args);
+      throw new Error("lost acknowledgement");
+    });
+    expect(waitForHeldSummary("warm-run", true)).toBe(true);
+    await expect(f.prepareRequest(100)).rejects.toMatchObject({
+      name: "RequestBoundaryCompactedSignal",
+    });
+    expect(compactionEntries(f.manager)).toHaveLength(1);
+    expect(loadSessionEntry(f.scope)?.idleSummary).toMatchObject({
+      applied: true,
+      source: { entryId: held.source.entryId },
+    });
   });
 
   it.each(["saves", "removes"] as const)(
