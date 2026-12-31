@@ -11,6 +11,11 @@ const ChatAccountSelectionLabelSchema = Type.String({ minLength: 1, maxLength: 2
 export const ChatAccountSelectionSchema = Type.Union([
   closedObject({ kind: Type.Literal("automatic"), label: ChatAccountSelectionLabelSchema }),
   closedObject({
+    kind: Type.Literal("native"),
+    label: ChatAccountSelectionLabelSchema,
+    authProfileId: ModelAuthProfileIdSchema,
+  }),
+  closedObject({
     kind: Type.Literal("personal"),
     label: ChatAccountSelectionLabelSchema,
     authProfileId: Type.Optional(ModelAuthProfileIdSchema),

@@ -591,16 +591,12 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
       const readsNativeClaudeUsage =
         typeof nativeClaudeMode === "object" &&
         nativeClaudeMode.display?.kind === "subscription" &&
-        !authHealth.providers.some(
-          (prov) => resolveUsageProviderId(prov.provider) === "anthropic",
-        ) &&
-        !Object.values(cfg.skills?.entries ?? {}).some(
-          (skill) => skill?.env?.CLAUDE_CONFIG_DIR || skill?.env?.CLAUDE_SECURESTORAGE_CONFIG_DIR,
-        );
+        !authHealth.providers.some((prov) => resolveUsageProviderId(prov.provider) === "anthropic");
       const nativeClaudeUsageParams = {
         ...usageParams,
         providerIds: ["anthropic"],
         requiredAuthProfileId: CLAUDE_CLI_PROFILE_ID,
+        retainLastGood: false,
       };
       const [{ usageByProvider, refreshAt: sharedUsageRefreshAt }, nativeClaudeUsage] =
         await Promise.all([

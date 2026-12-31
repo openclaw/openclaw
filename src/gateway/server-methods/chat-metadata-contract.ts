@@ -25,6 +25,7 @@ export const chatMetadataSessionFields = [
   "authProfileOverride",
   "authProfileOverrideSource",
   "authProfileOverrideCompactionCount",
+  "execHost",
 ] as const satisfies readonly (keyof SessionEntry)[];
 
 export type ChatMetadataSessionEntry = Partial<

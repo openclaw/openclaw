@@ -356,6 +356,9 @@ export async function prepareModelsListResult({
               sessionEntry: draft ? sessionEntry : scope?.sessionEntry,
               requesterProfileId:
                 draft?.owner ?? scope?.requesterProfileId ?? params.requesterProfileId,
+              ...(sourceOwner?.agentDir
+                ? { agent: { agentId, agentDir: sourceOwner.agentDir, metadataSnapshot } }
+                : {}),
             }),
           );
     await withCurrentReadAuthority(authority, () => {});

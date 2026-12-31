@@ -48,26 +48,19 @@ export function ContextNotice(props: ContextNoticeProps) {
     ),
   );
   const quota = createMemo<ProviderQuotaSelection>(() => {
+    const selection = props.accountSelection;
     const available = providers().filter(
       (provider) =>
+        provider.usage &&
         (isMonitoredAuthProvider(provider) ||
-          (provider.nativeAuth && provider.usage?.authProfileId)) &&
-        provider.usage,
+          (selection?.kind === "native" &&
+            provider.usage.authProfileId === selection.authProfileId)),
     );
     if (available.length === 0) {
       return { status: "unavailable" };
     }
-    const selection = props.accountSelection;
-    const automatic = selection?.kind === "automatic";
     const profileId = selection?.kind === "automatic" ? undefined : selection?.authProfileId;
-    const selected = available.filter((provider) =>
-      providerUsageForAccount(
-        provider,
-        automatic && provider.nativeAuth && provider.profiles.length === 0
-          ? provider.usage?.authProfileId
-          : profileId,
-      ),
-    );
+    const selected = available.filter((provider) => providerUsageForAccount(provider, profileId));
     const provider = selected[0];
     const usage = provider?.usage;
     if (

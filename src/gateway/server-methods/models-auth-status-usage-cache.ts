@@ -139,6 +139,7 @@ function scheduleProviderUsageRefresh(
     authStore?: AuthProfileStore;
     providerIds: UsageProviderId[];
     requiredAuthProfileId?: string;
+    retainLastGood?: boolean;
     previous?: ProviderUsageCacheEntry;
   },
 ): Promise<UsageSummary> {
@@ -165,7 +166,8 @@ function scheduleProviderUsageRefresh(
       timeoutMs: PROVIDER_USAGE_TIMEOUT_MS,
     })
       .then((freshUsage) => {
-        const usage = retainLastGoodOnTimeout(freshUsage, params.previous?.summary);
+        const previous = params.retainLastGood === false ? undefined : params.previous;
+        const usage = retainLastGoodOnTimeout(freshUsage, previous?.summary);
         if (isCurrent()) {
           agentEntries(usageCacheByAgentId, params.agentId).set(params.providerKey, {
             agentDir: params.agentDir,
@@ -174,7 +176,7 @@ function scheduleProviderUsageRefresh(
             providerKey: params.providerKey,
             refreshedAt: Date.now(),
             summary: usage,
-            usageByProvider: mapProviderUsage(usage, params.previous?.usageByProvider),
+            usageByProvider: mapProviderUsage(usage, previous?.usageByProvider),
           });
         }
         return usage;
@@ -212,6 +214,7 @@ type ProviderUsageCacheParams = {
   forceRefresh?: boolean;
   providerIds: UsageProviderId[];
   requiredAuthProfileId?: string;
+  retainLastGood?: boolean;
   now: number;
 };
 
@@ -242,6 +245,7 @@ function resolveProviderUsageCacheRead(params: ProviderUsageCacheParams) {
       credentialKey,
       providerIds,
       requiredAuthProfileId: params.requiredAuthProfileId,
+      retainLastGood: params.retainLastGood,
       providerKey,
       previous: matching,
     },
@@ -256,7 +260,7 @@ export async function readProviderUsage(
     return { usageByProvider: new Map() };
   }
   const { matching, needsRefresh, refreshParams } = resolveProviderUsageCacheRead(params);
-  let published = matching;
+  let published = needsRefresh && params.retainLastGood === false ? undefined : matching;
   if (needsRefresh) {
     const refresh = scheduleProviderUsageRefresh(refreshParams);
     if (params.awaitRefresh) {
