@@ -1,0 +1,275 @@
+import { createHash } from "node:crypto";
+import { sha256StableValue } from "../../../packages/normalization-core/src/node-crypto.ts";
+import { writeFileSync, renameSync } from "node:fs";
+import { chromium, type Page } from "playwright";
+import { it, inject, expect } from "vitest";
+import { expect as expectBrowser } from "playwright/test";
+import { scanSessionTranscriptTree, selectSessionTranscriptTreePathNodes } from "../../../src/config/sessions/transcript-tree.ts";
+import { labelRuntimeContextText } from "../../../packages/llm-core/src/types.ts";
+import { projectRuntimeContextFragments } from "../../../src/agents/internal-runtime-context.ts";
+import { loadTranscriptEvents } from "../../../src/config/sessions/session-accessor.ts";
+import { writeOpenAiResponsesText } from "../../../test/helpers/openai-responses-sse.ts";
+import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
+import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
+import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
+import { listenChatProvider, startChatGatewayServer } from "./chat-gateway-server.test-support.ts";
+import { pairFixture, assertServedUi, chatControls } from "./chat-lifecycle.test-support.ts";
+import { createChatGatewayInstance } from "./chat-real-gateway.test-support.ts";
+
+const TITLE = "rewinds a selected attachment turn while preserving its previous branch";
+const questions = ["Record the amber anchor.", "Inspect the blue sample.", "Record the violet ending."];
+const answers = ["Amber anchor recorded.", "Blue sample inspected.", "Violet ending recorded."];
+const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPgDjoIAAGKAR+O1uPKAAAAAElFTkSuQmCC", "base64");
+const tag = (s: string | Buffer) => createHash("sha256").update(s).digest("hex");
+type Row = Record<string, any>;
+function need(v: unknown): asserts v { if (!v) throw Error("incomplete rewind observation"); }
+const id = (x: unknown): string => { need(typeof x === "string" && /^[A-Za-z0-9._:-]{1,160}$/.test(x)); return x; };
+const eq = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+const pause = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
+function body(m: Row) {
+  if (typeof m.content === "string") return m.content;
+  need(Array.isArray(m.content));
+  return m.content.filter((b: Row) => b.type === "text").map((b: Row) => b.text).join("\n");
+}
+const expected = questions.flatMap((q, i) => [q, answers[i]]);
+function project(rows: Row[], count: number) {
+  const visible = rows.filter(m => m.role === "user" || m.role === "assistant");
+  need(visible.length === count);
+  return visible.map((m, i) => {
+    need(m.role === (i % 2 ? "assistant" : "user") && !m.__openclaw?.truncated);
+    const t = body(m);
+    need(authored(t) === expected[i]);
+    return id(m.__openclaw?.id);
+  });
+}
+function diskPath(events:Row[],leaf:string,n:number,active?:string) {
+  const tree=scanSessionTranscriptTree(events);
+  need(!tree.hasInvalidLeafControl && (!active || tree.leafId===active) && tree.byId.size===tree.nodes.length);
+  const nodes=selectSessionTranscriptTreePathNodes(tree,leaf);
+  need(nodes.length && nodes.at(-1)?.id===leaf && nodes[0]?.parentId===null &&
+    nodes.every((v,j)=>j===0 || v.parentId===nodes[j-1]!.id));
+  const rows=nodes.filter(v=>v.entry.type==="message").map(v=>{
+    need(v.entry.message);return {...v.entry.message,__openclaw:{...v.entry.message.__openclaw,id:v.id}};
+  });
+  return {ids:project(rows,n),contents:contentProof(rows)};
+}
+function contentProof(rows:Row[]) {
+  return rows.filter(m=>m.role==="user" || m.role==="assistant").map(m=>sha256StableValue([m.role,m.content]).digest);
+}
+
+type Send = { id:string; source:string; ack:boolean };
+type Turn = { i:number; key:string; sent:()=>Send | undefined; read:()=>Promise<Row[]>; baseline:string[] };
+// Exact authored content after documented stock framing only. No arbitrary line selection.
+function authored(value:string) {
+  let s=value.replaceAll("\r\n","\n"), seenInfo=false, seenStamp=false;
+  const stamp=/^\[(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) )?\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)? [A-Za-z0-9+:/_-]+\][ \t]+/u;
+  const info=/^Conversation info: ⟦openclaw:ctx⟧\n\x60{3}json\n(\{[^\n]+\})\n\x60{3}\n\n/u;
+  for(let n=0;n<2;n++){
+    const m=info.exec(s);
+    if(!seenInfo && m){const v=JSON.parse(m[1]!);
+      need(v && Object.keys(v).length && Object.keys(v).every(k=>["chat_id","message_id","sender","timestamp","sender_time_zone","source_modality","requester_profile","requester_profile_hint","inbound_event_kind"].includes(k)));
+      seenInfo=true;s=s.slice(m[0].length);
+    }else if(!seenStamp && stamp.test(s)){seenStamp=true;s=s.replace(stamp,"");}else break;
+  }
+  return s.replace(/\nCurrent time: (?:(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (?:January|February|March|April|May|June|July|August|September|October|November|December) \d{1,2}(?:st|nd|rd|th), \d{4} - \d{1,2}:\d{2}(?: [AP]M)?|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z) \([A-Za-z0-9_+:/-]+\)\nReference UTC: \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC$/u,"");
+}
+function relocation(s:string,key:string) {
+  if(!s.startsWith("Runtime: "))return false;
+  const v=new Map<string,string>();
+  for(const field of s.slice(9).split(" | ")){
+    const m=/^(name|agent|session|sessionUrl|host|repo|os|arch|node|active_node|active_node_identity|model|default_model|shell|channel|channel_capabilities)=([A-Za-z0-9_@.:/(),+=~-]+(?: [A-Za-z0-9_@.:/(),+=~-]+)*)$/u.exec(field);
+    if(!m || v.has(m[1]!))return false;v.set(m[1]!,m[2]!);
+  }
+  return (v.get("agent")==="main" || v.get("session")===key) &&
+    (!v.has("session") || v.get("session")===key) && (!v.has("agent") || v.get("agent")==="main");
+}
+const eventTag=(e:Row)=>tag(JSON.stringify(e));
+async function identify(b:Row, turn:Turn) {
+  const {i}=turn; const sent=turn.sent();need(sent && b.model==="folios" && b.stream===true &&
+    Array.isArray(b.input) && !b.previous_response_id && !String(b.instructions||"").includes("conversationLabelSource"));
+  const a:Row[]=b.input;let start=0,seen=0;
+  for(let j=0;j<a.length;j++){const x=a[j]!;
+    if(x.role==="assistant"){
+      need(x.type==="message" && Array.isArray(x.content) && x.content.length===1 &&
+        x.content[0]?.type==="output_text" && x.content[0].text===answers[seen] && seen<i);
+      seen++;start=j+1;
+    }else need(x.role==="user" || x.role==="system" || x.role==="developer" || x.type==="reasoning");
+  }
+  need(seen===i);
+  const firstUser=a.findIndex(x=>x.role==="user");
+  let got=false,carrier:string|undefined;const expectedImage="data:image/png;base64,"+png.toString("base64");
+  for(let j=start;j<a.length;j++){const x=a[j]!;
+    if(i===0 && j<firstUser && (x.role==="system" || x.role==="developer"))continue;
+    need(x.role==="user" && (x.type===undefined || x.type==="message"));
+    const parts:Row[]=typeof x.content==="string"?[{type:"input_text",text:x.content}]:
+      Array.isArray(x.content)?[...x.content]:[];
+    if(j===firstUser && parts.length>1 && parts.at(-1)?.type==="input_text" && relocation(parts.at(-1)!.text,turn.key))parts.pop();
+    need(parts.length && parts.every(p=>p.type==="input_image" || (p.type==="input_text" && typeof p.text==="string")));
+    const texts=parts.filter(p=>p.type==="input_text"), imgs=parts.filter(p=>p.type==="input_image");
+    need(texts.length===1);const t=texts[0]!.text;
+    if(authored(t)===questions[i]){need(!got && (i===1?imgs.length===1 && imgs[0]!.image_url===expectedImage:imgs.length===0));got=true;}
+    else {need(!carrier && !imgs.length && t.startsWith("OpenClaw runtime context:\n") && t.endsWith("\nEnd OpenClaw runtime context."));carrier=t;}
+  }
+  need(got);
+  if(carrier!==undefined){
+    // The one open browser send follows the completed prior turn. Never search all
+    // history for matching context: require a new typed entry in this send's append window.
+    const events=await turn.read();
+    need(events.length>turn.baseline.length && eq(events.slice(0,turn.baseline.length).map(eventTag),turn.baseline));
+    const added=events.slice(turn.baseline.length);
+    need(!added.some(v=>v.type==="message" && v.message?.role==="assistant"));
+    const matches=added.filter(v=>{
+      const d=v.details;
+      if(v.type!=="custom_message" || v.display!==false || v.customType!=="openclaw.runtime-context" ||
+        d?.runtimeContextCarrier!==true || d.source!=="openclaw-runtime-context" || typeof v.content!=="string")return false;
+      if(d.runId!==undefined && d.runId!==sent.source)return false;
+      const projected=Array.isArray(d.fragments) && d.fragments.length && d.fragments.every((x:Row)=>
+        ["runtime-instruction","conversation-data","heartbeat-outcome"].includes(x.kind) && typeof x.text==="string")
+        ?projectRuntimeContextFragments(d.fragments):v.content;
+      return labelRuntimeContextText(projected)===carrier;
+    });
+    need(matches.length===1);
+  }
+}
+
+async function eventually<T>(fn: () => Promise<T>) {
+  const stop = Date.now() + 20_000;
+  do { try { return await fn(); } catch { await pause(80); } } while (Date.now() < stop);
+  throw Error("observation deadline");
+}
+it(TITLE, { timeout: 240_000, retry: 0 }, async () => {
+  const e: Row = { stage: "start", sends: 0, requests: 0, finishes: 0, rewinds: 0, forks: 0, clean: true };
+  let allowed = -1, browser: Awaited<ReturnType<typeof chromium.connect>> | undefined;
+  const write = () => {
+    const s = JSON.stringify(e); need(Buffer.byteLength(s) <= 6144);
+    writeFileSync("/trial/case.tmp", s); renameSync("/trial/case.tmp", "/trial/case.json");
+  };
+  const stage = (s: string) => { e.stage = s; write(); };
+  let activeTurn:Turn|undefined;
+  const provider = await listenChatProvider((req, res) => {
+    const i = e.requests++; const cap = 1_000_000;
+    void (async () => {
+      need(i < 3 && i === allowed && req.method === "POST" && req.url === "/v1/responses");
+      const chunks: Buffer[] = []; let len = 0;
+      for await (const c of req) { const b = Buffer.from(c); len += b.length; need(len <= cap); chunks.push(b); }
+      const b = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      need(activeTurn && activeTurn.i===i);await identify(b,activeTurn);
+      res.once("finish", () => { e.finishes++; });
+      writeOpenAiResponsesText(res, { text: answers[i]!, messageId: "msg_rewind_"+i, responseId: "resp_rewind_"+i });
+    })().catch(() => { e.clean = false; res.statusCode = 422; res.end(); });
+  });
+  const server = await startChatGatewayServer(() => createChatGatewayInstance({
+    name: "rewind-folio", provider: "fixture", model: "folios", identity: "Folio",
+    apiKey: "fixture-only", baseUrl: "http://127.0.0.1:"+provider.port+"/v1", entrypoint: ["dist/index.js"],
+    models: [{ id: "folios", name: "Folios", input: ["text","image"] }],
+    defaults: { utilityModel: "", models: { "fixture/folios": { agentRuntime: {id:"openclaw"}, params: {transport:"sse",openaiWsWarmup:false} } } },
+    config: { tools: {profile:"minimal"}, update: {checkOnStart:false}, models: { mode:"replace", catalogRefresh:{enabled:false},
+      providers:{fixture:{api:"openai-responses",apiKey:"fixture-only",baseUrl:"http://127.0.0.1:"+provider.port+"/v1",
+      request:{allowPrivateNetwork:true},models:[{id:"folios",name:"Folios",input:["text","image"]}]}}} },
+  }),provider.cleanup);
+  try {
+    const cfg=inject("controlUiE2eChromium"); need(cfg?.available && cfg.wsEndpoint && cfg.executablePath===chromium.executablePath());
+    browser=await chromium.connect(cfg.wsEndpoint);
+    const ctx=await browser.newContext({viewport:{width:1440,height:1000}});
+    const sends: Send[]=[];
+    let selected="", rewindAck=false, ready=false, sockets=0;
+    const watch=(page: Page) => page.on("websocket",ws=>{
+      sockets++; const reqs = new Map<string,{method:string;params:Row}>();
+      ws.on("framesent",frame=>{try{
+        const q=JSON.parse(String(frame.payload)); if(q.type!=="req")return;
+        if(q.method==="sessions.fork") {e.forks++;e.clean=false;}
+        if(q.method==="chat.send" || q.method==="sessions.rewind"){
+          const wire=id(q.id);need(!reqs.has(wire)); reqs.set(wire,q);need(q.params.sessionKey===key);
+          if(q.method==="chat.send") {e.sends++;need(q.params.message===questions[sends.length] && sends.length===allowed);
+            const images=q.params.attachments??[];need(Array.isArray(images));
+            need(sends.length===1 ? images.length===1 && images[0]?.mimeType==="image/png" &&
+              images[0]?.content===png.toString("base64") : images.length===0);
+            sends.push({id:wire,source:id(q.params.idempotencyKey),ack:false});}
+          else {e.rewinds++;need(selected && q.params.entryId===selected);}
+        }
+      }catch{e.clean=false;}});
+      ws.on("framereceived",frame=>{try{
+        const x=JSON.parse(String(frame.payload));if(x.type!=="res" || !reqs.has(x.id))return;
+        const q=reqs.get(x.id)!;reqs.delete(x.id);need(x.ok===true);
+        if(q.method==="sessions.rewind"){need(!rewindAck);rewindAck=true;}
+        else{const send=sends.find(s=>s.id===x.id);need(send && x.payload?.runId===send.source && x.payload?.status==="started");send.ack=true;}
+      }catch{e.clean=false;}});
+      ws.on("socketerror",()=>{e.clean=false;});ws.on("close",()=>{if(ready)e.clean=false;});
+    });
+    const owner=await ctx.newPage();watch(owner);await pairFixture(owner,server.instance);
+    const rpc=(method:string,params:Row)=>evaluateControlUiContext(owner,(a,x)=>a.gateway.snapshot.client!.request<Row>(x.method,x.params),{method,params});
+    const made=await rpc("sessions.create",{agentId:"main",label:"Rewind folio"});const key=id(made.key),sid=id(made.sessionId);
+    const page=await ctx.newPage();watch(page);await page.goto(controlUiSessionUrl(server.baseUrl,key));await waitForControlUiGatewayReady(page);
+    await assertServedUi(page,server.baseUrl);
+    e.admin=await evaluateControlUiContext(page,a=>a.gateway.snapshot.hello?.auth?.scopes?.includes("operator.admin")===true);
+    need(e.admin); ready=true;const opened=sockets;
+    const {pane,composer,send,stop}=chatControls(page);
+    const disk=async()=>await loadTranscriptEvents({agentId:"main",sessionKey:key,sessionId:sid,env:server.instance.env}) as Row[];
+    const read=async()=>{const h=await rpc("chat.history",{sessionKey:key,limit:80,offset:0});
+      need(h.sessionKey===key && h.sessionId===sid && h.kind!=="delta" && !h.inFlightRun && (h.offset===0 || h.offset===undefined) && h.hasMore===false && !h.olderCursor && Array.isArray(h.messages) && h.messages.every((m:Row)=>!!m && typeof m==="object" && !m.__openclaw?.truncated));return h;};
+    const branches=async()=>{const x=await rpc("sessions.branches.list",{sessionKey:key});need(Array.isArray(x.branches));return x.branches as Row[];};
+    let ids:string[]=[];
+    for(let i=0;i<3;i++){
+      stage(["anchor","selected","later"][i]!);allowed=i;activeTurn={i,key,sent:()=>sends[i],read:disk,baseline:(await disk()).map(eventTag)};
+      await composer.fill(questions[i]!);
+      if(i===1){await pane.locator(".agent-chat__file-input").setInputFiles({name:"blue-sample.png",mimeType:"image/png",buffer:png});
+        await expectBrowser(pane.locator(".chat-attachment-thumb img")).toBeVisible();}
+      await send.click();
+      await eventually(async()=>{need(sends[i]?.ack);return true;});
+      need((await rpc("agent.wait",{runId:sends[i]!.source,timeoutMs:20000})).status==="ok");
+      ids=await eventually(async()=>{const h=await read();const found=project(h.messages,2*(i+1));
+        need(e.clean && e.finishes===i+1 && sends[i]?.ack && !await stop.isVisible() &&
+          eq(found.slice(0,ids.length),ids) && new Set(found).size===found.length);return found;});
+      await expectBrowser(pane.getByText(answers[i]!,{exact:true}).last()).toBeVisible();
+    }
+    activeTurn=undefined;allowed=-1; selected=ids[2]!;const before=await branches();const old=before.filter(b=>b.active===true);need(old.length===1);
+    const savedLeaf=id(old[0]!.leafEntryId);need(new Set(sends.map(x=>x.source)).size===3);
+    const pre=await read(),preDisk=diskPath(await disk(),savedLeaf,6,savedLeaf);
+    need(eq(project(pre.messages,6),ids) && eq(preDisk.ids,ids));
+    e.beforeWireContents=contentProof(pre.messages);e.beforeDiskContents=preDisk.contents;
+    e.validation=process.env.QA_VALIDATION;e.run=process.env.QA_RUN;e.session=tag(sid);e.before=ids.map(x=>tag(x));e.selected=tag(selected);e.oldLeaf=tag(savedLeaf);
+    stage("rewind");
+    const bubble=pane.locator('.chat-bubble[data-entry-id="'+selected+'"]');await expectBrowser(bubble).toHaveCount(1);await expectBrowser(bubble).toContainText(questions[1]!);
+    await bubble.click({button:"right"});await page.getByRole("menuitem",{name:"Rewind to here",exact:true}).click();
+    await page.locator(".chat-confirm-popover").getByRole("button",{name:"Rewind",exact:true}).click();
+    const after=await eventually(async()=>{const h=await read();const cut=project(h.messages,2);
+      need(rewindAck && eq(cut,ids.slice(0,2)));return cut;});e.active=after.map(x=>tag(x));
+    stage("versions");
+    const versions=await branches(), prior=versions.filter(b=>b.active===false && b.leafEntryId===savedLeaf);
+    const current=versions.filter(b=>b.active===true);need(prior.length===1 && current.length===1);
+    const newLeaf=id(current[0]!.leafEntryId);need(newLeaf!==savedLeaf);
+    // Fresh post-cut storage read, not before-history reuse. Walk each saved leaf to
+    // its root by physical parent ID, rejecting incomplete/cyclic/duplicate paths.
+    const events=await disk();
+    const previous=diskPath(events,id(prior[0]!.leafEntryId),6,newLeaf),active=diskPath(events,newLeaf,2,newLeaf);
+    need(eq(previous.ids,ids) && eq(active.ids,after) && eq(previous.contents,e.beforeDiskContents) &&
+      eq(active.contents,e.beforeDiskContents.slice(0,2)));
+    e.previous=previous.ids.map(x=>tag(x));e.diskActive=active.ids.map(x=>tag(x));
+    e.previousContents=previous.contents;e.activeContents=active.contents;
+    e.oldLeafRead=tag(prior[0]!.leafEntryId);e.newLeaf=tag(newLeaf);
+    stage("composer");
+    await expectBrowser(composer).toHaveValue(questions[1]!);
+    const img=pane.locator(".chat-attachment-thumb img");await expectBrowser(img).toHaveCount(1);await expectBrowser(img).toBeVisible();
+    const restored=await img.evaluate(async el=>{
+      const image=el as HTMLImageElement;await image.decode();const u=image.currentSrc||image.src;
+      if(!/^(data:image\/png;base64,|blob:)/.test(u) || !image.complete || image.naturalWidth!==1 || image.naturalHeight!==1)throw Error("preview unavailable");
+      const bytes=await(await fetch(u)).arrayBuffer();if(bytes.byteLength>4096)throw Error("unexpected preview");
+      return {length:bytes.byteLength,digest:Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),b=>b.toString(16).padStart(2,"0")).join("")};
+    });
+    need(restored.length===png.length && restored.digest===tag(png));e.bytes=restored;e.editor=tag(await composer.inputValue());e.visible=true;
+    await expectBrowser(pane.getByText(answers[0]!,{exact:true}).last()).toBeVisible();
+    await expectBrowser(pane.locator(".chat-bubble").filter({hasText:questions[1]})).toHaveCount(0);
+    await expectBrowser(pane.locator(".chat-bubble").filter({hasText:questions[2]})).toHaveCount(0);
+    const finalHistory=await read();e.activeWireContents=contentProof(finalHistory.messages);
+    need(eq(e.activeWireContents,e.beforeWireContents.slice(0,2)) && eq(project(finalHistory.messages,2),after) && await composer.inputValue()===questions[1] && sockets===opened &&
+      e.clean && e.sends===3 && e.requests===3 && e.finishes===3 && sends.every(s=>s.ack) && e.rewinds===1 && e.forks===0);
+    need(await pane.evaluate(el=>(el as unknown as {state:{sessionKey:string}}).state.sessionKey)===key);
+    e.sameSession=true;e.acks=sends.map(s=>tag(s.source));ready=false;await ctx.close();
+    stage("closing");
+  } finally {
+    try { try { await browser?.close(); } finally { await server.close(); } }
+    finally { write(); }
+  }
+  expect([e.sends,e.requests,e.finishes,e.rewinds,e.forks,e.clean]).toEqual([3,3,3,1,0,true]);
+  stage("complete");
+});
