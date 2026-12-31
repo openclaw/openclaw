@@ -613,7 +613,13 @@ if (process.argv[1]?.endsWith("/worktree-provision.mts")) {
     expect(first.status, first.stderr).toBe(0);
     expect(first.stderr).toContain("PR source checkout: Git checkout.");
     expect(existsSync(managedReceipt)).toBe(false);
-    expect(readFileSync(hookReceipt, "utf8")).toContain("cfg\n");
+    const gitVersion = /git version (\d+)\.(\d+)/u.exec(f.git(f.canonical, "--version"));
+    const supportsConfigHooks =
+      gitVersion !== null &&
+      (Number(gitVersion[1]) > 2 || (Number(gitVersion[1]) === 2 && Number(gitVersion[2]) >= 54));
+    if (supportsConfigHooks) {
+      expect(readFileSync(hookReceipt, "utf8")).toContain("cfg\n");
+    }
 
     f.git(f.canonical, "config", "--remove-section", "hook.setup");
     writeFileSync(f.env.OPENCLAW_CONFIG_PATH!, "{ invalid json\n");

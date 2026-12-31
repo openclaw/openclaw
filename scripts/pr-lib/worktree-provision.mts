@@ -225,18 +225,28 @@ async function needsNativeGit(
   ) {
     return true;
   }
+  const rawHooksOut = requireGitCommandOutput("git rev-parse --git-path hooks", hooksResult);
   const hooksPath = normalizeGitPathForFilesystem(
-    requireGitCommandOutput("git rev-parse --git-path hooks", hooksResult).replace(/\r?\n$/u, ""),
+    process.platform === "win32"
+      ? rawHooksOut.replace(/\r?\n$/u, "")
+      : rawHooksOut.replace(/\n$/u, ""),
   );
   if (await hasExecutableCheckoutHook(hooksPath)) {
     return true;
   }
-  if (
-    configuredHooksPath &&
-    !path.isAbsolute(configuredHooksPath) &&
-    !configuredHooksPath.startsWith("~")
-  ) {
-    const destHooksPath = path.resolve(destination, configuredHooksPath);
+  if (configuredHooksPath) {
+    const isAbsoluteOrHome =
+      path.isAbsolute(configuredHooksPath) || configuredHooksPath.startsWith("~");
+    if (!isAbsoluteOrHome) {
+      const rawSegments = configuredHooksPath.split(/[\\/]/u).filter(Boolean);
+      const firstParent = rawSegments.indexOf("..");
+      if (firstParent > 0 && rawSegments.slice(0, firstParent).some((seg) => seg !== ".")) {
+        return true;
+      }
+    }
+    const destHooksPath = isAbsoluteOrHome
+      ? hooksPath
+      : path.resolve(destination, configuredHooksPath);
     const relToDest = path.relative(destination, destHooksPath);
     const outsideDestination =
       relToDest === ".." || relToDest.startsWith(`..${path.sep}`) || path.isAbsolute(relToDest);
@@ -244,7 +254,7 @@ async function needsNativeGit(
       if (await seedTreeHasCheckoutHook(git, seed, relToDest)) {
         return true;
       }
-    } else if (await hasExecutableCheckoutHook(destHooksPath)) {
+    } else if (!isAbsoluteOrHome && (await hasExecutableCheckoutHook(destHooksPath))) {
       return true;
     }
   }
