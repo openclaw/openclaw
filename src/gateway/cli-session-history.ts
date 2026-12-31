@@ -356,16 +356,15 @@ export async function prepareCliSessionHistoryReader(
       const currentSource = await resolveClaudeCliHistorySource(native);
       await assertCurrent();
       index.finish(coverage.covered);
-      if (
-        activeSource &&
-        revision?.database &&
-        currentSource?.[1] === source[1] &&
+      const readSource =
         index instanceof CliSessionHistoryIndex
-      ) {
+          ? keyForWindow({ index, displaySource, readWindow })
+          : createTranscriptDisplaySource([JSON.stringify([key, displaySource])]);
+      if (activeSource && revision?.database && currentSource?.[1] === source[1]) {
         cached = {
           database: revision?.database,
           key,
-          readSource: keyForWindow({ index, displaySource, readWindow }),
+          readSource,
           index,
           readWindow,
           displaySource,
@@ -381,7 +380,7 @@ export async function prepareCliSessionHistoryReader(
       } else {
         cached = {
           key,
-          readSource: createTranscriptDisplaySource([JSON.stringify([key, displaySource])]),
+          readSource,
           index,
           readWindow,
           displaySource,
@@ -409,12 +408,7 @@ export async function prepareCliSessionHistoryReader(
     let count = index.count;
     let readSource = cached.readSource;
     const retained = expected?.anchor?.seq;
-    if (
-      cached.database &&
-      index instanceof CliSessionHistoryIndex &&
-      retained !== undefined &&
-      retained < count
-    ) {
+    if (index instanceof CliSessionHistoryIndex && retained !== undefined && retained < count) {
       count = retained;
       if (cached.prefixKey?.count !== count) {
         cached.prefixKey = { count, key: keyForWindow({ ...cached, index }, count) };

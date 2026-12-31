@@ -430,20 +430,32 @@ it("builds the CLI history index once per change to its own transcript, even for
   });
 });
 
-const modes = ["append", "late", "rewrite", "evict", "silent tail"];
+const modes = ["append", "late", "rewrite", "evict", "silent tail", "native only", "archive"];
 it.each(modes)("reads each original indexed CLI turn once (%s)", async (mode) => {
   await withPagingHistory("cli-knowledge", async (fixture) => {
     using builds = vi.spyOn(CliSessionHistoryIndex.prototype, "finish");
     const { scope, entry, readers, filePath } = fixture;
     const key = scope.sessionKey;
     const count = mode === "silent tail" ? 8 : 7;
-    await fixture.setEvents([
+    const canonical = [
       local("first", null, "First", 1, "user"),
       local("second", "first", "Second", 2, "user"),
       ...(mode === "silent tail" ? [local("silent", "second", "NO_REPLY", 8, "assistant")] : []),
-    ]);
-    const imported = (n: number) => native(`row-${n}`, `Row ${n}`, n, "user");
-    await fs.writeFile(filePath, [3, 4, 5, 6, 7].map(imported).join("\n"));
+    ];
+    await fixture.setEvents(mode === "native only" || mode === "archive" ? [] : canonical);
+    if (mode === "archive") {
+      const file = path.join(fixture.state.sessionsDir(), `${scope.sessionId}.jsonl`);
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(
+        file,
+        [fixture.header, ...canonical].map((row) => JSON.stringify(row)).join("\n") + "\n",
+      );
+      expect(archiveSessionTranscriptPaths({ paths: [file], reason: "reset" })).toHaveLength(1);
+    }
+    const imported = (n: number) =>
+      native(`row-${n}`, n === 1 ? "First" : n === 2 ? "Second" : `Row ${n}`, n, "user");
+    const imports = mode === "native only" ? [1, 2, 3, 4, 5, 6, 7] : [3, 4, 5, 6, 7];
+    await fs.writeFile(filePath, imports.map(imported).join("\n"));
     const { work, read } = scribeHistory(key, count, async ({ params }) => {
       const { cursor, limit, offset } = params as {
         cursor?: string;
@@ -475,7 +487,10 @@ it.each(modes)("reads each original indexed CLI turn once (%s)", async (mode) =>
     for (const [pageIndex, offset] of offsets.entries()) {
       const end = turns.length - pageIndex * size;
       const page = turns.slice(Math.max(0, end - size), end);
-      if ((offset > 0 && mode === "append") || (offset === 4 && mode === "late")) {
+      if (
+        (offset > 0 && ["append", "native only", "archive"].includes(mode)) ||
+        (offset === 4 && mode === "late")
+      ) {
         await fs.appendFile(filePath, `\n${imported(7 + offset / size)}`);
       }
       if (pageIndex === 1 && mode === "silent tail") {
