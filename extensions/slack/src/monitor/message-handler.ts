@@ -53,6 +53,78 @@ type QueuedSlackMessageOptions = Parameters<SlackMessageHandler>[1] & {
 
 const RETRYABLE_FLUSH_MAX_ATTEMPTS = 3;
 
+function isWithdrawnIngress(signal: AbortSignal | undefined): boolean {
+  return (
+    signal?.aborted === true &&
+    signal.reason instanceof Error &&
+    signal.reason.message === "ingress-superseded"
+  );
+}
+
+function createSlackBatchLifecycle(inputs: Parameters<typeof fanInChannelIngressLifecycles>[0]) {
+  const sources = inputs.filter((source) => source !== undefined);
+  if (sources.length < 2) {
+    return fanInChannelIngressLifecycles(inputs).lifecycle;
+  }
+  const controller = new AbortController();
+  let queued = false;
+  const abort = () => {
+    const aborted = sources.filter((source) => source.abortSignal.aborted);
+    if (
+      aborted.length > 0 &&
+      (!queued ||
+        aborted.some((source) => !isWithdrawnIngress(source.abortSignal)) ||
+        aborted.length === sources.length)
+    ) {
+      controller.abort(aborted[0]!.abortSignal.reason);
+    }
+  };
+  for (const source of sources) {
+    source.abortSignal.addEventListener("abort", abort, { once: true });
+  }
+  abort();
+  const batch = fanInChannelIngressLifecycles(
+    sources.map((source) => ({
+      ...source,
+      onAdopted: () =>
+        isWithdrawnIngress(source.abortSignal)
+          ? source.onCancelled
+            ? source.onCancelled()
+            : source.onAbandoned()
+          : source.onAdopted(),
+    })),
+  ).lifecycle!;
+  const settle = async (run: () => void | Promise<void>) => {
+    try {
+      await run();
+    } finally {
+      for (const source of sources) {
+        source.abortSignal.removeEventListener("abort", abort);
+      }
+    }
+  };
+  return {
+    ...batch,
+    abortSignal: controller.signal,
+    onDeferred: () => {
+      batch.onDeferred();
+      queued = true;
+    },
+    onAdopted: () => settle(() => batch.onAdopted()),
+    onAbandoned: () => settle(() => batch.onAbandoned()),
+    ...(batch.onCancelled ? { onCancelled: () => settle(() => batch.onCancelled!()) } : {}),
+    ...(batch.onFailed
+      ? { onFailed: (error: unknown) => settle(() => batch.onFailed!(error)) }
+      : {}),
+    ...(batch.onDropped
+      ? {
+          onDropped: (reason: Parameters<NonNullable<typeof batch.onDropped>>[0]) =>
+            settle(() => batch.onDropped!(reason)),
+        }
+      : {}),
+  };
+}
+
 function shouldDebounceSlackMessage(message: SlackMessageEvent, cfg: SlackMonitorContext["cfg"]) {
   const text = message.text ?? "";
   const textForCommandDetection = stripSlackMentionsForCommandDetection(text);
@@ -104,13 +176,19 @@ export function createSlackMessageHandler(params: {
       !entry.opts.eventScope &&
       entry.opts.source !== "block_action" &&
       shouldDebounceSlackMessage(entry.message, ctx.cfg),
-    onFlush: (entries, createFlush) =>
-      createFlush({
+    onFlush: (entries, createFlush) => {
+      const batch =
+        entries.length > 1
+          ? createSlackBatchLifecycle(entries.map((entry) => entry.buffered?.lifecycle))
+          : undefined;
+      return createFlush({
         lifecycle: {
           abortSignal: AbortSignal.any(
             [
               params.abortSignal,
-              ...entries.map((entry) => entry.opts.turnAdoptionLifecycle?.abortSignal),
+              ...(batch
+                ? [batch.abortSignal]
+                : entries.map((entry) => entry.opts.turnAdoptionLifecycle?.abortSignal)),
             ].filter((signal) => signal !== undefined),
           ),
         },
@@ -232,11 +310,13 @@ export function createSlackMessageHandler(params: {
               const parts =
                 surviving.length === 1
                   ? undefined
-                  : surviving.map(({ message }) => ({
-                      text: resolveSlackMessageText(message, {
+                  : surviving.map((entry) => ({
+                      text: resolveSlackMessageText(entry.message, {
                         preserveMessageTextWhitespace: true,
                       }),
-                      attachments: message.attachments,
+                      attachments: entry.message.attachments,
+                      isWithdrawn: () =>
+                        isWithdrawnIngress(entry.opts.turnAdoptionLifecycle?.abortSignal),
                     }));
               const combinedMentioned = surviving.some((entry) => Boolean(entry.opts.wasMentioned));
               const syntheticMessage = {
@@ -263,11 +343,6 @@ export function createSlackMessageHandler(params: {
                 turnAdoptionLifecycle: lastLifecycle,
                 ...lastOpts
               } = last.opts;
-              const batch =
-                entries.length > 1
-                  ? fanInChannelIngressLifecycles(entries.map((entry) => entry.buffered?.lifecycle))
-                      .lifecycle
-                  : undefined;
               const turnAdoptionLifecycle = batch ?? lastLifecycle;
               let visibleDrop = false;
               let settlementHandedOff = false;
@@ -328,6 +403,7 @@ export function createSlackMessageHandler(params: {
                 prepared.turnAdoptionLifecycle = {
                   ...turnAdoptionLifecycle,
                   admission: "exclusive",
+                  queuedMessage: prepared.queuedMessage,
                   abortSignal: turnAdoptionLifecycle?.abortSignal ?? admissionLifecycle.abortSignal,
                   onAdopted: async () => {
                     settlementHandedOff = true;
@@ -421,7 +497,8 @@ export function createSlackMessageHandler(params: {
             throw error;
           }
         },
-      }),
+      });
+    },
     onError: (err) => {
       ctx.runtime.error?.(`slack inbound debounce flush failed: ${formatErrorMessage(err)}`);
     },
