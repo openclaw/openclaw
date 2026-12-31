@@ -22,6 +22,7 @@ import {
 } from "../reply-payload.js";
 import type { GetReplyOptions, ReplyPayload } from "../types.js";
 import { settleReplyPendingFinalDelivery } from "./dispatch-from-config.pending-final.js";
+import type { DispatchProcessedNote } from "./dispatch-processed-outcome.js";
 import { registerDispatcher } from "./dispatcher-registry.js";
 import { normalizeReplyPayloadOutcome, type NormalizeReplyOutcome } from "./normalize-reply.js";
 import {
@@ -79,7 +80,10 @@ function getHumanDelayMax(config: HumanDelayConfig | undefined): number {
   return range ? Math.max(range.min, range.max) : 0;
 }
 
-type ReplyDispatchFailure = { partialDelivery: boolean; needsNotice: boolean };
+type ReplyDispatchFailure = {
+  errorType: NonNullable<DispatchProcessedNote["errorType"]>;
+  needsNotice: boolean;
+};
 
 type ReplyDispatchDeliveryOutcomeTracker = {
   promise: Promise<ReplyDispatchDeliveryOutcome>;
@@ -137,6 +141,7 @@ export function captureReplyDispatchDeliveryOutcome(payload: ReplyPayload): {
   hasPendingDelivery: () => boolean;
   needsFailureNotice: () => boolean;
   wasPartiallyDelivered: () => boolean;
+  getFailureType: () => DispatchProcessedNote["errorType"];
   getDeliveredPayload: () => ReplyPayload | undefined;
   getAttemptedPayload: () => ReplyPayload | undefined;
 } {
@@ -154,7 +159,8 @@ export function captureReplyDispatchDeliveryOutcome(payload: ReplyPayload): {
     isTracked: () => tracker.tracked,
     hasPendingDelivery: () => tracker.pending,
     needsFailureNotice: () => tracker.failure?.needsNotice === true,
-    wasPartiallyDelivered: () => tracker.failure?.partialDelivery === true,
+    wasPartiallyDelivered: () => tracker.failure?.errorType === "CHANNEL_PARTIAL_DELIVERY",
+    getFailureType: () => tracker.failure?.errorType,
     getDeliveredPayload: () => tracker.deliveredPayload,
     getAttemptedPayload: () => tracker.attemptedPayload,
   };
@@ -360,14 +366,18 @@ export function createReplyDispatcher(
           ? resolveReplyDispatchErrorOutcome(error)
           : "failed-before-deliver";
       const partialDelivery = isChannelPartialDeliveryError(error);
+      const fullyDelivered = deliveredInFull || (isRecord(error) && error.deliveredInFull === true);
       failure = {
-        partialDelivery,
+        errorType: fullyDelivered
+          ? "REPLY_SETTLEMENT_FAILED"
+          : partialDelivery
+            ? "CHANNEL_PARTIAL_DELIVERY"
+            : "CHANNEL_DELIVERY_FAILED",
         needsNotice:
           info.kind === "final" &&
           outcome === "failed-deliver" &&
           !options.handlesFinalDeliveryFailure &&
-          !deliveredInFull &&
-          !(isRecord(error) && error.deliveredInFull === true) &&
+          !fullyDelivered &&
           (partialDelivery || !queueHeld),
       };
       if (retryableNoSend) {

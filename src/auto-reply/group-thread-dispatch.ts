@@ -63,11 +63,19 @@ import { buildChannelSourceTurnId, setChannelSourceTurnId } from "./reply/source
 import { withReplySystemEventContext } from "./reply/system-event-session-key.js";
 import type { FinalizedMsgContext } from "./templating.js";
 
-type ParticipantDelivery = { errorType?: "CHANNEL_PARTIAL_DELIVERY" | "CHANNEL_DELIVERY_FAILED" };
+type ReportDeliveryFailure = (errorType: NonNullable<DispatchProcessedNote["errorType"]>) => void;
+
+function deliveryFailurePriority(errorType: DispatchProcessedNote["errorType"]): number {
+  return errorType === "CHANNEL_PARTIAL_DELIVERY"
+    ? 2
+    : errorType === "CHANNEL_DELIVERY_FAILED"
+      ? 1
+      : 0;
+}
 
 function participantDispatcher(
   parent: ReplyDispatcher,
-  delivery?: ParticipantDelivery,
+  onDeliveryFailure?: ReportDeliveryFailure,
 ): ReplyDispatcher {
   const queued = { tool: 0, block: 0, final: 0 };
   const counts = mapReplyDispatchCounts(queued, createReplyDispatchSettledCounts);
@@ -88,12 +96,8 @@ function participantDispatcher(
     }
     const settle = (result: Awaited<typeof outcome.promise>, tracked = false) => {
       counts[kind][REPLY_DISPATCH_OUTCOME_COUNTS[result]]++;
-      if (delivery && (result === "failed-before-deliver" || result === "failed-deliver")) {
-        if (outcome.wasPartiallyDelivered()) {
-          delivery.errorType = "CHANNEL_PARTIAL_DELIVERY";
-        } else {
-          delivery.errorType ??= "CHANNEL_DELIVERY_FAILED";
-        }
+      if (result === "failed-before-deliver" || result === "failed-deliver") {
+        onDeliveryFailure?.(outcome.getFailureType() ?? "CHANNEL_DELIVERY_FAILED");
       }
       const delivered = tracked ? (outcome.getDeliveredPayload() ?? payload) : payload;
       if (kind !== "tool" && result === "delivered" && isReplyPayloadTerminalContent(delivered)) {
@@ -134,7 +138,7 @@ function participantDispatcher(
 function prepareParticipant(
   params: DispatchFromConfigParams,
   sessionKey: string,
-  delivery?: ParticipantDelivery,
+  onDeliveryFailure?: ReportDeliveryFailure,
 ): DispatchFromConfigParams {
   const turn = getGroupThreadTurn();
   if (!turn) {
@@ -190,7 +194,7 @@ function prepareParticipant(
   return {
     ...params,
     ctx,
-    dispatcher: participantDispatcher(params.dispatcher, delivery),
+    dispatcher: participantDispatcher(params.dispatcher, onDeliveryFailure),
     replyOptions: withReplySystemEventContext(
       clearReplySourceInput({
         ...original,
@@ -298,7 +302,14 @@ export async function dispatchGroupThread(
         let sessionKey: string | undefined;
         const sink: DispatchProcessedOutcomeSink = {};
         const recordFailure = (note?: DispatchProcessedNote) => {
-          participantFailure ??= {
+          if (
+            participantFailure &&
+            deliveryFailurePriority(note?.errorType) <=
+              deliveryFailurePriority(participantFailure.errorType)
+          ) {
+            return;
+          }
+          participantFailure = {
             ...(note?.outcome === "error" ? note : {}),
             outcome: "error",
             agentId: turn.agentId,
@@ -344,8 +355,9 @@ export async function dispatchGroupThread(
               threadId: ctx.MessageThreadId?.toString(),
             }).sessionKey;
           }
-          const delivery: ParticipantDelivery = {};
-          const child = prepareParticipant(params, sessionKey, delivery);
+          const child = prepareParticipant(params, sessionKey, (errorType) =>
+            recordFailure({ outcome: "error", errorType }),
+          );
           const { result, processedOutcome } = await withDispatchProcessedOutcomeSink(
             () => withReplyDispatcher({ dispatcher: child.dispatcher, run: () => dispatch(child) }),
             sink,
@@ -354,9 +366,7 @@ export async function dispatchGroupThread(
           const participantOutcome: DispatchProcessedNote = processedOutcome ?? {
             outcome: runFailed ? "error" : "completed",
           };
-          if (delivery.errorType) {
-            recordFailure({ outcome: "error", errorType: delivery.errorType });
-          } else if (participantOutcome.outcome === "error" || runFailed) {
+          if (participantOutcome.outcome === "error" || runFailed) {
             recordFailure(participantOutcome);
           }
           if (lastOutcome?.outcome !== "completed") {
@@ -433,6 +443,8 @@ export async function dispatchGroupThread(
     (outcome === "failed" ? { outcome: "error" as const } : lastOutcome);
   if (processed) {
     noteDispatchProcessedOutcome(processed);
+  } else if (run.turnsStarted === 0) {
+    noteDispatchProcessedOutcome({ outcome: "skipped" });
   }
   return result;
 }

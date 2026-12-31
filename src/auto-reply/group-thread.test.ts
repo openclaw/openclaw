@@ -7,7 +7,12 @@ import {
   createAgentRunRestartAbortError,
 } from "../agents/run-termination.js";
 import * as outcome from "../channels/turn/agent-run-terminal-outcome.js";
+import { dispatchAssembledChannelTurn } from "../channels/turn/lifecycle.js";
 import { createChannelPartialDeliveryError } from "../channels/turn/partial-delivery-error.js";
+import {
+  createCtx,
+  expectDispatched,
+} from "../channels/turn/run-channel-turn.delivery.test-helpers.js";
 import type { OpenClawConfig as Config } from "../config/types.openclaw.js";
 import {
   onInternalDiagnosticEvent,
@@ -29,6 +34,7 @@ import type {
 import {
   withDispatchProcessedOutcomeSink,
   noteDispatchProcessedOutcome,
+  readDispatchProcessedOutcome,
 } from "./reply/dispatch-processed-outcome.js";
 import { createReplyDispatcher } from "./reply/reply-dispatcher.js";
 import type {
@@ -449,15 +455,22 @@ describe("agent group thread dispatch", () => {
     const abortSignal = controller.signal;
     const lifecycle = { abortSignal, onAdopted: async () => {} };
     const participantSignals: (AbortSignal | undefined)[] = [];
-    const run = await completed({
-      cfg,
-      replyOptions: source === "ordinary" ? { abortSignal } : { turnAdoptionLifecycle: lifecycle },
-      reply: ({ replyOptions }) => {
-        participantSignals.push(replyOptions?.abortSignal);
-        controller.abort();
-        return ["This turn completed."];
-      },
-    });
+    const { result: run, processedOutcome } = await withDispatchProcessedOutcomeSink(() =>
+      completed({
+        cfg,
+        replyOptions:
+          source === "ordinary" ? { abortSignal } : { turnAdoptionLifecycle: lifecycle },
+        reply: ({ replyOptions }) => {
+          participantSignals.push(replyOptions?.abortSignal);
+          controller.abort();
+          return ["This turn completed."];
+        },
+      }),
+    );
+    expect(run.delivered.map(({ text }) => text)).toEqual(
+      beforeStart ? [] : ["This turn completed."],
+    );
+    expect(processedOutcome?.outcome).toBe(beforeStart ? "skipped" : "completed");
     expect(run.turns).toHaveLength(beforeStart ? 0 : 1);
     expect(participantSignals.every((signal) => signal?.aborted)).toBe(true);
   });
@@ -488,12 +501,21 @@ describe("agent group thread dispatch", () => {
 
   it("shares an in-flight root budget across equivalent thread ids, while isolating accounts and other threads", async () => {
     const first = await held({ context: { AccountId: "work", MessageThreadId: 7 } }, async () => {
-      const duplicate = dispatch({ context: { AccountId: "work", MessageThreadId: "7" } });
+      const duplicate = withDispatchProcessedOutcomeSink(() =>
+        completed({ context: { AccountId: "work", MessageThreadId: "7" } }),
+      );
       const otherAccount = dispatch({ context: { AccountId: "personal", MessageThreadId: 7 } });
       const otherThread = dispatch({ context: { AccountId: "work", MessageThreadId: 8 } });
-      await Promise.all([duplicate.done, otherAccount.done, otherThread.done]);
-      expect(duplicate.turns).toHaveLength(0);
-      expect(duplicate.delivered).toHaveLength(0);
+      const [{ result, processedOutcome }] = await Promise.all([
+        duplicate,
+        otherAccount.done,
+        otherThread.done,
+      ]);
+      expect(result.turns).toHaveLength(0);
+      expect(result.delivered).toHaveLength(0);
+      expect(processedOutcome?.outcome).toBe("skipped");
+      expect(otherAccount.delivered).toHaveLength(2);
+      expect(otherThread.delivered).toHaveLength(2);
       expect(otherAccount.turns).toHaveLength(2);
       expect(otherThread.turns).toHaveLength(2);
     });
@@ -582,6 +604,67 @@ describe("agent group thread dispatch", () => {
       });
     },
   );
+
+  it.each([
+    [["sent"], ["ok"], "alice", "REPLY_SETTLEMENT_FAILED"],
+    [["sent"], ["failed"], "bob", "CHANNEL_DELIVERY_FAILED"],
+    [["failed"], ["sent"], "alice", "CHANNEL_DELIVERY_FAILED"],
+    [["sent", "failed"], ["ok"], "alice", "CHANNEL_DELIVERY_FAILED"],
+    [["failed", "sent"], ["ok"], "alice", "CHANNEL_DELIVERY_FAILED"],
+    [["sent"], ["partial"], "bob", "CHANNEL_PARTIAL_DELIVERY"],
+  ] as const)("classifies settled group sends %j / %j", async (alice, bob, agentId, errorType) => {
+    const cfg = config();
+    cfg.broadcast = { ...cfg.broadcast, strategy: "sequential" };
+    let processed: ReturnType<typeof readDispatchProcessedOutcome>;
+    const sent: string[] = [];
+    const observerError = new Error("could not record a sent reply");
+    const turn = await dispatchAssembledChannelTurn({
+      cfg,
+      agentId: "routed",
+      channel: "telegram",
+      routeSessionKey: routedSession,
+      storePath: "unused",
+      ctxPayload: createCtx({ SessionKey: routedSession }),
+      recordInboundSession: async () => {},
+      dispatchReplyWithBufferedBlockDispatcher: async ({ dispatcherOptions }) => {
+        const result = await dispatch({
+          cfg,
+          deliver: dispatcherOptions.deliver,
+          reply: ({ ctx }) => [...(ctx.AgentId === "alice" ? alice : bob)],
+        }).done;
+        processed = readDispatchProcessedOutcome();
+        return result;
+      },
+      delivery: {
+        deliver: async ({ text }) => {
+          if (text === "failed") {
+            throw new Error("adapter failed");
+          }
+          if (text === "partial") {
+            throw createChannelPartialDeliveryError(new Error("second part failed"), {
+              visibleReplySent: true,
+            });
+          }
+          sent.push(expectDefined(text, "expected outbound text"));
+          return { visibleReplySent: true };
+        },
+        onDelivered: async ({ text }) => {
+          if (text === "sent") {
+            throw observerError;
+          }
+        },
+      },
+    });
+    expectDispatched(turn);
+    expect(observerError).toMatchObject({ deliveredInFull: true });
+    const replies = [...alice, ...bob];
+    expect(sent).toEqual(replies.filter((text) => text === "sent" || text === "ok"));
+    expect(turn.dispatchResult.settledReceipt?.counts.final).toMatchObject({
+      failedAfterSend: replies.filter((text) => text !== "ok").length,
+      delivered: replies.filter((text) => text === "ok").length,
+    });
+    expect(processed).toEqual({ outcome: "error", agentId, errorType });
+  });
 
   it.each(["alice", "bob"])("keeps an unreported completion when %s skips", async (skipped) => {
     const cfg = config();
