@@ -39,10 +39,13 @@ import type { WorkspaceSkillLifecycle } from "./workspace-types.js";
 async function withSkillInstallPolicySource<T>(
   skill: Skill,
   access: AgentWorkspaceAccess | undefined,
-  inspect: (sourceDir: string) => Promise<T>,
+  inspect: (sourceDir: string, sourcePathKind: "file" | "directory") => Promise<T>,
 ): Promise<T> {
   if (!access || resolveSkillFileHost(skill) === "gateway") {
-    return await inspect(path.resolve(skill.baseDir));
+    return await inspect(
+      path.resolve(skill.baseDir || skill.filePath),
+      skill.baseDir ? "directory" : "file",
+    );
   }
   if (!access.skillResources) {
     throw new WorkspaceAccessUnavailableError("Remote skill policy source is unavailable");
@@ -62,7 +65,7 @@ async function withSkillInstallPolicySource<T>(
     () => {},
   );
   try {
-    return await inspect(source.snapshot.resolvedSkills![0]!.baseDir);
+    return await inspect(source.snapshot.resolvedSkills![0]!.baseDir, "directory");
   } finally {
     await source.cleanup();
   }
@@ -473,7 +476,7 @@ export async function installSkill(params: SkillInstallRequest): Promise<SkillIn
     mutable: !trusted,
     network: false,
   };
-  const scanResult = await withSkillInstallPolicySource(entry.skill, access, (sourceDir) =>
+  const scanResult = await withSkillInstallPolicySource(entry.skill, access, (sourceDir, kind) =>
     evaluateSkillInstallPolicy({
       config: params.config,
       installId: params.installId,
@@ -490,6 +493,7 @@ export async function installSkill(params: SkillInstallRequest): Promise<SkillIn
       requestedSpecifier: `${params.skillName}:${params.installId}`,
       skillName: params.skillName,
       sourceDir,
+      sourcePathKind: kind,
     }),
   );
   if (!trusted && (managed || extra || !scanResult?.blocked)) {

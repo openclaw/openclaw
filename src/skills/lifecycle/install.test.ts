@@ -296,6 +296,32 @@ describe("installSkill before_install hooks", () => {
     },
   );
 
+  it("scopes dependency policy hooks to a folderless instruction file", async () => {
+    await writeInstallableSkill(workspaceDir, "instructions-only");
+    const entry = loadTestWorkspaceSkillEntries(workspaceDir)[0]!;
+    vi.mocked(prepareWorkspaceSkills).mockResolvedValue([
+      {
+        ...entry,
+        skill: {
+          ...entry.skill,
+          baseDir: "",
+          readContent: await fs.readFile(entry.skill.filePath, "utf8"),
+        },
+      },
+    ]);
+    const hook = vi.fn(() => ({ block: true, blockReason: "Instruction recipe denied" }));
+    installHook(hook);
+
+    const result = await installTest("instructions-only");
+
+    expect(result).toMatchObject({ ok: false, message: "Instruction recipe denied" });
+    expect(hook).toHaveBeenCalledWith(
+      expect.objectContaining({ sourcePath: entry.skill.filePath, sourcePathKind: "file" }),
+      expect.anything(),
+    );
+    expect(runCommand).not.toHaveBeenCalled();
+  });
+
   it("installs the current host recipe for a hidden skill through the Gateway", async () => {
     const { skillsHandlers } = await import("../../gateway/server-methods/skills.js");
     vi.spyOn(os, "tmpdir").mockReturnValue(workspaceDir);
