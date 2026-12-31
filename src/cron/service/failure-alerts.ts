@@ -479,9 +479,9 @@ export function prepareDeclaredFailureAlert(
     Object.keys(declared).length === 1 &&
     prior?.mode === "announce" &&
     prior.channel &&
-    prior.channel !== "last" &&
     prior.to &&
-    prior.accountId
+    prior.accountId &&
+    resolveFailureAlertChannel(prior.channel, prior.to) !== "last"
   ) {
     return { delivery: { ...delivery, failureDestination: structuredClone(prior) } };
   }

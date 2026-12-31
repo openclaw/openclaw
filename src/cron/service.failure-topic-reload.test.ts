@@ -1236,6 +1236,24 @@ it.each([
     77,
   ],
   [
+    "a provider-prefixed last-channel recipient with a saved account and topic",
+    {
+      delivery: {
+        ...primary,
+        failureDestination: {
+          mode: "announce",
+          channel: "last",
+          to: "telegram:-1001111111111",
+          accountId: "previous-account",
+          threadId: 41,
+        },
+      },
+    },
+    { ...moved, failureDestination: { mode: "announce" } },
+    {},
+    { to: "telegram:-1001111111111", threadId: 41, accountId: "previous-account" },
+  ],
+  [
     "a topicless chat with a global topic",
     inherited,
     { mode: "announce", channel: "telegram", to: b },
@@ -1311,7 +1329,14 @@ it.each([
       const saved = expectDefined("job" in result ? result.job : undefined, "saved declaration");
       expect(await cron.add(replacement)).toMatchObject({ id: job.id, updated: false });
       expect.soft(resolveOriginDeliveryContext).not.toHaveBeenCalled();
-      const expectDirectAlert = async (to = b, threadId = expected) => {
+      const selected =
+        typeof expected === "object"
+          ? expected
+          : { to: b, threadId: expected, accountId: undefined };
+      const expectDirectAlert = async (
+        to: string = selected.to,
+        threadId: number | undefined = selected.threadId,
+      ) => {
         await cron.run(job.id, "force");
         expect(repair).not.toHaveBeenCalled();
         expect(send).toHaveBeenCalledTimes(1);
@@ -1320,7 +1345,7 @@ it.each([
           "telegram",
           to,
           threadId,
-          undefined,
+          selected.accountId,
         ]);
         send.mockClear();
       };
