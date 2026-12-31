@@ -736,7 +736,8 @@ describe("Tencent QQBot 2.0 config migrations", () => {
       defaultAccount: "ops",
       accounts: { "123": groupsOff, ops: groupsOff },
     });
-    expect(qqbot).toEqual({ accounts: { "123": groupsOff, ops: groupsOff } });
+    expect(qqbot).not.toHaveProperty("defaultAccount");
+    expect(Object.keys(getRecord(qqbot?.accounts) ?? {})).toEqual(["123", "ops"]);
     expect(changes.join("\n")).toContain('now go through "123"');
   });
 

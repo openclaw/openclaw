@@ -98,7 +98,7 @@ export function migrateDefaultAccount(qqbot: Record<string, unknown>, changes: s
     }
   }
   changes.push(
-    `Removed channels.qqbot.defaultAccount=${configuredDefaultAccount} because QQBot 2 has no such setting. Messages that don't say which bot to use now go through ${qqbot.appId ? "the main bot" : `"${Object.keys(accounts ?? {})[0]}"`}. To send one through "${selectedAccountId}", set its account to "${selectedAccountId}".`,
+    `Removed channels.qqbot.defaultAccount=${configuredDefaultAccount} because QQBot 2 has no such setting. Messages that don't say which bot to use now go through ${qqbot.appId ? "the main bot" : `"${Object.keys(accounts ?? {})[0]}"`}. To send one through "${selectedAccountId}", add --account ${selectedAccountId} to the command, or set delivery.accountId to "${selectedAccountId}" in an automation.`,
   );
 }
 
