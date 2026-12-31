@@ -83,7 +83,7 @@ openclaw gateway call node.list --params "{}"
 
 ## Multiple Gateways
 
-**Settings → Gateway** lists every paired Gateway. The checkmark marks the focused Gateway; the bolt control on another row keeps its operator session connected too. Only the focused Gateway gets the node session and device commands.
+**Settings → Gateway** shows the selected Gateway first, with its status and **Reconnect** below the address. Only this Gateway receives device commands. Under **Other Gateways**, tap a name to switch or choose **Keep connected** from its menu for an operator session.
 
 - Credentials, TLS trust, cached chats, and queued messages are stored per Gateway. Swipe a Gateway to **Forget** it and remove all of these.
 - The sidebar's top-right Gateway button opens **Add Gateway** or a quick picker. Drafts do not move between Gateways.

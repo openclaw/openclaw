@@ -326,7 +326,7 @@ fun ShellScreen(
                 onOpenDashboard = nav::openSessionDashboard,
                 onOpenGatewaySettings = { nav.openSettingsRoute(SettingsRoute.Gateway) },
                 onOpenProvidersModels = { nav.openDetailTab(Tab.ProvidersModels) },
-                allowDesktopHandoffPresentation =
+                chatUnobscured =
                   !commandOpen && pendingTrust == null && gatewayAddition == null &&
                     (permanentSidebar || (sidebarDrawerState.currentValue == DrawerValue.Closed && sidebarDrawerState.targetValue == DrawerValue.Closed)),
               )

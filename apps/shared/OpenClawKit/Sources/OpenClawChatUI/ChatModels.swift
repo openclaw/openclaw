@@ -806,6 +806,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
     var presentationHasLiveReview = false
     var presentationBlockIndex: Int?
     var presentationOwnsFooter = true
+    var isTransientNarration = false
     var presentationCompletedReply: Bool?
     var presentationRecordedToolResults: [OpenClawChatMessageContent] = []
     /// Saved text an older Gateway's stop repeated and this row leaves out.
@@ -1716,6 +1717,7 @@ public struct OpenClawChatEventPayload: Codable, Sendable {
     public let agentId: String?
     public let state: String?
     public let message: AnyCodable?
+    public var replace: Bool?
     public let errorMessage: String?
     /// With `state == "status"`: what the run is doing before it produces anything.
     public var phase: String?

@@ -5656,7 +5656,7 @@ class ChatComposerLayoutTest {
     withDeferredPickerAttachment(caption) { model, attachment, release ->
       val owner = model.captureChatShareOwner()
       val editor = composerEditor()
-      editor.assertTextEquals(caption)
+      editor.assertTextEquals(caption).assertIsNotFocused()
       composeRule.onNodeWithText(nativeString("Preparing attachments…")).assertIsDisplayed()
       composeRule.onNodeWithContentDescription("Send").assertIsDisplayed().assertIsNotEnabled()
       composeRule.runOnIdle {
@@ -5669,7 +5669,7 @@ class ChatComposerLayoutTest {
       }
       composeRule.onNodeWithText(attachment.fileName).assertIsDisplayed()
       composeRule.onNodeWithText(nativeString("Preparing attachments…")).assertDoesNotExist()
-      editor.assertTextEquals(caption)
+      editor.assertTextEquals(caption).assertIsFocused()
       composeRule.onNodeWithContentDescription("Send").assertIsDisplayed().assertIsEnabled()
       composeRule.runOnIdle {
         val request = requireNotNull(model.chatComposerState.beginSend(owner).request)
@@ -5694,7 +5694,7 @@ class ChatComposerLayoutTest {
       }
       composeRule.onNodeWithText(nativeString("Could not stage an attachment for sending.")).assertIsDisplayed()
       composeRule.onNodeWithText(attachment.fileName).assertDoesNotExist()
-      composerEditor().assertTextEquals(caption)
+      composerEditor().assertTextEquals(caption).assertIsNotFocused()
       composeRule.onNodeWithContentDescription("Send").assertIsDisplayed().assertIsEnabled()
     }
   }
@@ -6806,7 +6806,7 @@ class ChatComposerLayoutTest {
       )
     val entered = CompletableDeferred<Unit>()
     val release = CompletableDeferred<PendingAttachment>()
-    composerEditor().performTextReplacement(caption)
+    composeRule.runOnIdle { model.chatComposerState.textDrafts[owner] = caption }
     composeRule.onNodeWithContentDescription("Send").assertIsDisplayed().assertIsEnabled()
     try {
       composeRule.runOnIdle {
@@ -7691,7 +7691,7 @@ class ChatComposerLayoutTest {
                       onOpenDashboard = {},
                       onOpenGatewaySettings = {},
                       onOpenProvidersModels = onOpenProvidersModels,
-                      allowDesktopHandoffPresentation = true,
+                      chatUnobscured = true,
                       tabletopPanes = panes,
                       offlineNotice = notice,
                       features = features,
