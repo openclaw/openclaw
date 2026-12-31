@@ -26,6 +26,7 @@ export async function sendTranscriptEcho(params: {
   format?: string;
   logSuccess?: boolean;
   failureLogPrefix?: string;
+  preserveIdleDeadline?: boolean;
 }): Promise<void> {
   const { ctx, cfg, transcript } = params;
   const channel = ctx.Provider ?? ctx.Surface ?? "";
@@ -81,6 +82,9 @@ export async function sendTranscriptEcho(params: {
       accountId: ctx.AccountId ?? undefined,
       threadId: ctx.MessageThreadId ?? undefined,
       payloads: [{ text }],
+      ...(params.preserveIdleDeadline === false
+        ? {}
+        : { transcriptPreserveIdleDeadline: true as const }),
       bestEffort: !deliveryIntentId,
       durability: deliveryIntentId ? "required" : "best_effort",
       ...(deliveryIntentId

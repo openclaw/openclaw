@@ -29,6 +29,20 @@ import {
 import { telegramBotInfoForTest } from "./bot.create-telegram-bot.test-support.js";
 import { telegramPlugin } from "./channel.js";
 
+const { sendPreflightEcho } = vi.hoisted(() => ({
+  sendPreflightEcho: vi.fn(async () => undefined),
+}));
+vi.mock("openclaw/plugin-sdk/media-understanding-runtime", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("openclaw/plugin-sdk/media-understanding-runtime")>();
+  return {
+    ...actual,
+    createChannelPreflightAudio: (
+      params: Parameters<typeof actual.createChannelPreflightAudio>[0],
+    ) => ({ ...actual.createChannelPreflightAudio(params), send: sendPreflightEcho }),
+  };
+});
+
 const transcribe = harness.transcribeFirstAudio;
 
 let updateId = 7000;
@@ -39,6 +53,7 @@ beforeEach(() => {
   mkdirSync(storeDir);
   storePath = path.join(storeDir, "sessions.json");
   conversationRuntime.testing.resetSessionBindingAdaptersForTests();
+  sendPreflightEcho.mockReset().mockResolvedValue(undefined);
 });
 afterEach(() => {
   conversationRuntime.testing.resetSessionBindingAdaptersForTests();
@@ -533,6 +548,30 @@ it("preserves named-account DM topic voice echo routing without a group mention"
     '[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: "hello from a voice note"',
   );
 });
+
+it.each([
+  { transcript: "@Analyst hello from a voice note", admitted: true },
+  { transcript: "hello from a voice note", admitted: false },
+])(
+  "defers the group voice echo until the mention decision (admitted=$admitted)",
+  async ({ transcript, admitted }) => {
+    const cfg = audioConfig(broadcastConfig({ requireMention: true, allowFrom: ["42001"] }));
+    transcribe.mockResolvedValue(transcript);
+    const voice = voiceMessage();
+    await receive(await inputBot(cfg), voice);
+
+    expect(sendPreflightEcho).toHaveBeenCalledOnce();
+    expect(sendPreflightEcho.mock.calls[0]?.[0]).toMatchObject({
+      transcript,
+      accountId: "default",
+      originatingTo: "telegram:-10042001:topic:99",
+      messageThreadId: 99,
+      messageSid: String(voice.message_id),
+      preserveIdleDeadline: admitted,
+    });
+    expect(harness.replySpy).toHaveBeenCalledTimes(admitted ? 1 : 0);
+  },
+);
 
 it("inherits disabled group audio preflight when the topic leaves it unset", async () => {
   const cfg = config({

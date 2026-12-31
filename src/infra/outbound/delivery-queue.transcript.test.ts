@@ -90,6 +90,7 @@ describe("delivery-queue confirmed transcript recovery", () => {
     ["sent", false],
     ["sent", true],
     ["notice", false],
+    ["echo", false],
     ["reconciled", false],
     ["unresolved", false],
     ["rejected", false],
@@ -113,6 +114,7 @@ describe("delivery-queue confirmed transcript recovery", () => {
             to: "group:-100123",
             session: { agentId: "main", key: "agent:main:background-job" },
             transcriptDisplayOnly: state === "notice" ? true : undefined,
+            transcriptPreserveIdleDeadline: state === "echo" ? true : undefined,
             sessionGeneration:
               state === "stale-generation" || state === "other-generation"
                 ? chatRef({
@@ -235,6 +237,7 @@ describe("delivery-queue confirmed transcript recovery", () => {
         const projected =
           state === "sent" ||
           state === "notice" ||
+          state === "echo" ||
           state === "reconciled" ||
           state === "other-generation" ||
           state === "stale-generation";
@@ -255,6 +258,10 @@ describe("delivery-queue confirmed transcript recovery", () => {
               .map(readTranscriptEventMessage)
               .filter(Boolean)
           : [];
+        if (state === "echo") {
+          expect(entry?.lastInteractionAt).toBeUndefined();
+          expect(entry?.lastActivityAt).toEqual(expect.any(Number));
+        }
         expect(messages).toEqual(
           projected
             ? [

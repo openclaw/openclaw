@@ -73,6 +73,7 @@ export type QueuedDeliveryPayload = Pick<DeliveryQueueEntryState, "cronRunReceip
   sessionGeneration?: ChatRef;
   transcriptProvenance?: BackgroundSessionResultProvenance;
   transcriptDisplayOnly?: true;
+  transcriptPreserveIdleDeadline?: true;
   channel: string;
   to: string;
   accountId?: string;

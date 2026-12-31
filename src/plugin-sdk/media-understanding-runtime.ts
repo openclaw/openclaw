@@ -82,9 +82,11 @@ export function createChannelPreflightAudio<TAudio>(params: {
     async send(sendParams: {
       transcript: string;
       cfg: OpenClawConfig;
-      accountId: string;
+      accountId?: string;
       originatingTo: string;
-      messageThreadId?: string;
+      messageThreadId?: string | number;
+      messageSid?: string;
+      preserveIdleDeadline?: boolean;
     }): Promise<void> {
       const audio = sendParams.cfg.tools?.media?.audio;
       if (!audio?.echoTranscript) {
@@ -98,7 +100,9 @@ export function createChannelPreflightAudio<TAudio>(params: {
           OriginatingTo: sendParams.originatingTo,
           AccountId: sendParams.accountId,
           MessageThreadId: sendParams.messageThreadId,
+          MessageSid: sendParams.messageSid,
         },
+        preserveIdleDeadline: sendParams.preserveIdleDeadline,
         cfg: sendParams.cfg,
         transcript: sendParams.transcript,
         format: audio.echoFormat ?? DEFAULT_ECHO_TRANSCRIPT_FORMAT,

@@ -238,6 +238,8 @@ export type DeliverOutboundPayloadsCoreParams = OutboundChannelContext & {
   transcriptProvenance?: BackgroundSessionResultProvenance;
   /** @internal */
   transcriptDisplayOnly?: true;
+  /** @internal */
+  transcriptPreserveIdleDeadline?: true;
   onTranscriptDiagnostic?: (message: string) => void;
   assertTranscriptCurrent?: () => void;
 };

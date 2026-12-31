@@ -29,7 +29,10 @@ import {
   triggerInternalHook,
 } from "openclaw/plugin-sdk/hook-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
-import { formatAudioTranscriptForAgent } from "openclaw/plugin-sdk/media-understanding-runtime";
+import {
+  createChannelPreflightAudio,
+  formatAudioTranscriptForAgent,
+} from "openclaw/plugin-sdk/media-understanding-runtime";
 import type { MsgContext } from "openclaw/plugin-sdk/reply-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -75,6 +78,12 @@ type TelegramMentionFacts = NonNullable<
 const loadMediaUnderstandingRuntime = createLazyRuntimeModule(
   () => import("openclaw/plugin-sdk/media-runtime"),
 );
+
+const telegramPreflightAudio = createChannelPreflightAudio({
+  channel: "telegram",
+  isAudio: (media: TelegramMediaRef) =>
+    media.kind === "audio" || media.contentType?.startsWith("audio/") === true,
+});
 
 export async function resolveTelegramInboundBody(params: {
   nativeCommandNames?: ReadonlyMap<string, string>;
@@ -270,7 +279,7 @@ export async function resolveTelegramInboundBody(params: {
       };
       preflightTranscript = await transcribeFirstAudio({
         ctx: tempCtx,
-        cfg,
+        cfg: isGroup ? telegramPreflightAudio.suppress(cfg) : cfg,
         agentDir: undefined,
       });
     } catch (err) {
@@ -279,6 +288,20 @@ export async function resolveTelegramInboundBody(params: {
   }
   const audioTranscribedMediaIndex =
     preflightTranscript === undefined ? undefined : materializedAudioIndex;
+  const sendDeferredGroupEcho = async (preserveIdleDeadline: boolean) => {
+    if (!isGroup || !preflightTranscript) {
+      return;
+    }
+    await telegramPreflightAudio.send({
+      transcript: preflightTranscript,
+      cfg,
+      accountId,
+      originatingTo,
+      messageThreadId: replyThreadId,
+      messageSid: String(msg.message_id),
+      preserveIdleDeadline,
+    });
+  };
 
   if (!rawBody && preflightTranscript) {
     bodyText = formatAudioTranscriptForAgent(preflightTranscript);
@@ -337,6 +360,7 @@ export async function resolveTelegramInboundBody(params: {
       reason: "control command (unauthorized)",
       target: senderId ?? "unknown",
     });
+    await sendDeferredGroupEcho(false);
     return null;
   }
 
@@ -421,8 +445,11 @@ export async function resolveTelegramInboundBody(params: {
         "telegram: mention-skip message hook failed",
       );
     }
+    await sendDeferredGroupEcho(false);
     return null;
   }
+
+  await sendDeferredGroupEcho(true);
 
   return {
     originatingTo,
