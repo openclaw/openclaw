@@ -10,13 +10,14 @@ import { sendA2aChannelText } from "./outbound.js";
 import {
   a2aPeerScope,
   currentReceiptGeneration,
-  getTaskReceipt,
   issueTaskReadId,
-  prepareTaskSend,
+  settleTaskReceipt,
   startTaskReceipts,
   stopTaskReceipts,
 } from "./task-receipts.js";
 import type { A2aCoreConfig, A2aPeerConfig } from "./types.js";
+
+const receiptOf = (readId: string) => settleTaskReceipt("", readId, new AbortController().signal);
 
 function expectPermanentPreDispatchRejection(failure: unknown, message: RegExp | string) {
   expect(failure).toBeInstanceOf(PlatformMessageNotDispatchedError);
@@ -186,11 +187,10 @@ describe("A2A outbound channel delivery", () => {
     const readId = issueTaskReadId({
       peerScope,
       taskId: "shared",
-      owner: { agentId: "main", sessionId: "prior" },
       contextId: "ctx",
       generation: currentReceiptGeneration(),
     })!;
-    expect(getTaskReceipt(readId)).toBeDefined();
+    expect(await receiptOf(readId)).toBeDefined();
     fetchMock.mockImplementationOnce(async (_url, init) =>
       Response.json({
         jsonrpc: "2.0",
@@ -203,11 +203,10 @@ describe("A2A outbound channel delivery", () => {
       cfg: createA2aOutboundConfig(),
       to: "hermes",
       text: "hello",
-      sendId: prepareTaskSend({ agentId: "main", sessionId: "prior" }),
     });
     expect(sent.messageId).toBe("shared");
     expect(sent.readId).toBeUndefined();
-    expect(getTaskReceipt(readId)).toBeUndefined();
+    expect(await receiptOf(readId)).toBeUndefined();
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 
@@ -227,7 +226,6 @@ describe("A2A outbound channel delivery", () => {
       issueTaskReadId({
         peerScope,
         taskId,
-        owner: { agentId: "main", sessionId: "prior" },
         contextId: "ctx",
         generation: currentReceiptGeneration(),
       }),
@@ -243,8 +241,8 @@ describe("A2A outbound channel delivery", () => {
 
     await expect(send()).rejects.toThrow();
     expect(fetchMock).toHaveBeenCalledOnce();
-    expect(getTaskReceipt(reassigned!)).toBeUndefined();
-    expect(getTaskReceipt(untouched!)).toBeDefined();
+    expect(await receiptOf(reassigned!)).toBeUndefined();
+    expect(await receiptOf(untouched!)).toBeDefined();
   });
 
   it("reports a proxy's HTTP failure without waiting for its stalled page", async () => {

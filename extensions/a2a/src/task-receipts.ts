@@ -4,14 +4,14 @@ import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 
 type TaskOwner = { readonly agentId: string; readonly sessionId: string };
-type TaskSend = { readonly owner: TaskOwner; readonly createdAt: number };
 
 type TaskReceipt = {
-  peerScope: string;
-  taskId: string;
-  contextId: string;
-  owner: TaskOwner;
-  createdAt: number;
+  readonly peerScope: string;
+  readonly taskId: string;
+  readonly contextId: string;
+  readonly earlierOwners: readonly TaskOwner[];
+  readonly createdAt: number;
+  owner?: TaskOwner;
 };
 
 type UnsettledPeer = {
@@ -21,10 +21,10 @@ type UnsettledPeer = {
 };
 
 const receipts = new Map<string, TaskReceipt>();
-const preparedSends = new Map<string, TaskSend>();
-const activeSends = new Set<TaskSend>();
+const preparedSends = new Map<string, { readonly owner: TaskOwner; readonly createdAt: number }>();
 const unsettledPeers = new Map<string, UnsettledPeer>();
 const MAX_ENTRIES = 500;
+const MAX_PREPARED_SENDS = 5_000;
 const RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_PEER_ID_BYTES = 512;
 let generation: symbol | undefined;
@@ -47,18 +47,6 @@ function closeTask(peerScope: string, taskId: string): void {
   if (peer.closedTasks.size > MAX_ENTRIES) {
     peer.closedTasks.clear();
     peer.closed = true;
-  }
-}
-
-function dropOldest<T>(
-  entries: Map<string, T>,
-  drop: (id: string, entry: T) => void = (id) => entries.delete(id),
-): void {
-  for (const [id, entry] of entries) {
-    if (entries.size <= MAX_ENTRIES) {
-      break;
-    }
-    drop(id, entry);
   }
 }
 
@@ -86,14 +74,12 @@ export function a2aPeerScope(parts: {
 export function startTaskReceipts(): void {
   receipts.clear();
   preparedSends.clear();
-  activeSends.clear();
   generation = Symbol("a2a-task-receipts");
 }
 
 export function stopTaskReceipts(): void {
   receipts.clear();
   preparedSends.clear();
-  activeSends.clear();
   generation = undefined;
 }
 
@@ -107,9 +93,13 @@ function resolveTaskOwner({ agentId, sessionId }: SessionIdentity): TaskOwner | 
   return agentId && sessionId ? { agentId: normalizeAgentId(agentId), sessionId } : undefined;
 }
 
-export function isTaskOwner(owner: TaskOwner, session: SessionIdentity): boolean {
+export function isTaskOwner(owner: TaskOwner | undefined, session: SessionIdentity): boolean {
   const current = resolveTaskOwner(session);
-  return owner.sessionId === current?.sessionId && owner.agentId === current.agentId;
+  return (
+    owner !== undefined &&
+    owner.sessionId === current?.sessionId &&
+    owner.agentId === current.agentId
+  );
 }
 
 export function prepareTaskSend(session: SessionIdentity): string | undefined {
@@ -119,30 +109,40 @@ export function prepareTaskSend(session: SessionIdentity): string | undefined {
   }
   const sendId = randomUUID();
   preparedSends.set(sendId, { owner, createdAt: Date.now() });
-  dropOldest(preparedSends);
+  for (const oldest of preparedSends.keys()) {
+    if (preparedSends.size <= MAX_PREPARED_SENDS) {
+      break;
+    }
+    preparedSends.delete(oldest);
+  }
   return sendId;
 }
 
-export function startTaskSend(sendId: unknown): TaskSend | undefined {
+export function claimTaskReceipts(sendId: unknown, readIds: readonly string[]): void {
   const send = typeof sendId === "string" ? preparedSends.get(sendId) : undefined;
-  if (typeof sendId !== "string" || !send) {
-    return undefined;
+  if (typeof sendId === "string") {
+    preparedSends.delete(sendId);
   }
-  preparedSends.delete(sendId);
-  if (isExpired(send)) {
-    return undefined;
+  for (const readId of readIds) {
+    const receipt = receipts.get(readId);
+    if (!receipt || receipt.owner) {
+      continue;
+    }
+    if (
+      send &&
+      !isExpired(send) &&
+      receipt.earlierOwners.every((earlier) => isTaskOwner(earlier, send.owner))
+    ) {
+      receipt.owner = send.owner;
+    } else {
+      dropReceipt(readId, receipt);
+    }
   }
-  activeSends.add(send);
-  return send;
-}
-
-export function finishTaskSend(send: TaskSend | undefined): TaskOwner | undefined {
-  return send && activeSends.delete(send) ? send.owner : undefined;
 }
 
 export function endSessionTasks(sessionId: string): void {
   for (const [readId, receipt] of receipts) {
-    if (receipt.owner.sessionId === sessionId) {
+    if (receipt.owner?.sessionId === sessionId) {
       dropReceipt(readId, receipt);
     }
   }
@@ -151,14 +151,9 @@ export function endSessionTasks(sessionId: string): void {
       preparedSends.delete(sendId);
     }
   }
-  for (const send of activeSends) {
-    if (send.owner.sessionId === sessionId) {
-      activeSends.delete(send);
-    }
-  }
 }
 
-export function getTaskReceipt(readId: string): TaskReceipt | undefined {
+function getTaskReceipt(readId: string): TaskReceipt | undefined {
   const receipt = receipts.get(readId);
   return receipt && !isExpired(receipt) ? receipt : undefined;
 }
@@ -200,12 +195,8 @@ export function trackPeerReport(peerScope: string, report: Promise<void>): void 
   });
 }
 
-export function isSettledReceipt(readId: string, receipt: TaskReceipt | undefined): boolean {
-  return (
-    receipt !== undefined &&
-    getTaskReceipt(readId) === receipt &&
-    !unsettledPeers.has(receipt.peerScope)
-  );
+export function isSettledReceipt(readId: string, receipt: TaskReceipt): boolean {
+  return getTaskReceipt(readId) === receipt && !unsettledPeers.has(receipt.peerScope);
 }
 
 export async function settleTaskReceipt(
@@ -224,37 +215,36 @@ export function issueTaskReadId(input: {
   peerScope: string;
   taskId: string;
   contextId: string;
-  owner: TaskOwner | undefined;
   generation: symbol | undefined;
 }): string | undefined {
-  const { peerScope, taskId, contextId, owner } = input;
+  const { peerScope, taskId, contextId } = input;
   for (const [readId, receipt] of receipts) {
     if (isExpired(receipt)) {
       receipts.delete(readId);
     }
   }
-  const unsettled = unsettledPeers.get(peerScope);
-  const foreign = [...receipts.values()].some(
-    (receipt) =>
-      receipt.peerScope === peerScope &&
-      receipt.taskId === taskId &&
-      !(owner && isTaskOwner(receipt.owner, owner)),
+  const earlier = [...receipts.values()].filter(
+    (receipt) => receipt.peerScope === peerScope && receipt.taskId === taskId,
   );
-  if (!owner || foreign || unsettled?.closed || unsettled?.closedTasks.has(taskId)) {
+  const earlierOwners = earlier.flatMap(({ owner }) => owner ?? []);
+  const unsettled = unsettledPeers.get(peerScope);
+  const disputed =
+    earlierOwners.length < earlier.length ||
+    unsettled?.closed ||
+    unsettled?.closedTasks.has(taskId);
+  if (earlier.length > 0 || disputed) {
     revokeTaskReceipts(peerScope, taskId);
-    return undefined;
   }
-  if (!generation || input.generation !== generation) {
+  if (disputed || !generation || input.generation !== generation) {
     return undefined;
   }
   const readId = `read-${randomUUID()}`;
-  receipts.set(readId, {
-    peerScope,
-    taskId,
-    contextId,
-    owner,
-    createdAt: Date.now(),
-  });
-  dropOldest(receipts, dropReceipt);
+  receipts.set(readId, { peerScope, taskId, contextId, earlierOwners, createdAt: Date.now() });
+  for (const [oldest, receipt] of receipts) {
+    if (receipts.size <= MAX_ENTRIES) {
+      break;
+    }
+    dropReceipt(oldest, receipt);
+  }
   return readId;
 }

@@ -24,12 +24,8 @@ export const a2aMessageActions: ChannelMessageActionAdapter = {
   writeAuthorityActions: ["send"],
   supportsAction: ({ action }) => action === "read",
   prepareSendPayload: ({ ctx, payload }) => {
-    const readable =
-      !ctx.dryRun &&
-      Boolean(payload.text || payload.presentation) &&
-      !payload.mediaUrl &&
-      !payload.mediaUrls?.length;
-    const sendId = readable ? prepareTaskSend(ctx) : undefined;
+    const sendId =
+      !ctx.dryRun && (payload.text || payload.presentation) ? prepareTaskSend(ctx) : undefined;
     if (sendId) {
       return { ...payload, channelData: { ...payload.channelData, a2a: { sendId } } };
     }

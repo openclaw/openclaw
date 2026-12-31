@@ -14,6 +14,7 @@ import {
   endSessionTasks,
   issueTaskReadId,
   prepareTaskSend,
+  settleTaskReceipt,
   startTaskReceipts,
   stopTaskReceipts,
 } from "./task-receipts.js";
@@ -25,34 +26,42 @@ async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
   if (ctx.action !== "send") {
     return handleRead(ctx);
   }
-  const send = a2aChannelPlugin.message?.send;
-  if (!send?.text || !send.payload) {
-    throw new Error("A2A send adapters unavailable");
-  }
   const to = readStringParam(ctx.params, "to", { required: true });
   const text = readStringParam(ctx.params, "message", { required: true, trim: false });
   const payload = await a2aMessageActions.prepareSendPayload!({ ctx, to, payload: { text } });
-  const request = {
-    cfg: ctx.cfg,
-    accountId: ctx.accountId,
+  return jsonResult(await deliver(ctx, payload ?? { text }));
+}
+
+async function deliver(ctx: ChannelMessageActionContext, payload: ReplyPayload) {
+  const { cfg, accountId } = ctx;
+  const to = readStringParam(ctx.params, "to", { required: true });
+  const { messageId, ...sent } = await a2aChannelPlugin.message!.send!.text!({
+    cfg,
+    accountId,
     to,
-    text,
+    text: payload.text ?? "",
     sessionKey: ctx.sessionKey ?? undefined,
     assertDirectAdapterHandoff: ctx.assertDirectAdapterHandoff,
-  };
-  const result = payload ? await send.payload({ ...request, payload }) : await send.text(request);
-  const { meta } = result as { meta?: { taskId?: unknown; readId?: unknown } };
-  const taskId = meta?.taskId;
-  const readId = meta?.readId;
-  if (typeof taskId === "string" && typeof readId === "string") {
-    readIds.set(taskId, readId);
-  }
-  return jsonResult({
-    ok: true,
-    messageId: result.messageId,
-    readAvailable: readId !== undefined,
-    ...meta,
   });
+  const meta = "meta" in sent ? (sent.meta as { taskId?: string; readId?: string }) : {};
+  await a2aChannelPlugin.outbound!.afterDeliverPayload!({
+    cfg,
+    target: { channel: "a2a", to },
+    payload,
+    results: [{ channel: "a2a", messageId: messageId!, meta }],
+  });
+  const { readId, ...details } = meta;
+  const receipt = readId && (await settleTaskReceipt("", readId, new AbortController().signal));
+  if (details.taskId && readId && receipt) {
+    readIds.set(details.taskId, readId);
+  }
+  return {
+    ok: true,
+    messageId,
+    readAvailable: Boolean(receipt),
+    ...details,
+    ...(receipt ? { readId } : {}),
+  };
 }
 
 function requestBodyText(body: unknown): string {
@@ -383,22 +392,18 @@ describe("A2A task reads", () => {
     const text = "Synthetic task";
     const prepare = (payload: object, ctx = f.context) =>
       a2aMessageActions.prepareSendPayload!({ ctx, to: "alpha", payload: { text, ...payload } });
-    expect(await prepare({ mediaUrl: "file:///report.pdf" })).toBeUndefined();
     expect(await prepare({}, { ...f.context, dryRun: true })).toBeUndefined();
     const prepared = (await prepare({}))!;
-    const deliver = async (payload: object) => {
+    const readAvailable = async (payload: object) => {
       f.tasks.clear();
-      const result = await a2aChannelPlugin.message!.send!.payload!({
-        cfg: f.cfg,
-        to: "alpha",
-        text,
-        payload,
-      });
-      return (result as { meta?: { readId?: string } }).meta?.readId;
+      return (await deliver(f.context, payload)).readAvailable;
     };
-    expect(await deliver({ text, channelData: { a2a: { sendId: "guessed" } } })).toBeUndefined();
-    expect(await deliver(prepared)).toMatch(/^read-/);
-    expect(await deliver(prepared)).toBeUndefined();
+    expect(await readAvailable({ text })).toBe(false);
+    expect(await readAvailable({ text, channelData: { a2a: { sendId: "guessed" } } })).toBe(false);
+    expect(await readAvailable(prepared)).toBe(true);
+    expect(await readAvailable(prepared)).toBe(false);
+    const captioned = (await prepare({ mediaUrl: "file:///report.pdf" }))!;
+    expect(await readAvailable(captioned)).toBe(true);
   });
 
   it("keeps read IDs and prepared sends when 500 other sessions prepare sends that fail", async () => {
@@ -426,26 +431,20 @@ describe("A2A task reads", () => {
         to: "alpha",
         payload: { text: "Synthetic task" },
       }))!;
-    const deliver = async (payload: ReplyPayload) => {
+    const readAvailable = async (payload: ReplyPayload) => {
       f.tasks.clear();
-      const result = await a2aChannelPlugin.message!.send!.payload!({
-        cfg: f.cfg,
-        to: "alpha",
-        text: "Synthetic task",
-        payload,
-      });
-      return (result as { meta?: { readId?: string } }).meta?.readId;
+      return (await deliver(f.context, payload)).readAvailable;
     };
     const abandoned = await prepare();
-    for (let index = 0; index < 500; index += 1) {
-      await prepare();
+    for (let index = 0; index < 5_000; index += 1) {
+      prepareTaskSend({ agentId: "main", sessionId: "other" });
     }
     const latest = await prepare();
-    expect(await deliver(abandoned)).toBeUndefined();
-    expect(await deliver(latest)).toMatch(/^read-/);
+    expect(await readAvailable(abandoned)).toBe(false);
+    expect(await readAvailable(latest)).toBe(true);
     const late = await prepare();
     vi.spyOn(Date, "now").mockReturnValue(Date.now() + 24 * 60 * 60 * 1000);
-    expect(await deliver(late)).toBeUndefined();
+    expect(await readAvailable(late)).toBe(false);
   });
 
   it("keeps a presentation on the send, with and without a read ID", async () => {
@@ -586,17 +585,27 @@ describe("A2A task reads", () => {
     },
   );
 
-  it("leaves voice, media and unsupported fields to core's text fallback", async () => {
+  it("changes only the send ID of a payload that has nothing to say", () => {
     const f = fixture();
     const normalize = (payload: ReplyPayload) =>
       a2aChannelPlugin.outbound!.normalizePayload!({ payload, cfg: f.cfg });
-    const media = { mediaUrl: "file:///voice.ogg", text: "Listen" };
+    const voice = { mediaUrl: "file:///voice.ogg", text: "Listen", audioAsVoice: true };
     const channelData = { a2a: { sendId: "prepared" } };
-    expect(normalize({ ...media, audioAsVoice: true })).toEqual(media);
-    expect(normalize({ ...media, channelData })).toEqual(media);
-    expect(normalize({ text: "Hi", videoAsNote: true, channelData: { other: {} } })).toEqual({
-      text: "Hi",
-    });
+    expect(normalize({ ...voice, channelData })).toEqual({ ...voice, channelData });
+    expect(normalize({ text: "  ", channelData })).toEqual({ text: "  " });
+    const other = { text: "", channelData: { other: {} } };
+    expect(normalize(other)).toEqual(other);
+  });
+
+  it("replaces the read ID when a peer reports the same task to the same session", async () => {
+    const f = fixture();
+    const sent = await handleA2aTaskAction(f.context);
+    const { readId } = sent.details as { readId: string };
+    f.tasks.clear();
+    const again = await handleA2aTaskAction(f.context);
+    expect(again.details).toMatchObject({ taskId: "task-1", readAvailable: true });
+    expect((await f.read()).details).toMatchObject({ taskId: "task-1" });
+    await expect(f.read(readId)).rejects.toThrow("requires the readId");
   });
 
   it("checks the receipt again when a send starts before the read reaches the peer", async () => {
@@ -654,17 +663,6 @@ describe("A2A task reads", () => {
     expect((await f.read()).details).toMatchObject({ taskId: "task-1" });
   });
 
-  it("refuses a queued voice recording without text before it reaches the peer", async () => {
-    const f = fixture();
-    const send = a2aChannelPlugin.message!.send!.payload!;
-    const payload = { mediaUrl: "file:///voice.ogg", audioAsVoice: true };
-    const request = { cfg: f.cfg, to: "alpha", payload };
-    await expect(send({ ...request, text: "" })).rejects.toThrow("A2A sends only text");
-    expect(f.fetchMock).not.toHaveBeenCalled();
-    await send({ ...request, text: "Listen", payload: { ...payload, text: "Listen" } });
-    expect(f.methods).toEqual(["SendMessage"]);
-  });
-
   it("bounds the disputed tasks it remembers while sends overlap", async () => {
     const f = fixture();
     const held = heldAnswers(f);
@@ -681,7 +679,6 @@ describe("A2A task reads", () => {
         peerScope,
         taskId: `other-task-${index}`,
         contextId: "ctx-oc-alpha",
-        owner: { agentId: "main", sessionId: `other-${index}` },
         generation: currentReceiptGeneration(),
       });
     }
@@ -741,6 +738,12 @@ describe("A2A task reads", () => {
         params: { messageId: readId, agentId: "main", conversationReadOrigin: "direct-operator" },
       }),
     ).rejects.toThrow("requires the readId");
+    for (const messageId of ["task-1", readId]) {
+      const operator = { sessionId: undefined, conversationReadOrigin: "direct-operator" as const };
+      await expect(f.read("task-1", { ...operator, params: { messageId } })).rejects.toThrow(
+        "requires the readId",
+      );
+    }
     vi.mocked(fetchRuntime.captureChannelReadAuthority).mockReturnValue(undefined);
     await expect(f.read()).rejects.toThrow("requires the readId");
     expect(f.fetchMock).not.toHaveBeenCalled();
@@ -1267,8 +1270,6 @@ describe("A2A task reads", () => {
     caller.abort(new Error("caller cancelled"));
     await expect(cancelled).rejects.toThrow("caller cancelled");
     expect(f.fetchMock).not.toHaveBeenCalled();
-    const operator = await f.read("task-1", { conversationReadOrigin: "direct-operator" });
-    expect(operator.details).toMatchObject({ taskId: "task-1" });
     page!.close();
     expect((await f.read()).details).toMatchObject({ taskId: "task-1" });
   });

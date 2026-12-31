@@ -15,12 +15,7 @@ import {
   resolveA2aOutboundPeer,
 } from "./outbound.js";
 import { extractA2aMessageText } from "./protocol.js";
-import {
-  getTaskReceipt,
-  isSettledReceipt,
-  isTaskOwner,
-  settleTaskReceipt,
-} from "./task-receipts.js";
+import { isSettledReceipt, isTaskOwner, settleTaskReceipt } from "./task-receipts.js";
 
 const TaskSchema = z.object({
   id: z.string().min(1),
@@ -76,21 +71,15 @@ export async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
     A2A_OUTBOUND_TIMEOUT_MS;
   const deadline = AbortSignal.timeout(timeoutMs);
   const signal = ctx.abortSignal ? AbortSignal.any([ctx.abortSignal, deadline]) : deadline;
-  const directOperator = ctx.conversationReadOrigin === "direct-operator";
   const admit = async () => {
-    let issued = getTaskReceipt(messageId);
-    if (!directOperator) {
-      try {
-        issued = await settleTaskReceipt(peer.scope, messageId, signal);
-      } catch (error) {
+    const receipt = await settleTaskReceipt(peer.scope, messageId, signal).catch(
+      (error: unknown) => {
         throw readFailure(error, ctx.abortSignal);
-      }
-    }
+      },
+    );
     assertAuthority?.();
     ctx.assertDirectAdapterHandoff?.();
-    const receipt =
-      issued?.peerScope === peer.scope && isTaskOwner(issued.owner, ctx) ? issued : undefined;
-    if (!directOperator && (!assertAuthority || !receipt)) {
+    if (!assertAuthority || receipt?.peerScope !== peer.scope || !isTaskOwner(receipt.owner, ctx)) {
       throw new Error(
         "A2A task read requires the readId from a send in this session. It ends after a session reset, after 24 hours, when the Gateway restarts, when the peer settings change or when a message to the peer gets no complete answer. Ask an operator to check the task; do not resend it.",
       );
@@ -99,7 +88,7 @@ export async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
   };
   let receipt = await admit();
   if (ctx.dryRun) {
-    return jsonResult({ to, taskId: receipt?.taskId ?? messageId, dryRun: true });
+    return jsonResult({ to, taskId: receipt.taskId, dryRun: true });
   }
   let response: Awaited<ReturnType<typeof requestA2aPeer>> | undefined;
   while (!response) {
@@ -109,11 +98,11 @@ export async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
       response = await requestA2aPeer({
         peer,
         method: "GetTask",
-        rpcParams: { id: admitted?.taskId ?? messageId, historyLength: 0 },
+        rpcParams: { id: admitted.taskId, historyLength: 0 },
         beforeRequest: () => {
           assertAuthority?.();
           ctx.assertDirectAdapterHandoff?.();
-          outdated = !directOperator && !isSettledReceipt(messageId, admitted);
+          outdated = !isSettledReceipt(messageId, admitted);
           if (outdated) {
             throw new Error("A2A task ownership changed before the read started");
           }
@@ -128,12 +117,11 @@ export async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
       receipt = await admit();
     }
   }
-  const taskId = receipt?.taskId ?? messageId;
   const task = TaskSchema.safeParse(response.result);
   if (
     !task.success ||
-    task.data.id !== taskId ||
-    (receipt && task.data.contextId !== receipt.contextId)
+    task.data.id !== receipt.taskId ||
+    task.data.contextId !== receipt.contextId
   ) {
     throw new Error(
       "A2A peer returned an invalid or mismatched task/context. Do not resend the task; ask an operator to reconcile.",

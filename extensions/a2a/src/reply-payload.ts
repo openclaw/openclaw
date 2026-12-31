@@ -8,20 +8,10 @@ export function filterA2aReplyPayload(payload: ReplyPayload): ReplyPayload | nul
   return isHostNoticePayload(payload) || !isReplyPayloadTerminalContent(payload) ? null : payload;
 }
 
-export function limitToA2aDelivery(payload: ReplyPayload): ReplyPayload {
-  const {
-    channelData,
-    interactive: _interactive,
-    location: _location,
-    audioAsVoice: _audioAsVoice,
-    videoAsNote: _videoAsNote,
-    ...deliverable
-  } = payload;
-  const readable =
-    Boolean(deliverable.text?.trim() || deliverable.presentation) &&
-    !deliverable.mediaUrl &&
-    !deliverable.mediaUrls?.length;
-  return readable && channelData?.a2a
-    ? { ...deliverable, channelData: { a2a: channelData.a2a } }
-    : deliverable;
+export function dropSendIdWithoutContent(payload: ReplyPayload): ReplyPayload {
+  if (!payload.channelData?.a2a || payload.text?.trim() || payload.presentation) {
+    return payload;
+  }
+  const { channelData: _channelData, ...content } = payload;
+  return content;
 }
