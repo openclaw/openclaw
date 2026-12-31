@@ -123,7 +123,9 @@ class SkillsSettingsScreenTest {
       composeRule.onNodeWithText("ClawHub · @studio · 1.2.0").assertExists()
 
       composeRule.onNodeWithContentDescription("Back").performClick()
-      composeRule.onNodeWithText("@studio · 1.2.0").assertExists()
+      composeRule.onNodeWithText("@studio · 1.2.0").performClick()
+      composeRule.onNodeWithText("Verify and install").assertDoesNotExist()
+      composeRule.onNodeWithText("View skill").assertExists()
       assertEquals(1, gateway.requests.count { it.method == "skills.install" })
     } finally {
       try {

@@ -75,7 +75,7 @@ internal fun SettingsDetailScreen(
     SettingsRoute.Approvals -> ApprovalsSettingsScreen(viewModel = viewModel, onBack = onBack)
     SettingsRoute.CronJobs -> CronJobsSettingsScreen(viewModel = viewModel, onBack = onBack)
     SettingsRoute.Usage -> UsageSettingsScreen(viewModel = viewModel, onBack = onBack)
-    SettingsRoute.Skills -> SkillsSettingsScreen(viewModel = viewModel, onBack = onBack, navigation = ClawTopBarNavigation.Menu.takeIf { onOpenSidebar != null }, onNavigate = onOpenSidebar ?: {}, onOpenRoute = onOpenRoute)
+    SettingsRoute.Skills -> SkillsSettingsScreen(viewModel = viewModel, onBack = onBack, navigation = if (onOpenSidebar == null) ClawTopBarNavigation.Back else ClawTopBarNavigation.Menu, onNavigate = onOpenSidebar ?: onBack, onOpenRoute = onOpenRoute)
     SettingsRoute.Plugins -> PluginsSettingsScreen(viewModel = viewModel, onBack = onBack, navigation = ClawTopBarNavigation.Menu.takeIf { onOpenSidebar != null }, onNavigate = onOpenSidebar ?: {}, onOpenRoute = onOpenRoute)
     SettingsRoute.SystemAgent -> SystemAgentSettingsScreen(viewModel = viewModel, onBack = onBack)
     SettingsRoute.NodesDevices -> NodesDevicesSettingsScreen(viewModel = viewModel, onBack = onBack)
