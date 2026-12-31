@@ -353,6 +353,10 @@ struct RootTabs: View {
                     await self.sidebarModel.observePendingChats(appModel: self.appModel)
                 }
                 .background {
+                    IOSRecentChats(app: self.appModel, drawer: self.sidebarModel)
+                        .frame(width: 0, height: 0)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                     self.sessionObserverVisibilityTask
                         // Observation-only content must not cover native accessibility hit targets.
                             .frame(width: 0, height: 0)
