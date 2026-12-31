@@ -377,9 +377,8 @@ describe("createOpenAiCompatibleSpeechProvider", () => {
 
     await expect(result).rejects.toThrow(/HTTP 403.*Service refused.*check account access/);
     await expect(result).rejects.not.toThrow("SV123");
-    expect(mockFirstObjectArg(postJsonRequestMock).headers.get("Authorization")).toBe(
-      "Bearer SV123",
-    );
+    const headers = mockFirstObjectArg(postJsonRequestMock).headers;
+    expect(headers instanceof Headers && headers.get("Authorization")).toBe("Bearer SV123");
     expect(release).toHaveBeenCalledOnce();
   });
 
