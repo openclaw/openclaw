@@ -31,6 +31,7 @@ import {
 } from "./session-transcript-index.js";
 import { reconcileRewrittenTranscriptIndex } from "./session-transcript-reconcile.js";
 import {
+  isRecordingConfirmation,
   transcriptRewritePreservesActivePath,
   transcriptRewritePreservesAdmission,
   transcriptRewritePreservesProjection,
@@ -86,10 +87,20 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
     rewrites.every((row) =>
       transcriptRewritePreservesActivePath(row.expectedEventJson, row.eventJson),
     );
+  const single = rewrites.length === 1 ? rewrites[0] : undefined;
+  const confirmation =
+    options.confirmRecording &&
+    projectionCurrent &&
+    !projectionUnchanged &&
+    single?.payload &&
+    isRecordingConfirmation(single.expectedEventJson, single.eventJson)
+      ? { ...single, update: options.confirmRecording }
+      : undefined;
+  const projectionReady =
+    projectionUnchanged || onlySearchTextChanged || confirmation !== undefined;
   const rebuildSynchronously =
     !options.legacyTextStorage &&
-    !projectionUnchanged &&
-    !onlySearchTextChanged &&
+    !projectionReady &&
     shouldRebuildSessionTranscriptIndexSynchronously(database.db, resolved.sessionId);
   const admissionUnchanged = rewrites.every((row) =>
     transcriptRewritePreservesAdmission(row.expectedEventJson, row.eventJson),
@@ -172,6 +183,9 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
           clearSessionTranscriptActiveFacts(database.db, resolved.sessionId, row.seq);
         }
       }
+      if (confirmation?.payload) {
+        confirmation.update(confirmation.seq, confirmation.eventJson, confirmation.payload);
+      }
       rewriteSessionActorContextStats(database, resolved, rewrites, projectionUnchanged);
       if (admissionUnchanged && !options.legacyTextStorage) {
         // Metadata edits keep the generation but can change the byte count of any earlier page.
@@ -216,7 +230,7 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
       ) {
         priorWorkspace.commit(generation);
       }
-      if (!projectionUnchanged) {
+      if (!projectionUnchanged && !confirmation) {
         if (options.legacyTextStorage) {
           markSessionTranscriptIndexDirtyInTransaction(database.db, resolved.sessionId);
         } else if (onlySearchTextChanged) {
@@ -226,14 +240,19 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
             rewrites.map((row) => row.seq),
           );
         } else {
-          reconcileRewrittenTranscriptIndex(database, resolved.sessionId, rebuildSynchronously);
+          reconcileRewrittenTranscriptIndex(
+            database,
+            resolved.sessionId,
+            rebuildSynchronously,
+            options.onProjectionReconcileNeeded,
+          );
         }
       }
       const unchangedPrefix =
         previousGeneration && generation ? { previousGeneration, firstChangedSeq } : undefined;
       if (options.touchMutation !== false) {
         touchTranscriptMutationInTransaction(database, resolved.sessionId, {
-          projectionReady: projectionUnchanged || onlySearchTextChanged || rebuildSynchronously,
+          projectionReady: projectionReady || rebuildSynchronously,
           forwardSearchAppend: projectionUnchanged && admissionUnchanged,
           unchangedPrefix,
           destructiveRewrite: generation !== undefined,

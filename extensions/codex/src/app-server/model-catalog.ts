@@ -76,7 +76,8 @@ function resolveSharedCatalogProfileId(
   return match;
 }
 
-type CatalogScope = "account" | "pinned" | "unknown";
+const OPENAI_PLATFORM_BASE_URL = "https://api.openai.com/v1";
+type CatalogScope = "account" | "platform" | "pinned" | "unknown";
 
 async function readCatalogScope(
   request: CodexAppServerScopedRequest,
@@ -87,8 +88,21 @@ async function readCatalogScope(
       method: "config/read",
       requestParams: { includeLayers: false, cwd: "." },
     });
-    if (isJsonObject(response?.config)) {
-      return typeof response.config.model_catalog_json === "string" ? "pinned" : "account";
+    const config = response?.config;
+    if (isJsonObject(config)) {
+      if (typeof config.model_catalog_json === "string") {
+        return "pinned";
+      }
+      const baseUrl = config.openai_base_url;
+      return (config.model_provider == null || config.model_provider === "openai") &&
+        (baseUrl == null ||
+          baseUrl === OPENAI_PLATFORM_BASE_URL ||
+          baseUrl === `${OPENAI_PLATFORM_BASE_URL}/`) &&
+        (config.model_providers == null ||
+          (isJsonObject(config.model_providers) &&
+            !Object.hasOwn(config.model_providers, "openai")))
+        ? "platform"
+        : "account";
     }
   } catch (error) {
     if (!(error instanceof CodexAppServerRpcError && error.method === "config/read")) {
@@ -111,6 +125,7 @@ function codexAppServerModelsToCatalogEntries(
   authProfileId: string | undefined,
   accountKey: string | null | undefined,
 ): ModelCatalogEntry[] {
+  const accountScoped = scope === "account" || scope === "platform";
   return models.map((model, providerOrder) => {
     const input = model.inputModalities.filter(isModelInputType);
     const runtimeParams = buildCodexRuntimeModelParams(model.id, model.model);
@@ -120,11 +135,11 @@ function codexAppServerModelsToCatalogEntries(
       name: model.displayName ?? model.id,
       providerOrder,
       nativeRuntime: runtime,
-      ...(scope === "account" &&
+      ...(accountScoped &&
         authProfileId && {
           [Symbol.for("openclaw.internal.native-catalog-profile.v1")]: authProfileId,
         }),
-      ...(scope === "account" &&
+      ...(accountScoped &&
         accountKey !== undefined && {
           [Symbol.for("openclaw.internal.native-catalog-account.v1")]: accountKey,
         }),
@@ -358,6 +373,32 @@ export function createCodexAppServerModelCatalog(runtime: string) {
             result.chatgptAccountId,
             result.chatgptUserId,
           );
+      const platformProfile =
+        result.scope === "platform" &&
+        ownsLocalProcess &&
+        start.homeScope === "agent" &&
+        !start.env?.CODEX_HOME?.trim() &&
+        (start.env?.OPENAI_BASE_URL ?? process.env.OPENAI_BASE_URL) == null &&
+        observation.accountType === "apiKey" &&
+        authProfileId &&
+        authProfileStore?.profiles[authProfileId]?.type === "api_key"
+          ? authProfileId
+          : undefined;
+      const platformServiceTiers = platformProfile
+        ? models.flatMap((model) =>
+            model.serviceTiers?.length && model.id === model.model
+              ? [
+                  {
+                    modelId: model.id,
+                    runtimeId: runtime,
+                    api: "openai-responses" as const,
+                    baseUrl: OPENAI_PLATFORM_BASE_URL,
+                    serviceTiers: model.serviceTiers,
+                  },
+                ]
+              : [],
+          )
+        : [];
       return {
         entries: codexAppServerModelsToCatalogEntries(
           models,
@@ -374,6 +415,9 @@ export function createCodexAppServerModelCatalog(runtime: string) {
           {
             provider: "openai",
             status: observation.accountType ? "ready" : "unavailable",
+            ...(platformProfile && platformServiceTiers.length > 0
+              ? { profileId: platformProfile, modelServiceTiers: platformServiceTiers }
+              : {}),
             ...(observation.accountType
               ? {
                   modelAccessPrograms: models.flatMap((model) =>

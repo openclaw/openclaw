@@ -567,25 +567,62 @@ describe("fal image-generation provider", () => {
     },
   );
 
-  it("routes 10 GPT Image 2 references through /edit with image_urls", async () => {
-    const inputImages = Array.from({ length: 10 }, (_, index) =>
-      sourceImage(`ref-${index}`, index % 2 ? "image/jpeg" : "image/png"),
-    );
-    await expectImageRequest(
-      {
-        model: "openai/gpt-image-2",
-        aspectRatio: "16:9",
-        inputImages,
-      },
-      "https://fal.run/openai/gpt-image-2/edit",
-      {
-        image_size: "landscape_16_9",
-        image_urls: inputImages.map(
-          (image) => `data:${image.mimeType};base64,${image.buffer.toString("base64")}`,
-        ),
-      },
-    );
-  });
+  it.each([
+    ["openai/gpt-image-2", "16:9", undefined, undefined, "landscape_16_9"],
+    ["openai/gpt-image-2", "16:9", "1K", undefined, { width: 1088, height: 608 }],
+    ["openai/gpt-image-2", "16:9", "2K", "1K", { width: 2048, height: 1152 }],
+    ["openai/gpt-image-2/edit", "16:9", "2K", undefined, { width: 2048, height: 1152 }],
+    ["openai/gpt-image-2", "16:9", undefined, "2K", { width: 2048, height: 1152 }],
+    ["openai/gpt-image-2", undefined, undefined, "2K", { width: 2048, height: 2048 }],
+    ["openai/gpt-image-2", "auto", undefined, "2K", { width: 2048, height: 2048 }],
+    ["openai/gpt-image-2", "16:9", "4K", undefined, { width: 3840, height: 2160 }],
+    ["openai/gpt-image-2", "3:2", "2K", undefined, { width: 2048, height: 1360 }],
+    ["openai/gpt-image-2", "1:1", "4K", undefined, { width: 2880, height: 2880 }],
+    ["openai/gpt-image-2", "1:3", "2K", undefined, { width: 256, height: 1024 }],
+    ["openai/gpt-image-2", "4:1", "2K", undefined, { width: 1024, height: 256 }],
+    ["openai/gpt-image-2", "1:4", "2K", undefined, { width: 256, height: 1024 }],
+    ["openai/gpt-image-2", "8:1", "2K", undefined, { width: 1024, height: 128 }],
+    ["openai/gpt-image-2", "1:8", "2K", undefined, { width: 128, height: 1024 }],
+  ] as const)(
+    "routes 10 %s references with ratio %s, resolution %s, and inferred resolution %s",
+    async (model, aspectRatio, resolution, inferredResolution, imageSize) => {
+      const inputImages = Array.from({ length: 10 }, (_, index) =>
+        sourceImage(`ref-${index}`, index % 2 ? "image/jpeg" : "image/png"),
+      );
+      fetchWithSsrFGuardMock
+        .mockResolvedValueOnce(releasedJson({ images: [{ url: "https://v3.fal.media/out.png" }] }))
+        .mockResolvedValueOnce(
+          releasedImage(Buffer.from(encodePngRgba(Buffer.alloc(4 * 4 * 4, 255), 4, 4))),
+        );
+      const result = await generateImage(
+        {
+          cfg: {},
+          modelOverride: `fal/${model}`,
+          prompt: defaultRequest.prompt,
+          aspectRatio,
+          resolution,
+          inferredResolution,
+          inputImages,
+        },
+        { getProvider: () => provider, listProviders: () => [provider] },
+      );
+      expect(result.appliedResolution).toBe(
+        typeof imageSize === "string" ? undefined : (resolution ?? inferredResolution),
+      );
+      expectFalJsonPost({
+        url: "https://fal.run/openai/gpt-image-2/edit",
+        body: {
+          prompt: defaultRequest.prompt,
+          num_images: 1,
+          output_format: "png",
+          image_size: imageSize,
+          image_urls: inputImages.map(
+            (image) => `data:${image.mimeType};base64,${image.buffer.toString("base64")}`,
+          ),
+        },
+      });
+    },
+  );
 
   it("routes Nano Banana 2 text generation with native resolution", async () => {
     await expectImageRequest(

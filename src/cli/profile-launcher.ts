@@ -1,5 +1,5 @@
-import { statSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { constants, statSync } from "node:fs";
+import { access, readFile } from "node:fs/promises";
 import path from "node:path";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -12,6 +12,7 @@ import {
 } from "../infra/git-release-paths.js";
 import { resolveCliArgvInvocation } from "./argv-invocation.js";
 import { rewriteUpdateFlagArgv } from "./argv.js";
+import { resolveCliContainerTarget } from "./container-target.js";
 import { normalizeProfileName } from "./profile-name.js";
 import { applyCliProfileEnv, parseCliProfileArgs } from "./profile.js";
 
@@ -48,12 +49,13 @@ export async function resolveProfileLauncher(root: string, marker: string | null
   if (!parsed.ok) {
     return null;
   }
-  const profile = normalizeProfileName(parsed.profile);
-  if (!profile) {
+  const profile = normalizeProfileName(parsed.profile ?? process.env.OPENCLAW_PROFILE);
+  if (!profile || resolveCliContainerTarget(process.argv)) {
     return null;
   }
   const argv = rewriteUpdateFlagArgv(parsed.argv);
-  const [command, action] = resolveCliArgvInvocation(argv).commandPath;
+  const invocation = resolveCliArgvInvocation(argv);
+  const [command, action] = invocation.commandPath;
   const gatewayAction =
     command === "gateway" || command === "daemon" ? (action ?? "run") : undefined;
   if (command === "update" || ["run", "status", "install"].includes(gatewayAction ?? "")) {
@@ -61,7 +63,24 @@ export async function resolveProfileLauncher(root: string, marker: string | null
   }
   const startsService = gatewayAction === "start" || gatewayAction === "restart";
   const env = { ...process.env };
-  applyCliProfileEnv({ env, profile });
+  if (parsed.profile) {
+    applyCliProfileEnv({ env, profile });
+  } else if (!invocation.hasHelpOrVersion) {
+    const [{ isOfflineSetupExplanation }, { shouldLoadCliStartupDotEnv }] = await Promise.all([
+      import("./run-main-options.js"),
+      import("./run-main-policy.js"),
+    ]);
+    if (
+      shouldLoadCliStartupDotEnv(invocation, {
+        loadGlobalEnv: true,
+        offlineSetup: await isOfflineSetupExplanation(invocation),
+        env,
+      })
+    ) {
+      const { loadCliDotEnv } = await import("./dotenv.js");
+      loadCliDotEnv({ env });
+    }
+  }
   const prefix = resolveGitReleasePrefix(env);
   const launcher = path.join(prefix, GIT_RELEASE_LAUNCHER);
   const slot = gitReleaseSlot(prefix);
@@ -69,6 +88,7 @@ export async function resolveProfileLauncher(root: string, marker: string | null
   if (marker === launcher || !statSync(entry, { throwIfNoEntry: false })?.isFile()) {
     return null;
   }
+  await access(entry, constants.R_OK);
   if (startsService || resolveShellPackageRoot() !== normalizePathForComparison(root)) {
     if (!(await isOlderPackage(root, slot))) {
       return null;

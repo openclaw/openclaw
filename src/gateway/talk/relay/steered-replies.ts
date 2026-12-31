@@ -4,9 +4,10 @@ import { formatErrorMessage } from "../../../infra/errors.js";
 import { onInternalSessionTranscriptUpdate } from "../../../sessions/transcript-events.js";
 import { extractAssistantPhaseText } from "../../../shared/chat-message-content.js";
 import {
-  REALTIME_VOICE_AGENT_CONSULT_NO_ANSWER_TEXT,
   REALTIME_VOICE_AGENT_CONSULT_PROGRESS_INSTRUCTION,
+  REALTIME_VOICE_AGENT_CONSULT_UNFINISHED_TEXT,
 } from "../../../talk/agent-consult-tool.js";
+import { buildRealtimeVoiceAgentCancelProviderResult } from "../../../talk/agent-run-control-shared.js";
 import { resolveClientVoiceRunBinding } from "../../../talk/client-voice-session.js";
 import { resolveOwnedActiveTalkRunTarget } from "../run-ownership.js";
 import { buildAlreadyDeliveredToolResult, speakConsultReply } from "./forced-consults.js";
@@ -73,6 +74,10 @@ export function followSteeredRelayRun(session: RelaySession, followUpCallId?: st
   registration.steering = followUps;
   const { signal } = target;
   const epoch = session.toolResultEpoch;
+  const isLive = () =>
+    !signal.aborted &&
+    session.toolResultEpoch === epoch &&
+    relaySessions.get(session.id) === session;
   if (!forcedConsult && session.bridge.bridge.supportsToolResultSuppression) {
     registration.speakSteeredResult = (text, progress, sentReply) =>
       session.outputOwnership.speak(
@@ -82,14 +87,13 @@ export function followSteeredRelayRun(session: RelaySession, followUpCallId?: st
             registration.onSteeredLineSent?.();
           }
         },
-        () =>
-          !signal.aborted &&
-          session.toolResultEpoch === epoch &&
-          relaySessions.get(session.id) === session,
+        isLive,
         progress && !sentReply,
       );
   }
-  const settleFollowUps = (result: unknown, audible = false) => {
+  const speaksOwnError = Boolean(forcedConsult ?? registration.speakSteeredResult);
+  let owesAnswer = false;
+  const settleFollowUps = (result: unknown) => {
     for (const id of followUps) {
       const pending = session.activeAgentToolCalls.get(id);
       if (pending) {
@@ -99,17 +103,17 @@ export function followSteeredRelayRun(session: RelaySession, followUpCallId?: st
         session,
         id,
         result,
-        audible
-          ? undefined
-          : findForcedConsult(session, id)
-            ? { suppressResponse: true }
-            : suppressedToolResultOptions(session),
+        findForcedConsult(session, id)
+          ? { suppressResponse: true }
+          : suppressedToolResultOptions(session),
       );
     }
     followUps.clear();
   };
-  registration.onSteeredLineSent = () =>
+  registration.onSteeredLineSent = () => {
+    owesAnswer ||= followUps.size > 0 && !speaksOwnError;
     settleFollowUps({ ...buildAlreadyDeliveredToolResult(), reason: "steered_follow_up" });
+  };
   const deliver = (text: string, sentReply = false) => {
     if (text.trim()) {
       void submitRelayResult(
@@ -145,7 +149,19 @@ export function followSteeredRelayRun(session: RelaySession, followUpCallId?: st
     if (signal.aborted) {
       settleFollowUps({ status: "cancelled" });
     } else if (failed) {
-      settleFollowUps({ result: REALTIME_VOICE_AGENT_CONSULT_NO_ANSWER_TEXT }, true);
+      owesAnswer ||= followUps.size > 0 && !session.bridge.bridge.supportsToolResultSuppression;
+      settleFollowUps({
+        ...buildRealtimeVoiceAgentCancelProviderResult(
+          "OpenClaw stopped before finishing this consult. The caller is being told.",
+        ),
+        reason: "steered_follow_up",
+      });
+      if (owesAnswer) {
+        session.outputOwnership.speak(
+          () => speakConsultReply(session, REALTIME_VOICE_AGENT_CONSULT_UNFINISHED_TEXT),
+          isLive,
+        );
+      }
     } else {
       settleFollowUps(buildAlreadyDeliveredToolResult());
     }

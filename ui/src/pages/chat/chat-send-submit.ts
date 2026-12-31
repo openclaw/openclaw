@@ -186,6 +186,7 @@ async function submitChat(
     rawParsedCommand != null &&
     !forwardsInlineHelp &&
     (localSlashCommandKeepsDraftInput(rawParsedCommand.command.key) ||
+      rawParsedCommand.command.key === "models" ||
       (rawParsedCommand.command.key === "model" && rawParsedCommand.args === "") ||
       (rawParsedCommand.command.key === "reset" && isChatResetCommand(rawMessage)));
   const draft = foldPastedTextAttachments(rawMessage, keepsDraftInput ? [] : attachmentsToSend);
@@ -584,7 +585,7 @@ async function submitChat(
   }
 
   const { replyTargetOverride = previousReplyTarget } = opts;
-  const replyTarget = inlineEdit || recoveryRunId ? null : replyTargetOverride;
+  const replyTarget = inlineEdit || recoveryRunId || keepsDraftInput ? null : replyTargetOverride;
   const replyToId = inlineEdit
     ? inlineEdit.replyToId
     : replyTarget?.sourceMessageId?.trim() || undefined;

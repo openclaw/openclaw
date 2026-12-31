@@ -24,21 +24,23 @@ import org.robolectric.shadows.ShadowNetworkCapabilities
 class NetworkMonitorTest {
   @Test
   fun privateLanAttachmentWakesWhileCellularRemainsValidated() {
-    var wakes = 0
-    val monitor = registerMonitor { wakes += 1 }
+    val changes = mutableListOf<Boolean>()
+    val monitor = registerMonitor { changes.add(it) }
     val cellular = ShadowNetwork.newInstance(1)
     val wifi = ShadowNetwork.newInstance(2)
 
     monitor.callback.onAvailable(cellular)
     monitor.callback.onCapabilitiesChanged(cellular, capabilities(NetworkCapabilities.TRANSPORT_CELLULAR, validated = true))
-    assertEquals(1, wakes)
+    assertEquals(listOf(true), changes)
     monitor.callback.onAvailable(wifi)
     monitor.callback.onCapabilitiesChanged(wifi, capabilities(NetworkCapabilities.TRANSPORT_WIFI))
-    assertEquals(2, wakes)
+    assertEquals(listOf(true, true), changes)
     monitor.callback.onLost(wifi)
-    assertEquals(2, wakes)
+    assertEquals(listOf(true, true), changes)
+    monitor.callback.onLost(cellular)
+    monitor.callback.onLost(cellular)
     monitor.callback.onAvailable(wifi)
-    assertEquals(3, wakes)
+    assertEquals(listOf(true, true, false, true), changes)
   }
 
   @Test
@@ -79,7 +81,7 @@ class NetworkMonitorTest {
     }
   }
 
-  private fun registerMonitor(onAvailable: () -> Unit): RecordingGatewayConnectivityManager {
+  private fun registerMonitor(onAvailable: (Boolean) -> Unit): RecordingGatewayConnectivityManager {
     val app = RuntimeEnvironment.getApplication()
     NetworkMonitor(app, onAvailable)
     return Shadow.extract(app.getSystemService(ConnectivityManager::class.java))

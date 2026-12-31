@@ -1,8 +1,18 @@
 import SwiftUI
 
+#if os(iOS)
+public struct OpenClawChatPluginTile {
+    let content: @MainActor (String, String) -> AnyView
+
+    public init(content: @escaping @MainActor (String, String) -> AnyView) {
+        self.content = content
+    }
+}
+#endif
+
 extension EnvironmentValues {
     #if os(iOS)
-    @Entry public var openClawChatPluginTile: (@MainActor (String, String) -> AnyView)?
+    @Entry public var openClawChatPluginTile: OpenClawChatPluginTile?
     #endif
     @Entry public var openClawChatIsObscured: Bool = false
     @Entry public var openClawChatWrapCodeLines: Bool = false
@@ -96,7 +106,7 @@ struct ChatSafeAreaBar<Bar: View>: ViewModifier {
 
 extension OpenClawChatComposer {
     func focusDraft() {
-        guard self.isComposerEnabled, self.interactionEnabled else { return }
+        guard self.canEditDraft, self.interactionEnabled else { return }
         self.isFocused = true
     }
 }

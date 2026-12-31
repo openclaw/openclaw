@@ -534,6 +534,35 @@ final class DashboardResponseFixture: NSObject, WKNavigationDelegate {
         return try #require(text as? String)
     }
 
+    var boardWasChecked: Bool {
+        self.webView.title == "Board checked"
+    }
+
+    func showPendingBoard() async throws {
+        _ = try await self.webView.evaluateJavaScript("""
+        document.querySelector('openclaw-app').innerHTML = '<main data-panel-skeleton="board"></main>';
+        window.openclawControlUi.snapshot = () => { document.title = 'Board checked'; return {ready: true}; };
+        void 0;
+        """)
+    }
+
+    func showDesktop() async throws {
+        _ = try await self.webView.evaluateJavaScript("document.querySelector('openclaw-app').textContent = 'Desktop'")
+    }
+
+    func showDocumentRecovery(_ html: String) async throws {
+        _ = try await self.webView.callAsyncJavaScript(
+            "document.body.insertAdjacentHTML('beforeend', html)", arguments: ["html": html], in: nil,
+            contentWorld: .page)
+    }
+
+    func showLegacyConnectionPage() async throws {
+        _ = try await self.webView.evaluateJavaScript("""
+        delete window.openclawControlUi;
+        document.querySelector('openclaw-app').innerHTML = '<main class="connect-splash"><button>Retry</button></main>';
+        """)
+    }
+
     func terminateDocument() {
         self.coordinator.webViewWebContentProcessDidTerminate(self.webView)
     }

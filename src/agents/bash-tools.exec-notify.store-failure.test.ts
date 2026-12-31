@@ -3,6 +3,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
+import {
+  createDiagnosticTraceContext,
+  getActiveDiagnosticTraceContext,
+  type DiagnosticTraceContext,
+} from "../infra/diagnostic-trace-context.js";
 import { SystemEventQueueFullError } from "../infra/system-events.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
@@ -32,7 +37,11 @@ const wake = {
   settled: Promise.resolve({ status: "completed", executionStarted: true, delivered: true }),
 };
 
-async function finishCommand(sessionKey: string) {
+async function finishCommand(
+  sessionKey: string,
+  diagnosticTrace?: DiagnosticTraceContext,
+  id = "finished",
+) {
   await withOpenClawTestState({ label: "exec-notify" }, async (state) => {
     setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } });
     openOpenClawStateDatabase({ env: state.env });
@@ -40,7 +49,8 @@ async function finishCommand(sessionKey: string) {
       sessionId: "exec-notify",
       updatedAt: Date.now(),
     });
-    const process = createProcessSessionFixture({ id: "finished", backgrounded: true });
+    const process = createProcessSessionFixture({ id, backgrounded: true });
+    process.diagnosticTrace = diagnosticTrace;
     Object.assign(process, {
       agentId: "main",
       sessionKey,
@@ -61,10 +71,28 @@ async function finishCommand(sessionKey: string) {
 
 afterEach(() => enqueue.mockReset());
 
+it("keeps the full process handle in the completion wake header", async () => {
+  const sessionKey = "agent:main:exec-notify-handle-header";
+  enqueue.mockImplementation(() => wake);
+  await finishCommand(sessionKey, undefined, "cool-kelp:8037339be233");
+  expect(enqueue.mock.calls[0]?.[0]).toContain("Exec completed (cool-kelp:8037339be233,");
+});
+
 it("delivers a finished command's result when its owed row cannot be stored", async () => {
   const sessionKey = "agent:main:exec-owe-failure";
-  enqueue.mockReturnValue(wake);
-  await finishCommand(sessionKey);
+  const launch = createDiagnosticTraceContext();
+  let parent: DiagnosticTraceContext | undefined;
+  enqueue.mockImplementation(() => {
+    parent = getActiveDiagnosticTraceContext();
+    return wake;
+  });
+  await finishCommand(sessionKey, launch);
+  expect(parent).toMatchObject({
+    traceId: launch.traceId,
+    parentSpanId: launch.spanId,
+    spanId: expect.any(String),
+  });
+  expect(parent?.spanId).not.toBe(launch.spanId);
   expect(enqueue).toHaveBeenCalledTimes(1);
   expect(enqueue.mock.calls[0]?.[0]).toContain("Exec completed");
   expect(enqueue.mock.calls[0]?.[1]).toMatchObject({

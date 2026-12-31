@@ -297,6 +297,34 @@ struct GatewayNetworkPathRecoveryTests {
         }
     }
 
+    @Test(arguments: ["chat.send", "agents.list", "sessions.branches.list"])
+    func `a silent chat send reports socket loss without replaying the message`(method: String) async throws {
+        try await withPathRecoveryFixture { fixture in
+            await fixture.channel.setKeepaliveSleep(PathRecoverySleep())
+            try await fixture.channel.connect()
+            let socket = try #require(fixture.session.latestTask())
+            let generation = try #require(await fixture.channel.currentConnectionGeneration())
+            socket.holdPongs()
+            let sending = Task {
+                try await GatewayChannelActor.$preparingChatSend.withValue(method != "chat.send") {
+                    try await fixture.channel.request(
+                        method: method,
+                        params: nil,
+                        timeoutMs: 0,
+                        ifCurrentConnectionGeneration: generation,
+                        reportSocketLoss: true)
+                }
+            }
+            await socket.waitForPings(count: 1)
+            socket.finishPongs(error: URLError(.timedOut))
+            await #expect(throws: GatewayRequestSocketLost.self) { try await sending.value }
+            await fixture.session.waitForTasks(count: 2)
+            try await fixture.channel.connect()
+            #expect(socket.sentRequestCount(method: method) == 1)
+            #expect(fixture.session.latestTask()?.sentRequestCount(method: method) == 0)
+        }
+    }
+
     @Test
     func `healthy pong preserves the connected socket`() async throws {
         try await withPathRecoveryFixture { fixture in

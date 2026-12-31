@@ -13,7 +13,6 @@ import {
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
 import type { AgentWorkerOperationContext } from "../../state/openclaw-agent-operation-context.js";
-import { TRANSCRIPT_V2_MIN_READER } from "../../state/openclaw-agent-transcript-v2-schema.js";
 import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-admission.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
 import {
@@ -53,6 +52,8 @@ import { waitForSessionTranscriptIndexReconcile } from "./session-transcript-rec
 import { messageEvent } from "./transcript-message.test-support.js";
 import { hasTranscriptV2Storage, isTranscriptV2 } from "./transcript-v2-read.js";
 import { getTranscriptKysely } from "./transcript-v2-reads.js";
+
+const EXPECTED_V2_READER_FLOOR = 50;
 
 afterEach(() => clearRuntimeConfigSnapshot());
 
@@ -124,15 +125,15 @@ it("lets older builds open a database until it can hold V2 chats", () =>
     };
     choose();
     await startChat(old);
-    expect(oldestReader()).toBeLessThan(TRANSCRIPT_V2_MIN_READER);
+    expect(oldestReader()).toBeLessThan(EXPECTED_V2_READER_FLOOR);
     choose("v2");
     await startChat(transcriptScope(old.env, "fresh", old.storePath));
-    expect(oldestReader()).toBe(TRANSCRIPT_V2_MIN_READER);
+    expect(oldestReader()).toBe(EXPECTED_V2_READER_FLOOR);
     choose("v1");
     await closeOpenClawAgentDatabasesAsync();
-    expect(oldestReader()).toBe(TRANSCRIPT_V2_MIN_READER);
+    expect(oldestReader()).toBe(EXPECTED_V2_READER_FLOOR);
     choose("v2");
-    expect(oldestReader(old.storePath + ".new.sqlite")).toBe(TRANSCRIPT_V2_MIN_READER);
+    expect(oldestReader(old.storePath + ".new.sqlite")).toBe(EXPECTED_V2_READER_FLOOR);
   }));
 
 it("shares history through every fork route once new chats use V2", () =>
