@@ -2880,6 +2880,8 @@ class NodeRuntime internal constructor(
 
   fun refreshNodesDevices() = launchGatewayRefresh { refreshNodesDevicesFromGateway() }
 
+  internal fun selfDeviceId(): String = identityStore.loadOrCreate().deviceId
+
   fun approveNodeCapabilities(expectedRequestId: String) {
     if (mode == NodeRuntimeMode.ScreenshotFixture) return
     scope.launch {
@@ -9491,6 +9493,8 @@ class NodeRuntime internal constructor(
           scopes = parseGatewayStringArray(obj["scopes"] as? JsonArray),
           tokenCount = tokenRevocations.size,
           activeTokenCount = tokenRevocations.count { revoked -> !revoked },
+          platform = obj.nonBlankString("platform"),
+          deviceFamily = obj.nonBlankString("deviceFamily"),
         )
       }
 
@@ -9853,6 +9857,8 @@ data class GatewayPairedDeviceSummary(
   val scopes: List<String>,
   val tokenCount: Int,
   val activeTokenCount: Int,
+  val platform: String? = null,
+  val deviceFamily: String? = null,
 )
 
 data class GatewayChannelsSummary(
