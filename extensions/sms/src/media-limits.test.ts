@@ -65,13 +65,9 @@ describe("SMS configured media limits", () => {
   ])(
     "rejects a local attachment above the %s cap before staging",
     async (_name, sms, agentLimit, accountId) => {
-      await expect(prepare(accountFor(sms, agentLimit ?? 1, accountId))).rejects.toMatchObject({
-        code: "OPENCLAW_PLATFORM_MESSAGE_NOT_DISPATCHED",
-        retryable: false,
-        maxBytes: 1,
-        message: expect.stringContaining("Media exceeds"),
-        cause: { code: "too-large" },
-      });
+      await expect(prepare(accountFor(sms, agentLimit ?? 1, accountId))).rejects.toThrow(
+        /SMS media preparation failed before Twilio dispatch: Media exceeds/,
+      );
     },
   );
 

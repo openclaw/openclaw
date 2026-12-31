@@ -31,7 +31,7 @@ import { drainPendingSessionDelivery } from "../infra/session-delivery-queue-rec
 import * as queue from "../infra/session-delivery-queue-storage.js";
 import { SessionDeliveryAcknowledgementFinalizeError } from "../infra/session-delivery-queue.records.js";
 import { MediaFetchError } from "../media/fetch.js";
-import { MediaSizeLimitError } from "../media/web-media.js";
+import { SaveMediaSourceError } from "../media/store.shared.js";
 import { ensureGlobalHookRunner, resetGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import type { PluginHookHandlerMap } from "../plugins/hook-types.js";
 import { addTestHook } from "../plugins/hooks.test-helpers.js";
@@ -182,12 +182,10 @@ describe("original requester media handoff", () => {
           "https://media.example.test/private-video/opaque-file.mp4?X-Amz-Signature=synthetic-signature";
         send.mockResolvedValue({
           status: "failed",
-          error: new MediaSizeLimitError(
-            4,
-            new MediaFetchError(
-              "max_bytes",
-              `Failed to fetch media from ${url}: payload exceeds maxBytes 4`,
-            ),
+          error: new MediaFetchError(
+            "max_bytes",
+            `Failed to fetch media from ${url}: payload exceeds maxBytes 4`,
+            { cause: SaveMediaSourceError.tooLarge(4) },
           ),
         });
         expect(await wake([{ type: "video", url }])).toEqual({ status: "queued" });
@@ -312,7 +310,7 @@ describe("original requester media handoff", () => {
             expect(request).not.toContain(rejectedUpload.error.message);
             expect(request).not.toContain(mediaPath);
             expect(request).toContain("16MB limit");
-            expect(request).toContain("channels.slack.mediaMaxMb");
+            expect(request).not.toContain("channels.slack.mediaMaxMb");
             expect(request).not.toContain("The host sends its files");
             expect(request).not.toContain("synthetic-private-key");
           }

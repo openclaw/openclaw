@@ -18,13 +18,11 @@ import { resolveCanvasHttpPathToLocalPath } from "../canvas/documents.js";
 import { logVerbose } from "../globals.js";
 import {
   collectErrorGraphCandidates,
-  extractErrorCode,
   formatErrorMessage,
   readErrorCauses,
 } from "../infra/errors.js";
 import { FsSafeError } from "../infra/fs-safe.js";
 import type { PinnedDispatcherPolicy, SsrFPolicy } from "../infra/net/ssrf.js";
-import { PlatformMessageNotDispatchedError } from "../infra/outbound/deliver-types.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
@@ -66,7 +64,7 @@ import {
 import { confirmPatchMime } from "./patch-media.js";
 import { recordSentMediaDigest } from "./sent-media-digests.js";
 import { extractOriginalFilename, getMediaDir } from "./store.js";
-import { formatMediaSize, SaveMediaSourceError } from "./store.shared.js";
+import { formatMediaSize, isMediaSizeLimitError, SaveMediaSourceError } from "./store.shared.js";
 
 export { getDefaultLocalRootsCore, LocalMediaAccessError };
 export type { LocalMediaAccessErrorCode };
@@ -79,20 +77,8 @@ export type WebMediaResult = {
   trustedGeneratedHtmlSource?: boolean;
 };
 
-export class MediaSizeLimitError extends PlatformMessageNotDispatchedError {
-  constructor(
-    readonly maxBytes: number,
-    cause: unknown,
-  ) {
-    super(formatErrorMessage(cause), { cause, retryable: false });
-    this.name = "MediaSizeLimitError";
-  }
-}
-
-export function findMediaSizeLimitError(error: unknown): MediaSizeLimitError | undefined {
-  return collectErrorGraphCandidates(error, readErrorCauses).find(
-    (candidate): candidate is MediaSizeLimitError => candidate instanceof MediaSizeLimitError,
-  );
+export function findMediaSizeLimitError(error: unknown) {
+  return collectErrorGraphCandidates(error, readErrorCauses).find(isMediaSizeLimitError);
 }
 
 type WebMediaOptions = {
@@ -580,32 +566,6 @@ export function rethrowLocalMediaReadError(
 }
 
 async function loadWebMediaInternal(
-  mediaUrlInput: string,
-  options: WebMediaOptions = {},
-): Promise<WebMediaResult> {
-  try {
-    return await loadWebMediaSource(mediaUrlInput, options);
-  } catch (error) {
-    const failure = collectErrorGraphCandidates(error, readErrorCauses).find(
-      (candidate) =>
-        candidate instanceof ImageOptimizationLimitError ||
-        ["too-large", "max_bytes"].includes(extractErrorCode(candidate) ?? ""),
-    );
-    if (!failure) {
-      throw error;
-    }
-    const maxBytes =
-      failure instanceof ImageOptimizationLimitError || failure instanceof SaveMediaSourceError
-        ? failure.maxBytes
-        : undefined;
-    throw new MediaSizeLimitError(
-      maxBytes ?? resolveWebMediaSourceReadCap(options.maxBytes, options.optimizeImages),
-      error,
-    );
-  }
-}
-
-async function loadWebMediaSource(
   mediaUrlInput: string,
   options: WebMediaOptions = {},
 ): Promise<WebMediaResult> {

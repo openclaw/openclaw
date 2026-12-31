@@ -9,10 +9,7 @@ import {
 } from "../../../infra/session-delivery-queue-storage.js";
 import { SessionDeliveryDeadLetteredError } from "../../../infra/session-delivery-queue.records.js";
 import { createSubsystemLogger } from "../../../logging/subsystem.js";
-import {
-  formatChannelMediaLimitExceeded,
-  resolveChannelMediaLimit,
-} from "../../../media/configured-max-bytes.js";
+import { resolveChannelMediaLimit } from "../../../media/configured-max-bytes.js";
 import { formatExactMediaSize } from "../../../media/store.shared.js";
 import { defaultRuntime } from "../../../runtime.js";
 import {
@@ -220,9 +217,11 @@ async function deliverSubagentAnnouncementBound(
           accountId: queuedRoute.route.accountId,
           direction: "outbound",
         });
-        const limitMessage = formatChannelMediaLimitExceeded(
-          limit.source === "default" ? { ...limit, maxBytes: failureData.maxBytes } : limit,
-        );
+        const limitMessage = `${formatExactMediaSize(
+          limit.source === "default"
+            ? failureData.maxBytes
+            : Math.min(limit.maxBytes, failureData.maxBytes),
+        )} limit`;
         const preparationLimit = formatExactMediaSize(failureData.maxBytes);
         internalEvents = params.internalEvents?.map((event) => ({
           ...event,
@@ -236,7 +235,7 @@ async function deliverSubagentAnnouncementBound(
             "Generation succeeded, but media preparation rejected the file before upload.",
             "Use the outbound limit when known, not the preparation ceiling. Otherwise the outbound limit depends on the media kind and may be lower; do not present the preparation ceiling as the platform upload limit.",
             "Do not replay the original attachments blindly. Check delivery before retrying. Only offer to resize or reshare an original if you can access it through the current tools; otherwise offer a new generation, clearly described as new.",
-            "Explain the failure in your own words, including the applicable limit and any setting an operator can raise. Continue recovery where possible. Do not claim that the files were delivered.",
+            "Explain in plain words that the file is too large to send to the destination, with the applicable limit. Do not mention configuration keys, operators, or preparation internals. Continue recovery where possible. Do not claim that the files were delivered.",
             "Keep internal task/session details private.",
           ].join("\n"),
         }));

@@ -9,6 +9,7 @@ import { createSolidPngBuffer, createTinyJpegBuffer } from "../../test/helpers/i
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { parseReplyDirectives } from "../auto-reply/reply/reply-directives.js";
 import { resolveStateDir } from "../config/paths.js";
+import { resolveDeliveryNotSentRetryability } from "../infra/delivery-recovery.shared.js";
 import { hasErrnoCode } from "../infra/errors.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import { resetPluginRuntimeStateForTest } from "../plugins/runtime.js";
@@ -200,22 +201,28 @@ describe("loadWebMedia", () => {
     },
   );
 
-  it.each(["loadWebMedia", "loadWebMediaRaw"] as const)(
-    "%s preserves the typed size error for an oversized HTTP attachment",
-    async (loader) => {
+  it.each([
+    { loader: "loadWebMedia", declared: true },
+    { loader: "loadWebMediaRaw", declared: true },
+    { loader: "loadWebMediaRaw", declared: false },
+  ] as const)(
+    "$loader preserves the typed size error for an oversized HTTP attachment (header: $declared)",
+    async ({ loader, declared }) => {
+      const maxBytes = declared ? 16 * 1024 * 1024 : 8;
       const error = await media[loader](
         "https://example.test/oversized.mp4",
         remoteOptions(
-          Buffer.from([0]),
+          declared ? Buffer.from([0]) : Buffer.alloc(maxBytes + 1),
           {
             "content-type": "video/mp4",
-            "content-length": String(25 * 1024 * 1024),
+            ...(declared ? { "content-length": String(25 * 1024 * 1024) } : {}),
           },
-          { maxBytes: 16 * 1024 * 1024 },
+          { maxBytes },
         ),
       ).catch((error: unknown) => error);
       expect(error).toBeInstanceOf(MediaFetchError);
       expect(error).toMatchObject({ code: "max_bytes" });
+      expect(resolveDeliveryNotSentRetryability(error)).toBe(false);
     },
   );
 
@@ -234,10 +241,8 @@ describe("loadWebMedia", () => {
         maxBytes: buffer.length - 1,
       }),
     ).rejects.toMatchObject({
-      name: "MediaSizeLimitError",
-      retryable: false,
+      name: "ImageOptimizationLimitError",
       maxBytes: buffer.length - 1,
-      cause: { name: "ImageOptimizationLimitError" },
     });
     const result = await media.loadWebMedia("https://example.test/explicit-cap.gif", {
       ...options,
@@ -381,10 +386,10 @@ describe("loadWebMedia", () => {
       },
     });
     await expect(media.loadWebMediaRaw(file, localOptions({ maxBytes }))).rejects.toMatchObject({
-      name: "MediaSizeLimitError",
-      retryable: false,
+      name: "SaveMediaSourceError",
+      code: "too-large",
       maxBytes,
-      cause: { code: "too-large", cause: { code: "too-large" } },
+      cause: { code: "too-large" },
     });
     expect(observedOpen).toBe(true);
     expect(unboundedRead).not.toHaveBeenCalled();

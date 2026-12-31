@@ -1,4 +1,5 @@
 import { formatByteSize } from "@openclaw/normalization-core";
+import { ImageOptimizationLimitError } from "./image-optimization-error.js";
 
 export const MEDIA_FILE_MODE = 0o644;
 
@@ -23,6 +24,16 @@ type SaveMediaSourceErrorCode =
   | "not-file"
   | "path-mismatch"
   | "too-large";
+
+export function isMediaSizeLimitError(error: unknown): error is Error & { maxBytes: number } {
+  return (
+    (error instanceof ImageOptimizationLimitError ||
+      (error instanceof SaveMediaSourceError && error.code === "too-large")) &&
+    typeof error.maxBytes === "number" &&
+    Number.isFinite(error.maxBytes) &&
+    error.maxBytes > 0
+  );
+}
 
 export class SaveMediaSourceError extends Error {
   code: SaveMediaSourceErrorCode;

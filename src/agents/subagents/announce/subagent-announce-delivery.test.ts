@@ -972,6 +972,7 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
       });
       const { callGateway, sendMessage } = await runDelivery("discord", {
         sourceTool: "image_generate",
+        runtimeConfig: { agents: { defaults: { mediaMaxMb: 32 } } },
         preparedRequester: {
           binding: {
             agentId: "main",
@@ -1017,6 +1018,12 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
       expect(input).toMatchObject({
         internalEvents: [{ mediaUrls: undefined, attachments: undefined }],
       });
+      if (status === "failed") {
+        expect(input).toMatchObject({
+          internalEvents: [{ result: expect.stringContaining("Outbound guidance: 16MB limit") }],
+        });
+        expect(JSON.stringify(input)).not.toContain("agents.defaults.mediaMaxMb");
+      }
     } finally {
       vi.unstubAllEnvs();
     }

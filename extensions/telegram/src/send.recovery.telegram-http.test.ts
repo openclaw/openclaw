@@ -1319,10 +1319,8 @@ describe("Telegram send recovery conformance over HTTP", () => {
         cfg: configWith({ mediaMaxMb: 1 / (1024 * 1024) }),
       }),
     ).rejects.toMatchObject({
-      code: "OPENCLAW_PLATFORM_MESSAGE_NOT_DISPATCHED",
-      retryable: false,
+      name: "ImageOptimizationLimitError",
       maxBytes: 1,
-      cause: { name: "ImageOptimizationLimitError", maxBytes: 1 },
     });
     expect(requests).toEqual([]);
   });
@@ -1357,10 +1355,9 @@ describe("Telegram send recovery conformance over HTTP", () => {
       (error: unknown) => error,
     );
     expect(mediaFailure).toMatchObject({
-      code: "OPENCLAW_PLATFORM_MESSAGE_NOT_DISPATCHED",
-      retryable: false,
-      maxBytes: 24 * 1024 * 1024,
-      cause: { code: "max_bytes" },
+      name: "MediaFetchError",
+      code: "max_bytes",
+      cause: { code: "too-large", maxBytes: 24 * 1024 * 1024 },
     });
     expect(fetchImpl).toHaveBeenCalledOnce();
     expect(result).toBe(true);

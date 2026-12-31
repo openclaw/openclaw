@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { SaveMediaSourceError } from "../media/store.shared.js";
 import {
   createDeliveryRecoveryCoordinator,
+  findPlatformMessageRejectedError,
   isDeliveryRecoveryRetryEligible,
   isRetryableDeliveryNotSentError,
   resolveDeliveryNotSentRetryability,
@@ -11,6 +13,7 @@ import {
   OutboundDeliveryError,
   PlatformMessageNotDispatchedError,
 } from "./outbound/deliver-types.js";
+import { recordRetryAttemptErrors } from "./retry-attempt-errors.js";
 
 type RecoveryTestEntry = {
   id: string;
@@ -39,6 +42,22 @@ describe("typed no-send retryability", () => {
   it.each([
     { name: "retryable marker", error: retryableMarker, typed: true, retryable: true },
     { name: "permanent marker", error: permanentMarker, typed: false, retryable: false },
+    {
+      name: "media size rejection",
+      error: () => SaveMediaSourceError.tooLarge(16),
+      typed: false,
+      retryable: false,
+    },
+    {
+      name: "media size rejection after an uncertain attempt",
+      error: () => {
+        const error = SaveMediaSourceError.tooLarge(16);
+        recordRetryAttemptErrors(error, [new Error("prior send was not confirmed")]);
+        return error;
+      },
+      typed: undefined,
+      retryable: false,
+    },
     {
       name: "untyped pre-connect failure",
       error: () =>
@@ -102,6 +121,9 @@ describe("typed no-send retryability", () => {
     const failure = error();
     expect(resolveDeliveryNotSentRetryability(failure)).toBe(typed);
     expect(isRetryableDeliveryNotSentError(failure)).toBe(retryable);
+    expect(findPlatformMessageRejectedError(failure)?.retryable).toBe(
+      typed === false ? false : undefined,
+    );
   });
 });
 
