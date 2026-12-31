@@ -3,7 +3,11 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { WorkerTaskError } from "@openclaw/worker-runtime";
 import { captureOwedRequesterTarget } from "../agents/bash-tools.exec-notify.js";
 import { readExecExitDelivery } from "../auto-reply/reply/exec-exit-delivery.js";
-import type { ScriptWakeOrigin } from "../auto-reply/reply/session-event-contract.js";
+import type {
+  ScriptWakeOrigin,
+  SessionEventReceipt,
+} from "../auto-reply/reply/session-event-contract.js";
+import { captureSessionEventTargetForHost } from "../auto-reply/reply/session-event-target.js";
 import { readMessageClientSources } from "../chat/message-client-source.js";
 import { readTranscriptSenderIdentity } from "../chat/sender-identity.js";
 import { resolveAgentMainSessionKey } from "../config/sessions/main-session.js";
@@ -56,6 +60,7 @@ import { queuedChatInputAdmission } from "./queued-chat-input-admission.js";
 import { dispatchGatewayRequestInProcess } from "./server-in-process-dispatch.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
+import { prepareSessionSystemTurnAuthority } from "./session-sharing-authorization-async.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "./session-utils-store-worker.js";
 
 type Target = { agentId: string; storePath: string; sessionKey: string; sessionId: string };
@@ -242,6 +247,71 @@ function scriptWakeReadFailure(context: GatewayRequestContext, error: unknown) {
       (error instanceof WorkerTaskError &&
         (error.code === "timeout" || error.code === "overloaded")),
   };
+}
+
+async function recoverSessionSend(
+  context: GatewayRequestContext,
+  target: Target,
+  row: SessionPendingInputRow,
+  message: ReturnType<typeof parseSessionPendingInputMessage>,
+  signal: AbortSignal | undefined,
+  assertCurrent: () => void,
+) {
+  const operatorSource = decodeQueuedOperatorRecoverySource(JSON.parse(row.origin_source_json!));
+  const authority = await prepareSessionSystemTurnAuthority({
+    context,
+    ...target,
+    preserveRecordedSource: true,
+    operatorSource,
+    assertCurrent,
+  });
+  let receipt: SessionEventReceipt | undefined;
+  try {
+    const expectedTarget = await captureSessionEventTargetForHost(
+      target.agentId,
+      target.sessionKey,
+      {
+        operatorAuthority: authority?.authority,
+        permissionCeiling: operatorSource.permissionCeiling,
+        assertCurrent,
+      },
+    );
+    if (expectedTarget.sessionId !== target.sessionId) {
+      throw new Error("The receiving session was replaced before its queued message ran.");
+    }
+    const { enqueueSessionEventForHost } =
+      await import("../auto-reply/reply/session-event-handoff.js");
+    receipt = withPluginRuntimeGatewayContextResolver(context.resolveGatewayContext, () =>
+      enqueueSessionEventForHost(
+        extractTextFromChatContent(message.content, {
+          joinWith: "\n",
+          normalizeText: (value) => value,
+        }) || MEDIA_ONLY_USER_TEXT,
+        {
+          agentId: target.agentId,
+          sessionKey: target.sessionKey,
+          source: "restart",
+          deliver: false,
+          expectedTarget,
+          recoverQueuedInput: row,
+          recoveredInputProvenance: message.provenance,
+          assertCurrent,
+          abortSignal: signal,
+        },
+      ),
+    );
+    const accepted = await receipt.accepted;
+    if (!accepted.ok) {
+      throw accepted.cause ?? new Error(accepted.error);
+    }
+  } finally {
+    const release = () => authority?.release();
+    if (receipt) {
+      void receipt.settled.then(release, release);
+    } else {
+      release();
+    }
+  }
 }
 
 function readScriptWakeOrigin(
@@ -483,6 +553,14 @@ export async function continueSessionQueuedInputs(
         message.provenance.sourceTool === "subagent_settle"
       ) {
         throw new Error("Queued helper result requires its original delivery owner");
+      }
+      if (
+        message.provenance?.kind === "inter_session" &&
+        message.provenance.sourceTool === "sessions_send" &&
+        row.origin_source_json
+      ) {
+        await recoverSessionSend(context, target, row, message, options.signal, assertCurrent);
+        return undefined;
       }
       if (sender?.type !== "profile") {
         throw new Error("Queued input sender has no current human principal");
