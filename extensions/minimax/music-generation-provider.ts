@@ -61,6 +61,22 @@ function resolveStreamEnvelopeMaxBytes(maxBytes: number): number {
   );
 }
 
+function* musicEventPayloads(event: string) {
+  const lines = event
+    .split(/\r\n|\n|\r/u)
+    .filter((line) => line.startsWith("data:"))
+    .map((line) => line.slice(5).trim())
+    .filter(Boolean);
+  if (
+    lines.length > 1 &&
+    lines.every((line) => line === "[DONE]" || (line.startsWith("{") && line.endsWith("}")))
+  ) {
+    yield* lines;
+  } else {
+    yield lines.join("\n");
+  }
+}
+
 export function buildMinimaxMusicGenerationProvider(
   providerId = "minimax",
 ): MusicGenerationProvider {
@@ -194,34 +210,30 @@ export function buildMinimaxMusicGenerationProvider(
             unread = undefined;
             return value ? { done: false, value } : { done: true, value };
           })) {
-            const json = event
-              .split(/\r\n|\n|\r/u)
-              .filter((line) => line.startsWith("data:"))
-              .map((line) => line.slice("data:".length).trimStart())
-              .join("\n")
-              .trim();
-            if (!json || json === "[DONE]") {
-              continue;
-            }
-            const frame = JSON.parse(json) as {
-              data?: {
-                audio?: string;
-                status?: number | string;
-              };
-              base_resp?: MinimaxBaseResp;
-            };
-            assertMinimaxBaseResp(frame.base_resp, "MiniMax music generation failed");
-            if (String(frame.data?.status ?? "") === "2") {
-              completed = true;
-              if (chunks.length > 0) {
+            for (const json of musicEventPayloads(event)) {
+              if (!json || json === "[DONE]") {
                 continue;
               }
-            }
-            const audio = normalizeOptionalString(frame.data?.audio);
-            if (audio) {
-              const chunk = decodeHexAudioWithLimit(audio, maxGeneratedMusicBytes - decodedBytes);
-              chunks.push(chunk);
-              decodedBytes += chunk.byteLength;
+              const frame = JSON.parse(json) as {
+                data?: {
+                  audio?: string;
+                  status?: number | string;
+                };
+                base_resp?: MinimaxBaseResp;
+              };
+              assertMinimaxBaseResp(frame.base_resp, "MiniMax music generation failed");
+              if (String(frame.data?.status ?? "") === "2") {
+                completed = true;
+                if (chunks.length > 0) {
+                  continue;
+                }
+              }
+              const audio = normalizeOptionalString(frame.data?.audio);
+              if (audio) {
+                const chunk = decodeHexAudioWithLimit(audio, maxGeneratedMusicBytes - decodedBytes);
+                chunks.push(chunk);
+                decodedBytes += chunk.byteLength;
+              }
             }
           }
           if (!completed) {
