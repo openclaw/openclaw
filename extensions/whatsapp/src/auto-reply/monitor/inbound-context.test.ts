@@ -211,6 +211,29 @@ describe("forwarded singleton checkpoint", () => {
     expect(scope.parts(history)).toBeUndefined();
   });
 
+  it("keeps the native album ID when its pending caption is edited", async () => {
+    const album = {
+      label: "WhatsApp album",
+      type: "album",
+      source: "whatsapp",
+      payload: { id: "set" },
+    };
+    const row: GroupHistoryEntry = {
+      sender,
+      senderJid: jid,
+      id: "photo",
+      body: "old",
+      structuredContext: [album],
+    };
+    await editGroupHistory(
+      new Map([["group", [row]]]),
+      "group",
+      { messageId: "photo", sender: { jid } },
+      { body: "new", structuredContext: [] },
+    );
+    expect(row).toMatchObject({ body: "new", structuredContext: [album] });
+  });
+
   it("keeps the marker after checkpoint, restore and an edit of the queued text", async () => {
     const { scope, history } = singletonScope(true);
     const [row] = restoreGroupHistory({
