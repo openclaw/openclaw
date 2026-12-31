@@ -1,5 +1,6 @@
 import MarkdownIt from "markdown-it";
 import { expect, it, vi } from "vitest";
+import { renderCommonMarkHtml } from "../../../../packages/markdown-core/src/commonmark-html.js";
 import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { buildChatMarkdown, exportChatMarkdown } from "./export.ts";
 
@@ -15,15 +16,22 @@ function msg(role: string, content: unknown, extra: Record<string, unknown> = {}
 }
 const header = "# Chat with OpenClaw\n\n";
 const transcript = (messages: unknown[]) => buildChatMarkdown(messages, "OpenClaw");
-const md = new MarkdownIt({ html: true });
-const headingsIn = (markdown: string | null) =>
-  md
-    .parse(markdown ?? "", {})
-    .filter((token) => token.type === "heading_open" && token.tag === "h2" && token.level === 0);
-const withSummaries = (text: string, summaries: string[]) =>
-  transcript([
-    {
+const htmlReader = new MarkdownIt({ html: true });
+const plainReader = new MarkdownIt();
+const readers = {
+  "Markdown-it": (markdown: string) => htmlReader.render(markdown),
+  "Markdown-it without HTML": (markdown: string) => plainReader.render(markdown),
+  Micromark: renderCommonMarkHtml,
+  "GitHub tag filter": (markdown: string) =>
+    renderCommonMarkHtml(markdown).replace(/<(?=\/?(?:script|style|textarea|title)\b)/giu, "&lt;"),
+};
+const turnsAsSaved = (turns: string[][]) =>
+  `${header}${turns.map((parts, index) => [`## Speaker ${index + 1}`, ...parts].join("\n\n")).join("\n\n")}\n`;
+const exportTurns = (turns: string[][]) =>
+  transcript(
+    turns.map(([text, ...summaries], turn) => ({
       role: "assistant",
+      senderLabel: `Speaker ${turn + 1}`,
       content: [
         { type: "text", text },
         ...summaries.map((summary, index) => ({
@@ -36,15 +44,14 @@ const withSummaries = (text: string, summaries: string[]) =>
               version: 7,
               payload: {},
               summary,
-              toolCallId: `call-${index}`,
+              toolCallId: `call-${turn}-${index}`,
               toolName: "show_incident",
             },
           },
         })),
       ],
-    },
-    msg("user", "Next turn", { senderLabel: "Kai" }),
-  ]);
+    })),
+  ) ?? "";
 
 it("exports the canonical form of a requester-private command reply", () => {
   const content = textBlock("Setup code: [redacted]");
@@ -189,42 +196,36 @@ it("closes unclosed fenced code blocks at turn boundaries without swallowing lat
     { input: "````md\n```js\nconst inner = 1;", expected: "````md\n```js\nconst inner = 1;\n````" },
     { input: "~~~\nline\n", expected: "~~~\nline\n~~~" },
     { input: "~~~~md\n~~~\n# inside\n", expected: "~~~~md\n~~~\n# inside\n~~~~" },
-    { input: "  ```py\nx = 1", expected: "  ```py\nx = 1\n```" },
+    { input: "  ```py\nx = 1", expected: "  ```py\nx = 1\n  ```" },
     { input: "```ts\rconst cr = 1;\r", expected: "```ts\rconst cr = 1;\r```" },
-    {
-      input: "```js\nconst ok = true;\n```\nAfter code.",
-      expected: "```js\nconst ok = true;\n```\nAfter code.",
-    },
-    {
-      input: "~~~js\nconst ok = true;\n~~~\nAfter tilde.",
-      expected: "~~~js\nconst ok = true;\n~~~\nAfter tilde.",
-    },
-    {
-      input: "1. item\n\n   ```js\n   x = 1\n\nNot indented",
-      expected: "1. item\n\n   ```js\n   x = 1\n\nNot indented",
-    },
-    { input: "> ```js\n> quoted", expected: "> ```js\n> quoted" },
-    { input: "```foo`bar\nplain", expected: "```foo`bar\nplain" },
-    { input: "<!--\n```js\n-->\nVisible text.", expected: "<!--\n```js\n-->\nVisible text." },
+    { input: "> ```js\n> quoted", expected: "> ```js\n> quoted\n> ```" },
     {
       input: "\uFEFFIntro\n```js\nconst answer = 42;",
       expected: "\uFEFFIntro\n```js\nconst answer = 42;\n```",
     },
-    { input: "\uFEFF```js\nx", expected: "\uFEFF```js\nx" },
     {
       input: "<!-- comment -->\n```js\nconst afterComment = 1;",
       expected: "<!-- comment -->\n```js\nconst afterComment = 1;\n```",
     },
+    {
+      input: "<details>\n```js\nconst cut = 1;",
+      expected: "<details>\n```js\nconst cut = 1;\n <!--\n```text\n```\n-->\n\n</details>",
+    },
   ];
 
   for (const { input, expected } of cases) {
-    const markdown = transcript([
-      msg("assistant", input),
-      msg("user", "Next turn", { senderLabel: "Kai" }),
-    ]);
-    expect(markdown).toBe(`${header}## OpenClaw\n\n${expected}\n\n## Kai\n\nNext turn\n`);
-    expect(headingsIn(markdown)).toHaveLength(2);
+    expect(exportTurns([[input], ["Next turn"]])).toBe(turnsAsSaved([[expected], ["Next turn"]]));
   }
+});
+
+it.each([
+  "```js\nconst ok = true;\n```\nAfter code.",
+  "~~~js\nconst ok = true;\n~~~\nAfter tilde.",
+  "1. item\n\n   ```js\n   x = 1\n\nNot indented",
+  "```foo`bar\nplain",
+  "<details>\n<summary>Log</summary>\n\n```js\nx\n```\n\n</details>\n\n<img src='x'>\n\nif a < b",
+])("keeps a finished turn as it was saved: %j", (text) => {
+  expect(exportTurns([[text], ["Next turn"]])).toBe(turnsAsSaved([[text], ["Next turn"]]));
 });
 
 it("keeps a block that closes later in the same turn and closes a block that consumes a summary", () => {
@@ -240,25 +241,40 @@ it("keeps a block that closes later in the same turn and closes a block that con
       expected: "- Item\n\n  ```text\n  value\n\n  ```",
     },
     {
-      text: "> ```\n> value",
-      summaries: ["> ```"],
-      expected: "> ```\n> value\n\n> ```",
+      text: "- Item\n\n  ```text\n  value",
+      summaries: ["  **Done**"],
+      expected: "- Item\n\n  ```text\n  value\n  ```\n\n  **Done**",
     },
     { text: "```\nvalue", summaries: ["```\nDone."], expected: "```\nvalue\n\n```\nDone." },
     {
-      text: "<!-- notes",
-      summaries: ["```\n-->\nIncident summary."],
-      expected: "<!-- notes\n\n```\n-->\nIncident summary.",
+      text: "```\nvalue",
+      summaries: ["```\nDone.\n```js\ncut"],
+      expected: "```\nvalue\n\n```\nDone.\n```js\ncut\n```",
+    },
+    {
+      text: "<details>\nLog",
+      summaries: ["Done.\n\n</details>"],
+      expected: "<details>\nLog\n\nDone.\n\n</details>",
+    },
+    {
+      text: "<details>\nLog",
+      summaries: ["Incident summary."],
+      expected: "<details>\nLog\n\n</details>\n\nIncident summary.",
+    },
+    {
+      text: "<!-- notes\n```",
+      summaries: ["-->\nIncident summary."],
+      expected: "<!-- notes\n```\n\n-->\nIncident summary.\n <!--\n```text\n```\n-->",
     },
     {
       text: "<!-- notes",
-      summaries: ["```\n-->\n~~~\ncut"],
-      expected: "<!-- notes\n\n```\n-->\n~~~\ncut\n~~~",
+      summaries: ["still notes\n-->\nIncident summary."],
+      expected: "<!-- notes\n\nstill notes\n-->\nIncident summary.",
     },
     {
-      text: "~~~text\nfirst",
-      summaries: ["second\n~~~\n**Done**"],
-      expected: "~~~text\nfirst\n\nsecond\n~~~\n**Done**",
+      text: "<!-- notes",
+      summaries: ["Incident summary."],
+      expected: "<!-- notes\n-->\n\nIncident summary.",
     },
     {
       text: "```\nfirst",
@@ -271,47 +287,101 @@ it("keeps a block that closes later in the same turn and closes a block that con
       expected: "````\nfirst\n````\n\n```\nsecond\n```\n\nIncident summary.",
     },
   ]) {
-    const markdown = withSummaries(text, summaries);
-    expect(markdown).toBe(`${header}## OpenClaw\n\n${expected}\n\n## Kai\n\nNext turn\n`);
-    expect(headingsIn(markdown)).toHaveLength(2);
+    expect(exportTurns([[text, ...summaries], ["Next turn"]])).toBe(
+      turnsAsSaved([[expected], ["Next turn"]]),
+    );
   }
 });
 
-it("keeps later headings when closing a fence exposes an unfinished HTML comment", () => {
-  const markdown = transcript([
-    msg("assistant", "~~~text"),
-    msg("user", "<!-- notes\n~~~", { senderLabel: "Kai" }),
-    msg("assistant", "Visible reply"),
-    msg("user", "-->", { senderLabel: "Kai" }),
-  ]);
-  expect(markdown).toBe(
-    header +
-      "## OpenClaw\n\n~~~text\n~~~\n\n" +
-      "## Kai\n\n<!-- notes\n~~~\n-->\n\n" +
-      "## OpenClaw\n\nVisible reply\n\n" +
-      "## Kai\n\n-->\n",
-  );
-  expect(headingsIn(markdown)).toHaveLength(4);
+it.each<{ name: string; turns: string[][] }>([
+  {
+    name: "a fence hiding an unfinished comment",
+    turns: [["~~~text"], ["<!-- notes\n~~~"], ["Visible reply"], ["-->"]],
+  },
+  {
+    name: "a fence hiding an unfinished box",
+    turns: [["~~~text"], ["<details>\n~~~"], ["Visible reply"], ["</details>"]],
+  },
+  {
+    name: "a fence marker in an unfinished comment",
+    turns: [["<!-- notes"], ["```\n-->\nVisible."], ["Last turn"]],
+  },
+  {
+    name: "a fence marker only one reader sees",
+    turns: [["<details>\n```js\nx\n</details>"], ["```"], ["Visible reply"]],
+  },
+  {
+    name: "a tag line after a list item",
+    turns: [["- x\n</pre>\n</pre>\n```", "```"], ["```"], ["Visible reply"]],
+  },
+  {
+    name: "a tag line before a summary's fence",
+    turns: [["- m\n<m r=''>\n**", "  ~~~"], ["~~~"], ["Visible reply"]],
+  },
+  {
+    name: "a tag line inside an unfinished fence",
+    turns: [["```"], ["<m r=''>"], ["```"], ["Visible reply"]],
+  },
+  {
+    name: "a tag line before a later fence marker",
+    turns: [["~~~"], ["<e>\n~~~"], ["Visible reply"]],
+  },
+  {
+    name: "a list fence readers place differently",
+    turns: [["  1. y\n\t```<select>"], ["Visible reply"]],
+  },
+  {
+    name: "a box inside a tag GitHub shows as text",
+    turns: [["<textarea>\n<details>"], ["Visible reply"], ["</details>"]],
+  },
+  {
+    name: "a comment hiding a box before a summary",
+    turns: [["<?php", "<details>", "Visible reply"], ["Last turn"]],
+  },
+  {
+    name: "a fence in a box before a summary",
+    turns: [["<div>\n```\nx\n</div>", "Visible reply"], ["Last turn"]],
+  },
+  ...[
+    "<div hidden>",
+    "<table>",
+    "<template>",
+    "<select>",
+    "<pre>",
+    "<script>",
+    "<style>",
+    "<textarea>",
+    "<svg><title>",
+    "a <b> c",
+    "- item <u>",
+    '<div class="cut',
+    "<?php",
+    "<!DOCTYPE",
+    "<![CDATA[",
+  ].map((text) => ({ name: text, turns: [[text], ["Visible reply"], ["Last turn"]] })),
+])("keeps later messages visible in every reader after $name", ({ turns }) => {
+  const markdown = exportTurns(turns);
+  const speakers = turns.map((_, index) => `Speaker ${index + 1}`);
+  const replies = turns.flat().filter((text) => /^(?:Visible reply|Last turn)$/u.test(text));
+  for (const [reader, render] of Object.entries(readers)) {
+    const page = new DOMParser().parseFromString(render(markdown), "text/html").body;
+    const visible = Array.from(page.children)
+      .filter(({ localName }) => localName === "h2" || localName === "p")
+      .map(({ innerHTML }) => innerHTML);
+    expect(visible, reader).toEqual(expect.arrayContaining([...speakers, ...replies]));
+  }
+  let position = 0;
+  for (const line of turns.flat().flatMap((text) => text.split("\n"))) {
+    position = markdown.indexOf(line, position) + line.length;
+    expect(position).toBeGreaterThanOrEqual(line.length);
+  }
 });
 
-it("closes a list fence before an indented summary", () => {
-  const markdown = withSummaries("- Item\n\n  ```text\n  value", ["  **Done**"]);
-  expect(markdown).toContain("  value\n  ```\n\n  **Done**");
-  expect(md.render(markdown ?? "")).toContain("<strong>Done</strong>");
-  expect(headingsIn(markdown)).toHaveLength(2);
-});
-
-it("ends an unfinished HTML comment before the next speaker heading", () => {
-  const markdown = transcript([
-    msg("assistant", "<!-- notes"),
-    msg("user", "```\n-->\nVisible.", { senderLabel: "Kai" }),
-    msg("assistant", "Last turn"),
-  ]);
-  expect(markdown).toBe(
-    header +
-      "## OpenClaw\n\n<!-- notes\n-->\n\n" +
-      "## Kai\n\n```\n-->\nVisible.\n```\n\n" +
-      "## OpenClaw\n\nLast turn\n",
-  );
-  expect(headingsIn(markdown)).toHaveLength(3);
+it.each([
+  { name: "a quote", text: "> quoted\n<note>" },
+  { name: "a list item, written as empty", text: "- Item\n<note/>" },
+  { name: "an indented line in a quote", text: "> > quoted\n    # title\nmore\n<note>" },
+  { name: "a link target before a table", text: "[x]: <note>\na | b\n--- | ---" },
+])("closes a tag only GitHub leaves open after $name", ({ text }) => {
+  expect(exportTurns([[text], ["Next turn"]])).toContain("</note>");
 });
