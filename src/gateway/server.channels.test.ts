@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
+import { createPairingPrefixStripper } from "../channels/plugins/pairing-adapters.js";
 import type { ChannelAccountSnapshot, ChannelPlugin } from "../channels/plugins/types.public.js";
 import { createChannelTestPluginBase } from "../test-utils/channel-plugins.js";
 import { setRegistry } from "./server.agent.gateway-server-agent.mocks.js";
@@ -17,6 +18,7 @@ const createStubChannelPlugin = (params: {
   id: ChannelPlugin["id"];
   label: string;
   inspection?: Record<string, unknown>;
+  pairing?: ChannelPlugin["pairing"];
   config?: Partial<ChannelPlugin["config"]>;
 }): ChannelPlugin => ({
   ...createChannelTestPluginBase({
@@ -33,6 +35,7 @@ const createStubChannelPlugin = (params: {
       ...params.config,
     },
   }),
+  pairing: params.pairing,
   status: {
     defaultRuntime: { accountId: "default", lastProbeAt: null },
   },
@@ -102,6 +105,11 @@ test("channels.status reports the inspected DM allowlist without probe to admins
         createStubChannelPlugin({
           id: "telegram",
           label: "Telegram",
+          inspection: { config: { allowFrom: ["tg:4242", "4242"] } },
+          pairing: {
+            idLabel: "telegramUserId",
+            normalizeAllowEntry: createPairingPrefixStripper(/^(telegram|tg):/i),
+          },
           config: { resolveAllowFrom },
         }),
       ].map((plugin) => ({ pluginId: plugin.id, source: "test", plugin })),
@@ -123,7 +131,10 @@ test("channels.status reports the inspected DM allowlist without probe to admins
   try {
     expect(await readAllowFrom(ws)).toEqual([
       [configured, configured],
-      [undefined, undefined],
+      [
+        ["4242", "4242"],
+        ["4242", "4242"],
+      ],
     ]);
     expect(await readAllowFrom(reader)).toEqual([
       [undefined, undefined],
