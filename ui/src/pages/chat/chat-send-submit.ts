@@ -249,7 +249,8 @@ async function submitChat(
   const submittedSessionId = host.currentSessionId;
   const submittedLeaf = host.chatDisplayedLeafEntryId;
   const inlineFailures = readChatFailureEvidence(host, submittedSessionKey)?.pending;
-  const supersededFailureRunId = recoveryRunId ?? chatFailureRunId(host.chatRunError, review);
+  const supersededFailureRunId =
+    recoveryRunId ?? chatFailureRunId(host.chatRunError, review, host.chatMessages);
   const submittedConnectionIsCurrent = captureChatConnectionOwner(host, false);
   const submittedOwnerIsCurrent = captureOutboxPayloadOwner(host);
   const scopeIsCurrent = () => submittedOwnerIsCurrent() && host.sessionKey === submittedSessionKey;
@@ -587,6 +588,10 @@ async function submitChat(
       const isRunCommand = waitsForPicker || key === "steer";
       const forksConversation = key === "fork";
       const opensChatWithMessage = key === "new" && parsed.args.trim() !== "";
+      const newChatReply =
+        opensChatWithMessage && fromComposer && acceptsChatAmbientContext(parsed.args)
+          ? previousReplyTarget
+          : null;
       const exportsSession = key === "export-session";
       const dispatchLocalCommand = async () => {
         if (waitsForPicker && !(await waitForSubmittedRoute(host, submittedSessionKey))) {
@@ -611,7 +616,10 @@ async function submitChat(
         recordHistory();
         const recoveryComposer = exportsSession
           ? undefined
-          : clearComposer(forksConversation ? "all" : isRunCommand ? "annotations" : "references");
+          : clearComposer(
+              forksConversation ? "all" : isRunCommand ? "annotations" : "references",
+              Boolean(newChatReply),
+            );
         const recovery = captureChatCommandComposerRecovery(host, recoveryScope, recoveryComposer);
         if (isRunCommand) {
           scheduleChatScroll(host, true, false, { source: "manual" });
@@ -619,7 +627,7 @@ async function submitChat(
         const dispatchResult = await dispatchChatSlashCommand(
           host,
           key,
-          parsed.args,
+          newChatReply ? prependReplyQuote(parsed.args, newChatReply) : parsed.args,
           isRunCommand || opensChatWithMessage ? deliveredAttachments : undefined,
         );
         const completed = dispatchResult === "completed";

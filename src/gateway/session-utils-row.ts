@@ -441,6 +441,7 @@ export function materializeSessionRow(
     ...definedSessionRowField("sidebarParentKey", entry?.$sidebarParentKey),
     ...definedSessionRowField("pinnedAt", pinnedAt),
     ...definedSessionRowField("snoozedUntil", entry?.snoozedUntil),
+    ...definedSessionRowField("queuePausedAt", entry?.queuePausedAt),
     ...definedSessionRowField("snoozedAt", entry?.snoozedAt),
     unread: deriveSessionUnread(entry),
     ...definedSessionRowField("lastReadAt", entry?.lastReadAt),

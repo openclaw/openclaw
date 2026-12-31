@@ -173,8 +173,11 @@ export class CodexAppServerClient {
   private readonly privateTransportSecrets = new Set<string>();
   private privateStderrPending = "";
 
-  private constructor(child: CodexAppServerTransport) {
+  private readonly socketAttachment: boolean;
+
+  private constructor(child: CodexAppServerTransport, socketAttachment = false) {
     this.child = child;
+    this.socketAttachment = socketAttachment;
     this.closeMessageReader = listenCodexAppServerLines(
       child.stdout,
       (line) => {
@@ -224,7 +227,7 @@ export class CodexAppServerClient {
     }
     if (startOptions.transport === "websocket" || startOptions.transport === "unix") {
       await assertCurrent?.();
-      return new CodexAppServerClient(createWebSocketTransport(startOptions));
+      return new CodexAppServerClient(createWebSocketTransport(startOptions), true);
     }
     let client!: CodexAppServerClient;
     try {
@@ -499,6 +502,13 @@ export class CodexAppServerClient {
 
   close(options?: { forceKillDelayMs?: number }): void {
     this.closeWithError(new Error("codex app-server client is closed"), options);
+  }
+
+  async closeForCatalogRecovery(): Promise<void> {
+    const result = await this.closeAndWait();
+    if (!result.exited || (!this.socketAttachment && result.cleanup === "uncertain")) {
+      throw new Error("Codex isolated client cleanup could not be confirmed");
+    }
   }
 
   async closeAndWait(options?: {
