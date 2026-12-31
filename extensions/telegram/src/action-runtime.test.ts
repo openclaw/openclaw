@@ -761,7 +761,7 @@ describe("Telegram registered action authority and input contracts", () => {
       },
     };
     await expect(invoke("dice", { to: "-1001" })).rejects.toThrow(
-      "Telegram sendMessage is disabled.",
+      /^Sending is disabled for this Telegram account.*Ask the bot operator/,
     );
     expect(requests).toHaveLength(1);
   });

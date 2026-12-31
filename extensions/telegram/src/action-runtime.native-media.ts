@@ -50,7 +50,9 @@ export async function handleTelegramNativeMediaAction(
   const { action, params, cfg, accountId, isActionEnabled } = context;
 
   if (action === "sendDice" && !isActionEnabled("sendMessage")) {
-    throw new Error("Telegram sendMessage is disabled.");
+    throw new Error(
+      "Sending is disabled for this Telegram account, so it cannot roll dice. Ask the bot operator for posting access.",
+    );
   }
   if (
     (action === "sendSticker" || action === "searchSticker") &&
