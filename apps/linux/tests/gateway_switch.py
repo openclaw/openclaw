@@ -672,10 +672,16 @@ class GatewaySwitchFixture(GatewayFixture):
             f"[Desktop Entry]\nType=Application\nName=Router\nExec=/usr/bin/echo router %u\nMimeType={mime};\n"
         )
         withdrawal = f"[Removed Associations]\n{mime}={launcher.name};{generated.name};\n".encode()
-        preferences.write_bytes(withdrawal)
-        for contents in (package_bytes, link_package):
+        only_package = f"[Removed Associations]\n{mime}={launcher.name};\n".encode()
+        without_type = saved_handler.replace(f"MimeType={mime};".encode(), b"MimeType=text/plain;")
+        for contents, handler_bytes, removals in (
+            (package_bytes, saved_handler, withdrawal),
+            (link_package, saved_handler, withdrawal),
+            (link_package, without_type, only_package),
+        ):
+            preferences.write_bytes(removals)
             local_package.write_bytes(contents)
-            generated.write_bytes(saved_handler)
+            generated.write_bytes(handler_bytes)
             cache.write_text(
                 f"[MIME Cache]\n{mime}={launcher.name};deleted.desktop;{generated.name};gone.desktop;{remaining.name};\n"
                 "text/plain=editor.desktop;\n"
@@ -685,17 +691,30 @@ class GatewaySwitchFixture(GatewayFixture):
             for opener in (("xdg-open",), ("gio", "open")):
                 if self.chrome.command(*opener, "openclaw://dashboard") != "router openclaw://dashboard":
                     raise RuntimeError("Package removal stranded the remaining handler")
-            if local_package.read_bytes() != contents or preferences.read_bytes() != withdrawal:
+            if local_package.read_bytes() != contents or preferences.read_bytes() != removals:
                 raise RuntimeError("Withdrawing both IDs changed the package or saved associations")
             if "text/plain=editor.desktop;" not in cache.read_text().splitlines():
                 raise RuntimeError("Package cleanup dropped an unrelated association")
-        preferences.unlink()
         remaining.unlink()
         generated.unlink()
-        # Dropping the scheme from a user copy must survive the next
-        # launch, when there is no longer a stale index to clean up.
         system_row = system_index.read_bytes()
         system_index.unlink()
+        # Starting from an absolute path while the package is off PATH
+        # must not undo a local opt-out by creating another handler.
+        preferences.write_bytes(only_package)
+        (installed / binary.name).unlink()
+        for contents in (package_bytes, link_package):
+            local_package.write_bytes(contents)
+            cache.write_text(f"[MIME Cache]\n{mime}={launcher.name};\n")
+            app = restart_for_registration()
+            if generated.exists() or launcher.name in cache.read_text():
+                raise RuntimeError("A missing package command revived a withdrawn association")
+            if not self.chrome.command("gio", "mime", mime).startswith("No default applications"):
+                raise RuntimeError("GIO has a default for a withdrawn offline package")
+        (installed / binary.name).symlink_to(binary)
+        preferences.unlink()
+        # Dropping the scheme from a user copy must survive the next
+        # launch, when there is no longer a stale index to clean up.
         local_package.write_bytes(link_package.replace(f"{mime};".encode(), b"text/plain;"))
         cache.write_text(f"[MIME Cache]\n{mime}={launcher.name};\n")
         for _ in (1, 2):
