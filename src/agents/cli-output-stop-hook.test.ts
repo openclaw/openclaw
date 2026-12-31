@@ -64,6 +64,26 @@ describe("Claude CLI Stop hook outcomes", () => {
     expect(output?.text).toBe("Fixture draft.");
   });
 
+  it.each([false, true])("retains warning continuation previews (prior answer=%s)", (prior) => {
+    const { deltas } = run(
+      ...(prior
+        ? [
+            ...message("earlier", "Completed earlier."),
+            { ...result("Completed earlier."), openclaw_interim_result: true },
+          ]
+        : []),
+      ...message("draft", "Fixture draft."),
+      notification,
+      ...message("continuation", "More text."),
+    );
+    const latest = deltas.at(-1);
+    const preview = latest?.currentReplyText ?? latest?.text;
+    expect(latest?.text).toContain("Fixture draft.");
+    expect(preview).toContain("Fixture draft.");
+    expect(preview).toContain("More text.");
+    expect(preview).not.toContain("Completed earlier.");
+  });
+
   it.each(["end_turn", "pause_turn"])(
     "retracts a blocked %s reply as soon as the hook feedback arrives",
     (reason) => {

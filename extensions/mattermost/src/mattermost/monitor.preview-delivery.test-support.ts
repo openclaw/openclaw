@@ -421,7 +421,7 @@ export function registerMattermostPreviewDeliveryTests(harness: {
     expectParticipation("confirmed-root");
   });
 
-  it.each(["send", "preview"] as const)(
+  it.each(["send", "preview", "accepted-part"] as const)(
     "retains accepted thread delivery when later %s work fails",
     async (failurePoint) => {
       const progressConfig = withStreaming({ mode: "progress", progress: { toolProgress: true } });
@@ -431,7 +431,7 @@ export function registerMattermostPreviewDeliveryTests(harness: {
         kind: "text",
         replyToId: "partial-root",
       });
-      if (failurePoint === "send") {
+      if (failurePoint !== "preview") {
         mockState.sendMessageMattermost.mockRejectedValueOnce(
           createChannelPartialDeliveryError(new Error("bookkeeping failed"), {
             messageIds: ["partial-post-1"],
@@ -448,12 +448,11 @@ export function registerMattermostPreviewDeliveryTests(harness: {
           content: "Visible partial reply",
         });
       }
+      const retirePreview = vi.fn(async () => {
+        throw new Error(failurePoint === "accepted-part" ? "cleanup failed" : "bookkeeping failed");
+      });
       mockState.createMattermostDraftStream.mockReturnValue(
-        createFinalDraft({
-          deleteCurrentMessage: vi.fn(async () => {
-            throw new Error("bookkeeping failed");
-          }),
-        }),
+        createFinalDraft({ deleteCurrentMessage: retirePreview }),
       );
       mockState.dispatchInboundMessage.mockImplementation(
         async (dispatchParams: {
@@ -464,9 +463,7 @@ export function registerMattermostPreviewDeliveryTests(harness: {
           try {
             const delivered = dispatcher()?.deliver(
               { text: "Visible partial reply" },
-              failurePoint === "preview"
-                ? { kind: "block", completedReply: true }
-                : { kind: "final" },
+              failurePoint === "send" ? { kind: "final" } : { kind: "block", completedReply: true },
             );
             await expect(delivered).rejects.toThrow("bookkeeping failed");
             await expect(delivered).rejects.toMatchObject({
@@ -484,6 +481,9 @@ export function registerMattermostPreviewDeliveryTests(harness: {
         progressConfig,
       );
       expectParticipation("partial-root");
+      if (failurePoint === "accepted-part") {
+        expect(retirePreview).toHaveBeenCalled();
+      }
       expect(mockState.progressDrafts.at(-1)?.getSnapshot().lines).toEqual(
         failurePoint === "send" ? [] : [expect.stringContaining("late reasoning")],
       );

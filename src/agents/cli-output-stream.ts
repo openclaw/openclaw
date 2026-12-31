@@ -82,6 +82,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let preToolText: CliPreToolText[] | undefined;
   let lastAnswerText: string | undefined;
   let segmentStart = 0;
+  let currentReplyStart = 0;
   let preserveFrom = 0;
   let flushedMessageStart = 0;
   let sawToolUseSinceText = false;
@@ -123,7 +124,9 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     params.onAssistantDelta({
       text: assistantText,
       delta,
-      ...(segmentStart > 0 ? { currentReplyText: assistantText.slice(segmentStart) } : {}),
+      ...(currentReplyStart > 0
+        ? { currentReplyText: assistantText.slice(currentReplyStart) }
+        : {}),
       ...(replace ? { replace } : {}),
       sessionId,
       usage,
@@ -497,6 +500,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       );
       if (completedText) {
         lastAnswerText = result.text.trim() || completedText;
+        currentReplyStart = assistantText.length;
       }
       const completedStreamedText = completedText && streamedTextParts.at(-1);
       const partIndex = textParts.length - 1;

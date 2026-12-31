@@ -627,7 +627,9 @@ async function deliverReplyWithNormalization(
       turn,
       result.deliveryResult.visibleReplySent,
       undefined,
-      info.kind === "final" && segment.lane === "answer" ? result.deliveryResult : undefined,
+      (info.kind === "final" || isCompletedAnswerBlock) && segment.lane === "answer"
+        ? result.deliveryResult
+        : undefined,
     );
   }
 

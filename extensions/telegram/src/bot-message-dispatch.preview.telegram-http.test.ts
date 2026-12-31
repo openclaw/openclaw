@@ -92,12 +92,13 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
   }
 
   it.each([
-    { mode: "progress", refused: false },
-    { mode: "progress", refused: true },
-    { mode: "partial", refused: false },
+    { mode: "progress", refused: false, uncertain: false },
+    { mode: "progress", refused: true, uncertain: false },
+    { mode: "partial", refused: false, uncertain: false },
+    { mode: "partial", refused: false, uncertain: true },
   ] as const)(
-    "delivers completed answers while work continues ($mode, refused=$refused)",
-    async ({ mode, refused }) => {
+    "delivers completed answers while work continues ($mode, refused=$refused, uncertain=$uncertain)",
+    async ({ mode, refused, uncertain }) => {
       const first = setReplyPayloadMetadata(
         { text: "First answer." },
         { assistantMessageIndex: 0 },
@@ -105,14 +106,16 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
       const finalReply: ReplyPayload[] = [first, { text: "Second answer." }];
       const directBlockDeliveries: DirectBlockDelivery[] = [];
       let attempts = 0;
-      if (refused) {
+      if (refused || uncertain) {
         http.respondToCall = (call) => {
           if (
             call.method === "sendMessage" &&
             call.fields.text === "First answer." &&
             ++attempts === 1
           ) {
-            return { error_code: 400, description: "Bad Request: synthetic proof refusal" };
+            return uncertain
+              ? "no-message-id"
+              : { error_code: 400, description: "Bad Request: synthetic proof refusal" };
           }
           return undefined;
         };
@@ -137,12 +140,12 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
               await options?.onPartialReply?.(first);
             }
             await handler(first, { completed: true });
-            expect(http.texts().includes("First answer.")).toBe(!refused);
+            expect(http.texts().includes("First answer.")).toBe(!refused && !uncertain);
             expect(http.texts()).not.toContain("Still checking.");
             await options?.onAssistantMessageStart?.();
             await tool(options, "exec", "next-tool", "start", { command: "printf continued-work" });
             await http.waitForContaining("continued-work", "sendMessage");
-            expect(http.texts().includes("First answer.")).toBe(!refused);
+            expect(http.texts().includes("First answer.")).toBe(!refused && !uncertain);
             if (mode === "partial") {
               await options?.onPartialReply?.({ text: "Second answer." });
             }
@@ -155,11 +158,18 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
             });
             finalReply.splice(0, finalReply.length, ...replyPayloads);
           },
-          { mode, toolProgress: true, finalReply, allowErrors: refused },
+          { mode, toolProgress: true, finalReply, allowErrors: refused || uncertain },
         );
-        expect(sentTexts().filter((text) => text === "First answer.")).toHaveLength(1);
-        expect(http.texts()).toEqual(["First answer.", "Second answer."]);
-        if (refused) {
+        expect(sentTexts().filter((text) => text === "First answer.")).toHaveLength(
+          uncertain ? 0 : 1,
+        );
+        expect(http.texts()).toEqual(
+          uncertain ? ["Second answer."] : ["First answer.", "Second answer."],
+        );
+        if (uncertain) {
+          expect(directBlockDeliveries[0]?.pending).toBe(true);
+          expect(attempts).toBe(1);
+        } else if (refused) {
           expect(attempts).toBe(2);
         }
       } finally {
