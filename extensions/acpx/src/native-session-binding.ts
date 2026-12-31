@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
-import type { OpenClawPluginApi } from "../runtime-api.js";
+import type {
+  OpenAsyncKeyedStoreOptions,
+  PluginStateActionAuthority,
+  PluginStateKeyedStore,
+} from "openclaw/plugin-sdk/plugin-state-runtime";
 
 const INITIAL_REVISION = "initial";
 const OPERATION_ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -24,7 +28,12 @@ export function nativeBindingResource(resource: string, revision: string): strin
     : `${resource.replace(":harness:", ":harness-binding:")}:${revision}`;
 }
 
-export function createNativeSessionBindings(state: OpenClawPluginApi["runtime"]["state"]) {
+export function createNativeSessionBindings(state: {
+  openKeyedStoreV2(
+    options: OpenAsyncKeyedStoreOptions,
+    authority?: PluginStateActionAuthority,
+  ): Pick<PluginStateKeyedStore<Binding, 2>, "lookup" | "observe" | "compareAndApply">;
+}) {
   const options = {
     namespace: "native-session-bindings",
     maxEntries: 100_000,
@@ -32,7 +41,7 @@ export function createNativeSessionBindings(state: OpenClawPluginApi["runtime"][
   };
 
   async function read(resource: string): Promise<Binding> {
-    return (await state.openKeyedStoreV2<Binding>(options).lookup(resource)) ?? initial;
+    return (await state.openKeyedStoreV2(options).lookup(resource)) ?? initial;
   }
 
   async function reserve(
@@ -43,7 +52,7 @@ export function createNativeSessionBindings(state: OpenClawPluginApi["runtime"][
     if (!OPERATION_ID.test(request.operationId)) {
       throw new Error("Invalid native session refresh operation ID.");
     }
-    const store = state.openKeyedStoreV2<Binding>(options, { assertCurrent });
+    const store = state.openKeyedStoreV2(options, { assertCurrent });
     const observed = await store.observe(resource);
     assertCurrent();
     const current = observed.value ?? initial;
@@ -75,7 +84,7 @@ export function createNativeSessionBindings(state: OpenClawPluginApi["runtime"][
   }
 
   async function publish(resource: string, refresh: Refresh, assertCurrent: () => void) {
-    const store = state.openKeyedStoreV2<Binding>(options, { assertCurrent });
+    const store = state.openKeyedStoreV2(options, { assertCurrent });
     const observed = await store.observe(resource);
     assertCurrent();
     const current = observed.value ?? initial;
@@ -99,7 +108,7 @@ export function createNativeSessionBindings(state: OpenClawPluginApi["runtime"][
   }
 
   async function abandon(resource: string, refresh: Refresh, assertCurrent: () => void) {
-    const store = state.openKeyedStoreV2<Binding>(options, { assertCurrent });
+    const store = state.openKeyedStoreV2(options, { assertCurrent });
     const observed = await store.observe(resource);
     assertCurrent();
     const current = observed.value;

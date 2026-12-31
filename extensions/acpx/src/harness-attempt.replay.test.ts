@@ -110,6 +110,7 @@ async function resumeAfterInterruptedRequest(
     refused?: string;
     ensured?: unknown[];
     bindings?: NativeSessionBindings;
+    cancelAtEnsure?: AbortController;
   },
   recorded = true,
 ) {
@@ -178,12 +179,14 @@ async function resumeAfterInterruptedRequest(
     shutdown: vi.fn(async () => {}),
     ensureSession: vi.fn(async (target: unknown) => {
       host?.ensured?.push(target);
+      host?.cancelAtEnsure?.abort(new Error("Fixture setup cancelled"));
       return { sessionKey: "native-1", runtimeSessionName: "native-1", backend: "acpx" };
     }),
   } as unknown as CompleteAcpRuntime;
   let persisted = false;
   const attempt = {
     agentId,
+    abortSignal: host?.cancelAtEnsure?.signal,
     config: {},
     hostCapabilities: {
       assertActive: () => {},
@@ -350,6 +353,40 @@ it("publishes the prepared binding before sending the queued prompt", async () =
   );
   expect(count("PREVIOUS answer")).toBe(1);
   expect(count("CURRENT")).toBe(1);
+});
+
+it("abandons a cancelled candidate before releasing its uncommitted worker", async () => {
+  const pending = {
+    expectedRevision: "initial",
+    operationId: "request-1",
+    candidateRevision: "candidate-1",
+  };
+  const publish = vi.fn();
+  const abandon = vi.fn<NativeSessionBindings["abandon"]>(async (_key, _refresh, assertCurrent) => {
+    assertCurrent();
+    return true;
+  });
+  await resumeAfterInterruptedRequest(
+    [input("current", "CURRENT question", "run-current")],
+    { sessionOrigin: "new" },
+    {
+      earlier: undefined,
+      refused: "Fixture setup cancelled",
+      cancelAtEnsure: new AbortController(),
+      bindings: {
+        read: async () => ({ revision: "initial", pending }),
+        reserve: vi.fn(),
+        abandon,
+        publish,
+      },
+    },
+  );
+  expect(publish).not.toHaveBeenCalled();
+  expect(abandon).toHaveBeenCalledExactlyOnceWith(
+    expect.stringMatching(/^agent:agent-1:harness:acp-fixture:/),
+    pending,
+    expect.any(Function),
+  );
 });
 
 it.each([

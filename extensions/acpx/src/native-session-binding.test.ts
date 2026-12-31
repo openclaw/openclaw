@@ -1,34 +1,45 @@
-import {
-  createPluginStateKeyedStoreV2ForTests,
-  resetPluginStateStoreForTests,
-} from "openclaw/plugin-sdk/plugin-state-test-runtime";
-import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { expect, it } from "vitest";
 import { createNativeSessionBindings, nativeBindingResource } from "./native-session-binding.js";
 
 const resource = "agent:main:harness:acp-fixture:chat-1";
 const assertCurrent = () => {};
-let state: Awaited<ReturnType<typeof createOpenClawTestState>>;
 
-beforeEach(async () => {
-  resetPluginStateStoreForTests();
-  state = await createOpenClawTestState({ prefix: "acpx-bindings-", applyEnv: true });
-});
-afterEach(async () => {
-  resetPluginStateStoreForTests();
-  await state.cleanup();
-});
-
-function openBindings() {
-  const runtime = createPluginRuntimeMock();
-  runtime.state.openKeyedStoreV2 = (options, authority = { assertCurrent }) =>
-    createPluginStateKeyedStoreV2ForTests("acpx", { ...options, env: state.env }, authority);
-  return createNativeSessionBindings(runtime.state);
+function fixture() {
+  type Binding = Awaited<ReturnType<ReturnType<typeof createNativeSessionBindings>["read"]>>;
+  const values = new Map<string, Binding>();
+  const revisions = new Map<string, number>();
+  const open = () =>
+    createNativeSessionBindings({
+      openKeyedStoreV2: (_options, authority) => ({
+        lookup: async (key) => structuredClone(values.get(key)),
+        observe: async (key) => ({
+          value: structuredClone(values.get(key)),
+          comparison: String(revisions.get(key) ?? 0),
+        }),
+        compareAndApply: async (key, comparison, intent) => {
+          authority?.assertCurrent();
+          const revision = revisions.get(key) ?? 0;
+          if (comparison !== String(revision)) {
+            return {
+              status: "conflict",
+              current: { value: values.get(key), comparison: String(revision) },
+            };
+          }
+          if (intent.action !== "set") {
+            throw new Error("Expected a binding write");
+          }
+          values.set(key, structuredClone(intent.value));
+          revisions.set(key, revision + 1);
+          return { status: "applied" };
+        },
+      }),
+    });
+  return open;
 }
 
 it("keeps the legacy resource until the candidate commits and reconciles a lost reply", async () => {
   const request = { expectedRevision: "initial", operationId: "request-1" };
+  const openBindings = fixture();
   const bindings = openBindings();
   const active = await bindings.read(resource);
   expect(nativeBindingResource(resource, active.revision)).toBe(resource);
@@ -53,6 +64,7 @@ it("keeps the legacy resource until the candidate commits and reconciles a lost 
 });
 
 it("keeps the active revision on candidate failure and rejects late publication", async () => {
+  const openBindings = fixture();
   const bindings = openBindings();
   const reserved = await bindings.reserve(
     resource,
