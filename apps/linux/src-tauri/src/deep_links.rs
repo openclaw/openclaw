@@ -2281,11 +2281,17 @@ fn register_handler(
                 Some(CacheAdjustment::FollowRouter {
                     order: &prior_order,
                     router,
-                    // A lower menu or a router missing TryExec cannot
-                    // replace the image's only GIO association. A saved
-                    // selection already reaches it without our cache row.
+                    // A menu or a router missing TryExec can leave GIO
+                    // without a handler. Only a shared selection reaches
+                    // the image in every desktop without its cache slot.
                     gio_only: router == prior_order.len()
-                        && !matches!(action, Registration::Selected { .. })
+                        && !matches!(
+                            action,
+                            Registration::Selected {
+                                desktop_only: false,
+                                ..
+                            }
+                        )
                         && (current_id.as_deref() == Some(&generated)
                             || (current.is_none() && repaired)),
                 }),

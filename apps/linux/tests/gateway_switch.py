@@ -1680,14 +1680,20 @@ class GatewaySwitchFixture(GatewayFixture):
             router.rename(system_router)
             system_router.write_text(direct.replace("Exec=", "TryExec=/offline/missing\nExec="))
             system_cache.write_text(f"[MIME Cache]\n{mime}={system_router.name};\n")
-            for filename in (outer.name, "New Copy.AppImage"):
+            for xfce, filename in ((False, outer.name), (True, outer.name), (False, "New Copy.AppImage")):
                 cache.write_text(f"[MIME Cache]\n{mime}={launcher.name};{generated.name};\n")
                 if outer.name != filename:
                     outer = outer.rename(outer.with_name(filename))
                     os.environ["APPIMAGE"] = str(outer)
                     if not self.chrome.command("gio", "mime", mime).startswith("No default applications"):
                         raise RuntimeError("GIO still found a handler before the command repair")
+                if xfce:
+                    os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"
                 app = restart_for_registration(inner)
+                if xfce:
+                    expect_current_handler(outer)
+                    del os.environ["XDG_CURRENT_DESKTOP"]
+                # An XFCE default does not replace discovery in a second session.
                 expect_current_handler(outer)
                 if self.chrome.command("gio", "open", "openclaw://dashboard") != "openclaw://dashboard":
                     raise RuntimeError("The generic system route displaced the selected GIO image")
