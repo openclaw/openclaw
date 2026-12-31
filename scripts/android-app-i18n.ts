@@ -492,6 +492,7 @@ const ALLOWED_UI_LITERALS = new Map<string, ReadonlySet<string>>([
       "e.g. America/New_York",
       "current-step-alpha",
       "gateway-progress",
+      "ClawHub",
       "iMessage",
       "main, isolated, current, or session:<id>",
       "n/a",
