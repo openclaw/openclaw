@@ -92,6 +92,7 @@ class SkillsSettingsScreenTest {
       }
       runBlocking { gateway.connect(methods = setOf("agents.list", "skills.status", "skills.search", "skills.detail", "skills.install")) }
       val viewModel = MainViewModel(app, prefs, SavedStateHandle()).also { viewModels.put("skills", it) }
+      viewModel.refreshSkills()
       composeRule.setContent {
         if (mounted.value) {
           ClawDesignTheme { SkillsSettingsScreen(viewModel = viewModel, onBack = {}) }
@@ -99,12 +100,9 @@ class SkillsSettingsScreenTest {
       }
 
       fun await(text: String) {
-        val deadline = System.nanoTime() + 5_000_000_000
-        while (composeRule.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isEmpty()) {
-          check(System.nanoTime() < deadline) { "\"$text\" never appeared" }
+        composeRule.waitUntil(5_000) {
           shadowOf(Looper.getMainLooper()).idle()
-          composeRule.waitForIdle()
-          Thread.sleep(10)
+          composeRule.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
         }
       }
       await("Browse")
