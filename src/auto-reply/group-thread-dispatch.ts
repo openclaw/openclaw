@@ -5,6 +5,7 @@ import {
   recordAgentRunTerminalOutcome,
   type AgentRunTerminalOutcome,
 } from "../channels/turn/agent-run-terminal-outcome.js";
+import { isChannelPartialDeliveryError } from "../channels/turn/partial-delivery-error.js";
 import { buildAgentSessionKey } from "../routing/resolve-route.js";
 import {
   DEFAULT_ACCOUNT_ID,
@@ -32,7 +33,12 @@ import type {
   DispatchFromConfigResult,
   DispatchReplyFromConfig,
 } from "./reply/dispatch-from-config.types.js";
-import { noteDispatchProcessedOutcome } from "./reply/dispatch-processed-outcome.js";
+import {
+  noteDispatchProcessedOutcome,
+  withDispatchProcessedOutcomeSink,
+  type DispatchProcessedNote,
+  type DispatchProcessedOutcomeSink,
+} from "./reply/dispatch-processed-outcome.js";
 import { finalizeInboundContext } from "./reply/inbound-context.js";
 import {
   createReplyDispatchSettledCounts,
@@ -252,7 +258,8 @@ export async function dispatchGroupThread(
     params.replyOptions?.abortSignal,
     params.replyOptions?.turnAdoptionLifecycle?.abortSignal,
   ].filter((signal): signal is AbortSignal => signal !== undefined);
-  let failedAgentId: string | undefined;
+  let participantFailure: DispatchProcessedNote | undefined;
+  let lastOutcome: DispatchProcessedNote | undefined;
   const run = await runGroupThread<DispatchFromConfigResult>({
     cfg,
     group,
@@ -294,17 +301,30 @@ export async function dispatchGroupThread(
         }).sessionKey;
       }
       const child = prepareParticipant(params, sessionKey);
+      const sink: DispatchProcessedOutcomeSink = {};
+      const recordFailure = (error?: unknown) => {
+        participantFailure ??= {
+          outcome: "error",
+          reason: sink.current?.outcome === "error" ? sink.current.reason : undefined,
+          agentId: turn.agentId,
+          errorType: isChannelPartialDeliveryError(error) ? error.code : sink.current?.errorType,
+        };
+      };
       try {
-        const result = await withReplyDispatcher({
-          dispatcher: child.dispatcher,
-          run: () => dispatch(child),
-        });
-        if (readAgentRunTerminalOutcome(result) === "failed") {
-          failedAgentId ??= turn.agentId;
+        const { result, processedOutcome } = await withDispatchProcessedOutcomeSink(
+          () => withReplyDispatcher({ dispatcher: child.dispatcher, run: () => dispatch(child) }),
+          sink,
+        );
+        if (
+          processedOutcome?.outcome === "error" ||
+          readAgentRunTerminalOutcome(result) === "failed"
+        ) {
+          recordFailure();
         }
+        lastOutcome = processedOutcome;
         return result;
       } catch (error) {
-        failedAgentId ??= turn.agentId;
+        recordFailure(error);
         throw error;
       }
     },
@@ -347,12 +367,10 @@ export async function dispatchGroupThread(
   if (outcome) {
     recordAgentRunTerminalOutcome(result, outcome);
   }
-  if (outcome === "failed") {
-    noteDispatchProcessedOutcome({
-      outcome: "error",
-      reason: "group_thread_participant_failed",
-      agentId: failedAgentId,
-    });
+  const processed =
+    participantFailure ?? (outcome === "failed" ? { outcome: "error" as const } : lastOutcome);
+  if (processed) {
+    noteDispatchProcessedOutcome(processed);
   }
   return result;
 }

@@ -1,5 +1,6 @@
 import { computeBackoff, sleepWithAbort, type BackoffPolicy } from "../../infra/backoff.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { noteDispatchProcessedOutcome } from "./dispatch-processed-outcome.js";
 
 const log = createSubsystemLogger("session-init");
 
@@ -57,6 +58,7 @@ export async function runWithSessionInitConflictRetry<T>(
         `reply session initialization conflicted; retrying in ${backoffMs}ms (attempt ${attemptIndex + 2}/${maxRetries + 1})`,
       );
       await sleep(backoffMs, options?.signal);
+      noteDispatchProcessedOutcome(undefined);
     }
   }
 }

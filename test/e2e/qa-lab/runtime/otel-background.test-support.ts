@@ -144,7 +144,10 @@ export async function sendReplyWithDiagnosticsOff() {
   }
 }
 
-export async function sendOtelGroupThreadReply(delivered: string[]) {
+export async function sendOtelGroupThreadReply(
+  delivered: string[],
+  failure: "throw" | "reported" | "both" | "handoff" | "partial",
+) {
   const channel = "telegram";
   const routeSessionKey = "agent:routed:telegram:group:example";
   const { dispatchInboundMessageWithBufferedDispatcher } =
@@ -191,14 +194,31 @@ export async function sendOtelGroupThreadReply(delivered: string[]) {
             });
             lifecycle.markProcessing();
             if (ctx.AgentId === "alice") {
+              if (failure === "handoff") {
+                queueStatusHandoff(dispatcher);
+                lifecycle.markProcessed("completed");
+                noteDispatchProcessedOutcome({ outcome: "completed" });
+                return { queuedFinal: true, counts: dispatcher.getQueuedCounts() };
+              }
               lifecycle.markProcessed("error", { error: "synthetic participant failure" });
               noteDispatchProcessedOutcome({ outcome: "error" });
-              await waitForDiagnosticEventsDrained();
+              if (failure === "reported") {
+                return { queuedFinal: false, counts: dispatcher.getQueuedCounts() };
+              }
+              if (failure === "partial") {
+                throw createChannelPartialDeliveryError(new Error("partial"), {
+                  visibleReplySent: true,
+                });
+              }
               throw new Error("synthetic participant failure");
             }
             dispatcher.sendFinalReply({ text: "Synthetic reply" });
-            lifecycle.markProcessed("completed", { finalResponse: "Synthetic reply" });
-            noteDispatchProcessedOutcome({ outcome: "completed" });
+            const outcome = failure === "both" ? "error" : "completed";
+            lifecycle.markProcessed(outcome, {
+              finalResponse: "Synthetic reply",
+              error: "sibling error",
+            });
+            noteDispatchProcessedOutcome({ outcome });
             await waitForDiagnosticEventsDrained();
             return { queuedFinal: true, counts: { tool: 0, block: 0, final: 1 } };
           },
@@ -209,7 +229,23 @@ export async function sendOtelGroupThreadReply(delivered: string[]) {
   }
 }
 
-export async function sendOtelPostSendHandoff(events: string[]) {
+function queueStatusHandoff(
+  dispatcher: Parameters<typeof registerReplyDispatcherSettledTask>[0],
+  events?: string[],
+) {
+  const payload = { text: "Synthetic continuation status" };
+  const outcome = captureReplyDispatchDeliveryOutcome(payload);
+  dispatcher.sendFinalReply(payload);
+  registerReplyDispatcherSettledTask(dispatcher, async () => {
+    const result = await outcome.promise;
+    events?.push(`handoff:${result}`);
+    if (result === "delivered") {
+      throw new Error("synthetic handoff failure");
+    }
+  });
+}
+
+export async function sendOtelStatusReply(events: string[], rejectBeforeSend: boolean) {
   const channel = "telegram";
   const routeSessionKey = "agent:main:telegram:direct:example";
   const { dispatchInboundMessageWithBufferedDispatcher } =
@@ -226,20 +262,21 @@ export async function sendOtelPostSendHandoff(events: string[]) {
           cfg: {},
           ctx: { SessionKey: routeSessionKey, Provider: channel, ChatType: "direct" },
           dispatcherOptions: {
+            beforeDeliver: async (payload) => {
+              if (rejectBeforeSend) {
+                throw new Error("synthetic rejection");
+              }
+              return payload;
+            },
             deliver: async () => {
               await deliverTestPayload(channel);
               events.push("delivered");
             },
           },
           dispatchReplyFromConfig: async ({ dispatcher }) => {
-            const payload = { text: "Synthetic continuation status" };
-            const outcome = captureReplyDispatchDeliveryOutcome(payload);
-            dispatcher.sendFinalReply(payload);
-            registerReplyDispatcherSettledTask(dispatcher, async () => {
-              events.push(await outcome.promise);
-              throw new Error("synthetic handoff failure");
-            });
-            return { queuedFinal: true, counts: { tool: 0, block: 0, final: 1 } };
+            queueStatusHandoff(dispatcher, events);
+            noteDispatchProcessedOutcome({ outcome: "completed" });
+            return { queuedFinal: true, counts: dispatcher.getQueuedCounts() };
           },
         }),
     });
@@ -268,6 +305,7 @@ export async function sendOtelChannelReply(
     | "deferred-after-error"
     | "reported-error"
     | "recovered"
+    | "recovered-lifecycle"
     | "refused",
 ) {
   if (phase === "untracked") {
@@ -303,7 +341,7 @@ export async function sendOtelChannelReply(
         source: "dispatch",
         trackSessionState: Boolean(sessionKey),
       });
-      if (phase === "recovered") {
+      if (phase === "recovered" || phase === "recovered-lifecycle") {
         let attempts = 0;
         return runWithSessionInitConflictRetry(
           async () => {
@@ -317,7 +355,10 @@ export async function sendOtelChannelReply(
             await deliverTestPayload(channel);
             lifecycle.markProcessed("completed");
             lifecycle.markIdle();
-            noteDispatchProcessedOutcome({ outcome: "completed" });
+            if (phase === "recovered") {
+              noteDispatchProcessedOutcome({ outcome: "completed" });
+            }
+            await waitForDiagnosticEventsDrained();
             return result;
           },
           { retryDelaysMs: [0], sleep: async () => {} },

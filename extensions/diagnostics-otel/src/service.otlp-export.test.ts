@@ -40,7 +40,7 @@ import {
   sendOtelChannelReply,
   sendOtelCronAnnouncement,
   sendOtelGroupThreadReply,
-  sendOtelPostSendHandoff,
+  sendOtelStatusReply,
   sendReplyWithDiagnosticsOff,
 } from "../../../test/e2e/qa-lab/runtime/otel-background.test-support.js";
 import {
@@ -902,41 +902,80 @@ test.each([
   });
 });
 
-test("keeps the failed group participant on the channel turn", async () => {
-  await startOtelService({ traces: true, captureContent: true });
-  const delivered: string[] = [];
-  const result = await sendOtelGroupThreadReply(delivered);
-  expect(result.dispatched).toBe(true);
-  expect(delivered).toEqual(["Synthetic reply"]);
-  const spans = sdk.exporter.getFinishedSpans();
-  const turn = spans.find((span) => span.name === "openclaw.message.processed");
-  const delivery = spans.find((span) => span.name === "openclaw.message.delivery");
-  expect(turn).toMatchObject({
-    status: { code: SpanStatusCode.ERROR },
-    attributes: { "openclaw.outcome": "error", "openclaw.agent": "alice" },
-  });
-  expect(turn?.attributes["openclaw.session.id"]).toBeUndefined();
-  expect(turn?.attributes["gen_ai.conversation.id"]).toBeUndefined();
-  expect(turn?.attributes["input.value"]).toBeUndefined();
-  expect(turn?.attributes["output.value"]).toBeUndefined();
-  expect(delivery?.parentSpanContext?.spanId).toBe(turn?.spanContext().spanId);
-});
+test.each([
+  ["throw", undefined],
+  ["reported", undefined],
+  ["both", undefined],
+  ["handoff", "REPLY_SETTLEMENT_FAILED"],
+  ["partial", "CHANNEL_PARTIAL_DELIVERY"],
+] as const)(
+  "keeps the failed group participant on the channel turn: %s",
+  async (failure, errorType) => {
+    await startOtelService({ traces: true, captureContent: true });
+    const delivered: string[] = [];
+    const result = await sendOtelGroupThreadReply(delivered, failure);
+    expect(result.dispatched).toBe(true);
+    expect(delivered).toEqual(
+      failure === "handoff"
+        ? ["Synthetic continuation status", "Synthetic reply"]
+        : ["Synthetic reply"],
+    );
+    const spans = sdk.exporter.getFinishedSpans();
+    const turn = spans.find((span) => span.name === "openclaw.message.processed");
+    const delivery = spans.find((span) => span.name === "openclaw.message.delivery");
+    expect(turn).toMatchObject({
+      status: { code: SpanStatusCode.ERROR },
+      attributes: { "openclaw.outcome": "error", "openclaw.agent": "alice" },
+    });
+    expect(turn?.attributes["error.type"]).toBe(errorType);
+    expect(turn?.status.message).not.toBe("sibling error");
+    expect(turn?.attributes["openclaw.session.id"]).toBeUndefined();
+    expect(turn?.attributes["gen_ai.conversation.id"]).toBeUndefined();
+    expect(turn?.attributes["input.value"]).toBeUndefined();
+    expect(turn?.attributes["output.value"]).toBeUndefined();
+    expect(delivery?.parentSpanContext?.spanId).toBe(turn?.spanContext().spanId);
+  },
+);
 
-test("distinguishes a post-send handoff failure from a failed send", async () => {
-  await startOtelService({ traces: true });
-  const events: string[] = [];
-  await expect(sendOtelPostSendHandoff(events)).rejects.toThrow("synthetic handoff failure");
-  expect(events).toEqual(["delivered", "delivered"]);
-  const spans = sdk.exporter.getFinishedSpans();
-  const turn = spans.find((span) => span.name === "openclaw.message.processed");
-  const delivery = spans.find((span) => span.name === "openclaw.message.delivery");
-  expect(turn).toMatchObject({
-    status: { code: SpanStatusCode.ERROR },
-    attributes: { "openclaw.outcome": "error", "error.type": "REPLY_SETTLEMENT_FAILED" },
-  });
-  expect(delivery?.status.code).not.toBe(SpanStatusCode.ERROR);
-  expect(delivery?.parentSpanContext?.spanId).toBe(turn?.spanContext().spanId);
-});
+test.each([
+  [false, "REPLY_SETTLEMENT_FAILED"],
+  [true, "CHANNEL_DELIVERY_FAILED"],
+] as const)(
+  "distinguishes a post-send handoff failure from a failed send: %s",
+  async (rejectBeforeSend, errorType) => {
+    await startOtelService({ traces: true });
+    const events: string[] = [];
+    const dispatch = sendOtelStatusReply(events, rejectBeforeSend);
+    if (rejectBeforeSend) {
+      await expect(dispatch).resolves.toMatchObject({
+        dispatched: true,
+        dispatchResult: {
+          settledReceipt: {
+            anyVisibleDelivered: false,
+            counts: { final: { failedBeforeSend: 1 } },
+          },
+        },
+      });
+      expect(events).toEqual(["handoff:failed-before-deliver"]);
+    } else {
+      await expect(dispatch).rejects.toThrow("synthetic handoff failure");
+      expect(events).toEqual(["delivered", "handoff:delivered"]);
+    }
+    const spans = sdk.exporter.getFinishedSpans();
+    const turn = spans.find((span) => span.name === "openclaw.message.processed");
+    const delivery = spans.find((span) => span.name === "openclaw.message.delivery");
+    expect(turn).toMatchObject({
+      status: { code: SpanStatusCode.ERROR },
+      attributes: { "openclaw.outcome": "error", "error.type": errorType },
+    });
+    if (rejectBeforeSend) {
+      expect(delivery).toBeUndefined();
+    } else {
+      expect(delivery?.status.code).not.toBe(SpanStatusCode.ERROR);
+      expect(delivery?.parentSpanContext?.spanId).toBe(turn?.spanContext().spanId);
+    }
+  },
+);
 
 test("delivers without exporting a turn when process diagnostics are off", async () => {
   await startOtelService({ traces: true });
@@ -947,18 +986,21 @@ test("delivers without exporting a turn when process diagnostics are off", async
   expect(sdk.exporter.getFinishedSpans()).toEqual([]);
 });
 
-test("settles a retried turn with the successful attempt's status", async () => {
-  await startOtelService({ traces: true });
-  await sendOtelChannelReply("telegram", "recovered");
-  const spans = sdk.exporter.getFinishedSpans();
-  const turns = spans.filter((span) => span.name === "openclaw.message.processed");
-  const delivery = spans.find((span) => span.name === "openclaw.message.delivery");
-  expect(turns).toHaveLength(1);
-  expect(turns[0]?.attributes["openclaw.outcome"]).toBe("completed");
-  expect.soft(turns[0]?.status).toEqual({ code: SpanStatusCode.UNSET });
-  expect.soft(turns[0]?.attributes["openclaw.reason"]).toBeUndefined();
-  expect(delivery?.parentSpanContext?.spanId).toBe(turns[0]?.spanContext().spanId);
-});
+test.each(["recovered", "recovered-lifecycle"] as const)(
+  "settles a retried turn with the successful attempt's status: %s",
+  async (phase) => {
+    await startOtelService({ traces: true });
+    await sendOtelChannelReply("telegram", phase);
+    const spans = sdk.exporter.getFinishedSpans();
+    const turns = spans.filter((span) => span.name === "openclaw.message.processed");
+    const delivery = spans.find((span) => span.name === "openclaw.message.delivery");
+    expect(turns).toHaveLength(1);
+    expect(turns[0]?.attributes["openclaw.outcome"]).toBe("completed");
+    expect.soft(turns[0]?.status).toEqual({ code: SpanStatusCode.UNSET });
+    expect.soft(turns[0]?.attributes["openclaw.reason"]).toBeUndefined();
+    expect(delivery?.parentSpanContext?.spanId).toBe(turns[0]?.spanContext().spanId);
+  },
+);
 
 test("links a delivered refusal to the error reported by dispatch", async () => {
   await startOtelService({ traces: true });

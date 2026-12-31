@@ -372,7 +372,9 @@ export function createDiagnosticsTraceRuntime(
       if (activeTrustedSpans.get(id) !== span) {
         return;
       }
-      const attrs = turn.attributes ?? {};
+      const agentId = note?.agentId && normalizeDiagnosticValue(note.agentId);
+      const sameAgent = !agentId || turn.attributes?.["openclaw.agent"] === agentId;
+      const attrs = sameAgent ? (turn.attributes ?? {}) : {};
       const reported = note?.outcome ?? attrs["openclaw.outcome"];
       const reason = note ? note.reason : attrs["openclaw.reason"];
       const interrupted = aborted && reported === "skipped" && reason === "reply_operation_aborted";
@@ -384,14 +386,7 @@ export function createDiagnosticsTraceRuntime(
         delete attrs["openclaw.reason"];
       }
       const errorType = note?.errorType && normalizeDiagnosticValue(note.errorType);
-      if (note?.agentId) {
-        const agentId = normalizeDiagnosticValue(note.agentId);
-        if (attrs["openclaw.agent"] !== agentId) {
-          delete attrs["openclaw.session.id"];
-          delete attrs["gen_ai.conversation.id"];
-          delete attrs["input.value"];
-          delete attrs["output.value"];
-        }
+      if (agentId) {
         attrs["openclaw.agent"] = agentId;
       }
       if (errorType) {
@@ -399,7 +394,7 @@ export function createDiagnosticsTraceRuntime(
       }
       setSpanAttrs(span, attrs);
       if (outcome === "error") {
-        const message = errorType ?? turn.error;
+        const message = errorType ?? (sameAgent ? turn.error : undefined);
         span.setStatus({
           code: SpanStatusCode.ERROR,
           ...(message ? { message } : {}),

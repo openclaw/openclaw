@@ -63,35 +63,43 @@ export async function runReplyDispatcherSettledTasks(dispatcher: ReplyDispatcher
   }
 }
 
-export async function settleReplyDispatcher(params: {
+type SettlementParams = {
   dispatcher: ReplyDispatcher;
   onSettled?: () => void | Promise<void>;
-  onFailure?: (source: "delivery" | "task") => void;
-}): Promise<ReplyDispatchReceipt | undefined> {
+};
+
+export function settleReplyDispatcher(
+  params: SettlementParams,
+): Promise<ReplyDispatchReceipt | undefined> {
+  return settle(params);
+}
+
+async function settle(
+  params: SettlementParams,
+  onTaskFailure?: () => void,
+): Promise<ReplyDispatchReceipt | undefined> {
   params.dispatcher.markComplete();
   let receipt: ReplyDispatchReceipt | void = undefined;
-  const failures: Array<{ error: unknown; source: "delivery" | "task" }> = [];
+  let failure: { error: unknown; task: boolean } | undefined;
   try {
     receipt = await params.dispatcher.waitForIdle();
   } catch (error) {
-    failures.push({ error, source: "delivery" });
+    failure = { error, task: false };
   }
   const tasks = settledTasksByDispatcher.get(params.dispatcher) ?? [];
-  const operations = [
-    ...Array.from(tasks, (pending) => ({ run: pending.run, source: "task" as const })),
-    { run: params.onSettled, source: "delivery" as const },
-  ];
-  for (const operation of operations) {
+  const onSettled = params.onSettled;
+  for (const task of [...Array.from(tasks, (pending) => pending.run), onSettled]) {
     try {
-      await operation.run?.();
+      await task?.();
     } catch (error) {
-      failures.push({ error, source: operation.source });
+      failure ??= { error, task: task !== onSettled };
     }
   }
-  const firstFailure = failures[0];
-  if (firstFailure) {
-    params.onFailure?.(firstFailure.source);
-    throw firstFailure.error;
+  if (failure) {
+    if (failure.task) {
+      onTaskFailure?.();
+    }
+    throw failure.error;
   }
   return receipt || undefined;
 }
@@ -108,18 +116,15 @@ export async function withReplyDispatcher<T>(params: {
   } catch (error) {
     run = { error };
   }
-  const settlementFailure: { source: "delivery" | "task" } = { source: "delivery" };
+  let taskFailed = false;
   try {
-    const receipt = await settleReplyDispatcher({
-      ...params,
-      onFailure: (source) => {
-        settlementFailure.source = source;
-      },
+    const receipt = await settle(params, () => {
+      taskFailed = true;
     });
     params.onSettledReceipt?.(receipt);
   } catch (error) {
     if ("value" in run) {
-      if (settlementFailure.source === "task") {
+      if (taskFailed) {
         noteDispatchProcessedOutcome({ outcome: "error", errorType: "REPLY_SETTLEMENT_FAILED" });
       } else {
         noteDeliverySettlementFailure();

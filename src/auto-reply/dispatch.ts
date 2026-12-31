@@ -261,6 +261,15 @@ export async function dispatchInboundMessage(params: {
       settledReceipt = receipt;
     },
   });
+  if (
+    settledReceipt &&
+    !settledReceipt.anyVisibleDelivered &&
+    !settledReceipt.hasPendingDelivery &&
+    !result.observedReplyDelivery &&
+    Object.values(settledReceipt.counts).some((counts) => counts.failedBeforeSend > 0)
+  ) {
+    noteDeliverySettlementFailure();
+  }
   return settledReceipt ? { ...result, settledReceipt } : result;
 }
 
