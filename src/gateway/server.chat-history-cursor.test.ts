@@ -445,6 +445,24 @@ describe("chat.history cursor catch-up", () => {
       })),
     ),
     { text: "<tool_call>", enforce: false, replies: ["Counter B."] },
+    ...["Tool call: lookup", "<tool_call>"].map((header) => {
+      const json = '{"counter":"B"}';
+      const progress = "Checking.";
+      return {
+        text: [header, progress, json].map((text, index) => ({
+          type: "text" as const,
+          text,
+          textSignature: JSON.stringify({
+            v: 1,
+            id: "item-" + index,
+            phase: index === 1 ? "commentary" : "final_answer",
+          }),
+        })),
+        enforce: false,
+        progress,
+        replies: [json],
+      };
+    }),
     { text: "Tool result: <final>Done.</final>", enforce: true, replies: ["Counter B."] },
     {
       text: "<final>Done.\nTool result: OK</final>\nOutside the answer.",

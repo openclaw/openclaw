@@ -14,7 +14,7 @@ import {
 import { findFinalTagMatches } from "./final-tags.js";
 import { createInlineReplyTagReader, matchDeliveryAudioDirectiveEnd } from "./inline-reply-tags.js";
 import { parseReasoningTagAt } from "./reasoning-tag-syntax.js";
-import { TOOL_CALL_QUICK_RE } from "./tool-call-xml-transform.js";
+import { parseToolCallTagAt, TOOL_CALL_QUICK_RE } from "./tool-call-xml-transform.js";
 import { parseXmlTagAt } from "./xml-tag-at.js";
 
 function isPotentialTrailingFinalTagFragment(fragment: string): boolean {
@@ -334,10 +334,7 @@ export function assembleReplyFences(
   parts: readonly string[],
   startsItem?: (index: number) => boolean,
 ): readonly string[] {
-  if (parts.length < 2) {
-    return parts;
-  }
-  if (!parts.some((part) => /[`~]$/.test(part))) {
+  if (parts.length < 2 || !parts.some((part) => /[`~]$/.test(part))) {
     return preserveItemBoundaries(parts, startsItem);
   }
   const separators = replyBlockSeparators(parts, undefined, startsItem).map((separator, index) =>
@@ -347,21 +344,22 @@ export function assembleReplyFences(
 }
 
 function preserveItemBoundaries(parts: readonly string[], startsItem?: (index: number) => boolean) {
-  if (
-    !startsItem ||
-    parts.length < 2 ||
-    !parts.some((part) => part.includes(":") || part.includes("="))
-  ) {
+  if (!startsItem || !parts.some((part) => /[:=<]/.test(part))) {
     return parts;
   }
   let code: ReturnType<typeof buildCodeSpanIndex> | undefined;
   let filtered: string[] | undefined;
   let offset = 0;
   for (const [index, part] of parts.entries()) {
-    if (index + 1 < parts.length && startsItem(index + 1)) {
+    if (startsItem(index + 1)) {
       const end = part.trimEnd();
       const start = end.lastIndexOf("\n") + 1;
-      if (INTERNAL_TRACE_LINE_RE.test(end.slice(start).trimStart())) {
+      const line = end.slice(start).trimStart();
+      const tag = line.startsWith("<") ? parseToolCallTagAt(line, 0) : null;
+      if (
+        INTERNAL_TRACE_LINE_RE.test(line) ||
+        (tag && !tag.isClose && !tag.isTruncated && tag.end === line.length)
+      ) {
         code ??= buildCodeSpanIndex(parts.join("\n"));
         if (!code.isInside(offset + start)) {
           filtered ??= parts.slice();
@@ -416,7 +414,6 @@ export function joinSelectedReplyBlocks<T>(
   enforceFinalTag = false,
 ) {
   const groups: string[] = [];
-  const groupStarts: number[] = [];
   let parts: string[] = [];
   let index = 0;
   const joinGroup = () =>
@@ -425,7 +422,6 @@ export function joinSelectedReplyBlocks<T>(
     );
   const flush = () => {
     const group = joinGroup();
-    groupStarts.push(index - parts.length);
     groups.push(
       enforceFinalTag && index < selected.length && group.includes("<")
         ? splitTrailingBlockTagFragment(group, buildCodeSpanIndex(group).isInside).text
@@ -449,11 +445,7 @@ export function joinSelectedReplyBlocks<T>(
   if (parts.length) {
     flush();
   }
-  return preserveItemBoundaries(groups, (at) =>
-    startsReplyItem(selected, groupStarts[at] ?? 0, itemId),
-  )
-    .filter(Boolean)
-    .join("\n");
+  return groups.filter(Boolean).join("\n");
 }
 
 export function joinReplyBlocks(

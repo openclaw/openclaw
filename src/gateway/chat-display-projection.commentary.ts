@@ -42,12 +42,15 @@ export function sanitizeAssistantPhasedContentBlocks(
   }
   const filtered: unknown[] = [];
   let parts: string[] = [];
+  let start = 0;
+  let separated = false;
   let changed = false;
-  const finishGroup = () => {
-    if (parts.length > 1 && (openclawSplitAnswer === true || mode !== "display")) {
-      const start = filtered.length - parts.length;
+  const finishGroup = (next?: unknown) => {
+    if ((parts.length > 1 || next) && (openclawSplitAnswer === true || mode !== "display")) {
+      const group = filtered.slice(start, start + parts.length);
+      group.push(next);
       const startsItem = (at: number) =>
-        startsReplyItem(filtered, start + at, (block) => {
+        startsReplyItem(group, at, (block) => {
           const entry = readObjectRecord(block);
           return entry && parseAssistantTextSignature(entry)?.id;
         });
@@ -74,9 +77,16 @@ export function sanitizeAssistantPhasedContentBlocks(
       typeof entry.text === "string" &&
       (openclawSplitAnswer === true || parseAssistantTextSignature(entry)?.id)
     ) {
+      if (separated) {
+        finishGroup(block);
+        separated = false;
+      }
+      if (!parts.length) {
+        start = filtered.length;
+      }
       parts.push(entry.text);
     } else if (parts.length) {
-      finishGroup();
+      separated = true;
     }
     if (mode === "envelope" || !isText || selected) {
       filtered.push(block);

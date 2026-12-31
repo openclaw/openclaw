@@ -177,7 +177,7 @@ function findAdjacentOpeningToolCallTag(
   return tag;
 }
 
-function parseToolCallTagAt(text: string, start: number): ParsedToolCallTag | null {
+export function parseToolCallTagAt(text: string, start: number): ParsedToolCallTag | null {
   const tag = parseXmlTagAt(text, start);
   return tag && TOOL_CALL_TAG_NAMES.has(tag.tagName) ? tag : null;
 }

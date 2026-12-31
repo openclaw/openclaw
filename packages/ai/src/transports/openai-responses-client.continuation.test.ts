@@ -2061,6 +2061,7 @@ describe("native OpenAI Responses SSE continuation", () => {
   it.each([
     "committed",
     "edit previous reply",
+    "remove previous reply",
     "unstored",
     "unmarked",
     "other response",
@@ -2079,6 +2080,7 @@ describe("native OpenAI Responses SSE continuation", () => {
   ])("binds a compacted Persistent tool result to its original response: %s", async (scenario) => {
     const mixed = scenario === "mixed reversed";
     const parallel = mixed || scenario.startsWith("async ");
+    const editHistory = scenario.endsWith("previous reply");
     let editedPreviousReply = false;
     const requestModel = parallel ? astra : { ...astra, id: "gpt-6.3-astra", reasoning: true };
     const state: ProviderPromptState = {};
@@ -2101,12 +2103,16 @@ describe("native OpenAI Responses SSE continuation", () => {
               if (!isRecord(payload)) {
                 return payload;
               }
-              if (scenario === "edit previous reply" && Array.isArray(payload.input)) {
+              if (editHistory && Array.isArray(payload.input)) {
                 const index = payload.input.findIndex(
                   (item: unknown) => isRecord(item) && item.role === "assistant",
                 );
                 if (index >= 0) {
-                  payload.input[index] = wireMessage("msg_previous", "Normalized.");
+                  if (scenario === "remove previous reply") {
+                    payload.input.splice(index, 1);
+                  } else {
+                    payload.input[index] = wireMessage("msg_previous", "Normalized.");
+                  }
                   editedPreviousReply = true;
                 }
               }
@@ -2174,7 +2180,7 @@ describe("native OpenAI Responses SSE continuation", () => {
     }));
     const messages: Context["messages"] = [
       userMessage("checkpoint"),
-      ...(scenario === "edit previous reply"
+      ...(editHistory
         ? [
             {
               ...result,
@@ -2206,7 +2212,7 @@ describe("native OpenAI Responses SSE continuation", () => {
       expect(sseState.requests.pop()).toHaveProperty("previous_response_id", "resp_cut");
     }
     const answer = await send(messages, scenario === "different account" ? "different" : undefined);
-    if (scenario === "edit previous reply") {
+    if (editHistory) {
       expect(editedPreviousReply).toBe(true);
     }
     if (scenario === "async reversed" || mixed) {
@@ -2219,6 +2225,7 @@ describe("native OpenAI Responses SSE continuation", () => {
       ![
         "committed",
         "edit previous reply",
+        "remove previous reply",
         "unstored",
         "rate limited",
         "async reversed",

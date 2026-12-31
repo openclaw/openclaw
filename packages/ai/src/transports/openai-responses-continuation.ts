@@ -966,21 +966,26 @@ export class PersistentResponsesTurn {
   }
 
   preserveCompactedToolInput(request: ResponsesContinuationRequest) {
-    if (!this.#compacted || !this.#previous || !request.input) {
+    if (!this.#compacted) {
       return undefined;
     }
-    const round = this.#previous.lastResponseItems.filter((item) => item.type !== "reasoning");
-    const lastCall = request.input.findLastIndex((item) => item.type === "function_call");
-    const start = lastCall - round.findLastIndex((item) => item.type === "function_call");
-    const items = (payload: ResponsesContinuationRequest) =>
-      projectJsonObject(
-        (payload.input ?? [])
-          .slice(Math.max(0, start))
+    const items = (payload: ResponsesContinuationRequest) => {
+      const input = payload.input ?? [];
+      const call = input.findLastIndex((item) => item.type === "function_call");
+      const prefix = input.findLastIndex(
+        (item, index) =>
+          index < call &&
+          (item.type === "function_call_output" || ("role" in item && item.role === "user")),
+      );
+      return projectJsonObject(
+        input
+          .slice(prefix + 1)
           .filter(
             (item) =>
               item.type === "function_call" || ("role" in item && item.role === "assistant"),
           ),
       );
+    };
     const original = items(request);
     return (payload: ResponsesContinuationRequest) => {
       if (!projectedJsonEqual(original, items(payload))) {
