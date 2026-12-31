@@ -4,7 +4,10 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { withWorktreeAllocationLease } from "../../src/agents/worktrees/allocation.js";
+import {
+  withWorktreeAllocationLease,
+  withWorktreeMutationLease,
+} from "../../src/agents/worktrees/allocation.js";
 import { estimateWorktreeGitBytes } from "../../src/agents/worktrees/capacity.js";
 import { WORKTREE_CHECKOUT_TIMEOUT_MS } from "../../src/agents/worktrees/git.js";
 import {
@@ -45,6 +48,7 @@ function moveGitConfigToParameters(env: NodeJS.ProcessEnv): void {
 }
 
 const WORKTREE_ADD_HOOKS = ["post-checkout", "post-index-change", "reference-transaction"] as const;
+const TEMPLATE_REFRESH_MIN_COMMITS = 300;
 const WORKTREE_ADD_HOOK_NAMES = new Set<string>(WORKTREE_ADD_HOOKS);
 
 function parseLsTreeEntries(stdout: string) {
@@ -589,7 +593,8 @@ async function provisionPrWorktree(params: ProvisionParams): Promise<void> {
       } else {
         // Native Git does not consume acceleration policy; keep config startup
         // out of that entry path, including hook and sparse-checkout fallbacks.
-        const { addManagedWorktree } = await import("../../src/agents/worktrees/checkout.js");
+        const { addManagedWorktree, prepareManagedWorktreeTemplate } =
+          await import("../../src/agents/worktrees/checkout.js");
         const { createConfigIO } = await import("../../src/config/config.js");
         assertCurrent();
         let accelerationEnabled: boolean;
@@ -598,6 +603,77 @@ async function provisionPrWorktree(params: ProvisionParams): Promise<void> {
             createConfigIO({ env: storageEnv }).loadConfig().worktreeAcceleration !== false;
         } catch {
           accelerationEnabled = false;
+        }
+        if (accelerationEnabled) {
+          const [{ readTemplateAsync }, { managedWorktreeTemplateCacheKey }] = await Promise.all([
+            import("../../src/agents/worktrees/template-registry-async.js"),
+            import("../../src/agents/worktrees/template-registry.js"),
+          ]);
+          const cacheKey = managedWorktreeTemplateCacheKey({ commonDir, worktreeRoot });
+          const existing = await readTemplateAsync(storageEnv, cacheKey, assertCurrent);
+          if (existing?.status === "ready" && existing.sourceCommit !== params.seed) {
+            await withWorktreeMutationLease(
+              {
+                ...guard,
+                env: storageEnv,
+                id: `prewarm:${cacheKey}`,
+                waitBudget: { remainingMs: 0 },
+              },
+              async (refreshGuard) => {
+                const cur = await readTemplateAsync(
+                  storageEnv,
+                  cacheKey,
+                  refreshGuard.commitGuard,
+                  undefined,
+                  refreshGuard.workerAuthority,
+                );
+                if (cur?.status !== "ready" || cur.sourceCommit === params.seed) {
+                  return;
+                }
+                const delta = await executeGitCommand(
+                  root,
+                  ["rev-list", "--left-right", "--count", `${cur.sourceCommit}...${params.seed}`],
+                  { ...gitOptions, timeoutMs: 5_000 },
+                );
+                const [behind, ahead] = delta.stdout.trim().split(/\s+/u);
+                if (
+                  delta.termination !== "exit" ||
+                  delta.code !== 0 ||
+                  behind !== "0" ||
+                  Number(ahead) < TEMPLATE_REFRESH_MIN_COMMITS
+                ) {
+                  return;
+                }
+                const prepared = await prepareManagedWorktreeTemplate({
+                  ...refreshGuard,
+                  env: storageEnv,
+                  now: Date.now,
+                  enabled: true,
+                  repoRoot: root,
+                  commonDir,
+                  worktreeRoot,
+                  destination: cur.path,
+                  base: params.seed,
+                  backgroundUsedAt: Date.now(),
+                  checkoutBudget,
+                  requireSpace: (bytes) =>
+                    refreshGuard.requireDiskSpace(
+                      [
+                        { path: worktreeRoot, bytes: bytes ?? 2 * gitBytes },
+                        { path: stateDir, bytes: 0 },
+                      ],
+                      "worktree template refresh",
+                    ),
+                });
+                await prepared?.record.release();
+              },
+            ).catch((error: unknown) => {
+              if (guard.signal?.aborted) {
+                throw error;
+              }
+            });
+            assertCurrent();
+          }
         }
         const added = await addManagedWorktree({
           ...guard,
