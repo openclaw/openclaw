@@ -14,8 +14,6 @@ import { runCommandWithTimeout } from "../process/exec.js";
 import { checkNodeEngine, runsOnBun } from "./preflight.js";
 import type { PrepareResult } from "./prepare-git.js";
 
-const NODE_EXIT_DEADLOCK_RANGE = ">=24.0.0 <25.0.0 || >=26.0.0 <26.15.1";
-
 export async function preparePackage(params: {
   spec: string;
   archivePath?: string;
@@ -71,17 +69,10 @@ export async function preparePackage(params: {
   try {
     await params.onStep?.("pack", "in_progress");
     const npmCli =
-      !bun && process.platform !== "win32" && params.npm.length === 1
-        ? await resolveNpmCliPath(params.npm[0]!, env)
-        : undefined;
-    if (
-      npmCli &&
-      satisfies(
-        (await run([params.node, "--version"], params.staging)).trim(),
-        NODE_EXIT_DEADLOCK_RANGE,
-      )
-    ) {
-      npm = [params.node, "--no-maglev", "--no-concurrent-sparkplug", npmCli];
+      bun || process.platform === "win32" ? undefined : await resolveNpmCliPath(npm[0]!, env);
+    const exitHang = ">=24.0.0 <25.0.0 || >=26.0.0 <26.15.1";
+    if (npmCli && !(await checkNodeEngine(params.node, exitHang, { baseEnv: env }, remaining()))) {
+      npm = [params.node, "--no-maglev", "--no-concurrent-sparkplug", npmCli, ...npm.slice(1)];
     }
     let archivePath = params.archivePath;
     if (!archivePath) {
