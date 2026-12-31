@@ -54,12 +54,8 @@ import { deleteStoredChatSnapshot } from "./session-snapshot-invalidation.ts";
 import {
   CHAT_SNAPSHOT_PROJECTION_VERSION,
   createSnapshotRecord,
-  metadataRecordsSchema,
-  parseSnapshotRecord,
-  recordSchema,
-  type PreparedSnapshotRecord,
-  type SessionSnapshotMetadata,
-} from "./session-snapshot-record.ts";
+} from "./session-snapshot-projection.ts";
+import type { PreparedSnapshotRecord, SessionSnapshotMetadata } from "./session-snapshot-record.ts";
 const CHAT_SNAPSHOT_WRITE_DELAY_MS = 500;
 const CHAT_SNAPSHOT_IDLE_TIMEOUT_MS = 1000;
 
@@ -112,6 +108,7 @@ async function readSnapshotRecord(
     await deleteStoredChatSnapshot(sessionKey, "cache-eviction");
     return null;
   }
+  const { parseSnapshotRecord } = await import("./session-snapshot-record.ts");
   const record = await parseSnapshotRecord(value, sessionKey);
   if (!isCurrent()) {
     return null;
@@ -139,6 +136,7 @@ export async function readPrewarmedChatSnapshot(
 }
 
 async function readSnapshotMetadata(): Promise<SessionSnapshotMetadata[] | null> {
+  const { metadataRecordsSchema } = await import("./session-snapshot-record.ts");
   const database = await openSessionSnapshotDatabase();
   if (!database) {
     return [];
@@ -171,6 +169,7 @@ async function writeSnapshotRecords(
   if (records.length === 0 || generation !== snapshotStoreGeneration) {
     return null;
   }
+  const { metadataRecordsSchema, recordSchema } = await import("./session-snapshot-record.ts");
   const database = await openSessionSnapshotDatabase();
   if (!database) {
     return null;

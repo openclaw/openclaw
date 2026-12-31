@@ -13,7 +13,7 @@ import {
   readStoredChatSnapshotRecord,
 } from "./session-snapshot-database.ts";
 import * as snapshotDatabase from "./session-snapshot-database.ts";
-import { CHAT_SNAPSHOT_PROJECTION_VERSION } from "./session-snapshot-record.ts";
+import { CHAT_SNAPSHOT_PROJECTION_VERSION } from "./session-snapshot-projection.ts";
 import { SessionSnapshotStore } from "./session-snapshot-store.ts";
 /* @vitest-environment jsdom */
 import { writeSnapshotFixture } from "./session-snapshot.test-support.ts";
