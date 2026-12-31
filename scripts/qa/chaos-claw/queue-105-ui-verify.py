@@ -11,7 +11,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 PROFILE = "queue-105-ui"
-PARENT = "bbccf46651d2fb45e04b17a01c9ad1be0623b686"
+PARENT = "958ab76cac2d7eba52b3709c331dda9b75bbbe3a"
 PROVIDER_FAILED_HEAD = "0345a79751a935883d4d43bdf9cda2c8a221589f"
 FIRST_UI_HEAD = "8e784d8505b27a41d9e8710346e109ee520359e4"
 OFFLINE_FAILED_HEAD = "9149b1eade6e8beae301877cd46876670113d533"
@@ -227,9 +227,35 @@ def provider_diagnostic(p):
              all(s[k] in values.split() for k,values in enums.items()),"provider slot projection")
 
 
+def fresh_diagnostic(f):
+    def count(v):return type(v) is int and 0<=v<=8
+    need(type(f) is dict and set(f)=={"history","startup","subscription","frame","viewer","wire"} and count(f["wire"]),"fresh observations")
+    v=f["viewer"];need(type(v) is dict and set(v)=={"account","distinct","route","navigations"} and count(v["navigations"]) and
+                        all(v[k] is None or type(v[k]) is bool for k in ("account","distinct","route")),"fresh viewer")
+    for method in ("history","startup","subscription"):
+        m=f[method];need(type(m) is dict and set(m)=={"sent","received","shape"} and count(m["sent"]) and count(m["received"]) and m["received"]<=m["sent"],"fresh correlated counts")
+        s=m["shape"]
+        if not m["received"]:
+            need(s is None,"unobserved fresh response");continue
+        enums={"scope":"exact-key short-id unmatched","query":"omitted not-blue blue invalid",
+               "page":"error no-payload reset delta no-messages full","receipts":"conflict consumed absent no-source",
+               "userKey":"absent match conflict","answerRun":"absent match conflict"}
+        nums={"user","answer","prompt","text"};flags={"key","sid","refs","ordered","pair"}
+        need(type(s) is dict and set(s)==set(enums)|nums|flags and all(s[k] in v.split() for k,v in enums.items()) and
+             all(count(s[k]) for k in nums) and all(type(s[k]) is bool for k in flags),"fresh response shape")
+        if s["pair"]:
+            need((s["scope"]=="exact-key" or (s["scope"]=="short-id" and method=="startup")) and
+                 s["query"]!="invalid" and s["page"]=="full" and s["key"] and s["sid"] and not s["refs"] and s["ordered"] and
+                 all(s[k]==1 for k in nums) and s["receipts"]!="conflict" and (s["query"]!="blue" or s["receipts"]=="consumed") and
+                 s["userKey"]!="conflict" and s["answerRun"]!="conflict","fresh source identity")
+    r=f["frame"];nums={"samples","dom","peak","last","stable"};flags={"loss","reversed","dropped","orderUnknown","everOrdered","user","answer"}
+    need(type(r) is dict and set(r)=={"state"}|nums|flags and r["state"] in ("unobserved","unavailable","wrong-document","sampled") and
+         all(count(r[k]) for k in nums) and all(type(r[k]) is bool for k in flags) and r["last"]<=r["peak"],"fresh screen summary")
+
+
 def diagnostic(data):
     p=obj(data/"progress.json",4096)
-    need(set(p)=={"waiting","lastStage","beforeTeardown","counts","checks","account","reads","provider"} and type(p["beforeTeardown"]) is bool,"progress fields")
+    need(set(p)=={"waiting","lastStage","beforeTeardown","counts","checks","account","reads","provider","fresh"} and type(p["beforeTeardown"]) is bool,"progress fields")
     need(p["waiting"] in "entry provider-listen gateway-start browser-connect browser-context sender-tab pairing session-create sender-route sender-ready sender-bundle sender-bind original-tab original-route original-ready original-bundle original-composer account-match original-natural-read amber-fill amber-send amber-ack-held blue-send blue-ack admission-read original-close original-closed blue-provider held-history held-storage blue-final source-settlement settled-history settled-storage fresh-tab fresh-observer fresh-route fresh-ready fresh-bundle fresh-identity fresh-natural-read fresh-render final-history final-storage fresh-final-frames final-screen final-sender final-fresh".split() and
          p["lastStage"] in "setup provider-listening gateway-started browser-connected admitted recipient-closed committed-before-reopen render-observed recovered".split(),"progress boundary")
     need(all(type(p[k]) is dict for k in ("checks","counts","reads","account")),"progress objects")
@@ -244,7 +270,7 @@ def diagnostic(data):
              r["requestKind"] in ("unseen","exact-key","short-id","unmatched") and
              cap(r["requests"]) and cap(r["responses"]) and r["responses"]<=r["requests"] and
              all(tri(v) for k,v in r.items() if k not in ("requests","responses","requestKind")),"correlated response shape")
-    provider_diagnostic(p["provider"])
+    provider_diagnostic(p["provider"]);fresh_diagnostic(p["fresh"])
     return p
 
 
@@ -257,7 +283,9 @@ def trial(status):
     result=dict(profile=PROFILE,case="fresh-tab-history-recovery",suite=SUITE,title=TITLE,signedParent=PARENT,
                 harness=build["harness"],product=PRODUCT,tree=TREE,run=build["run"],attempt=1,
                 priorRun="52876054317",priorHead="4ac8376837015e3c54b381b2c39dd4b637e496b7",priorArtifact="18292977369",
-                recoverySecondAttempt=dict(run="52882095507",head=PARENT,attempt=1,jobs=["163713069851","163713172540"],
+                recoveryThirdAttempt=dict(run="52884131985",head=PARENT,attempt=1,jobs=["163719875098","163719985690"],
+                                          artifact="18297260425",sha256="e8411296aef137c75895ac1cf85cd03412d3e8933c2046528ae85114d8fbe769"),
+                recoverySecondAttempt=dict(run="52882095507",head="bbccf46651d2fb45e04b17a01c9ad1be0623b686",attempt=1,jobs=["163713069851","163713172540"],
                                            artifact="18296275997",sha256="eceda11f0f3744e8fc23aaedd9028d67c47405720b59467e3a724eb53aae271f"),
                 recoveryAttempt=dict(run="52879634238",head="48e2b47c0ac1bd4e90fe535f26777b650951870a",attempt=1,jobs=["163704917261","163705014705"],
                                      artifact="18293744282",sha256="5acce4e3114112cfd3201d34c9f317d411e504f50db2094ecffb545ef8ae1213"),
@@ -334,9 +362,12 @@ def trial(status):
         need(matches(r"[a-f0-9]{64}",d["freshAccount"]) and d["originalAccount"]==d["freshAccount"]==d["senderAccount"] and
              all(matches(UUID,c) for c in conns) and len(set(conns))==3 and d["sameAccount"] is True and
              d["newTab"] is True and d["oldClosed"] is True and equal(d["navigations"],1),"fresh connection/document")
-        need(set(n)=={"method","requestId","sessionKey","sessionId","user","answer","source","at","observedMs"} and n["sessionKey"]==KEY and n["sessionId"]==d["sid"] and
+        probe=progress["fresh"]; method={"chat.history":"history","chat.startup":"startup","sessions.messages.subscribe":"subscription"}[n["method"]]
+        need(set(n)=={"method","requestId","sessionKey","sessionId","user","answer","shape","at","observedMs"} and n["sessionKey"]==KEY and n["sessionId"]==d["sid"] and
+             n["shape"]["pair"] is True and equal(n["shape"],probe[method]["shape"]) and probe["wire"]==0 and
+             equal(probe["viewer"],{"account":True,"distinct":True,"route":True,"navigations":1}) and
              n["method"] in ("chat.startup","chat.history","sessions.messages.subscribe") and ident(n["requestId"]) and
-             all(n[k]==v for k,v in row.items()) and all(number(d[k]) for k in ("openedAt","endAt")) and number(n["at"]) and
+             n["user"]==row["user"] and n["answer"]==row["answer"] and all(number(d[k]) for k in ("openedAt","endAt")) and number(n["at"]) and
              bound<d["openedAt"]<n["at"]<d["endAt"] and equal(d["sends"],{"sender":2,"original":0,"fresh":0}) and
              equal(d["liveBlueOnFresh"],0) and equal(row,d["finalHistory"]) and equal(row,d["finalStorage"]),"recovery join")
         stage="rendered-history"
@@ -350,7 +381,13 @@ def trial(status):
         need(isinstance(order,list) and ((len(order)==4 and len(set(order))==4 and all(small(x) for x in order) and
              not (order[0]<order[1] and order[0]<order[2] and order[1]<order[3] and order[2]<order[3]))
              if s["reversed"] else not order),"frame order witness")
-        result.update(distinctConnections=len(set(conns)),newTab=True,sameAccount=True,openedAt=d["openedAt"],naturalHistory=n,
+        frame=probe["frame"]
+        need(frame["state"]=="sampled" and all(frame[k]==min(8,s[v]) for k,v in
+             (("samples","frames"),("dom","domBlueCount"),("peak","peak"),("last","last"),("stable","stable"))) and
+             frame["loss"]==s["lost"] and frame["reversed"]==(s["reversed"]>0) and frame["dropped"]==(s["drops"]>0) and
+             frame["orderUnknown"]==(s["unknownOrder"]>0) and frame["everOrdered"]==s["everMatched"] and
+             frame["user"]==(s["userId"]==row["user"]) and frame["answer"]==(s["answerId"]==row["answer"]),"final sampled frame")
+        result.update(distinctConnections=len(set(conns)),newTab=True,sameAccount=True,openedAt=d["openedAt"],naturalHistory={k:v for k,v in n.items() if k!="shape"},
                       sendsByTab=d["sends"],liveBlueOnFresh=0,frameObservation=s,endAt=d["endAt"])
         passed=status==0 and report["success"] is True and report["numPassedTests"]==1 and report["numFailedTests"]==report["numFailedTestSuites"]==0 and case["status"]==suite["status"]=="passed" and not case["failureMessages"]
         if passed:

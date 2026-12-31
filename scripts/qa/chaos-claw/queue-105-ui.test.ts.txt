@@ -188,11 +188,20 @@ it("recovers one Gateway-queued answer from saved history in a fresh recipient t
         exactPost:h.exactPost,stream:h.stream,modelMatches:h.modelMatches,messages:h.messages,
         labelHint:h.labelHint,completionHint:h.completionHint,runtimeHint:h.runtimeHint};
     })});
+  // Passive, bounded observations. Counts saturate at 8. One response shape per method;
+  // never combine fields from different responses or treat a cached row reference as a row.
+  const cap8=(x:number)=>Math.min(8,x);
+  type ReadShape={scope:string;query:string;page:string;key:boolean;sid:boolean;refs:boolean;receipts:string;
+    user:number;answer:number;prompt:number;text:number;userKey:string;answerRun:string;ordered:boolean;pair:boolean};
+  const freshMethod=()=>({sent:0,received:0,shape:null as ReadShape|null});
+  const freshProbe={startup:freshMethod(),history:freshMethod(),subscription:freshMethod(),
+    frame:{state:"unobserved",samples:0,dom:0,peak:0,last:0,stable:0,loss:false,reversed:false,dropped:false,orderUnknown:false,everOrdered:false,user:false,answer:false},
+    viewer:{account:null as boolean|null,distinct:null as boolean|null,route:null as boolean|null,navigations:0},wire:0};
   let waiting="entry",beforeTeardown=false,previous="";
   // Persist before waits, and on observations that can arrive while blocked. Atomic replacement
   // leaves the last complete projection available even if Vitest or browser teardown times out.
   const save=()=>{
-    const json=JSON.stringify({waiting,lastStage:diag.stage,beforeTeardown,counts,checks,account,reads,provider:providerProgress()});
+    const json=JSON.stringify({waiting,lastStage:diag.stage,beforeTeardown,counts,checks,account,reads,provider:providerProgress(),fresh:freshProbe});
     if(json===previous)return;
     need(Buffer.byteLength(json)<=4096,"progress-bound");
     writeFileSync("/trial/progress.next",json,{flag:"wx",mode:0o600});
@@ -318,11 +327,48 @@ it("recovers one Gateway-queued answer from saved history in a fresh recipient t
     const accepted:Array<{requestId:string;source:string;submitted:string;turn:number;at:number}>=[];
     const sends={sender:0,original:0,fresh:0};
     let expectedClose=false, observedClose=0, liveBlueOnFresh=0, initialReadAt=0;
-    let natural:{method:string;requestId:string;sessionKey:string;sessionId:string;user:string;answer:string;source:string;at:number;observedMs:number}|undefined;
+    type SavedIds={user:string;answer:string;source:string};
+    let natural:{method:string;requestId:string;sessionKey:string;sessionId:string;user:string;answer:string;shape:ReadShape;at:number;observedMs:number}|undefined;
+    const methodKey=(m:string)=>m==="chat.startup"?"startup":m==="chat.history"?"history":"subscription";
+    // An opening tab need not have inputRunIds. The explicit sender reads, consumed receipt and
+    // disk establish source ownership first. The natural response must independently supply both
+    // exact IDs, roles, unique full texts and order; any supplied contradictory link disqualifies it.
+    const link=(xs:unknown[],expected:string)=>xs.length?xs.every(x=>x===expected)?"match":"conflict":"absent";
+    const fields=(m:Message|undefined,k:string)=>[m,rec(m?.__openclaw)].flatMap(v=>v && Object.hasOwn(v,k)?[v[k]]:[]);
+    const classifyFresh=(h:Record<string,unknown>|undefined,scope:string,query:string,ids:SavedIds,ok:boolean)=>{
+      const raw=Array.isArray(h?.messages)?h.messages:undefined;
+      const rows=(raw??[]).map((v:unknown)=>rec(v)), rid=(v:Message|undefined)=>rec(v?.__openclaw)?.id;
+      const refs=rows.some(v=>!v), byId=(wanted:string)=>rows.filter(v=>rid(v)===wanted);
+      const us=byId(ids.user),as=byId(ids.answer),u=us[0],a=as[0];
+      const prompt=rows.filter(v=>v?.role==="user" && visible(v)===prompts[1]);
+      const answer=rows.filter(v=>v?.role==="assistant" && visible(v)===answers[1]);
+      const userKey=link(fields(u,"idempotencyKey"),ids.source+":user"), answerRun=link(fields(a,"runId"),ids.source);
+      const elsewhere=rows.some(v=>(v!==u && v?.role==="user" && fields(v,"idempotencyKey").includes(ids.source+":user")) ||
+        (v!==a && v?.role==="assistant" && v.display!==false && fields(v,"runId").includes(ids.source)));
+      const rc=h?.inputReceipts, co=h?.inputConsumptions;
+      const relates=(v:unknown)=>Array.isArray(v)?v.map(x=>rec(x)).filter(x=>x?.runId===ids.source):[];
+      const receipts=relates(rc),consumptions=relates(co);
+      const contradicts=(v:unknown)=>v!==undefined && (!Array.isArray(v) || v.some(x=>!rec(x)));
+      const misattributed=(v:unknown)=>Array.isArray(v) && v.some(x=>rec(x)?.consumedByEventId===ids.user && rec(x)?.runId!==ids.source);
+      const receiptState=contradicts(rc) || contradicts(co) || misattributed(rc) || misattributed(co) || consumptions.length>1 ||
+        consumptions.some(x=>x?.consumedByEventId!==ids.user) || receipts.length>1 ||
+        receipts.some(x=>x?.state!=="consumed" || x?.cancelled || x?.consumedByEventId!==ids.user)?"conflict":
+        receipts.length?"consumed":rc===undefined?"absent":"no-source";
+      const keyMatch=h?.sessionKey===key,sidMatch=h?.sessionId===sid,target=keyMatch && sidMatch;
+      const ordered=!!u && !!a && rows.indexOf(u)<rows.indexOf(a);
+      const page=!ok?"error":!h?"no-payload":h.kind==="reset"?"reset":h.kind==="delta"?"delta":!raw?"no-messages":"full";
+      const pair=query!=="invalid" && (scope==="exact-key" || (scope==="short-id" && rec(h?.resolution)?.key===key)) && target && page==="full" && !refs && us.length===1 && as.length===1 &&
+        prompt.length===1 && answer.length===1 && prompt[0]===u && answer[0]===a && ordered &&
+        !elsewhere && userKey!=="conflict" && answerRun!=="conflict" && receiptState!=="conflict" &&
+        (query!=="blue" || receiptState==="consumed");
+      const shape:ReadShape={scope,query,page,key:keyMatch,sid:sidMatch,refs,receipts:receiptState,user:cap8(us.length),answer:cap8(as.length),
+        prompt:cap8(prompt.length),text:cap8(answer.length),userKey,answerRun,ordered,pair};
+      return {shape,joined:pair?{user:id(rid(u)),answer:id(rid(a))}:undefined};
+    };
     type SenderSocket={hello:string|null;closed:boolean};
     let savedRoute=false,bound:SenderSocket|undefined,bootstrapId:string|undefined;
     const candidates:SenderSocket[]=[];
-    const watch=(p:Page,side:Side,committedAnswerId?:string)=>{
+    const watch=(p:Page,side:Side,committed?:SavedIds)=>{
       let sockets=0;
       p.on("websocket",ws=>{
         if(cleaning)return;
@@ -335,7 +381,7 @@ it("recovers one Gateway-queued answer from saved history in a fresh recipient t
         }else if(++sockets!==1)failWire();
         let connectRequest:string|undefined;
         const frames=new ControlUiWebSocketFrames();
-        const pending=new Map<string,{method:string;source?:string;turn?:number;scope?:"exact-key"|"short-id"|"unmatched"}>();
+        const pending=new Map<string,{method:string;source?:string;turn?:number;scope?:"exact-key"|"short-id"|"unmatched";query?:string}>();
         ws.on("socketerror",()=>{if(!cleaning){wireFailure=true;save();}});
         ws.on("close",()=>{
           frames.dispose();sock.closed=true;if(cleaning)return;
@@ -365,7 +411,10 @@ it("recovers one Gateway-queued answer from saved history in a fresh recipient t
               const d=reads[f.method==="chat.startup"?"startup":f.method==="chat.history"?"history":"subscription"];
               d.requests=Math.min(8,d.requests+1);if(!d.responses)d.requestKind=scope;save();
             }
-            pending.set(id(f.id),{method:f.method,scope});
+            const asked=f.method==="sessions.messages.subscribe"?q?.initialHistory?.inputRunIds:q?.inputRunIds;
+            const query=asked===undefined?"omitted":!Array.isArray(asked)?"invalid":asked.includes(blue)?"blue":"not-blue";
+            if(side==="fresh"){const d=freshProbe[methodKey(f.method)];d.sent=cap8(d.sent+1);save();}
+            pending.set(id(f.id),{method:f.method,scope,query});
           }
         }catch{failWire();}});
         ws.on("framereceived",({payload})=>{if(cleaning)return;try{
@@ -400,16 +449,23 @@ it("recovers one Gateway-queued answer from saved history in a fresh recipient t
                 }
                 save();
               }
-              if(req.scope==="unmatched" || h?.sessionKey!==key || h.sessionId!==sid || !Array.isArray(h.messages))return;
-              if(side==="original"){initialReadAt ||= ++tick;checks.originalNatural=true;save();return;}
-              const joined=historyPair(h);
-              if(joined)natural={method:req.method,requestId:id(f.id),sessionKey:h.sessionKey,sessionId:h.sessionId,...joined,at:++tick,observedMs:Date.now()};
+              if(side==="original"){
+                if(req.scope==="unmatched" || h?.sessionKey!==key || h.sessionId!==sid || !Array.isArray(h.messages))return;
+                initialReadAt ||= ++tick;checks.originalNatural=true;save();return;
+              }
+              if(side==="fresh" && committed){
+                const observedMs=Date.now(), d=freshProbe[methodKey(req.method)];
+                const {shape,joined}=classifyFresh(rec(h),req.scope??"unmatched",req.query??"invalid",committed,ok);
+                d.received=cap8(d.received+1);d.shape=shape;
+                if(joined)natural={method:req.method,requestId:id(f.id),sessionKey:h.sessionKey,sessionId:h.sessionId,...joined,shape,at:++tick,observedMs};
+                save();
+              }
             }
           }else if(side==="fresh" && f.type==="event" && q?.sessionKey===key &&
               ((f.event==="chat" && q.runId===blue) || (f.event==="session.message" &&
                 (q.runId===blue || rec(rec(q.message)?.__openclaw)?.runId===blue ||
-                 (committedAnswerId!==undefined && q.messageId===committedAnswerId))))){
-            liveBlueOnFresh++;
+                 (committed!==undefined && (q.messageId===committed.answer || rec(rec(q.message)?.__openclaw)?.id===committed.answer)))))){
+            liveBlueOnFresh++;freshProbe.wire=cap8(liveBlueOnFresh);save();
           }else if(side==="sender" && bound===sock && f.type==="event" && f.event==="chat" && (q?.sessionKey===key || q?.runId===blue) &&
             ["final","aborted","error"].includes(q.state)){
             const m=rec(q.message),text=visible(m);need(terminals.length<8,"terminal-count");
@@ -524,8 +580,8 @@ it("recovers one Gateway-queued answer from saved history in a fresh recipient t
     diag.stage="committed-before-reopen";
     ctx.off("page",unexpectedPage);
     mark("fresh-tab");const fresh=await ctx.newPage();const openedAt=++tick;
-    need(fresh!==old && fresh!==sender && old.isClosed(),"not-new-tab");watch(fresh,"fresh",diskPair.answer);
-    let navigations=0;fresh.on("framenavigated",f=>{if(f===fresh.mainFrame())navigations++;});
+    need(fresh!==old && fresh!==sender && old.isClosed(),"not-new-tab");watch(fresh,"fresh",diskPair);
+    let navigations=0;fresh.on("framenavigated",f=>{if(!cleaning && f===fresh.mainFrame()){navigations++;freshProbe.viewer.navigations=cap8(navigations);save();}});
     // Install before the one natural navigation. Count rendered frames, not mutation batches.
     const docTag=randomUUID();
     mark("fresh-observer");await fresh.addInitScript(({tag,uid,aid,up,bp,aa,ba})=>{
@@ -586,21 +642,36 @@ it("recovers one Gateway-queued answer from saved history in a fresh recipient t
       };
       requestAnimationFrame(sample);
     },{tag:docTag,uid:diskPair.user,aid:diskPair.answer,up:prompts[0]!,bp:prompts[1]!,aa:answers[0]!,ba:answers[1]!});
-    mark("fresh-route");await fresh.goto(url);mark("fresh-ready");await waitForControlUiGatewayReady(fresh);
-    mark("fresh-bundle");await assertServedUi(fresh,server.baseUrl);
-    mark("fresh-identity");const freshId=await who(fresh);
-    need(freshId.user===oldId.user && new Set([owner.conn,oldId.conn,freshId.conn]).size===3,"fresh-identity");
-    mark("fresh-natural-read");const load=await until(async()=>natural);
-    need(load.user===diskPair.user && load.answer===diskPair.answer && load.source===blue && load.at>openedAt,"natural-history");
     const readScreen=()=>fresh.evaluate(()=>(window as unknown as {__queueRecoverySample:{
       tag:string;frames:number;peak:number;last:number;drops:number;duplicates:number;reversed:number;stable:number;
       everMatched:boolean;firstBlueMs:number;domBlueCount:number;wrongOrder:number[];userId:string;answerId:string;unknownOrder:number;lost:boolean}}).__queueRecoverySample);
+    const observeScreen=async()=>{
+      try{
+        const s=await readScreen();
+        if(s?.tag!==docTag){freshProbe.frame.state=s?"wrong-document":"unobserved";save();return;}
+        Object.assign(freshProbe.frame,{state:"sampled",samples:cap8(s.frames),dom:cap8(s.domBlueCount),peak:cap8(s.peak),
+          last:cap8(s.last),stable:cap8(s.stable),loss:s.lost,reversed:s.reversed>0,dropped:s.drops>0,
+          orderUnknown:s.unknownOrder>0,everOrdered:s.everMatched,user:s.userId===diskPair.user,answer:s.answerId===diskPair.answer});
+        save();return s;
+      }catch(error){freshProbe.frame.state="unavailable";save();throw error;}
+    };
+    mark("fresh-route");await fresh.goto(url);await observeScreen();
+    mark("fresh-ready");await waitForControlUiGatewayReady(fresh);await observeScreen();
+    mark("fresh-bundle");await assertServedUi(fresh,server.baseUrl);
+    mark("fresh-identity");const freshId=await until(async()=>{await observeScreen();const u=await identity(fresh);
+      Object.assign(freshProbe.viewer,{account:u.user?u.user===oldId.user:null,distinct:u.conn?new Set([owner.conn,oldId.conn,u.conn]).size===3:null,
+        route:u.route?u.route===key:null});save();
+      return u.user && u.conn && freshProbe.viewer.route===true?{user:id(u.user),conn:id(u.conn)}:undefined;});
+    need(freshId.user===oldId.user && new Set([owner.conn,oldId.conn,freshId.conn]).size===3,"fresh-identity");
+    // Sample the browser regardless of whether a qualifying wire response ever arrives.
+    mark("fresh-natural-read");const load=await until(async()=>{await observeScreen();return natural;});
+    need(load.user===diskPair.user && load.answer===diskPair.answer && load.at>openedAt,"natural-history");
     mark("fresh-render");const renderDeadline=performance.now()+15_000;
-    while(performance.now()<renderDeadline){const s=await readScreen();if(s?.tag===docTag && s.stable>=3)break;await delay(50);}
+    while(performance.now()<renderDeadline){const s=await observeScreen();if(s && s.stable>=3)break;await delay(50);}
     // Sender-side round trip plus subsequent paints, not a recipient refresh.
     mark("final-history");const finalHistory=historyPair(await history());mark("final-storage");const finalStorage=joins(await storage());
     mark("fresh-final-frames");await fresh.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
-    mark("final-screen");const screen=await readScreen();mark("final-sender");const still=await who(sender);
+    mark("final-screen");const screen=await observeScreen();need(screen,"fresh-document");mark("final-sender");const still=await who(sender);
     mark("final-fresh");const freshStill=await who(fresh);
     need(screen.tag===docTag && !screen.lost && navigations===1 && freshStill.conn===freshId.conn && freshStill.user===owner.user &&
       still.conn===owner.conn && still.user===owner.user && old.isClosed() && !badWire && finalsOk(),"continuity");

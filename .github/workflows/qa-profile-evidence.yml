@@ -457,7 +457,8 @@ jobs:
             if (process.env.CHECK_PROFILE === "queue-105-ui") {
               const branch = "validation/chaos-claw-healthy-abe3dc4a";
               const file = ".github/workflows/qa-profile-evidence.yml";
-              const parent = "bbccf46651d2fb45e04b17a01c9ad1be0623b686";
+              const parent = "958ab76cac2d7eba52b3709c331dda9b75bbbe3a";
+              const recoverySecondHead = "bbccf46651d2fb45e04b17a01c9ad1be0623b686";
               const recoveryFirstHead = "48e2b47c0ac1bd4e90fe535f26777b650951870a";
               const continuousHead = "4ac8376837015e3c54b381b2c39dd4b637e496b7";
               const oldShapeHead = "8831d8706e2b721cba2a8dd68119feba599f4ac8";
@@ -532,8 +533,8 @@ jobs:
                 }
               };
               try {
-                insist(/^[0-9a-f]{40}$/.test(context.sha) && new Set([context.sha, parent, recoveryFirstHead, continuousHead, oldShapeHead, providerFailedHead, firstUiHead, qualifiedHead]).size === 8);
-                for (const [name, sha, expected] of [["signed-child", context.sha, parent], ["signed-recovery-second-attempt", parent, recoveryFirstHead], ["signed-recovery-attempt", recoveryFirstHead, continuousHead], ["signed-continuous-pass", continuousHead, oldShapeHead], ["signed-shape-attempt", oldShapeHead, providerFailedHead], ["signed-provider-attempt", providerFailedHead, firstUiHead], ["signed-ui-attempt", firstUiHead, qualifiedHead],
+                insist(/^[0-9a-f]{40}$/.test(context.sha) && new Set([context.sha, parent, recoverySecondHead, recoveryFirstHead, continuousHead, oldShapeHead, providerFailedHead, firstUiHead, qualifiedHead]).size === 9);
+                for (const [name, sha, expected] of [["signed-child", context.sha, parent], ["signed-recovery-third-attempt", parent, recoverySecondHead], ["signed-recovery-second-attempt", recoverySecondHead, recoveryFirstHead], ["signed-recovery-attempt", recoveryFirstHead, continuousHead], ["signed-continuous-pass", continuousHead, oldShapeHead], ["signed-shape-attempt", oldShapeHead, providerFailedHead], ["signed-provider-attempt", providerFailedHead, firstUiHead], ["signed-ui-attempt", firstUiHead, qualifiedHead],
                   ["signed-qualified", qualifiedHead, null]]) {
                   const c = await read(name, "/git/commits/" + sha);
                   insist(c.sha === sha && c.verification?.verified === true && c.verification.reason === "valid" &&
@@ -634,7 +635,9 @@ jobs:
                 for (const [tag, head, id, authJob, trialJob, zipId, digest] of [
                   ["recovery-attempt", recoveryFirstHead, 52879634238, 163704917261, 163705014705, 18293744282,
                    "5acce4e3114112cfd3201d34c9f317d411e504f50db2094ecffb545ef8ae1213"],
-                  ["recovery-second-attempt", parent, 52882095507, 163713069851, 163713172540, 18296275997,
+                  ["recovery-third-attempt", parent, 52884131985, 163719875098, 163719985690, 18297260425,
+                   "e8411296aef137c75895ac1cf85cd03412d3e8933c2046528ae85114d8fbe769"],
+                  ["recovery-second-attempt", recoverySecondHead, 52882095507, 163713069851, 163713172540, 18296275997,
                    "eceda11f0f3744e8fc23aaedd9028d67c47405720b59467e3a724eb53aae271f"],
                 ]) {
                   const recovery = await onlyDispatch("unique-" + tag, head);
@@ -3727,7 +3730,7 @@ jobs:
         working-directory: harness
         run: |
           set -euo pipefail
-          parent=bbccf46651d2fb45e04b17a01c9ad1be0623b686
+          parent=958ab76cac2d7eba52b3709c331dda9b75bbbe3a
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && "$(git show -s --format=%P HEAD)" == "$parent" ]]
           changed=(.github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/queue-105-ui-{run.sh,verify.py} scripts/qa/chaos-claw/queue-105-ui.test.ts.txt)
           git diff --name-only --no-renames "$parent" HEAD | cmp - <(printf '%s\n' "${changed[@]}" | LC_ALL=C sort)
@@ -3735,9 +3738,9 @@ jobs:
             [[ -f "$file" && ! -L "$file" ]] || exit 1
           done
           sha256sum -c --strict --status <<'SHA256'
-          53b0f8d958f6f89a430381795990b4346854279728191de98a02a667fc07e8c3  scripts/qa/chaos-claw/queue-105-ui-run.sh
-          ad60c088f7717f1289896141720bcf398286289fbe01c7c361e8546712bc4cbf  scripts/qa/chaos-claw/queue-105-ui-verify.py
-          3e823aaa12d93d193223546d19a733e4aee3b630aae5fdfc1852a32a3053c40d  scripts/qa/chaos-claw/queue-105-ui.test.ts.txt
+          60fc5fab823fecea880479a716e2702f41c24c4c9d93217aae1d040a3348c3d4  scripts/qa/chaos-claw/queue-105-ui-run.sh
+          913f32510ab2d35b3a531b0050386671f576bcd788e33262a892e3310f9f8987  scripts/qa/chaos-claw/queue-105-ui-verify.py
+          1e9eee8a89fe8560e5c02168df9d1e01c8efde675629b9e8c87b4fb586670ac6  scripts/qa/chaos-claw/queue-105-ui.test.ts.txt
           SHA256
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
