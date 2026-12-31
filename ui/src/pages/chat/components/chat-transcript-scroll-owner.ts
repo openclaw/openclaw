@@ -264,12 +264,13 @@ export class TranscriptScrollOwner {
     if (asked === null) {
       return;
     }
+    const minimumJump = Math.max(0, grown - asked.down);
     const landsTooFar =
       grown > 0 &&
       !this.touching &&
       !this.gliding &&
-      up >= grown - asked.down - 1 &&
-      up - asked.up > grown / 2;
+      up >= minimumJump - 1 &&
+      up - asked.up > minimumJump / 2;
     if (landsTooFar) {
       nativeScrollTop?.set?.call(element, top + grown);
     }

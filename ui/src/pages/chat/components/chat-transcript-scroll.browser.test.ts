@@ -408,48 +408,52 @@ it("moves only as far as the wheel while rows around the reader change size", as
 });
 
 it.each([
-  ["", 0, -60, false],
-  [" after pushing against the start", 40, -60, false],
-  [" after turning back down", 40, 60, false],
-  [" when the footer forwards both directions before a scroll event", 0, -140, true],
-])("preserves wheel movement when older messages load%s", async (_, pushes, deltaY, forwarded) => {
-  const { host, thread, top, visible, wheel } = await mount();
-  await wheel(-120, 30);
-  await wheel(-1500);
-  await wheel(-600, pushes);
-  await wheel(60, pushes ? 2 : 0);
-  if (deltaY > 0) {
-    await wheel(2 * deltaY, 1, deltaY);
-  }
-  const box = expectDefined(host.querySelector<HTMLElement>(".chat-thread-content"), "box");
-  const before = box.offsetHeight;
-  host.add(keys(forwarded ? 2 : 40, "older"), 100, true);
-  host.requestRender();
-  for (let index = 0; index < 30 && box.offsetHeight === before; index++) {
-    await (deltaY > 0 ? frame() : wheel(-1));
-  }
-  const added = box.offsetHeight - before;
-  expect(added).toBeGreaterThan(forwarded ? 0 : 1000);
-  const reading = visible();
-  const position = top(reading);
-  const offsets = observeOffsets(thread);
-  if (forwarded) {
-    for (const step of [-200, 60]) {
-      forwardChatWheelToTranscript(new WheelEvent("wheel", { deltaY: step }), thread);
+  ["", 0, -60, false, 40],
+  [" after pushing against the start", 40, -60, false, 40],
+  [" after turning back down", 40, 60, false, 40],
+  [" after turning down by more than half a page", 0, 120, false, 2],
+  [" when the footer forwards both directions before a scroll event", 0, -140, true, 2],
+])(
+  "preserves wheel movement when older messages load%s",
+  async (_, pushes, deltaY, forwarded, count) => {
+    const { host, thread, top, visible, wheel } = await mount();
+    await wheel(-120, 30);
+    await wheel(-1500);
+    await wheel(-600, pushes);
+    await wheel(60, pushes ? 2 : 0);
+    if (deltaY > 0) {
+      await wheel(60 + deltaY, 1, 60);
     }
-  } else {
-    if (deltaY < 0) {
-      thread.dispatchEvent(new WheelEvent("wheel", { deltaY, bubbles: true, cancelable: true }));
+    const box = expectDefined(host.querySelector<HTMLElement>(".chat-thread-content"), "box");
+    const before = box.offsetHeight;
+    host.add(keys(count, "older"), 100, true);
+    host.requestRender();
+    for (let index = 0; index < 30 && box.offsetHeight === before; index++) {
+      await (deltaY > 0 ? frame() : wheel(-1));
     }
-    thread.scrollBy(0, deltaY - added);
-  }
-  await painted();
-  expect(Math.abs(top(reading) - position + deltaY)).toBeLessThan(2);
-  await frames(30);
-  expect(Math.abs(top(reading) - position + deltaY)).toBeLessThan(2);
-  const movement = offsets.filter((event) => event.scrolling && !event.programmatic);
-  expect(movement.map((event) => event.delta)).toEqual([deltaY]);
-});
+    const added = box.offsetHeight - before;
+    expect(added).toBeGreaterThan(count === 2 ? 0 : 1000);
+    const reading = visible();
+    const position = top(reading);
+    const offsets = observeOffsets(thread);
+    if (forwarded) {
+      for (const step of [-200, 60]) {
+        forwardChatWheelToTranscript(new WheelEvent("wheel", { deltaY: step }), thread);
+      }
+    } else {
+      if (deltaY < 0) {
+        thread.dispatchEvent(new WheelEvent("wheel", { deltaY, bubbles: true, cancelable: true }));
+      }
+      thread.scrollBy(0, deltaY - added);
+    }
+    await painted();
+    expect(Math.abs(top(reading) - position + deltaY)).toBeLessThan(2);
+    await frames(30);
+    expect(Math.abs(top(reading) - position + deltaY)).toBeLessThan(2);
+    const movement = offsets.filter((event) => event.scrolling && !event.programmatic);
+    expect(movement.map((event) => event.delta)).toEqual([deltaY]);
+  },
+);
 
 it("stays at the end while a reply grows, and leaves when the reader scrolls up", async () => {
   const { host, distance, wheel } = await mount();
