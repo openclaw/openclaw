@@ -395,13 +395,19 @@ describe("SQLite historical session disk budget", () => {
     },
   );
 
-  it("never evicts a private session's history into an archive", async () => {
+  it.each([
+    { row: "a current", updatedAt: 2 },
+    { row: "a mismatched", updatedAt: 3 },
+  ])("never archives a private session's history with $row row", async ({ updatedAt }) => {
     await seed("private", "private history", 1);
     await entry("agent:main:private", {
       sessionId: "private-live",
       updatedAt: 2,
       privateSession: true,
     });
+    database()
+      .db.prepare("UPDATE session_nodes SET updated_at = ? WHERE session_key = ?")
+      .run(updatedAt, "agent:main:private");
     settlePhysicalUsage();
 
     await enforce();

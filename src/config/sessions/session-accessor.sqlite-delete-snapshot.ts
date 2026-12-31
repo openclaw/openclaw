@@ -119,7 +119,10 @@ export function isPrivateSessionState(
     return false;
   }
   const [row] = readSelectedSessionEntryRows(database, snapshot.sessionKey, "full");
-  return row !== undefined && parseSqliteSessionEntryRecord(row)?.privateSession === true;
+  return (
+    row !== undefined &&
+    parseSqliteSessionEntryRecord({ entry_json: row.entry_json })?.privateSession === true
+  );
 }
 
 export function readSessionStateDeleteSnapshot(
