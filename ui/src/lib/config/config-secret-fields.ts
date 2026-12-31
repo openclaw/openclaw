@@ -262,7 +262,7 @@ function createConfigSecretFields(context: SecretFieldsContext): ConfigSecretFie
         : {
             ok: false,
             error:
-              result.reason === "conflict" || result.configConflict === true
+              result.reason === "conflict"
                 ? `${result.error}\n${t("configForm.secretSaveReview")}`
                 : result.error,
           };

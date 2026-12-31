@@ -68,7 +68,6 @@ it("keeps a field flush's validation rejection in Settings feedback", async () =
 });
 
 it.each([
-  ["typed conflict", "another writer owns this path", { code: "CONFIG_MUTATION_CONFLICT" }],
   ["legacy conflict", "config changed since last load; re-run config.get and retry", {}],
   ["validation rejection", rejectionMessage, { issues }],
 ] as const)(
@@ -200,15 +199,7 @@ it.each(["unchanged", "saved"] as const)(
 it.each([
   ["permission", "FORBIDDEN", "permission denied", { issues }, "error"],
   ["conflict", "INVALID_REQUEST", "config changed since last load", { issues }, "conflict"],
-  [
-    "typed conflict",
-    "INVALID_REQUEST",
-    "another writer owns this path",
-    { code: "CONFIG_MUTATION_CONFLICT", mutationAccepted: false },
-    "conflict",
-    false,
-    true,
-  ],
+
   [
     "unrelated diagnostic",
     "UNAVAILABLE",
@@ -231,13 +222,11 @@ it.each([
     "conflict",
   ],
   [
-    "terminal typed conflict",
+    "terminal conflict",
     "INVALID_REQUEST",
-    "target changed",
-    { code: "CONFIG_MUTATION_CONFLICT" },
+    "included config target changed since last load",
+    undefined,
     "error",
-    false,
-    false,
   ],
   ["request shape", "INVALID_REQUEST", "raw required", undefined, "error"],
   ["malformed issues", "INVALID_REQUEST", "invalid config", { issues: [{}] }, "error"],
@@ -248,21 +237,13 @@ it.each([
   ["uncertain retry", "INVALID_REQUEST", rejectionMessage, { issues }, "error", true],
 ] as const)(
   "keeps %s failures out of the validation notice",
-  async (
-    _label,
-    code,
-    message,
-    details,
-    status,
-    previousUncertain?: boolean,
-    retryable?: boolean,
-  ) => {
+  async (_label, code, message, details, status, previousUncertain?: boolean) => {
     let writes = 0;
     const { runtimeConfig, state } = await validationEditor(async () => {
       if (previousUncertain && ++writes === 1) {
         throw new Error("connection closed after dispatch");
       }
-      return validationError({ code, message, details, retryable });
+      return validationError({ code, message, details });
     });
     runtimeConfig.patchForm(["count"], 2);
     await expect(runtimeConfig.save()).resolves.toBe(false);
@@ -330,9 +311,13 @@ it.each([
 });
 
 it.each([
-  ["terminal target", "included config target changed", false],
+  ["terminal target", "included config target changed since last load", false],
   ["early stale revision", "config changed since last load", true],
-  ["root preparation", "config changed while preparing include write", true],
+  [
+    "root preparation",
+    "config changed while preparing include write; re-run config.get and retry",
+    true,
+  ],
 ] as const)(
   "does not resubmit a secret after a %s conflict",
   async (_label, message, retryable) => {
@@ -343,8 +328,6 @@ it.each([
         return validationError({
           code: "INVALID_REQUEST",
           message,
-          details: { code: "CONFIG_MUTATION_CONFLICT", mutationAccepted: false },
-          retryable,
         });
       },
       undefined,
@@ -355,7 +338,7 @@ it.each([
       fields.save(["gateway", "auth", "token"], "synthetic-token"),
     ).resolves.toMatchObject({
       ok: false,
-      error: expect.stringContaining("configForm.secretSaveReview"),
+      error: expect.stringContaining(retryable ? "configForm.secretSaveReview" : message),
     });
     expect(patches).toBe(1);
   },

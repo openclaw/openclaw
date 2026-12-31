@@ -162,7 +162,7 @@ export async function assertIncludeGraphStillMatchesSnapshot(params: {
     const currentRaw = await readRootBoundFileRawIfExists(target);
     if (hashConfigIncludeRaw(currentRaw) !== expectedHash) {
       if (currentRaw === null) {
-        throw new ConfigMutationConflictError("included config changed while preparing write", {
+        throw new ConfigMutationConflictError("included config disappeared since last load", {
           retryable: false,
         });
       }

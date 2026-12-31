@@ -938,10 +938,8 @@ describe("config mutate helpers", () => {
         },
       });
       await expect(write).rejects.toBeInstanceOf(ConfigMutationConflictError);
-      await expect(write).rejects.toMatchObject({
-        retryable: change === "content",
-        details: { code: "CONFIG_MUTATION_CONFLICT", mutationAccepted: false },
-      });
+      await expect(write).rejects.toHaveProperty("retryable", change === "content");
+      await expect(write).rejects.not.toHaveProperty("details");
       expect(await fs.readFile(configPath, "utf8")).toBe(raws["openclaw.json"]);
       for (const name of ["gateway.json", "logging.json"] as const) {
         if (name === changedFile && change !== "content") {
