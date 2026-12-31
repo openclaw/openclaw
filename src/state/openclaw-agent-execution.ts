@@ -28,6 +28,7 @@ import type { AgentDatabaseRequestExecutionSource } from "./openclaw-agent-execu
 import type {
   AgentDatabaseExecutionFileIdentity,
   AgentDatabaseExecutionState,
+  AgentDatabaseFileExecutionOwner,
   OpenClawAgentDatabaseExecution,
 } from "./openclaw-agent-execution-contract.js";
 import { createAgentDatabaseExecution } from "./openclaw-agent-execution-owner.js";
@@ -42,6 +43,52 @@ import { runOpenClawAgentWorkerWrite } from "./openclaw-agent-write-admission.js
 import { openClawStateDatabaseCache } from "./openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
 import { captureOpenClawStateReadContext } from "./openclaw-state-worker-context.js";
+
+function assertExistingExecutionBorrower(
+  existing: AgentDatabaseFileExecutionOwner,
+  options: OpenClawAgentDatabaseOptions,
+  pathname: string,
+  agentId: string,
+): void {
+  if (existing.agentId !== agentId) {
+    throw new Error(
+      `OpenClaw agent database ${pathname} is already open for agent ${existing.agentId}; requested agent ${agentId}.`,
+    );
+  }
+  assertAgentDatabaseExecutionSharedState(options, existing.sharedDatabaseKey);
+  assertAgentDeletionExecutionCleanupAccess(existing, options);
+}
+
+export function assertOpenClawAgentDatabaseExecutionBorrower(
+  options: OpenClawAgentDatabaseOptions,
+  expectedIdentity: AgentDatabaseExecutionFileIdentity,
+): void {
+  assertAgentSessionWriteAdmission(options);
+  assertAgentDeletionCleanupAliases(options, isSameOpenClawAgentDatabasePath);
+  const agentId = normalizeAgentId(options.agentId);
+  const pathname = resolveOpenClawAgentSqlitePath(options);
+  creationClaims.assertAgentCreationClaimAliases(options);
+  if (!supportsOpenClawAgentDatabaseExecution(options)) {
+    throw new Error("This agent database scope still requires its existing native owner");
+  }
+  const existing =
+    executions.get(pathname) ??
+    executions.get(
+      expectedIdentity.nativeLocation ?? readDatabasePathIdentitySync(pathname).canonicalPath,
+    );
+  if (!existing) {
+    throw new Error(`OpenClaw agent database ${pathname} has no admitted execution.`);
+  }
+  const activeIdentity = existing.fileIdentity;
+  if (
+    !activeIdentity ||
+    activeIdentity.physicalIdentity !== expectedIdentity.physicalIdentity ||
+    activeIdentity.birthtime !== expectedIdentity.birthtime
+  ) {
+    throw new Error("OpenClaw agent database execution identity changed");
+  }
+  assertExistingExecutionBorrower(existing, options, pathname, agentId);
+}
 
 export { supportsOpenClawAgentDatabaseExecution } from "./openclaw-agent-execution-scope.js";
 
@@ -276,13 +323,7 @@ function captureAgentDatabaseExecution(
       );
     }
   }
-  if (existing.agentId !== agentId) {
-    throw new Error(
-      `OpenClaw agent database ${pathname} is already open for agent ${existing.agentId}; requested agent ${agentId}.`,
-    );
-  }
-  assertAgentDatabaseExecutionSharedState(options, existing.sharedDatabaseKey);
-  assertAgentDeletionExecutionCleanupAccess(existing, options);
+  assertExistingExecutionBorrower(existing, options, pathname, agentId);
   return existing.borrow(
     pathname,
     constraints.expectedIdentity,

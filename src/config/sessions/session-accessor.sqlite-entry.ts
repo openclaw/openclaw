@@ -491,6 +491,8 @@ async function patchSqliteSessionEntrySnapshot(
     reduction &&
     useWorker &&
     !options.signal &&
+    !options.onCommitted &&
+    !options.onCommittedSource &&
     !params.sharedWriteReserved &&
     !options.retainedExecution &&
     !creatingExecution &&
@@ -515,8 +517,6 @@ async function patchSqliteSessionEntrySnapshot(
         assertCommitAllowed: options.assertCommitAllowed,
         shouldCommit: options.shouldCommit,
         guard: options.workerGuard,
-        onCommitted: options.onCommitted,
-        onCommittedSource: options.onCommittedSource,
         runAlone: () =>
           workerPatch({ assertCurrent: () => {}, checks: [] }).then((entry) => ({
             entry,

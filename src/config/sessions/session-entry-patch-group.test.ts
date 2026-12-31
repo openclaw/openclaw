@@ -1,4 +1,5 @@
 import "./session-entry-patch-delivery.test-support.js";
+import fs from "node:fs";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
@@ -48,6 +49,17 @@ const waitForQueued = (count: number) =>
     ).toBeGreaterThanOrEqual(count),
   );
 
+async function holdWriter(storePath: string) {
+  const entered = createDeferred();
+  const gate = createDeferred();
+  const hold = runOpenClawAgentWriteAdmission({ agentId: "main", path: storePath }, async () => {
+    entered.resolve();
+    await gate.promise;
+  });
+  await entered.promise;
+  return { gate, hold };
+}
+
 it("groups independent queued entry patches into one SQLite transaction and splits same-session writes", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const storePath = path.join(state.agentDir("main"), "openclaw-agent.sqlite");
@@ -55,43 +67,23 @@ it("groups independent queued entry patches into one SQLite transaction and spli
     await seedWarmSessions(storePath, state.env, keys);
     const delivery = getSessionEntryPatchDelivery();
 
-    const entered = createDeferred();
-    const gate = createDeferred();
-    const hold = runOpenClawAgentWriteAdmission({ agentId: "main", path: storePath }, async () => {
-      entered.resolve();
-      await gate.promise;
-    });
-    await entered.promise;
-
-    const committedTokens: number[] = [];
+    const { gate, hold } = await holdWriter(storePath);
     try {
       const patches = [
         applySessionEntryOperation(
           { agentId: "main", sessionKey: keys[0]!, storePath, env: state.env },
           { kind: "fields", patch: { totalTokens: 101 } },
-          {
-            preserveActivity: true,
-            skipMaintenance: true,
-            onCommitted: (entry) => committedTokens.push(entry.totalTokens ?? 0),
-          },
+          { preserveActivity: true, skipMaintenance: true },
         ),
         applySessionEntryOperation(
           { agentId: "main", sessionKey: keys[1]!, storePath, env: state.env },
           { kind: "fields", patch: { totalTokens: 202 } },
-          {
-            preserveActivity: true,
-            skipMaintenance: true,
-            onCommitted: (entry) => committedTokens.push(entry.totalTokens ?? 0),
-          },
+          { preserveActivity: true, skipMaintenance: true },
         ),
         applySessionEntryOperation(
           { agentId: "main", sessionKey: keys[2]!, storePath, env: state.env },
           { kind: "fields", patch: { totalTokens: 303 } },
-          {
-            preserveActivity: true,
-            skipMaintenance: true,
-            onCommitted: (entry) => committedTokens.push(entry.totalTokens ?? 0),
-          },
+          { preserveActivity: true, skipMaintenance: true },
         ),
         applySessionEntryOperation(
           { agentId: "main", sessionKey: keys[0]!, storePath, env: state.env },
@@ -104,7 +96,6 @@ it("groups independent queued entry patches into one SQLite transaction and spli
       await hold;
       const results = await Promise.all(patches);
       expect(results.map((entry) => entry?.totalTokens)).toEqual([101, 202, 303, 404]);
-      expect(committedTokens).toEqual([101, 202, 303]);
       expect(
         loadSessionEntry({ agentId: "main", sessionKey: keys[0]!, storePath, env: state.env })
           ?.totalTokens,
@@ -134,14 +125,7 @@ it("falls back individually when one grouped patch refuses commit and keeps dist
     await seedWarmSessions(storePath, state.env, keys);
     const delivery = getSessionEntryPatchDelivery();
 
-    const entered = createDeferred();
-    const gate = createDeferred();
-    const hold = runOpenClawAgentWriteAdmission({ agentId: "main", path: storePath }, async () => {
-      entered.resolve();
-      await gate.promise;
-    });
-    await entered.promise;
-
+    const { gate, hold } = await holdWriter(storePath);
     let turnFollowingCount = -1;
     let refusals = 0;
     try {
@@ -210,30 +194,22 @@ it("falls back individually when one grouped patch refuses commit and keeps dist
   });
 });
 
-it("keeps abortable patches out of groups, skips source receipts for unchanged rows, and isolates source observer errors", async () => {
+it("keeps abortable and observer-bearing patches on the individual path in FIFO order", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const storePath = path.join(state.agentDir("main"), "openclaw-agent.sqlite");
     const keys = [
       "agent:main:iso-a",
       "agent:main:iso-b",
       "agent:main:iso-c",
-      "agent:main:iso-abort",
+      "agent:main:iso-live",
     ];
     await seedWarmSessions(storePath, state.env, keys);
     const delivery = getSessionEntryPatchDelivery();
 
-    const entered = createDeferred();
-    const gate = createDeferred();
-    const hold = runOpenClawAgentWriteAdmission({ agentId: "main", path: storePath }, async () => {
-      entered.resolve();
-      await gate.promise;
-    });
-    await entered.promise;
-
+    const { gate, hold } = await holdWriter(storePath);
     const controller = new AbortController();
     const liveController = new AbortController();
-    const sourceCalls: string[] = [];
-    const commitCalls: string[] = [];
+    const events: string[] = [];
     try {
       const a = applySessionEntryOperation(
         { agentId: "main", sessionKey: keys[0]!, storePath, env: state.env },
@@ -241,34 +217,19 @@ it("keeps abortable patches out of groups, skips source receipts for unchanged r
         {
           preserveActivity: true,
           skipMaintenance: true,
-          onCommittedSource: () => {
-            sourceCalls.push("a");
-            throw new Error("source-observer-a");
-          },
           onCommitted: () => {
-            commitCalls.push("a");
+            events.push("a:onCommitted");
           },
         },
       );
       const b = applySessionEntryOperation(
         { agentId: "main", sessionKey: keys[1]!, storePath, env: state.env },
-        { kind: "fields", patch: { totalTokens: 10 } },
+        { kind: "fields", patch: { totalTokens: 602 } },
         {
           preserveActivity: true,
           skipMaintenance: true,
           onCommittedSource: () => {
-            sourceCalls.push("b");
-          },
-        },
-      );
-      const c = applySessionEntryOperation(
-        { agentId: "main", sessionKey: keys[2]!, storePath, env: state.env },
-        { kind: "fields", patch: { totalTokens: 603 } },
-        {
-          preserveActivity: true,
-          skipMaintenance: true,
-          onCommittedSource: () => {
-            sourceCalls.push("c");
+            events.push("b:onCommittedSource");
           },
         },
       );
@@ -282,27 +243,24 @@ it("keeps abortable patches out of groups, skips source receipts for unchanged r
         { kind: "fields", patch: { totalTokens: 604 } },
         { preserveActivity: true, skipMaintenance: true, signal: controller.signal },
       );
-      await waitForQueued(5);
+      await waitForQueued(4);
       controller.abort(new Error("caller-aborted"));
       gate.resolve();
       await hold;
-      const [resA, resB, resC, resLive, resAbort] = await Promise.allSettled([
+      const [resA, resB, resLive, resAbort] = await Promise.allSettled([
         a,
         b,
-        c,
         liveSignal,
         abortable,
       ]);
-      expect(resA.status).toBe("rejected");
-      expect(resA.status === "rejected" ? String(resA.reason) : "").toContain("source-observer-a");
-      expect(commitCalls).toEqual(["a"]);
+      expect(resA.status).toBe("fulfilled");
       expect(resB.status).toBe("fulfilled");
-      expect(resC.status).toBe("fulfilled");
       expect(resLive.status).toBe("fulfilled");
       expect(resAbort.status).toBe("rejected");
-      expect(sourceCalls).toEqual(["a", "c"]);
+      expect(events).toEqual(["a:onCommitted", "b:onCommittedSource"]);
       expect(delivery.commands).toEqual([
-        "session.entry.patch.commitGroup",
+        "session.entry.patch.commit",
+        "session.entry.patch.commit",
         "session.entry.patch.commit",
       ]);
       expect(
@@ -312,21 +270,25 @@ it("keeps abortable patches out of groups, skips source receipts for unchanged r
       expect(
         loadSessionEntry({ agentId: "main", sessionKey: keys[2]!, storePath, env: state.env })
           ?.totalTokens,
-      ).toBe(603);
+      ).toBe(10);
     } finally {
       gate.resolve();
     }
   });
 });
 
-it("keeps stale captured birthtime followers out of groups, orders guarded resident no-ops behind leader observers, and records turn-object census entries", async () => {
+it("rejects mismatched birthtime or shared-state followers, groups writes after a resident no-op, and records turn-object census entries", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const storePath = path.join(state.agentDir("main"), "openclaw-agent.sqlite");
     const keys = [
       "agent:main:sec-a",
       "agent:main:sec-b",
+      "agent:main:shared-a",
+      "agent:main:shared-b",
       "agent:main:noop-a",
       "agent:main:noop-b",
+      "agent:main:noop-c",
+      "agent:main:noop-d",
       "agent:main:census-a",
       "agent:main:census-b",
     ];
@@ -335,21 +297,7 @@ it("keeps stale captured birthtime followers out of groups, orders guarded resid
     const realIdentity = readDatabasePathIdentitySync(storePath);
     const physicalIdentity = realIdentity.key.slice("file:".length);
 
-    const holdOnce = async () => {
-      const entered = createDeferred();
-      const gate = createDeferred();
-      const hold = runOpenClawAgentWriteAdmission(
-        { agentId: "main", path: storePath },
-        async () => {
-          entered.resolve();
-          await gate.promise;
-        },
-      );
-      await entered.promise;
-      return { gate, hold };
-    };
-
-    const staleHold = await holdOnce();
+    const staleHold = await holdWriter(storePath);
     try {
       const leader = applySessionEntryTargetOperation(
         {
@@ -402,41 +350,89 @@ it("keeps stale captured birthtime followers out of groups, orders guarded resid
       staleHold.gate.resolve();
     }
 
+    const otherStateDir = path.join(state.stateDir, "other-shared-state");
+    fs.mkdirSync(otherStateDir, { recursive: true });
+    const otherEnv = { ...state.env, OPENCLAW_STATE_DIR: otherStateDir };
+    delivery.commands = [];
+    const sharedHold = await holdWriter(storePath);
+    try {
+      const leader = applySessionEntryOperation(
+        { agentId: "main", sessionKey: keys[2]!, storePath, env: state.env },
+        { kind: "fields", patch: { totalTokens: 705 } },
+        { preserveActivity: true, skipMaintenance: true },
+      );
+      const foreignFollower = applySessionEntryOperation(
+        { agentId: "main", sessionKey: keys[3]!, storePath, env: otherEnv },
+        { kind: "fields", patch: { totalTokens: 706 } },
+        { preserveActivity: true, skipMaintenance: true },
+      );
+      await waitForQueued(2);
+      sharedHold.gate.resolve();
+      await sharedHold.hold;
+      const [leaderRes, foreignRes] = await Promise.allSettled([leader, foreignFollower]);
+      expect(leaderRes.status).toBe("fulfilled");
+      expect(foreignRes.status).toBe("rejected");
+      expect(foreignRes.status === "rejected" ? String(foreignRes.reason) : "").toContain(
+        "shared-state database",
+      );
+      expect(
+        loadSessionEntry({ agentId: "main", sessionKey: keys[2]!, storePath, env: state.env })
+          ?.totalTokens,
+      ).toBe(705);
+      expect(
+        loadSessionEntry({ agentId: "main", sessionKey: keys[3]!, storePath, env: state.env })
+          ?.totalTokens,
+      ).toBe(10);
+      expect(delivery.commands).toEqual(["session.entry.patch.commit"]);
+    } finally {
+      sharedHold.gate.resolve();
+    }
+
     await applySessionEntryOperation(
-      { agentId: "main", sessionKey: keys[3]!, storePath, env: state.env },
+      { agentId: "main", sessionKey: keys[5]!, storePath, env: state.env },
       { kind: "fields", patch: { totalTokens: 710 } },
       { preserveActivity: true, skipMaintenance: true },
     );
     delivery.commands = [];
-    const noopHold = await holdOnce();
-    let allowFollower = true;
+    const noopHold = await holdWriter(storePath);
     try {
       const leaderWrite = applySessionEntryOperation(
-        { agentId: "main", sessionKey: keys[2]!, storePath, env: state.env },
+        { agentId: "main", sessionKey: keys[4]!, storePath, env: state.env },
         { kind: "fields", patch: { totalTokens: 720 } },
-        {
-          preserveActivity: true,
-          skipMaintenance: true,
-          onCommitted: () => {
-            allowFollower = false;
-          },
-        },
+        { preserveActivity: true, skipMaintenance: true },
       );
-      const guardedNoop = applySessionEntryOperation(
-        { agentId: "main", sessionKey: keys[3]!, storePath, env: state.env },
+      const residentNoop = applySessionEntryOperation(
+        { agentId: "main", sessionKey: keys[5]!, storePath, env: state.env },
         { kind: "fields", patch: { totalTokens: 710 } },
-        {
-          preserveActivity: true,
-          skipMaintenance: true,
-          shouldCommit: () => allowFollower,
-        },
+        { preserveActivity: true, skipMaintenance: true },
       );
-      await waitForQueued(2);
+      const suffixA = applySessionEntryOperation(
+        { agentId: "main", sessionKey: keys[6]!, storePath, env: state.env },
+        { kind: "fields", patch: { totalTokens: 730 } },
+        { preserveActivity: true, skipMaintenance: true },
+      );
+      const suffixB = applySessionEntryOperation(
+        { agentId: "main", sessionKey: keys[7]!, storePath, env: state.env },
+        { kind: "fields", patch: { totalTokens: 740 } },
+        { preserveActivity: true, skipMaintenance: true },
+      );
+      await waitForQueued(4);
       noopHold.gate.resolve();
       await noopHold.hold;
-      const [leaderEntry, noopEntry] = await Promise.all([leaderWrite, guardedNoop]);
+      const [leaderEntry, noopEntry, suffixAEntry, suffixBEntry] = await Promise.all([
+        leaderWrite,
+        residentNoop,
+        suffixA,
+        suffixB,
+      ]);
       expect(leaderEntry?.totalTokens).toBe(720);
-      expect(noopEntry).toBeNull();
+      expect(noopEntry?.totalTokens).toBe(710);
+      expect(suffixAEntry?.totalTokens).toBe(730);
+      expect(suffixBEntry?.totalTokens).toBe(740);
+      expect(delivery.commands).toEqual([
+        "session.entry.patch.commit",
+        "session.entry.patch.commitGroup",
+      ]);
     } finally {
       noopHold.gate.resolve();
     }
@@ -448,7 +444,7 @@ it("keeps stale captured birthtime followers out of groups, orders guarded resid
         .reduce((sum, row) => sum + row.created, 0);
     const beforeCreated = countPatchEntries();
     delivery.commands = [];
-    const censusHold = await holdOnce();
+    const censusHold = await holdWriter(storePath);
     try {
       const censusA = runWithTurnObjectCensus(
         "embedded",
@@ -456,7 +452,7 @@ it("keeps stale captured birthtime followers out of groups, orders guarded resid
         {},
         () =>
           applySessionEntryOperation(
-            { agentId: "main", sessionKey: keys[4]!, storePath, env: state.env },
+            { agentId: "main", sessionKey: keys[8]!, storePath, env: state.env },
             { kind: "fields", patch: { totalTokens: 801 } },
             { preserveActivity: true, skipMaintenance: true },
           ),
@@ -468,7 +464,7 @@ it("keeps stale captured birthtime followers out of groups, orders guarded resid
         {},
         () =>
           applySessionEntryOperation(
-            { agentId: "main", sessionKey: keys[5]!, storePath, env: state.env },
+            { agentId: "main", sessionKey: keys[9]!, storePath, env: state.env },
             { kind: "fields", patch: { totalTokens: 802 } },
             { preserveActivity: true, skipMaintenance: true },
           ),
