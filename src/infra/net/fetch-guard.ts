@@ -444,20 +444,21 @@ async function fetchWithSsrFGuardInternal(
     let dispatcherLease: PinnedDispatcherLease | undefined;
     let response: Response | undefined;
     const requestController = new AbortController();
-    const policy = params.resolvePolicy ? params.resolvePolicy(parsedUrl) : params.policy;
-    const policyForUrl = resolveConfiguredLocalOriginLinkLocalHopPolicy({
-      url: parsedUrl,
-      policy: resolveSsrFPolicyForUrl(parsedUrl, policy),
-      managedProxyBypass: params.managedProxyBypass,
-    });
-    const dispatcherPolicy = params.resolveDispatcherPolicy?.(parsedUrl) ?? params.dispatcherPolicy;
-    const resolvePinnedHostname = async () =>
-      await resolvePinnedHostnameWithPolicy(parsedUrl.hostname, {
-        lookupFn: params.lookupFn,
-        policy: policyForUrl,
-        signal,
-      });
     try {
+      const policy = params.resolvePolicy ? params.resolvePolicy(parsedUrl) : params.policy;
+      const policyForUrl = resolveConfiguredLocalOriginLinkLocalHopPolicy({
+        url: parsedUrl,
+        policy: resolveSsrFPolicyForUrl(parsedUrl, policy),
+        managedProxyBypass: params.managedProxyBypass,
+      });
+      const dispatcherPolicy =
+        params.resolveDispatcherPolicy?.(parsedUrl) ?? params.dispatcherPolicy;
+      const resolvePinnedHostname = async () =>
+        await resolvePinnedHostnameWithPolicy(parsedUrl.hostname, {
+          lookupFn: params.lookupFn,
+          policy: policyForUrl,
+          signal,
+        });
       const usesTrustedExplicitProxyMode =
         mode === GUARDED_FETCH_MODE.TRUSTED_EXPLICIT_PROXY &&
         dispatcherPolicy?.mode === "explicit-proxy";

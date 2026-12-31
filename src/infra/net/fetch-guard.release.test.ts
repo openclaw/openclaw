@@ -1,6 +1,6 @@
 import type { ServerResponse } from "node:http";
 import type { Dispatcher } from "undici";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createBoundedProviderBinaryStream } from "../../plugin-sdk/provider-binary-stream.js";
 import { withServer } from "../../plugin-sdk/test-helpers/http-test-server.js";
 import { captureHttpExchange } from "../../proxy-capture/runtime.js";
@@ -332,6 +332,24 @@ describe("guarded request release", () => {
           }
         },
       );
+    },
+  );
+
+  it.each(["resolvePolicy", "resolveDispatcherPolicy"] as const)(
+    "clears the request deadline when %s throws",
+    async (resolver) => {
+      vi.useFakeTimers();
+      try {
+        const refuse = () => {
+          throw new Error("destination refused");
+        };
+        await expect(
+          fetchWithSsrFGuard({ url: "https://1.1.1.1/", timeoutMs: 60_000, [resolver]: refuse }),
+        ).rejects.toThrow("destination refused");
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
     },
   );
 
