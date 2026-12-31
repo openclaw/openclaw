@@ -994,22 +994,31 @@ UNION ALL SELECT ${columns({
       sql` AND `,
     );
   const needsCheck = sql`max(m.calls) > 1 AND s.rollup_facts IS NOT NULL`;
+  const modelSources =
+    pair && !restricted && !matched
+      ? sql`(
+    SELECT r.source_id, p.row_id, p.session_id, p.file_idx, p.mtime_ms, 0 AS state
+    FROM range_sources r LEFT JOIN pop p ON p.source_id = r.source_id AND p.state < 2
+    WHERE r.counted
+  )`
+      : sql`pop`;
+  const modelCreator = pair ? sql`coalesce(ps.creator_id, ${creatorFor(undefined)})` : creator;
   const modelGroup = pair
     ? sql`
 UNION ALL SELECT ${columns(
         verifyPair
           ? {
               kind: sql`CASE WHEN ${needsCheck} THEN 'creator-model-check' ELSE 'creator-model' END`,
-              k1: creator,
+              k1: modelCreator,
               k2: sql`pop.session_id`,
               k3: sql`pop.file_idx`,
               k4: sql`CASE WHEN pop.mtime_ms IS NOT NULL THEN 'live' END`,
               num: sql`CASE WHEN ${needsCheck} THEN sum(m.total_tokens) ELSE sum(CASE WHEN ${pairMatches(false)} THEN m.total_tokens END) END`,
               rest: sql`sum(m.calls) AS sessions, 0 AS cached, 0 AS counted, 0 AS pending, NULL AS latest, 0 AS messages, 0 AS errors, NULL AS longest, 0 AS duration, 0 AS duration_count`,
             }
-          : { kind: "creator-model", k1: creator, num: sql`sum(m.total_tokens)` },
+          : { kind: "creator-model", k1: modelCreator, num: sql`sum(m.total_tokens)` },
       )}
-  FROM pop JOIN ps ON ps.row_id = pop.row_id
+  FROM ${modelSources} pop LEFT JOIN ps ON ps.row_id = pop.row_id
   CROSS JOIN session_usage_models m ON m.source_id = pop.source_id
   ${verifyPair ? sql`JOIN session_usage_sources s ON s.source_id = pop.source_id` : sql``}
   WHERE pop.state < 2 AND ${reported(sql`m.quarter_time`)} AND ${pairMatches(Boolean(verifyPair))}

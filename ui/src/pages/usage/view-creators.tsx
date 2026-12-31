@@ -1,4 +1,5 @@
 import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
+import { UNKNOWN_USAGE_CREATOR_KEY } from "../../../../src/shared/usage-aggregates.js";
 import type {
   SessionUsageCreator,
   SessionsUsageAggregates,
@@ -16,6 +17,8 @@ import type { UsageProps } from "./types.ts";
 import { UsageValuePicker, type UsageValueOption } from "./view-value-picker.tsx";
 
 type UsageCreatorGroup = NonNullable<SessionsUsageAggregates["byCreator"]>[number];
+
+type UsageCreatorRow = SessionUsageCreator & { totals?: UsageCreatorGroup["totals"] };
 
 type UsageCreatorsProps = {
   groups: readonly UsageCreatorGroup[];
@@ -234,18 +237,26 @@ export function UsageCreators(props: UsageCreatorsProps) {
   const scopedTokens = createMemo(() =>
     props.modelScope ? new Map(props.modelScope.rows?.map((row) => [row.key, row.tokens])) : null,
   );
-  const tokens = (group: UsageCreatorGroup) => {
+  const tokens = (group: UsageCreatorRow) => {
     const scoped = scopedTokens();
-    return scoped ? (scoped.get(group.key) ?? 0) : group.totals.totalTokens;
+    return scoped ? (scoped.get(group.key) ?? 0) : (group.totals?.totalTokens ?? 0);
   };
   const byTokens = () => Boolean(props.modelScope) || props.mode === "tokens";
-  const metric = () => (byTokens() ? tokens : (group: UsageCreatorGroup) => group.totals.totalCost);
+  const metric = () =>
+    byTokens() ? tokens : (group: UsageCreatorRow) => group.totals?.totalCost ?? 0;
   const groups = createMemo(() => {
     const value = metric();
     const scope = props.modelScope;
-    const entries = scope
-      ? (scope.groups ?? []).filter((group) => scopedTokens()?.has(group.key))
-      : props.groups;
+    const selected = scopedTokens();
+    const entries: UsageCreatorRow[] = scope
+      ? (scope.groups ?? []).filter((group) => selected?.has(group.key))
+      : [...props.groups];
+    if (
+      selected?.has(UNKNOWN_USAGE_CREATOR_KEY) &&
+      !entries.some((group) => group.key === UNKNOWN_USAGE_CREATOR_KEY)
+    ) {
+      entries.push({ key: UNKNOWN_USAGE_CREATOR_KEY });
+    }
     return entries.toSorted(
       (a, b) =>
         Number(!a.actor) - Number(!b.actor) ||
@@ -257,7 +268,7 @@ export function UsageCreators(props: UsageCreatorsProps) {
     const value = metric();
     return groups().reduce((sum, group) => sum + value(group), 0);
   });
-  const CreatorTable = (tableProps: { rows: readonly UsageCreatorGroup[] }) => (
+  const CreatorTable = (tableProps: { rows: readonly UsageCreatorRow[] }) => (
     <table class="usage-creators-table">
       <thead>
         <tr>
@@ -283,6 +294,7 @@ export function UsageCreators(props: UsageCreatorsProps) {
                 <button
                   type="button"
                   class="usage-creator-select"
+                  disabled={!group().totals}
                   {...rankingFocus(group().key)}
                   aria-pressed={group().key === props.selectedKey ? "true" : "false"}
                   onClick={() => props.onSelect(group().key)}
@@ -311,14 +323,15 @@ export function UsageCreators(props: UsageCreatorsProps) {
               >
                 {formatUsageTokens(tokens(group()))}
               </td>
-              <Show when={!props.modelScope}>
-                <td class={{ "usage-creator-primary": props.mode === "cost" }}>
-                  {formatPartialCost(
-                    group().totals.totalCost,
-                    group().totals.missingCostEntries > 0,
-                  )}
-                </td>
-                <td>{group().sessionCount}</td>
+              <Show when={!props.modelScope && group().totals}>
+                {(totals) => (
+                  <>
+                    <td class={{ "usage-creator-primary": props.mode === "cost" }}>
+                      {formatPartialCost(totals().totalCost, totals().missingCostEntries > 0)}
+                    </td>
+                    <td>{group().sessionCount}</td>
+                  </>
+                )}
               </Show>
             </tr>
           )}

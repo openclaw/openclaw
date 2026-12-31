@@ -651,6 +651,40 @@ it.each([false, true, "native", "file"] as const)(
         expect(stored.totals.totalTokens).toBe(107);
         expectRecordedProvider(stored);
         expect(stored.totals.totalCost).toBeCloseTo(0.03);
+        const readComparison = (filters: Record<string, unknown> = {}) =>
+          readUsage(
+            {
+              ...request,
+              projection: "overview",
+              creatorModel: { provider: "fixture", model: "usage-model" },
+              ...filters,
+            },
+            undefined,
+            config,
+          );
+        const archiveOnly = await readComparison();
+        expect(archiveOnly.overview?.creatorModelUsage?.rows).toEqual([
+          { key: '["unknown"]', tokens: 7 },
+        ]);
+        expect(archiveOnly.totals.totalTokens).toBe(107);
+        expect(
+          (await readComparison({ creatorKey: '["unknown"]' })).overview?.creatorModelUsage?.rows,
+        ).toEqual([]);
+        expect(
+          (
+            await readComparison({
+              mode: "utc",
+              selectedDays: [new Date(start).toISOString().slice(0, 10)],
+            })
+          ).overview?.creatorModelUsage?.rows,
+        ).toEqual([]);
+        const { db } = openOpenClawAgentDatabase({ agentId: "main" });
+        db.exec("UPDATE session_usage_models SET model='unknown',calls=2 WHERE provider='fixture'");
+        const uncertain = await readComparison({
+          creatorModel: { provider: "fixture", model: null },
+        });
+        expect(uncertain.totals.totalTokens).toBe(107);
+        expect(uncertain.overview?.creatorModelUsage).toBeUndefined();
         uncached.mockRestore();
         return;
       }

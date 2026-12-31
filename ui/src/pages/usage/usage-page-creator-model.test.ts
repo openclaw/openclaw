@@ -416,6 +416,27 @@ it("names the recorded counterpart when a comparison selects a missing ID", asyn
   }
 });
 
+it("shows measured history without a selectable session as not recorded", async () => {
+  const { page } = await loadUsagePage(async (method: string, params?: Params) => {
+    if (method !== "sessions.usage") {
+      return { providers: [] };
+    }
+    const result = report(params);
+    if (result.overview.creatorModelUsage) {
+      result.overview.creatorModelUsage.rows = [{ key: '["unknown"]', tokens: 7 }];
+    }
+    return result;
+  });
+  await pick(page.element, "shared, first");
+  await waitForSolid(() => expect(cells(page.element)).toEqual(["7"]));
+  expect(page.querySelector(".usage-creators-table tbody")?.textContent).toContain("Not recorded");
+  expect(page.querySelector(".usage-creators-table tbody button:not(:disabled)")).toBeNull();
+  await pick(page.element, "All models and providers");
+  expect(page.querySelector(".usage-creators-table tbody")?.textContent).not.toContain(
+    "Not recorded",
+  );
+});
+
 it("preserves the scoped time-budget recovery hint without changing the full report", async () => {
   const hint =
     "Usage request exceeded its 15-second budget; narrow the date range or select a session.";
