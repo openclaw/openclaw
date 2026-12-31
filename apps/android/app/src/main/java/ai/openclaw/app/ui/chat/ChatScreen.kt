@@ -17,6 +17,7 @@ import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageCost
 import ai.openclaw.app.chat.ChatModelFailure
 import ai.openclaw.app.chat.ChatOutboxStatus
+import ai.openclaw.app.chat.ChatPullRequest
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.ChatWorkspaceConflict
 import ai.openclaw.app.chat.ChatSessionPatch
@@ -143,6 +144,11 @@ private data class ChatProviderSignIn(
   val returnToPicker: Boolean,
 )
 
+private data class OpenedPullRequest(
+  val pullRequest: ChatPullRequest,
+  val options: Boolean = false,
+)
+
 private class ChatBranchOpening(
   val session: ChatModelPickerSession,
   val selectionGeneration: Long,
@@ -158,7 +164,6 @@ internal fun ChatScreen(
   onOpenDashboard: (String) -> Unit,
   onOpenGatewaySettings: () -> Unit,
   onOpenProvidersModels: () -> Unit = onOpenGatewaySettings,
-  onOpenAutomation: ((jobId: String) -> Unit)? = null,
   chatUnobscured: Boolean = true,
   tabletopPanes: TabletopPaneBounds? = null,
   features: List<DisplayFeature> = emptyList(),
@@ -483,7 +488,6 @@ internal fun ChatScreen(
       viewModel.gatewayConnectionDisplay.value.isConnected && operatorScopesAllowRead(viewModel.operatorScopes.value)
     }
 
-  val reviewDiff = rememberChatPicker(viewModel)
   val attachmentPicker = rememberChatPicker(viewModel)
   val branchPicker = rememberChatPicker(viewModel)
   var branchOpening by remember(branchPicker) { mutableStateOf<ChatBranchOpening?>(null) }
@@ -517,7 +521,7 @@ internal fun ChatScreen(
     }
   }
 
-  val pickers = listOf(modelPicker, accessPicker, skillPicker, connectorPicker, contextPicker, reviewDiff, branchPicker, attachmentPicker)
+  val pickers = listOf(modelPicker, accessPicker, skillPicker, connectorPicker, contextPicker, branchPicker, attachmentPicker)
   rememberWindowDisplayFeatureState { publication -> pickers.forEach { it.publishFeatures(publication) } }
   SideEffect {
     pickers.forEach { it.refreshTarget() }
@@ -527,6 +531,11 @@ internal fun ChatScreen(
     onDispose { pickers.forEach { it.dispose() } }
   }
   var detailsExpanded by rememberSaveable { mutableStateOf(false) }
+  var reviewChanges by remember(composerOwner, selectionGeneration) { mutableStateOf(false) }
+  var openPullRequest by remember(composerOwner, selectionGeneration) { mutableStateOf<OpenedPullRequest?>(null) }
+  val pullRequests by viewModel.chatPullRequests.collectAsState()
+  val hiddenPullRequests by viewModel.hiddenChatPullRequests.collectAsState()
+  LaunchedEffect(composerOwner, composerOwnerReady) { if (composerOwnerReady) viewModel.showChatPullRequests(composerOwner) }
   var rewindTarget by remember(composerOwner, selectionGeneration) { mutableStateOf<ChatRewindTarget?>(null) }
   var openBrowserTab by remember(composerOwner, selectionGeneration) { mutableStateOf<ChatBrowserTab?>(null) }
   var sharingPage by remember(composerOwner, selectionGeneration) { mutableStateOf<ChatSharingPage?>(null) }
@@ -843,7 +852,7 @@ internal fun ChatScreen(
               ),
             )
           }
-          if (sessionDiffAvailable) add(item("review-diff", nativeString("Review changes"), diffIcon) { reviewDiff.open(composerOwner, sessionKey) })
+          if (sessionDiffAvailable) add(item("review-diff", nativeString("Review changes"), diffIcon) { reviewChanges = true })
           if (sessionBranches.size > 1) {
             add(item("branches", nativeString("Switch branch"), branchIcon, enabled = viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) { openBranches() })
           }
@@ -1127,11 +1136,22 @@ internal fun ChatScreen(
         workspaceBlocksSend = workspaceBlocksSend,
         activityPills = {
           val live = subagents.filter { !it.state.finished }
+          val shownPullRequest = pullRequests.firstOrNull { hiddenPullRequestId(composerOwner, it) !in hiddenPullRequests }
           ChatActivityPills(
             goal = goal,
             progress = taskProgress,
             subagents = live.takeIf { it.isNotEmpty() }?.let { { ChatSubagentsPill(it) { subagentRoute = ChatSubagentRoute(list = true) } } },
             swarm = swarmGroups.takeIf { it.isNotEmpty() }?.let { groups -> { groups.forEach { group -> ChatSwarmPill(group) { subagentRoute = ChatSubagentRoute(groupId = group.groupId) } } } },
+            pullRequest =
+              shownPullRequest?.let { pullRequest ->
+                {
+                  ChatPullRequestPill(
+                    pullRequest,
+                    onOpen = { openPullRequest = OpenedPullRequest(pullRequest) },
+                    onOptions = { openPullRequest = OpenedPullRequest(pullRequest, options = true) },
+                  )
+                }
+              },
           )
         },
         snackbar = snackbar,
@@ -1528,24 +1548,26 @@ internal fun ChatScreen(
       onDismiss = { openBrowserTab = null },
     )
   }
-  reviewDiff.visible?.let { opening ->
-    key(opening) {
-      SessionDiffSheet(
-        viewModel = viewModel,
-        opening = opening,
-        admit = { reviewDiff.admit(opening) },
-        onDismiss = { if (reviewDiff.admit(opening)) reviewDiff.retire(opening) },
-        onReference = { reference ->
-          if (reviewDiff.admit(opening) && viewModel.isCurrentChatComposerOwner(opening.composerOwner)) {
-            val owner = opening.composerOwner
-            val draft = inputDrafts[owner]
-            inputDrafts[owner] = draft + (if (draft.isEmpty() || draft.endsWith("\n")) "" else "\n") + reference
-            reviewDiff.retire(opening)
-            Toast.makeText(context, nativeString("Reference added to chat"), Toast.LENGTH_SHORT).show()
-          }
-        },
-      )
+  val quoteReference: (String) -> Unit = { reference ->
+    if (viewModel.addChatReference(composerOwner, reference)) {
+      reviewChanges = false
+      openPullRequest = null
+      Toast.makeText(context, nativeString("Reference added to chat"), Toast.LENGTH_SHORT).show()
     }
+  }
+  if (reviewChanges) SessionDiffSheet(viewModel, composerOwner, onDismiss = { reviewChanges = false }, onReference = quoteReference)
+  openPullRequest?.let { opened ->
+    val current = pullRequests.firstOrNull { it.reference == opened.pullRequest.reference } ?: opened.pullRequest
+    ChatPullRequestSheet(
+      viewModel = viewModel,
+      owner = composerOwner,
+      pullRequest = current,
+      hidden = hiddenPullRequestId(composerOwner, current) in hiddenPullRequests,
+      onSetHidden = { viewModel.setChatPullRequestHidden(hiddenPullRequestId(composerOwner, current), it) },
+      onReference = quoteReference,
+      onDismiss = { openPullRequest = null },
+      startWithOptions = opened.options,
+    )
   }
 }
 

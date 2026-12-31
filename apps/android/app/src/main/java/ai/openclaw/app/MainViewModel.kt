@@ -25,6 +25,7 @@ import ai.openclaw.app.chat.ChatPeople
 import ai.openclaw.app.chat.ChatPeopleTarget
 import ai.openclaw.app.chat.ChatPermissionMode
 import ai.openclaw.app.chat.ChatProgressCard
+import ai.openclaw.app.chat.ChatPullRequest
 import ai.openclaw.app.chat.ChatQuestionDraft
 import ai.openclaw.app.chat.ChatQuestionPrompt
 import ai.openclaw.app.chat.ChatReactionSummary
@@ -746,6 +747,18 @@ class MainViewModel internal constructor(
   internal val chatCanReact: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.canReact }
   internal val chatReactionViewerId: StateFlow<String?> = runtimeState(initial = null) { it.chat.reactionViewerId }
   internal val chatPeople: StateFlow<ChatPeople> = runtimeState(initial = ChatPeople()) { it.chatPeople.state }
+
+  internal val chatPullRequests: StateFlow<List<ChatPullRequest>> = runtimeState(initial = emptyList()) { it.chatPullRequests.state }
+  internal val hiddenChatPullRequests: StateFlow<List<String>> = prefs.hiddenChatPullRequests
+
+  internal fun showChatPullRequests(owner: ChatComposerOwner?) {
+    runtimeRef.value?.chatPullRequests?.show(owner?.sessionKey, owner?.agentId.orEmpty())
+  }
+
+  internal fun setChatPullRequestHidden(
+    id: String,
+    hidden: Boolean,
+  ) = prefs.setChatPullRequestHidden(id, hidden)
 
   internal fun showChatPeople(
     target: ChatPeopleTarget?,

@@ -1467,7 +1467,7 @@ class ChatComposerLayoutTest {
       val initialViewport = transcript.getUnclippedBoundsInRoot()
       val chrome = (initialRoot.bottom - initialRoot.top) - (initialViewport.bottom - initialViewport.top)
       // The transcript runs behind the header, whose 48dp actions are centered in it, and starts 14dp below.
-      val actions = assertReaderHeaderControl("Chat actions")
+      val actions = assertReaderControl("Chat actions")
       val headerSpace = (actions.top - initialRoot.top) + (actions.bottom - initialRoot.top) + 12.dp
       val targetHeight = chrome + headerSpace + contentSpan + 24.dp
       assertTrue(
@@ -6862,6 +6862,7 @@ class ChatComposerLayoutTest {
   private fun assertReaderControl(label: String): DpRect {
     val bounds = readerControl(label).assertIsDisplayed().assertIsEnabled().getUnclippedBoundsInRoot()
     val root = composeRule.onNodeWithTag("chat-viewport").getUnclippedBoundsInRoot()
+    val transcript = readerTranscript().getUnclippedBoundsInRoot()
     val retainsTouchTarget =
       with(composeRule.density) {
         (bounds.right - bounds.left).roundToPx() >= 48.dp.roundToPx() &&

@@ -288,7 +288,13 @@ internal fun PreparedChatHistory.buildTimeline(
     }
   // A queued message already answers the refusal, so it retires the notice before the Gateway accepts it.
   val permissionNotice = nodePermission?.takeIf { outboxItems.isEmpty() }?.let(ChatTimelineItem::NodePermission)
-  val items = listOfNotNull(permissionNotice) + projectToolActivity(sourceItems, pendingToolCalls).withLiveActivity().withAutomaticReviews().withIncomingGroups().withCatalogLimits()
+  val activity =
+    projectToolActivity(sourceItems, pendingToolCalls)
+      .withLiveActivity()
+      .withAutomaticReviews()
+      .withIncomingGroups()
+      .withCatalogLimits()
+  val items = listOfNotNull(permissionNotice) + activity
   val latestUserIndex = items.indexOfFirst { it is ChatTimelineItem.Message && it.message.id == latestUserMessageId }.takeIf { it >= 0 }
   val latestContentIndex = 0.takeIf { items.isNotEmpty() }
   // In reverseLayout, index 0 is bottom-most. Keep the latest prompt as a stable
