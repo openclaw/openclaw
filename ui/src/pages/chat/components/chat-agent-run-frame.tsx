@@ -218,10 +218,7 @@ function prepareFrame(frame: AgentRunFrameRenderItem, opts: AgentRunFrameOptions
   const firstAssistant =
     fragment?.firstAssistant ?? groups.find((group) => group.role === "assistant");
   const sourceActionOwner = source.outcome.kind === "completed" ? source.outcome.actionOwner : null;
-  const actionOwner =
-    (!fragment || fragment.last) && !readSentTo(sourceActionOwner?.message)
-      ? sourceActionOwner
-      : null;
+  const actionOwner = !fragment || fragment.last ? sourceActionOwner : null;
   const representative = fragment?.representative ?? firstAssistant ?? groups[0];
   const streamStarts = frame.parts.flatMap((part) =>
     part.kind === "stream-run" ? part.parts.map((streamPart) => streamPart.startedAt) : [],
@@ -293,7 +290,7 @@ function prepareFrame(frame: AgentRunFrameRenderItem, opts: AgentRunFrameOptions
     : [];
   return {
     shell,
-    actionOwner,
+    actionOwner: readSentTo(actionOwner?.message) ? null : actionOwner,
     frameReplyLine,
     bodyParts,
     firstBubbleKey,

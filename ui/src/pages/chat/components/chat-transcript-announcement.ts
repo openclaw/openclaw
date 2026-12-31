@@ -6,6 +6,7 @@ import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-compo
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import { extractTextCached } from "../../../lib/chat/message-extract.ts";
 import { normalizeAttachmentContentBlock } from "../../../lib/chat/message-normalizer-attachments.ts";
+import { readSentTo } from "../../../lib/chat/sent-session-messages.ts";
 import { chatItemGroups } from "../chat-agent-run-grouping.ts";
 import { nativeHistoryMessagePosition } from "../chat-history-pagination.ts";
 import type { SystemEventRenderItem } from "../chat-system-event-grouping.ts";
@@ -91,6 +92,13 @@ export function latestTranscriptAnnouncement(
         messageText = assistantMessageAttachmentFailureText;
       }
       if (item.outcome.kind === "failed") {
+        const sent = chatItemGroups(item).findLast(
+          (group) => group.recipientSession && readSentTo(group.messages[0]?.message),
+        )?.messages[0];
+        const text = sent && extractTextCached(sent.message);
+        if (sent && text && !inherited(sent.message)) {
+          return announcement(sent.key, text);
+        }
         continue;
       }
     }
