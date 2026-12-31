@@ -106,7 +106,7 @@ internal fun GatewaySettingsScreen(
   val page = pages.lastOrNull()
   when (page) {
     GatewayPage.Pairing -> {
-      return NodesDevicesSettingsScreen(viewModel = viewModel, onBack = ::back)
+      return NodesDevicesSettingsScreen(viewModel = viewModel, onBack = { back() })
     }
 
     GatewayPage.SetupCode -> {
@@ -119,16 +119,16 @@ internal fun GatewaySettingsScreen(
           pages = listOf(GatewayPage.Saved)
         },
         onConnecting = { pages = emptyList() },
-        onBack = ::back,
+        onBack = { back() },
       )
     }
 
     GatewayPage.Manual -> {
-      return GatewayManualScreen(viewModel, currentGateway, onUseSetupCode = { pages = listOf(GatewayPage.SetupCode) }, onConnecting = { pages = emptyList() }, onBack = ::back)
+      return GatewayManualScreen(viewModel, currentGateway, onUseSetupCode = { pages = listOf(GatewayPage.SetupCode) }, onConnecting = { pages = emptyList() }, onBack = { back() })
     }
 
     GatewayPage.Nearby -> {
-      return NearbyGatewaysScreen(viewModel, gateways, currentName, onManual = { open(GatewayPage.Manual, null) }, onBack = ::back, onConnecting = { pages = emptyList() })
+      return NearbyGatewaysScreen(viewModel, gateways, currentName, onManual = { open(GatewayPage.Manual, null) }, onBack = { back() }, onConnecting = { pages = emptyList() })
     }
 
     else -> {}
@@ -137,19 +137,19 @@ internal fun GatewaySettingsScreen(
     val current = selected.stableId == currentStableId
     when (page) {
       GatewayPage.Rename -> {
-        RenameGatewayScreen(viewModel, selected, onDone = ::back)
+        RenameGatewayScreen(viewModel, selected, onDone = { back() })
       }
 
       GatewayPage.Login -> {
-        SavedGatewayLoginScreen(viewModel, selected, onBack = ::back)
+        SavedGatewayLoginScreen(viewModel, selected, onBack = { back() })
       }
 
       GatewayPage.Details -> {
-        GatewayDetailsScreen(viewModel, selected, current, state(selected), onBack = ::back)
+        GatewayDetailsScreen(viewModel, selected, current, state(selected), onBack = { back() })
       }
 
       GatewayPage.Forget -> {
-        ForgetGatewayScreen(viewModel, selected, onCancel = ::back, onForgotten = { pages = emptyList() })
+        ForgetGatewayScreen(viewModel, selected, onCancel = { back() }, onForgotten = { pages = emptyList() })
       }
 
       GatewayPage.Switch -> {
@@ -157,7 +157,7 @@ internal fun GatewaySettingsScreen(
           gatewayName = selected.displayName,
           address = savedGatewayAddress(selected),
           currentName = currentName,
-          onCancel = ::back,
+          onCancel = { back() },
           onConnect = { address -> viewModel.switchToReviewedGateway(selected.stableId, address).also { if (it) pages = emptyList() } },
         )
       }
@@ -170,7 +170,7 @@ internal fun GatewaySettingsScreen(
           onEnterSetupCode = { open(GatewayPage.SetupCode, null) },
           onDiagnostics = { open(GatewayPage.Details) },
           onOpenGateway = { pages = emptyList() },
-          onBack = ::back,
+          onBack = { back() },
         )
       }
 
@@ -184,7 +184,7 @@ internal fun GatewaySettingsScreen(
           onProxyLogin = { open(GatewayPage.Login) },
           onDetails = { open(GatewayPage.Details) },
           onForget = { open(GatewayPage.Forget) },
-          onBack = ::back,
+          onBack = { back() },
         )
       }
     }
