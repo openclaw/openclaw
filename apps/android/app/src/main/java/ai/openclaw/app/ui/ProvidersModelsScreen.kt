@@ -92,7 +92,7 @@ private fun ProvidersPages(
   val isConnected by viewModel.isConnected.collectAsState()
   val isAdmin by viewModel.operatorAdminScopeAvailable.collectAsState()
   val connection by viewModel.gatewayConnectionDisplay.collectAsState()
-  val gatewayName = rememberGatewayName(viewModel)
+  val gatewayName = settingsGatewayName(viewModel)
   val models by viewModel.providerModelCatalog.collectAsState()
   val providers by viewModel.modelAuthProviders.collectAsState()
   val methods by viewModel.providerSignInMethods.collectAsState()
@@ -195,7 +195,9 @@ private fun ProvidersPages(
         )
       }
 
-      location.page == ProvidersPage.Managed -> ManagedAccessContent(provider, requireNotNull(account), gatewayName)
+      location.page == ProvidersPage.Managed -> {
+        ManagedAccessContent(provider, requireNotNull(account), gatewayName)
+      }
 
       else -> {
         AccountLimitsContent(
