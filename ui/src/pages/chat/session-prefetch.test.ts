@@ -233,9 +233,7 @@ describe("saved chat refresh", () => {
       row(`agent:main:recent-${index}`, NOW - index),
     );
     updatePrefetch(prefetchState(request, rows));
-    for (let index = 0; index < rows.length; index += 1) {
-      await advancePrefetch();
-    }
+    await advancePrefetch(60_000);
     expect(request.mock.calls.map(sessionKeyFromCall)).toEqual(
       rows.slice(0, 19).map(({ key }) => key),
     );
@@ -369,9 +367,10 @@ describe("saved chat refresh", () => {
     const rows = [row(presentedSessionKey, NOW), ...backgroundRows];
 
     updatePrefetch({ client, openSessionKeys: [presentedSessionKey], rows });
-    for (let index = 0; index < backgroundRows.length; index += 1) {
+    for (const { key } of backgroundRows) {
       await advancePrefetch(1_000);
       await store.flush();
+      expect(store.readSavedAt(cacheKey(key))).not.toBeNull();
     }
 
     expect(request.mock.calls.map(sessionKeyFromCall)).toEqual(
