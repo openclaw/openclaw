@@ -11,7 +11,8 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 PROFILE = "queue-105-ui"
-PARENT = "0345a79751a935883d4d43bdf9cda2c8a221589f"
+PARENT = "8831d8706e2b721cba2a8dd68119feba599f4ac8"
+PROVIDER_FAILED_HEAD = "0345a79751a935883d4d43bdf9cda2c8a221589f"
 FIRST_UI_HEAD = "8e784d8505b27a41d9e8710346e109ee520359e4"
 OFFLINE_FAILED_HEAD = "9149b1eade6e8beae301877cd46876670113d533"
 PULL_FAILED_HEAD = "00b69c7e2dfa05466b4094343930d78979d29782"
@@ -219,6 +220,24 @@ def exit_diagnostics(data, result):
     kinds=d.get("providerKinds")
     allowed={"pending","amber","blue","label","completion-check","repeated-amber","repeated-blue","ambiguous","unknown"}
     out["providerKinds"]=kinds if isinstance(kinds,list) and len(kinds)<=3 and all(type(k) is str and k in allowed for k in kinds) else None
+    # Project only fixed categories and nullable booleans, never caller-controlled fields.
+    http=d.get("providerHttp")
+    categories={
+        "method":"GET POST HEAD OPTIONS other", "route":"responses responses-subpath models model-detail chat-completions completions embeddings other",
+        "body":"unread empty read-or-json-error object other-json", "input":"unread absent string array other",
+        "tailRole":"unread absent user assistant developer system tool other",
+        "tailType":"unread absent message function_call function_call_output reasoning other",
+        "lastUser":"unread none tail earlier", "content":"unread string empty input-text mixed other",
+        "lastUserCard":"unread none amber blue multiple", "earlierUserCard":"unread none amber blue both",
+    }
+    bits=("exactPost","query","jsonContentType","acceptsSse","messages","stream","modelMatches","continuation","labelHint","completionHint","runtimeHint")
+    def public_shape(h):
+        if not isinstance(h,dict) or any(type(h.get(k)) is not str or h[k] not in vals.split() for k,vals in categories.items()):return None
+        if type(h.get("exactPost")) is not bool or type(h.get("query")) is not bool:return None
+        if h["exactPost"] and (h["method"]!="POST" or h["route"]!="responses" or h["query"]):return None
+        return {**{k:h[k] for k in categories}, **{k:tri(h.get(k)) for k in bits}, "itemCount":count(h.get("itemCount"),32)}
+    shapes=[public_shape(h) for h in http] if type(http) is list and len(http)<=2 else None
+    out["providerHttp"]=shapes if shapes is not None and all(h is not None for h in shapes) else None
     for phase in ("senderPreArm","senderPostArm"):
         sock=d.get(phase)
         out[phase]={k:count(sock.get(k),8) for k in ("opened","replaced","closed","decodeErrors")} if type(sock) is dict else None
@@ -262,7 +281,9 @@ def trial(status):
                 buildReceiptSha256=digest(root/"build-receipt.json",8192),outputHashes=build["outputsSha256"],
                 suite=SUITE,title=TITLE,outcome="inconclusive",reason="incomplete-observation")
     result.update(priorUiRun="52866515432",priorUiHead=FIRST_UI_HEAD,priorUiArtifact="18288843353",
-                  priorIdentityRun="52869712531",priorIdentityHead=PARENT,priorIdentityArtifact="18291395226",
+                  priorIdentityRun="52869712531",priorIdentityHead=PROVIDER_FAILED_HEAD,priorIdentityArtifact="18291395226",
+                  priorShapeRun="52873429278",priorShapeHead=PARENT,priorShapeArtifact="18291802708",
+                  priorShapeZipSha256="2105dde39d00494566153dc706c7d39f9c33ab3ce3c3a6881d1e792c5b21c4da",
                   priorIdentityZipSha256="8e602ab6810c1f395ebe7df5e76aeb3cc66d1ca66fb9b59be3e6d6cd8f3052e6",
                   priorUiZipSha256="7f78fe55c959335bdb341729920570dcba395639bdf60cd9ba2f0cab39c9a489",diagnostics=None)
     try:
@@ -372,6 +393,10 @@ def trial(status):
             need(pd.get("providerMismatch") is False and
                  (kinds==["amber","blue"] or (d["outcome"]=="fail" and kinds==["amber"])) and
                  len(kinds)==pd["providerRequests"],"unqualified provider requests")
+            shapes=pd.get("providerHttp")
+            need(type(shapes) is list and len(shapes)==len(kinds) and all(
+                 h["exactPost"] is True and h["body"]=="object" and h["stream"] is True and h["modelMatches"] is True
+                 for h in shapes),"unqualified provider transport")
         if d["outcome"]=="fail":
             check="failure-witness"
             need(status==1 and case["status"]==suite["status"]=="failed" and report["success"] is False and
@@ -488,7 +513,16 @@ def trial(status):
     except (OSError,ValueError,KeyError,TypeError,IndexError,RecursionError):
         result.update(outcome="inconclusive",reason=check)
     if result["outcome"]=="inconclusive" and (result.get("diagnostics") or {}).get("providerMismatch") is True:
-        result["reason"]="provider-identity"
+        pd=result["diagnostics"]; result["reason"]="provider-identity"
+        if pd["providerRequests"]==3: result["reason"]="provider-request-overflow"
+        else:
+            for h in pd.get("providerHttp") or []:
+                if not h["exactPost"]: result["reason"]="provider-http-route"; break
+                if h["body"] not in ("object","unread"): result["reason"]="provider-json-shape"; break
+                if h["body"]=="object" and (h["stream"] is not True or h["modelMatches"] is not True):
+                    result["reason"]="provider-model-or-stream"; break
+                if h["body"]=="object" and (h["tailRole"]!="user" or h["tailType"] not in ("absent","message")):
+                    result["reason"]="provider-input-tail"; break
     if result["outcome"]!="inconclusive":
         result.pop("verifiedAdmission",None)  # Already present with the original verdict witnesses.
     elif result["reason"]=="observation-continuity" and d.get("outcome")=="inconclusive" and not d.get("failure"):

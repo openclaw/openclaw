@@ -29,6 +29,59 @@ function visible(m: unknown) {
 }
 type ProviderKind = "amber"|"blue"|"label"|"completion-check"|"repeated-amber"|"repeated-blue"|"ambiguous"|"unknown";
 
+// listenChatProvider is a raw HTTP listener. Describe transport separately from turn identity.
+// Only the first two observations are retained. No URL, header, model ID or text leaves this classifier.
+function providerHttp(method:string|undefined, target:string|undefined, contentType:string|undefined, accept:string|undefined) {
+  const path=(target??"").split("?",1)[0]!.replace(/\/+$/u,"");
+  const route=path==="/v1/responses"?"responses":path.startsWith("/v1/responses/")?"responses-subpath":
+    path==="/v1/models"?"models":path.startsWith("/v1/models/")?"model-detail":
+    path==="/v1/chat/completions"?"chat-completions":path==="/v1/completions"?"completions":
+    path==="/v1/embeddings"?"embeddings":"other";
+  return {method:["GET","POST","HEAD","OPTIONS"].includes(method??"")?method!:"other",route,
+    exactPost:method==="POST" && target==="/v1/responses",query:!!target?.includes("?"),
+    jsonContentType:contentType===undefined?null:contentType.split(";",1)[0]!.trim().toLowerCase()==="application/json",
+    acceptsSse:accept===undefined?null:accept.toLowerCase().split(",").some(x=>x.split(";",1)[0]!.trim()==="text/event-stream"),
+    body:"unread",input:"unread",itemCount:null as number|null,messages:null as boolean|null,stream:null as boolean|null,modelMatches:null as boolean|null,
+    continuation:null as boolean|null,tailRole:"unread",tailType:"unread",lastUser:"unread",content:"unread",
+    lastUserCard:"unread",earlierUserCard:"unread",labelHint:null as boolean|null,completionHint:null as boolean|null,runtimeHint:null as boolean|null};
+}
+function observeProviderBody(shape:ReturnType<typeof providerHttp>, body:unknown) {
+  const d=rec(body); shape.body=d?"object":"other-json";
+  if(!d)return;
+  shape.modelMatches=typeof d.model==="string"?d.model==="cards":null;
+  shape.stream=typeof d.stream==="boolean"?d.stream:null;
+  shape.continuation=typeof d.previous_response_id==="string";
+  shape.messages=Array.isArray(d.messages);
+  shape.input=Array.isArray(d.input)?"array":typeof d.input==="string"?"string":d.input==null?"absent":"other";
+  const items=Array.isArray(d.input)?d.input:typeof d.input==="string"?[{role:"user",content:d.input}]:undefined;
+  if(!items)return;
+  shape.itemCount=Math.min(32,items.length);
+  const tail=rec(items.at(-1)),user=rec(items.findLast(x=>rec(x)?.role==="user"));
+  const enumField=(v:unknown,allowed:string[])=>v==null?"absent":typeof v==="string" && allowed.includes(v)?v:"other";
+  shape.tailRole=enumField(tail?.role,["user","assistant","developer","system","tool"]);
+  shape.tailType=enumField(tail?.type,["message","function_call","function_call_output","reasoning"]);
+  shape.lastUser=!user?"none":user===tail?"tail":"earlier";
+  if(!user)return;
+  const c=user.content;
+  shape.content=typeof c==="string"?"string":!Array.isArray(c)?"other":!c.length?"empty":
+    c.every(x=>rec(x)?.type==="input_text" && typeof x.text==="string")?"input-text":"mixed";
+  // Compare the last-user text projection used by the earlier protocol control. Diagnostic only:
+  // a marker in earlier history, a title, or an unrecognized wrapper is never authority to answer.
+  const project=(c:unknown)=>typeof c==="string"?c:Array.isArray(c)?c.map(x=>rec(x)?.text).filter(x=>typeof x==="string").join("\n"):"";
+  const text=project(c), [a,b]=prompts, amber=text.includes(a!),blue=text.includes(b!);
+  let earlierAmber=false,earlierBlue=false;
+  for(const i of items){const m=rec(i);if(m?.role!=="user" || m===user)continue;
+    const prev=project(m.content);earlierAmber ||= prev.includes(a!);earlierBlue ||= prev.includes(b!);}
+  shape.earlierUserCard=earlierAmber && earlierBlue?"both":earlierAmber?"amber":earlierBlue?"blue":"none";
+  shape.lastUserCard=(amber && blue)||(amber && text.indexOf(a!)!==text.lastIndexOf(a!))||
+    (blue && text.indexOf(b!)!==text.lastIndexOf(b!))?"multiple":amber?"amber":blue?"blue":"none";
+  shape.labelHint=text.includes('"conversationLabelSource"') ||
+    (typeof d.instructions==="string" && d.instructions.includes('Label only the text in the "conversationLabelSource" field'));
+  shape.completionHint=text.includes("plan you saved still has unfinished steps") || text.includes("saved plan still has unfinished steps") ||
+    text.includes("Continue unfinished work from the current results.");
+  shape.runtimeHint=text.includes("OpenClaw runtime context") || text.includes("OpenClaw assembled context for this turn:");
+}
+
 function providerKind(raw: unknown): ProviderKind {
   const data=rec(raw);
   const input=typeof data?.input==="string" ? [{role:"user",content:data.input}] : data?.input;
@@ -130,6 +183,7 @@ it("shows one Gateway-queued followup answer without refreshing the recipient.",
     senderDecodeError:null as Bit, viewerDecodeError:null as Bit, viewerNavigated:null as Bit,
   };
   const kinds:Array<ProviderKind|"pending">=[];
+  const httpShapes:ReturnType<typeof providerHttp>[]=[];
   const senderSocket={preArm:{opened:0,replaced:0,closed:0,decodeErrors:0},postArm:{opened:0,replaced:0,closed:0,decodeErrors:0}};
   let armedOnce=false, providerMismatch=false, cleaning=false, amberHeader:string|undefined, sameProviderSession:Bit=null;
   const cleanupProvider=Promise.withResolvers<void>();
@@ -148,15 +202,28 @@ it("shows one Gateway-queued followup answer without refreshing the recipient.",
     const provider = await listenChatProvider((req, res) => {
       if(cleaning){res.end();return;}
       const slot=kinds.length;
+      const shape=providerHttp(req.method,req.url,req.headers["content-type"],req.headers.accept);
+      if(slot<2)httpShapes.push(shape);
       if(slot<3)kinds.push("pending");
       diag.providerRequests=Math.min(3,(diag.providerRequests??0)+1);
       if(slot>=2)providerMismatch=true;
       void (async () => {
         let kind:ProviderKind="unknown";
-        try{
-          const body:unknown=JSON.parse(await bodyText(req));
-          if(req.method==="POST" && req.url==="/v1/responses")kind=providerKind(body);
-        }catch{diag.providerError=true;}
+        if(!shape.exactPost || slot>=2){
+          // Count non-turn HTTP traffic, including catalog reads. Never assign it a card or gate.
+          req.resume();
+        }else{
+          try{
+            const raw=await bodyText(req);
+            if(!raw.trim())shape.body="empty";
+            else{
+              const body:unknown=JSON.parse(raw);
+              observeProviderBody(shape,body);
+              kind=providerKind(body);
+              if((kind==="amber" || kind==="blue") && !(shape.stream===true && shape.modelMatches===true))kind="unknown";
+            }
+          }catch{shape.body="read-or-json-error";diag.providerError=true;}
+        }
         if(cleaning){res.end();return;}
         if(kinds.slice(0,slot).includes("pending") && (kind==="amber" || kind==="blue"))kind="ambiguous";
         if(kind==="amber" && kinds.slice(0,slot).includes("amber"))kind="repeated-amber";
@@ -496,7 +563,8 @@ it("shows one Gateway-queued followup answer without refreshing the recipient.",
     if(providerMismatch || (badWire && outcome!=="pass")) outcome="inconclusive";
     observed=false;
     const casePayload=JSON.stringify({outcome,phase,failure,admitted,releaseMs,releaseBlue,finishes,calls:calls.slice(0,3),terminals:terminals.slice(0,8),...e});
-    const frozen={...diag,providerKinds:diag.providerRequests===null?null:[...kinds],sameProviderSession,
+    const frozen={...diag,providerKinds:diag.providerRequests===null?null:[...kinds],
+      providerHttp:diag.providerRequests===null?null:httpShapes.map(h=>({...h})),sameProviderSession,
       providerMismatch:diag.providerRequests===null?null:providerMismatch,
       senderPreArm:diag.senderClosed===null?null:{...senderSocket.preArm},senderPostArm:armedOnce?{...senderSocket.postArm}:null,
       amberFinished:diag.providerRequests===null?null:finishes[0]>0,

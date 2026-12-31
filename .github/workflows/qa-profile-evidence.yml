@@ -457,7 +457,8 @@ jobs:
             if (process.env.CHECK_PROFILE === "queue-105-ui") {
               const branch = "validation/chaos-claw-healthy-abe3dc4a";
               const file = ".github/workflows/qa-profile-evidence.yml";
-              const parent = "0345a79751a935883d4d43bdf9cda2c8a221589f";
+              const parent = "8831d8706e2b721cba2a8dd68119feba599f4ac8";
+              const providerFailedHead = "0345a79751a935883d4d43bdf9cda2c8a221589f";
               const firstUiHead = "8e784d8505b27a41d9e8710346e109ee520359e4";
               const qualifiedHead = "8678cef487d558f0605a716a0d7f908cfac5d097";
               const inputs = context.payload.inputs ?? {};
@@ -528,8 +529,8 @@ jobs:
                 }
               };
               try {
-                insist(/^[0-9a-f]{40}$/.test(context.sha) && new Set([context.sha, parent, firstUiHead, qualifiedHead]).size === 4);
-                for (const [name, sha, expected] of [["signed-child", context.sha, parent], ["signed-provider-attempt", parent, firstUiHead], ["signed-ui-attempt", firstUiHead, qualifiedHead],
+                insist(/^[0-9a-f]{40}$/.test(context.sha) && new Set([context.sha, parent, providerFailedHead, firstUiHead, qualifiedHead]).size === 5);
+                for (const [name, sha, expected] of [["signed-child", context.sha, parent], ["signed-shape-attempt", parent, providerFailedHead], ["signed-provider-attempt", providerFailedHead, firstUiHead], ["signed-ui-attempt", firstUiHead, qualifiedHead],
                   ["signed-qualified", qualifiedHead, null]]) {
                   const c = await read(name, "/git/commits/" + sha);
                   insist(c.sha === sha && c.verification?.verified === true && c.verification.reason === "valid" &&
@@ -590,21 +591,28 @@ jobs:
                 insist(receipt.id === 18288843353 && receipt.expired === false && receipt.workflow_run?.id === previousUi.id &&
                   receipt.workflow_run.head_sha === firstUiHead && receipt.name === "queue-105-ui-" + firstUiHead + "-52866515432-1" &&
                   receipt.digest === "sha256:7f78fe55c959335bdb341729920570dcba395639bdf60cd9ba2f0cab39c9a489");
-                const providerAttempt = await onlyDispatch("unique-inconclusive-provider", parent);
-                verifyRun(providerAttempt, 52869712531, parent, "queue-105-ui", "failure");
-                insist(providerAttempt.workflow_id === prior.workflow_id);
-                const providerJobs = await attemptJobs("inconclusive-provider-jobs", providerAttempt);
-                for (const [id, name, conclusion] of [[163671818306, "Authorize workflow actor", "success"],
-                  [163671903370, "Observe one queued reply in the live Chromium transcript", "failure"]]) {
-                  const rows = providerJobs.filter(j => j.id === id || j.name === name);
-                  insist(rows.length === 1 && rows[0].id === id && rows[0].name === name && rows[0].conclusion === conclusion);
+                for (const [tag, head, runId, authId, trialId, artifactId, digest] of [
+                  ["inconclusive-provider", providerFailedHead, 52869712531, 163671818306, 163671903370, 18291395226,
+                   "8e602ab6810c1f395ebe7df5e76aeb3cc66d1ca66fb9b59be3e6d6cd8f3052e6"],
+                  ["inconclusive-shape", parent, 52873429278, 163684300471, 163684376357, 18291802708,
+                   "2105dde39d00494566153dc706c7d39f9c33ab3ce3c3a6881d1e792c5b21c4da"],
+                ]) {
+                  const providerAttempt = await onlyDispatch("unique-" + tag, head);
+                  verifyRun(providerAttempt, runId, head, "queue-105-ui", "failure");
+                  insist(providerAttempt.workflow_id === prior.workflow_id);
+                  const providerJobs = await attemptJobs(tag + "-jobs", providerAttempt);
+                  for (const [id, name, conclusion] of [[authId, "Authorize workflow actor", "success"],
+                    [trialId, "Observe one queued reply in the live Chromium transcript", "failure"]]) {
+                    const rows = providerJobs.filter(j => j.id === id || j.name === name);
+                    insist(rows.length === 1 && rows[0].id === id && rows[0].name === name && rows[0].conclusion === conclusion);
+                  }
+                  const providerList = await read(tag + "-receipt", "/actions/runs/" + runId + "/artifacts?per_page=100&page=1");
+                  insist(providerList.total_count === 1 && Array.isArray(providerList.artifacts) && providerList.artifacts.length === 1);
+                  const providerReceipt = providerList.artifacts[0];
+                  insist(providerReceipt.id === artifactId && providerReceipt.expired === false && providerReceipt.workflow_run?.id === providerAttempt.id &&
+                    providerReceipt.workflow_run.head_sha === head && providerReceipt.name === "queue-105-ui-" + head + "-" + runId + "-1" &&
+                    providerReceipt.digest === "sha256:" + digest);
                 }
-                const providerList = await read("inconclusive-provider-receipt", "/actions/runs/52869712531/artifacts?per_page=100&page=1");
-                insist(providerList.total_count === 1 && Array.isArray(providerList.artifacts) && providerList.artifacts.length === 1);
-                const providerReceipt = providerList.artifacts[0];
-                insist(providerReceipt.id === 18291395226 && providerReceipt.expired === false && providerReceipt.workflow_run?.id === providerAttempt.id &&
-                  providerReceipt.workflow_run.head_sha === parent && providerReceipt.name === "queue-105-ui-" + parent + "-52869712531-1" &&
-                  providerReceipt.digest === "sha256:8e602ab6810c1f395ebe7df5e76aeb3cc66d1ca66fb9b59be3e6d6cd8f3052e6");
                 const current = await onlyDispatch("unique-current-dispatch", context.sha);
                 verifyRun(current, context.runId, context.sha, "queue-105-ui", null);
                 insist(current.workflow_id === prior.workflow_id && current.actor?.login === context.actor);
@@ -3679,7 +3687,7 @@ jobs:
         working-directory: harness
         run: |
           set -euo pipefail
-          parent=0345a79751a935883d4d43bdf9cda2c8a221589f
+          parent=8831d8706e2b721cba2a8dd68119feba599f4ac8
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && "$(git show -s --format=%P HEAD)" == "$parent" ]]
           changed=(.github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/queue-105-ui-{run.sh,verify.py} scripts/qa/chaos-claw/queue-105-ui.test.ts.txt)
           git diff --name-only --no-renames "$parent" HEAD | cmp - <(printf '%s\n' "${changed[@]}" | LC_ALL=C sort)
@@ -3687,9 +3695,9 @@ jobs:
             [[ -f "$file" && ! -L "$file" ]] || exit 1
           done
           sha256sum -c --strict --status <<'SHA256'
-          45376969878717983093fe4aaa091148586a3aaf05b4f717526498978b22f236  scripts/qa/chaos-claw/queue-105-ui-run.sh
-          2ce2fc13e3622c5f977ec5b1f7c6b976fba2c70657538e3fe54229312f892a16  scripts/qa/chaos-claw/queue-105-ui-verify.py
-          eabed957e3de8e429d65bbf0af361ceadeaa34a4308a996289f3c50347a102bf  scripts/qa/chaos-claw/queue-105-ui.test.ts.txt
+          3d8ae90daf910bdfc5178fac025771469a86f8a8e67e039e2e0d1502e828f37e  scripts/qa/chaos-claw/queue-105-ui-run.sh
+          9b6713b880666bfa30284fd4f32e2ae030e856d40fa207e5f143aeae7c743234  scripts/qa/chaos-claw/queue-105-ui-verify.py
+          528ad3508d720bad1b85177163b917bd5a7d1a072f2021e77ef940d904e4fb83  scripts/qa/chaos-claw/queue-105-ui.test.ts.txt
           SHA256
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
