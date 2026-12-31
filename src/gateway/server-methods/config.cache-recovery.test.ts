@@ -136,8 +136,8 @@ afterEach(() => {
 it.each(["before request", "during commit"])(
   "config.patch reloads a rejected draft when an external edit occurs %s",
   async (editAt) => {
-    // Exercise the real response cache before watcher notification reaches the Gateway.
     const reader = createConfigHandlerHarness({
+      overrides: { client: { connect: { scopes: ["operator.admin"] } } } as never,
       contextOverrides: { getConfigReloaderHotReloadStatus: () => "active" },
     });
     const get = expectDefined(configHandlers["config.get"], "registered config.get");

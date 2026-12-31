@@ -1,7 +1,5 @@
 export const DISCORD_ACTIVITY_ROUTE_PREFIX = "/discord/activity";
 
-// The token route makes two sequential 15-second Discord API calls; the widget route makes one.
-// Keep the browser deadline outside those server budgets so valid slow responses are not aborted.
 const DISCORD_ACTIVITY_TOKEN_REQUEST_TIMEOUT_MS = 35_000;
 const DISCORD_ACTIVITY_WIDGET_REQUEST_TIMEOUT_MS = 20_000;
 

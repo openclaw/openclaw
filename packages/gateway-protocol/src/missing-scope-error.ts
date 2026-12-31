@@ -5,12 +5,10 @@ import type * as ErrorSchemas from "./schema/error-codes.js";
 
 export const MISSING_SCOPE_ERROR_CODE = "MISSING_SCOPE";
 
-/** Missing operator-scope details shared by WebSocket and HTTP responses. */
 export type MissingScopeErrorDetails = Static<typeof ErrorSchemas.MissingScopeErrorDetailsSchema>;
 
 const LEGACY_MISSING_SCOPE_PATTERN = /\bmissing scope:\s*([a-z0-9._-]+)/i;
 
-/** Reads validated missing-scope details from an untrusted protocol payload. */
 export function readMissingScopeErrorDetails(details: unknown): MissingScopeErrorDetails | null {
   const record = asProtocolRecord(details);
   if (record?.code !== MISSING_SCOPE_ERROR_CODE) {
@@ -30,10 +28,6 @@ export function readMissingScopeErrorDetails(details: unknown): MissingScopeErro
   };
 }
 
-/**
- * Reads a method-level missing-scope failure, preferring structured details.
- * The message fallback keeps clients compatible with gateways predating structured details.
- */
 export function readMissingScopeError(error: unknown): MissingScopeErrorDetails | null {
   const record = asProtocolRecord(error);
   if (!record) {

@@ -1,6 +1,7 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ModelCatalogEntry } from "../../api/types.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
@@ -8,7 +9,6 @@ import type { SessionCapability } from "../../lib/sessions/index.ts";
 import { scopedAgentIdForSession, visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import {
   areUiSessionKeysEquivalent,
-  resolveUiConversationIdentity,
   type UiSessionDefaultsHost,
 } from "../../lib/sessions/session-key.ts";
 import { generateUUID } from "../../lib/uuid.ts";
@@ -38,7 +38,10 @@ export type ChatCommandHost = Parameters<typeof handleAbortChat>[0] &
   Parameters<typeof clearChatHistory>[0] & {
     sessions: SessionCapability;
     chatModelCatalog: ModelCatalogEntry[];
-    createChatSession?: () => Promise<boolean>;
+    createChatSession?: (
+      newCommandText?: string,
+      newCommandAttachments?: readonly ChatAttachment[],
+    ) => Promise<boolean>;
     forkChatSession?: (title?: string) => Promise<ChatCommandDispatchResult>;
     confirmConversationReset?: () => Promise<boolean>;
     exportCurrentChat?: () => Promise<ChatExportResult> | ChatExportResult;
@@ -59,7 +62,6 @@ export function requireChatSessionAction(
   host: ChatCommandHost,
   action: "abort" | "compact" | "reset",
 ): boolean {
-  // Typed Stop is session-scoped, so it needs sessions.abort even while a run is local.
   const access = readChatSessionActionAccess(currentSessionAccessSnapshot(host), false, {
     session: host.sessionsResult?.sessions.find((row) =>
       visibleSessionMatches(host, row.key, row.agentId ?? host.sessionsResultAgentId ?? undefined),
@@ -105,7 +107,7 @@ export function isChatCommandTargetCurrent(
   );
 }
 
-export function readChatResetTargetAccess(
+export function readChatCommandTargetAccess(
   host: ChatCommandHost,
   target: ChatCommandTarget,
 ): { allowed: true } | { allowed: false; reason: string } {
@@ -117,6 +119,20 @@ export function readChatResetTargetAccess(
     requiredScope: "operator.admin",
   });
   return access.allowed ? { allowed: true } : access;
+}
+
+export function localSlashCommandKeepsDraftInput(name: string): boolean {
+  return [
+    "help",
+    "usage",
+    "think",
+    "fast",
+    "verbose",
+    "agents",
+    "export-session",
+    "fork",
+    "clear",
+  ].includes(name);
 }
 
 export function shouldQueueLocalSlashCommand(name: string): boolean {
@@ -182,20 +198,13 @@ export async function dispatchChatSlashCommand(
   const runId = target && (name === "steer" || name === "redirect") ? generateUUID() : undefined;
   const request =
     target && runId
-      ? chatOutboxOwner(host).admissions.beginRequest(
-          host,
-          resolveUiConversationIdentity(host, target.sessionKey, target.agentId),
-          runId,
-        )
+      ? chatOutboxOwner(host).admissions.beginRequest(host, target, runId)
       : undefined;
   let runtimeOwnsRequest = false;
   try {
-    const [{ dispatchCapturedChatSlashCommand }, { registerChatCommandResultsEnglish }] =
-      await Promise.all([
-        import("./chat-command-dispatch.runtime.ts"),
-        import("../../i18n/locales/en-chat-command-results.ts"),
-      ]);
-    registerChatCommandResultsEnglish();
+    const { dispatchCapturedChatSlashCommand } = await retryControlUiImport(
+      () => import("./chat-command-dispatch.runtime.ts"),
+    );
     if (!isCurrent() || request?.signal.aborted) {
       return "cancelled";
     }

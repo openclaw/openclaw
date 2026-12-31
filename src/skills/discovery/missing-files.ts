@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { isPathInside, safeRealpathSync } from "@openclaw/fs-safe/path";
+import { isPathInside, safeRealpathSync, safeStatSync } from "@openclaw/fs-safe/path";
 import { findMarkdownFileReferences } from "../../../packages/markdown-core/src/file-references.js";
 import { describeRootFileOpenFailure, openRootFileSync } from "../../infra/boundary-file-read.js";
 import { resolvePathViaExistingAncestorSync } from "../../infra/boundary-path.js";
@@ -11,7 +11,6 @@ import type { Skill } from "../loading/skill-contract.js";
 export type MissingSkillFile = { skill: string; file: string; line: number; target: string };
 type Reference = ReturnType<typeof findMarkdownFileReferences>[number];
 
-// Unanchored mentions of source files can assume the project or the OpenClaw installation.
 const SOURCE_PATH = /^(?:\.agents|\.github|apps|docs|extensions|packages|scripts|src|test|ui)\//u;
 
 function isInScope(candidate: string, roots: readonly string[]): boolean {
@@ -31,13 +30,11 @@ function isMissingReference(
   skillDirs: ReadonlyMap<string, string>,
 ): boolean {
   let name = ref.target;
-  if (ref.kind === "link") {
+  if (ref.kind !== "path") {
     name = name.split(/[?#]/u, 1)[0] ?? "";
     try {
       name = decodeURIComponent(name);
-    } catch {
-      // An unescaped percent sign can be part of a local filename.
-    }
+    } catch {}
   }
   const anchored = name.startsWith("{baseDir}/") || name.startsWith("../");
   name = name.replace(/^\{baseDir\}\//u, "");
@@ -60,23 +57,18 @@ function isMissingReference(
       }
     } else if (!name.startsWith("./")) {
       const resourceDir = path.join(dir, name.slice(0, name.indexOf("/")));
-      if (
-        !isInScope(resourceDir, [dir]) ||
-        !fs.statSync(resourceDir, { throwIfNoEntry: false })?.isDirectory()
-      ) {
+      if (!isInScope(resourceDir, [dir]) || !safeStatSync(resourceDir)?.isDirectory()) {
         return false;
       }
     }
   }
 
+  const checkType = ref.kind === "link" && name.endsWith("/") ? "isDirectory" : "isFile";
   return [...candidates].every(
-    (candidate) =>
-      isInScope(candidate, boundaries) &&
-      !fs.statSync(candidate, { throwIfNoEntry: false })?.isFile(),
+    (candidate) => isInScope(candidate, boundaries) && !safeStatSync(candidate)?.[checkType](),
   );
 }
 
-/** References in each skill file to files that are not there, resolved as the agent reads them. */
 export function findMissingSkillFiles(
   skills: readonly Skill[],
   projectDirs: readonly string[],
@@ -149,7 +141,6 @@ export function findMissingSkillFiles(
       if (mode === "lint") {
         throw error;
       }
-      // Status can still report other skills if this skill changed after discovery.
     }
   }
   return findings;

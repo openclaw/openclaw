@@ -33,8 +33,6 @@ type TelegramLoginDeviceCode = Parameters<
   NonNullable<Parameters<typeof runProviderChannelLoginFlow>[0]["sendDeviceCode"]>
 >[0];
 
-// Telegram's inline-code entity provides the tap-to-copy affordance needed for
-// short-lived device codes; plain text and literal backticks do not.
 function formatTelegramLoginDeviceCode(params: TelegramLoginDeviceCode): string {
   return [
     `<b>${escapeHtml(params.title)}</b>`,
@@ -145,8 +143,6 @@ export async function executeTelegramLoginCommand(params: {
     signInActionWasDelivered = true;
     signInActionDelivered.resolve();
   };
-  // Sign-in action delivery releases Telegram's serialized chat lane. The
-  // reservation and account signal still own polling through completion.
   const completion = (async () => {
     let terminalMessage: string;
     try {

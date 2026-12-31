@@ -26,30 +26,12 @@ export function startEarlyApplicationGateway(
 ): EarlyApplicationGateway | undefined {
   const { settings, startup, applicationLocation, basePath } = initial;
   const isNewSession = routeIdFromPath(applicationLocation.pathname, basePath) === "new-session";
-  // Short references, native handoffs, and confirmation-required endpoints keep
-  // their startup owner. A name-shaped literal is a guess: if route resolution
-  // changes the target, the bounded handoff falls back to ordinary startup.
   if (!initial.ownsWarmBoot || initial.hasPendingGateway || startup.nativeClient) {
     return undefined;
   }
   if (isNewSession) {
     const transport = GatewayBrowserClient.preconnect(settings.gatewayUrl);
-    if (!transport) {
-      return undefined;
-    }
-    const href = window.location.href;
-    return {
-      transport: {
-        client: transport.client,
-        adopt(options) {
-          if (window.location.href !== href) {
-            transport.client.stop();
-            return null;
-          }
-          return transport.adopt(options);
-        },
-      },
-    };
+    return transport && { transport };
   }
   const route = sessionRefFromPath(applicationLocation.pathname, basePath);
   if (route?.kind !== "literal") {

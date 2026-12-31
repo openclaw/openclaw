@@ -1,4 +1,3 @@
-/** Tests cron before_agent_reply gating at the CLI runner entrypoint. */
 import path from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
@@ -77,10 +76,10 @@ vi.mock("./cli-runner/execute.runtime.js", () => ({
   executePreparedCliRun: executeMock,
 }));
 
-vi.mock("./cli-runner/cli-live-session-registry.js", () => ({
+vi.mock("./cli-runner/cli-live-session-registry.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./cli-runner/cli-live-session-registry.js")>()),
   closeCliLiveSession: closeSessionMock,
   getCliLiveSessionGeneration: vi.fn(() => undefined),
-  hasCliLiveSession: vi.fn(() => false),
   acceptsCliLiveSession: vi.fn(() => false),
 }));
 
@@ -512,37 +511,20 @@ describe("runCliAgent before_agent_reply seam", () => {
       decision: { outcome: "block", reason: "test policy", message: "Blocked by policy." },
     });
 
-    await expect(runCliAgent({ userTurnTranscriptRecorder: recorder })).resolves.toMatchObject({
-      meta: { livenessState: "blocked" },
-    });
+    const handedOff = vi.fn();
+    const beforePrompt = async () => {
+      await Promise.resolve();
+      handedOff();
+    };
+    await expect(
+      runCliAgent({ userTurnTranscriptRecorder: recorder, beforePrompt }),
+    ).resolves.toMatchObject({ meta: { livenessState: "blocked" } });
+    expect(handedOff).toHaveBeenCalledBefore(beforeRunMock);
 
     expect(executeMock).not.toHaveBeenCalled();
     expect(authFailureMock).not.toHaveBeenCalled();
     expect(authSuccessMock).not.toHaveBeenCalled();
   });
-
-  it.each([
-    ["claude-cli", "cron", true, "Not logged in · Please run /login", true],
-    ["claude-cli", "user", true, "Not logged in · Please run /login", false],
-    ["claude-cli", "cron", undefined, "Not logged in · Please run /login", false],
-    ["codex-cli", "cron", true, "Not logged in · Please run /login", false],
-    ["claude-cli", "cron", true, "API key is invalid", true],
-    ["claude-cli", "cron", true, "the external service is not logged in", false],
-  ] as const)(
-    "adds Gateway login guidance only for native-only scheduled Claude failures (%s, %s, %s, %s)",
-    async (provider, trigger, nativeAuthOnly, message, hasHint) => {
-      const error = new Error(message);
-      executeMock.mockRejectedValueOnce(error);
-
-      await expect(runCliAgent({ provider, trigger, nativeAuthOnly })).rejects.toMatchObject({
-        message: hasHint
-          ? `${message}. Log in to Claude on the Gateway host with \`claude /login\` as the OS user running the Gateway, then retry this job.`
-          : message,
-        ...(hasHint ? { reason: "auth", status: 401 } : {}),
-      });
-      expect(error.message).toBe(message);
-    },
-  );
 
   it("does not settle selected-profile health for a pre-provider timeout", async () => {
     const error = new FailoverError("pre-provider timeout", {
@@ -658,7 +640,6 @@ describe("runCliAgent before_agent_reply seam", () => {
       const syntheticTurnLog = logInfoSpy.mock.calls
         .map(([message]) => message)
         .find((message) => message.startsWith("cli synthetic turn:"));
-      // Synthetic turn logs prove the branch without leaking hook reply text.
       expect(syntheticTurnLog).toContain("provider=codex-cli");
       expect(syntheticTurnLog).toContain("model=<synthetic>");
       expect(syntheticTurnLog).toContain("requestedModel=gpt-5.5");

@@ -31,7 +31,7 @@ vi.mock("../../infra/device-pairing-store-readonly.js", async (importOriginal) =
 
 vi.mock("../../plugins/worker-profile-suggestions.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../plugins/worker-profile-suggestions.js")>()),
-  resolveSuggestedWorkerProfile: vi.fn(async () => undefined),
+  resolveSuggestedWorkerProfiles: vi.fn(async () => []),
 }));
 
 // mock-isolation: Fixed placement descriptors isolate command policy from runtime catalog state.
@@ -105,7 +105,6 @@ it.each([
     client.connect.client.deviceFamily = "Linux";
     const node = registry.register(client, { pairingIdentity: "node-exec" });
     if (initialPolicy) {
-      // Reload the registered connection so withholding comes from its real policy owner.
       expect(node.commands).toEqual(approved);
       config = { gateway: { nodes: { commands: commandPolicy } } };
       registry.refreshRuntimePolicy(config);

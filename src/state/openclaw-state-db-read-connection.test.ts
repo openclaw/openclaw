@@ -30,7 +30,6 @@ vi.mock("../infra/node-sqlite.js", () => ({
 }));
 vi.mock("../infra/bun-sqlite-library.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/bun-sqlite-library.js")>()),
-  // The fake handles close synchronously, independently of the host runtime.
   getSqliteRuntimeCapabilities: () => ({
     explicitSqliteCloseReleasesNativeResources: true,
     decided: true,

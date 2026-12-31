@@ -4,6 +4,7 @@ import { FailoverError } from "../../agents/failover-error.js";
 import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "../../agents/failover/error.js";
 import { ProviderAuthError } from "../../agents/model-auth-runtime-shared.js";
 import { runWithAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
+import { resolveSessionLifecycleTerminal } from "../../config/sessions/session-run-lifecycle-projection.js";
 import { decodePostgresError } from "../../infra/postgres-sync/protocol.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
@@ -73,6 +74,108 @@ describe("createAgentLifecycleTerminalBackstop", () => {
     expect(event.data.error).not.toContain("PRIVATE_");
   });
 
+  it("keeps opaque provider codes out of the classified terminal observation", () => {
+    const terminal = createTerminal();
+    const code = "opaque-provider-observation-test";
+    const failure = new FailoverError("Request rejected", {
+      reason: "auth",
+      provider: "fixture",
+      status: 401,
+      code,
+    });
+    terminal.emit("error", failure);
+    expect(emitted().data.errorObservation).toMatchObject({
+      provider: "fixture",
+      failoverReason: "auth",
+      httpStatus: 401,
+    });
+    expect(emitted().data.errorObservation?.providerErrorCode).toBeUndefined();
+  });
+
+  it.each([
+    { model: "old-model", typedReset: undefined, expectedReset: 1_800_000_060_000 },
+    { model: "new-model", typedReset: undefined, expectedReset: undefined },
+    { model: "new-model", typedReset: 1_800_000_037_000, expectedReset: 1_800_000_037_000 },
+  ])(
+    "joins a deadline only to the accepted typed throw's route: %j",
+    ({ model, typedReset, expectedReset }) => {
+      const terminal = createTerminal();
+      finishing(terminal, {
+        error: "prior attempt",
+        errorObservation: {
+          provider: "fixture",
+          model: "old-model",
+          failoverReason: "rate_limit",
+          rateLimitResetAt: 1_800_000_060_000,
+        },
+      });
+      terminal.emit(
+        "error",
+        new FailoverError("Request delayed", {
+          provider: "fixture",
+          model,
+          reason: "rate_limit",
+          status: 429,
+          rateLimitResetAt: typedReset,
+        }),
+      );
+      const observation = emitted().data.errorObservation;
+      expect(observation).toMatchObject({
+        provider: "fixture",
+        model,
+        failoverReason: "rate_limit",
+      });
+      expect(observation.rateLimitResetAt).toBe(expectedReset);
+    },
+  );
+
+  it("projects an allowlisted access code from the typed throw, not its display text", () => {
+    const terminal = createTerminal();
+    terminal.emit(
+      "error",
+      new FailoverError("Could not finish", {
+        provider: "fixture",
+        model: "test-model",
+        reason: "auth",
+        status: 401,
+        code: "invalid_api_key",
+        rawError: '401 {"error":{"message":"Incorrect API key provided","code":"invalid_api_key"}}',
+      }),
+    );
+    expect(emitted().data.errorObservation).toMatchObject({
+      provider: "fixture",
+      model: "test-model",
+      failoverReason: "auth",
+      providerErrorCode: "api_key_rejected",
+    });
+  });
+
+  it.each(["credential_not_found", "no_service", "not_in_session"])(
+    "projects a public recovery code for a credential gateway's %s",
+    (label) => {
+      const terminal = createTerminal();
+      terminal.emit(
+        "error",
+        new FailoverError("Could not finish", {
+          provider: "fixture",
+          model: "test-model",
+          reason: "auth",
+          status: 401,
+          rawError: `401 {"error":"${label}","message":"Private setup instructions"}`,
+        }),
+      );
+      const { errorObservation } = emitted().data;
+      expect(errorObservation).toMatchObject({
+        failoverReason: "auth",
+        providerErrorCode:
+          label === "not_in_session"
+            ? "gateway_provider_not_in_session"
+            : "gateway_credential_missing",
+      });
+      expect(JSON.stringify(errorObservation)).not.toContain("Private");
+    },
+  );
+
   it("publishes a preparation failure once instead of its cancellation side effect", async () => {
     const preparation: { failure?: Error } = {};
     const terminal = await runWithAgentWorkspaceReadiness(
@@ -122,6 +225,35 @@ describe("createAgentLifecycleTerminalBackstop", () => {
     expect(data).not.toHaveProperty("errorObservation");
   });
 
+  it("keeps an explicit owner Stop when a backend reports a generic abort without a start event", () => {
+    const terminal = createTerminal({
+      resolveTerminationFields: () => ({ aborted: true, stopReason: "stop" }),
+    });
+    terminal.emit("end", { meta: { aborted: true, stopReason: "aborted" } });
+    const { data } = emitted();
+    expect(data.aborted).toBe(true);
+    expect(data).not.toHaveProperty("executionStarted");
+  });
+
+  it.each(["preparation", "started", "reported"] as const)(
+    "does not attribute a pre-start cancellation to the prior turn (%s)",
+    (attempt) => {
+      const terminal = createTerminal({
+        resolveTerminationFields: () => ({ aborted: true, stopReason: "aborted" }),
+      });
+      if (attempt === "started") {
+        terminal.note({ stream: "lifecycle", data: { phase: "start" } });
+      } else if (attempt === "reported") {
+        finishing(terminal, { executionStarted: true });
+      }
+      terminal.emit("error", new Error("aborted"));
+      const { data } = emitted();
+      expect(data.executionStarted).toBe(
+        attempt === "reported" ? true : attempt === "preparation" ? false : undefined,
+      );
+    },
+  );
+
   it.each(["started", "preparation", "replacement"] as const)(
     "attributes a restart only to a backend start in the current attempt (%s)",
     (attempt) => {
@@ -143,6 +275,35 @@ describe("createAgentLifecycleTerminalBackstop", () => {
     },
   );
 
+  it.each([
+    { label: "a failed attempt waiting to retry", status: "killed" },
+    { label: "a returned failure", returned: { livenessState: "blocked" }, status: "killed" },
+    {
+      label: "a returned model error",
+      returned: { livenessState: "blocked", stopReason: "error" },
+      status: "killed",
+    },
+    {
+      label: "a run that timed out",
+      returned: { livenessState: "blocked", timeoutPhase: "provider" },
+      status: "timeout",
+    },
+  ])("settles a restart after $label as $status", ({ returned, status }) => {
+    const terminal = createTerminal({
+      resolveTerminationFields: () => ({ aborted: true, stopReason: "restart" }),
+    });
+    terminal.note({ stream: "lifecycle", data: { phase: "start", startedAt: 100 } });
+    finishing(terminal, {
+      error: "The request took too long.",
+      errorObservation: { provider: "fixture", failoverReason: "timeout" },
+      livenessState: "blocked",
+    });
+    terminal.emit("end", {}, returned);
+    const event = emitted();
+    expect(event.data).toMatchObject({ stopReason: "restart", executionStarted: true });
+    expect(resolveSessionLifecycleTerminal({ ...event, ts: 200 }).status).toBe(status);
+  });
+
   it.each([false, true])("keeps only the selected attempt receipt (retry=%s)", (retry) => {
     const terminal = createTerminal();
     finishing(terminal, {
@@ -152,7 +313,6 @@ describe("createAgentLifecycleTerminalBackstop", () => {
     terminal.capture("error", new Error("first failure"));
     expect(emitAgentEvent).not.toHaveBeenCalled();
     if (retry) {
-      // Preparation fails before the next lifecycle start can be emitted.
       terminal.beginAttempt();
     }
     terminal.emit("error", new Error(retry ? "preparation failed" : "first failure"));
@@ -236,7 +396,6 @@ describe("createAgentLifecycleTerminalBackstop", () => {
       }),
     );
 
-    // Clients key their sign-in action (Control UI: Open Models) on this cause.
     expect(emitted().data.errorObservation).toEqual({ provider: "gemini", failoverReason: "auth" });
   });
 
@@ -254,9 +413,9 @@ describe("createAgentLifecycleTerminalBackstop", () => {
       }),
     );
 
-    // The chat failure title and its Open Models action read this cause.
     expect(emitted().data.errorObservation).toEqual({
       provider: "google",
+      model: "m",
       failoverReason: "billing",
     });
     expect(String(emitted().data.error)).toContain("reported a billing problem");
@@ -272,7 +431,6 @@ describe("createAgentLifecycleTerminalBackstop", () => {
       [
         kind,
         AUTH_PROFILE_COOLDOWN_ERROR_CODE,
-        // A typed cooldown names its stored reason (auth); a raw code has none to name.
         kind === "typed"
           ? "⚠️ Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run `openclaw configure`."
           : "⚠️ The AI service needs a short break. Please try again in a few minutes.",

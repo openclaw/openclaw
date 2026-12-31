@@ -71,12 +71,13 @@ it("keeps optional native Discord opus builds disabled by default", () => {
 
 it("pins forked transitive dependencies with parent-scoped npm-lock overrides", () => {
   const tarVersion = packageJson.devDependencies.tar;
-  const dependencies = { minipass: "3.3.6", tar: tarVersion };
+  const dependencies = { "lru-cache": "5.1.1", minipass: "3.3.6", tar: tarVersion };
   const overrides = readNpmLockOverrides({ dependencies }, process.cwd());
 
   expect(overrides.yallist).toBeUndefined();
   expect(overrides["minipass@3.3.6"]).toMatchObject({ yallist: "4.0.0" });
-  expect(overrides[`tar@${tarVersion}`]).toMatchObject({ yallist: "5.0.0" });
+  expect(overrides["lru-cache@5.1.1"]).toMatchObject({ yallist: "3.1.1" });
+  expect(overrides[`tar@${tarVersion}`]).toBeUndefined();
 });
 
 it.each([

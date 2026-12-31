@@ -2,15 +2,19 @@ import fs from "node:fs";
 import path from "node:path";
 import { withTempDir } from "openclaw/plugin-sdk/test-env";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ClickClackHttpError } from "./http-client.js";
 import {
   reconcileClickClackUnknownSend,
   sendClickClackMedia,
   sendClickClackText,
 } from "./outbound.js";
-import type { CoreConfig } from "./types.js";
+import type { ClickClackMessage, CoreConfig } from "./types.js";
 
+type MockMsg = Partial<ClickClackMessage> & { id: string; attachments?: Array<{ id: string }> };
 const createChannelMessage = vi.hoisted(() => vi.fn(async () => ({ id: "msg_out" })));
-const createThreadReply = vi.hoisted(() => vi.fn(async () => ({ id: "msg_out" })));
+const createThreadReply = vi.hoisted(() =>
+  vi.fn(async (): Promise<MockMsg> => ({ id: "msg_out" })),
+);
 const createDirectMessage = vi.hoisted(() => vi.fn(async () => ({ id: "msg_out" })));
 const createDirectConversation = vi.hoisted(() => vi.fn(async () => ({ id: "dm_1" })));
 const createUpload = vi.hoisted(() => vi.fn(async () => ({ id: "upl_1" })));
@@ -22,14 +26,15 @@ const findMessageByNonce = vi.hoisted(() =>
 );
 const attachUpload = vi.hoisted(() => vi.fn(async () => undefined));
 const message = vi.hoisted(() =>
-  vi.fn(async () => ({ id: "msg_out", attachments: [] as Array<{ id: string }> })),
+  vi.fn(async (): Promise<MockMsg> => ({ id: "msg_out", attachments: [] })),
 );
 const createClientOptions = vi.hoisted(() => vi.fn());
 const loadOutboundMediaFromUrl = vi.hoisted(() => vi.fn());
 
 vi.mock("openclaw/plugin-sdk/outbound-media", () => ({ loadOutboundMediaFromUrl }));
 
-vi.mock("./http-client.js", () => ({
+vi.mock("./http-client.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./http-client.js")>()),
   createClickClackClient: (options: unknown) => {
     createClientOptions(options);
     return {
@@ -388,6 +393,73 @@ describe("reconcileClickClackUnknownSend", () => {
       retryable: false,
     });
     expect(attachUpload).not.toHaveBeenCalled();
+  });
+});
+
+describe("replying to a message inside a thread", () => {
+  const outOfScope = new ClickClackHttpError(
+    400,
+    '{"error":"quoted message is not in this channel, conversation, or thread"}',
+    new Headers(),
+  );
+  const threadReply = (id: string, scope: Partial<ClickClackMessage>): MockMsg => ({
+    id,
+    parent_message_id: "msg_root",
+    thread_root_id: "msg_root",
+    ...scope,
+  });
+
+  it("answers in that thread, quoting the reply, when the server refuses a top-level quote", async () => {
+    createDirectMessage.mockRejectedValueOnce(outOfScope);
+    message.mockResolvedValueOnce(threadReply("msg_reply", { direct_conversation_id: "dm_1" }));
+    createThreadReply.mockResolvedValueOnce(threadReply("msg_answer", {}));
+
+    await expect(
+      sendClickClackText({ cfg, to: "dm:usr_1", text: "answer", replyToId: "msg_reply" }),
+    ).resolves.toEqual({ messageId: "msg_answer" });
+    expect(createThreadReply).toHaveBeenCalledWith("msg_root", "answer", {
+      quotedMessageId: "msg_reply",
+      provenance: undefined,
+      nonce: undefined,
+    });
+  });
+
+  it("reports the thread of a media reply that moved into it", async () => {
+    loadOutboundMediaFromUrl.mockResolvedValueOnce({
+      buffer: Buffer.from("b"),
+      fileName: "n.txt",
+      contentType: "text/plain",
+    });
+    createChannelMessage.mockRejectedValueOnce(outOfScope);
+    message.mockResolvedValueOnce(threadReply("msg_reply", { channel_id: "general" }));
+    createThreadReply.mockResolvedValueOnce(threadReply("msg_answer", {}));
+    const threadIds: Array<string | undefined> = [];
+
+    await expect(
+      sendTestMedia({
+        replyToId: "msg_reply",
+        onDeliveryResult: ({ receipt }) => {
+          threadIds.push(receipt.threadId);
+        },
+      }),
+    ).resolves.toBe("msg_answer");
+    expect(threadIds).toEqual(["msg_root"]);
+    expect(attachUpload).toHaveBeenCalledWith("msg_answer", "upl_1");
+  });
+
+  it("keeps the refusal when the quoted message is in another conversation or unreadable", async () => {
+    createDirectMessage.mockRejectedValueOnce(outOfScope);
+    message.mockResolvedValueOnce(threadReply("msg_other", { direct_conversation_id: "dm_2" }));
+    await expect(
+      sendClickClackText({ cfg, to: "dm:usr_1", text: "answer", replyToId: "msg_other" }),
+    ).rejects.toBe(outOfScope);
+
+    createDirectMessage.mockRejectedValueOnce(outOfScope);
+    message.mockRejectedValueOnce(new ClickClackHttpError(404, "not found", new Headers()));
+    await expect(
+      sendClickClackText({ cfg, to: "dm:usr_1", text: "answer", replyToId: "msg_gone" }),
+    ).rejects.toBe(outOfScope);
+    expect(createThreadReply).not.toHaveBeenCalled();
   });
 });
 

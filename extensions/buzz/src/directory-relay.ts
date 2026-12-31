@@ -141,7 +141,6 @@ export function startBuzzDirectoryRelay(params: {
     if (closed || params.signal?.aborted) {
       return;
     }
-    // Profile labels are best-effort; new keys replace unfinished profile reads.
     closeProfileSubscriptions(PROFILE_SUBSCRIPTION_REPLACED_REASON);
     for (const authors of chunkItems(publicKeys, BUZZ_PROFILE_QUERY_CHUNK_SIZE)) {
       const subscription = openBuzzRelaySubscription(

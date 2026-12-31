@@ -2,7 +2,6 @@ import type { SessionTranscriptReadScope } from "./session-accessor.sqlite-contr
 import { captureSessionActorTranscriptRead } from "./session-actor-transcript-read.js";
 import { withSessionTranscriptReadSource } from "./session-transcript-read-source.js";
 
-/** Read the cold marker and both message probes in the history worker's one snapshot. */
 export function hasSessionTranscriptMessage(scope: SessionTranscriptReadScope): Promise<boolean> {
   const memory = captureSessionActorTranscriptRead(scope);
   if (memory) {

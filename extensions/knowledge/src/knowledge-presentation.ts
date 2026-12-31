@@ -3,12 +3,6 @@ import { t } from "./i18n/index.js";
 import { IDENTITY_KEY } from "./merge.js";
 import type { Envelope } from "./model.js";
 import { icon } from "./ui-icons.js";
-/**
- * Aliases worth showing as other names. Lookup still uses every alias; this hides
- * account keys such as `discord:123`, titles of pages merged into this one, and
- * disambiguating labels like "Jacob (standup participant)" whose base name is
- * already the title or another shown alias.
- */
 export function displayAliases(
   title: string,
   aliases: readonly string[],
@@ -17,7 +11,6 @@ export function displayAliases(
   const key = (name: string) => name.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
   const merged = new Set(mergedTitles.map(key));
   const hidden = (alias: string) => IDENTITY_KEY.test(alias.trim()) || merged.has(key(alias));
-  // Unlabelled names are the bases a labelled variant is checked against.
   const known = new Set(
     [title, ...aliases.filter((alias) => !hidden(alias) && !/\s\(.+\)$/u.test(alias.trim()))].map(
       key,
@@ -44,8 +37,6 @@ export function confidenceView(
 ) {
   const node = document.createElement("span");
   node.className = "knowledge-confidence";
-  // Compact rows omit an unrecorded level: most records lack one, so repeating
-  // "not recorded" on every row adds noise. Evidence captions still state it.
   if (!confidence) {
     if (compact) {
       node.hidden = true;

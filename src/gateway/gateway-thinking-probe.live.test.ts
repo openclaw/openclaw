@@ -1,5 +1,3 @@
-// Live thinking probe: one real Gateway turn per thinking level per route, recorded as dated raw facts.
-// Run through `pnpm test:live:thinking-probe`; it is never part of CI.
 import { randomUUID } from "node:crypto";
 import { describe, it } from "vitest";
 import { MODEL_DATA_THINKING_LEVELS } from "../../packages/llm-core/src/model-data.js";
@@ -135,7 +133,6 @@ describeLive("live thinking probe", () => {
           OPENCLAW_GATEWAY_PORT: String(port),
         },
       });
-      // Install the runtime transport host before wrapping it.
       await import("../agents/ai-transport-runtime-host.js");
       const capture = startThinkingProbeWireCapture();
       const agentId = "probe";

@@ -24,6 +24,7 @@ export type AgentAttemptParams = Pick<
     modelOverride: string;
     modelHasVision?: boolean;
     modelThinkingCapability?: RunEmbeddedAgentInternalParams["modelThinkingCapability"];
+    preparedModelProfile?: RunEmbeddedAgentInternalParams["preparedModelProfile"];
     configuredAuthProfileId?: string;
     originalProvider: string;
     cfg: OpenClawConfig;
@@ -40,6 +41,7 @@ export type AgentAttemptParams = Pick<
     preserveCliSessionBinding?: boolean;
     resolvedThinkLevel: ThinkLevel;
     thinkingExplicit?: boolean;
+    thinkingTurnExplicit?: boolean;
     fastMode?: FastMode;
     fastModeStartedAtMs?: number;
     fastModeAutoOnSeconds?: number;
@@ -61,7 +63,6 @@ export type AgentAttemptParams = Pick<
     }) => void | Promise<void>;
     onAttemptStart?: RunEmbeddedAgentInternalParams["onAttemptStart"];
     onAttemptTerminalReplaced?: RunEmbeddedAgentInternalParams["onAttemptTerminalReplaced"];
-    /** Publishes the command lifecycle's start once a CLI run executes. */
     emitLifecycleStart?: () => void;
     deferTerminalLifecycle?: boolean;
     deferredLifecycle?: DeferredEmbeddedRunLifecycleManager;
@@ -77,8 +78,11 @@ export type AgentAttemptParams = Pick<
     userTurnTranscriptRecorder?: UserTurnTranscriptRecorder;
     onLifecycleGenerationChanged?: (lifecycleGeneration: string) => void;
     onCompactionAccounting?: RunEmbeddedAgentInternalParams["onCompactionAccounting"];
-    onCompactionRequestBudget?: RunEmbeddedAgentInternalParams["onCompactionRequestBudget"];
-    onSuccessfulAuthProfile?: (
-      selection: Pick<RunEmbeddedAgentInternalParams, "authProfileId" | "authProfileIdSource">,
-    ) => void;
+    onSuccessfulAuthProfile?: (selection: CommandMaintenanceProfiles) => void;
+    beforeRecoveryCompaction?: RunEmbeddedAgentInternalParams["beforeRecoveryCompaction"];
   };
+
+export type CommandMaintenanceProfiles = Pick<
+  RunEmbeddedAgentInternalParams,
+  "authProfileId" | "authProfileIdSource" | "sessionUserProfileId"
+>;

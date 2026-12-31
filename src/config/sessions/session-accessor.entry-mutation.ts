@@ -41,7 +41,7 @@ import type {
   SessionEntryCreateWithTranscriptOptions,
 } from "./session-accessor.types.js";
 import { createSessionActorEntryWithTranscriptInScope } from "./session-actor-entry-adapter.js";
-import { readSessionEntryReadOnlyInWorker } from "./session-entry-read-runtime.js";
+import { withSessionEntryReadOnlyInWorker } from "./session-entry-read-runtime.js";
 import {
   captureExternalSessionCommitGuard,
   sessionEntryCommitGuardOptions,
@@ -81,7 +81,6 @@ type SessionEntryDatabasePreparationSource = {
   selectedStore: { path: string; physicalPath: string };
 };
 
-/** Capture discovery inputs; the selected execution owns physical identity after resolution. */
 function captureSessionEntryDatabasePreparation(
   scope: SessionAccessScope,
   assertCurrent: () => void,
@@ -204,8 +203,6 @@ function captureSessionEntryDatabasePreparation(
         (candidate) => candidate.path === resolved.path || candidate.physicalPath === resolved.path,
       );
       if (!original) {
-        // A held custom-store family may allocate a new suffix. Never adopt an
-        // unobserved existing file or a target outside that original family.
         assertSessionStoreReadCandidate(resolved.path, candidates);
         const identity = readDatabasePathIdentitySync(resolved.path);
         if (!identity.key.startsWith("path:")) {
@@ -234,7 +231,6 @@ function captureSessionEntryDatabasePreparation(
   };
 }
 
-/** Settle every selected writer before any facts snapshot, retaining borrowers without FIFO permits. */
 export function prepareSessionEntryMutationDatabases(
   targets: readonly {
     scope: SessionAccessScope;
@@ -271,7 +267,6 @@ export function prepareSessionEntryMutationDatabases(
   });
   const promotion = (async () => {
     await ready;
-    // Registry discovery must finish everywhere before any writer changes its generation.
     const resolved = await Promise.allSettled(
       captured.map(async (capture) => {
         if (capture.status === "rejected") {
@@ -312,7 +307,6 @@ export function prepareSessionEntryMutationDatabases(
             target.options,
             toAgentExecutionConstraints(identity),
           );
-          // One physical execution serves the cohort; caller guards still authorize preparation.
           for (const member of members) {
             member.capture.begin(execution);
           }
@@ -381,11 +375,6 @@ export function prepareSessionEntryMutationDatabases(
   };
 }
 
-/**
- * Creates or updates one session entry and initializes its transcript header as
- * one SQLite-backed lifecycle operation. Callers do not compose row creation,
- * transcript initialization, rollback, and normalized session identity.
- */
 export async function createSessionEntryWithTranscript<TError = string>(
   scope: SessionAccessScope,
   createEntry: (
@@ -430,11 +419,6 @@ function sessionEntryFieldUnchanged(
   );
 }
 
-// Background activity can mutate non-identity fields after the initialization
-// snapshot. Carry forward only same-session changes; the prepared entry still
-// wins for any field it explicitly modified relative to the snapshot. This
-// preserves heartbeat/delivery/context metadata without resurrecting fields that
-// a reset intentionally cleared or carrying old-session metadata into /new.
 export function mergeConcurrentReplySessionMetadata(params: {
   currentEntry: SessionEntry;
   preparedEntry: SessionEntry;
@@ -463,13 +447,9 @@ export function mergeConcurrentReplySessionMetadata(params: {
 }
 
 export function createReplySessionInitializationRevision(entry: SessionEntry | undefined): string {
-  // The guard only rejects a true session-identity rebind. Same-session
-  // activity/context writes are merged below; comparing them here would reject
-  // before the merge can preserve the concurrent metadata.
   return JSON.stringify(entry ? { sessionId: entry.sessionId } : null);
 }
 
-/** Updates an existing entry only; returns null when the session is absent. */
 export async function updateSessionEntry(
   scope: SessionAccessScope,
   update: (
@@ -480,19 +460,27 @@ export async function updateSessionEntry(
   return await patchSessionEntryCore(scope, update, options);
 }
 
-/** Resolves one abort target identity without exposing the mutable store. */
 export async function resolveSessionAbortTarget(
   scope: SessionAccessScope,
 ): Promise<SessionAbortTargetIdentity | null> {
-  const entry = await readSessionEntryReadOnlyInWorker(scope);
-  if (!entry) {
-    return null;
-  }
-  return {
-    entry: { ...entry },
-    sessionId: entry.sessionId,
-    sessionKey: normalizeStoreSessionKey(scope.sessionKey),
-  };
+  return withSessionEntryReadOnlyInWorker(
+    scope,
+    () => {},
+    async (read, owner) => {
+      if (!read.ok) {
+        throw read.error;
+      }
+      const entry = read.value;
+      return entry
+        ? {
+            entry: { ...entry },
+            sessionId: entry.sessionId,
+            sessionKey: normalizeStoreSessionKey(scope.sessionKey),
+            ...(owner.source?.path ? { storePath: owner.source.path } : {}),
+          }
+        : null;
+    },
+  );
 }
 
 export function matchesSessionAbortTargetOwner(
@@ -506,10 +494,6 @@ export function matchesSessionAbortTargetOwner(
   );
 }
 
-/**
- * Resolves, marks, touches, and canonicalizes one abort target entry as a
- * storage-sized operation. Runtime abort side effects remain with callers.
- */
 export async function markSessionAbortTarget(params: {
   isCurrent?: SessionSourceCheck | AsyncSessionSourceCheck;
   expectedTarget?: Pick<
@@ -553,8 +537,6 @@ export async function markSessionAbortTarget(params: {
       {
         replaceEntry: true,
         skipMaintenance: true,
-        // The patch callback yields before BEGIN; the conversation can move without
-        // changing this session row, so its snapshot comparison cannot fence Stop.
         ...sessionEntryCommitGuardOptions(
           params.isCurrent?.sessionSource ??
             (params.isCurrent &&

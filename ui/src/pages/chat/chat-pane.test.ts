@@ -29,6 +29,7 @@ import {
 } from "./chat-application-context.test-support.ts";
 import { isExpiredIncognitoSession } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
+import { makeRequestMock } from "./chat-host.test-support.ts";
 import { ChatPaneRuntime } from "./chat-pane-render.ts";
 import { consumePaneSessionHandoff } from "./chat-pane-shared.ts";
 import { subscribeChatPaneSnapshotInvalidation } from "./chat-pane-startup-subscriptions.ts";
@@ -46,6 +47,7 @@ import type { ChatPageHost } from "./chat-state-host.ts";
 import { openSessionWorkspacePreview } from "./components/chat-session-workspace-state.ts";
 import type { SidebarContent } from "./components/chat-sidebar-content-types.ts";
 import { cacheChatSessionSnapshot, type ChatMessageCache } from "./session-message-cache.ts";
+import { resolveChatSnapshotScopeKey } from "./session-snapshot-key.ts";
 import { openSlot } from "./sidebar-layout.ts";
 
 vi.mock("../../lib/toast.ts", () => ({ showToast: vi.fn() }));
@@ -84,10 +86,12 @@ describe("chat pane retained presentation", () => {
   it.each(["hidden", "frame", "no-frame"] as const)(
     "keeps session publications current during %s presentation",
     async (presentation) => {
-      const { pane, state } = createTestChatPane({ sessions: createSessionCapabilityFixture() });
+      const { pane, state } = createPaneWithRequest(makeRequestMock());
       pane.presented = presentation !== "hidden";
       if (presentation === "no-frame") {
-        vi.stubGlobal("requestAnimationFrame", undefined);
+        // Frames never fire, as in a background tab. Id 0 keeps the shared
+        // layout frame free to request a real frame after this test.
+        vi.stubGlobal("requestAnimationFrame", () => 0);
       }
       const rendered: Array<ChatPageHost["sessionsResult"]> = [];
       pane.render = () => {
@@ -170,9 +174,6 @@ describe("chat pane header state", () => {
 
       const pending = runPaneHeaderAction(pane, { kind: "delete" }, session);
       await waitForConfirmDialogActions();
-      // Mirrors a reconnect landing while the header's own confirm dialog is
-      // open: the chat header builds this scope independently of
-      // SessionDataController, so it needs its own signal retired here too.
       pane.applyGatewaySnapshot({
         ...pane.context.gateway.snapshot,
         phase: "reconnecting",
@@ -181,11 +182,7 @@ describe("chat pane header state", () => {
       await pending;
 
       expect(deleteOne).not.toHaveBeenCalled();
-      // The stale dialog must dismiss itself, not merely stop sending its request.
       expect(document.body.querySelector("openclaw-modal-dialog")).toBeNull();
-      // The abort resolves the dialog to `false`, same as a user cancel, so the
-      // operator needs a distinct, visible outcome or their lost intent reads
-      // as a click that simply did nothing.
       expect(showToast).toHaveBeenCalledWith({
         severity: "error",
         message: t("sessionsView.deleteSessionStale", { session: "Current session" }),
@@ -196,47 +193,89 @@ describe("chat pane header state", () => {
     }
   });
 
-  it("skips a no-ID header group move when the session leaves during the catalog write", async () => {
-    const restoreDialogPolyfill = installDialogPolyfill();
-    try {
-      const catalogWrite = createDeferred<"completed">();
+  it.each(["leaves", "becomes nested"])(
+    "skips a header group move when the session %s during the catalog write",
+    async (change) => {
+      const restoreDialogPolyfill = installDialogPolyfill();
+      try {
+        const catalogWrite = createDeferred<"completed">();
+        const patch = vi.fn(async () => ({}));
+        const session =
+          change === "leaves"
+            ? { ...workspaceSession }
+            : { ...workspaceSession, sessionId: "same-chat" };
+        const result = { ...sessionsResult([session]), path: "sessions.json" };
+        const groupsCreate = vi.fn(() => catalogWrite.promise);
+        const sessions = createSessionCapabilityFixture({
+          groupsCreate,
+          patch,
+          state: { error: null, groups: [], result },
+        });
+        const { pane } = createTestChatPane({ sessions });
+
+        const pending = runPaneHeaderAction(pane, { kind: "new-group" }, session);
+        await waitForInputDialog();
+        await submitInputDialog("Projects");
+        await vi.waitFor(() => expect(groupsCreate).toHaveBeenCalledOnce());
+
+        result.sessions =
+          change === "leaves" ? [] : [{ ...session, sidebarParentKey: "agent:main:parent" }];
+        catalogWrite.resolve("completed");
+        await vi.waitFor(() =>
+          expect(document.body.querySelector("openclaw-modal-dialog [role=alert]")).not.toBeNull(),
+        );
+        expect((await waitForInputDialog()).value).toBe("Projects");
+        document.body
+          .querySelector<HTMLButtonElement>('openclaw-modal-dialog button[type="button"]')
+          ?.click();
+        await pending;
+
+        expect(patch).not.toHaveBeenCalled();
+        expect(showToast).toHaveBeenCalledWith({
+          severity: "error",
+          message: t("sessionsView.newGroupMoveSkipped"),
+        });
+      } finally {
+        document.body.replaceChildren();
+        restoreDialogPolyfill();
+      }
+    },
+  );
+
+  it.each(["sidebarParentKey", "parentSessionKey"] as const)(
+    "files an archived child with %s independently without restoring it",
+    async (field) => {
       const patch = vi.fn(async () => ({}));
-      const session = { ...workspaceSession };
-      const result = { ...sessionsResult([session]), path: "sessions.json" };
-      const groupsCreate = vi.fn(() => catalogWrite.promise);
+      const parent = "agent:main:dashboard:parent";
+      const session = sessionRow("agent:main:dashboard:child", {
+        sessionId: "archived-child",
+        archived: true,
+        [field]: parent,
+      });
       const sessions = createSessionCapabilityFixture({
-        groupsCreate,
         patch,
-        state: { error: null, groups: [], result },
+        state: {
+          error: null,
+          groups: ["Projects"],
+          result: { ...sessionsResult([session]), path: "sessions.json" },
+        },
       });
       const { pane } = createTestChatPane({ sessions });
-
-      const pending = runPaneHeaderAction(pane, { kind: "new-group" }, session);
-      await waitForInputDialog();
-      await submitInputDialog("Projects");
-      await vi.waitFor(() => expect(groupsCreate).toHaveBeenCalledOnce());
-
-      result.sessions = [];
-      catalogWrite.resolve("completed");
-      await vi.waitFor(() =>
-        expect(document.body.querySelector("openclaw-modal-dialog [role=alert]")).not.toBeNull(),
+      await runPaneHeaderAction(pane, { kind: "move-to-group", category: "Projects" }, session);
+      expect(patch).toHaveBeenCalledWith(
+        session.key,
+        {
+          category: "Projects",
+          sidebarRoot: true,
+          expectedArchived: true,
+          expectedSidebarParentKey: field === "sidebarParentKey" ? parent : null,
+          expectedCategory: null,
+          expectedSidebarRoot: false,
+        },
+        expect.anything(),
       );
-      expect((await waitForInputDialog()).value).toBe("Projects");
-      document.body
-        .querySelector<HTMLButtonElement>('openclaw-modal-dialog button[type="button"]')
-        ?.click();
-      await pending;
-
-      expect(patch).not.toHaveBeenCalled();
-      expect(showToast).toHaveBeenCalledWith({
-        severity: "error",
-        message: t("sessionsView.newGroupMoveSkipped"),
-      });
-    } finally {
-      document.body.replaceChildren();
-      restoreDialogPolyfill();
-    }
-  });
+    },
+  );
 
   it("skips a no-ID group move after its row was removed", async () => {
     const patch = vi.fn(async () => ({}));
@@ -336,7 +375,6 @@ describe("chat pane header state", () => {
       { signal: expect.any(AbortSignal) },
     );
 
-    // The agent-workspace root keeps honoring the agent's workspaceGit flag.
     request.mockClear();
     const plain = sessionRow("agent:main:plain2");
     await pane.loadHeaderMenuData(plain, "/plain/agent-workspace", false);
@@ -356,8 +394,6 @@ describe("chat pane header state", () => {
     });
     await pane.loadHeaderMenuData(worktreeRow, "/src/agent-workspace", true);
 
-    // New Chat resets the same key in place and detaches the worktree; the
-    // branch probe must target the agent workspace, not the stale checkout.
     const resetRow = sessionRow("agent:main:reused");
     await pane.loadHeaderMenuData(resetRow, "/src/agent-workspace", true);
     expect(request).toHaveBeenLastCalledWith(
@@ -414,7 +450,9 @@ describe("chat pane header state", () => {
   ])("does not resurrect a reveal failure after $name", async ({ retire }) => {
     const revealed = createDeferred<{ ok: false; error: string }>();
     const request = vi.fn(() => revealed.promise);
-    const { pane, state } = createPaneWithRequest(request);
+    const { pane, state } = createPaneWithRequest(
+      makeRequestMock({ "sessions.files.reveal": request }),
+    );
     pane.handleHeaderMenuAction("reveal", workspaceSession, "/src/openclaw", null);
     await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
     retire(pane);
@@ -503,6 +541,28 @@ describe("chat pane initialization", () => {
     } finally {
       pane.disconnectedCallback();
     }
+  });
+
+  it("keeps an authorized peer live on cache eviction but not on sign-out", () => {
+    const { state } = createTestChatPane();
+    const messages = [nativeHistoryMessage(1, "Active conversation")];
+    const scopePrefix = resolveChatSnapshotScopeKey(state) + "\u0000";
+    expect(scopePrefix).toMatch(/^scope:\[/);
+    onTestFinished(subscribeChatPaneSnapshotInvalidation(() => state));
+    const eviction = "openclaw.control.chatSnapshots.evict.v1";
+    const invalidate = (key: string) =>
+      window.dispatchEvent(
+        new StorageEvent("storage", { key, newValue: JSON.stringify({ scopePrefix }) }),
+      );
+    state.chatMessages = messages;
+    invalidate(eviction);
+    expect(state.chatMessages).toEqual(messages);
+    invalidate("openclaw.control.chatSnapshots.invalidate.v1");
+    expect(state.chatMessages).toEqual([]);
+    state.connected = false;
+    state.chatMessages = messages;
+    invalidate(eviction);
+    expect(state.chatMessages).toEqual([]);
   });
 
   it("clears a mounted transcript and fences delayed history after cross-tab invalidation", async () => {

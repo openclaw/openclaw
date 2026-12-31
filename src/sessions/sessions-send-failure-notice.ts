@@ -5,8 +5,8 @@ export function formatSessionsSendDeliveryFailureNotice(params: {
 }): string {
   const error = params.error?.trim() ? `: ${params.error.trim()}` : "";
   return params.sourceReplyDelivered
-    ? `sessions_send target run for ${params.displayKey} failed${error}. The target's final reply was already delivered to its source conversation. Do not resend; report the run failure.`
-    : `sessions_send delivery to ${params.displayKey} failed${error}. The target may not have received the message; retry or report the failure instead of assuming delivery succeeded.`;
+    ? `sessions_send target run for ${params.displayKey} failed${error}. The target's final reply was already delivered to its source conversation.`
+    : `sessions_send delivery to ${params.displayKey} failed${error}. The target may not have received the message.`;
 }
 
 const LEGACY_SESSIONS_SEND_DELIVERY_FAILURE_RE =
@@ -14,7 +14,6 @@ const LEGACY_SESSIONS_SEND_DELIVERY_FAILURE_RE =
 const LEGACY_SESSIONS_SEND_TARGET_RUN_FAILURE_RE =
   /^sessions_send target run for [^\r\n]+ failed(?:: [\s\S]+)?\. The target's final reply was already delivered to its source conversation\. Do not resend; report the run failure\.$/u;
 
-/** Released failure wakes have no display marker; recognize only complete producer notices. */
 export function isLegacySessionsSendFailureNoticeText(text: string): boolean {
   const trimmed = text.trim();
   return (

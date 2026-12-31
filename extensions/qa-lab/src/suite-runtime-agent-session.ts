@@ -17,6 +17,7 @@ import {
   extractGatewayMessageText,
 } from "./gateway-log-sentinel.js";
 import { resolveQaLiveTurnTimeoutMs } from "./live-timeout.js";
+import { hasPendingQaRolloutWait } from "./restart-checkpoint-rollout.js";
 import { findSubagentHandoffReply } from "./subagent-handoff-reply.js";
 import type { QaSkillStatusEntry, QaSuiteRuntimeEnv } from "./suite-runtime-types.js";
 import {
@@ -35,7 +36,6 @@ type QaSessionTranscriptSeedMessage =
       role: "assistant" | "user";
       text: string;
       timestamp: number;
-      // Assistant tool calls let seeds carry paired tool results for compaction flows.
       toolCalls?: readonly { id: string; name: string }[];
     }
   | { role: "toolResult"; toolCallId: string; toolName: string; text: string; timestamp: number };
@@ -65,6 +65,7 @@ type QaSessionTranscriptSummaryOptions = {
   afterEventCursor?: number;
   allowEmpty?: boolean;
   includeCodeModeControl?: boolean;
+  codexCheckpoint?: { resumeCursor?: number };
   pendingCodeModeExecNeedle?: string;
   probeText?: string;
 };
@@ -354,7 +355,6 @@ async function seedQaSessionTranscript(
     agentId: "qa",
     env: runtimeEnv,
   });
-  // Gateway-created conversations already have their own entry and access metadata.
   if (params.mode !== "append") {
     const label = params.label?.trim();
     await upsertSessionEntry({
@@ -394,7 +394,6 @@ async function readRawQaSessionStore(
 ): Promise<Record<string, SessionEntry>> {
   const runtimeEnv = qaSessionRuntimeEnv(env.gateway.tempRoot);
   const agentId = readNonEmptyString(options.agentId) ?? "qa";
-  // The harness reads a separate Gateway process and does not receive its write receipts.
   const entries = await listSessionEntriesAsync({
     agentId,
     env: runtimeEnv,
@@ -441,6 +440,31 @@ async function readQaSessionTranscriptEvents(
   return { normalizedSessionKey, events, selectedEvents, sessionId };
 }
 
+export async function hasQaSessionModelOutput(env: QaSuiteRuntimeEnv, sessionKey: string) {
+  const transcript = await readQaSessionTranscriptEvents(env, sessionKey).catch(() => null);
+  return (
+    transcript?.events.some((event) => {
+      const message = readSessionTranscriptEventMessage(event);
+      if (message?.role !== "assistant") {
+        return false;
+      }
+      const meta = readOpenClawMeta(message);
+      return (
+        Boolean(readNonEmptyString(message.responseId)) ||
+        (message.stopReason === "toolUse" &&
+          Array.isArray(message.content) &&
+          message.content.some((block) => isRecord(block) && block.type === "toolCall")) ||
+        (message.stopReason === "stop" &&
+          meta?.mirrorOrigin === "codex-app-server" &&
+          /^[^:]+:(?:assistant(?::.+)?|commentary:.+)$/u.test(
+            readNonEmptyString(meta.mirrorIdentity) ?? "",
+          ) &&
+          Boolean(extractGatewayMessageText(message)))
+      );
+    }) ?? false
+  );
+}
+
 function describeNativeCheckpointWait(
   events: unknown[],
   needle: string,
@@ -473,7 +497,6 @@ function describeNativeCheckpointWait(
     return "unconfirmed";
   }
   const terminalMeta = readOpenClawMeta(terminal);
-  // A missing mirror row is not proof that the native handler never ran.
   return terminal?.role === "assistant" &&
     terminal.stopReason === "stop" &&
     terminalMeta?.runTerminal === true &&
@@ -498,17 +521,17 @@ async function waitForRestartCheckpoint(
         readSessionTranscriptSummary(env, sessionKey, {
           probeText,
           pendingCodeModeExecNeedle: needle,
+          codexCheckpoint: env.runtimeId === "codex" ? { resumeCursor } : undefined,
         })
           .then((summary) => (summary.hasPendingCodeModeWait ? summary : undefined))
           .catch(() => undefined),
       resolveQaLiveTurnTimeoutMs(env, 180_000),
-      50,
+      env.runtimeId === "codex" ? 1_000 : 50,
     );
   } catch {
     const trace = await readQaSessionTranscriptEvents(env, sessionKey)
       .then(({ events }) => describeNativeCheckpointWait(events, needle, checkpoint, resumeCursor))
       .catch(() => "unknown");
-    // Transport failures may carry outbound message text; only this fixed diagnostic is public.
     throw new Error(
       `Pending restart checkpoint not observed; checkpoint=${checkpoint} nativeWait=${trace}`,
     );
@@ -556,6 +579,44 @@ async function readSessionTranscriptSummary(
   );
   if (selectedEvents.length === 0) {
     return summary;
+  }
+  if (options.codexCheckpoint && pendingCodeModeExecNeedle && !summary.hasPendingCodeModeWait) {
+    const boundary = events.findLastIndex((event) =>
+      isTurnBoundary(readSessionTranscriptEventMessage(event)),
+    );
+    const prompt = readSessionTranscriptEventMessage(events[boundary]);
+    const meta = readOpenClawMeta(prompt);
+    const turnId =
+      typeof meta?.mirrorIdentity === "string" &&
+      /^([^:]+):prompt$/u.exec(meta.mirrorIdentity)?.[1];
+    if (
+      (options.codexCheckpoint.resumeCursor === undefined
+        ? summary.userMessageCount === 1
+        : boundary + 1 === options.codexCheckpoint.resumeCursor) &&
+      prompt?.role === "user" &&
+      meta?.mirrorOrigin === "codex-app-server" &&
+      turnId
+    ) {
+      for (const event of events.toReversed()) {
+        const message = readSessionTranscriptEventMessage(event);
+        if (
+          readOpenClawMeta(message)?.mirrorOrigin !== "codex-app-server" ||
+          typeof message?.idempotencyKey !== "string"
+        ) {
+          continue;
+        }
+        const threadId = /^codex-app-server:([0-9a-f-]{36}):/u.exec(message.idempotencyKey)?.[1];
+        if (threadId) {
+          summary.hasPendingCodeModeWait = await hasPendingQaRolloutWait(
+            env.gateway.tempRoot,
+            threadId,
+            turnId,
+            pendingCodeModeExecNeedle,
+          );
+          break;
+        }
+      }
+    }
   }
   const probeText = options.probeText?.trim();
   let cutoff: unknown;

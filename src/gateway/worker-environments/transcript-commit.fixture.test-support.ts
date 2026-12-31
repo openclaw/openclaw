@@ -38,7 +38,7 @@ export function requireSuccess(
   return outcome;
 }
 
-export async function createTranscriptCommitFixture(getConfig: () => OpenClawConfig) {
+export async function createTranscriptCommitFixture() {
   const root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), "openclaw-worker-turn-"));
   vi.stubEnv("OPENCLAW_STATE_DIR", root);
   let stateDatabasePath: string | undefined;
@@ -81,12 +81,12 @@ export async function createTranscriptCommitFixture(getConfig: () => OpenClawCon
     const database = openOpenClawStateDatabase();
     stateDatabasePath = database.path;
     const ledgerStore = createWorkerTranscriptCommitStore({ database });
-    const committer = createWorkerTranscriptCommitter({ getConfig, store: ledgerStore });
+    const committer = createWorkerTranscriptCommitter({ store: ledgerStore });
     const interrupt = (
       request: Parameters<typeof committer.commit>[0]["request"],
       message: string,
     ) => {
-      const interrupted = createInterruptedCommitter(getConfig, ledgerStore, message);
+      const interrupted = createInterruptedCommitter(ledgerStore, message);
       return expect(interrupted.commit({ ...owner, request })).rejects.toThrow(message);
     };
     return { root, storePath, cfg, sessionTarget, owner, ledgerStore, committer, interrupt, close };

@@ -72,13 +72,11 @@ export function SidebarDropdown(params: SidebarDropdownProps): JSX.Element {
       },
       params.position.bottom === undefined ? "top" : "bottom",
     );
-    // This point sits on the rail edge; native button padding must not widen it.
     return sidePlacement()
       ? { ...attributes, style: { ...attributes.style, width: "0px", padding: "0", border: "0" } }
       : attributes;
   };
   let removeListeners: (() => void)[] = [];
-  // Menu publishes its handle after settled setup has registered this teardown.
   onSettled(() => () => removeListeners.forEach((stop) => stop()));
   return (
     <Menu

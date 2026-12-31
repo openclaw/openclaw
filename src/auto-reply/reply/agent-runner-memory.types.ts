@@ -1,37 +1,11 @@
-import type { AcceptedCompactionSuccessor } from "../../agents/embedded-agent-runner/compaction-successor.js";
-import type { CompactionRequestBudget } from "../../agents/sessions/compaction/preparation.types.js";
+import type { ServedAccount, ServedRoute } from "../../agents/prompt-cache-keep-warm-candidates.js";
 import type { InternalSessionEntry as SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ReplyOperation } from "../../sessions/session-controller.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
 import type { VerboseLevel } from "../thinking.js";
 import type { GetReplyOptions } from "../types.js";
-import type { CompactionNoticePhase } from "./compaction-notice.js";
 import type { FollowupRun } from "./queue/types.js";
-
-export type SessionCompactionRunParams = {
-  replyOperation?: ReplyOperation;
-  pendingUserEntryId?: string;
-  compactionRequestBudget?: CompactionRequestBudget;
-  cfg: OpenClawConfig;
-  followupRun: FollowupRun;
-  promptForEstimate?: string;
-  defaultModel: string;
-  sessionEntry?: SessionEntry;
-  sessionStore?: Record<string, SessionEntry>;
-  sessionKey?: string;
-  runtimePolicySessionKey?: string;
-  storePath?: string;
-  /** Completed commands carry the actual harness, not the originally requested runtime. */
-  agentHarnessId?: string;
-  abortSignal?: AbortSignal;
-  authorize?: () => boolean;
-  beforeCompaction?: (entry: SessionEntry) => Promise<SessionEntry | undefined>;
-  onCompactionStart?: () => void;
-  onCompactionCommitted?: (accepted: AcceptedCompactionSuccessor) => void;
-  onSessionIdChanged?: (sessionId: string) => void;
-  onCompactionNotice?: (phase: CompactionNoticePhase, text?: string) => Promise<void> | void;
-};
 
 export type MemoryFlushOutcome = "skipped" | "completed" | "failed" | "exhausted";
 
@@ -41,10 +15,13 @@ export type MemoryFlushResult = {
 };
 
 export type MemoryFlushRunParams = {
-  /** Provider-confirmed pressure bypasses only the proactive threshold. */
+  backgroundMaintenance?: true;
   recoveryContextTokenBudget?: number;
-  /** Supplied only by required preflight, while this admitted input is unprocessed. */
+  compactionPending?: true;
   preflightAdmission?: UserTurnTranscriptAdmissionReceipt;
+  onlyAccount?: ServedAccount;
+  servedSpeed?: ServedRoute;
+  reuseChatPrompt?: boolean;
   cfg: OpenClawConfig;
   followupRun: FollowupRun;
   promptForEstimate?: string;
@@ -57,5 +34,8 @@ export type MemoryFlushRunParams = {
   runtimePolicySessionKey?: string;
   storePath?: string;
   replyOperation?: ReplyOperation;
+  watchdog?: ReplyOperation["watchdog"];
   abortSignal?: AbortSignal;
+  attemptSignal?: AbortSignal;
+  beforeFlush?: () => Promise<void>;
 };

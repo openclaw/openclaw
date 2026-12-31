@@ -9,7 +9,6 @@ import { resolveConfig } from "../src/config.js";
 import { createMxcSandboxBackendHandle } from "../src/mxc-backend.js";
 import { registerMxcPlugin } from "../src/plugin.js";
 
-// Validate raw ContainerConfig with the real executor, without creating a container.
 const describeOnWindows = describe.runIf(process.platform === "win32");
 
 describeOnWindows("MXC SDK wire contract", () => {
@@ -44,7 +43,6 @@ describeOnWindows("MXC SDK wire contract", () => {
       const payload: { config: Record<string, unknown>; options: { executablePath: string } } =
         JSON.parse(readFileSync(file, "utf-8"));
       const configBase64 = Buffer.from(JSON.stringify(payload.config)).toString("base64");
-      // execFileSync throws on nonzero exit, preserving the wire acceptance assertion.
       expect(
         execFileSync(
           payload.options.executablePath,

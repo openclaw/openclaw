@@ -155,12 +155,9 @@ it("reads cold lookup bytes without restoring and validates selected payloads of
     expect(decode).not.toHaveBeenCalled();
     expect(snapshot).not.toHaveBeenCalled();
 
-    // Restore explicitly for the external writer; reads keep the archive intact.
     await restoreSessionColdTranscript(fixture.scope);
-    // The fixture's full snapshot deliberately decodes rows on this thread.
     expect(fixture.snapshot()).toEqual(fixture.original);
 
-    // Exact reads still validate their selected payload after an external rewrite.
     fixture
       .database()
       .prepare(

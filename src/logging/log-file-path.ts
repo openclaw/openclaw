@@ -1,10 +1,9 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import type { OpenClawConfig } from "../config/types.js";
-import { formatLocalDate, LOG_PREFIX, LOG_SUFFIX } from "./log-file-shared.js";
+import { formatLocalDate, LOG_PREFIX, LOG_SUFFIX, ROLLING_LOG_FILE_RE } from "./log-file-shared.js";
 import { fileLogTransport } from "./logger-file-transport.js";
 
-const ROLLING_LOG_FILE_RE = /^(openclaw(?:-[a-z0-9-]+)?)-(\d{4}-\d{2}-\d{2})\.log$/u;
 const MAX_LOG_PROFILE_SEGMENT_LENGTH = 220;
 
 function encodeLogProfileSegment(profile: string): string {
@@ -37,7 +36,6 @@ function resolveLogProfileSegment(): string | null {
   return `-3${createHash("sha256").update(profile).digest("hex")}`;
 }
 
-/** Captures today's default filename without qualifying a filesystem directory. */
 export function resolveDefaultRollingLogFileName(): string {
   const date = new Date();
   const profileSegment = resolveLogProfileSegment();
@@ -45,7 +43,6 @@ export function resolveDefaultRollingLogFileName(): string {
   return `${LOG_PREFIX}${profileSuffix}-${formatLocalDate(date)}${LOG_SUFFIX}`;
 }
 
-/** Resolves the configured log file or today's rolling default log path. */
 export async function resolveConfiguredLogFilePath(
   config?: OpenClawConfig | null,
 ): Promise<string> {
@@ -57,7 +54,6 @@ export async function resolveConfiguredLogFilePath(
   );
 }
 
-/** Returns whether a configured path had the legacy default rolling filename shape. */
 export function isLegacyRollingLogFilePath(file: string): boolean {
   const base = path.basename(file);
   return (
@@ -66,7 +62,6 @@ export function isLegacyRollingLogFilePath(file: string): boolean {
   );
 }
 
-/** Advances a rolling log path to the requested date while preserving its profile family. */
 export function resolveRollingLogFilePathForDate(file: string, date: Date): string {
   const match = ROLLING_LOG_FILE_RE.exec(path.basename(file));
   if (!match) {
@@ -77,7 +72,6 @@ export function resolveRollingLogFilePathForDate(file: string, date: Date): stri
   return path.join(path.dirname(file), `${match[1]}-${formatLocalDate(date)}${LOG_SUFFIX}`);
 }
 
-/** Returns whether two dated rolling paths belong to the same profile family. */
 export function isSameRollingLogFileFamily(left: string, right: string): boolean {
   const leftMatch = ROLLING_LOG_FILE_RE.exec(path.basename(left));
   const rightMatch = ROLLING_LOG_FILE_RE.exec(path.basename(right));

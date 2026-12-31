@@ -1,5 +1,5 @@
 import path from "node:path";
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { buildReplyPayloads } from "../../auto-reply/reply/agent-runner-payloads.js";
 import { expectCallCount as expectCalls } from "../../test-utils/mock-call-assertions.js";
 import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -14,6 +14,12 @@ import { makeAttemptResult } from "./run.overflow-compaction.fixture.js";
 import {
   mockedAcquireAgentRunPreparedModelRuntime as acquire,
   mockedBuildEmbeddedRunPayloads as buildPayloads,
+  mockedEnsureAuthProfileStore,
+  mockedEnsureAuthProfileStoreWithoutExternalProfiles,
+  mockedGetApiKeyForModel,
+  mockedIsFailoverAssistantError,
+  mockedIsRateLimitAssistantError,
+  mockedResolveAuthProfileOrder,
   mockedRunEmbeddedAttempt as attempt,
   createOverflowRunParams,
   useOpenAIPlatformAuthFixture,
@@ -29,6 +35,8 @@ let state: OpenClawTestState;
 let OwnerNotPublishedError: typeof import("../prepared-model-runtime.errors.js").PreparedModelRuntimeOwnerNotPublishedError;
 let runAgent: Awaited<ReturnType<typeof loadSharedRunIntegrationHarness>>;
 let registerHarness: typeof import("../harness/registry.js").registerAgentHarness;
+let supersededBeforeRequest: typeof import("../prepared-model-runtime.errors.js").preparedModelRuntimeSupersededBeforeRequest;
+let InventoryRetiredError: typeof import("../../plugins/plugin-instance-error.js").PluginInventoryRetiredError;
 
 function run(overrides: Partial<Parameters<typeof runAgent>[0]> = {}) {
   return runAgent({ ...fixtureRunParams(), ...overrides });
@@ -104,19 +112,22 @@ function expectOneLifecycleEvent(events: ReturnType<typeof vi.fn>, phase: string
     ),
   ).toHaveLength(1);
 }
-function settledWrite(): EmbeddedRunAttemptResult["messagesSnapshot"] {
-  const id = "committed-write";
-  const args = { path: "receipt.txt", content: "AMBER-731" };
+function settledTool(message?: string): EmbeddedRunAttemptResult["messagesSnapshot"] {
+  const name = message ? "message" : "write";
+  const id = `committed-${name}`;
+  const args = message
+    ? { action: "send", message }
+    : { path: "receipt.txt", content: "AMBER-731" };
   return [
     buildEmbeddedRunnerAssistant({
       stopReason: "toolUse",
-      content: [{ type: "toolCall", id, name: "write", arguments: args }],
+      content: [{ type: "toolCall", id, name, arguments: args }],
     }),
     {
       role: "toolResult",
       toolCallId: id,
-      toolName: "write",
-      content: [{ type: "text", text: "Created receipt AMBER-731." }],
+      toolName: name,
+      content: [{ type: "text", text: message ? "Sent." : "Created receipt AMBER-731." }],
       isError: false,
       timestamp: 2,
     },
@@ -125,8 +136,12 @@ function settledWrite(): EmbeddedRunAttemptResult["messagesSnapshot"] {
 
 beforeAll(async () => {
   runAgent = await loadSharedRunIntegrationHarness();
-  ({ PreparedModelRuntimeOwnerNotPublishedError: OwnerNotPublishedError } =
-    await import("../prepared-model-runtime.errors.js"));
+  ({
+    PreparedModelRuntimeOwnerNotPublishedError: OwnerNotPublishedError,
+    preparedModelRuntimeSupersededBeforeRequest: supersededBeforeRequest,
+  } = await import("../prepared-model-runtime.errors.js"));
+  ({ PluginInventoryRetiredError: InventoryRetiredError } =
+    await import("../../plugins/plugin-instance-error.js"));
   ({ registerAgentHarness: registerHarness } = await import("../harness/registry.js"));
 });
 
@@ -154,11 +169,89 @@ it.each([false, true])(
     }
     acquire.mockRejectedValueOnce(refusal);
     const onAttemptStart = vi.fn();
-    await expect(run({ onAttemptStart })).rejects.toBe(refusal);
+    const releaseUnstartedProbe = vi.fn();
+    await expect(run({ onAttemptStart, releaseUnstartedProbe })).rejects.toBe(refusal);
     expect(acquire).toHaveBeenCalledTimes(committed ? 2 : 1);
     expectCalls(committed ? 1 : 0, onAttemptStart, attempt);
+    expect(releaseUnstartedProbe).toHaveBeenCalledTimes(committed ? 0 : 1);
   },
 );
+
+it.each([
+  "owner-refusal",
+  "configured-base-superseded",
+  "configured-pin",
+  "unbound-pin",
+  "refresh-continuation",
+] as const)("keeps inherited generation admission refusals terminal (%s)", async (shape) => {
+  const { PreparedModelRuntimePublicationSupersededError: SupersededError } =
+    await import("../prepared-model-runtime.errors.js");
+  const {
+    bindPreparedPluginGenerationConfiguredBase,
+    createPreparedPluginGeneration,
+    markPreparedPluginGenerationConfigured,
+  } = await import("../prepared-model-runtime.plugin-generation.js");
+  const { withPreparedModelRuntimePluginGenerationScope } =
+    await import("../prepared-model-runtime-generation-scope.js");
+  const base = await acquireRuntime();
+  const configured = base.pluginGeneration;
+  markPreparedPluginGenerationConfigured(configured);
+  const derived = createPreparedPluginGeneration({
+    catalogMode: "static",
+    configuredCatalogEntries: configured.configuredCatalogEntries,
+    inboundPluginRegistry: configured.inboundPluginRegistry,
+    inlineProviderModels: configured.inlineProviderModels,
+    mediaCapabilityProviders: configured.mediaCapabilityProviders,
+    messageToolCatalog: configured.messageToolCatalog,
+    pluginMetadataSnapshot: configured.pluginMetadataSnapshot,
+    preparedStaticProviderCatalog: configured.preparedStaticProviderCatalog,
+    providerStaticModels: configured.providerStaticModels,
+    reusablePluginGeneration: configured,
+    runtimePluginRegistry: { ...configured.pluginRegistry!, tools: [] },
+  });
+  bindPreparedPluginGenerationConfiguredBase(derived, configured);
+  const inherited = {
+    "owner-refusal": derived,
+    "configured-base-superseded": derived,
+    "configured-pin": configured,
+    "unbound-pin": { ...derived },
+    "refresh-continuation": derived,
+  }[shape];
+  const refusal =
+    shape === "owner-refusal"
+      ? new OwnerNotPublishedError("Model runtime replacement is in progress", {
+          admissionBlocked: true,
+        })
+      : new SupersededError("prepared model runtime plugin generation was superseded");
+  acquire.mockClear();
+  if (shape === "refresh-continuation") {
+    acquire.mockResolvedValueOnce(base);
+    queueRefresh({ toolMetas: succeeded("write", "plugins") });
+  } else if (shape === "configured-base-superseded") {
+    acquire.mockRejectedValueOnce(
+      new SupersededError("prepared model runtime plugin generation was superseded"),
+    );
+  }
+  acquire.mockRejectedValueOnce(refusal);
+  const onAttemptStart = vi.fn();
+  const releaseUnstartedProbe = vi.fn();
+  await expect(
+    withPreparedModelRuntimePluginGenerationScope(inherited, () =>
+      run({ onAttemptStart, releaseUnstartedProbe }),
+    ),
+  ).rejects.toBe(refusal);
+  expect(acquire.mock.calls.map(([, options]) => options?.pluginGeneration)).toEqual(
+    {
+      "owner-refusal": [derived],
+      "configured-base-superseded": [derived, configured],
+      "configured-pin": [configured],
+      "unbound-pin": [inherited],
+      "refresh-continuation": [derived, undefined],
+    }[shape],
+  );
+  expectCalls(shape === "refresh-continuation" ? 1 : 0, onAttemptStart, attempt);
+  expect(releaseUnstartedProbe).toHaveBeenCalledTimes(shape === "owner-refusal" ? 1 : 0);
+});
 
 it("publishes the persisted writer before initial model admission can fail", async () => {
   const { loadSessionEntry, replaceSessionEntry } =
@@ -206,7 +299,7 @@ it("retains settled native work from an overloaded attempt through a later plugi
   useOpenAIPlatformAuthFixture();
   const originalPrompt = "write the receipt, reload the plugin, then report the receipt ID";
   const originalMessage = userMessage(originalPrompt);
-  const settledMessages = settledWrite();
+  const settledMessages = settledTool();
   const refreshedMessage = assistant("Plugin refreshed; receipt verification remains.");
   attempt.mockResolvedValueOnce(
     emptyAttempt({
@@ -341,7 +434,6 @@ it("reacquires generations while preserving run authority, committed work, and o
     await import("../../plugins/runtime/gateway-request-scope.js");
   const { withPluginRuntimeGenerationScope } =
     await import("../../plugins/runtime/generation-scope.js");
-  // Load alongside the scope after the integration harness resets its module graph.
   const { getPluginRuntimeGenerationRegistry } =
     await import("../../plugins/runtime/generation-state.js");
   const {
@@ -356,7 +448,6 @@ it("reacquires generations while preserving run authority, committed work, and o
   const onUserMessagePersisted = vi.fn();
   const onAgentEvent = vi.fn();
   const base = await acquireRuntime();
-  // Distinct registries prove that an old ambient owner cannot supply the next generation.
   // oxlint-disable-next-line no-map-spread -- Every generation needs an independent registry, not mutations of its predecessor.
   const snapshots = ["first", "next", "final"].map((policyHash) => ({
     ...base.snapshot,
@@ -397,7 +488,6 @@ it("reacquires generations while preserving run authority, committed work, and o
       return { ...base, snapshot, [Symbol.asyncDispose]: releases[index]! };
     });
     attempt.mockImplementationOnce(async (params) => {
-      // This fixture replaces attempt execution; the real embedded consumer is covered by the agent loop tests.
       params.registerPluginRuntimeRefreshConsumer?.(() => true);
       if (index === 0) {
         admittedOwner = getAgentRunContext(params.runId)?.delegatedAuthority;
@@ -583,7 +673,7 @@ it("does not readmit completed work after a provider-shaped handoff failure", as
   expectOneLifecycleEvent(onAgentEvent, "error");
 });
 it.each([false, true])("requires producer-owned finalization context (%s)", async (hasContext) => {
-  const messages = settledWrite();
+  const messages = settledTool();
   const handoffError = new Error(
     hasContext
       ? "Attempt ended without an answer."
@@ -643,8 +733,981 @@ it.each([false, true])("requires producer-owned finalization context (%s)", asyn
   }
 });
 
+async function queueAccountRetry(
+  text: string,
+  delivery: NonNullable<Parameters<typeof makeAttemptResult>[0]>,
+  steer?: string,
+  afterSteer?: "read" | "message" | { audio: string },
+  rejection: "quota" | "billing" = "quota",
+) {
+  const { registerAgentRunContext, clearAgentRunContext } =
+    await import("../../infra/agent-run-registry.js");
+  const { runId, provider, model } = fixtureRunParams();
+  registerAgentRunContext(runId, {});
+  onTestFinished(() => {
+    clearAgentRunContext(runId);
+  });
+  const ids = ["first", "second"].map((name) => `${provider}:${name}`);
+  const auth = {
+    version: 1,
+    profiles: Object.fromEntries(
+      ids.map((id) => [id, { type: "api_key" as const, provider, key: `synthetic-${id}` }]),
+    ),
+  };
+  mockedEnsureAuthProfileStore.mockReturnValue(auth);
+  mockedEnsureAuthProfileStoreWithoutExternalProfiles.mockReturnValue(auth);
+  mockedResolveAuthProfileOrder.mockReturnValue(ids);
+  mockedGetApiKeyForModel.mockImplementation(async (params) => ({
+    apiKey: `synthetic-${params?.profileId}`,
+    profileId: params?.profileId,
+    source: "test",
+    mode: "api-key",
+  }));
+  const rejected = buildEmbeddedRunnerAssistant({
+    provider,
+    model,
+    stopReason: "error",
+    content: [],
+    errorType: rejection === "billing" ? "billing" : "usage_limit_reached",
+    errorMessage:
+      rejection === "billing"
+        ? "HTTP 402: Insufficient credits"
+        : "HTTP 429: Monthly usage limit reached",
+  });
+  const isRejection = (value: unknown) => value === rejected;
+  mockedIsFailoverAssistantError.mockImplementation(isRejection);
+  mockedIsRateLimitAssistantError.mockImplementation(
+    (value) => rejection === "quota" && isRejection(value),
+  );
+  attempt.mockImplementationOnce(async (params) => {
+    const original = userMessage(params.prompt);
+    params.onUserMessagePersisted?.(original);
+    const batch = settledTool(text);
+    const call = batch[0];
+    if (call?.role !== "assistant") {
+      throw new Error("Expected a message tool call");
+    }
+    const completed = delivery.lastAssistant
+      ? [delivery.lastAssistant]
+      : (delivery.assistantTexts?.map(assistant) ?? []);
+    const inputs = steer
+      ? [{ ...userMessage(steer, 3), __openclaw: { steerTargetRunId: runId } }]
+      : [];
+    const after: EmbeddedRunAttemptResult["messagesSnapshot"] = [];
+    const metas = [{ toolName: "message", toolCallId: "committed-message", isError: false }];
+    if (afterSteer) {
+      const id = "followup-tool";
+      const toolName = typeof afterSteer === "string" ? afterSteer : "tts";
+      const args =
+        afterSteer === "read"
+          ? { path: "status.txt" }
+          : afterSteer === "message"
+            ? { action: "send", message: "Checking the status." }
+            : { text: "Checking the status." };
+      after.push(
+        buildEmbeddedRunnerAssistant({
+          stopReason: "toolUse",
+          content: [{ type: "toolCall", id, name: toolName, arguments: args }],
+        }),
+        {
+          role: "toolResult",
+          toolCallId: id,
+          toolName,
+          content: [{ type: "text", text: "Done." }],
+          isError: false,
+          timestamp: 4,
+        },
+      );
+      metas.push({ toolName, toolCallId: id, isError: false });
+    }
+    const sends = afterSteer === "message" ? 1 : 0;
+    const { setReplyPayloadMetadata } = await import("../../auto-reply/reply-payload.js");
+    const pendingToolMedia = delivery.toolMediaUrls?.length
+      ? setReplyPayloadMetadata(
+          {
+            mediaUrls: delivery.toolMediaUrls,
+            audioAsVoice: delivery.toolAudioAsVoice,
+            trustedLocalMedia: delivery.toolTrustedLocalMedia,
+          },
+          { toolVoiceMediaUrls: delivery.toolVoiceMediaUrls },
+        )
+      : undefined;
+    return emptyAttempt({
+      ...delivery,
+      ...(typeof afterSteer === "object"
+        ? {
+            toolMediaUrls: [...new Set([...(delivery.toolMediaUrls ?? []), afterSteer.audio])],
+            toolVoiceMediaUrls: delivery.toolMediaUrls,
+            toolTrustedLocalMedia: false,
+          }
+        : {}),
+      messagesSnapshot: [original, ...batch, ...completed, ...inputs, ...after, rejected],
+      answerSegments: steer
+        ? [
+            {
+              textEnd: completed.length,
+              messageEnd: 1 + completed.length,
+              finalMessageStart: 1 + completed.length,
+              lastAssistant: completed.at(-1) ?? call,
+              ...(typeof afterSteer === "object"
+                ? { followingInputMediaUrls: new Set([afterSteer.audio]) }
+                : {}),
+              pendingToolMedia,
+              sourceReplyDeliveryState: delivery.didDeliverSourceReplyViaMessageTool
+                ? "delivered"
+                : "missing",
+              followingInputSends: { texts: sends, targets: sends, media: 0, sourceReplies: 0 },
+            },
+          ]
+        : undefined,
+      toolMetas: metas,
+      lastAssistant: rejected,
+      currentAttemptAssistant: rejected,
+      itemLifecycle: { startedCount: metas.length, completedCount: metas.length, activeCount: 0 },
+    });
+  });
+}
+
+it.each(["answered", "steered", "read", "message", "steered during retry"] as const)(
+  "keeps a final source reply scoped to its input across account rotation (%s)",
+  async (scenario) => {
+    const steered = scenario !== "answered";
+    const duringRetry = scenario === "steered during retry";
+    const { createReplyOperation } = await import("../../sessions/session-controller.js");
+    const replyOperation = duringRetry
+      ? createReplyOperation({
+          sessionId: fixtureRunParams().sessionId,
+          sessionKey: "agent:main:steer-retry",
+          resetTriggered: false,
+        })
+      : undefined;
+    onTestFinished(() => {
+      replyOperation?.complete();
+    });
+    const text = "Status delivered by the message tool.";
+    const progress = "Checking the status.";
+    const absolute = path.join(state.workspaceDir, "already-sent.txt");
+    const remote = "https://example.test/already-sent.pdf";
+    const mediaUrls = duringRetry ? [remote, absolute] : undefined;
+    const { createReplyMediaPathNormalizer } =
+      await import("../../auto-reply/reply/reply-media-paths.js");
+    if (duringRetry) {
+      const { writeFile } = await import("node:fs/promises");
+      await writeFile(absolute, "report");
+    }
+    const receipts = delivered({ text, mediaUrls });
+    if (scenario === "message") {
+      receipts.messagingToolSentTexts.push(progress);
+      receipts.messagingToolSentTargets.push(
+        ...delivered({ text: progress }).messagingToolSentTargets,
+      );
+    }
+    const partials: string[] = [];
+    const blocks: string[] = [];
+    await queueAccountRetry(
+      text,
+      {
+        ...receipts,
+        toolMediaUrls: duringRetry ? [remote, "./already-sent.txt"] : undefined,
+        sourceReplyDeliveryState: steered ? "missing" : "delivered",
+        sourceReplyDelivered: duringRetry ? undefined : true,
+        didDeliverSourceReplyViaMessageTool: !duringRetry,
+      },
+      steered && !duringRetry ? "Please repeat the exact same status." : undefined,
+      scenario === "read" || scenario === "message" ? scenario : undefined,
+    );
+    attempt.mockImplementationOnce(async (params) => {
+      if (scenario === "message") {
+        await params.onBlockReply?.({ text: progress });
+      }
+      if (replyOperation) {
+        await params.onBlockReply?.({ text });
+        expect(blocks).toEqual([]);
+        replyOperation.markSteeredInputAccepted({ inboundAudio: false });
+        const { setReplyPayloadMetadata } = await import("../../auto-reply/reply-payload.js");
+        await params.onBlockReply?.(
+          setReplyPayloadMetadata({ text }, { deferredFromFirstInput: true }),
+        );
+        expect(blocks).toEqual([]);
+      }
+      const answer = steered ? text : "Another answer for the original input.";
+      await params.onPartialReply?.({ text: answer });
+      await params.onBlockReply?.({ text: answer });
+      const last = assistant(answer);
+      return makeAttemptResult({
+        sourceReplyDeliveryState: "missing",
+        assistantTexts: [answer],
+        lastAssistant: last,
+        currentAttemptAssistant: last,
+        lastAssistantTextMessageIndex: 1,
+      });
+    });
+    const { buildEmbeddedRunPayloads } =
+      await vi.importActual<typeof import("./run/payloads.js")>("./run/payloads.js");
+    buildPayloads.mockImplementation(buildEmbeddedRunPayloads);
+    const result = await run({
+      replyOperation,
+      sessionKey: replyOperation?.key,
+      modelFallbacksOverride: ["fixture-provider/backup"],
+      isFinalFallbackAttempt: false,
+      messageChannel: "telegram",
+      messageTo: "telegram:123",
+      sourceReplyDeliveryMode: "automatic",
+      onPartialReply: (payload) => {
+        partials.push(payload.text ?? "");
+        return true;
+      },
+      onBlockReply: (payload) => {
+        blocks.push(payload.text ?? "");
+      },
+    });
+    expect(attempt).toHaveBeenCalledTimes(steered ? 2 : 1);
+    if (steered) {
+      expect(result.messagingToolSentTexts ?? []).toEqual(scenario === "message" ? [progress] : []);
+    }
+    const expected = steered ? [text] : [];
+    expect(partials).toEqual(expected);
+    expect(blocks).toEqual(expected);
+    expect(result.payloads?.map((payload) => payload.text) ?? []).toEqual(expected);
+    const final = await buildReplyPayloads({
+      payloads: result.payloads ?? [],
+      messagingToolSentTexts: result.messagingToolSentTexts,
+      messagingToolSentTargets: result.messagingToolSentTargets,
+      messagingToolSentMediaUrls: result.messagingToolSentMediaUrls,
+      messageProvider: "telegram",
+      originatingTo: "telegram:123",
+      blockStreamingEnabled: false,
+      blockReplyPipeline: null,
+      replyToMode: "off",
+      normalizeMediaPaths: duringRetry
+        ? createReplyMediaPathNormalizer({ cfg: {}, workspaceDir: state.workspaceDir })
+        : undefined,
+    });
+    expect(final.replyPayloads.map((payload) => payload.text)).toEqual(expected);
+    expect(final.replyPayloads.flatMap((payload) => payload.mediaUrls ?? [])).toEqual([]);
+    if (duringRetry) {
+      const { resolveFollowupDeliveryPayloads } =
+        await import("../../auto-reply/reply/followup-delivery-payloads.js");
+      const queued = resolveFollowupDeliveryPayloads({
+        cfg: {},
+        originatingChannel: "telegram",
+        originatingTo: "telegram:123",
+        payloads: result.payloads ?? [],
+      });
+      expect(queued.flatMap((payload) => payload.mediaUrls ?? [])).not.toContain(remote);
+    }
+  },
+);
+
+async function markOriginalFile(receipt: ReturnType<typeof delivered>, sent: string) {
+  const { recordSentMediaDigest, sentMediaDigestsKey, sentMediaDigestScope } =
+    await import("../../media/sent-media-digests.js");
+  const digests = new Map<string, string>();
+  sentMediaDigestScope.run(digests, () => recordSentMediaDigest(sent, Buffer.from("v1")));
+  Object.assign(receipt.messagingToolSentTargets[0]!, { [sentMediaDigestsKey]: digests });
+}
+
+it("checks for a rewritten file when the retry streams its reply", async () => {
+  const { writeFile } = await import("node:fs/promises");
+  const sent = path.join(state.workspaceDir, "progress.txt");
+  await writeFile(sent, "v1");
+  const receipt = delivered({ text: "Sending.", mediaUrls: [sent] });
+  await markOriginalFile(receipt, sent);
+  await queueAccountRetry("Sending.", { ...receipt, sourceReplyDeliveryState: "missing" });
+  const blocks: BlockReplyPayload[] = [];
+  attempt.mockImplementationOnce(async (params) => {
+    await params.onBlockReply?.({ text: "Original.", mediaUrls: [sent] });
+    await writeFile(sent, "v2");
+    await Promise.all([
+      params.onBlockReply?.({ text: "Revised.", mediaUrls: [sent] }),
+      params.onBlockReply?.({ text: "Done." }),
+    ]);
+    return makeAttemptResult({ assistantTexts: ["Finished."] });
+  });
+  buildPayloads.mockReturnValue([{ text: "Finished." }]);
+  await run({
+    messageChannel: "telegram",
+    messageTo: "telegram:123",
+    modelFallbacksOverride: ["fixture-provider/backup"],
+    isFinalFallbackAttempt: false,
+    sourceReplyDeliveryMode: "automatic",
+    onBlockReply: (payload) => {
+      blocks.push(payload);
+    },
+  });
+  expect(attempt).toHaveBeenCalledTimes(2);
+  expect(blocks.map((block) => block.text)).toEqual(["Original.", "Revised.", "Done."]);
+  expect(blocks.map((block) => block.mediaUrls ?? [])).toEqual([[], [sent], []]);
+});
+
+it.each([
+  "earlier answer",
+  "earlier attachment",
+  "earlier implicit after refresh",
+  "earlier markdown",
+  "earlier voice",
+  "earlier voice before audio",
+  "earlier explicit file",
+  "earlier rewritten file",
+  "earlier repeated later",
+  "earlier non-final send",
+  "earlier other chat",
+  "sent here",
+  "sent elsewhere",
+  "sent after refresh",
+  "unchanged file",
+  "rewritten file",
+] as const)("recovers a follow-up after its own tool (%s)", async (scenario) => {
+  const { getReplyPayloadMetadata } = await import("../../auto-reply/reply-payload.js");
+  const { buildEmbeddedRunPayloads } =
+    await vi.importActual<typeof import("./run/payloads.js")>("./run/payloads.js");
+  buildPayloads.mockImplementation(buildEmbeddedRunPayloads);
+  const earlier = "The report is ready.";
+  const answer = "The total is 42.";
+  const revised = scenario === "earlier rewritten file";
+  const local = revised || scenario === "rewritten file" || scenario === "unchanged file";
+  const sent = local
+    ? path.join(state.workspaceDir, "report.txt")
+    : "https://example.test/report.pdf";
+  const pending = "https://example.test/totals.pdf";
+  const composed = scenario.startsWith("earlier");
+  const other = scenario === "sent elsewhere" || scenario === "earlier other chat";
+  const beforeAudio = scenario === "earlier voice before audio";
+  const voice = scenario === "earlier voice" || beforeAudio;
+  const standalone =
+    revised || scenario === "earlier explicit file" || scenario === "earlier repeated later";
+  const markdown = scenario === "earlier markdown";
+  const progress =
+    revised || scenario === "earlier non-final send" || scenario === "earlier other chat";
+  const selected = voice
+    ? "https://example.test/voice.opus"
+    : markdown
+      ? path.join(state.workspaceDir, "chosen.png")
+      : sent;
+  const generated = markdown ? [selected, path.join(state.workspaceDir, "unused.png")] : [selected];
+  const withAttachment = scenario !== "earlier answer";
+  const recording = "https://example.test/recording.mp3";
+  const visible = markdown ? `${earlier}\n\n![report](${selected})` : earlier;
+  const implicit = scenario === "earlier implicit after refresh";
+  const inherited = implicit || scenario === "sent after refresh";
+  const receipt = delivered(
+    { text: progress ? "Sending the file now." : earlier, mediaUrls: [sent] },
+    other ? "telegram:999" : "telegram:123",
+  );
+  if (local) {
+    const { writeFile } = await import("node:fs/promises");
+    await markOriginalFile(receipt, sent);
+    await writeFile(sent, scenario === "rewritten file" ? "v2" : "v1");
+  }
+  if (inherited) {
+    queueRefresh({
+      toolMetas: succeeded("write", "plugins"),
+      toolMediaUrls: implicit ? [selected] : [sent, pending],
+    });
+  }
+  await queueAccountRetry(
+    earlier,
+    {
+      ...(composed
+        ? {
+            ...(progress ? receipt : {}),
+            // The subscriber stores visible prose separately from the raw assistant.
+            assistantTexts: [visible],
+            lastAssistant: assistant(
+              withAttachment && !markdown && !implicit ? `${earlier}\nMEDIA:${selected}` : visible,
+            ),
+            toolMediaUrls: withAttachment && !standalone && !implicit ? generated : [],
+            toolAudioAsVoice: voice,
+            toolTrustedLocalMedia: voice || markdown,
+          }
+        : {
+            ...receipt,
+            didDeliverSourceReplyViaMessageTool: !other,
+            toolMediaUrls: inherited ? [] : [sent, pending],
+          }),
+      sourceReplyDeliveryState: "missing",
+    },
+    "Now check the totals.",
+    beforeAudio ? { audio: recording } : "read",
+  );
+  const last = assistant(answer);
+  const followupFiles = beforeAudio ? [] : voice || markdown ? [pending] : [];
+  attempt.mockImplementationOnce(async () => {
+    if (revised) {
+      const { writeFile } = await import("node:fs/promises");
+      await writeFile(sent, "v2");
+    }
+    return makeAttemptResult({
+      ...(scenario === "earlier repeated later"
+        ? delivered({ text: earlier, mediaUrls: [selected] })
+        : {}),
+      sourceReplyDeliveryState: "missing",
+      assistantTexts: [answer],
+      toolMediaUrls: followupFiles,
+      lastAssistant: last,
+      currentAttemptAssistant: last,
+      lastAssistantTextMessageIndex: 1,
+    });
+  });
+  const result = await run({
+    sessionKey: "agent:main:telegram:123",
+    modelFallbacksOverride: ["fixture-provider/backup"],
+    isFinalFallbackAttempt: false,
+    messageChannel: "telegram",
+    messageTo: "telegram:123",
+    sourceReplyDeliveryMode: "automatic",
+  });
+  expect(attempt).toHaveBeenCalledTimes(inherited ? 3 : 2);
+  expect(result.meta.terminalReply).toEqual({ disposition: "visible", text: answer });
+  const replies = result.payloads ?? [];
+  if (composed) {
+    expect(getReplyPayloadMetadata(replies[0]!)?.precedingInputAnswer).toBe(true);
+  }
+  const final = await buildReplyPayloads({
+    payloads: replies,
+    messagingToolSentTexts: result.messagingToolSentTexts,
+    messagingToolSentTargets: result.messagingToolSentTargets,
+    messagingToolSentMediaUrls: result.messagingToolSentMediaUrls,
+    messageProvider: "telegram",
+    originatingTo: "telegram:123",
+    blockStreamingEnabled: false,
+    blockReplyPipeline: null,
+    replyToMode: "off",
+  });
+  expect(final.replyPayloads.map((payload) => payload.text)).toEqual(
+    composed ? [earlier, answer] : [answer],
+  );
+  const expectedMedia = other || scenario === "rewritten file" ? [sent, pending] : [pending];
+  const previousMedia = withAttachment && (revised || !progress || other) ? [selected] : [];
+  expect(final.replyPayloads.map((payload) => payload.mediaUrls ?? [])).toEqual(
+    composed ? [previousMedia, beforeAudio ? [recording] : followupFiles] : [expectedMedia],
+  );
+  if (voice || markdown) {
+    expect(final.replyPayloads[0]?.trustedLocalMedia).toBe(true);
+    expect(final.replyPayloads[0]?.audioAsVoice === true).toBe(voice);
+    expect(final.replyPayloads[1]?.trustedLocalMedia).toBeFalsy();
+    expect(final.replyPayloads[1]?.audioAsVoice).toBeFalsy();
+  }
+});
+
+async function unstreamedReplies(result: Awaited<ReturnType<typeof run>>) {
+  const { replyPayloads } = await buildReplyPayloads({
+    payloads: result.payloads ?? [],
+    messagingToolSentTexts: result.messagingToolSentTexts,
+    messagingToolSentTargets: result.messagingToolSentTargets,
+    messagingToolSentMediaUrls: result.messagingToolSentMediaUrls,
+    messageProvider: "telegram",
+    originatingTo: "telegram:123",
+    blockStreamingEnabled: false,
+    blockReplyPipeline: null,
+    replyToMode: "off",
+  });
+  return replyPayloads;
+}
+
+it.each([
+  "sent selection",
+  "unsent selection",
+  "answer before steer",
+  "generated before steer",
+  "generated after steer",
+  "sent after steer",
+  "repeated text after steer",
+  "repeated file after steer",
+] as const)(
+  "keeps the original input's send receipts through a successful retry (%s)",
+  async (scenario) => {
+    const { buildEmbeddedRunPayloads } =
+      await vi.importActual<typeof import("./run/payloads.js")>("./run/payloads.js");
+    buildPayloads.mockImplementation(buildEmbeddedRunPayloads);
+    const { createReplyOperation } = await import("../../sessions/session-controller.js");
+    const steered = scenario.endsWith("steer");
+    const repeatText = scenario === "repeated text after steer";
+    const repeatFile = scenario === "repeated file after steer";
+    const generated = scenario.endsWith("after steer") && !repeatText;
+    const count = scenario === "sent after steer" ? 1 : 0;
+    const replyOperation = createReplyOperation({
+      sessionId: fixtureRunParams().sessionId,
+      sessionKey: "agent:main:retry-test",
+      resetTriggered: false,
+    });
+    onTestFinished(() => replyOperation.complete());
+    const chart = "https://example.test/chart.png";
+    const draft = "https://example.test/draft.png";
+    const sent = steered ? "https://example.test/report.pdf" : chart;
+    const requested = scenario === "unsent selection" ? draft : chart;
+    await queueAccountRetry("Sending.", {
+      ...delivered({ text: "Sending.", mediaUrls: [sent] }),
+      sourceReplyDeliveryState: "missing",
+      toolMediaUrls: steered
+        ? scenario === "generated before steer"
+          ? [sent]
+          : []
+        : [chart, draft],
+    });
+    attempt.mockImplementationOnce(async () => {
+      const answer = steered ? "Checked." : `Ready.\n\n![chart](${requested})`;
+      const last = assistant(answer);
+      if (steered) {
+        replyOperation.markSteeredInputAccepted({ inboundAudio: false });
+      }
+      return makeAttemptResult({
+        sourceReplyDeliveryState: "missing",
+        ...(count || repeatFile
+          ? delivered({ text: "Sending the chart.", mediaUrls: [chart] })
+          : {}),
+        ...(repeatText ? delivered({ text: answer }) : {}),
+        toolMediaUrls: generated ? [chart] : [],
+        assistantTexts: steered ? ["Ready.", answer] : [answer],
+        answerSegments: steered
+          ? [
+              {
+                textEnd: 1,
+                messageEnd: 1,
+                finalMessageStart: 1,
+                lastAssistant: assistant(`Ready.\nMEDIA:${sent}`),
+                sourceReplyDeliveryState: "missing",
+                followingInputMediaUrls: generated ? new Set([chart]) : undefined,
+                followingInputSends: {
+                  texts: count,
+                  targets: count,
+                  media: count,
+                  sourceReplies: 0,
+                },
+              },
+            ]
+          : undefined,
+        lastAssistant: last,
+        currentAttemptAssistant: last,
+        lastAssistantTextMessageIndex: steered ? 2 : 1,
+      });
+    });
+    const result = await run({
+      sessionKey: replyOperation.key,
+      replyOperation,
+      modelFallbacksOverride: ["fixture-provider/backup"],
+      isFinalFallbackAttempt: false,
+      messageChannel: "telegram",
+      messageTo: "telegram:123",
+      sourceReplyDeliveryMode: "automatic",
+    });
+    expect(attempt).toHaveBeenCalledTimes(2);
+    const replyPayloads = await unstreamedReplies(result);
+    expect(replyPayloads.map((payload) => payload.mediaUrls ?? [])).toEqual(
+      steered
+        ? [[], scenario === "generated after steer" || repeatFile ? [chart] : []]
+        : [scenario === "unsent selection" ? [draft] : []],
+    );
+    expect(replyPayloads.map((payload) => payload.text)).toEqual(
+      steered ? ["Ready.", "Checked."] : ["Ready."],
+    );
+  },
+);
+
+it.each(["repeat", "file", "reasoning", "disabled"] as const)(
+  "delivers a new input accepted during account recovery (%s)",
+  async (scenario) => {
+    const { createReplyOperation } = await import("../../sessions/session-controller.js");
+    const { createSubscribedSessionHarness, emitToolRun } =
+      await import("../embedded-agent-subscribe.e2e-harness.js");
+    const { setSteeringMessageIdentity } = await import("../sessions/steering-message-identity.js");
+    const { readSubscriptionCompletionEvidence } =
+      await import("./run/subscription-completion-evidence.js");
+    const { buildEmbeddedRunPayloads } =
+      await vi.importActual<typeof import("./run/payloads.js")>("./run/payloads.js");
+    buildPayloads.mockImplementation(buildEmbeddedRunPayloads);
+    const { runId, sessionId } = fixtureRunParams();
+    const replyOperation = createReplyOperation({
+      sessionId,
+      sessionKey: "agent:main:retry-test",
+      resetTriggered: false,
+    });
+    onTestFinished(() => replyOperation.complete());
+    const file = scenario === "file";
+    const early = file || scenario === "repeat";
+    const sent = "The report is ready.";
+    const url = "https://example.test/report.pdf";
+    const mediaUrls = file ? [url] : [];
+    const first = early ? sent : "Checked.";
+    const reasoningLevel = scenario === "reasoning" ? "on" : "off";
+    await queueAccountRetry(sent, {
+      ...delivered({ text: sent, mediaUrls }),
+      sourceReplyDeliveryState: "missing",
+      toolMediaUrls: mediaUrls,
+    });
+    attempt.mockImplementationOnce(async () => {
+      const { emit, subscription } = createSubscribedSessionHarness({
+        runId,
+        reasoningMode: reasoningLevel,
+        thinkingLevel: "medium",
+      });
+      onTestFinished(() => subscription.unsubscribe());
+      const message = (value: unknown) => {
+        emit({ type: "message_start", message: value });
+        emit({ type: "message_end", message: value });
+      };
+      const steer = (text: string) => {
+        const input = userMessage(text);
+        setSteeringMessageIdentity(input, text);
+        replyOperation.markSteeredInputAccepted({ inboundAudio: false });
+        message(input);
+      };
+      if (early) {
+        steer("Please repeat it exactly.");
+      }
+      if (file) {
+        emitToolRun({
+          emit,
+          toolName: "report",
+          toolCallId: "regenerate",
+          isError: false,
+          result: { details: { media: { mediaUrl: url } } },
+        });
+      }
+      const answer = buildEmbeddedRunnerAssistant({
+        content: [
+          { type: "thinking", thinking: "Checked the report." },
+          { type: "text", text: first },
+        ],
+      });
+      message(answer);
+      let last = answer;
+      if (!file) {
+        steer("What else?");
+        last = assistant("Nothing else.");
+        message(last);
+      }
+      await subscription.waitForPendingEvents();
+      const evidence = readSubscriptionCompletionEvidence(subscription);
+      expect(evidence.toolMediaUrls ?? []).toEqual(mediaUrls);
+      return makeAttemptResult({
+        ...evidence,
+        answerSegments: subscription.answerSegments,
+        lastAssistant: last,
+        currentAttemptAssistant: last,
+        lastAssistantTextMessageIndex: subscription.getLastAssistantTextMessageIndex(),
+      });
+    });
+    const result = await run({
+      replyOperation,
+      sessionKey: replyOperation.key,
+      modelFallbacksOverride: ["fixture-provider/backup"],
+      isFinalFallbackAttempt: false,
+      messageChannel: "telegram",
+      messageTo: "telegram:123",
+      sourceReplyDeliveryMode: "automatic",
+      reasoningLevel,
+      thinkLevel: "medium",
+    });
+    expect(attempt).toHaveBeenCalledTimes(2);
+    const replyPayloads = await unstreamedReplies(result);
+    expect(replyPayloads.flatMap((item) => item.mediaUrls ?? [])).toEqual(mediaUrls);
+    expect(replyPayloads.filter((item) => !item.isReasoning).map((item) => item.text)).toEqual(
+      file ? [first] : [first, "Nothing else."],
+    );
+    expect(replyPayloads.filter((item) => item.isReasoning).map((item) => item.text)).toEqual(
+      scenario === "reasoning" ? ["Checked the report."] : [],
+    );
+  },
+);
+
+it.each(["tool reply", "mixed files", "deleted progress"] as const)(
+  "preserves a completed answer during a successful retry (%s)",
+  async (scenario) => {
+    const { buildEmbeddedRunPayloads } =
+      await vi.importActual<typeof import("./run/payloads.js")>("./run/payloads.js");
+    buildPayloads.mockImplementation(buildEmbeddedRunPayloads);
+    const { getReplyPayloadMetadata } = await import("../../auto-reply/reply-payload.js");
+    const { progressPostKey } = await import("../embedded-agent-helpers/messaging-dedupe.js");
+    const tool = scenario === "tool reply";
+    const mixed = scenario === "mixed files";
+    const removed = scenario === "deleted progress";
+    const chart = "https://example.test/chart.png";
+    const report = "https://example.test/report.pdf";
+    const reply = "The result is 42.";
+    const first = tool
+      ? buildEmbeddedRunnerAssistant({
+          stopReason: "toolUse",
+          content: [{ type: "toolCall", id: "tool-reply", name: "report", arguments: {} }],
+        })
+      : assistant(mixed ? `Ready.\nMEDIA:${report}` : "Ready.");
+    const latest = assistant(reply);
+    const sends = delivered({ text: reply });
+    if (removed) {
+      const post = delivered({ text: "Working." });
+      Object.assign(post.messagingToolSentTargets[0]!, {
+        [progressPostKey]: {
+          channel: "telegram",
+          text: "",
+          normalized: "",
+          messageIds: ["progress"],
+        },
+      });
+      sends.messagingToolSentTargets.push(...post.messagingToolSentTargets);
+      sends.messagingToolSentTexts.push(...post.messagingToolSentTexts);
+    }
+    await queueAccountRetry("Starting.", {
+      ...delivered({ text: "Starting." }),
+      sourceReplyDeliveryState: "missing",
+    });
+    attempt.mockResolvedValueOnce(
+      makeAttemptResult({
+        ...(removed ? sends : {}),
+        messagingToolSourceReplyPayloads: tool
+          ? [
+              {
+                text: "Ready.",
+                toolAuthored: true,
+                toolAuthoredForToolCallId: "tool-reply",
+                sourceReplyFinal: true,
+                idempotencyKey: "report:one",
+              },
+            ]
+          : [],
+        assistantTexts: tool ? [reply] : ["Ready.", reply],
+        sourceReplyDeliveryState: "missing",
+        toolMediaUrls: mixed ? [chart] : [],
+        toolTrustedLocalMedia: mixed,
+        answerSegments: [
+          {
+            textEnd: tool ? 0 : 1,
+            messageEnd: 1,
+            finalMessageStart: 1,
+            lastAssistant: first,
+            sourceReplyDeliveryState: "missing",
+            pendingToolMedia: mixed ? { mediaUrls: [chart], trustedLocalMedia: true } : undefined,
+            followingInputSends: {
+              texts: removed ? 1 : 0,
+              targets: removed ? 1 : 0,
+              media: 0,
+              sourceReplies: 0,
+            },
+          },
+        ],
+        lastAssistant: latest,
+        currentAttemptAssistant: latest,
+        lastAssistantTextMessageIndex: 2,
+      }),
+    );
+    const result = await run({
+      sessionKey: "agent:main:telegram:123",
+      modelFallbacksOverride: ["fixture-provider/backup"],
+      isFinalFallbackAttempt: false,
+      messageChannel: "telegram",
+      messageTo: "telegram:123",
+      sourceReplyDeliveryMode: "automatic",
+    });
+    expect(attempt).toHaveBeenCalledTimes(2);
+    const replyPayloads = await unstreamedReplies(result);
+    expect(replyPayloads.map((item) => item.text)).toEqual(["Ready.", reply]);
+    const prior = replyPayloads[0]!;
+    if (tool) {
+      expect(getReplyPayloadMetadata(prior)?.sourceReplyTranscriptMirror?.idempotencyKey).toBe(
+        "report:one",
+      );
+    }
+    if (mixed) {
+      expect(prior.mediaUrls).toEqual([report, chart]);
+      expect(prior.trustedLocalMedia).toBeFalsy();
+    }
+  },
+);
+
+it.each([
+  "mixed",
+  "same thread",
+  "other thread",
+  "remaining audio",
+  "requested again",
+  "sent without prose",
+] as const)("settles each input's media at delivery (%s)", async (scenario) => {
+  const { buildEmbeddedRunPayloads } =
+    await vi.importActual<typeof import("./run/payloads.js")>("./run/payloads.js");
+  buildPayloads.mockImplementation(buildEmbeddedRunPayloads);
+  const samePath = scenario === "same thread" || scenario === "other thread";
+  const mixed = scenario === "mixed";
+  const noProse = scenario === "sent without prose";
+  const again = scenario === "requested again" || noProse;
+  const recording = "https://example.test/recording.mp3";
+  const voice = "https://example.test/voice.opus";
+  const chart = "https://example.test/chart.png";
+  const summary = "https://example.test/summary.pdf";
+  const sent = samePath ? path.join(state.workspaceDir, "report.txt") : voice;
+  const receipt = delivered({ text: "Sending the file.", mediaUrls: [sent] });
+  Object.assign(receipt.messagingToolSentTargets[0]!, {
+    threadId: scenario === "other thread" ? "55" : "22",
+  });
+  const visible = mixed ? `Ready.\n\n![chart](${chart})` : "Ready.";
+  const raw = mixed
+    ? `${visible}\nMEDIA:${summary}`
+    : samePath
+      ? "Ready.\nMEDIA:./report.txt"
+      : visible;
+  const files = mixed
+    ? [chart, "https://example.test/other.png"]
+    : samePath
+      ? []
+      : again
+        ? [voice]
+        : [voice, recording];
+  await queueAccountRetry(
+    "Sending the file.",
+    {
+      ...(mixed ? {} : receipt),
+      assistantTexts: noProse ? [] : [visible],
+      lastAssistant: noProse ? undefined : assistant(raw),
+      sourceReplyDeliveryState: "missing",
+      toolMediaUrls: files,
+      toolAudioAsVoice: scenario === "remaining audio",
+      toolVoiceMediaUrls: scenario === "remaining audio" ? [voice] : [],
+      toolTrustedLocalMedia: mixed,
+    },
+    "Check again.",
+    again ? { audio: voice } : "read",
+  );
+  const last = assistant("Checked.");
+  attempt.mockResolvedValueOnce(
+    makeAttemptResult({
+      sourceReplyDeliveryState: "missing",
+      assistantTexts: ["Checked."],
+      lastAssistant: last,
+      currentAttemptAssistant: last,
+      lastAssistantTextMessageIndex: 1,
+    }),
+  );
+  const result = await run({
+    sessionKey: "agent:main:telegram:123:topic:22",
+    modelFallbacksOverride: ["fixture-provider/backup"],
+    isFinalFallbackAttempt: false,
+    messageChannel: "telegram",
+    messageTo: "telegram:123",
+    messageThreadId: "22",
+    sourceReplyDeliveryMode: "automatic",
+  });
+  expect(attempt).toHaveBeenCalledTimes(2);
+  const { createReplyMediaPathNormalizer } =
+    await import("../../auto-reply/reply/reply-media-paths.js");
+  if (samePath) {
+    const { writeFile } = await import("node:fs/promises");
+    await writeFile(sent, "report");
+  }
+  const normalizeMediaPaths = samePath
+    ? createReplyMediaPathNormalizer({ cfg: {}, workspaceDir: state.workspaceDir })
+    : undefined;
+  const { replyPayloads } = await buildReplyPayloads({
+    payloads: result.payloads ?? [],
+    messagingToolSentTexts: result.messagingToolSentTexts,
+    messagingToolSentTargets: result.messagingToolSentTargets,
+    messagingToolSentMediaUrls: result.messagingToolSentMediaUrls,
+    messageProvider: "telegram",
+    originatingTo: "telegram:123",
+    originatingThreadId: "22",
+    blockStreamingEnabled: false,
+    blockReplyPipeline: null,
+    replyToMode: "off",
+    normalizeMediaPaths,
+  });
+  if (noProse) {
+    expect(replyPayloads.map((payload) => payload.text)).toEqual(["Checked."]);
+    expect(replyPayloads[0]?.mediaUrls).toEqual([voice]);
+    return;
+  }
+  expect(replyPayloads.map((payload) => payload.text)).toEqual(["Ready.", "Checked."]);
+  const [first, second] = replyPayloads;
+  expect(second?.mediaUrls ?? []).toEqual(again ? [voice] : []);
+  if (scenario === "other thread") {
+    const prepared = await normalizeMediaPaths!({ mediaUrls: [sent] });
+    expect(prepared.mediaUrls).toHaveLength(1);
+    expect(first?.mediaUrls).toEqual(prepared.mediaUrls);
+  } else {
+    expect(first?.mediaUrls ?? []).toEqual(
+      mixed ? [summary, chart] : scenario === "remaining audio" ? [recording] : [],
+    );
+  }
+  expect(first?.audioAsVoice).toBeFalsy();
+  if (mixed) {
+    expect(first?.trustedLocalMedia).toBeFalsy();
+  }
+});
+
+it.each(["quota", "billing"] as const)(
+  "keeps the pending tool reply and its delivery identity across a steer and %s failure",
+  async (rejection) => {
+    const { getReplyPayloadMetadata } = await import("../../auto-reply/reply-payload.js");
+    const { buildEmbeddedRunPayloads } =
+      await vi.importActual<typeof import("./run/payloads.js")>("./run/payloads.js");
+    buildPayloads.mockImplementation(buildEmbeddedRunPayloads);
+    const text = "Attached is the earlier report.";
+    const mediaUrls = ["https://example.test/status.pdf"];
+    const idempotencyKey = "first:report";
+    await queueAccountRetry(
+      text,
+      {
+        sourceReplyDeliveryState: "missing",
+        messagingToolSourceReplyPayloads: [
+          {
+            text,
+            mediaUrls,
+            idempotencyKey,
+            toolAuthored: true,
+            toolAuthoredForToolCallId: "committed-message",
+            sourceReplyFinal: true,
+          },
+        ],
+      },
+      "Now check the totals.",
+      undefined,
+      rejection,
+    );
+    const answer = "The total is 42.";
+    const last = assistant(answer);
+    attempt.mockResolvedValueOnce(
+      makeAttemptResult({
+        sourceReplyDeliveryState: "missing",
+        assistantTexts: [answer],
+        lastAssistant: last,
+        currentAttemptAssistant: last,
+        lastAssistantTextMessageIndex: 1,
+      }),
+    );
+    const result = await run({
+      sessionKey: "agent:main:telegram:123",
+      modelFallbacksOverride: rejection === "billing" ? [] : ["fixture-provider/backup"],
+      isFinalFallbackAttempt: rejection === "billing",
+      messageChannel: "telegram",
+      messageTo: "telegram:123",
+      sourceReplyDeliveryMode: "automatic",
+    });
+    expect(attempt).toHaveBeenCalledTimes(2);
+    const pending = result.payloads?.filter((p) => p.text === text) ?? [];
+    expect(pending).toMatchObject([{ text, mediaUrls }]);
+    expect(getReplyPayloadMetadata(pending[0]!)?.sourceReplyTranscriptMirror).toMatchObject({
+      text,
+      mediaUrls,
+      idempotencyKey,
+    });
+    expect(result.payloads?.map((payload) => payload.text)).toEqual([text, answer]);
+    expect(getReplyPayloadMetadata(pending[0]!)?.precedingInputAnswer).toBe(true);
+    expect(result.meta.terminalReply).toEqual({ disposition: "visible", text: answer });
+  },
+);
+
 it.each([
   { name: "another target", otherRoute: true, toolOnly: false, mirror: false },
+  {
+    name: "an account retry",
+    accountRetry: true,
+    otherRoute: false,
+    toolOnly: false,
+    mirror: false,
+  },
+  {
+    name: "an account retry to another target",
+    accountRetry: true,
+    otherRoute: true,
+    toolOnly: false,
+    mirror: false,
+  },
   { name: "source mirrors", otherRoute: false, toolOnly: false, mirror: true },
   {
     name: "tool-only source with owned media",
@@ -685,14 +1748,20 @@ it.each([
   const partials: string[] = [];
   const blocks: BlockReplyPayload[] = [];
   const reasoning: string[] = [];
-  queueRefresh({
+  const delivery: Parameters<typeof makeAttemptResult>[0] = {
     ...delivered(duplicate, scenario.otherRoute ? "telegram:999" : "telegram:123"),
     sourceReplyDelivered: scenario.toolOnly ? true : undefined,
     didDeliverSourceReplyViaMessageTool: scenario.toolOnly,
     messagingToolSourceReplyPayloads: scenario.toolOnly
       ? [{ text, mediaUrls: [mediaUrl], sourceReplyFinal: true, idempotencyKey: "source-send" }]
       : [],
-  });
+  };
+  const retry = "accountRetry" in scenario;
+  if (retry) {
+    await queueAccountRetry(text, delivery);
+  } else {
+    queueRefresh(delivery);
+  }
   attempt.mockImplementationOnce(async (params) => {
     await params.onPartialReply?.({ text: prefix });
     const prefixDeliveries = partials.length;
@@ -735,6 +1804,9 @@ it.each([
   buildPayloads.mockReturnValue([{ text: "Final verification complete." }]);
   const result = await run({
     prompt: "send the result, reload, then continue verification",
+    ...(retry
+      ? { modelFallbacksOverride: ["fixture-provider/backup"], isFinalFallbackAttempt: false }
+      : {}),
     messageChannel: "telegram",
     messageProvider: "telegram",
     messageTo: "telegram:123",
@@ -752,6 +1824,136 @@ it.each([
       reasoning.push(reasoningText ?? "");
     },
   });
-  expect(result.meta.error).toBeUndefined();
+  if (retry) {
+    expect(acquire).toHaveBeenCalledOnce();
+    expect(mockedGetApiKeyForModel.mock.calls.map(([params]) => params?.profileId)).toEqual([
+      "fixture-provider:first",
+      "fixture-provider:second",
+    ]);
+  }
   expect(attempt).toHaveBeenCalledTimes(2);
+  expect(result.meta.error).toBeUndefined();
+});
+
+it("refreshes the prepared model runtime generation and continues a settled mid-turn failure", async () => {
+  const firstLease = await acquireRuntime();
+  const secondLease = await acquireRuntime();
+  const disposeFirst = vi.spyOn(firstLease, Symbol.asyncDispose);
+  acquire.mockClear();
+  acquire.mockResolvedValueOnce(firstLease).mockResolvedValueOnce(secondLease);
+
+  const supersededAssistant = buildEmbeddedRunnerAssistant({
+    stopReason: "error",
+    content: [],
+    errorMessage: `prepared model runtime publication was superseded for ${state.agentDir()}`,
+  });
+  const firstMessages = [
+    userMessage("finish the migration"),
+    ...settledTool(),
+    supersededAssistant,
+  ];
+  attempt.mockImplementationOnce(async (params) => {
+    params.onUserMessagePersisted?.({ role: "user", content: params.prompt } as never);
+    return emptyAttempt({
+      messagesSnapshot: firstMessages,
+      toolMetas: succeeded("write"),
+      lastAssistant: supersededAssistant,
+      currentAttemptAssistant: supersededAssistant,
+      itemLifecycle: completedItem,
+      replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+      currentAttemptReplayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+    });
+  });
+  attempt.mockImplementationOnce(async (params) => {
+    expect(disposeFirst).toHaveBeenCalledTimes(1);
+    expect(params.suppressNextUserMessagePersistence).toBe(true);
+    expect(params.prompt).toContain("Continue the current task from the transcript");
+    return makeAttemptResult({
+      assistantTexts: ["Migration finished after runtime reload."],
+      lastAssistant: assistant("Migration finished after runtime reload."),
+    });
+  });
+  buildPayloads.mockImplementation(textPayloads);
+
+  const result = await run({ prompt: "finish the migration" });
+  expect(result.meta.error).toBeUndefined();
+  expect(result.payloads).toEqual([{ text: "Migration finished after runtime reload." }]);
+  expect(attempt).toHaveBeenCalledTimes(2);
+  expect(acquire).toHaveBeenCalledTimes(2);
+  expect(acquire.mock.calls[1]?.[1]).toMatchObject({ waitForReplacementPublication: true });
+});
+
+it("bounds prepared model runtime supersession refreshes", async () => {
+  const leases = [await acquireRuntime(), await acquireRuntime(), await acquireRuntime()];
+  acquire.mockClear();
+  for (const lease of leases) {
+    acquire.mockResolvedValueOnce(lease);
+  }
+  const supersededAssistant = buildEmbeddedRunnerAssistant({
+    stopReason: "error",
+    content: [],
+    errorMessage: `prepared model runtime publication was superseded for ${state.agentDir()}`,
+  });
+  attempt.mockImplementation(async (params) => {
+    params.onUserMessagePersisted?.({ role: "user", content: params.prompt } as never);
+    return emptyAttempt({
+      messagesSnapshot: [
+        userMessage("finish the migration"),
+        ...settledTool(),
+        supersededAssistant,
+      ],
+      toolMetas: succeeded("write"),
+      lastAssistant: supersededAssistant,
+      currentAttemptAssistant: supersededAssistant,
+      itemLifecycle: completedItem,
+      replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+      currentAttemptReplayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+    });
+  });
+  buildPayloads.mockReturnValue([{ text: "OpenClaw couldn't finish this reply.", isError: true }]);
+
+  const result = await run({ prompt: "finish the migration" });
+  expect(attempt).toHaveBeenCalledTimes(3);
+  expect(acquire).toHaveBeenCalledTimes(3);
+  expect(result.meta.stopReason).toBe("error");
+});
+
+it("continues on a refreshed runtime when a plugin reload retired the inventory before the next request", async () => {
+  const firstLease = await acquireRuntime();
+  const secondLease = await acquireRuntime();
+  acquire.mockClear();
+  acquire.mockResolvedValueOnce(firstLease).mockResolvedValueOnce(secondLease);
+  const refresh = supersededBeforeRequest(new InventoryRetiredError());
+  expect(refresh).toBeDefined();
+  attempt.mockImplementationOnce(async () => {
+    throw refresh ?? new Error("a retired inventory should continue on a refreshed runtime");
+  });
+  attempt.mockImplementationOnce(async () =>
+    makeAttemptResult({
+      assistantTexts: ["Answered on the new plugin generation."],
+      lastAssistant: assistant("Answered on the new plugin generation."),
+    }),
+  );
+  buildPayloads.mockImplementation(textPayloads);
+
+  const result = await run({ prompt: "say hello" });
+  expect(result.meta.error).toBeUndefined();
+  expect(result.payloads).toEqual([{ text: "Answered on the new plugin generation." }]);
+  expect(attempt).toHaveBeenCalledTimes(2);
+  expect(acquire).toHaveBeenCalledTimes(2);
+});
+
+it("stops the turn on a genuine cancellation before the request instead of refreshing", async () => {
+  const lease = await acquireRuntime();
+  acquire.mockClear();
+  acquire.mockResolvedValue(lease);
+  const cancellation = new DOMException("This operation was aborted", "AbortError");
+  expect(supersededBeforeRequest(cancellation)).toBeUndefined();
+  attempt.mockImplementationOnce(async () => {
+    throw cancellation;
+  });
+
+  await expect(run({ prompt: "say hello" })).rejects.toBe(cancellation);
+  expect(attempt).toHaveBeenCalledTimes(1);
+  expect(acquire).toHaveBeenCalledTimes(1);
 });

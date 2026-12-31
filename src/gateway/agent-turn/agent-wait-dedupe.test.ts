@@ -30,6 +30,7 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { ensureUserProfilesSchema } from "../../state/user-profiles-schema.js";
+import { restoreMocksAndTimers } from "../../test-utils/mock-cleanup.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { agentWaitHandler } from "../server-methods/agent.js";
 import { prepareChatAdmission } from "../server-methods/chat-send-admission.test-support.js";
@@ -225,10 +226,7 @@ function nextWaitStarted() {
   return started.promise;
 }
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.useRealTimers();
-});
+afterEach(restoreMocksAndTimers);
 
 function queueFixture(runId: string) {
   const identity = {
@@ -507,7 +505,6 @@ it("expires terminal observations from their latest write without extending unre
   completeRun(dedupe, "cache-original");
   vi.setSystemTime(1_000_100);
   completeRun(dedupe, "cache-refreshed");
-  // Wall-clock correction can insert an earlier expiry after newer records.
   vi.setSystemTime(999_900);
   completeRun(dedupe, "cache-clock-correction");
 
@@ -721,7 +718,6 @@ it("retires only its scope's observer without ending the shared run", async () =
     await expect(second.wait).resolves.toMatchObject({ status: "ok", endedAt: 200 });
     await expect(job()).resolves.toMatchObject({ status: "ok", endedAt: 200 });
   } finally {
-    // The old owner has no shutdown observer: release it without waiting ten minutes.
     if (!first.settled.mock.calls.length || !second.settled.mock.calls.length) {
       complete();
     }
@@ -743,7 +739,6 @@ it.each([
     const timedOut = wait(timeoutMs, activeKind);
     await started;
     if (reset) {
-      // Native worker shutdown joins its exit through setImmediate.
       vi.useRealTimers();
       await drainGlobalSingletonLifecycleState("restart");
     } else {

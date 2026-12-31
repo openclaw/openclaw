@@ -99,7 +99,13 @@ it("leaves concurrent whatsapp decisions to the Gateway and retires both termina
   const winner = createDeferred<ApprovalResolveResult>();
   const cleanup = createDeferred();
   const cleanupStarted = createDeferred();
-  const resolver = resolveGateway.mockReset().mockReturnValue(winner.promise);
+  const resolversStarted = createDeferred();
+  const resolver = resolveGateway.mockReset().mockImplementation(() => {
+    if (resolveGateway.mock.calls.length === 2) {
+      resolversStarted.resolve();
+    }
+    return winner.promise;
+  });
   const clearTarget = vi.fn(() => {
     if (clearTarget.mock.calls.length === 2) {
       cleanupStarted.resolve();
@@ -110,7 +116,7 @@ it("leaves concurrent whatsapp decisions to the Gateway and retires both termina
   const settle = (decision: "allow-once" | "deny") =>
     settlement("whatsapp", { clearTarget, onResolved }, decision);
   const attempts = [settle("allow-once"), settle("deny")];
-  await Promise.resolve();
+  await resolversStarted.promise;
   expect(resolver).toHaveBeenCalledTimes(2);
   expect(clearTarget).not.toHaveBeenCalled();
   winner.resolve(result);
@@ -411,34 +417,61 @@ it("publishes memory immediately and joins persistent registration and deletion"
   expect(deleted).toHaveBeenCalledOnce();
 });
 
-it.each(["register", "delete"] as const)(
-  "retains its memory fallback and disables persistence after %s fails",
-  async (operation) => {
-    const failure = new Error("storage unavailable");
-    const persistence = {
-      register: vi.fn(async () => {}),
-      lookup: vi.fn(async () => undefined),
-      delete: vi.fn(async () => true),
-    };
-    const report = vi.fn();
-    const store = reaction.createApprovalReactionTargetStore<{ approvalId: string }>({
+function createPersistence() {
+  type Persisted = { version: 1; target: { approvalId: string } };
+  const saved = new Map<string, Persisted>();
+  return {
+    register: vi.fn(async (key: string, value: Persisted) => {
+      saved.set(key, value);
+    }),
+    lookup: vi.fn(async (key: string) => saved.get(key)),
+    delete: vi.fn(async (key: string) => saved.delete(key)),
+  };
+}
+
+it("keeps a pending approval when cleanup fails during the same outage", async () => {
+  const persistence = createPersistence();
+  const report = vi.fn();
+  const store = reaction.createApprovalReactionTargetStore<{ approvalId: string }>({
+    ...storeOptions,
+    maxEntries: 1,
+    namespace: "test.failure",
+    openStore: () => persistence,
+    logPersistentError: report,
+  });
+  await store.register("old", { approvalId: "approval-1" });
+  const failure = new Error("storage unavailable");
+  persistence.register.mockRejectedValueOnce(failure);
+  persistence.delete.mockRejectedValueOnce(failure);
+  await store.register("pending", { approvalId: "approval-2" });
+  await store.delete("old");
+  expect(report).toHaveBeenCalledExactlyOnceWith(failure);
+  expect(await store.lookup("pending")).toEqual({ approvalId: "approval-2" });
+  expect(await store.lookup("old")).toBeNull();
+
+  expect(await store.lookup("missing")).toBeNull();
+  persistence.lookup.mockRejectedValueOnce(failure);
+  expect(await store.lookup("later")).toBeNull();
+  expect(report).toHaveBeenCalledTimes(2);
+  await store.delete("old");
+  expect(await persistence.lookup("old")).toBeUndefined();
+});
+
+it("persists the first approval after a plugin reload through the replacement store", async () => {
+  let current = createPersistence();
+  const open = () =>
+    reaction.createApprovalReactionTargetStore<{ approvalId: string }>({
       ...storeOptions,
-      namespace: "test.failure",
-      openStore: () => persistence,
-      logPersistentError: report,
+      namespace: "test.reload",
+      openStore: () => current,
     });
-    const target = { approvalId: "approval-1" };
-    await store.register("message-1", target);
-    persistence[operation].mockRejectedValueOnce(failure);
-    await expect(
-      operation === "register" ? store.register("message-1", target) : store.delete("message-1"),
-    ).resolves.toBeUndefined();
-    expect(report).toHaveBeenCalledWith(failure);
-    expect(await store.lookup("message-1")).toEqual(operation === "register" ? target : null);
-    expect(await store.lookup("missing")).toBeNull();
-    expect(persistence.lookup).not.toHaveBeenCalled();
-  },
-);
+  const store = open();
+  await store.register("before", { approvalId: "approval-1" });
+  current.register.mockRejectedValue(new Error("Plugin runtime is no longer active"));
+  current = createPersistence();
+  await store.register("after", { approvalId: "approval-2" });
+  expect(await open().lookup("after")).toEqual({ approvalId: "approval-2" });
+});
 
 it("uses the current system clock when no clock is injected", async () => {
   vi.useFakeTimers({ now: 1_000 });

@@ -89,3 +89,39 @@ it.each([{ binds: ["/g:/g:ro"] }, { binds: undefined }])(
     expect(resolved).toMatchObject({ binds: browser.binds, network: "openclaw-sandbox-browser" });
   },
 );
+
+it.each([
+  "slirp4netns:allow_host_loopback=true",
+  "pasta:--map-host-loopback=10.0.2.2",
+  "pasta:--map-gw",
+  "pasta:-T,8080",
+])("keeps stored Podman host-access config valid without granting consent: %s", (network) => {
+  const docker = { network };
+  for (const [defaults, agent] of [
+    [{ mode: "off", backend: "podman", docker }, undefined],
+    [{ mode: "all", backend: "podman", docker }, { docker: { network: "none" } }],
+    [{ backend: "podman" }, { docker }],
+    [{ docker }, { backend: "podman" }],
+  ]) {
+    const result = validateSandbox(defaults, agent);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.config.agents?.defaults?.sandbox?.dangerous_network_mode).toBeUndefined();
+      expect(result.config.agents?.entries?.main?.sandbox?.dangerous_network_mode).toBeUndefined();
+    }
+  }
+});
+
+it("keeps Podman consent typed and respects shared-scope inheritance", () => {
+  expect(validateSandbox({ dangerous_network_mode: "true" }).ok).toBe(false);
+  expect(
+    resolveSandbox({ dangerous_network_mode: true }, { dangerous_network_mode: false })
+      .dangerous_network_mode,
+  ).toBe(false);
+  expect(
+    resolveSandbox(
+      { scope: "shared", dangerous_network_mode: true },
+      { dangerous_network_mode: false },
+    ).dangerous_network_mode,
+  ).toBe(true);
+});

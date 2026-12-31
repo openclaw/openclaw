@@ -23,8 +23,6 @@ import type { AcceptedCompactionSuccessor } from "./compaction-successor.js";
 const { compactEmbeddedAgentSession: compact } = await loadCompactHooksHarness({
   durableSession: true,
 });
-// The harness resets modules. Load every real owner afterward so the manager
-// and queued compaction share the same private write context and database lifetime.
 const [
   { incrementCompactionCount },
   {
@@ -62,7 +60,6 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
     restoreTranscriptBridge?.();
     restoreTranscriptBridge = undefined;
-    // Native work can outlive cached handles; join it before removing the fixture root.
     await closeOpenClawAgentDatabasesAsync();
     closeOpenClawAgentDatabasesForTest();
     cleanup();
@@ -74,7 +71,7 @@ const sessionId = "predecessor";
 const sessionKey = "agent:main:queued-successor";
 const owner = { sessionId, lifecycleRevision: "lifecycle", activeWriterRunId: "writer" };
 const successor = { ...owner, sessionId: "successor", previousSessionId: sessionId };
-const hostCommit = { entry: successor, tokensAfter: 40, compactionKind: "context-engine" };
+const hostCommit = { entry: successor, tokensAfter: 40 };
 const unchangedMaintenance = () => ({ changed: false, bytesFreed: 0, rewrittenEntries: 0 });
 const maintain = vi.fn<NonNullable<ContextEngine["maintain"]>>(async () => unchangedMaintenance());
 const target = () => ({
@@ -143,7 +140,6 @@ const backendCompactParams = (abortSignal?: AbortSignal) => ({
 });
 
 function createBackendAppend(firstKeptEntryId: string) {
-  // Open exactly the portable target the backend receives; the test supplies no fence.
   const manager = PersistentSessionManager.open(target(), workspaceDir);
   return () => {
     try {
@@ -303,7 +299,6 @@ it.each([
     });
     const pluginRegistry = requireActivePluginRegistry();
     const previousAcquire = acquireAgentRunPreparedModelRuntimeMock.getMockImplementation()!;
-    // Prepared generations own registry lookup; an omitted registry deliberately means empty.
     acquireAgentRunPreparedModelRuntimeMock.mockImplementation(async (input) => {
       const lease = await previousAcquire(input);
       return { ...lease, snapshot: { ...lease.snapshot, pluginRegistry } };
@@ -346,7 +341,6 @@ it.each([
         model: "gpt-5.6-luna",
         authProfileId: "openai:test",
         authProfileIdSource: "user",
-        // A stale caller cannot add or remove the durable native owner.
         sessionEntry: { ...entry, pluginOwnerId: nativePinned ? "stale-owner" : undefined },
         agentHarnessId: nativePinned ? "openclaw" : manualTarget.agentHarnessId,
         modelSelectionLocked: true,
@@ -476,8 +470,6 @@ it.each([
   expect(loadSessionEntry(target())).toMatchObject(owner);
   expectPostCompactionCalls();
 
-  // The ordinary caller counter can retain completion, but cannot attach an
-  // unaccepted successor's context snapshot to the predecessor's identity.
   const count =
     result.ok && result.compacted
       ? await incrementCompactionCount({
@@ -590,8 +582,6 @@ it("rejects an inherited backend continuation after the queued owner closes", as
   let continuation: Promise<BackendAppendOutcome> | undefined;
   contextEngineCompactMock.mockImplementationOnce(async () => {
     const append = createBackendAppend(entryId);
-    // Create the continuation inside the backend so it inherits the actual
-    // queued context, rather than injecting a private fence from this test.
     continuation = (async () => {
       await release.promise;
       return append();
@@ -640,8 +630,6 @@ it("fences a synchronous timeout-listener append while the caller remains active
     const signal = expectDefined(backendParams.abortSignal, "composed backend signal");
     backendSignal = signal;
     const append = createBackendAppend(entryId);
-    // Timer dispatch owns a different async context. Retain the backend's
-    // actual context without constructing any OpenClaw authority in the fixture.
     const onAbort = AsyncLocalStorage.bind(() => {
       observed.resolve({ callerAborted: caller.signal.aborted, queuedSettled, outcome: append() });
     });
@@ -659,8 +647,6 @@ it("fences a synchronous timeout-listener append while the caller remains active
   });
   const entryBefore = structuredClone(latestEntry());
   expect(entryBefore).toBeDefined();
-  // Override the existing mocked function, not the shared harness or module
-  // epoch. The real helper owns composition, timer abortion, and the race.
   boundedCompact.mockImplementation((ownedCompactor, params, _timeoutMs, signal) =>
     realSafetyTimeout.compactContextEngineWithSafetyTimeout(ownedCompactor, params, 1, signal),
   );
@@ -770,8 +756,6 @@ it.each([
       return unchangedMaintenance();
     });
 
-    // The caller can validate its logical session without knowing the queued
-    // operation's exact writer; that fence belongs to the queued owner.
     await compact(
       { ...compactParams(), sessionEntry: capturedEntry },
       {
@@ -817,7 +801,6 @@ it("preserves a committed maintenance rewrite after cancellation", async () => {
   expect(maybeCompactAgentHarnessSessionMock).not.toHaveBeenCalled();
 });
 
-// A session Stop of a manual compaction: the user's choice, not a failure, and never after commit.
 const stopCompactionTurn = () => getSessionControllerOperation(sessionKey)?.abortByUser();
 const stopped = { ok: true, compacted: false, reason: "Stopped before compaction finished." };
 
@@ -826,7 +809,6 @@ it("keeps a stock compaction compacted when Stop arrives after its transcript co
     readCompactionAccountingRecorder(runtimeContext)?.recordCompaction?.({
       tokensBefore: 120,
       tokensAfter: 40,
-      compactionKind: "context-engine",
     });
     return completed(sessionId);
   });
@@ -862,7 +844,6 @@ it("reports a manual compaction stopped during preparation as stopped, not an er
   expect(contextEngineCompactMock).not.toHaveBeenCalled();
 });
 
-// Compaction inside a run keeps its failure result exactly as before; only a manual one reads stopped.
 it.each([
   ["manual", true],
   ["overflow", false],

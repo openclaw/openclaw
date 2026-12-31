@@ -42,7 +42,6 @@ export function createModelProviderMutationPresentation(deps: {
       field: ModelDefaultsSaveField;
       retired: Promise<void>;
     } | null>(null);
-    // An acknowledged defaults write turns the discovery its publication starts into background work.
     const [defaultsSaved, setDefaultsSaved] = createSignal(false);
     return {
       owner,
@@ -69,7 +68,6 @@ export function createModelProviderMutationPresentation(deps: {
   ) {
     if (isCurrent(view, retired)) {
       if (kind === "apiKey") {
-        // Credential verification determines the accepted auth facts.
         affects(authStatus);
       } else {
         affects(configObject);
@@ -77,7 +75,6 @@ export function createModelProviderMutationPresentation(deps: {
     }
     yield Promise.race([pending, retired]);
     if (isCurrent(view, retired)) {
-      // The existing mutation already reconciles the owner's snapshot.
       yield refresh(kind === "apiKey" ? authStatus : configObject);
     }
   });
@@ -96,7 +93,6 @@ export function createModelProviderMutationPresentation(deps: {
     }
     yield Promise.race([completion, retired]);
     if (isCurrent(view, retired)) {
-      // The logout owner already refreshed the accepted authentication facts.
       yield refresh(authStatus);
     }
   });
@@ -105,7 +101,6 @@ export function createModelProviderMutationPresentation(deps: {
     async logoutStarted(receipt: { cardId: string; completion: Promise<void> }) {
       const view = presentation();
       const retired = lifetime.promise;
-      // Let confirmation teardown and owner publication settle before joining.
       await new Promise<void>((resolve) => {
         onSettled(resolve);
       });
@@ -136,12 +131,10 @@ export function createModelProviderMutationPresentation(deps: {
       try {
         const pending = operation(() => {
           if (defaultsSave && isCurrent(view, retired)) {
-            // Publish the initiating field with admission, before the owner's busy frame.
             view.setDefaultsSaving(defaultsSave);
             view.setDefaultsSaved(false);
           }
         });
-        // Let owner publication and any just-opened modal settle before joining.
         await new Promise<void>((resolve) => {
           onSettled(resolve);
         });

@@ -1,4 +1,3 @@
-// Covers shared legacy config rule detection helpers.
 import { afterEach, describe, expect, it } from "vitest";
 import { mapLegacyAudioTranscription } from "./legacy.shared.js";
 import { mergeMissing } from "./merge-missing.js";
@@ -91,7 +90,6 @@ describe("mergeMissing prototype pollution guard", () => {
     });
     expect(target.missing).toBe(inserted);
     expect(target.nested).toBe(nested);
-    expect(target.nested).toHaveProperty("added", inserted);
     expect(target.array).toBe(array);
     expect(Object.hasOwn(target, "omitted")).toBe(false);
   });

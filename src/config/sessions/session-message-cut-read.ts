@@ -14,10 +14,10 @@ import { isDegradedCompactionEvent } from "./session-message-cut-plan.js";
 import { projectTranscriptPayloadNavigationSql } from "./session-model-context-projection.js";
 import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
 import { transcriptEventJsonSql, transcriptEventNavigationSql } from "./transcript-payload.js";
+import { relinkSelectedTranscriptEntry } from "./transcript-tree.js";
 
 export const SESSION_MESSAGE_CUT_MAX_BYTES = 8 * 1024 * 1024;
 
-/** Keep message bodies out of the tree planner and hydrate only the row being copied. */
 export function readSessionMessageCut(
   database: OpenClawAgentDatabase,
   sessionId: string,
@@ -69,12 +69,6 @@ export function readSessionMessageCut(
         );
       }
       let event: TranscriptEvent = JSON.parse(row.event_json);
-      // The header's lineage and the selected user's editor content are part of
-      // the result. Compaction payloads are not: fork planning copies only the
-      // selected prefix, so hydrating every compaction in the transcript would
-      // charge unrelated summaries to the navigation budget and retain them in
-      // the worker heap. The prefix's degradation is checked separately, one
-      // compaction at a time, through hasDegradedCompaction below.
       if (isRecord(event) && (event.type === "session" || event.id === entryId)) {
         bytes += row.payload_bytes;
         if (bytes > SESSION_MESSAGE_CUT_MAX_BYTES) {
@@ -92,7 +86,6 @@ export function readSessionMessageCut(
     }
     return {
       events,
-      // Only inspect compactions in the selected prefix using the budgeted payload reader.
       hasDegradedCompaction(prefix: readonly TranscriptEvent[]): boolean {
         for (const event of prefix) {
           if (isRecord(event) && event.type === "compaction") {
@@ -109,7 +102,6 @@ export function readSessionMessageCut(
       *hydrate(selected: readonly TranscriptEvent[]) {
         for (const event of selected) {
           const originalSeq = sequences.get(event);
-          // Fork planning may repair a copied node's parent through a leaf control.
           const seq =
             originalSeq ??
             (isRecord(event) && typeof event.id === "string"
@@ -119,8 +111,11 @@ export function readSessionMessageCut(
             yield event;
           } else {
             const original = read(seq);
-            yield originalSeq === undefined && isRecord(original) && isRecord(event)
-              ? { ...original, parentId: event.parentId }
+            yield originalSeq === undefined &&
+            isRecord(original) &&
+            isRecord(event) &&
+            (event.parentId === null || typeof event.parentId === "string")
+              ? relinkSelectedTranscriptEntry(original, event.parentId)
               : original;
           }
         }

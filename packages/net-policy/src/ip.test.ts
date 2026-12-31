@@ -85,7 +85,6 @@ it.each([
   }
 });
 
-// The first 48 bits identify RFC8215; every one-bit suffix neighbor stays inside.
 it.each(
   [
     ...Array.from({ length: 129 }, (_, index) => {
@@ -203,7 +202,6 @@ it("opt-in unique-local exemption does NOT bleed into other special-use IPv6 ran
     "::1",
     "ff02::1",
     "fec0::1",
-    // ipaddr.js 2.5 names these ranges ahead of `reserved`; default-deny keeps them blocked.
     "2001:3::1",
     "2001:4:112::1",
     "2001:10::1",

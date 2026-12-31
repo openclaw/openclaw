@@ -29,7 +29,6 @@ export function resolveAuthProfilePortability(credential: AuthProfileCredential)
   return { portable: true, reason: "portable-static-credential" };
 }
 
-/** Builds an agent-copy store containing only portable credentials and their order. */
 export function buildPortableAuthProfileStoreForAgentCopy(store: AuthProfileStore): {
   store: AuthProfileStore;
   copiedProfileIds: string[];

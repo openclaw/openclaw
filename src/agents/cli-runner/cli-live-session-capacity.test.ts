@@ -4,6 +4,11 @@ import type { AgentTurnParams } from "../../auto-reply/reply/agent-runner-execut
 import type { CliBackendLiveSessionHandle } from "../../plugins/cli-backend.types.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
+import { FailoverError } from "../failover-error.js";
+import { markFallbackCandidateSkipped } from "../fallback-skip-cache.js";
+import { runWithModelFallback } from "../model-fallback-runner.js";
+import { MODEL_FALLBACK_SKIPPED_CODE } from "../model-fallback.types.js";
+import * as sessionSuspension from "../session-suspension.js";
 import {
   createCliLiveSessionCapability,
   ensureCliLiveSessionMemory,
@@ -35,7 +40,6 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-/** Registers one more busy warm process for a new conversation; returns the refusal, if any. */
 function registerBusyLiveSession(sessionId: string): unknown {
   const context = buildPreparedCliRunContext({ provider: "claude-cli", sessionId });
   const capability = createCliLiveSessionCapability({
@@ -82,8 +86,11 @@ async function settleWithSavedLogin(error: unknown): Promise<string[]> {
   return authProfiles.markAuthProfileFailure.mock.calls.map(([params]) => params.reason);
 }
 
-/** The reply runner's failure owner: the chat message and the card's failure notice. */
-async function presentFailure(error: unknown, controlUi: boolean) {
+async function presentFailure(
+  error: unknown,
+  controlUi: boolean,
+  exec?: { stall?: boolean; started?: boolean; firstRefusedAtMs?: number },
+) {
   let notice: unknown;
   const result = await handleAgentExecutionError({
     turn: {
@@ -92,7 +99,9 @@ async function presentFailure(error: unknown, controlUi: boolean) {
       followupRun: {
         run: {
           sessionId: "session",
+          inputProvenance: exec && { kind: "internal_system", sourceTool: "exec" },
           internalEventExecution: {
+            execCompletion: exec && !exec.stall ? true : undefined,
             onTerminalEvent: (event: { data: Record<string, unknown> }) => {
               notice = event.data.errorNotice;
             },
@@ -101,6 +110,7 @@ async function presentFailure(error: unknown, controlUi: boolean) {
       },
     } as unknown as AgentTurnParams,
     error,
+    toolExecutionStarted: false,
     runtimeConfig: {},
     runId: "run",
     state: {
@@ -109,11 +119,16 @@ async function presentFailure(error: unknown, controlUi: boolean) {
       turnStartedAtMs: Date.now(),
     } as never,
     liveModelSwitchRetries: 0,
+    threadBusyRetry: { attempts: 0, firstRefusedAtMs: exec?.firstRefusedAtMs },
+    nativeWorkStarted: exec?.started ?? false,
     shouldSurfaceToControlUi: controlUi,
     timing: { logIfSlow: () => {} } as never,
     resolveVisibleReplyDelivery: async () => false,
     modelPatch: { fail: async () => {} },
   });
+  if (result.kind === "retry") {
+    return { retry: true, notice, message: undefined };
+  }
   return { message: result.kind === "final" ? result.payload.text : undefined, notice };
 }
 
@@ -134,11 +149,118 @@ describe("a local CLI live-session refusal versus a provider rate limit", () => 
     }
   });
 
-  it("explains the host's session limit instead of blaming the provider", async () => {
+  function refuseAtCapacity() {
     for (let index = 0; index < 16; index += 1) {
       expect(registerBusyLiveSession(`busy-${index}`)).toBeUndefined();
     }
-    const refusal = registerBusyLiveSession("over-limit");
+    return registerBusyLiveSession("over-limit");
+  }
+
+  it("retries only unstarted exec completions and explains when the host stays full", async ({
+    onTestFinished,
+  }) => {
+    const refusal = refuseAtCapacity();
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const waiting = presentFailure(refusal, true, {});
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(await waiting).toEqual({ retry: true, notice: undefined });
+    expect(await presentFailure(refusal, true, { stall: true })).toMatchObject({
+      notice: LIVE_SESSION_LIMIT_COPY,
+    });
+    expect(await presentFailure(refusal, true, { started: true })).toMatchObject({
+      notice: LIVE_SESSION_LIMIT_COPY,
+    });
+    expect(
+      await presentFailure(refusal, true, { firstRefusedAtMs: Date.now() - 10 * 60_000 }),
+    ).toMatchObject({ notice: expect.stringContaining("check the process result") });
+  });
+
+  it("keeps waiting for a slot when the fallback model is skipped for a recent sign-in failure", async ({
+    onTestFinished,
+  }) => {
+    const refusal = refuseAtCapacity();
+    const sessionId = "skipped-fallback";
+    markFallbackCandidateSkipped({
+      sessionId,
+      provider: "backup-provider",
+      model: "backup",
+      reason: "auth",
+      ttlMs: 60_000,
+    });
+    const run = vi.fn(async () => {
+      throw refusal;
+    });
+    const summary = await runWithModelFallback({
+      cfg: {},
+      provider: "claude-cli",
+      model: "sonnet",
+      fallbacksOverride: ["backup-provider/backup"],
+      manifestPlugins: [],
+      sessionId,
+      skipAuthProfileRuntime: true,
+      run,
+    }).catch((error: unknown) => error);
+    expect(run).toHaveBeenCalledOnce();
+    expect(summary).toMatchObject({ code: MODEL_FALLBACK_SKIPPED_CODE });
+
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const waiting = presentFailure(summary, true, {});
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(await waiting).toEqual({ retry: true, notice: undefined });
+    expect(await presentFailure(summary, true, { started: true })).not.toHaveProperty("retry");
+    expect(await presentFailure(summary, true, { stall: true })).not.toHaveProperty("retry");
+  });
+
+  it.each([
+    { backup: "skipped", retryable: true, suspended: 0, handedOver: 1 },
+    { backup: "skipped", retryable: false, suspended: 1, handedOver: 0 },
+    { backup: "over quota", retryable: true, suspended: 1, handedOver: 0 },
+  ])(
+    "suspends $suspended times with the backup $backup and retryable=$retryable",
+    async ({ backup, retryable, suspended, handedOver }) => {
+      const refusal = refuseAtCapacity();
+      using suspend = vi.spyOn(sessionSuspension, "suspendSession").mockResolvedValue(undefined);
+      const sessionId = `suspension-${backup}-${retryable}`;
+      if (backup === "skipped") {
+        markFallbackCandidateSkipped({
+          sessionId,
+          provider: "backup-provider",
+          model: "backup",
+          reason: "auth",
+          ttlMs: 60_000,
+        });
+      }
+      const onCliSlotSuspension = vi.fn();
+      await expect(
+        runWithModelFallback({
+          cfg: {},
+          provider: "claude-cli",
+          model: "sonnet",
+          fallbacksOverride: ["backup-provider/backup"],
+          manifestPlugins: [],
+          sessionId,
+          skipAuthProfileRuntime: true,
+          onCliSlotSuspension: retryable ? onCliSlotSuspension : undefined,
+          run: async (provider, model) => {
+            throw provider === "claude-cli"
+              ? refusal
+              : new FailoverError("Quota exhausted", { reason: "rate_limit", provider, model });
+          },
+        }),
+      ).rejects.toThrow("All models failed");
+      expect(suspend).toHaveBeenCalledTimes(suspended);
+      expect(onCliSlotSuspension).toHaveBeenCalledTimes(handedOver);
+    },
+  );
+
+  it("explains the host's session limit instead of blaming the provider", async () => {
+    const refusal = refuseAtCapacity();
 
     expect(refusal).toMatchObject({ reason: "overloaded", status: undefined });
     expect(await settleWithSavedLogin(refusal)).toEqual([]);

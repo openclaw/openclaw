@@ -3,7 +3,6 @@ import { asObjectRecord } from "openclaw/plugin-sdk/runtime-doctor-migrations";
 
 const RETIRED_QMD_CONFIG_PATH = ["plugins", "entries", "active-memory", "config", "qmd"];
 
-/** Retired Active Memory QMD override detected before strict manifest validation. */
 export const legacyConfigRules = [
   {
     path: RETIRED_QMD_CONFIG_PATH,
@@ -12,7 +11,6 @@ export const legacyConfigRules = [
   },
 ];
 
-/** Removes the retired plugin-owned QMD override. */
 export function normalizeCompatibilityConfig({ cfg }: { cfg: OpenClawConfig }): {
   config: OpenClawConfig;
   changes: string[];

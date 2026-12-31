@@ -416,8 +416,6 @@ describe("runDoctorLintCli", () => {
       ],
     });
     expect(payload.findings[0].message).toContain("Codex plugin is disabled by config");
-    // Explicit plugins.entries.codex.enabled=false blocks auto-repair, so the
-    // hint names the manual action instead of promising doctor --fix.
     expect(payload.findings[0].fixHint).toContain("Enable plugins.entries.codex");
   });
 
@@ -507,7 +505,6 @@ describe("runDoctorLintCli", () => {
         }),
       ).resolves.toBe(0);
       const report = outputReport();
-      // The semantic index needs llama.cpp, but plugin-owned checks never gate an update.
       expect(report).toMatchObject({ ok: true, findings: [] });
       expect(inspectOptionalDiagnostic).toHaveBeenCalledTimes(includeOptionalInspections ? 1 : 0);
       const inspectionWarnings = (report.warnings ?? []).filter(

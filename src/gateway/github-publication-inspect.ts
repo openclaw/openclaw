@@ -2,6 +2,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { containsAsciiControlCharacter } from "@openclaw/normalization-core/string-normalization";
 import {
   GITHUB_PULL_REQUEST_LOGIN_PATTERN,
+  type GitHubPublicationPublisher,
   type SessionGitHubActionParams,
   type SessionGitHubPullRequestInspectResult,
 } from "../../packages/gateway-protocol/src/schema/session-github-publication.js";
@@ -9,12 +10,20 @@ import {
   resolveConfiguredGitHubHost,
   resolveConfiguredGitHubApiBaseUrl,
 } from "../agents/github-host.js";
+import type { PreparedGitHubPublicationIdentity } from "../agents/github-tool-identity.js";
 import { getGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
+import type { SessionGitHubPullRequestBinding } from "../config/sessions/types.js";
 import { normalizeAgentId } from "../routing/session-key.js";
+import type { GitHubPublicationRow } from "../state/github-publication-read.types.js";
 import { decodeGitHubPublicationRequester } from "../state/github-publication-requester.js";
 import { readGitHubPublicationSessionLifecycleInWorker } from "../state/github-publication-session-lifecycles.js";
+import { readResidentUserProfileAliases } from "../state/user-profile-list.js";
+import { writeBinding } from "./github-pr-workspace-integration.js";
 import {
   currentGitHubPublicationConfig,
+  assertExpectedSharedGitHubPublisher,
+  readGitHubPublicationWorktreeOwner,
+  prepareGitHubPublicationRepositoryIdentity,
   matchesCurrentGitHubPublicationIdentity,
   prepareCurrentGitHubPublicationIdentity,
   prepareGitHubPublicationSession,
@@ -22,14 +31,24 @@ import {
 import { findGitHubPullRequestContributor } from "./github-publication-contributors.js";
 import { captureOwnGitHubPullRequestReader } from "./github-publication-inspect-reader.js";
 import { createGitHubPublicationJsonReader } from "./github-publication-json-read.js";
+import { assertExistingPullRequestWriteAccess } from "./github-publication-pr-preflight.js";
+import {
+  requestGitHubBranchRebase,
+  type GitHubToolRebaseParams,
+} from "./github-publication-rebase.js";
 import { matchesGitHubPublicationIdentityRow } from "./github-publication-receipt.js";
 import {
   captureGitHubPublicationActionAuthority,
-  prepareGitHubPublicationRequesterV2,
-  type GitHubPublicationRequesterPolicyV2,
+  admitGitHubPublicationRequester,
+  type GitHubPublicationRequesterV2,
 } from "./github-publication-requester.js";
 import type { PublicationSessionIdentity } from "./github-publication-session.types.js";
 import { readSharedGitHubPublication } from "./github-publication-shared-read.js";
+import {
+  readGitHubPublicationRequestAsync,
+  readRepositoryGitHubPublicationAsync,
+} from "./github-publication-store-async.js";
+import { parseGitHubRemoteUrl } from "./github-remote.js";
 import { OperatorRefusalError } from "./operator-refusal.js";
 import type { GatewayRequestHandlerOptions } from "./server-methods/types.js";
 
@@ -59,7 +78,7 @@ function isRepositoryName(value: string): boolean {
   );
 }
 
-function parsePullRequestUrl(value: string, host: string) {
+export function parsePullRequestUrl(value: string, host: string) {
   const url = URL.parse(value);
   const match =
     url &&
@@ -135,17 +154,19 @@ function refFacts(
   };
 }
 
-/** Read-only observation. Callers must retain admission and revalidate before using or disclosing it. */
 export async function inspectOwnGitHubPullRequest(params: {
   pullRequestUrl: string;
   session: PublicationSessionIdentity;
-  requester: GitHubPublicationRequesterPolicyV2;
+  requester: GitHubPublicationRequesterV2;
   assertCurrent: () => void;
+  published?: GitHubPublicationRow;
+  namedUpdate?: "workspace" | "checkout";
 }): Promise<{
   result: Inspection;
   details: Awaited<ReturnType<typeof readOwnGitHubPullRequest>>["details"];
   assertCurrent: () => void;
   ownPublication: boolean;
+  identity: Awaited<ReturnType<typeof prepareCurrentGitHubPublicationIdentity>>;
   publishedHeadCommit?: string;
   requirePublicRepositories: boolean;
 }> {
@@ -159,17 +180,22 @@ export async function inspectOwnGitHubPullRequest(params: {
   if (!authority.operatorWrite && actor.kind !== "operator") {
     throw new OperatorRefusalError("channel-unverified", { action: "inspect this PR" });
   }
-  // Updating an imported PR must not create guest author eligibility.
-  const published = await readSharedGitHubPublication(params.session, {
-    status: "published",
-    authorEligibilityOnly: true,
-  });
+  const published =
+    params.namedUpdate === "checkout"
+      ? undefined
+      : (params.published ??
+        (await readSharedGitHubPublication(params.session, {
+          status: "published",
+          authorEligibilityOnly: true,
+        })));
   assertRequester();
   const inspected = await readOwnGitHubPullRequest({
     pullRequestUrl: params.pullRequestUrl,
     agentId: params.session.agentId,
     reader: captureOwnGitHubPullRequestReader(
-      actor.kind === "operator" ? actor.profileId : undefined,
+      actor.kind === "operator" && (!authority.operatorWrite || params.namedUpdate)
+        ? actor.profileId
+        : undefined,
       () => resolveConfiguredGitHubHost(currentGitHubPublicationConfig()),
       published?.pull_request_url && published.identity_account_id !== null
         ? {
@@ -187,9 +213,9 @@ export async function inspectOwnGitHubPullRequest(params: {
     ),
     assertCurrent: assertRequester,
     requireAuthorship: Boolean(params.requester.snapshot.participation),
+    namedUpdate: params.namedUpdate === "workspace" ? params.requester : params.namedUpdate,
     verifyPublication: params.requester.snapshot.participation
       ? async (body, url) => {
-          // The creation marker identifies the original receipt; later updates cannot lend ownership.
           for (const match of body.matchAll(/<!-- openclaw-publication:([a-f0-9-]{36}) -->/gu)) {
             const created = await readSharedGitHubPublication(params.session, {
               requestId: match[1]!,
@@ -221,6 +247,7 @@ export async function inspectOwnGitHubPullRequest(params: {
   });
   return {
     result: inspected.result,
+    identity: inspected.identity,
     details: inspected.details,
     assertCurrent: inspected.assertCurrent,
     ownPublication: inspected.ownPublication,
@@ -231,9 +258,128 @@ export async function inspectOwnGitHubPullRequest(params: {
   };
 }
 
-/** Execution authorizes reuse before observing another request's PR as this request's result. */
+export async function bindNamedGitHubPublication(params: {
+  pullRequestUrl: string;
+  session: PublicationSessionIdentity;
+  requester: GitHubPublicationRequesterV2;
+  identity: PreparedGitHubPublicationIdentity;
+  assertCurrent: () => void;
+}) {
+  using owner = await readGitHubPublicationWorktreeOwner({
+    ...params.session,
+    allowExistingPullRequest: true,
+  });
+  if (owner.loaded.entry.worktree?.githubPullRequest) {
+    return;
+  }
+  const assertCurrent = () => {
+    params.assertCurrent();
+    params.requester.assertCurrent();
+    owner.assertCurrent();
+  };
+  const repository = await prepareGitHubPublicationRepositoryIdentity({
+    worktree: owner.worktree,
+    assertCurrent,
+  });
+  const binding = await prepareNamedGitHubPublication({
+    ...params,
+    assertCurrent,
+    originUrl: repository.originUrl,
+    expectedPublisher: { source: params.identity.source, ...params.identity.account },
+    namedUpdate: "workspace",
+  });
+  await writeBinding({ owner: params.session, storePath: owner.loaded.storePath }, binding);
+}
+
+export async function prepareNamedGitHubPublication(params: {
+  pullRequestUrl: string;
+  session: PublicationSessionIdentity;
+  requester: GitHubPublicationRequesterV2;
+  expectedPublisher?: GitHubPublicationPublisher;
+  originUrl: string;
+  assertCurrent: () => void;
+  namedUpdate: "workspace" | "checkout";
+}): Promise<SessionGitHubPullRequestBinding> {
+  const { assertCurrent } = params;
+  const inspected = await inspectOwnGitHubPullRequest(params);
+  const { result: pr, identity } = inspected;
+  assertExpectedSharedGitHubPublisher(params.expectedPublisher, {
+    source: identity.source,
+    ...identity.account,
+  });
+  await assertExistingPullRequestWriteAccess({
+    pullRequest: pr,
+    identity,
+    assertCurrent,
+    requirePublicRepositories: inspected.requirePublicRepositories,
+  });
+  const head = pr.head!;
+  const origin = parseGitHubRemoteUrl(params.originUrl, pr.host);
+  if (
+    !origin ||
+    ![pr.base.repository, head.repository].some(
+      (name) => name.toLowerCase() === `${origin.owner}/${origin.repo}`.toLowerCase(),
+    )
+  ) {
+    throw new Error("This workspace belongs to another repository; no PR was bound.");
+  }
+  assertCurrent();
+  inspected.assertCurrent();
+  return {
+    url: pr.url,
+    host: pr.host,
+    number: pr.number,
+    base: pr.base,
+    head,
+    origin: inspected.ownPublication ? "session-publication" : "external-pr",
+    preparedHeadCommit: head.commit,
+  };
+}
+
+async function hasOriginalPublication(
+  requester: GitHubPublicationRequesterV2,
+  body: string,
+  url: string,
+  authorId: number,
+  assertCurrent: () => void,
+) {
+  const actor = requester.snapshot.actor;
+  for (const match of body.matchAll(/<!-- openclaw-publication:([a-f0-9-]{36}) -->/gu)) {
+    const created =
+      (await readGitHubPublicationRequestAsync({ requestId: match[1]! })) ??
+      (await readRepositoryGitHubPublicationAsync(match[1]!));
+    assertCurrent();
+    if (
+      created?.status !== "published" ||
+      created.pull_request_url !== url ||
+      created.identity_account_id !== authorId
+    ) {
+      continue;
+    }
+    const original = decodeGitHubPublicationRequester(
+      "requester_authority_json" in created
+        ? created.requester_authority_json
+        : (
+            await readGitHubPublicationSessionLifecycleInWorker({
+              publicationKind: "shared",
+              requestId: created.request_id,
+            })
+          )?.requester_authority_json,
+    );
+    assertCurrent();
+    if (
+      actor.kind === "operator" &&
+      original?.actor.kind === "operator" &&
+      readResidentUserProfileAliases(actor.profileId).has(original.actor.profileId)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export async function assertParticipantPullRequestReuse(
-  requester: GitHubPublicationRequesterPolicyV2 | undefined,
+  requester: GitHubPublicationRequesterV2 | undefined,
   pullRequestUrl: string,
   assertCurrent: () => void,
 ) {
@@ -247,13 +393,13 @@ export async function assertParticipantPullRequestReuse(
   }
 }
 
-/** Read-only consumers retain linked ownership unless the action owner supplies full-write authority. */
 export async function readOwnGitHubPullRequest(params: {
   pullRequestUrl: string;
   agentId: string;
   reader: ReturnType<typeof captureOwnGitHubPullRequestReader>;
   assertCurrent: () => void;
   requireAuthorship?: boolean;
+  namedUpdate?: GitHubPublicationRequesterV2 | "checkout";
   verifyPublication?: (body: string, url: string) => Promise<boolean>;
 }) {
   const { host, accountIds: admittedIds, publication, operatorWrite } = params.reader;
@@ -277,7 +423,6 @@ export async function readOwnGitHubPullRequest(params: {
   let checkedConfig = config;
   const assertIdentityCurrent = () => {
     params.reader.assertCurrent();
-    // Retained readers outlive config/secrets reloads; only an API base change revokes them.
     const currentConfig = currentGitHubPublicationConfig();
     if (
       (identity.host ?? "github.com") !== host ||
@@ -303,7 +448,7 @@ export async function readOwnGitHubPullRequest(params: {
     unavailable,
     requireSuccess: false,
   });
-  const hasAccess = async (repository: string, accountId: number, login: string) => {
+  const hasAccess = async (repository: string, accountId: number, login: string, write = false) => {
     const permission = await read(
       `repos/${repository}/collaborators/${encodeURIComponent(login)}/permission`,
     );
@@ -311,33 +456,37 @@ export async function readOwnGitHubPullRequest(params: {
       isRecord(permission) &&
       isRecord(permission.user) &&
       permission.user.id === accountId &&
-      ["read", "triage", "write", "maintain", "admin"].includes(String(permission.permission))
+      (write
+        ? ["write", "maintain", "admin"]
+        : ["read", "triage", "write", "maintain", "admin"]
+      ).includes(String(permission.permission))
     );
   };
-  const hasAccountAccess = async (repository: string, accountId: number) => {
+  const hasAccountAccess = async (repository: string, accountId: number, write = false) => {
     const user = await read(`user/${accountId}`);
     return (
       isRecord(user) &&
       user.id === accountId &&
       typeof user.login === "string" &&
       isGitHubLogin(user.login) &&
-      (await hasAccess(repository, accountId, user.login))
+      (await hasAccess(repository, accountId, user.login, write))
     );
   };
-  const baseRepository = repositoryFacts(await read(`repos/${target.repository}`));
-  // Shared reader access alone must never disclose a private PR's existence or author.
-  const privateReaders = new Set<number>();
+  const readRequired = (endpoint: string) => read(endpoint, { requireResponse: true });
+  const baseRepository = repositoryFacts(await readRequired(`repos/${target.repository}`));
+  let linkedIds = admittedIds;
   if (baseRepository.private && !operatorWrite) {
+    linkedIds = [];
     for (const accountId of admittedIds) {
       if (await hasAccountAccess(baseRepository.name, accountId)) {
-        privateReaders.add(accountId);
+        linkedIds.push(accountId);
       }
     }
-    if (!privateReaders.size) {
+    if (!linkedIds.length) {
       throw unavailable();
     }
   }
-  const pr = await read(`repos/${baseRepository.name}/pulls/${target.number}`);
+  const pr = await readRequired(`repos/${baseRepository.name}/pulls/${target.number}`);
   const ownPublication =
     publication !== undefined &&
     isRecord(pr) &&
@@ -361,39 +510,7 @@ export async function readOwnGitHubPullRequest(params: {
   ) {
     throw unavailable();
   }
-  const needsContribution = !operatorWrite && !admittedIds.includes(pr.user.id) && !ownPublication;
-  if (needsContribution && params.requireAuthorship) {
-    throw new Error(
-      "This PR is not authored by a GitHub account linked to you or your original shared publication.",
-    );
-  }
-  const contributorAccountId =
-    needsContribution &&
-    pr.user.id === identity.account.accountId &&
-    typeof pr.head.sha === "string" &&
-    commitPattern.test(pr.head.sha)
-      ? await findGitHubPullRequestContributor({
-          read,
-          repository: baseRepository.name,
-          number: target.number,
-          headCommit: pr.head.sha,
-          accountIds: baseRepository.private ? [...privateReaders] : admittedIds,
-        })
-      : undefined;
-  if (
-    baseRepository.private &&
-    !operatorWrite &&
-    !privateReaders.has(pr.user.id) &&
-    !ownPublication &&
-    contributorAccountId === undefined
-  ) {
-    throw unavailable();
-  }
-  if (needsContribution && contributorAccountId === undefined) {
-    throw new Error(
-      "This PR is not authored by a GitHub account linked to you, and no linked account was verified as a contributor to this publisher's PR. Continue in the original publication conversation or ask a full-write maintainer to assist.",
-    );
-  }
+  const author = { id: pr.user.id, login: pr.user.login };
   const base = refFacts(pr.base, baseRepository);
   let headRepository: ReturnType<typeof repositoryFacts> | undefined;
   if (pr.head.repo !== null) {
@@ -401,22 +518,89 @@ export async function readOwnGitHubPullRequest(params: {
     headRepository =
       candidate.id === baseRepository.id
         ? baseRepository
-        : repositoryFacts(await read(`repos/${candidate.name}`));
+        : repositoryFacts(await readRequired(`repos/${candidate.name}`));
     if (
       headRepository.id !== candidate.id ||
       headRepository.name !== candidate.name ||
-      (publicContinuation && headRepository.private) ||
-      (headRepository.private &&
-        !operatorWrite &&
-        headRepository.id !== baseRepository.id &&
-        !(contributorAccountId !== undefined
-          ? await hasAccountAccess(headRepository.name, contributorAccountId)
-          : await hasAccess(headRepository.name, pr.user.id, pr.user.login)))
+      (publicContinuation && headRepository.private)
     ) {
       throw unavailable();
     }
   }
   const head = headRepository ? refFacts(pr.head, headRepository) : null;
+  const owner =
+    isRecord(pr.head.repo) && isRecord(pr.head.repo.owner) ? pr.head.repo.owner : undefined;
+  const maintainerCanModify = pr.maintainer_can_modify === true;
+  const canWriteBranch = async () => {
+    for (const accountId of linkedIds) {
+      if (
+        head &&
+        ((owner?.type === "User" && owner.id === accountId) ||
+          (await hasAccountAccess(head.repository, accountId, true)) ||
+          (maintainerCanModify &&
+            owner?.type === "User" &&
+            head.repositoryId !== base.repositoryId &&
+            (!headRepository?.private || (await hasAccountAccess(head.repository, accountId))) &&
+            (await hasAccountAccess(base.repository, accountId, true))))
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+  let readsPrivateHead: ((repository: string) => Promise<boolean>) | undefined = operatorWrite
+    ? undefined
+    : (repository) => hasAccess(repository, author.id, author.login);
+  const needsContribution =
+    params.namedUpdate === "checkout" ||
+    (params.namedUpdate &&
+      author.id === identity.account.accountId &&
+      !(await hasOriginalPublication(
+        params.namedUpdate,
+        typeof pr.body === "string" ? pr.body : "",
+        pr.html_url,
+        author.id,
+        assertCurrent,
+      )));
+  if (needsContribution || (!operatorWrite && !ownPublication && !linkedIds.includes(author.id))) {
+    if (params.requireAuthorship) {
+      throw new Error(
+        "This PR is not authored by a GitHub account linked to you or your original shared publication.",
+      );
+    }
+    const contributorAccountId =
+      author.id === identity.account.accountId &&
+      linkedIds.length > 0 &&
+      typeof pr.head.sha === "string" &&
+      commitPattern.test(pr.head.sha)
+        ? await findGitHubPullRequestContributor({
+            read,
+            repository: baseRepository.name,
+            number: target.number,
+            headCommit: pr.head.sha,
+            accountIds: linkedIds,
+          })
+        : undefined;
+    if (contributorAccountId !== undefined) {
+      readsPrivateHead = (repository) => hasAccountAccess(repository, contributorAccountId);
+    } else if (needsContribution) {
+      throw new Error("This publisher's PR has no verified publication by your profile.");
+    } else if (await canWriteBranch()) {
+      readsPrivateHead = undefined;
+    } else {
+      throw new Error(
+        "This PR is not authored by a GitHub account linked to you, no linked account was verified as a contributor to this publisher's PR, and no linked account has write access to its branch. Continue in the original publication conversation or ask a full-write maintainer to assist.",
+      );
+    }
+  }
+  if (
+    headRepository?.private &&
+    headRepository.id !== baseRepository.id &&
+    readsPrivateHead &&
+    !(await readsPrivateHead(headRepository.name))
+  ) {
+    throw unavailable();
+  }
   const result: Inspection = {
     url: pr.html_url,
     host,
@@ -429,12 +613,12 @@ export async function readOwnGitHubPullRequest(params: {
   assertCurrent();
   return {
     result,
+    identity,
     ownPublication,
     requirePublicRepositories: publicContinuation,
     assertCurrent,
     assertIdentityCurrent,
     details: pr,
-    // Enterprise credentials must not inherit the public API's default destination.
     credential:
       identity.env.GH_TOKEN && hasReadEndpoint
         ? { token: identity.env.GH_TOKEN, apiBaseUrl, assertCurrent: assertIdentityCurrent }
@@ -442,9 +626,9 @@ export async function readOwnGitHubPullRequest(params: {
   };
 }
 
-export async function performSessionGitHubInspection(
+export async function performSelectedGitHubPullRequestAction(
   options: Omit<GatewayRequestHandlerOptions, "params"> & {
-    params: Extract<SessionGitHubActionParams, { action: "inspect_pr" }>;
+    params: Extract<SessionGitHubActionParams, { action: "inspect_pr" }> | GitHubToolRebaseParams;
   },
 ): Promise<void> {
   const { params } = options;
@@ -465,7 +649,7 @@ export async function performSessionGitHubInspection(
     throw new Error("The GitHub inspection session is unavailable.");
   }
   const session = { agentId: loaded.agentId, sessionKey: loaded.canonicalKey };
-  const admitted = await prepareGitHubPublicationRequesterV2(options, session);
+  const admitted = await admitGitHubPublicationRequester(session, { request: options });
   using _ = { [Symbol.dispose]: admitted.release };
   const inspected = await inspectOwnGitHubPullRequest({
     pullRequestUrl: params.pullRequestUrl,
@@ -476,5 +660,9 @@ export async function performSessionGitHubInspection(
     },
   });
   inspected.assertCurrent();
+  if (params.action === "rebase") {
+    options.respond(true, await requestGitHubBranchRebase(inspected, params.expectedHeadCommit));
+    return;
+  }
   options.respond(true, inspected.result);
 }

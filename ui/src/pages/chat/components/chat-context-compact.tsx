@@ -6,43 +6,42 @@ import type { CompactionStatus } from "../tool-stream-contract.ts";
 registerEnglishCatalog(registerChatComposerEnglish);
 
 export type ContextCompactProps = {
-  /** Absent when this viewer cannot compact the session; the control is hidden. */
   onCompact?: () => void | Promise<unknown>;
-  /** Pane-owned lifecycle, so compactions started elsewhere also read as busy here. */
   compactionStatus?: CompactionStatus | null;
   runActive?: boolean;
   connected: boolean;
-  /** Surface-owned reasons to hold the control, such as an unloaded report. */
   busy?: boolean;
-  /** Usage crossed the warning threshold, so compaction is the suggested action. */
   warning?: boolean;
 };
 
-/**
- * The one Compact control shared by the composer popover and the context panel. It
- * owns its request's busy state; the pane's compaction status covers the rest.
- */
-export function ContextCompactButton(props: ContextCompactProps) {
+export function createContextCompactRequest(onCompact: () => ContextCompactProps["onCompact"]) {
   const [requesting, setRequesting] = createSignal(false);
+  return {
+    available: () => Boolean(onCompact()),
+    requesting,
+    async run() {
+      setRequesting(true);
+      try {
+        await onCompact()?.();
+      } finally {
+        setRequesting(false);
+      }
+    },
+  };
+}
+
+export function ContextCompactButton(
+  props: Omit<ContextCompactProps, "onCompact"> & {
+    request: ReturnType<typeof createContextCompactRequest>;
+  },
+) {
   const compacting = () =>
-    requesting() ||
+    props.request.requesting() ||
     props.compactionStatus?.phase === "active" ||
     props.compactionStatus?.phase === "retrying";
   const disabled = () => !props.connected || props.busy || props.runActive || compacting();
-  // Live operation events must paint while the RPC is pending, not join a held action frame.
-  const compact = async () => {
-    if (disabled()) {
-      return;
-    }
-    setRequesting(true);
-    try {
-      await props.onCompact?.();
-    } finally {
-      setRequesting(false);
-    }
-  };
   return (
-    <Show when={props.onCompact}>
+    <Show when={props.request.available()}>
       <button
         type="button"
         class={["chat-context__compact", { "chat-context__compact--high": props.warning }]}
@@ -53,7 +52,11 @@ export function ContextCompactButton(props: ContextCompactProps) {
             ? "chat.composer.contextUsage.compactAfterRun"
             : "chat.composer.contextUsage.compactDescription",
         )}
-        onClick={() => void compact()}
+        onClick={() => {
+          if (!disabled()) {
+            void props.request.run();
+          }
+        }}
       >
         <Show when={compacting()}>
           <span class="btn__spinner" aria-hidden="true" />

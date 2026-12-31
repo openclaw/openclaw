@@ -18,7 +18,7 @@ function safeProfile(bin: string) {
 function readGeneratedDocBlock(name: string): string {
   const startMarker = `[//]: # "SAFE_BIN_${name}:START"`;
   const endMarker = `[//]: # "SAFE_BIN_${name}:END"`;
-  const docs = fs.readFileSync(path.resolve("docs/tools/exec-approvals-advanced.md"), "utf8");
+  const docs = fs.readFileSync(path.resolve("docs/tools/exec-approvals.md"), "utf8");
   const start = docs.indexOf(startMarker);
   const end = docs.indexOf(endMarker);
   expect(start).toBeGreaterThanOrEqual(0);
@@ -94,6 +94,58 @@ describe("exec safe bin policy", () => {
     const profile = expectDefined(resolveSafeBinProfiles(normalized).wc, "resolved wc");
     expect(profile.allowedBooleanFlags?.size ?? 0).toBe(0);
     expect(validateSafeBinArgv(["-l"], profile)).toBe(false);
+  });
+});
+
+describe("exec safe bin policy optional-value flags", () => {
+  const uniq = () => safeProfile("uniq");
+
+  it.each<[string[], boolean]>([
+    [["--group"], true],
+    [["--group=append"], true],
+    [["--group=prepend"], true],
+    [["--group=separate"], true],
+    [["--group="], true],
+    [["--group=both"], true],
+    [["--group", "sub/../../outside/secret.txt"], false],
+    [["--group", "payload.json5"], false],
+    [["--group", "-"], true],
+    [["--group", "--count", "sub/../../outside/secret.txt"], false],
+    [["--group", "payload.json5", "--group", "sub/../../../../etc/target"], false],
+    [["--group=append", "payload.json5", "--group", "sub/../../outside/secret.txt"], false],
+    [["--grou=append"], true],
+    [["--grou", "sub/../../outside/secret.txt"], false],
+    [["--group=--count"], true],
+    [["--group=--count", "payload.json5"], false],
+    [["--group=$HOME"], false],
+    [["--group=/etc/passwd"], false],
+    [["--group=./x"], false],
+  ])("uniq %j validates as %s", (argv, expected) => {
+    expect(validateSafeBinArgv(argv, uniq())).toBe(expected);
+  });
+
+  it("keeps optional-value flags out of custom config profiles", () => {
+    const customFixtures = {
+      uniq: { allowedOptionalValueFlags: ["--group"], deniedFlags: [] },
+    } as unknown as SafeBinProfileFixtures;
+    const normalized = normalizeSafeBinProfileFixtures(customFixtures);
+    expect("allowedOptionalValueFlags" in expectDefined(normalized.uniq, "normalized uniq")).toBe(
+      false,
+    );
+    const profile = expectDefined(resolveSafeBinProfiles(normalized).uniq, "resolved uniq");
+    expect(profile.allowedOptionalValueFlags?.size ?? 0).toBe(0);
+    expect(validateSafeBinArgv(["--group"], profile)).toBe(false);
+  });
+
+  it("rebuilds optional-value flag semantics when profile metadata is missing", () => {
+    const withoutMetadata = {
+      ...SAFE_BIN_PROFILES.uniq,
+      knownLongFlags: undefined,
+      knownLongFlagsSet: undefined,
+      longFlagPrefixMap: undefined,
+    };
+    expect(validateSafeBinArgv(["--group=append"], withoutMetadata)).toBe(true);
+    expect(validateSafeBinArgv(["--group", "payload.json5"], withoutMetadata)).toBe(false);
   });
 });
 

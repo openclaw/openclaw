@@ -36,9 +36,6 @@ const EXA_SEARCH_TYPES = ["auto", "neural", "fast", "deep", "deep-reasoning", "i
 const EXA_FRESHNESS_VALUES = ["day", "week", "month", "year"] as const;
 const EXA_MAX_SEARCH_COUNT = 100;
 const EXA_ERROR_BODY_LIMIT_BYTES = 8 * 1024;
-// Exa search responses are untrusted external bodies. Cap the success JSON the
-// same way other bundled providers do (16 MiB) so a misbehaving or hostile
-// endpoint cannot stream an unbounded body into memory before we parse it.
 const EXA_SEARCH_JSON_MAX_BYTES = 16 * 1024 * 1024;
 
 type ExaTextContentsOption = boolean | { maxCharacters?: number };
@@ -272,16 +269,14 @@ export async function executeExaWebSearchProviderTool(
       now.setUTCDate(now.getUTCDate() - 1);
     } else if (freshness === "week") {
       now.setUTCDate(now.getUTCDate() - 7);
-    } else if (freshness === "month") {
+    } else {
       const currentDay = now.getUTCDate();
       now.setUTCDate(1);
-      now.setUTCMonth(now.getUTCMonth() - 1);
+      now.setUTCMonth(now.getUTCMonth() - (freshness === "month" ? 1 : 12));
       const lastDayOfTargetMonth = new Date(
         Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 0),
       ).getUTCDate();
       now.setUTCDate(Math.min(currentDay, lastDayOfTargetMonth));
-    } else {
-      now.setUTCFullYear(now.getUTCFullYear() - 1);
     }
     body.startPublishedDate = now.toISOString();
   }

@@ -11,8 +11,8 @@ import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import { testing } from "../agents/cli-backends.test-support.js";
 import * as cliLiveSessions from "../agents/cli-runner/cli-live-session-registry.js";
 import type {
-  CliBackendExecute,
-  CliBackendExecuteContext,
+  CliBackendExecuteV2,
+  CliBackendExecuteContextV2,
   CliBackendPrepareExecutionContext,
 } from "../plugins/cli-backend.types.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
@@ -42,7 +42,6 @@ vi.mock("../agents/cli-runner/execute-plugin-watchdog.js", async (importOriginal
           onOverallTimeout: () => clock.native(() => params.onOverallTimeout()),
         }),
       );
-      // Only synchronous watchdog work uses manual time; the live Gateway stays on native timers.
       return {
         reset: () => clock.run(watchdog.reset),
         noteOutput: () => clock.run(watchdog.noteOutput),
@@ -170,7 +169,10 @@ async function runWatchdogCase(
   const recordAbort = () => {
     abortedAt = clock.now();
   };
-  async function* observeOutput(execute: CliBackendExecute, execution: CliBackendExecuteContext) {
+  async function* observeOutput(
+    execute: CliBackendExecuteV2,
+    execution: CliBackendExecuteContextV2,
+  ) {
     execution.abortSignal?.addEventListener("abort", recordAbort, { once: true });
     try {
       for await (const event of execute(execution)) {
@@ -180,7 +182,6 @@ async function runWatchdogCase(
           clock.jump(60_000);
         }
         yield event;
-        // The consumer has called noteOutput before requesting the next event.
         if (assistant) {
           outputs++;
           const observed = outputChanged;
@@ -231,10 +232,10 @@ async function runWatchdogCase(
             Object.assign({}, backend, {
               prepareExecution: async (context: CliBackendPrepareExecutionContext) => {
                 const prepared = await backend.prepareExecution?.(context);
-                if (!prepared?.execute) {
+                if (!prepared?.executeV2) {
                   throw new Error("Registered CLI backend must provide its execution transport.");
                 }
-                const execute = prepared.execute;
+                const execute = prepared.executeV2;
                 return {
                   ...prepared,
                   env: {
@@ -243,7 +244,7 @@ async function runWatchdogCase(
                     OPENCLAW_TEST_CLI_RECEIPTS: nativeRoot,
                     OPENCLAW_TEST_CLI_RECEIPT_PORT: String(receiptPort),
                   },
-                  execute: (execution: CliBackendExecuteContext) =>
+                  executeV2: (execution: CliBackendExecuteContextV2) =>
                     observeOutput(execute, execution),
                 };
               },
@@ -303,7 +304,6 @@ async function runWatchdogCase(
       } else if (behavior === "ordered") {
         clock.advance(0);
       } else {
-        // This synthetic CLI spawns no children. Stop its published PID, not an unrelated tree.
         stoppedPid = ready.pid;
         process.kill(stoppedPid, "SIGSTOP");
         for (;;) {
@@ -347,7 +347,6 @@ async function runWatchdogCase(
         });
       }
       if (!["complete", "cancel"].includes(behavior)) {
-        // The overdue one-second tick is active time; only its lateness is credited.
         const remaining = behavior === "quiet" ? 20_000 : behavior === "overall" ? 39_000 : 40_000;
         for (let elapsed = 0; elapsed < remaining - 1;) {
           const step = Math.min(5_000, remaining - 1 - elapsed);
@@ -380,7 +379,6 @@ async function runWatchdogCase(
       }
     },
     resumeCli,
-    // agent.wait can observe a terminal attempt while detached chat work settles.
     () => gateway.client.request("chat.abort", { sessionKey }),
     async () => {
       const results = await Promise.allSettled(

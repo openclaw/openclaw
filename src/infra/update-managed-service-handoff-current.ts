@@ -15,7 +15,6 @@ export const activeManagedServiceUpdateHandoffs = new Map<
   ActiveManagedServiceUpdateHandoff
 >();
 
-/** A detached helper still shares the system unit's cgroup until it settles. */
 export function waitForSystemServiceUpdateHandoffs(): Promise<void> | undefined {
   const updates = [...activeManagedServiceUpdateHandoffs.values()].filter(
     (owner) => owner.operatorRestartWarning && !owner.settled,
@@ -36,12 +35,10 @@ export function waitForSystemServiceUpdateHandoffs(): Promise<void> | undefined 
   })();
 }
 
-/** A transferred updater may manage its serving ancestor only under its current lease. */
 export async function isCurrentManagedServiceUpdateHandoffProcess(params: {
   root: string;
   runId: string | undefined;
   env?: NodeJS.ProcessEnv;
-  /** Retain the executor's admitted physical store through the sentinel await. */
   store?: ReturnType<typeof createManagedHandoffLeaseStore>;
 }): Promise<boolean> {
   const env = params.env ?? process.env;
@@ -94,7 +91,6 @@ export async function readManagedServiceUpdateHandoffLease(
   return lease;
 }
 
-/** Called only before activation; later admission consumes the live helper's joined park fact. */
 export function isForegroundUpdateHandoff(
   identity: NonNullable<GatewayRestartIntent["successorOwner"]>,
 ): boolean {
@@ -168,7 +164,6 @@ export type ForegroundUpdateStop = {
   canPark: (identity: NonNullable<GatewayRestartIntent["successorOwner"]>) => boolean;
 };
 
-/** Retain exact owners so a later Stop can reconcile previously uncertain settlement. */
 export function captureForegroundUpdateHandoffStop(params: {
   onPark: (identity: NonNullable<GatewayRestartIntent["successorOwner"]>) => void;
 }): ForegroundUpdateStop | undefined {
@@ -179,7 +174,6 @@ export function captureForegroundUpdateHandoffStop(params: {
     return undefined;
   }
   const canPark: ForegroundUpdateStop["canPark"] = (identity) =>
-    // Signal admission is local; actual parking and terminal commit await the lease claim.
     owners.some(
       ([root, owner]) =>
         owner.parkReady &&
@@ -193,12 +187,12 @@ export function captureForegroundUpdateHandoffStop(params: {
   return {
     canPark,
     settle: async () => {
-      // Settlement retains the lease worker while cancellation joins the same helper.
       for (const [root, owner] of owners) {
         const identity = {
           kind: "managed-update-handoff" as const,
           installRoot: root,
           handoffId: owner.handoffId,
+          ...(owner.updateRunId ? { updateRunId: owner.updateRunId } : {}),
         };
         owner.closeForStop = () => {
           if (canPark(identity)) {
@@ -209,7 +203,6 @@ export function captureForegroundUpdateHandoffStop(params: {
       }
       const settled = await Promise.allSettled(
         owners.map(async ([root, owner]) => {
-          // A failed launch can still own a child or lease; neither is inferred absent.
           await owner.flight?.catch(() => {});
           await owner.closed;
           const child = owner.launcher;
@@ -229,7 +222,6 @@ export function captureForegroundUpdateHandoffStop(params: {
       if (!settled.every((result) => result.status === "fulfilled" && result.value)) {
         return false;
       }
-      // A retry still reads every captured owner, including already settled siblings.
       for (const [root, owner] of owners) {
         if (activeManagedServiceUpdateHandoffs.get(root) !== owner) {
           await owner.leaseStore?.close();
@@ -241,7 +233,6 @@ export function captureForegroundUpdateHandoffStop(params: {
   };
 }
 
-/** Request one control step from the active helper; a missing or closed helper answers null. */
 export function sendManagedServiceUpdateHandoffCommand(
   identity: NonNullable<GatewayRestartIntent["successorOwner"]>,
   command: string,

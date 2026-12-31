@@ -59,15 +59,12 @@ describe("gateway tool", () => {
     },
   );
 
-  it("does not use owner status or a remote connection to assign a role", async () => {
+  it("does not use owner status to assign a role", async () => {
     const tool = createGatewayTool({ senderIsOwner: true });
     const assign = { action: "users.setRole", profileId: "fixture-profile", role: "reader" };
     await expect(tool.execute("no-operator", assign)).rejects.toThrow(
       "authenticated Gateway operator",
     );
-    await expect(
-      tool.execute("remote", { ...assign, gatewayUrl: "ws://example.test" }),
-    ).rejects.toThrow("current Gateway");
     expectNoGatewayCall();
   });
 

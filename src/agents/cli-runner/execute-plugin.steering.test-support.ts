@@ -1,8 +1,10 @@
-// One external process proves stdin delivery through the real public provider adapter.
-// Native scheduling variants belong to the Anthropic transport's protocol matrix.
 export const STEERING_CLI = String.raw`
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
+if (process.argv.at(-1) === "--version") {
+  process.stdout.write("2.1.299 (Claude Code)\n");
+  process.exit(0);
+}
 const send = value => process.stdout.write(JSON.stringify(value) + "\n");
 const inputs = new Map();
 let mcp;

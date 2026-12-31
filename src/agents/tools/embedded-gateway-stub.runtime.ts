@@ -1,7 +1,3 @@
-/**
- * Tests mock this module to exercise local session reads and chat.history
- * behavior without importing the full Gateway server graph.
- */
 export { resolveSessionAgentId } from "../../agents/agent-scope.js";
 export { resolveSessionModelRef } from "../session-model-ref.js";
 export { getRuntimeConfig } from "../../config/config.js";
@@ -23,4 +19,3 @@ export { withPreparedSessionResolve } from "../../gateway/sessions-resolve.js";
 export { resolveRequestedSessionAgentId } from "../../gateway/session-request-agent.js";
 export { withReadySessionRows } from "../../gateway/session-row-prepared-read.js";
 export { prepareProjectedSessionPresentation } from "../../gateway/session-row-presentation.js";
-export type { SessionsListResult } from "../../gateway/session-utils.types.js";

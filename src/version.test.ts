@@ -54,7 +54,6 @@ it.each([
     "build-info.json": record,
   });
   expect(readBuildIdFromBuildInfoForModuleUrl(moduleUrl)).toBe(record.buildId);
-  // Provenance names the file that actually supplied the ID, not the first candidate found.
   expect(readBuildProvenanceForModuleUrl(moduleUrl)).toEqual({
     ...record,
     buildInfoPath: await fs.realpath(fileURLToPath(new URL("../../build-info.json", moduleUrl))),

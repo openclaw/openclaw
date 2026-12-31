@@ -57,7 +57,6 @@ export function createPluginInlineViewResult(
   };
 }
 
-/** Bind display provenance at the native tool owner, before direct/nested transcript capture. */
 export function bindPluginInlineViewInvocation<T extends AgentToolResult<unknown>>(
   result: T,
   pluginId: string,

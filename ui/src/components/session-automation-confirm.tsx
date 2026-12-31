@@ -1,9 +1,11 @@
 import { For } from "solid-js";
 import type { CronCompactJob, CronJobsListResult } from "../api/types.ts";
 import type { ApplicationGatewaySnapshot } from "../app/gateway.ts";
+import { readGatewayOperatorAccess } from "../app/operator-access.ts";
 import { t } from "../i18n/index.ts";
 import { registerSessionOrganizationEnglish } from "../i18n/locales/en-session-organization.ts";
 import { automationCardSchedule } from "../lib/cron/session-automation-schedule.ts";
+import { recoveryPeriod } from "../lib/format-duration.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
 import { resolveUiConversationIdentity } from "../lib/sessions/session-key.ts";
 import { AutomationCard, AutomationCardClock } from "./automation-card.tsx";
@@ -14,28 +16,27 @@ registerSessionOrganizationEnglish();
 
 const LISTED_AUTOMATION_LIMIT = 10;
 
-/** A conversation the operator is about to archive or delete. */
 type SessionAutomationTarget = {
   key: string;
   agentId?: string;
+  sessionId?: string;
   label?: string;
   hasAutomation?: boolean;
 };
 
-/** Confirmation copy for enabled automations bound to archive or delete targets. */
-export type BoundAutomationNotice = {
+type BoundAutomationNotice = {
   action: "archive" | "delete";
   message: string;
   jobs?: readonly CronCompactJob[];
   automationCount: number;
+  showEffects?: boolean;
 };
 
 function hasBoundAutomation(sessions: readonly SessionAutomationTarget[]): boolean {
   return sessions.some((session) => session.hasAutomation === true);
 }
 
-/** Identifies the archive or delete targets and the connection used to name their automations. */
-export type BoundAutomationRequest = {
+type BoundAutomationRequest = {
   action: "archive" | "delete";
   sessions: readonly SessionAutomationTarget[];
   gateway: { snapshot: ApplicationGatewaySnapshot };
@@ -43,12 +44,6 @@ export type BoundAutomationRequest = {
   signal?: AbortSignal;
 };
 
-/**
- * Runs an archive or delete confirmation with an automation warning when any
- * target row reports an enabled bound automation. Without one, `present`
- * receives null synchronously, so existing confirmations keep their timing.
- * Shown, confirmed and cancelled warnings are recorded for visibility.
- */
 export function confirmWithBoundAutomations<T>(
   request: BoundAutomationRequest,
   present: (notice: BoundAutomationNotice | null) => Promise<T>,
@@ -65,24 +60,39 @@ export function confirmWithBoundAutomations<T>(
   });
 }
 
-// Names come from the existing session-filtered cron.list read; a failed or
-// unavailable read still warns, just without names.
 async function readBoundAutomationNotice(
   params: BoundAutomationRequest,
 ): Promise<BoundAutomationNotice> {
   const targets = params.sessions.filter((session) => session.hasAutomation === true);
-  const { jobs, total } = await listBoundAutomations(params.gateway.snapshot, targets, params);
-  const single = params.sessions.length === 1 ? params.sessions[0] : undefined;
-  const message = t(
-    params.action === "archive"
-      ? single
-        ? "sessionsView.automationPauseArchiveOne"
-        : "sessionsView.automationPauseArchiveOther"
-      : single
-        ? "sessionsView.automationDeleteWarningOne"
-        : "sessionsView.automationDeleteWarningOther",
-    { session: single?.label ?? single?.key ?? "", count: String(targets.length) },
+  const { jobs, total, incomplete } = await listBoundAutomations(
+    params.gateway.snapshot,
+    targets,
+    params,
   );
+  const single = params.sessions.length === 1 ? params.sessions[0] : undefined;
+  const mixed =
+    params.action === "archive" &&
+    (incomplete || total > LISTED_AUTOMATION_LIMIT || jobs.some(endsOnArchive));
+  const showEffects =
+    params.action === "archive" && readGatewayOperatorAccess(params.gateway.snapshot).canAdmin;
+  const retention = jobs.find(endsOnArchive)?.retirementRetentionMs;
+  const message =
+    params.action === "archive" && !showEffects
+      ? t("sessionsView.archiveAdminOnly")
+      : mixed
+        ? retention
+          ? t("sessionsView.automationArchiveRetention", { period: recoveryPeriod(retention) })
+          : t("sessionsView.automationArchiveEffects")
+        : t(
+            params.action === "archive"
+              ? single
+                ? "sessionsView.automationPauseArchiveOne"
+                : "sessionsView.automationPauseArchiveOther"
+              : single
+                ? "sessionsView.automationDeleteWarningOne"
+                : "sessionsView.automationDeleteWarningOther",
+            { session: single?.label ?? single?.key ?? "", count: String(targets.length) },
+          );
   if (jobs.length === 0) {
     return {
       action: params.action,
@@ -92,26 +102,31 @@ async function readBoundAutomationNotice(
   }
   return {
     action: params.action,
-    message,
+    message:
+      incomplete && params.action === "archive"
+        ? message + "\n\n" + t("sessionsView.automationArchiveIncomplete")
+        : message,
     jobs: jobs.slice(0, LISTED_AUTOMATION_LIMIT),
+    showEffects: showEffects && mixed,
     automationCount: total,
   };
 }
 
-// Reads each flagged conversation's enabled bound jobs, deduplicated by job ID.
-// Failures leave names out; the row flag alone still justifies the warning.
-// Jobs beyond a page's limit are counted, not named, and may repeat across pages.
+function endsOnArchive(job: CronCompactJob) {
+  return job.lifetime === "temporary" && job.sessionRelation === "source";
+}
+
 async function listBoundAutomations(
   snapshot: ApplicationGatewaySnapshot,
   targets: readonly SessionAutomationTarget[],
-  params: { selectedAgentId?: string; signal?: AbortSignal },
-): Promise<{ jobs: CronCompactJob[]; total: number }> {
+  params: { action: "archive" | "delete"; selectedAgentId?: string; signal?: AbortSignal },
+): Promise<{ jobs: CronCompactJob[]; total: number; incomplete: boolean }> {
   const client = snapshot.client;
   if (
     !client ||
     !canCallGatewayMethod(snapshot, "cron.list", "operator.read", { requireAdvertisement: false })
   ) {
-    return { jobs: [], total: 0 };
+    return { jobs: [], total: 0, incomplete: true };
   }
   const pages = await Promise.all(
     targets.map(async (target) => {
@@ -125,8 +140,13 @@ async function listBoundAutomations(
           "cron.list",
           {
             sessionKey: identity.sessionKey,
+            ...(params.action === "archive" && target.sessionId
+              ? { sessionId: target.sessionId }
+              : {}),
             ...(identity.agentId ? { sessionAgentId: identity.agentId } : {}),
-            enabled: "enabled",
+            ...(params.action === "archive"
+              ? { archiveEffects: true, includeDisabled: true }
+              : { enabled: "enabled" }),
             compact: true,
             includeDeliveryPreviews: false,
             sortBy: "name",
@@ -142,20 +162,21 @@ async function listBoundAutomations(
   const jobs = new Map<string, CronCompactJob>();
   let unlisted = 0;
   for (const page of pages) {
-    // A response without a job list names nothing; the row flag still warns.
     const listed = Array.isArray(page?.jobs) ? page.jobs : [];
     for (const job of listed) {
-      jobs.set(job.id, job);
+      if (jobs.get(job.id)?.sessionRelation !== "source") {
+        jobs.set(job.id, job);
+      }
     }
     unlisted += Math.max(0, (page?.total ?? 0) - listed.length);
   }
-  return { jobs: [...jobs.values()], total: jobs.size + unlisted };
+  return {
+    jobs: [...jobs.values()],
+    total: jobs.size + unlisted,
+    incomplete: pages.some((page) => !page),
+  };
 }
 
-/**
- * Adds the automation warning to an archive or delete confirmation. The warning is
- * never skippable, so an opted-out delete confirmation still appears for it.
- */
 export function withBoundAutomationNotice<T extends ConfirmDialogOptions>(
   options: T,
   notice: BoundAutomationNotice,
@@ -166,7 +187,15 @@ export function withBoundAutomationNotice<T extends ConfirmDialogOptions>(
     skipPreference: undefined,
     message: options.message ? options.message + "\n\n" + notice.message : notice.message,
     ...(jobs
-      ? { details: () => <BoundAutomationCards jobs={jobs} total={notice.automationCount} /> }
+      ? {
+          details: () => (
+            <BoundAutomationCards
+              archive={notice.showEffects === true}
+              jobs={jobs}
+              total={notice.automationCount}
+            />
+          ),
+        }
       : {}),
     confirmLabel: t(
       notice.action === "archive" ? "sessionsView.archiveAnyway" : "sessionsView.deleteAnyway",
@@ -174,7 +203,11 @@ export function withBoundAutomationNotice<T extends ConfirmDialogOptions>(
   };
 }
 
-function BoundAutomationCards(props: { jobs: readonly CronCompactJob[]; total: number }) {
+function BoundAutomationCards(props: {
+  archive: boolean;
+  jobs: readonly CronCompactJob[];
+  total: number;
+}) {
   return (
     <AutomationCard>
       <ul class="bound-automation-cards__list" role="list">
@@ -184,6 +217,15 @@ function BoundAutomationCards(props: { jobs: readonly CronCompactJob[]; total: n
               <AutomationCardClock tile />
               <div class="automation-card__copy">
                 <strong>{job.displayName ?? job.name}</strong>
+                {props.archive ? (
+                  <small>
+                    {t(
+                      endsOnArchive(job)
+                        ? "sessionsView.automationEnds"
+                        : "sessionsView.automationPauses",
+                    )}
+                  </small>
+                ) : undefined}
                 {job.schedule ? <small>{automationCardSchedule(job.schedule)}</small> : undefined}
               </div>
             </li>
@@ -201,7 +243,6 @@ function BoundAutomationCards(props: { jobs: readonly CronCompactJob[]; total: n
   );
 }
 
-// Counts only; job names and session labels stay out of the console record.
 function logBoundAutomationConfirm(
   notice: BoundAutomationNotice,
   outcome: "shown" | "confirmed" | "cancelled",

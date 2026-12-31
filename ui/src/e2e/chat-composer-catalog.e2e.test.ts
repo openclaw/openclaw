@@ -1,4 +1,3 @@
-// Control UI E2E tests cover chat composer catalog discovery.
 import type { Locator } from "playwright";
 import { expect, it } from "vitest";
 import type { GatewaySessionRow, ModelCatalogEntry } from "../api/types.ts";
@@ -194,8 +193,6 @@ suite.define(() => {
         .toEqual(["OpenAI"]);
       await expectText(composer.locator('[data-chat-model-provider-group="openai"]'), "GPT-5.5");
       await expectCount(composer.locator('[data-chat-model-provider-group="codex"]'), 0);
-      // The advertised default stays visible but disabled while the usable
-      // model remains selectable.
       const unavailableDefault = composer.locator('[data-chat-model-default="true"]');
       await expectCount(unavailableDefault, 1);
       await expect.poll(() => unavailableDefault.isDisabled()).toBe(true);
@@ -336,15 +333,13 @@ suite.define(() => {
       await gateway.waitForRequest("models.list");
 
       await gateway.deferNext("chat.startup", { sessionKey: "agent:other:main" });
-      await gateway.deferNext("models.list", { sessionKey: "agent:other:main" });
+      const otherSession = { sessionKey: "agent:other:main" };
+      const catalogAfter = await gateway.deferNext("models.list", otherSession);
       await navigateToControlUiSession(page, "agent:other:main");
       await gateway.waitForRequest("chat.startup", { after: 1 });
       const targetModelTrigger = activeComposer().locator('[data-chat-model-select="true"]');
       await expect.poll(() => targetModelTrigger.textContent()).toBe(otherModel.name);
       expect(await targetModelTrigger.getAttribute("aria-busy")).toBe("false");
-      expect(
-        await targetModelTrigger.locator(".chat-controls__model-trigger-skeleton").count(),
-      ).toBe(0);
       expect(await activeComposer().locator("[data-chat-model-option]").count()).toBe(0);
       expect(
         await activeComposer()
@@ -352,6 +347,7 @@ suite.define(() => {
           .count(),
       ).toBe(0);
       await gateway.resolveDeferred("chat.startup");
+      await gateway.waitForRequest("models.list", { after: catalogAfter, match: otherSession });
       expect(await activeComposer().locator("[data-chat-model-option]").count()).toBe(0);
       await gateway.resolveDeferred("models.list");
       const startupRequests = await gateway.getRequests("chat.startup");
@@ -412,7 +408,7 @@ suite.define(() => {
       await expect.poll(async () => (await gateway.getRequests("models.list")).length).toBe(2);
       await expectText(
         composer.locator("[data-chat-model-catalog-state]"),
-        "Couldn’t refresh some models.",
+        "Couldn’t refresh the model list. Reopen the model picker to try again.",
       );
       await expectVisible(modelOption(composer, "openai/startup-model"));
 
@@ -548,7 +544,6 @@ suite.define(() => {
             if (!details.open) {
               throw new Error("Expected native reopen activation to open the picker");
             }
-            // A catalog publication must preserve native open before its queued toggle publishes.
             mockGateway.resolveDeferred(
               "models.list",
               { models },

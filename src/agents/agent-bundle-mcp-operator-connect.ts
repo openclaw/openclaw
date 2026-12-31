@@ -1,4 +1,3 @@
-/** Owner sign-in surface for shared OAuth MCP servers that are not yet authorized. */
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionToolOverrides } from "../config/sessions/types.js";
@@ -29,14 +28,12 @@ export type OperatorMcpConnectContext = {
   toolDenylist?: string[];
 };
 
-/** Owner + direct chat, decided once when the run starts. */
 function canOfferOperatorMcpSignIn(
   context: OperatorMcpConnectContext | undefined,
 ): context is OperatorMcpConnectContext {
   return context?.senderIsOwner === true && context.chatType === "direct";
 }
 
-/** Shared sign-in is turn-bound; never store its authority on the session runtime. */
 async function createOperatorMcpConnect(
   runtime: SessionMcpRuntime,
   context: OperatorMcpConnectContext | undefined,
@@ -119,10 +116,6 @@ async function createOperatorMcpConnect(
   };
 }
 
-/**
- * Connect bootstraps for servers absent from the live catalog: the turn's owner sign-in
- * first, then the session's requester sign-in.
- */
 export async function resolveMcpConnectSurface(
   runtime: SessionMcpRuntime,
   catalog: McpToolCatalog,

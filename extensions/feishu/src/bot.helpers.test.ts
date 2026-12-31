@@ -177,7 +177,6 @@ it("strips mention tags from command probes without rescanning unclosed tags", (
       '<at user_id="ou_bot">Bot</at> /model <at user_id="ou_bob">$& &lt;Bob&gt;</at>thanks',
     ),
   ).toBe("/model thanks");
-  // The probe runs on every inbound text before sender checks; unclosed "<at" runs must not rescan the tail.
   const unclosed = "<at".repeat(40_000);
   const startedAt = performance.now();
   expect(normalizeFeishuCommandProbeBody(unclosed)).toBe(unclosed);

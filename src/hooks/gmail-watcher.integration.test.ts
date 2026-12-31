@@ -1,4 +1,3 @@
-// Real spawn/killProcessTree: fake gog leaves a SIGTERM-resistant child for shutdown to reap.
 import { randomBytes } from "node:crypto";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -31,15 +30,11 @@ describePosix("gmail-watcher process-tree shutdown (integration)", () => {
     onTestFinished(async () => {
       try {
         await stopGmailWatcher();
-      } catch {
-        // Still force cleanup when watcher shutdown fails.
-      }
+      } catch {}
       for (const [index, pid] of pids.entries()) {
         try {
           process.kill(index === 0 ? -pid : pid, "SIGKILL");
-        } catch {
-          // The process/group may already be gone.
-        }
+        } catch {}
       }
       vi.unstubAllEnvs();
       rmSync(tmpDir, { recursive: true, force: true });
@@ -104,7 +99,6 @@ describePosix("gmail-watcher process-tree shutdown (integration)", () => {
 
     await wait(stopGmailWatcher());
 
-    // The watcher joins its leader and escalation, but exposes no descendant reap receipt.
     await Promise.all(pids.map((pid) => waitForProcessExit(pid, signal)));
     expect(pids.map(alive)).toEqual([false, false]);
   }, 15_000);

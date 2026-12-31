@@ -9,6 +9,7 @@ import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { messageRecoveryKey } from "../chat-message-recovery.ts";
 import { createInitialChatRealtimeState } from "../chat-realtime.ts";
 import * as chatThreadBuild from "../chat-thread-build.ts";
+import { untimedMessage } from "../chat-thread-fixtures.test-support.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import { setExpansionState } from "../chat-thread.ts";
 import { compileTranscriptSearch } from "../chat-transcript-query.ts";
@@ -25,8 +26,10 @@ import { render, renderChatThread } from "../test-helpers/chat-transcript-native
 import { createAsyncQuestionPresentation } from "./chat-async-question.ts";
 import { getTranscriptState, type ChatThreadProps } from "./chat-thread-interactions.ts";
 import { ChatThread } from "./chat-thread-view.tsx";
+import { transcriptArraysEqual } from "./chat-transcript-memo.ts";
 import * as transcriptIndex from "./chat-transcript-message-index.ts";
 import { projectChatTranscript } from "./chat-transcript-projection.ts";
+import { GuardedTranscriptItem } from "./chat-transcript-render-guard.ts";
 import { ChatSessionVirtualizerHost } from "./chat-transcript-virtualizer-host.ts";
 import {
   installTranscriptDomMocks,
@@ -109,7 +112,6 @@ function drawThread(props: ReturnType<typeof threadProps>) {
         flush();
         expect(transcript.isPositionSettled).toBe(true);
       });
-      // The measured viewport paints before ordinary overscan resumes.
       frame();
       flush();
       frame();
@@ -136,6 +138,40 @@ describe("transcript projection", () => {
   afterEach(() => {
     cleanupTranscripts();
     vi.useRealTimers();
+  });
+
+  it("adds, changes, and clears a yielded wait without showing the working claw", async () => {
+    const props = threadProps("background-wait", undefined, [
+      { role: "user", content: "Wait for the command.", timestamp: 1 },
+    ]);
+    const thread = drawThread(props);
+    const selected = {
+      key: props.sessionKey,
+      kind: "direct" as const,
+      hasActiveRun: false,
+    };
+    const refresh = async (
+      yieldWaitReasons?: NonNullable<typeof props.selectedSession>["yieldWaitReasons"],
+    ) => {
+      props.selectedSession = { ...selected, yieldWaitReasons };
+      thread.draw();
+      await thread.settle();
+    };
+    await refresh();
+    expect(thread.container.textContent).not.toContain("Waiting for a background command");
+    await refresh(["background-command"]);
+    const command = thread.query('.chat-group--working [role="status"]');
+    expect(command?.textContent).toBe("Waiting for a background command");
+    expect(command?.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+    expect(command?.querySelector("button, a, summary")).toBeNull();
+    expect(thread.query(".chat-reading-indicator")).toBeNull();
+    await refresh(["message"]);
+    expect(thread.container.textContent).not.toContain("Waiting for a background command");
+    expect(thread.container.textContent).toContain("Waiting for a message");
+    expect(thread.query('[role="status"] svg')).toBeNull();
+    expect(thread.query(".chat-reading-indicator")).toBeNull();
+    await refresh();
+    expect(thread.container.textContent).not.toContain("Waiting for a message");
   });
 
   it("parks hidden live text without projecting rows and catches up on return", async () => {
@@ -200,7 +236,6 @@ describe("transcript projection", () => {
     expect(currentBubble()).toBe(bubble);
     expect(bubble.textContent).toContain("Hidden reply is complete.");
 
-    // A sibling projection update replaces the live resolver's reactive owner.
     updateContext(true);
     flush();
     expect(projectRows).toHaveBeenCalledOnce();
@@ -304,14 +339,7 @@ describe("transcript projection", () => {
     expect(voice("-stream")).toBeNull();
     expect(projectRows).not.toHaveBeenCalled();
 
-    setMessages([
-      prompt,
-      {
-        role: "assistant",
-        content: "Final answer.",
-        __openclaw: { id: "voice:answer" },
-      },
-    ]);
+    setMessages([prompt, untimedMessage("assistant", "Final answer.", { id: "voice:answer" })]);
     flush();
     expect(voice()).toBeNull();
     expect(
@@ -352,6 +380,10 @@ describe("transcript projection", () => {
           ),
       );
       const earlierReasoning = { itemId: "earlier", text: "Earlier thought", startedAt: 3_500 };
+      const reasoning = (text: string) => ({
+        runId: "active",
+        items: [earlierReasoning, { itemId: "thinking", text, startedAt: 4_000 }],
+      });
       const props = {
         ...threadProps("projection-scale", "agent:main:projection-scale", messages),
         runId: "active",
@@ -365,13 +397,7 @@ describe("transcript projection", () => {
           updatedAt: 1,
           reasoningLevel: "on",
         },
-        reasoning:
-          kind === "reasoning"
-            ? {
-                runId: "active",
-                items: [earlierReasoning, { itemId: "thinking", text: "Reply", startedAt: 4_000 }],
-              }
-            : null,
+        reasoning: kind === "reasoning" ? reasoning("Reply") : null,
       };
       const transcript = createTestTranscript(props.paneId);
       const build = vi.spyOn(chatThreadBuild, "buildChatItems");
@@ -392,10 +418,7 @@ describe("transcript projection", () => {
         if (kind === "answer") {
           props.stream = stream;
         } else {
-          props.reasoning = {
-            runId: "active",
-            items: [earlierReasoning, { itemId: "thinking", text: stream, startedAt: 4_000 }],
-          };
+          props.reasoning = reasoning(stream);
         }
         reads = 0;
         project();
@@ -434,8 +457,10 @@ describe("transcript projection", () => {
   it("updates automatic reply attribution when only the session owner changes", async () => {
     const own = personMessage("alex", "Alex", 1);
     const props = threadProps("projection-owner", "agent:main:main", [
-      own,
-      msg("assistant", "Answer", 2),
+      { ...own, __openclaw: { ...own["__openclaw"], idempotencyKey: "first:user" } },
+      personMessage("alex", "Alex", 2),
+      msg("assistant", "Direct answer", 3),
+      msg("assistant", "Earlier answer", 4, { runId: "first" }),
     ]);
     props.userId = "alex";
     props.selectedSession = { key: props.sessionKey, kind: "direct", updatedAt: 1 };
@@ -447,8 +472,8 @@ describe("transcript projection", () => {
       };
       view.draw();
       await waitForSolid(() => expect(view.query(".chat-bubble")).not.toBeNull());
-      expect(view.query(".chat-reply-attribution__name")?.textContent).toBe(
-        id === "riley" ? "You" : undefined,
+      expect(renderedText(view.container, ".chat-reply-attribution__name")).toEqual(
+        id === "riley" ? ["You"] : [],
       );
     }
   });
@@ -501,12 +526,60 @@ describe("transcript projection", () => {
     expect(liveLabels()).toEqual([]);
     props.runId = "peer";
     view.draw();
-    // A new run has its own initial presentation hold.
     await vi.advanceTimersByTimeAsync(200);
     expect(liveLabels()).toEqual(["Reading Latest operation.txt"]);
     props.runActive = false;
     view.draw();
     expect(liveLabels()).toEqual([]);
+  });
+
+  it.each([
+    ["more of its replies", 301, []],
+    ["more of its replies", 300, []],
+    [
+      "the question it answers",
+      301,
+      [
+        msg("user", "please start", 1_000, {
+          idempotencyKey: "long-turn:user",
+          __openclaw: { id: "question", recordTimestampMs: 1_000 },
+        }),
+      ],
+    ],
+  ])("keeps a long turn's rows when a page adds %s to %i replies", (_added, loaded, question) => {
+    const total = loaded + 39;
+    const replies = Array.from({ length: total }, (_reply, index) =>
+      msg("assistant", `step ${index}`, 2_000 + index, {
+        runId: "long-turn",
+        ...(index === total - 1 ? { stopReason: "stop" } : {}),
+        __openclaw: { id: `step-${index}`, recordTimestampMs: 2_000 + index },
+      }),
+    );
+    const props = threadProps("long-turn", "agent:main:long-turn", replies.slice(39));
+    const session = new ChatSessionVirtualizerHost(() => {});
+    cleanups.push(() => session.dispose());
+    const renderSpy = vi.spyOn(session, "render");
+    const project = () => {
+      projectChatTranscript(props, session).renderRows();
+      const [rows, renderRow] = renderSpy.mock.lastCall!;
+      expect(new Set(rows.map((row) => row.key)).size).toBe(rows.length);
+      return new Map(
+        rows.map((row) => {
+          const content = renderRow(row);
+          return [row.key, content instanceof GuardedTranscriptItem ? content.dependencies : []];
+        }),
+      );
+    };
+    const before = project();
+    props.messages = [...question, ...replies];
+    const after = project();
+
+    const kept = [...before.keys()].filter((key) => after.has(key));
+    const redrawn = kept
+      .slice(1, -1)
+      .filter((key) => !transcriptArraysEqual(before.get(key)!, after.get(key)!));
+    expect(kept.length).toBeGreaterThan(100);
+    expect(redrawn).toEqual([]);
   });
 
   it("does not adopt conversation footprints for a matching search row", () => {
@@ -592,7 +665,11 @@ describe("transcript projection", () => {
   it("opens the visible forwarded disclosure when replying across search after a prepend", async () => {
     const forwarded = (id: string, content: string, timestamp: number) => ({
       role: "assistant",
-      provenance: { kind: "inter_session", sourceTool: "sessions_send" },
+      provenance: {
+        kind: "inter_session",
+        sourceTool: "sessions_send",
+        sourceSummary: `Preview for ${id}`,
+      },
       senderSession: { sessionKey: "agent:other:main", agentId: "other", label: "Other" },
       content,
       timestamp,
@@ -616,10 +693,12 @@ describe("transcript projection", () => {
     await view.settle();
 
     expect(state.search.snapshot.open).toBe(false);
-    expect(view.container.querySelector<HTMLDetailsElement>(".chat-session-activity")?.open).toBe(
-      true,
+    const opened = view.container.querySelector(
+      ".chat-message-disclosure--description.is-expanded",
     );
-    expect(view.container.textContent).toContain("Hidden original");
+    expect(opened?.querySelector(".chat-message-disclosure__original")?.textContent).toContain(
+      "Hidden original",
+    );
   });
 });
 

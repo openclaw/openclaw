@@ -13,7 +13,6 @@ const ownerRecord = (pid = process.pid) =>
   JSON.stringify({ pid, startedAt: "2026-09-24T12:00:00.000Z" });
 
 function installedCheckout() {
-  // Keep host service discovery outside this installed-artifact ownership fixture.
   const fence = vi
     .spyOn(liveGatewayDistFence, "resolveLiveManagedGatewayDistFence")
     .mockResolvedValue({ refuse: false });

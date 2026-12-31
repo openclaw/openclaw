@@ -65,7 +65,10 @@ function operator(run: FollowupRun, profileId: string) {
     profileId,
     scopes: ["operator.read", "operator.write"],
     gatewayAccessGrant: null,
-    modelPolicy: prepareOperatorModelPolicy({ cfg: run.run.config, policy: {} }),
+    modelPolicy: prepareOperatorModelPolicy({
+      cfg: run.run.config,
+      policy: { allow: ["openai/gpt-test", "test-provider/test-model"] },
+    }),
   });
 }
 
@@ -149,7 +152,6 @@ describe("ordinary steering into automatic model fallback", () => {
             steerActiveSessionWithOptionalDeliveryWait(
               { steer: nativeSteer, subscribe: () => () => {} },
               text,
-              // This fixed session commits synchronously; transcript waiting has separate coverage.
               { ...options, waitForTranscriptCommit: undefined, onQueueSettled: undefined },
               key,
               () => {
@@ -180,7 +182,6 @@ describe("ordinary steering into automatic model fallback", () => {
           incoming.run.senderIsOwner = false;
           incoming.run.traceAuthorized = false;
           incoming.toolsAllow = ["read"];
-          // Crossing surfaces retains the incumbent tools in either direction.
           incoming.run.taskSuggestionDeliveryMode =
             scenario === "linked operator image" ? "gateway" : undefined;
           bindRequesterProfile(context, { id: "alice", displayName: null, isCurrent: () => true });
@@ -269,7 +270,6 @@ describe("ordinary steering into automatic model fallback", () => {
       const delivered = createDeferred<FollowupRun>();
       const consumeFollowup = vi.fn(async (queued: FollowupRun) => delivered.resolve(queued));
       vi.spyOn(followupRunner, "createFollowupRunner").mockReturnValue(async (queued) => {
-        // Follow-up admission owns execution ordering after a parked input settles.
         const admission = await admitReplyTurn({
           agentId: queued.run.agentId,
           sessionId: queued.run.sessionId,
@@ -364,6 +364,7 @@ describe("ordinary steering into automatic model fallback", () => {
     "collaborative-automatic",
     "collaborative-pinned-selection",
     "collaborative-locked-selection",
+    "collaborative-bot-sender",
     "explicit-steer-same-requester",
     "explicit-steer-cross-profile",
     "policy-fallback",
@@ -388,7 +389,6 @@ describe("ordinary steering into automatic model fallback", () => {
     run.run.sessionKey = key;
     run.run.sessionId = `fallback-${scenario}`;
     const modelConfig = {
-      // A strict pin differs from the primary; a remembered default still permits fallback.
       primary: scenario.endsWith("pinned-selection") ? "openai/other-primary" : "openai/gpt-test",
       fallbacks: scenario === "policy-fallback" ? undefined : ["test-alias/test-model"],
     };
@@ -443,7 +443,6 @@ describe("ordinary steering into automatic model fallback", () => {
       scenario === "same-profile-legacy-snapshot"
         ? {
             ...snapshot,
-            // Released projectors have no current host-private continuation preparer.
             projectAsync: (...args) => snapshot.projectAsync(...args),
           }
         : snapshot,
@@ -552,8 +551,6 @@ describe("ordinary steering into automatic model fallback", () => {
       } else if (scenario === "same-profile-config-change") {
         run.run.config = { ...run.run.config, tools: { deny: ["exec"] } };
       }
-      // This fixture starts at the authorized adapter boundary. Use its real
-      // host intent producer, preserving explicit change versus resolved defaults.
       const steeringIntent = sameProfile
         ? resolveReplySteeringIntent({
             directives: parseInlineSessionDirectives(
@@ -613,9 +610,9 @@ describe("ordinary steering into automatic model fallback", () => {
                   : "shared-steering-chat",
                 SenderId: run.run.senderId,
                 SenderName: run.run.senderName,
+                SenderIsBot: scenario === "collaborative-bot-sender" ? true : undefined,
                 GatewayClientCaps: run.run.clientCaps,
                 GatewayUiCommandTarget: run.run.gatewayUiCommandTarget,
-                // The command handler rewrites the prompt but retains the explicit turn facts.
                 CommandTurn: explicitSteer
                   ? createCommandTurnContext("text", {
                       authorized: true,
@@ -679,7 +676,6 @@ describe("ordinary steering into automatic model fallback", () => {
             );
             const other = await dispatch("bob");
             if (shouldSteer) {
-              // Personal tools retain their explicit participant selection after collaboration.
               expect(other.broadcastToConnIds).toHaveBeenCalledWith(
                 "ui.command",
                 expect.any(Object),

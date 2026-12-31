@@ -80,6 +80,7 @@ const {
   scheduleGatewayRestart,
   triggerOpenClawRestart,
 } = await import("./restart.js");
+const { scheduleSafeGatewayRestart } = await import("./restart-coordinator.js");
 
 const envSnapshot = captureFullEnv();
 
@@ -225,6 +226,97 @@ it("does not emit an overflow-sized restart before its effective 60-second delay
   expect(restart.delayMs).toBe(60_000);
   await vi.advanceTimersByTimeAsync(59_999);
   expect(killSpy).not.toHaveBeenCalled();
+});
+
+it("carries the update ID when an update coalesces into a scheduled restart", async () => {
+  vi.useFakeTimers();
+  const updateRunId = "f26dc4be-a0cb-43f9-a051-c33cab975ac4";
+  const emitRestart = vi.fn(() => ({ status: "failed" as const }));
+  scheduleGatewayRestart({ delayMs: 1_000, reason: "config.patch", emitHooks: { emitRestart } });
+  scheduleGatewayRestart({
+    delayMs: 0,
+    reason: "update.run",
+    updateRunId,
+    emitHooks: { emitRestart },
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(emitRestart).toHaveBeenCalledExactlyOnceWith(
+    "update.run",
+    expect.objectContaining({ updateRunId }),
+  );
+});
+
+it.each([500, 1500])(
+  "does not guess the update ID when two runs coalesce at %i ms",
+  async (delayMs) => {
+    vi.useFakeTimers();
+    const emitRestart = vi.fn(() => ({ status: "failed" as const }));
+    const first = scheduleGatewayRestart({
+      delayMs: 1000,
+      reason: "update.run",
+      updateRunId: "f26dc4be-a0cb-43f9-a051-c33cab975ac4",
+      emitHooks: { emitRestart },
+    });
+    const second = scheduleGatewayRestart({
+      delayMs,
+      reason: "update.auto",
+      updateRunId: "a9458928-40de-4a4b-beca-da9949de1cf8",
+      emitHooks: { emitRestart },
+    });
+    await vi.advanceTimersByTimeAsync(Math.min(first.delayMs, second.delayMs));
+    expect(emitRestart).toHaveBeenCalledExactlyOnceWith(
+      expect.any(String),
+      expect.not.objectContaining({ updateRunId: expect.any(String) }),
+    );
+  },
+);
+
+it.each([
+  { path: "openclaw update", reason: "update.run", delayMs: 2_000, notes: 1 },
+  { path: "openclaw update, due first", reason: "update.run", delayMs: 0, notes: 1 },
+  { path: "openclaw update --tag", reason: "update.run", safe: true, notes: 1 },
+  { path: "an automatic update", reason: "update.auto", delayMs: 2_000, notes: 1 },
+  { path: "config.patch, which saved its own note", reason: "config.patch", delayMs: 0, notes: 0 },
+])("sends the waiting /restart note $notes time(s) after $path", async (request) => {
+  vi.useFakeTimers();
+  const beforeEmit = vi.fn(async () => {});
+  const emitRestart = vi.fn(() => ({ status: "failed" as const }));
+  scheduleGatewayRestart({
+    delayMs: 1_000,
+    reason: "/restart",
+    sessionKey: "agent:main:asking-chat",
+    emitHooks: { beforeEmit, emitRestart },
+  });
+  if (request.safe) {
+    scheduleSafeGatewayRestart({ reason: request.reason });
+  } else {
+    scheduleGatewayRestart({ delayMs: request.delayMs, reason: request.reason });
+  }
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(beforeEmit).toHaveBeenCalledTimes(request.notes);
+});
+
+it("sends only the note of an update from the same chat that has its own", async () => {
+  vi.useFakeTimers();
+  const waiting = vi.fn(async () => {});
+  const own = vi.fn(async () => {});
+  const emitRestart = vi.fn(() => ({ status: "failed" as const }));
+  const sessionKey = "agent:main:asking-chat";
+  scheduleGatewayRestart({
+    delayMs: 1_000,
+    reason: "/restart",
+    sessionKey,
+    emitHooks: { beforeEmit: waiting, emitRestart },
+  });
+  scheduleGatewayRestart({
+    delayMs: 0,
+    reason: "update.run",
+    sessionKey,
+    emitHooks: { beforeEmit: own, emitRestart },
+  });
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(own).toHaveBeenCalledOnce();
+  expect(waiting).not.toHaveBeenCalled();
 });
 
 it("retires live recovery after a scheduled custom emission fails", async () => {

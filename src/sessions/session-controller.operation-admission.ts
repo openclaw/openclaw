@@ -1,4 +1,5 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
 import { logSessionStateChange } from "../logging/diagnostic-runtime.js";
 import { peekDiagnosticSessionState } from "../logging/diagnostic-session-state.js";
 import {
@@ -6,15 +7,18 @@ import {
   getGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
 } from "../plugins/runtime/gateway-request-scope.js";
+import { notifyListeners } from "../shared/listeners.js";
 import { assertTurnAdmission } from "./session-controller.admission-rule.js";
 import {
   hasNetworkChildResult,
   markNetworkChildResult,
 } from "./session-controller.child-result.js";
-import type {
-  SessionControllerMailboxClaim,
-  SessionControllerOperation,
-  SessionControllerTurnKind,
+import {
+  isProgressCardRefreshOnlyClaim,
+  sessionControllerOperationState,
+  type SessionControllerMailboxClaim,
+  type SessionControllerOperation,
+  type SessionControllerTurnKind,
 } from "./session-controller.contracts.js";
 import { notify } from "./session-controller.lifecycle-state.js";
 import {
@@ -68,7 +72,6 @@ export function prepareReplyOperationAdmission(params: CreateReplyOperationParam
   return { sessionKey, sessionId, owner };
 }
 
-/** Publishes the prepared operation's context, exact owner, and retained custody. */
 export function installReplyOperationAdmission(
   operation: SessionControllerOperation,
   admitted: ReturnType<typeof prepareReplyOperationAdmission>,
@@ -86,7 +89,6 @@ export function installReplyOperationAdmission(
   if (projectSessionActive !== undefined) {
     owner.attachment = { operation, projectSessionActive };
   }
-  // Lifecycle retention and target binding consume the exact installed owner.
   addSessionControllerEntryAlias(owner, sessionId);
   controllerEntryByOperation.set(operation, owner);
   retainSessionControllerOperation(operation);
@@ -99,7 +101,15 @@ export function installReplyOperationAdmission(
     }
     mailboxClaim.operation = operation;
   }
-  // Cron admits before enqueueing; its message lifecycle must count the active input first.
+  const kind = operation[sessionControllerOperationState].turnKind;
+  const listeners = owner.mailbox?.replyTakeovers;
+  if (kind === "queued_followup" && mailboxClaim?.sources.length) {
+    if (!isProgressCardRefreshOnlyClaim(mailboxClaim)) {
+      mailboxClaim.pendingReplyTakeovers = new Set(listeners);
+    }
+  } else if (listeners?.size && !isProgressCardRefreshOnlyClaim(mailboxClaim)) {
+    notifyListeners(listeners, kind === "direct" ? (mailboxClaim?.inputs ?? []) : undefined);
+  }
   if (peekDiagnosticSessionState({ sessionKey: operation.key, sessionId })?.state === "waiting") {
     logSessionStateChange({
       sessionKey: operation.key,
@@ -109,9 +119,9 @@ export function installReplyOperationAdmission(
     });
   }
   notify(owner);
+  notifyGatewayWorkMetricsChanged(owner.aliases);
 }
 
-/** Move the exact operation; old source custody remains retained until its producer settles. */
 export function adoptReplyOperationController(
   operation: SessionControllerOperation,
   {
@@ -136,7 +146,6 @@ export function adoptReplyOperationController(
   }
   if (owner !== previousOwner) {
     previousOwner.active = undefined;
-    // An unbound reservation has no physical producer custody at its former key.
     if (!previousOwner.target && !previousOwner.mailbox) {
       previousOwner.lifecycle?.operations.delete(operation);
       notify(previousOwner);
@@ -160,5 +169,7 @@ export function adoptReplyOperationController(
   });
   if (previousOwner !== owner) {
     notifyReplyRunEnded(previousOwner);
+    notifyGatewayWorkMetricsChanged(previousOwner.aliases);
   }
+  notifyGatewayWorkMetricsChanged(owner.aliases);
 }

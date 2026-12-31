@@ -1,5 +1,8 @@
-export { detectToolCallShapedText, findPlainTextToolCallName } from "./attempt.js";
-/** Public repair utilities for model-emitted plain-text tool calls. */
+export {
+  classifyPlainTextToolCall,
+  detectToolCallShapedText,
+  findPlainTextToolCallName,
+} from "./attempt.js";
 export {
   parseStandalonePlainTextToolCallBlocks,
   projectPlainTextToolCallBlocks,

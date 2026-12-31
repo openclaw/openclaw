@@ -1,4 +1,3 @@
-/** Discover installed Playwright browsers without loading its runtime or downloading anything. */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -34,9 +33,7 @@ function cachePaths(platform: NodeJS.Platform): string[] {
         fileURLToPath(import.meta.resolve("playwright-core/package.json")),
       );
       candidates.unshift(join(packageRoot, ".local-browsers"));
-    } catch {
-      // Missing Playwright must not hide an independently installed default cache.
-    }
+    } catch {}
   } else if (configured) {
     candidates.unshift(configured);
   }
@@ -44,7 +41,6 @@ function cachePaths(platform: NodeJS.Platform): string[] {
   return [...new Set(candidates.map((candidate) => pathApi.resolve(base, candidate)))];
 }
 
-/** The cache is only a fallback; explicit executables and installed browsers keep precedence. */
 export function findPlaywrightChromiumExecutable(
   platform: NodeJS.Platform,
 ): BrowserExecutable | null {
@@ -52,7 +48,6 @@ export function findPlaywrightChromiumExecutable(
     return null;
   }
   const join = platform === "win32" ? path.win32.join : path.join;
-  // Playwright selects native Apple silicon even when Node runs under Rosetta.
   const macArm64 = platform === "darwin" && os.cpus().some((cpu) => cpu.model.includes("Apple"));
   const chromiumPaths =
     platform === "linux"
@@ -75,8 +70,6 @@ export function findPlaywrightChromiumExecutable(
             ["chrome-win64", "chrome.exe"],
             ["chrome-win", "chrome.exe"],
           ];
-  // Switching an existing full-Chromium profile to shell can discard localStorage.
-  // Shell is an explicit executablePath choice for a separate managed profile.
   for (const cache of cachePaths(platform)) {
     let entries: string[];
     try {

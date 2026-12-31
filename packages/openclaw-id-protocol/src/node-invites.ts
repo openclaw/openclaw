@@ -1,4 +1,3 @@
-// Accountless node invitations. W remains on the node; a link contains no long-lived key.
 import {
   base64urlToBytes,
   bytesToBase64url,
@@ -27,11 +26,9 @@ import type {
 } from "./statements/types.js";
 import { failure, verifyNodeRedemptionSignature, type VerifyResult } from "./statements/verify.js";
 
-/** Node links default to ten minutes and must never outlive one hour. */
 export const DEFAULT_NODE_INVITE_LIFETIME_SECONDS = 600;
 export const MAX_NODE_INVITE_LIFETIME_SECONDS = 3600;
 
-/** Shared human comparison code; not a credential or substitute for explicit approval. */
 export async function nodeVerificationCode(
   parts: Pick<NodeRedemptionBody, "claw_id" | "invite_id" | "peer_key" | "description">,
 ): Promise<string> {
@@ -49,10 +46,6 @@ export async function nodeVerificationCode(
   return String(value % 1_000_000).padStart(6, "0");
 }
 
-/**
- * Node link fields. `relay_url` and `discovery_url` are routing hints, not trust anchors: the
- * claw ID, root fingerprint and hostname still verify everything Discovery returns.
- */
 export type NodeJoinLink = {
   invite_id: string;
   secret: Bytes;
@@ -60,7 +53,6 @@ export type NodeJoinLink = {
   root_fp: KeyFingerprint;
   hostname: string;
   relay_url: string;
-  /** The Discovery API origin the creating Gateway uses, when it has one configured. */
   discovery_url?: string;
 };
 
@@ -68,7 +60,6 @@ const HOST_RE =
   /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?::[0-9]{1,5})?$/;
 const LINK_FIELDS = ["i", "c", "r", "h", "relay"];
 
-/** An HTTPS origin (HTTP only on localhost) without userinfo, path, query or fragment. */
 export function isNodeDiscoveryOrigin(value: string): boolean {
   return validRelay(value) && new URL(value).pathname === "/";
 }
@@ -92,7 +83,6 @@ function validRelay(value: string): boolean {
   }
 }
 
-/** Encodes a fragment-only `openclaw-node://join` link; no secret is sent in an HTTP target. */
 export function buildNodeJoinLink(link: NodeJoinLink): string {
   const params = new URLSearchParams({
     i: `${link.invite_id}.${bytesToBase64url(link.secret)}`,
@@ -109,7 +99,6 @@ export function buildNodeJoinLink(link: NodeJoinLink): string {
   return result;
 }
 
-/** Strict CLI/deep-link decoder: no extra fields, duplicates, credentials, paths or query. */
 export function parseNodeJoinLink(value: string): NodeJoinLink | null {
   if (value.length > 2048) {
     return null;
@@ -127,7 +116,6 @@ export function parseNodeJoinLink(value: string): NodeJoinLink | null {
       return null;
     }
     const params = new URLSearchParams(url.hash.slice(1));
-    // Vendored consumers may provide DOM types without DOM.Iterable.
     let fieldCount = 0;
     params.forEach(() => {
       fieldCount += 1;
@@ -177,14 +165,12 @@ export function parseNodeJoinLink(value: string): NodeJoinLink | null {
   }
 }
 
-/** Fields authenticated by the node invite proof (distinct from member invite proofs). */
 export type NodeRedemptionProofParts = {
   claw_id: string;
   invite_id: string;
   peer_key: IrohEndpointKey;
 };
 
-/** HMAC-SHA-256(proof key, `openclaw/node-invite-proof/v1\0` || JCS(parts)), lowercase hex. */
 export async function computeNodeRedemptionProof(
   proofKey: Uint8Array,
   parts: NodeRedemptionProofParts,
@@ -197,7 +183,6 @@ export async function computeNodeRedemptionProof(
   );
 }
 
-/** Checks W possession, the matching unexpired invite and proof; success only permits pending. */
 export async function verifyNodeRedemption(
   redemption: SignedStatement<"NodeRedemption">,
   invite: NodeInviteCapBody,

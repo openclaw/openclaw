@@ -1,4 +1,5 @@
 import type { AdmittedRunContext } from "../agents/admitted-run-context.js";
+import { formatSessionWorkStartChange } from "../config/sessions/work-start-error.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveCronAgentSessionKey } from "./isolated-agent/session-key.js";
 import type { CronStoredJob } from "./types.js";
@@ -8,14 +9,13 @@ export class CronSessionLifecycleClaimError extends Error {
 
   constructor(
     sessionKey: string,
-    message = `Session "${sessionKey}" changed while starting work. Retry.`,
+    message = formatSessionWorkStartChange(sessionKey, "cron claim lost"),
   ) {
     super(message);
     this.name = "CronSessionLifecycleClaimError";
   }
 }
 
-/** Scheduler-owned provenance determines authority, independently of the selected runner. */
 export function resolveCronRunAdmissionSource(
   job: Pick<CronStoredJob, "owner" | "scheduledToolPolicy" | "payload" | "toolsAllowProvenance">,
 ): NonNullable<AdmittedRunContext["admissionSource"]> {
@@ -29,7 +29,6 @@ export function resolveCronRunAdmissionSource(
     : "operator-schedule";
 }
 
-/** A scheduled requester cannot acquire another conversation's filesystem binding. */
 export function resolveCronSessionWorkspaceOwnershipError(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -51,7 +50,7 @@ export function resolveCronSessionWorkspaceOwnershipError(params: {
       mainKey: params.cfg.session?.mainKey,
     }) !== params.sessionKey
   ) {
-    return "Requester-scoped automation can only use its owning conversation’s workspace. Create the automation from the target conversation to use its saved workspace or worktree.";
+    return "This automation can only use the workspace of the conversation that created it. Edit it to run there or choose “Its own session” instead. To use the target’s saved workspace or worktree, create the automation from that conversation.";
   }
   return undefined;
 }

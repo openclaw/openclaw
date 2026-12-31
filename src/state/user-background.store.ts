@@ -29,7 +29,6 @@ export function readUserBackgroundImage(db: EngineConnection, profileId: string,
   );
 }
 
-/** Preference edits and settings previews never materialize the retained image payload. */
 export function readUserBackgroundAsset(db: EngineConnection, profileId: string) {
   if (!tableExists(db, "user_background_images")) {
     return undefined;
@@ -44,7 +43,6 @@ export function readUserBackgroundAsset(db: EngineConnection, profileId: string)
   );
 }
 
-/** The same validation runs for ordinary preference writes and atomic upload selection. */
 export function isOwnedBackgroundPreference(
   db: EngineConnection,
   profileId: string,
@@ -89,7 +87,6 @@ export function deleteUserBackgroundImage(db: EngineConnection, profileId: strin
   }
 }
 
-/** Profile linking preserves the target upload, or transfers the source without duplicating it. */
 export function mergeUserBackgroundImages(
   db: EngineConnection,
   sourceId: string,

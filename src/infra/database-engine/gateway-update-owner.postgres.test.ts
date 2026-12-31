@@ -59,7 +59,6 @@ it.skipIf(!updateOwnerPgConnection)(
         await withOpenClawTestState({ label: "postgres-update-owner" }, async (state) =>
           withEnv({ TMPDIR: state.root }, async () => {
             state.env.TMPDIR = state.root;
-            // Cold selection must retain ordinary include and env-secret resolution.
             state.env.UPDATE_OWNER_POSTGRES_CONNECTION = updateOwnerPgConnection;
             await fs.writeFile(
               path.join(path.dirname(state.configPath), "database.json5"),
@@ -78,8 +77,6 @@ it.skipIf(!updateOwnerPgConnection)(
               effectiveEngines: resolveDatabaseFamilyEngines({ database }),
               postgres: database.postgres,
             });
-            // Only boot admission is synchronous. The retained real PG connection
-            // must remain unusable for ordinary main-thread SQL after this returns.
             const opened = withEngineStoreAdmission(() =>
               openOpenClawStateDatabase({ env: state.env }),
             );
@@ -93,7 +90,6 @@ it.skipIf(!updateOwnerPgConnection)(
             });
             let lock: Awaited<ReturnType<typeof acquireGatewayLock>> | undefined;
             try {
-              // Real native lock + PostgreSQL lease acquisition; no row injection.
               lock = await acquireGatewayLock({
                 env: state.env,
                 allowInTests: true,
@@ -144,26 +140,18 @@ it.skipIf(!updateOwnerPgConnection)(
               );
               const cliEntry = path.join(installRoot, "openclaw.mjs");
               await fs.writeFile(cliEntry, "");
-              // This is an installed-entry adapter to the REAL compiled production verifier.
-              // The ledger is deliberately NOT exported: pre-activation bookkeeping belongs
-              // to the staged sealed runtime. No helper selection/role is injected by the test.
               await fs.writeFile(
                 path.join(installRoot, "dist", "cli", "daemon-cli.js"),
                 `export { assertForegroundUpdateOrigin } from ${JSON.stringify(
                   resolveRuntimeWorkerUrl(updateExecutorEntrypoints.handoff).href,
                 )};\n`,
               );
-              // An unrouted CLI run has no Gateway notice: this listener proves
-              // native ownership only; public update.run proof covers delivery.
               const run = withEngineStoreAdmission(() =>
                 createUpdateRun({ trigger: "cli" }, { env: state.env }),
               );
               let handoff: Awaited<ReturnType<typeof startManagedServiceUpdateHandoff>> | undefined;
               let cancelled = false;
               try {
-                // Actual native child, actual generated handoff script and sealed bundle,
-                // actual PG ledger, and actual installed-runtime worker-backed origin check.
-                // At F this rejects before READY with SqliteSchemaMismatchError (PG anchor).
                 handoff = await startManagedServiceUpdateHandoff({
                   root: installRoot,
                   runId: run.runId,
@@ -198,7 +186,6 @@ it.skipIf(!updateOwnerPgConnection)(
                   status: "skipped",
                   reason: "managed-service-handoff-cancelled",
                 });
-                // Original native foreground ownership remains live after cold helper cleanup.
                 await expect(
                   assertForegroundUpdateOrigin(origin, false, state.env),
                 ).resolves.toBeUndefined();
@@ -224,8 +211,6 @@ it.skipIf(!updateOwnerPgConnection)(
           }),
         );
       } finally {
-        // No handle/worker may survive namespace removal. Use the existing exact
-        // prefix cleanup helper; never drop another test's or operator's schema.
         await closeOpenClawStateDatabaseAsync();
         resetDatabaseEngineSelectionForTest();
         await dropPostgresTestSchemas(client, schemaPrefix);

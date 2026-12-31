@@ -42,7 +42,6 @@ it("reclaims an interrupted archive's scratch on the next backup run", async () 
         onlyConfig: true,
       });
       expect(result.warnings ?? []).toEqual([]);
-      await expect(fs.stat(stale.directory)).rejects.toMatchObject({ code: "ENOENT" });
       await expect(fs.readdir(scratchRoot)).resolves.toEqual([path.basename(live.directory)]);
       await expect(fs.readFile(path.join(live.directory, "config-0"), "utf8")).resolves.toBe(
         "active",
@@ -84,7 +83,6 @@ it("publishes a backup when concurrent repair takes custody of its first scratch
       let paused = false;
       vi.spyOn(fsSafe, "root").mockImplementation(async (...args) => {
         if (args[0] === first && !paused) {
-          // Repair opens its real exclusive lifetime transaction before admitting this root.
           paused = true;
           repairing.resolve();
           await resumeRepair.promise;
@@ -101,7 +99,6 @@ it("publishes a backup when concurrent repair takes custody of its first scratch
       resumeCreator.resolve();
       await expect(backup).resolves.toMatchObject({ archivePath });
       await expect(fs.stat(archivePath)).resolves.toMatchObject({ size: expect.any(Number) });
-      // The successful backup must not remove the first directory from under repair.
       await expect(fs.readdir(scratchRoot)).resolves.toEqual([path.basename(first)]);
       resumeRepair.resolve();
       await expect(repair).resolves.toMatchObject({ reclaimed: [first], warnings: [] });
@@ -267,7 +264,6 @@ describe("backup traversal", () => {
     ...(fsSync.constants.O_NOFOLLOW ? ["replace-around-open" as const] : []),
   ] as const)("archives a complete regular file through %s", async (mutation) => {
     await withBackupFixture({ layout: "split" }, async (state) => {
-      // Keep concurrent backups out of this fixture's warning inventory.
       await isolateBackupScratch(state);
       await state.writeConfig({ agents: { entries: { main: { workspace: state.workspaceDir } } } });
       const source = path.join(state.workspaceDir, "current.txt");

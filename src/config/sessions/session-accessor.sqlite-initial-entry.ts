@@ -12,7 +12,6 @@ import { writeSessionEntry } from "./session-accessor.sqlite-entry-store.js";
 import { prepareSessionIdentityPublication } from "./session-accessor.sqlite-identity.js";
 import { resolveSqliteScope, toDatabaseOptions } from "./session-accessor.sqlite-scope.js";
 import { assertCanonicalSessionKeyWrite } from "./session-canonical-row.js";
-/** Lazy session identity creation, including the original admission's first writer claim. */
 import type { InitialSessionEntryCommit } from "./session-manager-write-contract.js";
 import {
   assertOwnedTranscriptWriteCommit,
@@ -22,7 +21,6 @@ import {
 } from "./transcript-write-context.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
-/** The transaction owns absence and writer-row checks; callers publish only committed facts. */
 export function ensureSessionEntryInTransaction(
   database: OpenClawAgentDatabase,
   resolved: ReturnType<typeof resolveSqliteScope>,
@@ -51,7 +49,6 @@ export function ensureSessionEntryInTransaction(
     initialWriterRunId !== undefined ? { ...entry, activeWriterRunId: initialWriterRunId } : entry,
     { canonicalPreviousEntry: null },
   );
-  // The writer owns this postimage; no second read is needed to certify its own insert.
   const current = new Map(previous).set(resolved.sessionKey, persisted);
   const owned = persisted.sessionId === entry.sessionId;
   if (initialWriterRunId !== undefined) {
@@ -70,7 +67,6 @@ export function ensureSessionEntryInTransaction(
   return { owned, identity: { previous, current } };
 }
 
-/** Creates a missing session identity without replacing a concurrently owned row. */
 export function ensureSessionEntrySync(
   scope: SessionAccessScope &
     Pick<SessionTranscriptWriteScope, "expectedLifecycleRevision" | "expectedWriterRunId">,
@@ -106,7 +102,6 @@ export function ensureSessionEntrySync(
       );
       if (initializing && committed.fence) {
         const fence = committed.fence;
-        // Savepoint success is not COMMIT. The existing transaction owner discards this on rollback.
         if (
           !deferOpenClawAgentPostCommitPublication(database, () => {
             try {

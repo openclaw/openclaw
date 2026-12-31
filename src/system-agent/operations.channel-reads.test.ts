@@ -57,6 +57,24 @@ beforeEach(() => {
 });
 
 describe("system agent channel reads", () => {
+  it("preserves an absolute documentation URL from channel metadata", async () => {
+    useConfig(multiAgentConfig);
+    vi.mocked(listChatChannels).mockReturnValue(
+      listChatChannels().map((channel) =>
+        Object.assign({}, channel, {
+          docsPath: "https://www.agentmail.to/docs/integrations/openclaw",
+        }),
+      ),
+    );
+    const { runtime, lines } = createSystemAgentTestRuntime();
+
+    await executeSystemAgentOperation({ kind: "channel-info", channel: "slack" }, runtime);
+
+    expect(lines.join("\n").split("\n")).toContain(
+      "Docs: https://www.agentmail.to/docs/integrations/openclaw",
+    );
+  });
+
   it.each([
     ["the configured system agent", multiAgentConfig, "/tmp/ws-main"],
     ["the sole agent", soleAgentConfig, "/tmp/ws-solo"],

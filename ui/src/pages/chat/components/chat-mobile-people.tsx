@@ -30,9 +30,7 @@ type ChatMobilePeopleLabels = {
 export type ChatMobilePeopleBodyProps = {
   people: ChatMobilePeople;
   labels: ChatMobilePeopleLabels;
-  /** Parent-owned ChatSessionSharingOptions, including its permission gates. */
   sharingOptions: JSX.Element;
-  /** Insert a typed recipient, close People and focus the composer; never send. */
   onMention?: (person: ChatMobilePeopleMention) => void;
 };
 
@@ -49,7 +47,6 @@ function PersonName(props: { person: ChatMobilePerson }) {
   );
 }
 
-/** Body only: The mobile host owns route, expansion, scroll, close and focus restoration. */
 export function ChatMobilePeopleBody(props: ChatMobilePeopleBodyProps) {
   const people = createMemo(() => {
     const unique = new Map<string, ChatMobilePerson>();
@@ -99,7 +96,6 @@ export function ChatMobilePeopleBody(props: ChatMobilePeopleBodyProps) {
   );
 }
 
-/** Optional People destination; the retained mobile host owns activation and commands. */
 export function ChatPaneMobilePeople(props: {
   header: {
     mobilePeople?: ChatMobilePeople;
@@ -163,8 +159,6 @@ export function ChatPaneMobilePeople(props: {
             labels={labels}
             onMention={(person) => {
               if (props.header.mobilePeopleMentions?.insert(person.profileId)) {
-                // Native close restores its source synchronously; the queued
-                // composer focus runs afterwards. Do not add another focus task.
                 props.onClose();
               }
             }}

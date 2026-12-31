@@ -419,7 +419,6 @@ describe("createBlockReplyDeliveryHandler", () => {
       for (const resolve of resolvers) {
         resolve();
       }
-      // Both sends are awaited above; drain on assertion failure without replacing it.
       await settled;
     }
   });

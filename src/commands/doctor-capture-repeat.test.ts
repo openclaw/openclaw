@@ -26,7 +26,6 @@ const dirs = useAutoCleanupTempDirTracker((cleanup) =>
   }),
 );
 
-/** A disposable unmocked install whose `repair` runs `openclaw doctor --fix` and expects exit 0. */
 async function healthyDoctorInstall() {
   const root = await fs.realpath(dirs.make("doctor-capture-repeat-"));
   const state = path.join(root, "state");
@@ -56,7 +55,6 @@ async function healthyDoctorInstall() {
     vi.stubEnv(key, value);
   }
   expect(resolveManagedUpdateLeaseDatabasePath().startsWith(`${temporary}${path.sep}`)).toBe(true);
-  // The install root is disposable too: Doctor may repair source-install artifacts.
   vi.spyOn(packageRoot, "resolveOpenClawPackageRoot").mockResolvedValue(root);
   await writeFixtureJson(path.join(root, "package.json"), {
     name: "openclaw",
@@ -71,7 +69,13 @@ async function healthyDoctorInstall() {
   });
   const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
   const repair = async () => {
-    await doctorCommand(runtime, { repair: true, nonInteractive: true, json: true });
+    // `openclaw doctor --fix` always requests a check (quick by default).
+    await doctorCommand(runtime, {
+      repair: true,
+      nonInteractive: true,
+      json: true,
+      integrityCheck: "quick",
+    });
     await closeOpenClawStateDatabaseAsync();
     expect(
       runtime.exit.mock.calls.every(([code]) => code === 0),
@@ -81,16 +85,8 @@ async function healthyDoctorInstall() {
   return { state, config, repair };
 }
 
-// Five unmocked Doctor repairs is the floor: a fresh install converges on the
-// second repair (the ACP replay repair marker), then reuse needs two healthy
-// runs and one real change. Each repair spawns ~20 SQLite/update child processes
-// and ~10 worker threads: ~12 s locally, ~30 s on a loaded CI Node shard, so
-// the default 120 s test timeout cannot hold them.
-
 it("reuses one original across repeated healthy Doctor repairs and keeps only the capture of a real change", async () => {
   const { state, config, repair } = await healthyDoctorInstall();
-  // Finish first-install migrations (including the one-time ACP repair marker)
-  // before measuring unchanged healthy runs. No repair/capture owner is mocked.
   await repair();
   await repair();
   const captureRoot = resolveUpdateCaptureRoot(state);
@@ -114,7 +110,6 @@ it("reuses one original across repeated healthy Doctor repairs and keeps only th
   cfg.gateway.port = 2;
   await writeFixtureJson(config, cfg);
   await repair();
-  // The changed state gets a fresh original, which replaces the reused one.
   const after = await captures();
   expect(after).toHaveLength(1);
   expect(after).not.toEqual(before);
@@ -123,7 +118,6 @@ it("reuses one original across repeated healthy Doctor repairs and keeps only th
 it("reads a healthy agent database once per repair unless the startup trace asks for pending decisions", async () => {
   const { repair } = await healthyDoctorInstall();
   await repair();
-  // The Gateway creates the agent database on first use and leaves it closed when stopped.
   const options = { agentId: "main" };
   const agentDatabase = openOpenClawAgentDatabase(options).path;
   runOpenClawAgentWriteTransaction((writer) => {
@@ -145,7 +139,6 @@ it("reads a healthy agent database once per repair unless the startup trace asks
   ];
   await repair();
   expect(reads()).toEqual([1, 1]);
-  // Tracing a run evaluates the decisions again, so the trace still shows them.
   checks.mockClear();
   scans.mockClear();
   vi.stubEnv("OPENCLAW_GATEWAY_STARTUP_TRACE", "1");

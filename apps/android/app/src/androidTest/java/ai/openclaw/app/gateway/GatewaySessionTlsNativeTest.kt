@@ -1,5 +1,10 @@
 package ai.openclaw.app.gateway
 
+import ai.openclaw.app.chat.ChatWidgetResource
+import ai.openclaw.app.chat.ChatWidgetSurfaceUrls
+import ai.openclaw.app.chat.ChatWidgetUrlResolver
+import ai.openclaw.app.ui.chat.buildWidgetClient
+import ai.openclaw.app.ui.chat.fetchWidgetDocument
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CompletableDeferred
@@ -98,7 +103,7 @@ class GatewaySessionTlsNativeTest {
               val frame = Json.parseToJsonElement(text).jsonObject
               if (frame["method"]?.jsonPrimitive?.content != "connect") return
               val id = frame.getValue("id").jsonPrimitive.content
-              webSocket.send("""{"type":"res","id":"$id","ok":true,"payload":{}}""")
+              webSocket.send("""{"type":"res","id":"$id","ok":true,"payload":{"pluginSurfaceUrls":{"canvas":"https://localhost:${server.port}/__openclaw__/cap/tls-test"}}}""")
             }
           },
         ),
@@ -137,6 +142,8 @@ class GatewaySessionTlsNativeTest {
         assertEquals(fixture.leaf, handshake.peerCertificates.firstOrNull())
         assertEquals("/", server.takeRequest(5, TimeUnit.SECONDS)?.path)
         assertEquals(1, server.requestCount)
+        if (case == TlsCase.MATCHING) assertPinnedWidgetRoute(session, server)
+        if (case == TlsCase.SYSTEM_MATCHING) assertPlatformWidgetRoute(session, server)
       } else {
         val failure = withTimeout(8_000) { observation.failure.await() }
         withTimeout(5_000) { session.disconnectAndJoin() }
@@ -171,6 +178,63 @@ class GatewaySessionTlsNativeTest {
       }
     }
   }
+
+  private suspend fun assertPlatformWidgetRoute(
+    session: GatewaySession,
+    server: MockWebServer,
+  ) {
+    // A later media connection shares the ready session's TLS policy. A certificate
+    // rejected for that hostname must never become the canvas capability's pin.
+    val wrongHost = gatewayTlsTestFixture(platformTrusted = true, hostname = "attacker.invalid")
+    server.useHttps(wrongHost.socketFactory, false)
+    server.enqueue(MockResponse().setHeader("Content-Type", "text/html").setBody("<p>owned widget</p>"))
+    assertNull(session.loadInboundImage(null, null, "agent:main:main", "main", "media://inbound/tls-test.jpg"))
+    assertEquals(1, server.requestCount)
+    val resource = currentWidgetResource(session)
+    val widget = buildWidgetClient(resource.tls)
+    try {
+      val rejected = fetchWidgetDocument(widget, resource.url)
+      rejected.data?.close()
+      assertEquals(502, rejected.statusCode)
+      assertEquals(1, server.requestCount)
+
+      // Platform-trusted routes must also survive legitimate leaf rotation.
+      val rotated = gatewayTlsTestFixture(platformTrusted = true)
+      server.useHttps(rotated.socketFactory, false)
+      val accepted = fetchWidgetDocument(widget, resource.url)
+      assertEquals(200, accepted.statusCode)
+      assertEquals("<p>owned widget</p>", requireNotNull(accepted.data).bufferedReader().use { it.readText() })
+      assertEquals(2, server.requestCount)
+    } finally {
+      closeGatewayTlsTestClients(widget)
+    }
+  }
+
+  private fun assertPinnedWidgetRoute(
+    session: GatewaySession,
+    server: MockWebServer,
+  ) {
+    server.enqueue(MockResponse().setHeader("Content-Type", "text/html").setBody("<p>pinned widget</p>"))
+    val resource = currentWidgetResource(session)
+    val widget = buildWidgetClient(resource.tls)
+    try {
+      val response = fetchWidgetDocument(widget, resource.url)
+      assertEquals(200, response.statusCode)
+      assertEquals("<p>pinned widget</p>", requireNotNull(response.data).bufferedReader().use { it.readText() })
+      assertEquals(2, server.requestCount)
+    } finally {
+      closeGatewayTlsTestClients(widget)
+    }
+  }
+
+  private fun currentWidgetResource(session: GatewaySession): ChatWidgetResource =
+    requireNotNull(
+      ChatWidgetUrlResolver.resolvePreferred(
+        surfaces = ChatWidgetSurfaceUrls(node = null, operator = requireNotNull(session.currentCanvasHostRoute())),
+        target = "/__openclaw__/canvas/documents/tls-test",
+        excluding = null,
+      ),
+    )
 
   private enum class TlsCase(
     val platformTrusted: Boolean = false,

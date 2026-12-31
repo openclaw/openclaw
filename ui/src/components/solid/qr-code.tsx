@@ -1,10 +1,8 @@
 import QRCode from "qrcode";
 import { createMemo } from "solid-js";
 
-/** QR quiet zone in modules; scanners need four on every side. */
 const QUIET_ZONE = 4;
 
-/** Render `value` as a client-side SVG QR code; the encoded text never leaves the browser. */
 export function QrCode(props: { value: string; label: string; size: string }) {
   const symbol = createMemo(() => {
     const { size, data } = QRCode.create(props.value, { errorCorrectionLevel: "M" }).modules;
@@ -24,7 +22,6 @@ export function QrCode(props: { value: string; label: string; size: string }) {
     }
     return { extent: size + QUIET_ZONE * 2, path };
   });
-  // Dark-on-white in every theme: inverted codes fail on many scanners.
   return (
     <svg
       class="qr-code"

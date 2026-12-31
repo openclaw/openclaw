@@ -5,7 +5,6 @@ import type { CronStreamStopReason } from "./cron-stream-owner-types.js";
 
 const COUNTER_MAX = 2_147_483_647;
 
-/** Requires the persisted logical identity rather than inventing one during recovery. */
 export function sourceIdentityFor(job: CronStreamJob): string {
   const identity = job.state.streamSourceIdentity?.trim();
   if (!identity) {
@@ -14,10 +13,8 @@ export function sourceIdentityFor(job: CronStreamJob): string {
   return identity;
 }
 
-/** Names the existing supervisor scope for one stream job. */
 export const jobScopeKey = (jobId: string): string => `cron-stream:${jobId}`;
 
-/** Selects lifecycle stops that also retire the logical source identity. */
 export function stopRequiresSourceRetirement(reason: CronStreamStopReason): boolean {
   return (
     reason === "removed" ||
@@ -27,12 +24,10 @@ export function stopRequiresSourceRetirement(reason: CronStreamStopReason): bool
   );
 }
 
-/** Keeps durable stream counters within the existing integer budget. */
 export function boundedCounter(value: number | undefined, increment = 0): number {
   return Math.min(COUNTER_MAX, Math.max(0, Math.floor(value ?? 0)) + increment);
 }
 
-/** Distinguishes stream schedules for the existing process owner. */
 export function isCronStreamJob(job: CronStoredJob): job is CronStreamJob {
   return job.schedule.kind === "stream";
 }
@@ -44,7 +39,6 @@ const DISABLED_STREAM_ERRORS: Partial<Record<CronStreamStopReason, string>> = {
   "host-execution-disabled": CRON_HOST_EXECUTION_DISABLED_MESSAGE,
 };
 
-/** Project the completed stop while retaining terminal restart-exhaustion evidence. */
 export function stoppedSourceState(
   reason: CronStreamStopReason,
   restartExhausted: boolean,

@@ -6,14 +6,18 @@ import {
   boundSessionTranscriptSearchSnippet,
   SESSION_SEARCH_SNIPPET_TOKENS,
   sessionTranscriptSearchLimit,
-  sessionTranscriptSearchTerms,
   transcriptLineAt,
 } from "./session-transcript-search-policy.js";
+import {
+  phraseOffsets,
+  tokenize,
+  transcriptSearchPhrases,
+  type Phrase,
+  type Token,
+} from "./session-transcript-search-tokens.js";
 import type { SessionTranscriptSearchResult } from "./session-transcript-search.types.js";
 
 type SearchInput = SessionActorMemorySearchReads["session.history.search"]["input"];
-type Token = { term: string; start: number; end: number };
-type Phrase = { terms: RegExp[] };
 type SearchRow = SessionTranscriptSearchResult["hits"][number] & {
   text: string;
   tokens: Token[];
@@ -21,30 +25,6 @@ type SearchRow = SessionTranscriptSearchResult["hits"][number] & {
   order: number;
 };
 
-/** Uncommon Unicode and tied snippets may differ from SQLite; ephemeral search uses runtime Unicode. */
-function tokenize(text: string): Token[] {
-  return [...text.matchAll(/[\p{L}\p{N}\p{Co}][\p{L}\p{N}\p{Co}\p{M}]*/gu)].map((match) => ({
-    // As with unicode61, Latin accents do not affect matching. Other scripts keep theirs.
-    term: match[0].normalize("NFD").replace(/(\p{Script=Latin})\p{M}+/gu, "$1"),
-    start: match.index,
-    end: match.index + match[0].length,
-  }));
-}
-
-function phraseOffsets(tokens: Token[], phrase: Phrase): number[] {
-  if (!phrase.terms.length) {
-    return [];
-  }
-  const offsets: number[] = [];
-  for (let start = 0; start + phrase.terms.length <= tokens.length; start++) {
-    if (phrase.terms.every((term, offset) => term.test(tokens[start + offset]!.term))) {
-      offsets.push(start);
-    }
-  }
-  return offsets;
-}
-
-/** BM25 uses the whole owner's searchable corpus, before role/window/result filtering. */
 function rankRows(rows: SearchRow[], phrases: Phrase[]): void {
   const averageLength = rows.reduce((sum, row) => sum + row.tokens.length, 0) / rows.length;
   const inverseFrequency = phrases.map((_, index) => {
@@ -58,6 +38,20 @@ function rankRows(rows: SearchRow[], phrases: Phrase[]): void {
       return score + (inverseFrequency[index]! * frequency * 2.2) / (frequency + lengthPenalty);
     }, 0);
   }
+}
+
+function lowerBound(offsets: readonly number[], target: number, from = 0): number {
+  let low = from;
+  let high = offsets.length;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (offsets[mid]! < target) {
+      low = mid + 1;
+    } else {
+      high = mid;
+    }
+  }
+  return low;
 }
 
 function snippet(row: SearchRow, phrases: Phrase[], includeMatchLines: boolean | undefined) {
@@ -74,12 +68,15 @@ function snippet(row: SearchRow, phrases: Phrase[], includeMatchLines: boolean |
     let bestScore = -1;
     for (const start of candidates) {
       const end = start + SESSION_SEARCH_SNIPPET_TOKENS;
-      const score = row.matches.reduce((sum, matches, index) => {
-        const count = matches.filter(
-          (offset) => offset >= start && offset + phrases[index]!.terms.length <= end,
-        ).length;
-        return sum + (count > 0 ? 1000 + count : 0);
-      }, 0);
+      let score = 0;
+      for (let i = 0; i < row.matches.length; i++) {
+        const matches = row.matches[i]!;
+        const first = lowerBound(matches, start);
+        const after = lowerBound(matches, end - phrases[i]!.terms.length + 1, first);
+        if (after > first) {
+          score += 1000 + (after - first);
+        }
+      }
       if (score > bestScore) {
         bestScore = score;
         bestStart = start;
@@ -96,7 +93,6 @@ function snippet(row: SearchRow, phrases: Phrase[], includeMatchLines: boolean |
   if (!includeMatchLines) {
     return boundSessionTranscriptSearchSnippet(excerpt);
   }
-  // At most one span per token in the selected window, even when query phrases repeat.
   const ends = new Map<number, number>();
   for (const [i, matches] of row.matches.entries()) {
     for (const offset of matches) {
@@ -120,20 +116,11 @@ function snippet(row: SearchRow, phrases: Phrase[], includeMatchLines: boolean |
   );
 }
 
-/** A committed actor snapshot has no stale index or asynchronous rebuild window. */
 export function readSessionActorMemorySearch(
   context: SessionActorMemoryStorageContext,
   input: SearchInput,
 ): SessionTranscriptSearchResult {
-  const terms = sessionTranscriptSearchTerms(input.query);
-  const phrases = terms.map((term, index) => ({
-    terms: tokenize(term).map((token, offset, tokens) => {
-      const prefix =
-        input.match === "prefix" && index === terms.length - 1 && offset === tokens.length - 1;
-      // Tokens contain only Unicode letters, numbers, private-use characters and marks.
-      return new RegExp(`^${token.term}${prefix ? "" : "$"}`, "iu");
-    }),
-  }));
+  const phrases = transcriptSearchPhrases(input.query, input.match);
   if (phrases.some((phrase) => phrase.terms.length === 0)) {
     return { hits: [], indexing: false, truncated: false };
   }
@@ -159,7 +146,7 @@ export function readSessionActorMemorySearch(
           sessionKey,
           sessionId,
           tokens,
-          matches: phrases.map((phrase) => phraseOffsets(tokens, phrase)),
+          matches: phrases.map((phrase) => [...phraseOffsets(tokens, phrase)]),
           order: row.searchOrder ?? rows.length,
           snippet: "",
           score: 0,
@@ -187,7 +174,6 @@ export function readSessionActorMemorySearch(
   );
   const limit = sessionTranscriptSearchLimit(input.limit);
   const hits = selected.slice(0, limit).map((row) => {
-    // The actor authorizes each selected session once immediately before disclosure.
     context.get(row.sessionKey);
     return Object.assign(snippet(row, phrases, input.includeMatchLines), {
       sessionKey: row.sessionKey,

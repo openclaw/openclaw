@@ -73,8 +73,8 @@ type Phase =
   | "gatewayRestoration";
 type DoctorPhase = "doctor" | "targetConfigConvergence";
 type Outcome = "completed" | "failed" | "warning" | "skipped" | "deferred";
+type PhaseDetail = string | { recorded: string; terminal: string };
 
-// Match only Doctor's parent-held package deferral, not unfinished migrations generally.
 const PARENT_INSTALL_RECORD_DEFERRAL =
   /^Plugin "[^"]+" data\/settings upgrade is unfinished: Package convergence must wait until the updating parent releases its install records\./u;
 
@@ -116,7 +116,6 @@ export class UpdateFinalizationLifecycle {
     private readonly json: boolean,
     private readonly timeoutMs: number | undefined,
     private readonly stopChildren: () => void,
-    /** False for a stage inside another command, which owns the only result document. */
     private readonly reportsResult = true,
   ) {}
 
@@ -132,7 +131,6 @@ export class UpdateFinalizationLifecycle {
     this.driver = readUpdateRunDriver();
     const inherited = process.env[UPDATE_RUN_ID_ENV]?.trim();
     this.ledgerOptions = { env: { ...process.env }, busyTimeoutMs: this.budget("preflight") };
-    // Read the prior run before this repair's own run exists.
     const prior =
       repair && !inherited
         ? listUpdateRuns({ limit: 3, excludeReason: "dry-run" }, this.ledgerOptions).find(
@@ -211,23 +209,27 @@ export class UpdateFinalizationLifecycle {
     name: string,
     status: "in_progress" | "completed" | "failed" | "skipped",
     at: number,
-    detail?: string,
+    detail?: PhaseDetail,
     failureFacts?: UpdateFailureFact[],
     exitCode?: number | null,
     startedAtMs?: number,
+    configChange?: UpdateRunStep["configChange"],
   ): void {
+    const recordedDetail = typeof detail === "string" ? detail : detail?.recorded;
+    const terminalDetail = typeof detail === "string" ? detail : detail?.terminal;
     const failureReason = failureFacts?.find(
       (fact) => fact.code.trim() && fact.code !== "finalization-failed",
     )?.code;
     const step = {
       step: name,
       status,
-      ...(detail ? { detail } : {}),
+      ...(recordedDetail ? { detail: recordedDetail } : {}),
       ...(failureFacts?.length ? { failureFacts } : {}),
       ...(exitCode !== undefined ? { exitCode } : {}),
       ...(status === "failed" ? { reason: failureReason ?? name } : {}),
       ...(status === "in_progress" ? { startedAtMs: at } : { endedAtMs: at }),
       ...(startedAtMs !== undefined ? { startedAtMs } : {}),
+      ...(configChange ? { configChange } : {}),
     };
     if (status === "failed") {
       this.failureReason = failureReason;
@@ -235,10 +237,10 @@ export class UpdateFinalizationLifecycle {
     const parentDeferral =
       status === "completed" &&
       name.startsWith("warning:finalize:doctor:") &&
-      PARENT_INSTALL_RECORD_DEFERRAL.test(detail ?? "");
+      PARENT_INSTALL_RECORD_DEFERRAL.test(recordedDetail ?? "");
     if (!parentDeferral) {
       const level = status === "failed" ? "error" : name.startsWith("warning:") ? "warn" : "info";
-      const message = `[update finalize] ${name}: ${status}${detail ? `: ${detail}` : ""}`;
+      const message = `[update finalize] ${name}: ${status}${terminalDetail ? `: ${terminalDetail}` : ""}`;
       getLogger()[level](step, message);
       process.stderr.write(
         `${formatConsoleDiagnosticLine({ level, message: redactSensitiveText(message) })}\n`,
@@ -252,13 +254,12 @@ export class UpdateFinalizationLifecycle {
         }
       } catch {
         if (status === "failed" && name === this.active?.step) {
-          // Doctor may still own state; terminal persistence follows process settlement.
           this.unrecordedPhaseFailure = {
             reason: failureReason ?? name,
             step: {
               step: name,
               status,
-              detail,
+              detail: recordedDetail,
               failureFacts,
               exitCode,
               startedAtMs: this.active.startedAtMs,
@@ -271,7 +272,6 @@ export class UpdateFinalizationLifecycle {
     }
   }
 
-  /** Records the phase's complete current warning list, retiring rows a shorter list drops. */
   recordWarnings(warnings: readonly string[], phase: "doctor" | "plugins" = "doctor"): void {
     if (phase === "doctor" && !this.reportedParentDeferrals) {
       const count = warnings.filter((detail) => PARENT_INSTALL_RECORD_DEFERRAL.test(detail)).length;
@@ -290,7 +290,6 @@ export class UpdateFinalizationLifecycle {
     if (!this.runId) {
       return;
     }
-    // Reports render only completed warning rows; retired rows stay as bounded history.
     for (let index = warnings.length; index < recorded; index += 1) {
       try {
         recordUpdateRunStep(
@@ -320,6 +319,7 @@ export class UpdateFinalizationLifecycle {
         row.failureFacts,
         row.exitCode,
         Math.max(0, endedAtMs - step.durationMs),
+        row.configChange,
       );
     }
   }
@@ -348,7 +348,6 @@ export class UpdateFinalizationLifecycle {
       restore?: (result: T) => Promise<void>;
     },
   ): Promise<T> {
-    // Keep unresponsive source metadata inside the existing bounded worker.
     this.stateBudgetMs ??=
       this.timeoutMs ??
       resolveAggregateSqliteInspectionTimeoutMs(
@@ -361,7 +360,6 @@ export class UpdateFinalizationLifecycle {
       );
     const startedAt = performance.now();
     const startedAtMs = Date.now();
-    // Serial plugin operations keep their own deadlines; their total is not one step.
     const budgetMs =
       phase === "plugins" && this.timeoutMs === undefined ? undefined : this.budget(phase);
     const active = { step: `finalize:${phase}`, startedAtMs };
@@ -369,9 +367,6 @@ export class UpdateFinalizationLifecycle {
     this.record(active.step, "in_progress", startedAtMs);
     const monotonicDeadline = budgetMs === undefined ? undefined : startedAt + budgetMs;
     const output = new UpdateFinalizationOutput();
-    // Doctor holds the state-lifecycle coordinator while repairing shared state.
-    // Keep its parent out of that database; recorded driver liveness still
-    // prevents abandonment while phase-start and phase-end records report progress.
     const heartbeat =
       phase === "doctor" || phase === "targetConfigConvergence"
         ? undefined
@@ -392,7 +387,7 @@ export class UpdateFinalizationLifecycle {
     heartbeat?.unref();
     const end = (
       result: Outcome,
-      detail?: string,
+      detail?: PhaseDetail,
       failureFacts?: UpdateFailureFact[],
       exitCode?: number | null,
     ) => {
@@ -422,16 +417,11 @@ export class UpdateFinalizationLifecycle {
         };
         try {
           diagnostics = inspectUpdateFinalizationChildren();
-        } catch {
-          /* Diagnostic failure cannot prevent cancellation. */
-        }
+        } catch {}
         doctorOutput = output.snapshot();
         stopPhaseChildren();
         this.reportTimeout = () => {
           writeSync(2, `${failure.message}\n`);
-          if (doctorOutput) {
-            writeSync(2, `[update finalize] Doctor output: ${JSON.stringify(doctorOutput)}\n`);
-          }
           writeSync(
             2,
             `[update finalize] Stalled phase children: ${JSON.stringify(diagnostics)}\n`,
@@ -468,12 +458,10 @@ export class UpdateFinalizationLifecycle {
       },
     };
     try {
-      // Service custody must be acquired before cancellation, and restored outside it.
       await withCommandProcessScope(async () => {
         this.handoff?.assertCurrent();
         await custody?.enter?.(scope.deadlineAtMs);
       });
-      // Borrowed invocations do not take over their host's lifetime.
       if (budgetMs !== undefined && hasCliProcessScope()) {
         const failure = new UpdateCommandFinalizedRecoveryFailure({
           status: "error",
@@ -493,8 +481,6 @@ export class UpdateFinalizationLifecycle {
             scope.assertCurrent();
             return await output.run(() => run(scope));
           }, scope.signal),
-        // Optional cache failure can settle during cancellation; unjoined work
-        // and cleanup errors still refuse finalization in the deadline owner.
         phase === "completionCache" ? (cacheResult) => cacheResult === "failed" : undefined,
       );
       await withCommandProcessScope(async () => {
@@ -543,7 +529,10 @@ export class UpdateFinalizationLifecycle {
       end(
         deferred ? "deferred" : "failed",
         doctorOutput
-          ? formatDoctorOutputDetail(doctorOutput)
+          ? {
+              recorded: formatDoctorOutputDetail(doctorOutput),
+              terminal: formatDoctorOutputDetail(doctorOutput, output),
+            }
           : redactSupportDiagnosticLine(formatErrorMessage(error), {
               env: process.env,
               stateDir: resolveStateDir(process.env),
@@ -585,7 +574,6 @@ export class UpdateFinalizationLifecycle {
         env,
         timeoutMs: this.timeoutMs,
         serviceUpdateVerdict: this.serviceUpdateVerdict,
-        // Source preparation cannot start a Gateway; only Doctor enters service custody.
         waitForStartup: this.phaseTimings.some(({ phase }) => phase === "doctor"),
       });
       return this.failureObservation;
@@ -632,14 +620,11 @@ export class UpdateFinalizationLifecycle {
     if (this.runId) {
       try {
         recordUpdateRunDiagnostic(this.runId, diagnostic, this.ledgerOptions);
-      } catch {
-        /* stderr still carries the diagnostic. */
-      }
+      } catch {}
     }
   }
 
   fail(): void {
-    // Restoration can wrap a deadline failure before triage exits on its nested cause.
     if (this.reportTimeout) {
       this.complete(1);
       return;
@@ -663,9 +648,6 @@ export class UpdateFinalizationLifecycle {
     if (!hasCliProcessScope()) {
       return;
     }
-    // Recovery may still await diagnostics after terminal output. Once it has
-    // settled, the watchdog diagnoses stalls and cancels only this owner's children;
-    // the CLI finalizer still joins their cleanup before recording the exit code.
     this.deferredExitWatch = () =>
       watchCliExitAfterOutput(() => {
         try {
@@ -680,7 +662,6 @@ export class UpdateFinalizationLifecycle {
           );
           this.recordDiagnostic(diagnostic);
         } catch {
-          // A broken diagnostic sink cannot interrupt owner cancellation or cleanup.
         } finally {
           this.stopChildren();
         }
@@ -690,12 +671,17 @@ export class UpdateFinalizationLifecycle {
 
 function formatDoctorOutputDetail(
   output: NonNullable<ReturnType<UpdateFinalizationOutput["snapshot"]>>,
+  relayed?: UpdateFinalizationOutput,
 ) {
   return [
     `Doctor ${output.phase} received output:`,
     ...(["stdout", "stderr"] as const).map((name) => {
       const stream = output[name];
-      return `${name} ${stream.receivedBytes} bytes, last ${stream.lastOutputAgeMs ?? "none"}ms: ${"omitted" in stream ? `[omitted: ${stream.omitted}]` : stream.excerpt}`;
+      const summary = `${name} ${stream.receivedBytes} bytes, last ${stream.lastOutputAgeMs ?? "none"}ms`;
+      if ("omitted" in stream) {
+        return `${summary}: [omitted: ${stream.omitted}]`;
+      }
+      return relayed?.wasDoctorOutputRelayed(name) ? summary : `${summary}: ${stream.excerpt}`;
     }),
   ].join("\n");
 }

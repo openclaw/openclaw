@@ -239,7 +239,6 @@ describe("EmbeddedBlockChunker", () => {
   });
 
   it("completes Unicode code followed by a long whitespace run before force", async () => {
-    // A synchronous stalled drain needs an external deadline, not Vitest's in-process timer.
     const chunkerUrl = resolveRuntimeWorkerUrl(agentProcessTestEntrypoints.blockChunker);
     const result = await runNodeScript(
       (workerArgv) => [
@@ -469,7 +468,6 @@ describe("EmbeddedBlockChunker", () => {
     "preserves generated dotted numbers across deltas at minChars=%i",
     (minChars) => {
       for (const { source, deltas, breakPreference, number } of numberStreamCases(minChars)) {
-        // Stay below the hard cap: only premature sentence breaks are invalid here.
         const chunker = paragraphChunker(minChars, source.length + 1, { breakPreference });
         const { chunks, metadata, emit } = captureChunks();
         const context = JSON.stringify({
@@ -524,7 +522,6 @@ describe("EmbeddedBlockChunker", () => {
     const { chunks, metadata, emit } = captureChunks();
     chunker.append(initial);
     let candidates = 0;
-    // Capture before spying; every invocation explicitly supplies the original RegExp receiver.
     // oxlint-disable-next-line typescript/unbound-method
     const nativeExec = RegExp.prototype.exec;
     const paragraphPattern = /\n[\t ]*\n+/g;
@@ -627,8 +624,6 @@ describe("EmbeddedBlockChunker", () => {
       expect(chunks).toEqual([tableAtCap]);
     });
 
-    // Opener before minChars, closer past maxChars, sentences mid-island and a
-    // literal closer in double-backtick code.
     const prose = (count: number) => "Revenue grew in every region this quarter. ".repeat(count);
     const island = (count: number) =>
       `<details><summary>By site</summary>\n\n${prose(3)}Close with \`\`</details>\`\`.\n\n${prose(count)}\n</details>`;

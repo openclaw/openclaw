@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../api.js";
 import { compileMemoryWikiVault } from "./compile.js";
 import type { MemoryWikiPluginConfig } from "./config.js";
-import { renderWikiMarkdown, type WikiClaim } from "./markdown.js";
+import type { WikiClaim } from "./markdown.js";
 import { getMemoryWikiPage, searchMemoryWiki } from "./query.js";
 import { registerSessionlessAgentScopeQueryTests } from "./query.session-scope.test-support.js";
 import { createMemoryWikiTestHarness } from "./test-helpers.js";
@@ -40,9 +40,14 @@ vi.mock("openclaw/plugin-sdk/agent-scope-runtime", () => ({
   resolveSessionAgentIdStrict: resolveSessionAgentIdMock,
 }));
 
-vi.mock("openclaw/plugin-sdk/memory-host-core", () => ({
-  resolveDefaultAgentId: resolveDefaultAgentIdMock,
-}));
+vi.mock("openclaw/plugin-sdk/memory-core-host-runtime-core", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("openclaw/plugin-sdk/memory-core-host-runtime-core")>();
+  return {
+    ...actual,
+    resolveAgentOperationAgentId: resolveDefaultAgentIdMock,
+  };
+});
 
 vi.mock("openclaw/plugin-sdk/memory-core-host-engine-sessions", async (importOriginal) => {
   const actual =
@@ -63,22 +68,6 @@ function claim(id: string, text: string, overrides: Partial<WikiClaim> = {}) {
 
 function relationship(kind: string, note: string) {
   return { targetId: "entity.alice", targetTitle: "Alice", kind, note };
-}
-
-function writeVaultPage(
-  rootDir: string,
-  relativePath: string,
-  title: string,
-  body: string,
-  fields: Record<string, unknown> = {},
-) {
-  const pageType = relativePath.startsWith("entities/") ? "entity" : "source";
-  const id = pageType + "." + path.basename(relativePath, ".md");
-  return fs.writeFile(
-    path.join(rootDir, relativePath),
-    renderWikiMarkdown({ frontmatter: { pageType, id, title, ...fields }, body }),
-    "utf8",
-  );
 }
 
 const { createVault } = createMemoryWikiTestHarness();
@@ -112,7 +101,6 @@ beforeEach(() => {
     .mockReset()
     .mockResolvedValue({ manager: null, error: "unavailable" });
   getActiveMemoryProviderMock.mockReset();
-  // Memory Core owns the slot unless a test selects a native provider.
   isActiveMemoryProviderNativeMock.mockReset().mockResolvedValue(false);
   loadMemorySearchSessionStoreMock
     .mockReset()
@@ -130,14 +118,24 @@ async function createQueryVault(options?: {
     initialize: options?.initialize ?? true,
     config: options?.config,
   });
+  function writePage(
+    relativePath: string,
+    title: string,
+    body: string,
+    fields: Record<string, unknown> = {},
+  ) {
+    const pageType = relativePath.startsWith("entities/") ? "entity" : "source";
+    const id = pageType + "." + path.basename(relativePath, ".md");
+    return vault.page(relativePath, { pageType, id, title, ...fields }, body);
+  }
   return {
     ...vault,
     search: (query: string, opts?: SearchOptions) => searchWiki(vault.config, query, opts),
     searchPaths: async (query: string, opts?: SearchOptions) =>
       (await searchWiki(vault.config, query, opts)).map((result) => result.path),
-    writePage: writeVaultPage.bind(null, vault.rootDir),
+    writePage,
     writeNote: (relativePath: string, title: string, text: string, fields = {}) =>
-      writeVaultPage(vault.rootDir, relativePath, title, `# ${title}\n\n${text}\n`, fields),
+      writePage(relativePath, title, `# ${title}\n\n${text}\n`, fields),
   };
 }
 

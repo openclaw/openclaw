@@ -111,7 +111,6 @@ it.each([
     for (const ask of asks) {
       for (const source of ["session-full", "human-approved"] as const) {
         setPolicy(owner, tightened ? "full" : security, tightened ? "off" : ask);
-        // Approvals are read once at invocation start; node config is still read at launch.
         const allowed = tightened
           ? owner === "approvals"
           : source === "human-approved"

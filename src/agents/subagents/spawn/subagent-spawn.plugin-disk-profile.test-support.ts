@@ -2,19 +2,12 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
-import {
-  installPrivateUpdateHandoffStore,
-  writePrivateUpdateHandoffChildGuard,
-} from "../../../../test/helpers/private-update-handoff-store.js";
+import { installPrivateUpdateHandoffStore } from "../../../../test/helpers/private-update-handoff-store.js";
 import { handlePluginCommand } from "../../../auto-reply/reply/commands-plugin.js";
 import { buildCommandTestParams } from "../../../auto-reply/reply/commands.test-harness.js";
 import { runWithCommandNativeSubagents } from "../../../auto-reply/reply/dispatch-native-subagent.js";
 import { buildTestCtx } from "../../../auto-reply/reply/test-ctx.js";
-import {
-  clearConfigCache,
-  getRuntimeConfig,
-  setRuntimeConfigSnapshot,
-} from "../../../config/config.js";
+import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../../../config/config.js";
 import {
   loadSessionEntry,
   upsertSessionEntryCore,
@@ -73,7 +66,6 @@ async function writeDiskPlugin(workspace: string) {
     }),
   );
   const entry = path.join(root, "index.cjs");
-  // This fixture deliberately has no core imports or injected registry/runtime objects.
   await fs.writeFile(
     entry,
     `module.exports = { id: ${JSON.stringify(pluginId)}, register(api) {
@@ -121,13 +113,7 @@ export function registerDiskProfileCase(options: NativePluginSpawnTestOptions) {
       vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "1");
       const tempDir = path.join(workspace, "profile-tmp");
       await fs.mkdir(tempDir, { recursive: true });
-      vi.stubEnv("TMPDIR", tempDir);
       const handoff = installPrivateUpdateHandoffStore(tempDir);
-      const guarded = writePrivateUpdateHandoffChildGuard(
-        handoff.databasePath,
-        tempDir,
-      )(process.env);
-      vi.stubEnv("NODE_OPTIONS", guarded.NODE_OPTIONS);
       handoff.assertDatabasePath(handoff.databasePath);
       const plugin = await writeDiskPlugin(workspace);
       const cfg = {
@@ -138,7 +124,6 @@ export function registerDiskProfileCase(options: NativePluginSpawnTestOptions) {
         expectDefined(process.env.OPENCLAW_CONFIG_PATH, "fixture config"),
         JSON.stringify(cfg),
       );
-      clearConfigCache();
       setRuntimeConfigSnapshot(cfg);
       registry = loadOpenClawPlugins({ config: cfg, activate: false, cache: false });
       setActivePluginRegistry(registry);
@@ -344,7 +329,6 @@ export function registerDiskProfileCase(options: NativePluginSpawnTestOptions) {
       } finally {
         restoreActivePluginRegistrySnapshot(snapshot);
         clearPluginRegistryLoadCache();
-        // The private handoff store installs spies; do not leak its paths to the next case.
         vi.restoreAllMocks();
         vi.unstubAllEnvs();
       }

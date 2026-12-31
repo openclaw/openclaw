@@ -69,14 +69,12 @@ function owner(
   };
 }
 
-/** Drop process-resident registry state and the database handle, as a Gateway restart does. */
 function restartRegistryProcess() {
   closeOpenClawStateDatabaseForTest();
   subagentRuns.clear();
   clearSubagentRunsReadCacheForTest();
 }
 
-/** Read the state file the way the frozen released reader selects and parses rows. */
 function readWithReleasedReader(databasePath: string) {
   const older = new DatabaseSync(databasePath, { readOnly: true });
   try {
@@ -184,7 +182,6 @@ export function registerNativePluginListCases() {
         ];
         saveSubagentRegistryToSqlite(new Map(rows.map((row) => [row.runId, row])));
         expect(subagentRuns.size).toBe(0);
-        // The chat owns its collectors: rows from an earlier session of the same chat stay listed.
         const byRunId = (a: { runId: string }, b: { runId: string }) =>
           a.runId < b.runId ? -1 : a.runId > b.runId ? 1 : 0;
         expect((await list()).toSorted(byRunId)).toEqual([
@@ -198,7 +195,6 @@ export function registerNativePluginListCases() {
 
     it("keeps stored registry rows compatible across upgrade, rollback and restart", async () => {
       await withListing(async (list) => {
-        // A row written before this feature has no ownership field.
         const preFeature = record("pre-feature", { nativePluginOwner: undefined });
         const owned = record("owned");
         saveSubagentRegistryToSqlite(
@@ -216,7 +212,6 @@ export function registerNativePluginListCases() {
         expect(stored.get("owned")).toEqual(owned);
         expect(await list()).toEqual(recovered);
 
-        // The released reader still selects both rows, and its full snapshot rewrite keeps ownership.
         const released = readWithReleasedReader(databasePath);
         expect([...released.keys()].toSorted()).toEqual(["owned", "pre-feature"]);
         expect(released.get("owned")).toMatchObject({ nativePluginOwner: owned.nativePluginOwner });
@@ -236,7 +231,6 @@ export function registerNativePluginListCases() {
           record("done-" + i, { createdAt: 1_000 + i }),
         );
         rows.push(
-          // Code-unit order puts "B" before "a"; locale or internal-ID order would not.
           record("internal-z", { createdAt: 2_000, swarmRunId: "B" }),
           record("internal-a", { createdAt: 2_000, swarmRunId: "a" }),
           record("pending", {

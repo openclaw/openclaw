@@ -1,8 +1,9 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { registerAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import { setRuntimeConfigSnapshot } from "../../config/io.js";
 import {
@@ -29,7 +30,6 @@ import type { GatewayClient } from "./types.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.unstubAllEnvs());
-// Close discovery watchers before deleting roots or entering another file's fake clock.
 afterEach(() => closeSkillsWatchers(true));
 
 function writeWorkspaceSkill(workspace: string, name: string, metadata?: object) {
@@ -105,6 +105,9 @@ it("reads remote skill status, cards and binary requirements through the workspa
         ],
       },
     });
+    expect((await call("skills.status", { projection: "names" })).response).toEqual({
+      skills: [{ name: "available" }, { name: "installer" }, { name: "missing" }],
+    });
     expect(JSON.stringify(status.response)).not.toContain("# Remote card");
     expect(await call("skills.skillCard", { skillKey: "available" })).toMatchObject({
       ok: true,
@@ -161,7 +164,7 @@ it.each(["unchanged", "revoked", "replaced"] as const)(
       );
       const projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
       const context = bindSessionRowProjection({ getRuntimeConfig: () => cfg }, () => projection);
-      const entered = createDeferred();
+      const entered = createTestCheckpoint();
       const resume = createDeferred();
       const release = registerAgentWorkspaceAccess(state.workspaceDir, {
         bridge: { readFile: vi.fn(), writeFile: vi.fn(), stat: vi.fn() },
@@ -193,11 +196,7 @@ it.each(["unchanged", "revoked", "replaced"] as const)(
         },
       );
       try {
-        await awaitGateBeforeSettlement(
-          entered.promise,
-          result,
-          "skills.status skipped remote discovery",
-        );
+        await entered.waitBefore(result, "skills.status skipped remote discovery");
         if (change !== "unchanged") {
           await patchSessionEntryCore({ agentId: "main", sessionKey }, () =>
             change === "revoked" ? { visibility: "draft" } : { sessionId: "replacement" },

@@ -118,7 +118,7 @@ export function createSettledFinalizationTestInput(
       resolvedToolResultFormat: "markdown",
     },
     finalization: {
-      preparedAttempt: { ...runParams },
+      preparedAttempt: { ...runParams, thinkLevel: "off" },
       harness: {
         id: "test-harness",
         label: "Test harness",
@@ -149,7 +149,6 @@ export function projectSettledProviderFailureAttempt(
     currentAttemptCompletedAssistant: assistant,
   });
   const prompt: Parameters<typeof completeEmbeddedAttemptResult>[2] = {
-    preflightRecovery: undefined,
     contextBudgetStatus: undefined,
     yieldAborted: false,
     ...transcript,
@@ -165,6 +164,7 @@ export function projectSettledProviderFailureAttempt(
     getCompactionCount: () => 0,
     getHeartbeatToolResponse: () => undefined,
     getItemLifecycle: () => base.itemLifecycle,
+    getLastAssistantMessageStartIndex: () => 0,
     getLastAssistantTextMessageIndex: () => undefined,
     getKeptAnswer: () => undefined,
     getLastCompactionTokensAfter: () => undefined,

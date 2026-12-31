@@ -3,6 +3,7 @@ import { resolveStateDir } from "../config/paths.js";
 import { withOpenClawStateDatabaseReadSnapshot } from "../state/openclaw-state-db-readonly.js";
 import { StateDatabaseOfflineMaintenanceError } from "./gateway-state-owner-errors.js";
 import {
+  UpdateRecoveryForeignCaptureError,
   hasUpdateRecoveryForwardResolution,
   readUpdateRecoveryBackups,
 } from "./update-recovery-backup-reader.js";
@@ -18,7 +19,6 @@ function resolveUpdateRecoveryTerminalOutcome(
   if (run?.status === "succeeded") {
     return "committed";
   }
-  // Other rollback steps may restore a later snapshot than this original capture.
   if (
     run?.origin.updateRecoveryCapture?.restored === true &&
     run.origin.updateRecoveryCapture.manifestSha256 === manifestSha256
@@ -40,17 +40,16 @@ function unreadableCapture(directory: string, error: unknown, isCapture = true) 
     status: "unreadable" as const,
     nextAction: maintenance
       ? detail
-      : "Preserve this capture and current state; inspect with openclaw update status --json before manual recovery.",
+      : error instanceof UpdateRecoveryForeignCaptureError
+        ? "openclaw update cleanup --dry-run"
+        : "Preserve this capture and current state; inspect with openclaw update status --json before manual recovery.",
     message: maintenance
       ? `${subject} at ${directory}: update history is temporarily unavailable. ${retained}`
-      : `${subject} at ${directory} is unreadable: ${detail}. ${retained}`,
+      : `${subject} at ${directory} is unreadable: ${detail.replace(/\.$/u, "")}. ${retained}`,
   };
 }
 
-/** Backup-local pending markers cannot override the update's durable terminal result. */
 export async function inspectUpdateRecoveryBackups(readRun = getUpdateRunAsync) {
-  // Inventory and restoration diagnostics share one ledger snapshot. Status skips
-  // payload byte measurement; cleanup alone needs those totals for confirmation.
   const { captures, evidence } = await withOpenClawStateDatabaseReadSnapshot(
     async () => {
       const inventory = collectUpdateCaptureInventory({
@@ -120,7 +119,7 @@ export async function inspectUpdateRecoveryBackups(readRun = getUpdateRunAsync) 
           directory: entry.directory,
           status: "incomplete" as const,
           nextAction: "openclaw update cleanup --dry-run",
-          message: `Update capture at ${entry.directory} is incomplete: no sealed manifest is available. Retained files are unverified evidence for manual inspection; cleanup explains their protection (${cleanup.reason}).`,
+          message: `Update capture at ${entry.directory} is incomplete and cannot be restored automatically. Cleanup keeps its files for now (${cleanup.reason}).`,
         };
       }
       const { ref, manifest, outcome, run } = entry;
@@ -175,19 +174,14 @@ export async function inspectUpdateRecoveryBackups(readRun = getUpdateRunAsync) 
       if (!terminalOutcome && !ambiguity && run?.status !== "failed") {
         ambiguity = run ? `update run is ${run.status}` : "no matching update run exists";
       }
-      // A failure that never activated left the captured state live; nothing needs recovery.
       const unchanged =
         !terminalOutcome && !ambiguity && run !== undefined && isNeverActivatedFailedUpdate(run);
       return { ref, manifest, outcome, terminalOutcome, unchanged, ambiguity };
     }),
   );
-  // Completed captures cannot compete with a failed capture for recovery. Count
-  // only after all outcomes are known; unreadable and manual evidence stays conservative.
   const competing = classified.filter((entry) => {
     if (entry.status === "warning") {
       const cleanup = captures.get(entry.directory)!;
-      // Released originals and unsealed evidence cannot compete for restoration;
-      // orphan warnings with an unknown outcome still require conservative inspection.
       return cleanup.outcome !== "candidate" && cleanup.reason !== "superseded-unsealed-capture";
     }
     return entry.status === undefined
