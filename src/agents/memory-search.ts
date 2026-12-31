@@ -1,5 +1,6 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { isAzureOpenAICompatibleHost } from "../../packages/memory-host-sdk/src/host/azure-api-version-request.js";
 import { resolveEmbeddingDestinationKey } from "../../packages/memory-host-sdk/src/host/embedding-destination.js";
 import { resolveRemoteEmbeddingRequestDestination } from "../../packages/memory-host-sdk/src/host/embeddings-remote-client.js";
 import type { OpenClawConfig } from "../config/config.js";
@@ -201,8 +202,18 @@ function resolveConfiguredProviderBaseUrl(
 
 function selectEmbeddingDestinationHeaders(
   headers: Record<string, unknown> | undefined,
+  baseUrl: string,
 ): Record<string, unknown> | undefined {
   if (!headers) {
+    return undefined;
+  }
+  let hostname: string;
+  try {
+    hostname = new URL(baseUrl).hostname.toLowerCase();
+  } catch {
+    return undefined;
+  }
+  if (!isAzureOpenAICompatibleHost(hostname)) {
     return undefined;
   }
   const entries = Object.entries(headers).filter(
@@ -230,8 +241,8 @@ function resolveEmbeddingRouteDestination(params: {
     return resolveOpenAICompatibleEmbeddingDestination({
       baseUrl: trimmed,
       providerBaseUrl: configured?.config.baseUrl,
-      providerHeaders: selectEmbeddingDestinationHeaders(configured?.config.headers),
-      remoteHeaders: selectEmbeddingDestinationHeaders(params.headers),
+      providerHeaders: selectEmbeddingDestinationHeaders(configured?.config.headers, trimmed),
+      remoteHeaders: selectEmbeddingDestinationHeaders(params.headers, trimmed),
     });
   }
   if (params.adapterId === DEFAULT_MEMORY_EMBEDDING_PROVIDER) {
@@ -241,10 +252,13 @@ function resolveEmbeddingRouteDestination(params: {
       providerConfig: providerConfig
         ? {
             ...providerConfig,
-            headers: selectEmbeddingDestinationHeaders(providerConfig.headers),
+            headers: selectEmbeddingDestinationHeaders(providerConfig.headers, trimmed),
           }
         : undefined,
-      remote: { baseUrl: trimmed, headers: selectEmbeddingDestinationHeaders(params.headers) },
+      remote: {
+        baseUrl: trimmed,
+        headers: selectEmbeddingDestinationHeaders(params.headers, trimmed),
+      },
       defaultBaseUrl: DEFAULT_OPENAI_EMBEDDING_BASE_URL,
     });
   }

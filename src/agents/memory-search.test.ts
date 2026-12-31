@@ -2342,6 +2342,58 @@ describe("memory search config", () => {
     });
   });
 
+  it("ignores an inactive shared api-version SecretRef on a non-Azure destination", () => {
+    const cfg = asConfig({
+      memory: {
+        search: {
+          enabled: true,
+          provider: "embedding",
+          model: "bge-m3",
+          remote: {
+            baseUrl: "https://shared.example/v1",
+            apiKey: "shared-memory-key",
+            headers: {
+              "api-version": {
+                source: "env",
+                provider: "default",
+                id: "MISSING_SHARED_API_VERSION",
+              },
+            },
+          },
+        },
+      },
+      agents: {
+        defaults: {},
+        entries: {
+          main: {
+            memory: {
+              search: {
+                provider: "embedding",
+                remote: { headers: { "X-Agent": "on" } },
+              },
+            },
+          },
+        },
+      },
+      models: {
+        providers: {
+          embedding: {
+            api: "openai-completions",
+            baseUrl: "https://provider.example/v1",
+            models: [],
+          },
+        },
+      },
+    });
+
+    const resolved = resolveMemorySearchConfigForProvider(cfg, "main", "embedding");
+    expect(resolved?.remote).toMatchObject({
+      baseUrl: "https://shared.example/v1",
+      apiKey: "shared-memory-key",
+      headers: { "X-Agent": "on" },
+    });
+  });
+
   it.each([
     { search: { experimental: { sessionMemory: true } }, enabledBy: "sessionMemory" },
     { search: { rememberAcrossConversations: true }, enabledBy: "conversation recall" },

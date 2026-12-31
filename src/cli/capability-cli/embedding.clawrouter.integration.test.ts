@@ -929,6 +929,133 @@ it("keeps a mixed-case saved wire model when dispatching a case-variant explicit
   }
 });
 
+it("routes an explicit case-variant provider to its exact configured entry", async () => {
+  type RecordedRequest = {
+    url?: string;
+    authorization?: string;
+    body?: { model?: string; dimensions?: number };
+  };
+  const upperRequests: RecordedRequest[] = [];
+  const lowerRequests: RecordedRequest[] = [];
+  const createRecorder = (target: RecordedRequest[]) =>
+    createServer((request, response) => {
+      void readRequestText(request)
+        .then((text) => {
+          target.push({
+            url: request.url,
+            authorization: request.headers.authorization,
+            body: JSON.parse(text) as { model?: string; dimensions?: number },
+          });
+          if (request.url !== "/v1/embeddings") {
+            response.writeHead(404).end();
+            return;
+          }
+          respondJson(response, { data: [{ index: 0, embedding: [1, 0, 0, 0] }] });
+        })
+        .catch((error: unknown) =>
+          response.destroy(error instanceof Error ? error : new Error(String(error))),
+        );
+    });
+  const upperFixture = await reserveTestPortListener({
+    offsets: [0],
+    createListener: () => createRecorder(upperRequests),
+  });
+  try {
+    const lowerFixture = await reserveTestPortListener({
+      offsets: [0],
+      createListener: () => createRecorder(lowerRequests),
+    });
+    try {
+      const upperBaseUrl = `http://127.0.0.1:${upperFixture.claim.port}/v1`;
+      const lowerBaseUrl = `http://127.0.0.1:${lowerFixture.claim.port}/v1`;
+      await withOpenClawTestState(
+        { label: "embedding-exact-case-variant-provider" },
+        async (state) => {
+          await state.writeConfig({
+            memory: {
+              search: {
+                provider: "OpenAI-Compatible",
+                model: "OpenAI-Compatible/bge-m3",
+                outputDimensionality: 4,
+              },
+            },
+            agents: { ownership: "explicit", entries: { main: {} } },
+            models: {
+              providers: {
+                "OpenAI-Compatible": {
+                  api: "openai-completions",
+                  baseUrl: upperBaseUrl,
+                  apiKey: "synthetic-upper-key",
+                  models: [],
+                },
+                "openai-compatible": {
+                  api: "openai-completions",
+                  baseUrl: lowerBaseUrl,
+                  apiKey: "synthetic-lower-key",
+                  models: [],
+                },
+              },
+            },
+            plugins: { enabled: false },
+          });
+          const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+          vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+          vi.spyOn(defaultRuntime, "exit").mockImplementation((code) => {
+            throw new Error(`exit ${code}`);
+          });
+          for (const argv of [
+            "infer embedding create --agent main --provider OpenAI-Compatible --text hello --json",
+            "infer embedding create --agent main --provider OpenAI-Compatible --model OpenAI-Compatible/bge-m3 --text hello --json",
+          ]) {
+            const args = argv.split(" ");
+            const program = new Command();
+            await registerCapabilityCli(program, ["node", "openclaw", ...args]);
+            await program.parseAsync(args, { from: "user" });
+            expect(output).toHaveBeenLastCalledWith(
+              expect.objectContaining({
+                ok: true,
+                provider: "openai-compatible",
+                model: "bge-m3",
+                outputs: [{ text: "hello", embedding: [1, 0, 0, 0], dimensions: 4 }],
+              }),
+              2,
+            );
+          }
+          expect(lowerRequests).toEqual([]);
+          expect(upperRequests).toEqual([
+            {
+              url: "/v1/embeddings",
+              authorization: "Bearer synthetic-upper-key",
+              body: { model: "bge-m3", input: ["hello"], dimensions: 4 },
+            },
+            {
+              url: "/v1/embeddings",
+              authorization: "Bearer synthetic-upper-key",
+              body: { model: "bge-m3", input: ["hello"] },
+            },
+          ]);
+        },
+      );
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+      lowerFixture.listener.closeAllConnections();
+      try {
+        await lowerFixture.releaseListener();
+      } finally {
+        await lowerFixture.claim.release();
+      }
+    }
+  } finally {
+    upperFixture.listener.closeAllConnections();
+    try {
+      await upperFixture.releaseListener();
+    } finally {
+      await upperFixture.claim.release();
+    }
+  }
+});
+
 it("keeps a keyword-only saved Memory endpoint off provider-only requests", async () => {
   type RecordedRequest = {
     url?: string;

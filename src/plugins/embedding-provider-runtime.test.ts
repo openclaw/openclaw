@@ -97,6 +97,35 @@ describe("embedding provider runtime resolution", () => {
     );
   });
 
+  it("preserves an exact configured OpenAI-compatible provider id beside a case-variant entry", () => {
+    const caseVariantCfg: OpenClawConfig = {
+      models: {
+        providers: {
+          "OpenAI-Compatible": {
+            api: "openai-completions",
+            baseUrl: "https://upper.example/v1",
+            models: [],
+          },
+          "openai-compatible": {
+            api: "openai-completions",
+            baseUrl: "https://lower.example/v1",
+            models: [],
+          },
+        },
+      },
+    };
+
+    expect(runtimeModule.getEmbeddingProvider("OpenAI-Compatible", caseVariantCfg)?.id).toBe(
+      "openai-compatible",
+    );
+    expect(runtimeModule.resolveCliEmbeddingProviderId("OpenAI-Compatible", caseVariantCfg)).toBe(
+      "OpenAI-Compatible",
+    );
+    expect(runtimeModule.getEmbeddingProviderForCli("OpenAI-Compatible", caseVariantCfg)?.id).toBe(
+      "openai-compatible",
+    );
+  });
+
   it("preserves a configured api mapping ahead of the canonical provider fallback", () => {
     const ollama = createCapabilityAdapter("ollama");
     mocks.resolvePluginCapabilityProvider.mockImplementation(({ providerId }) =>
