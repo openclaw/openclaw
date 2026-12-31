@@ -827,7 +827,7 @@ it.each([
     params.authoredContextTokenCap = 40_000;
     params.contextTokenBudget = 40_000;
     assemble.mockResolvedValue({
-      messages: [userMessage(`REPLACED_BASE_HISTORY${"h".repeat(54_400)}`, 1)],
+      messages: [userMessage(`REPLACED_BASE_HISTORY${"h".repeat(57_000)}`, 1)],
       estimatedTokens: 13_500,
     });
     if (replaced) {
