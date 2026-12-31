@@ -24,6 +24,7 @@ import { releaseChatMediaResourceOwner } from "./components/chat-message-media.t
 import {
   clearSessionWorkspacePreviews,
   clearWorkspaceTimer,
+  retireSessionWorkspaceFileLinks,
 } from "./components/chat-session-workspace-state.ts";
 import { draftMetadata, markChatComposerEdit } from "./composer-draft-storage.ts";
 import { goalEditDrafts } from "./composer-draft.ts";
@@ -264,7 +265,7 @@ export function createChatState<TState extends ChatPageHost>(
           schedulePendingScroll(false);
         }
       });
-      const releaseStateEffects = presentation.subscribeNonText(publishStateEffects);
+      const releaseStateEffects = presentation.subscribeNonText(() => publishStateEffects("run"));
       let previousCaptions = state.realtimeTalk.snapshot.realtimeTalkConversationState.entries;
       const releaseCaptions = state.realtimeTalk.subscribe(() => {
         const captions = state.realtimeTalk.snapshot.realtimeTalkConversationState.entries;
@@ -532,9 +533,9 @@ export function createChatState<TState extends ChatPageHost>(
     }
   }
 
-  function publishStateEffects(): void {
+  function publishStateEffects(source: "composer" | "run" = "composer"): void {
     abortStalePrivateDraftReview();
-    composerPersistence.persistChangedState();
+    composerPersistence.persistChangedState(source);
     const draft = composerDraft.read();
     if (
       !publishedDraft ||
@@ -702,6 +703,7 @@ export function createChatState<TState extends ChatPageHost>(
       }
       clearSessionWorkspacePreviews(state);
       clearWorkspaceTimer(state.sessionWorkspaceState);
+      retireSessionWorkspaceFileLinks(state.sessionWorkspaceState);
       stopChatRealtimeTalk(state);
       state.resetToolStream?.();
     }

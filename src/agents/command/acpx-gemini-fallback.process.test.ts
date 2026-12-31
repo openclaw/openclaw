@@ -14,6 +14,7 @@ import { readModelFallbackNotice } from "../../shared/model-fallback-notice.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { useNativeProcessFixture } from "../harness/acp-native-process.test-support.js";
+import { stageCompiledAcpPlugins } from "./acpx-compiled-plugins.test-support.js";
 import { acpxGeminiFallbackEntrypoints } from "./acpx-gemini-fallback-runtime.test-support.js";
 import type { AgentCommandOpts } from "./types.js";
 
@@ -152,39 +153,7 @@ for (const item of [
 ]) process.stdout.write(JSON.stringify(item) + "\\n");
 `,
         );
-        const packageRoot = state.path("package");
-        const pluginsRoot = path.join(packageRoot, "extensions");
-        const compiledModules = {
-          pluginRuntime: path.join(packageRoot, "dist/plugins/runtime/index.js"),
-          acpx: path.join(pluginsRoot, "acpx/index.js"),
-          google: path.join(pluginsRoot, "google/index.js"),
-        } as const;
-        for (const [name, file] of Object.entries(compiledModules) as [
-          keyof typeof compiledModules,
-          string,
-        ][]) {
-          const compiled = JSON.stringify(
-            resolveRuntimeWorkerUrl(acpxGeminiFallbackEntrypoints[name]).href,
-          );
-          await fs.mkdir(path.dirname(file), { recursive: true });
-          await fs.writeFile(
-            file,
-            name === "pluginRuntime"
-              ? `export * from ${compiled};\n`
-              : `export { default } from ${compiled};\n`,
-          );
-        }
-        for (const pluginId of ["acpx", "google"]) {
-          await fs.copyFile(
-            new URL(`../../../extensions/${pluginId}/openclaw.plugin.json`, import.meta.url),
-            path.join(pluginsRoot, pluginId, "openclaw.plugin.json"),
-          );
-        }
-        await fs.mkdir(path.join(packageRoot, "src"));
-        await fs.writeFile(
-          path.join(packageRoot, "package.json"),
-          JSON.stringify({ name: "openclaw", type: "module" }),
-        );
+        const compiledPlugins = await stageCompiledAcpPlugins(state, ["acpx", "google"]);
         const bin = state.path("bin");
         await fs.mkdir(bin);
         if (process.platform === "win32") {
@@ -203,9 +172,7 @@ for (const item of [
         });
         await withEnvAsync(
           {
-            OPENCLAW_BUNDLED_PLUGINS_DIR: pluginsRoot,
-            OPENCLAW_DEV_SOURCE_ROOT: packageRoot,
-            OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
+            ...compiledPlugins,
             PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
           },
           async () => {

@@ -8,6 +8,7 @@ import {
   applySessionEntryCanonicalReplacements,
   type SessionEntryCanonicalReplacement,
 } from "../../config/sessions/session-accessor.sqlite-replacement-projection.js";
+import type { SessionMetadataField } from "../../config/sessions/session-accessor.sqlite-replacement-types.js";
 import { isSameSessionOccurrence } from "../../config/sessions/session-archive-undo.js";
 import type { SessionLabelOwnerIndex } from "../../config/sessions/session-entry-selection.js";
 import { adoptPersistedSessionSnapshot } from "../../config/sessions/session-snapshot-merge.js";
@@ -92,12 +93,17 @@ const FIELD_PATCH_KEYS = new Set([
   "expectedMarkedUnreadAt",
   "unread",
   "fastMode",
+  "icon",
+  "color",
 ]);
 
-function sessionPatchFields(targets: readonly PreparedPatchTarget[]) {
+function sessionPatchFields(targets: readonly PreparedPatchTarget[], returnBaseline: boolean) {
   const patch = targets[0]!.fullPatch;
   if (
-    (patch.unread === undefined && patch.fastMode === undefined) ||
+    (patch.unread === undefined &&
+      patch.fastMode === undefined &&
+      patch.icon === undefined &&
+      patch.color === undefined) ||
     targets.some(
       (target) =>
         !target.initialEntry?.sessionId ||
@@ -111,9 +117,12 @@ function sessionPatchFields(targets: readonly PreparedPatchTarget[]) {
   ) {
     return undefined;
   }
-  const fields: Array<keyof SessionEntry> = ["pinnedAt", "snoozedUntil", "snoozedAt"];
+  const fields: SessionMetadataField[] = ["pinnedAt", "snoozedUntil", "snoozedAt"];
   const guardFields: Array<keyof SessionEntry> = [
     "pluginOwnerId",
+    "visibility",
+    "owner",
+    "createdActor",
     "spawnedBy",
     "parentSessionKey",
     "sidebarRoot",
@@ -128,19 +137,18 @@ function sessionPatchFields(targets: readonly PreparedPatchTarget[]) {
     }
     guardFields.push("markedUnreadAt");
   }
-  if (patch.fastMode !== undefined) {
-    fields.push("fastMode");
+  for (const field of ["fastMode", "icon", "color"] as const) {
+    if (patch[field] !== undefined) {
+      fields.push(field);
+    }
   }
-  return {
-    fields,
-    guardFields,
-    snapshotFields: targets.some(
-      (target) =>
-        target.fullPatch.unread === false && target.fullPatch.expectedMarkedUnreadAt !== undefined,
-    )
-      ? (["sessionDiffBaseline"] as const)
-      : undefined,
-  };
+  let conditionalAckKeys: Set<string> | undefined;
+  for (const { fullPatch, canonicalKey } of targets) {
+    if (fullPatch.unread === false && fullPatch.expectedMarkedUnreadAt !== undefined) {
+      (conditionalAckKeys ??= new Set()).add(canonicalKey);
+    }
+  }
+  return { fields, guardFields, returnBaseline, conditionalAckKeys };
 }
 
 export function createSessionPatchGroupWriter(params: {
@@ -150,6 +158,7 @@ export function createSessionPatchGroupWriter(params: {
   > & { sessionKeys: string[] };
   followSharingRegistration?: SessionMutationAuthorization["followRegistration"];
   targets: readonly PreparedPatchTarget[];
+  onResponseBaseline?: (json: string | undefined) => void;
   project: (
     entries: SqliteLifecycleTargetSnapshot,
     admission: "admitted" | "detached",
@@ -169,7 +178,7 @@ export function createSessionPatchGroupWriter(params: {
         { agentId: first.targetAgentId, sessionKey: first.canonicalKey },
         change,
       ),
-    fieldPatch: sessionPatchFields(params.targets),
+    fieldPatch: sessionPatchFields(params.targets, Boolean(params.onResponseBaseline)),
     ...(requestedLabel.ok ? { includeLabelOwners: requestedLabel.label } : {}),
   };
   const targetKeys = new Set(store.sessionKeys);
@@ -196,10 +205,7 @@ export function createSessionPatchGroupWriter(params: {
         }
         if (entry && store.fieldPatch) {
           adoptPersistedSessionSnapshot(replacement.entry, entry);
-          const baseline = patchDiffBaselines?.get(replacement.sessionKey);
-          if (baseline) {
-            replacement.entry.sessionDiffBaseline = baseline;
-          }
+          params.onResponseBaseline?.(patchDiffBaselines?.get(replacement.sessionKey));
         }
       }
     };
@@ -219,6 +225,14 @@ export function createSessionPatchGroupWriter(params: {
         params.timing?.mark("projection");
         return params.project(entries, "admitted", catalog).then((operation) => {
           projected = operation;
+          if (
+            store.fieldPatch?.conditionalAckKeys?.has(first.canonicalKey) &&
+            !operation.replacements?.length
+          ) {
+            params.onResponseBaseline?.(
+              entries.find(({ sessionKey }) => sessionKey === first.canonicalKey)?.diffBaselineJson,
+            );
+          }
           params.timing?.mark("commit");
           return operation;
         });

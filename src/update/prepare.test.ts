@@ -8,6 +8,7 @@ import { requireNodeTool } from "../../test/helpers/node-toolchain.js";
 import { stopChildProcess } from "../../test/helpers/stop-child-process.js";
 import { waitForSignalExitBarriers } from "../cli/signal-exit-barrier.js";
 import * as terminal from "../cli/terminal-interactivity.js";
+import * as serviceAccount from "../cli/update-cli/update-command-admit-service-account.js";
 import * as prompts from "../commands/configure.shared.js";
 import * as nodeService from "../daemon/node-service.js";
 import * as runtimePaths from "../daemon/runtime-paths.js";
@@ -18,6 +19,7 @@ import { readGatewayLockProcessStartTime } from "../infra/gateway-lock-process.j
 import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { traceStarts } from "../infra/git-worker-lifecycle.test-support.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+import { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
 import {
   getUpdateRunAsync,
   getUpdateRunStatusAsync,
@@ -34,6 +36,7 @@ import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
   parsePackageOpenClawSchemaVersions,
+  WITHDRAWN_STATE_SCHEMA_VERSION,
 } from "../state/openclaw-schema-versions.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -89,12 +92,12 @@ describe("Git prepared release iroh binding", () => {
 });
 
 describe("release preparation", () => {
-  it("advertises the running writer schema versions to update preflight", async () => {
+  it("advertises the withdrawn state schema and the running agent schema to update preflight", async () => {
     const manifest = JSON.parse(
       await fs.readFile(new URL("../../package.json", import.meta.url), "utf8"),
     );
     expect(parsePackageOpenClawSchemaVersions(manifest)).toEqual({
-      state: OPENCLAW_STATE_SCHEMA_VERSION,
+      state: WITHDRAWN_STATE_SCHEMA_VERSION,
       agent: OPENCLAW_AGENT_SCHEMA_VERSION,
     });
   });
@@ -401,7 +404,7 @@ fs.copyFileSync(${JSON.stringify(pnpm)}, path.join(args[args.indexOf('--install-
     },
     {
       version: "2026.11.6",
-      state: OPENCLAW_STATE_SCHEMA_VERSION + 1,
+      state: OPENCLAW_STATE_SCHEMA_VERSION + 2,
       agent: OPENCLAW_AGENT_SCHEMA_VERSION,
       maintained: false,
     },
@@ -643,7 +646,7 @@ fs.copyFileSync(${JSON.stringify(pnpm)}, path.join(args[args.indexOf('--install-
       false,
       ">=1",
       true,
-      { state: OPENCLAW_STATE_SCHEMA_VERSION + 1, agent: OPENCLAW_AGENT_SCHEMA_VERSION },
+      { state: OPENCLAW_STATE_SCHEMA_VERSION + 2, agent: OPENCLAW_AGENT_SCHEMA_VERSION },
       `const child = spawnSync(process.execPath, ${JSON.stringify([
         ...resolveRuntimeWorkerArgv(lifecycleUrl).slice(0, -1),
         "--input-type=module",
@@ -1240,6 +1243,65 @@ describe("package release conversion", () => {
     }
   });
 
+  it.each([
+    { version: "2026.11.6", refuse: true, reason: "downgrade-confirmation-required" },
+    { version: "2026.11.6", refuse: false, reason: "package-not-writable" },
+    { version: "2026.11.22", refuse: false, reason: "package-not-writable" },
+  ])(
+    "stops at $reason for npm target $version (refuse=$refuse)",
+    async ({ version, refuse, reason }) => {
+      vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+      const runningRoot = path.join(root, "global-package");
+      await fs.mkdir(runningRoot);
+      vi.spyOn(targets, "resolveTarget").mockResolvedValue({
+        kind: "package",
+        version,
+        spec: `openclaw@${version}`,
+      });
+      const access = vi.mocked(fs.access).getMockImplementation()!;
+      vi.mocked(fs.access).mockImplementation(async (file, mode) => {
+        if (file === runningRoot) {
+          throw Object.assign(new Error("Read-only global package"), { code: "EACCES" });
+        }
+        return access(file, mode);
+      });
+      const admitTarget = vi.fn(async (_current: boolean, target?: string) => {
+        if (refuse) {
+          throw new UpdatePreMutationError("downgrade-confirmation-required", `${target} is older`);
+        }
+      });
+      try {
+        openOpenClawStateDatabase({ env: process.env });
+        const run = await createUpdateRunAsync({
+          trigger: "chat",
+          before: { version: "2026.11.21" },
+        });
+        const outcome = await prepareUpdate({
+          runId: run.runId,
+          runningRoot,
+          runningVersion: "2026.11.21",
+          channel: "stable",
+          node: requireNodeTool("node"),
+          admitTarget,
+        });
+        expect(outcome).toMatchObject({
+          status: "failed",
+          reason,
+          record: { status: refuse ? "skipped" : "failed" },
+        });
+        expect(admitTarget).toHaveBeenCalledExactlyOnceWith(false, version);
+        expect(outcome).toMatchObject(refuse ? { message: `${version} is older` } : {});
+        expect(await fs.readdir(path.join(resolvePrefix(), "releases")).catch(() => [])).toEqual(
+          [],
+        );
+        expect(await readTrial()).toBeNull();
+      } finally {
+        await closeOpenClawStateDatabaseAsync();
+        closeOpenClawStateDatabaseForTest();
+      }
+    },
+  );
+
   it.each(["git", "package"] as const)(
     "reports database checks before refusing an older %s schema",
     async (kind) => {
@@ -1297,16 +1359,23 @@ describe("package release conversion", () => {
     },
   );
 
-  it.each([false, true])(
-    "refuses an unwritable global package before preparing or forwarding it (Windows=%s)",
-    async (windows) => {
+  it.each([
+    [false, "openclaw@2026.11.21"],
+    [true, "openclaw@2026.11.21"],
+    [false, "/builds/openclaw-2026.11.21.tgz"],
+  ])(
+    "refuses an unwritable global package before preparing or forwarding it (Windows=%s, %s)",
+    async (windows, spec) => {
+      const advice = vi
+        .spyOn(serviceAccount, "unwritablePackageAdvice")
+        .mockResolvedValue("Working update.");
       vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
       const runningRoot = path.join(root, "global-package");
       await fs.mkdir(runningRoot);
       vi.spyOn(targets, "resolveTarget").mockResolvedValue({
         kind: "package",
         version: "2026.11.21",
-        spec: "openclaw@2026.11.21",
+        spec,
       });
       const access = vi.mocked(fs.access).getMockImplementation()!;
       vi.mocked(fs.access).mockImplementation(async (file, mode) => {
@@ -1333,10 +1402,9 @@ describe("package release conversion", () => {
         ).toMatchObject({
           status: "failed",
           reason: "package-not-writable",
-          message: windows
-            ? `The global package at ${runningRoot} is not writable. Run the update as the user that owns it.`
-            : `The global package at ${runningRoot} is not writable. Run the update as the user that owns it, or, if OpenClaw runs as a system service, run: sudo openclaw update`,
+          message: `The global package at ${runningRoot} is not writable. Working update.`,
         });
+        expect(advice).toHaveBeenCalledWith(expect.anything(), runningRoot, spec, undefined);
         expect(await fs.readdir(runningRoot)).toEqual([]);
         expect(await readTrial()).toBeNull();
       } finally {

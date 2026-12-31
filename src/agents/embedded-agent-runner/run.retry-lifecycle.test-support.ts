@@ -50,6 +50,33 @@ describe("direct embedded retry lifecycle", () => {
     await session?.cleanup();
   });
 
+  it("preserves the active turn through a deferred item conflict after a rate limit", async () => {
+    const limited = makeRetryAssistant(true, "429 rate limit exceeded. Please try again in 221ms.");
+    const conflict = {
+      ...makeRetryAssistant(true, "item_conflict"),
+      itemConflictRecovery: "deferred" as const,
+    };
+    for (const assistant of [limited, conflict, makeRetryAssistant(false, "")]) {
+      mockedRunEmbeddedAttempt.mockResolvedValueOnce(
+        session.makeAttemptResult({
+          lastAssistant: assistant,
+          currentAttemptAssistant: assistant,
+        }),
+      );
+    }
+    await run({
+      ...session.runParams,
+      provider: "mock",
+      model: "model",
+      onContextEngineTurnCandidate: vi.fn(),
+    });
+    expect(
+      mockedRunEmbeddedAttempt.mock.calls.map(([attempt]) =>
+        "preserveActiveTurn" in attempt ? attempt.preserveActiveTurn : undefined,
+      ),
+    ).toEqual([undefined, true, true]);
+  });
+
   it.each(["default", "finish", "repeat"] as const)(
     "dispatches only an opted-in repetition continuation after a settled write: %s",
     async (mode) => {

@@ -2,6 +2,7 @@ import {
   buildCloudflareAccessHeaders,
   type CloudflareAccessCredentials,
 } from "../../packages/gateway-client/src/cloudflare-access.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   GatewayClient,
   type GatewayClientCloseInfo,
@@ -45,6 +46,10 @@ type GatewayCandidateConnectionParams = {
   onClose: (code: number, reason: string, info?: GatewayClientCloseInfo) => void;
   onWinningCandidate: (candidate: NodeHostGatewayConfig) => void;
 };
+
+export function defaultNodeHostGatewayTls(cfg: Pick<OpenClawConfig, "gateway">): boolean {
+  return cfg.gateway?.tls?.enabled ?? false;
+}
 
 export function formatGatewayCandidateUrl(gateway: NodeHostGatewayConfig): string {
   if (gateway.kind === "openclaw-id") {

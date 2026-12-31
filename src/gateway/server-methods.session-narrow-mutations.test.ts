@@ -591,6 +591,34 @@ describe("invocation-owned session mutations", () => {
     });
   });
 
+  it("keeps draft read markers private and refuses unknown chats", () =>
+    withState(async () => {
+      const { client, context } = ownerFixture("marker-owner");
+      const other = roleClient("view", "marker-viewer");
+      other.connect.scopes = ["operator.sessions.write"];
+      await upsertSessionEntryCore(scope, {
+        ...ownedEntry(client, "marker"),
+        visibility: "draft",
+        markedUnreadAt: 10,
+      });
+      const acknowledge = (requester: typeof client, target: string) =>
+        dispatchAuthorizationRequest(
+          "sessions.patch",
+          { key: target, unread: false, expectedMarkedUnreadAt: 10 },
+          { client: requester, context, extraHandlers: sessionMutationHandlers },
+        );
+      const denied = await acknowledge(other, key);
+      expect(denied.mock.calls[0]).toMatchObject([false, undefined, { code: "INVALID_REQUEST" }]);
+      expect(loadSessionEntry(scope)?.markedUnreadAt).toBe(10);
+      const missing = "agent:main:missing-marker";
+      expect((await acknowledge(client, missing)).mock.calls[0]?.[0]).toBe(false);
+      expect(loadSessionEntry({ ...scope, sessionKey: missing })).toBeUndefined();
+      expect((await acknowledge(client, key)).mock.calls[0]?.[0]).toBe(true);
+      const saved = loadSessionEntry(scope);
+      expect(saved?.markedUnreadAt).toBeUndefined();
+      expect(saved).toMatchObject({ visibility: "draft", lastReadAt: expect.any(Number) });
+    }));
+
   it.each(["generation", "missing-single", "missing-batch"] as const)(
     "session mutation preserves the original %s fence",
     (changed) =>

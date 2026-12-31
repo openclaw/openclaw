@@ -1,10 +1,16 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
+import { getCompletedSubagentRunTrace } from "../../../infra/diagnostic-events.js";
+import {
+  runWithDiagnosticTraceContext,
+  type DiagnosticTraceContext,
+} from "../../../infra/diagnostic-trace-context.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
 import {
   isGatewayRestartDraining,
   runWithGatewayDetachedWorkContinuation,
 } from "../../../process/gateway-work-admission.js";
+import { SESSION_STALL_ERROR } from "../../../sessions/session-controller.watchdog-error.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import type { AgentRunTerminalOutcome } from "../../agent-run-terminal-outcome.js";
@@ -38,6 +44,18 @@ import { getSubagentRunRuntimeKey, isSameSubagentRunOwner } from "./subagent-run
 import { resolveSubagentRunEffectiveEndedAt } from "./subagent-run-timeout.js";
 
 const closedMessageWaits = new WeakSet<object>();
+const completionTraces = new WeakMap<object, DiagnosticTraceContext>();
+
+export function captureSubagentCompletionTrace(entry: SubagentRunRecord, phase: unknown) {
+  if (phase === "start") {
+    completionTraces.delete(getSubagentRunRuntimeKey(entry));
+  } else if (phase === "end" || phase === "error") {
+    const trace = getCompletedSubagentRunTrace(entry.runId);
+    if (trace) {
+      completionTraces.set(getSubagentRunRuntimeKey(entry), trace);
+    }
+  }
+}
 
 export async function persistWatchdogDecision<T>(params: {
   runId: string;
@@ -163,6 +181,10 @@ export async function prepareSubagentTerminalObservation(params: {
   }
   const classification = params.yielded ? "success" : classifySubagentTerminalOutcome(terminal);
   const cancelled = classification === "cancellation";
+  const error =
+    cancelled && terminal.error !== SESSION_STALL_ERROR
+      ? "subagent run terminated"
+      : terminal.error;
   return {
     runId: entry.runId,
     expectedEntry: entry,
@@ -174,7 +196,7 @@ export async function prepareSubagentTerminalObservation(params: {
         ? { status: "ok" }
         : classification === "timeout"
           ? { status: "timeout" }
-          : { status: "error", error: cancelled ? "subagent run terminated" : terminal.error },
+          : { status: "error", error },
     reason: cancelled
       ? SUBAGENT_ENDED_REASON_KILLED
       : classification === "success" || classification === "timeout"
@@ -357,8 +379,11 @@ export function createSubagentRegistryCompletionRuntime(config: {
       },
     };
     try {
-      await runWithGatewayDetachedWorkContinuation(async () => {
-        await completeSubagentRunWithRecoveryAttempt(ownedParams, source, isCurrent);
+      await runWithGatewayDetachedWorkContinuation(() => {
+        const trace = completionTraces.get(getSubagentRunRuntimeKey(entry));
+        const complete = () =>
+          completeSubagentRunWithRecoveryAttempt(ownedParams, source, isCurrent);
+        return trace ? runWithDiagnosticTraceContext(trace, complete) : complete();
       }, "subagents:completion");
     } catch (error) {
       if (hasSqliteWorkerOutcomeUnknown(error)) {

@@ -6,6 +6,8 @@ import { clampPercent, PROVIDER_LABELS } from "./provider-usage.shared.js";
 import type { ProviderUsageSnapshot, UsageWindow } from "./provider-usage.types.js";
 
 const WEEKLY_RESET_GAP_SECONDS = 3 * 24 * 60 * 60;
+const DAY_SECONDS = 24 * 60 * 60;
+const WEEK_MS = 7 * DAY_SECONDS * 1000;
 
 export async function fetchCodexUsage(
   token: string,
@@ -88,6 +90,14 @@ export async function fetchCodexUsage(
       label,
       usedPercent: clampPercent(window.used_percent || 0),
       resetAt: window.reset_at ? window.reset_at * 1000 : undefined,
+      ...(window.limit_window_seconds
+        ? {
+            durationMs:
+              label === "Week" && window.limit_window_seconds === DAY_SECONDS
+                ? WEEK_MS
+                : window.limit_window_seconds * 1000,
+          }
+        : {}),
     });
   }
 

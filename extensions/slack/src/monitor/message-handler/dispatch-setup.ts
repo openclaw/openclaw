@@ -76,12 +76,15 @@ export async function createSlackDispatchSetup(prepared: PreparedSlackMessage) {
     cfg.messages?.statusReactions?.enabled === true;
   const updateReaction = (send: typeof reactSlackMessage, targetTs: string, emoji: string) =>
     send(message.channel, targetTs, emoji, { token: ctx.botToken, client: slackClient });
+  const shownStatusEmojis = new Set<string>();
   const slackStatusAdapter: StatusReactionAdapter = {
     setReaction: async (emoji) => {
       await updateReaction(reactSlackMessage, reactionMessageTs ?? "", emoji);
+      shownStatusEmojis.add(emoji);
     },
     removeReaction: async (emoji) => {
       await updateReaction(removeSlackReaction, reactionMessageTs ?? "", emoji);
+      shownStatusEmojis.delete(emoji);
     },
   };
   const statusReactions = createStatusReactionController({
@@ -102,6 +105,20 @@ export async function createSlackDispatchSetup(prepared: PreparedSlackMessage) {
   if (statusReactionsEnabled) {
     void statusReactions.setQueued();
   }
+
+  const showJoinedReaction = async () => {
+    if (
+      !reactionMessageTs ||
+      !prepared.ackReactionValue ||
+      (cfg.messages?.ackReactionScope ?? "group-mentions") !== "group-mentions" ||
+      (statusReactionsEnabled ? shownStatusEmojis.size > 0 : await prepared.ackReactionPromise)
+    ) {
+      return;
+    }
+    await updateReaction(reactSlackMessage, reactionMessageTs, "👍").catch(() => {
+      logVerbose("slack: joined reaction failed");
+    });
+  };
 
   const hasRepliedRef = { value: false };
   const replyPlan = createSlackReplyDeliveryPlan({
@@ -146,7 +163,11 @@ export async function createSlackDispatchSetup(prepared: PreparedSlackMessage) {
             channelId: message.channel,
             threadTs: statusThreadTs,
             status: "processing",
-            title: prepared.sessionDisplayName ?? prepared.ctxPayload.ThreadLabel,
+            // Let Slack own visible titles for channel threads so generated channel display names
+            // or ThreadLabel never overwrite Slack's per-thread title in Agent sessions.
+            ...(prepared.ctxPayload.ChatType === "channel"
+              ? {}
+              : { title: prepared.sessionDisplayName ?? prepared.ctxPayload.ThreadLabel }),
             eventScope: prepared.eventScope,
           });
         }
@@ -245,6 +266,7 @@ export async function createSlackDispatchSetup(prepared: PreparedSlackMessage) {
     messageSentHookContext,
     statusReactionsEnabled,
     statusReactions,
+    showJoinedReaction,
     hasRepliedRef,
     threadStatusGate,
     replyPlan,

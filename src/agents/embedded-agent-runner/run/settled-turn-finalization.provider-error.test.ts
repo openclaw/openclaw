@@ -123,7 +123,7 @@ it.each(["provider refusal", "permanent WebSocket close"])(
       {
         isError: true,
         text: expect.stringContaining(
-          failure === "provider refusal" ? "refused this request" : PROVIDER_ERROR,
+          failure === "provider refusal" ? "declined to answer" : PROVIDER_ERROR,
         ),
       },
     ]);

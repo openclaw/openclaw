@@ -1,3 +1,4 @@
+import { runWithDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import { runOutsideRetiredAsyncWorkScope } from "../shared/async-work-scope.js";
 import type {
   ReplyOperation,
@@ -215,7 +216,11 @@ export async function withSessionTurn<T>(
           start: materialize,
         });
     const admitted = claim;
-    return await runOutsideRetiredAsyncWorkScope(() => invoke(admitted));
+    return await runOutsideRetiredAsyncWorkScope(() =>
+      input?.diagnosticTrace
+        ? runWithDiagnosticTraceContext(input.diagnosticTrace, () => invoke(admitted))
+        : invoke(admitted),
+    );
   } catch (error) {
     if (claim?.operation && !claim.operation.result) {
       claim.operation.fail("run_failed", error);

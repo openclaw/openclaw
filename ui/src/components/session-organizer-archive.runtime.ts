@@ -339,7 +339,10 @@ export async function confirmSessionArchive(
           showConfirmChoiceDialog(
             notice
               ? {
-                  ...withBoundAutomationNotice(options, notice),
+                  ...withBoundAutomationNotice(options, {
+                    ...notice,
+                    message: t("sessionsView.archiveTreeEffects", { effects: notice.message }),
+                  }),
                   confirmLabel: options.confirmLabel,
                 }
               : options,
@@ -349,7 +352,17 @@ export async function confirmSessionArchive(
       if (!isCurrent() || choice === null) {
         return null;
       }
-      return choice === "confirm" ? { kind: "tree", rows: guardedRows } : { kind: "single" };
+      if (choice === "confirm") {
+        return { kind: "tree", rows: guardedRows };
+      }
+      const parent = guardedRows.find((row) => row.key === session.key);
+      if (
+        !parent ||
+        (parent.hasAutomation && !(await confirmRunningSessionsArchive([parent], scope)))
+      ) {
+        return null;
+      }
+      return isCurrent() ? { kind: "single" } : null;
     }
   }
   return (await confirmRunningSessionsArchive([session], scope)) && isCurrent()
@@ -374,7 +387,10 @@ type SessionArchiveConfirmScope = Pick<
 >;
 
 function archiveAutomationRequest(
-  sessions: readonly Pick<SessionActionRow, "key" | "agentId" | "label" | "hasAutomation">[],
+  sessions: readonly Pick<
+    SessionActionRow,
+    "key" | "agentId" | "sessionId" | "label" | "hasAutomation"
+  >[],
   scope: SessionArchiveConfirmScope,
 ) {
   return {
@@ -388,7 +404,7 @@ function archiveAutomationRequest(
 
 export async function confirmRunningSessionsArchive(
   sessions: readonly (SessionArchiveActivity &
-    Pick<SessionActionRow, "key" | "agentId" | "label" | "hasAutomation">)[],
+    Pick<SessionActionRow, "key" | "agentId" | "sessionId" | "label" | "hasAutomation">)[],
   scope: SessionArchiveConfirmScope,
 ): Promise<boolean> {
   const running = sessions.some(hasActiveArchiveWork);

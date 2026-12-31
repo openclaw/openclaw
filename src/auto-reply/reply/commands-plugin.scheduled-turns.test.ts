@@ -199,6 +199,37 @@ describe("requester-admitted scheduled commands", () => {
       expect(toolsAllow).not.toContain(expectDefined(refused, "a refused listed tool"));
     });
   });
+  it.each([
+    ["grants automations only after admission", true],
+    ["still excludes automations after admission", false],
+  ])("refreshes the tool list when admission %s", async (_label, admitted) => {
+    const original = agentTools.createOpenClawCodingToolsInternalAsync;
+    let builds = 0;
+    using _ = vi
+      .spyOn(agentTools, "createOpenClawCodingToolsInternalAsync")
+      .mockImplementation(async (...args) => {
+        builds += 1;
+        const surface = await original(...args);
+        return builds === 1 || !admitted
+          ? surface.filter((tool) => tool.name !== "automations")
+          : surface;
+      });
+    await withCommandPlugin(async (fixture) => {
+      fixture.handler.mockImplementation(async (ctx) => {
+        const schedules = ctx.runtimeContext?.scheduledTurns;
+        if (!admitted) {
+          return { text: String(schedules !== undefined) };
+        }
+        await expectDefined(schedules, "schedule capability").schedule(scheduleRequest());
+        return { text: "scheduled" };
+      });
+      expect((await commandInvocation(fixture).run())?.reply?.text).toBe(
+        admitted ? "scheduled" : "false",
+      );
+      expect(await fixture.readJobs()).toHaveLength(admitted ? 1 : 0);
+      expect(builds).toBeGreaterThan(1);
+    });
+  });
   it("does not expose schedules to ordinary commands", async () => {
     await withCommandPlugin(async (fixture) => {
       fixture.handler.mockImplementation((ctx) => ({

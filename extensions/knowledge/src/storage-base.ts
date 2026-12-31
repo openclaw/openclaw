@@ -14,6 +14,7 @@ import { annotationEvidence } from "./annotations.js";
 import { EvidenceInspector, settledStamp } from "./evidence-files.js";
 import {
   checkpointOriginal,
+  EXTERNAL_OBSERVATION,
   GitHistory,
   GitUnavailable,
   type GitBatch,
@@ -123,7 +124,7 @@ export class StorageBase {
         )
       : blocked();
   }
-  private assertPublishedReadable(db: DatabaseSync): boolean {
+  protected assertPublishedReadable(db: DatabaseSync): boolean {
     const pending = executeSqliteQuerySync(
       db,
       getNodeSqliteKysely<StorageTables>(db)
@@ -690,7 +691,7 @@ export class StorageBase {
           const editWaiting = this.assertPublishedReadable(db);
           const recorded = rowsChanged.get()!.n;
           observeWithdrawals(db, records, this.retrievalBinding(access));
-          this.enqueueGit(db, key, changes, "external observation");
+          this.enqueueGit(db, key, changes, EXTERNAL_OBSERVATION);
           const observations = new Map(
             executeSqliteQuerySync(
               db,

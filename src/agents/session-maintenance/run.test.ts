@@ -2,6 +2,7 @@ import { setImmediate as drainContinuations } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import { buildEmbeddedRunExecutionParams } from "../../auto-reply/reply/agent-runner-utils.js";
 import { createTestFollowupRun } from "../../auto-reply/reply/agent-runner.test-fixtures.js";
+import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { PluginInstance } from "../../plugins/plugin-instance.js";
 import { PluginInvocationScope } from "../../plugins/plugin-invocation-scope.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
@@ -25,6 +26,11 @@ import { isSessionRunActive } from "../../sessions/session-controller.queries.js
 import { createDeferredCore } from "../../shared/deferred.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
+import {
+  owesIdleSummaryNotes,
+  persistAppliedIdleSummary,
+  readOwedNotesSource,
+} from "../prompt-cache-idle-summary-store.js";
 import { waitForSessionMaintenance } from "./coordinator.js";
 import { createSessionMaintenanceFollowup, scheduleSessionMaintenance } from "./run.js";
 import { blockFlush, expectEffects, memory, setup } from "./run.test-support.js";
@@ -96,7 +102,9 @@ it.each([false, true])(
         expect(scheduler?.result?.kind).toBe("completed");
         const drained = waitForSessionMaintenance(scope.sessionKey).then(() => record("drained"));
         await flush.started;
-        const operation = memory.runMemoryFlushIfNeeded.mock.calls[0]?.[0].replyOperation;
+        const params = memory.runMemoryFlushIfNeeded.mock.calls[0]?.[0];
+        expect(params).toMatchObject({ backgroundMaintenance: true });
+        const operation = params?.replyOperation;
         expect(operation !== undefined && isCurrentSessionControllerOperation(operation)).toBe(
           true,
         );
@@ -138,6 +146,46 @@ it.each(["during its turn", "after maintenance took the session"])(
         await waitForSessionMaintenance(scope.sessionKey);
       }
       expectEffects(1);
+    }),
+);
+
+it.each([
+  { outcome: "completed", idle: true, kept: false },
+  { outcome: "failed", idle: true, kept: true },
+  { outcome: "failed", idle: false, kept: true },
+])(
+  "runs the notes an applied idle summary owes ($outcome, idle $idle)",
+  ({ outcome, idle, kept }) =>
+    withOpenClawTestState({ label: "maintenance-owed-notes" }, async ({ env }) => {
+      const { scope, schedule, request } = await setup(env, "maintenance-owed-notes");
+      request.prepared.cfg = { agents: { defaults: { compaction: { idle } } } };
+      const source = {
+        ...scope,
+        generation: "1",
+        entryId: "reply",
+        rawSeq: 2,
+        effectiveParentId: null,
+        activeMessagePosition: 1,
+      };
+      await persistAppliedIdleSummary({
+        source,
+        route: { provider: "test-provider", model: "test-model" },
+        expiresAt: 1,
+        endedAt: 1,
+        notesDue: "return",
+        row: scope,
+        result: { summary: "Summary", firstKeptEntryId: "reply", tokensBefore: 1 },
+      });
+      memory.runMemoryFlushIfNeeded.mockResolvedValueOnce({ outcome });
+      schedule();
+      await waitForSessionMaintenance(scope.sessionKey);
+      expect(memory.runMemoryFlushIfNeeded.mock.calls[0]?.[0]).toMatchObject({
+        compactionPending: true,
+        sessionEntry: { idleSummary: { applied: true, source: { entryId: "reply" } } },
+      });
+      const stored = await readSessionEntryReadOnlyInWorker(scope);
+      expect(readOwedNotesSource(stored) !== undefined).toBe(kept);
+      expect(owesIdleSummaryNotes(scope.agentId, scope.sessionKey)).toBe(kept);
     }),
 );
 

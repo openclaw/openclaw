@@ -131,6 +131,7 @@ describe("executeAgentTurn: CLI session routing", () => {
                   context.MessageThreadId != null ? String(context.MessageThreadId) : undefined;
                 return {
                   currentChannelId: context.To,
+                  currentMessagingTarget: "channel:team",
                   currentThreadTs: threadTs ?? String(context.CurrentMessageId),
                   replyToMode: threadTs ? "all" : context.ReplyToMode,
                   sameChannelThreadRequired: threadTs !== undefined,
@@ -169,10 +170,12 @@ describe("executeAgentTurn: CLI session routing", () => {
     }
   }
 
-  it("keeps untargeted message-tool sends from a thread turn in that thread", async () => {
+  it("passes the channel ID, adapter alias and thread to the CLI together", async () => {
     await runSlackCliTurn({ MessageThreadId: "1700000000.000100" });
 
     expectMockCallArgFields(state.runCliAgentMock, 0, "CLI run params", {
+      currentChannelId: "channel:C123",
+      currentMessagingTarget: "channel:team",
       currentThreadTs: "1700000000.000100",
       replyToMode: "all",
     });
