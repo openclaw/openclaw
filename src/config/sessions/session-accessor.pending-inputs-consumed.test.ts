@@ -1250,3 +1250,30 @@ it.each([
     }
   }
 });
+it.each([true, false])("mixed legacy retry keeps earlier source (changed: %s)", async (changed) => {
+  const id = "legacy-attachment-pair";
+  const audio = { kind: "audio", contentType: "audio/ogg", url: "media://inbound/note.ogg" };
+  const image = { kind: "image", contentType: "image/jpeg", url: "media://inbound/image.jpg" };
+  const quote = { ...image, source: "quote" as const };
+  const old = { ...message(id), __openclaw: { media: [quote, audio] } };
+  const original = await stage(id, { message: old });
+  await promote(original);
+  await finish(original);
+  expect(pendingRows("input_id")).toEqual([]);
+  const incoming = {
+    ...message(id),
+    __openclaw: {
+      mediaSourceRecorded: true,
+      media: [changed ? image : quote, { ...audio, source: "unknown" as const }],
+    },
+  };
+  if (changed) {
+    await expect(request(id, { trackCompletion: true, message: incoming })).rejects.toThrow(
+      "conflicts with the committed input",
+    );
+    return;
+  }
+  const retry = await stage(id, { trackCompletion: true, message: incoming });
+  expect(retry.message).toEqual(old);
+  await finish(retry);
+});

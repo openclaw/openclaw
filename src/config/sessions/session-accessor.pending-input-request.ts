@@ -264,22 +264,12 @@ function matchesLegacyCommittedMedia(
   if (metadata.mediaSourceRecorded === true) {
     delete metadata.mediaSourceRecorded;
   }
-  if (old.media.some((item) => Object.hasOwn(asOptionalRecord(item) ?? {}, "source"))) {
-    return stableStringify({ ...prepared, __openclaw: metadata }) === expected;
-  }
-  metadata.media = next.media.map((item) => {
-    const fact = asOptionalRecord(item);
-    if (fact?.source !== "quote") {
-      if (fact?.source !== "unknown") {
-        return item;
-      }
-      const kind = resolveMediaFactKind(fact);
-      if (kind !== "audio" && kind !== "video") {
-        return item;
-      }
-    }
-    const { source: _source, ...legacy } = fact;
-    return legacy;
+  const accepted = old.media;
+  metadata.media = next.media.map((item, index) => {
+    const prior = asOptionalRecord(accepted[index]);
+    return prior && !Object.hasOwn(prior, "source") && !Object.hasOwn(prior, "directUpload")
+      ? legacyAttachmentIdentity(item)
+      : item;
   });
   return stableStringify({ ...prepared, __openclaw: metadata }) === expected;
 }
