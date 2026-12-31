@@ -256,6 +256,7 @@ function probeLoginShellEnv(
     return { ok: true, shellEnv: new Map(cached) };
   }
 
+  params.assertShell?.(request.shell);
   try {
     const spec = createLoginShellExecSpec(request);
     const stdout = execFileSync(spec.shell, spec.args, spec.options);
@@ -327,6 +328,7 @@ export function resolveShellEnvFallbackTimeoutMs(env: NodeJS.ProcessEnv): number
 }
 
 export function getShellPathFromLoginShell(opts: {
+  assertShell?: (shell: string) => void;
   env: NodeJS.ProcessEnv;
   timeoutMs?: number;
 }): string | null {
@@ -338,11 +340,7 @@ export function getShellPathFromLoginShell(opts: {
     return cachedShellPath;
   }
 
-  const probe = probeLoginShellEnv({
-    env: opts.env,
-    timeoutMs: opts.timeoutMs,
-    purpose: "path",
-  });
+  const probe = probeLoginShellEnv({ ...opts, purpose: "path" });
   if (!probe.ok) {
     return null;
   }

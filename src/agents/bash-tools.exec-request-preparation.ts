@@ -39,6 +39,7 @@ import { EXEC_NODE_PATH_PREPEND_WARNING } from "./exec-node-path-prepend.js";
 import { prepareAgentExecScratch } from "./exec-scratch.js";
 import { prepareGitHubToolEnvironment } from "./github-tool-identity.js";
 import { sanitizeEnvVars } from "./sandbox/sanitize-env-vars.js";
+import { checkGatewayShellFile } from "./shell-utils.js";
 import {
   isSubagentEnvelopeSession,
   isVisibleSpawnedSession,
@@ -557,6 +558,7 @@ export function resolvePreparedExecEnvironment(params: {
   let shellPathBaseline: string | undefined;
   if (!params.sandbox && params.host === "gateway" && !requestedEnv?.PATH) {
     const shellPath = getShellPathFromLoginShell({
+      assertShell: checkGatewayShellFile,
       env: process.env,
       timeoutMs: resolveShellEnvFallbackTimeoutMs(process.env),
     });

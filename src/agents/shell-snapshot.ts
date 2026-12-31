@@ -21,6 +21,7 @@ import {
   SECRET_ENV_PATTERN,
   SHELL_SNAPSHOT_INPUT_ENV_NAMES,
 } from "./shell-snapshot-env.js";
+import { GatewayShellError } from "./workspace-write-scope.js";
 
 const SNAPSHOT_VERSION = 1;
 const SNAPSHOT_REFRESH_MS = 5 * 60 * 1000;
@@ -48,6 +49,7 @@ const SECRET_SHELL_STATE_PATTERNS = [
 ] as const;
 
 type ShellSnapshotWrapOptions = {
+  assertShell?: (env: NodeJS.ProcessEnv) => Promise<void>;
   enabled?: boolean;
   command: string;
   shell: string;
@@ -83,7 +85,10 @@ export async function maybeWrapCommandWithShellSnapshot(
           buildRuntimeEnvRestoreScript(opts.env, opts.shellPathBaseline),
         )
       : opts.command;
-  } catch {
+  } catch (error) {
+    if (error instanceof GatewayShellError) {
+      throw error;
+    }
     return opts.command;
   }
 }
@@ -198,6 +203,7 @@ async function validateSnapshot(
   snapshotPath: string,
 ): Promise<boolean> {
   const exitCode = await runShell({
+    assertShell: opts.assertShell,
     shell: opts.shell,
     shellArgs: opts.shellArgs,
     cwd: opts.cwd,
@@ -244,6 +250,7 @@ async function captureShellSnapshot(opts: ShellSnapshotWrapOptions): Promise<str
 
     const captureEnv = buildTrustedSnapshotCaptureEnv(opts);
     const exitCode = await runShell({
+      assertShell: opts.assertShell,
       shell: opts.shell,
       shellArgs: shellName === "bash" ? ["-i", "-c"] : ["-f", "-i", "-c"],
       cwd: opts.cwd,
@@ -431,6 +438,7 @@ function shQuote(value: string): string {
 }
 
 async function runShell(opts: {
+  assertShell?: ShellSnapshotWrapOptions["assertShell"];
   shell: string;
   shellArgs: string[];
   command: string;
@@ -438,6 +446,7 @@ async function runShell(opts: {
   env: Record<string, string | undefined>;
   timeoutMs: number;
 }): Promise<number | null> {
+  await opts.assertShell?.(opts.env);
   return await new Promise((resolve) => {
     const child = withChildProcessOperation("shell.snapshot", () =>
       spawnPlacedAgentShell(

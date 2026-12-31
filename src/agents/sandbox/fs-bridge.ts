@@ -7,6 +7,7 @@ import { readFileDescriptorBounded } from "../../infra/boundary-file-read.js";
 import { parseDirectoryEntries, type DirectoryEntry } from "../../infra/directory-entries.js";
 import { isMissingPathError } from "../../infra/errors.js";
 import { assertNotOpenClawIdKey, omitOpenClawIdKeys } from "../openclaw-id-key-path.js";
+import { bindMountedWriter, recordWorkspaceWrite } from "../workspace-write-scope.js";
 import {
   ADMITTED_DIRECTORY_PYTHON,
   admittedDirectoryListingErrorMessage,
@@ -43,7 +44,7 @@ import {
   resolveSandboxFsPathWithMounts,
   type SandboxResolvedFsPath,
 } from "./fs-paths.js";
-import { normalizeContainerPathCore } from "./path-utils.js";
+import { isPathInsideContainerRoot, normalizeContainerPathCore } from "./path-utils.js";
 import { resolveSandboxTmpfsMounts } from "./workspace-mounts.js";
 
 export type { SandboxFsBridge, SandboxFsStat, SandboxResolvedPath } from "./fs-bridge.types.js";
@@ -101,6 +102,36 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
       containerOnlyMounts: this.containerOnlyMounts,
       assertCurrent,
       runCommand: (script, options) => sandbox.backend.runShellCommand({ script, ...options }),
+    });
+    bindMountedWriter(this, (file, workspaceOnly) => {
+      for (const mount of mountsByContainer) {
+        if (
+          !mount.writable ||
+          (workspaceOnly &&
+            !isPathInsideContainerRoot(sandbox.containerWorkdir, mount.containerRoot))
+        ) {
+          continue;
+        }
+        try {
+          const root = fs.realpathSync.native(mount.hostRoot);
+          const relative = path.relative(root, file);
+          if (!relative || relative.startsWith("../") || relative === "..") {
+            continue;
+          }
+          const target = path.posix.join(mount.containerRoot, relative);
+          if (
+            resolveSandboxFsMount(mountsByContainer, target, this.containerOnlyMounts, {
+              containerOnlyAsUnmapped: true,
+            }) === mount
+          ) {
+            assertCurrent?.();
+            return true;
+          }
+        } catch {
+          continue;
+        }
+      }
+      return false;
     });
   }
 
@@ -359,6 +390,9 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
       stdin: buffer,
       signal: params.signal,
     });
+    if (kind === "write" && result.code === 0) {
+      recordWorkspaceWrite(target.hostPath, buffer);
+    }
     return { result, containerPath: target.containerPath };
   }
 

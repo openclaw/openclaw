@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { AnsiSequenceStripper } from "../../packages/terminal-core/src/ansi-sequences.js";
 import { stripAnsiForStreamChunk } from "../../packages/terminal-core/src/ansi.js";
 import type { ExecTarget } from "../infra/exec-approvals-core.js";
@@ -8,9 +9,11 @@ import {
   isExecutableFile,
   isExecutableFileAsync,
   resolveExecutableFromPathEnv,
+  resolveExecutableFromPathEnvAsync,
 } from "../infra/executable-path.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { getBinDir } from "./config.js";
+import { assertShellOutsideWorkspaceWriters, GatewayShellError } from "./workspace-write-scope.js";
 
 type ShellConfig = {
   shell: string;
@@ -195,6 +198,94 @@ export async function getShellConfig(): Promise<ShellConfig> {
     (envShellName === "fish" ? envShell : undefined) ??
     "sh";
   return createArgvShellConfig(shell, getPosixShellArgs(shell));
+}
+
+const shellDrift =
+  "The Gateway shell changed before launch. Check the shell installation and retry.";
+
+export function checkGatewayShellFile(file: string) {
+  try {
+    const realPath = fs.realpathSync.native(file);
+    const stat = fs.statSync(realPath, { bigint: true });
+    if (!stat.isFile()) {
+      throw new GatewayShellError(shellDrift);
+    }
+    fs.accessSync(realPath, fs.constants.X_OK);
+    assertShellOutsideWorkspaceWriters(realPath, stat);
+    return { realPath, stat };
+  } catch (error) {
+    if (error instanceof GatewayShellError) {
+      throw error;
+    }
+    throw new GatewayShellError(
+      "Cannot verify the Gateway shell. Check its path and executable permissions, then retry.",
+    );
+  }
+}
+
+async function resolveShellReceiver(shell: string, cwd: string, env: NodeJS.ProcessEnv) {
+  const file = shell.includes("/")
+    ? path.isAbsolute(shell)
+      ? shell
+      : cwd + "/" + shell
+    : await resolveExecutableFromPathEnvAsync(shell, env.PATH ?? "/usr/bin:/bin", env, {
+        cwd,
+        useCache: false,
+      });
+  if (!file) {
+    throw new GatewayShellError("Cannot find the Gateway shell. Check the shell path and retry.");
+  }
+  return { file, ...checkGatewayShellFile(file) };
+}
+
+export async function bindGatewayShell(cwd: string, env: NodeJS.ProcessEnv) {
+  const config = await getShellConfig();
+  const initial = await resolveShellReceiver(config.shell, cwd, env);
+  Object.freeze(config.args);
+  Object.freeze(config);
+  const { snapshotFileOperandAtPath } = await import("../infra/system-run-file-snapshot.js");
+  const { pathLooksMutableForShellPayload } =
+    await import("../infra/system-run-mutable-file-policy.js");
+  const snapshot = (await pathLooksMutableForShellPayload(initial.realPath))
+    ? await snapshotFileOperandAtPath({ filePath: initial.realPath, argvIndex: 0 })
+    : undefined;
+  if (snapshot && !snapshot.ok) {
+    throw new GatewayShellError(
+      "Cannot verify the Gateway shell contents. Check the installation and retry.",
+    );
+  }
+  let verified = initial.stat;
+  const assertCurrent = async (launchEnv: NodeJS.ProcessEnv = env) => {
+    const { shell } = await getShellConfig();
+    if (shell !== config.shell) {
+      throw new GatewayShellError(shellDrift);
+    }
+    const current = await resolveShellReceiver(shell, cwd, launchEnv);
+    if (
+      current.file !== initial.file ||
+      current.realPath !== initial.realPath ||
+      current.stat.dev !== initial.stat.dev ||
+      current.stat.ino !== initial.stat.ino ||
+      (current.stat.ctimeNs !== verified.ctimeNs &&
+        (!snapshot || sha256Hex(await fsp.readFile(current.realPath)) !== snapshot.snapshot.sha256))
+    ) {
+      throw new GatewayShellError(shellDrift);
+    }
+    verified = current.stat;
+  };
+  const assertPinned = () => {
+    const current = fs.statSync(initial.file, { bigint: true, throwIfNoEntry: false });
+    if (
+      !current ||
+      current.dev !== verified.dev ||
+      current.ino !== verified.ino ||
+      current.ctimeNs !== verified.ctimeNs
+    ) {
+      throw new GatewayShellError(shellDrift);
+    }
+  };
+  assertPinned();
+  return { config, assertCurrent, assertPinned };
 }
 
 export function getBashShellConfig(): ShellConfig {

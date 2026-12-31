@@ -36,8 +36,10 @@ import { markBackgrounded } from "./bash-process-registry.js";
 import { describeExecTool } from "./bash-tools.descriptions.js";
 import { reportExecFileReads } from "./bash-tools.exec-file-reads.js";
 import { processGatewayAllowlist } from "./bash-tools.exec-host-gateway.js";
+import { buildGatewayExecApprovalDeniedToolResult } from "./bash-tools.exec-host-gateway.output.js";
 import { executeNodeHostCommand, reviewPlacedNodeCommand } from "./bash-tools.exec-host-node.js";
 import { execDeniedError } from "./bash-tools.exec-host-shared.js";
+import { bindHostExecShell } from "./bash-tools.exec-host-spawn.js";
 import { ExecProcessPreflightError } from "./bash-tools.exec-launch.js";
 import {
   buildExecRuntimeErrorOutcome,
@@ -96,6 +98,7 @@ import {
   listDeniedSshNodes,
   resolveAgentSshNodes,
 } from "./tools/ssh-nodes.js";
+import { GatewayShellError } from "./workspace-write-scope.js";
 
 type GatewayApprovalResult = Awaited<ReturnType<typeof processGatewayAllowlist>>;
 
@@ -601,8 +604,20 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
         ]);
 
         const title = resolveExecTitle(params);
+        const shellBinding =
+          host === "gateway" && process.platform !== "win32"
+            ? await bindHostExecShell({
+                command: params.command,
+                workdir,
+                env,
+                shellPathBaseline,
+                githubProfileDir,
+                pathPrepend: defaultPathPrepend,
+              })
+            : undefined;
         if (host === "gateway" && !bypassApprovals) {
           gatewayApproval = await processGatewayAllowlist({
+            shellBinding,
             ...hostApprovalParams(),
             shellPathBaseline,
             title,
@@ -708,6 +723,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           title,
           spillOwner: defaults?.spillOwner,
           execCommand: execCommandOverride,
+          shellBinding,
           workdir,
           env,
           shellPathBaseline,
@@ -759,6 +775,15 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
       } catch (error) {
         gatewayApproval?.releaseSpawn?.();
         discardPreparedSandboxWorkdir?.();
+        if (error instanceof GatewayShellError && workdir !== undefined) {
+          return finish(
+            buildGatewayExecApprovalDeniedToolResult({
+              deniedReason: error.message,
+              command: params.command,
+              cwd: workdir,
+            }),
+          );
+        }
         return finish(ExecProcessPreflightError.unwrap(error));
       }
 

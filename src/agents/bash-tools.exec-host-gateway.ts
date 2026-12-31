@@ -85,6 +85,7 @@ import {
   resolveExecHostApprovalContext,
   sendExecApprovalFollowupResult,
 } from "./bash-tools.exec-host-shared.js";
+import type { GatewayShellBinding } from "./bash-tools.exec-host-spawn.js";
 import { inlineEvalFact, opaqueProgramAsk } from "./bash-tools.exec-interpreter-approval.js";
 import { createApprovalSlug, runExecProcess } from "./bash-tools.exec-runtime.js";
 import { abortable } from "./embedded-agent-runner/run/abortable.js";
@@ -99,7 +100,7 @@ const ONE_SHOT_ALLOW_ALWAYS: AllowAlwaysPersistenceDecision = {
 const MAX_GATEWAY_AUTO_REVIEW_CANDIDATES = 64;
 
 export async function processGatewayAllowlist(
-  params: ProcessGatewayAllowlistParams,
+  params: ProcessGatewayAllowlistParams & { shellBinding?: GatewayShellBinding },
 ): Promise<ProcessGatewayAllowlistResult> {
   const deny = createGatewayExecDenial(params);
   const { approvals, hostSecurity, hostAsk, askFallback } = await resolveExecHostApprovalContext({
@@ -122,7 +123,9 @@ export async function processGatewayAllowlist(
     agentId: params.agentId,
   });
   const fallbackSecurity = minSecurity(hostSecurity, askFallback);
-  const shell = process.platform === "win32" ? undefined : await getShellConfig();
+  const shell =
+    params.shellBinding?.config ??
+    (process.platform === "win32" ? undefined : await getShellConfig());
   const shouldPrepareAllowlistExecution =
     hostSecurity === "allowlist" || fallbackSecurity === "allowlist";
   const allowlistEval = await evaluateShellAllowlistWithAuthorization({
@@ -299,6 +302,7 @@ export async function processGatewayAllowlist(
     });
     const delayedAuthorization =
       options.source === "explicit-approval" || options.source === "auto-review";
+    await params.shellBinding?.assertCurrent();
     assertCommittedAuthorization = await commitExecAuthorizationLocked({
       agentId: params.agentId,
       matches: allowlistMatches,
@@ -460,6 +464,7 @@ export async function processGatewayAllowlist(
         initiateSpawn: consumeGrant.initiateSpawn,
         releaseSpawn: consumeGrant.releaseSpawn,
         revalidateBeforeExecution: async () => {
+          await params.shellBinding?.assertCurrent();
           let grantUse: Awaited<ReturnType<typeof consume>> | undefined;
           try {
             grantUse = await consume(params.signal);
@@ -558,7 +563,19 @@ export async function processGatewayAllowlist(
       cwd: params.workdir,
       env: params.env,
     };
-    const resolveApprovalDrift = () => resolveGatewayExecApprovalDrift(approvalContext);
+    const resolveApprovalDrift = async () => {
+      const message = await resolveGatewayExecApprovalDrift(approvalContext);
+      if (!message) {
+        try {
+          await params.shellBinding?.assertCurrent();
+        } catch (error) {
+          return error instanceof Error
+            ? error.message
+            : "Gateway shell changed. Retry the request.";
+        }
+      }
+      return message;
+    };
     const revalidateBeforeExecution =
       approvedCwdSnapshot || mutableFileBinding.operands.length > 0
         ? () => revalidateGatewayExecApprovalBinding(approvalContext)
@@ -649,9 +666,9 @@ export async function processGatewayAllowlist(
           if (decision.risk !== "low" && decision.risk !== "medium") {
             break;
           }
-          const deniedResult = await revalidateGatewayExecApprovalBinding(approvalContext);
-          if (deniedResult) {
-            return { deniedResult };
+          const drift = await resolveApprovalDrift();
+          if (drift) {
+            return deny(drift);
           }
           params.warnings.push(
             `Exec auto-review allowed once (${formatExecAutoReviewAssessment(decision)}): ${decision.rationale}`,
@@ -1034,6 +1051,7 @@ export async function processGatewayAllowlist(
               command: params.command,
               title: params.title,
               execCommand: approvalDecision.execCommandOverride,
+              shellBinding: params.shellBinding,
               workdir: params.workdir,
               env: params.env,
               shellPathBaseline: params.shellPathBaseline,

@@ -12,16 +12,12 @@ title: "Exec approvals"
 sidebarTitle: "Exec approvals"
 ---
 
-Exec approvals control which shell commands an agent may run on a real host: the Gateway or a node. A
-command runs only when your policy, the allowlist, and (if needed) your approval agree. Tool policy and
-[elevated mode](/tools/elevated) apply in addition.
-
-For an overview of the modes, see [Permission modes](/tools/permission-modes).
+An agent can run a command on the Gateway or a node only when policy, the allowlist and any required approval agree.
+Tool policy and [elevated mode](/tools/elevated) also apply.
 
 <Note>
-There are two policies: `tools.exec.*` in the OpenClaw config, and the approvals document on the host that
-runs the command. The **stricter** one wins. For example, `ask: "always"` on the host keeps prompting even if
-the config says `ask: "on-miss"`. The one exception is a full-permission Gateway session; see
+The **stricter** of `tools.exec.*` and the host's approvals policy wins. For example, the host's
+`ask: "always"` overrides `ask: "on-miss"`. For the full-permission Gateway exception, see
 [Permission modes](/tools/permission-modes).
 </Note>
 
@@ -44,6 +40,9 @@ The host running the command checks approvals: the Gateway or a node (the macOS 
 - Approval covers the command, working directory and environment. OpenClaw blocks changes to
   the [selected script](/tools/exec-approvals#interpreter%2Fruntime-commands), writable executables
   and launcher paths (including earlier `PATH` matches) before launch.
+- Keep the Gateway shell and its startup files outside agent write access. Unrestricted host writes can
+  affect later commands. Restricting writes won't undo earlier changes. Verify or restore the installation
+  and startup files before running commands again.
 
 ### macOS split
 

@@ -541,6 +541,24 @@ describe("shell env fallback", () => {
     },
   );
 
+  it("checks the selected login shell before a cold PATH probe and leaves a refusal uncached", () => {
+    const shell = "/bin/bash";
+    const env = { SHELL: shell };
+    const assertShell = vi.fn<(file: string) => void>().mockImplementationOnce(() => {
+      throw new Error("unavailable shell");
+    });
+    syncExec.mockImplementation(() => framedShellEnv("PATH=/usr/bin\0"));
+    withEtcShells([shell], () => {
+      const probe = () => api.getShellPathFromLoginShell({ env, assertShell });
+      expect(probe).toThrow("unavailable shell");
+      expect(syncExec).not.toHaveBeenCalled();
+      expect(probe()).toBe("/usr/bin");
+      expect(probe()).toBe("/usr/bin");
+    });
+    expect(assertShell.mock.calls).toEqual([[shell], [shell]]);
+    expect(syncExec).toHaveBeenCalledOnce();
+  });
+
   it("keeps Bash PATH discovery noninteractive and cached separately from env imports", () => {
     const shell = "/bin/bash";
     const env: NodeJS.ProcessEnv = { SHELL: shell };

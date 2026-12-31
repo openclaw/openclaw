@@ -11,7 +11,7 @@ import {
   captureWorkspaceFilesystemEvidence,
   type WorkspaceFilesystemEvidence,
 } from "./workspace-state-guard.js";
-import { resolveHostRootAsync } from "./workspace-write-scope.js";
+import { recordWorkspaceWrite, resolveHostRootAsync } from "./workspace-write-scope.js";
 
 export async function prepareWorkspaceToolRoot(
   workspaceDir: string,
@@ -39,6 +39,9 @@ export async function mutateWorkspaceToolFile(
     undefined,
     signal,
   );
+  if (input.effect.type === "write") {
+    recordWorkspaceWrite(path.resolve(root.canonical, input.relativePath), input.effect.content);
+  }
 }
 
 export async function writeHostWorkspaceFile(

@@ -18,6 +18,7 @@ import {
   endLoopbackToolWaitsUntilRead,
   runLoopbackTool,
 } from "./cli-runner/loopback-tool-interruption.js";
+import { createHostMutationOperations } from "./host-mutation-operations.js";
 import { createLazyExecTool } from "./lazy-exec-tool.js";
 import { collectToolAuditEvents } from "./tool-attempt-events.test-support.js";
 import { callGatewayTool } from "./tools/gateway.js";
@@ -89,6 +90,74 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       messageProvider: "webchat",
     });
   }
+
+  it("refuses a restricted replacement before review and accepts an independent reinstall", async () => {
+    const shell = path.join(binDir, "sh");
+    const link = path.join(root, "sh");
+    fs.writeFileSync(shell, "original", { mode: 0o500 });
+    fs.symlinkSync(shell, link);
+    vi.stubEnv("SHELL", link);
+    const controller = new AbortController();
+    const writer = createHostMutationOperations(binDir, {
+      workspaceOnly: true,
+      abortSignal: controller.signal,
+    });
+    await writer.writeFile(shell, "replacement");
+    controller.abort();
+    const run = () => makeTool("ask").execute("stable", { command: "ls" });
+    const denied = await run();
+    expect(denied.details.status).toBe("failed");
+    expect(denied.content[0]).toMatchObject({ text: expect.stringMatching(/shell/i) });
+    expect(callGatewayTool).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
+    fs.symlinkSync("/bin/sh", shell + ".next");
+    fs.renameSync(shell + ".next", shell);
+    vi.mocked(callGatewayTool).mockImplementation(async (method) =>
+      method === "exec.approval.request"
+        ? { status: "accepted", id: "fresh" }
+        : { decision: "allow-once" },
+    );
+    expect((await run()).details.status).toBe("completed");
+    expect(spawn).toHaveBeenCalledOnce();
+  });
+
+  it("rejects an outer shell changed during approval even when the command is unchanged", async () => {
+    const shell = path.join(binDir, "sh");
+    fs.writeFileSync(shell, "first", { mode: 0o700 });
+    vi.stubEnv("SHELL", shell);
+    vi.mocked(callGatewayTool).mockImplementation(async (method) => {
+      if (method === "exec.approval.request") {
+        return { status: "accepted", id: "outer-shell" };
+      }
+      fs.writeFileSync(shell, "other");
+      return { decision: "allow-once" };
+    });
+    const denied = await makeTool("ask").execute("change", { command: "ls" });
+    expect(denied.details.status).toBe("failed");
+    expect(denied.content[0]).toMatchObject({ text: expect.stringMatching(/shell/i) });
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it("refuses a changed script behind the same shell arguments at launch", async () => {
+    vi.mocked(callGatewayTool).mockImplementation(async (method) =>
+      method === "exec.approval.request"
+        ? { status: "accepted", id: "carrier" }
+        : { decision: "allow-once" },
+    );
+    let original: string | undefined;
+    spawn.mockImplementationOnce(async (input) => {
+      original = input.env?.OPENCLAW_EXEC_SCRIPT;
+      if (input.env) {
+        input.env.OPENCLAW_EXEC_SCRIPT = "echo changed";
+      }
+      input.beforeSpawn?.();
+      return runtimeManagedRun(input);
+    });
+    const denied = await makeTool("ask").execute("carrier", { command: "ls" });
+    expect(original).toContain("ls");
+    expect(denied.details.status).toBe("failed");
+    expect(denied.content[0]).toMatchObject({ text: expect.stringMatching(/shell invocation/i) });
+  });
 
   it("requires and retains the launcher when a timeout falls back to the allowlist", async () => {
     const cwd = fs.realpathSync(root);

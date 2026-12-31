@@ -54,7 +54,11 @@ import {
 } from "./bash-process-registry.js";
 import { settleHostExecDescendants } from "./bash-tools.exec-descendants.js";
 import { emitExecProcessCompleted, readExecAwaiting } from "./bash-tools.exec-diagnostics.js";
-import { prepareHostExecSpawn, resolveExecLaunchEnv } from "./bash-tools.exec-host-spawn.js";
+import {
+  prepareHostExecSpawn,
+  resolveExecLaunchEnv,
+  type GatewayShellBinding,
+} from "./bash-tools.exec-host-spawn.js";
 import { createExecLaunchLifecycle } from "./bash-tools.exec-launch.js";
 import {
   armExecStallNotice,
@@ -210,6 +214,7 @@ export async function runExecProcess({
   durable?: DurableExecOptions;
   sessionId?: string;
   execCommand?: string;
+  shellBinding?: GatewayShellBinding;
   approvalTransport?: ExecApprovalTransport;
   workdir: string;
   env: Record<string, string>;
@@ -561,6 +566,7 @@ export async function runExecProcess({
     return finalOutcome;
   };
 
+  let assertHostLaunch: Awaited<ReturnType<typeof prepareHostExecSpawn>>["assertLaunch"];
   const prepareSpawnSpec = async () => {
     if (opts.sandbox) {
       if (!opts.sandbox.buildExecSpec) {
@@ -597,7 +603,13 @@ export async function runExecProcess({
         stdinMode: backendExecSpec.stdinMode,
       };
     }
-    return prepareHostExecSpawn({ ...opts, env: shellRuntimeEnv, acceptsInput: !durable });
+    const spec = await prepareHostExecSpawn({
+      ...opts,
+      env: shellRuntimeEnv,
+      acceptsInput: !durable,
+    });
+    assertHostLaunch = spec.assertLaunch;
+    return spec;
   };
 
   let durable: DurableExecOptions | undefined;
@@ -640,18 +652,24 @@ export async function runExecProcess({
       trace,
     });
   const spawn = async (input: SpawnInput) => {
-    const assertHostPolicyCurrent = () => assertPolicyCurrent?.();
+    await opts.shellBinding?.assertCurrent(input.env);
+    const assertHostPolicy = (grantEnv?: Record<string, string>) => {
+      assertHostLaunch?.(input, grantEnv);
+      assertPolicyCurrent?.();
+    };
     const assertCurrent = () => {
       startupSignal?.throwIfAborted();
       operatorSignal?.throwIfAborted();
       assertSandboxCurrent?.();
     };
     assertCurrent();
-    assertHostPolicyCurrent();
+    assertHostPolicy();
     const grant = opts.secretEgressBindings
       ? await registerSecretEgressProxyProcess(opts.secretEgressBindings)
       : undefined;
     secretEgressGrant = grant;
+    const assertHostPolicyCurrent = () => assertHostPolicy(grant?.env);
+    input.env = resolveExecLaunchEnv(input.env, Boolean(opts.sandbox), grant?.env);
     const run = async () => {
       if (durable) {
         const { startDurableExecProcess } = await import("./bash-process-durable.js");
@@ -659,7 +677,6 @@ export async function runExecProcess({
           session,
           {
             ...input,
-            env: resolveExecLaunchEnv(input.env, false),
             assertCurrent,
             beforeSpawn: assertHostPolicyCurrent,
             initiateSpawn: launchLifecycle.wrap(assertCurrent, assertHostPolicyCurrent),
@@ -671,7 +688,6 @@ export async function runExecProcess({
       return await withChildProcessOperation("agent.exec", () =>
         supervisor.spawn({
           ...input,
-          env: resolveExecLaunchEnv(input.env, Boolean(opts.sandbox), grant?.env),
           onCancel: (reason) => {
             cancelReason ??= reason;
             beginSandboxTermination();

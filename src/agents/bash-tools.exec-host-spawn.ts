@@ -1,45 +1,90 @@
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { omitGatewayCredentialEnv } from "../infra/host-env-security.js";
 import { prependShellPath } from "../infra/login-shell-path-carrier.js";
 import { runWithMainThreadTask } from "../infra/main-thread-stall.js";
 import { getGatewayAgentGitHubBinDir } from "../infra/openclaw-cli-shim.js";
 import { findPathKey, removePathPrepend } from "../infra/path-prepend.js";
 import { carryShellScript } from "../infra/shell-script-carrier.js";
+import type { SpawnInput } from "../process/supervisor/types.js";
 import { readGitHubExecToken } from "./github-exec-credential.js";
 import { buildGitHubExecLaunchArgv } from "./github-exec-launch.js";
 import { maybeWrapCommandWithShellSnapshot } from "./shell-snapshot.js";
-import { getShellConfig } from "./shell-utils.js";
+import { bindGatewayShell, getShellConfig } from "./shell-utils.js";
+import { GatewayShellError } from "./workspace-write-scope.js";
 
-export async function prepareHostExecSpawn(params: {
+type HostShellRequest = {
   command: string;
-  execCommand?: string;
   workdir: string;
   env: Record<string, string>;
   shellPathBaseline?: string;
   pathPrepend?: string[];
   githubProfileDir?: string;
-  usePty: boolean;
-  acceptsInput?: boolean;
-}) {
-  return await runWithMainThreadTask("exec:spawn-prepare", async () => {
-    const { shell, args: shellArgs } = await getShellConfig();
-    const env = omitGatewayCredentialEnv(params.env);
-    let shellPathBaseline = params.shellPathBaseline;
-    let commandWithPathPrepend = params.execCommand ?? params.command;
-    const githubBinDir = params.githubProfileDir ? getGatewayAgentGitHubBinDir() : undefined;
-    const pathPrepend = githubBinDir
-      ? [githubBinDir, ...(params.pathPrepend ?? [])]
-      : params.pathPrepend;
-    if (process.platform !== "win32" && pathPrepend && pathPrepend.length > 0) {
-      shellPathBaseline = removePathPrepend(shellPathBaseline, pathPrepend);
-      const pathKey = findPathKey(env);
-      const currentPath = env[pathKey];
-      if (currentPath) {
-        const newPath = removePathPrepend(currentPath, pathPrepend);
-        if (newPath !== undefined) {
-          env[pathKey] = newPath;
-        }
+};
+
+function prepareShellPath(params: HostShellRequest) {
+  const env = omitGatewayCredentialEnv({ ...params.env });
+  const githubBinDir = params.githubProfileDir ? getGatewayAgentGitHubBinDir() : undefined;
+  const pathPrepend = githubBinDir
+    ? [githubBinDir, ...(params.pathPrepend ?? [])]
+    : params.pathPrepend;
+  let shellPathBaseline = params.shellPathBaseline;
+  if (process.platform !== "win32" && pathPrepend?.length) {
+    shellPathBaseline = removePathPrepend(shellPathBaseline, pathPrepend);
+    const key = findPathKey(env);
+    if (env[key]) {
+      env[key] = removePathPrepend(env[key], pathPrepend) ?? env[key];
+    }
+  }
+  return { env, shellPathBaseline, pathPrepend, githubBinDir };
+}
+
+export type GatewayShellBinding = Awaited<ReturnType<typeof bindHostExecShell>>;
+
+export async function bindHostExecShell(request: HostShellRequest) {
+  const expected = prepareShellPath({
+    ...request,
+    pathPrepend: request.pathPrepend?.slice(),
+    env: { ...request.env, OPENCLAW_SHELL: "exec" },
+  });
+  const { config, assertCurrent, assertPinned } = await bindGatewayShell(
+    request.workdir,
+    expected.env,
+  );
+  return {
+    config,
+    assertCurrent,
+    assertPinned,
+    async assertRequest(params: HostShellRequest, prepared: ReturnType<typeof prepareShellPath>) {
+      if (
+        params.command !== request.command ||
+        params.workdir !== request.workdir ||
+        !isDeepStrictEqual(prepared, expected)
+      ) {
+        throw new GatewayShellError(
+          "Gateway command or environment changed. Review the command and retry.",
+        );
       }
+      await assertCurrent(prepared.env);
+    },
+  };
+}
+
+export async function prepareHostExecSpawn(
+  params: HostShellRequest & {
+    execCommand?: string;
+    shellBinding?: GatewayShellBinding;
+    usePty: boolean;
+    acceptsInput?: boolean;
+  },
+) {
+  return await runWithMainThreadTask("exec:spawn-prepare", async () => {
+    const { shell, args: shellArgs } = params.shellBinding?.config ?? (await getShellConfig());
+    const prepared = prepareShellPath(params);
+    await params.shellBinding?.assertRequest(params, prepared);
+    const { env, shellPathBaseline, pathPrepend, githubBinDir } = prepared;
+    let commandWithPathPrepend = params.execCommand ?? params.command;
+    if (process.platform !== "win32" && pathPrepend?.length) {
       commandWithPathPrepend = prependShellPath(
         commandWithPathPrepend,
         env,
@@ -48,6 +93,7 @@ export async function prepareHostExecSpawn(params: {
     }
     const commandWithShellSnapshot = await maybeWrapCommandWithShellSnapshot({
       enabled: params.execCommand === undefined,
+      assertShell: params.shellBinding?.assertCurrent,
       command: commandWithPathPrepend,
       shell,
       shellArgs,
@@ -55,20 +101,42 @@ export async function prepareHostExecSpawn(params: {
       env,
       shellPathBaseline,
     });
+    await params.shellBinding?.assertCurrent(env);
     const shellArgv = [shell, ...shellArgs, carryShellScript(shell, commandWithShellSnapshot, env)];
     const tokenProfileDir =
       params.acceptsInput && !params.usePty && process.platform !== "win32"
         ? params.githubProfileDir
         : undefined;
+    const argv = params.githubProfileDir
+      ? buildGitHubExecLaunchArgv(shellArgv, params.githubProfileDir, {
+          githubHost: env.GH_HOST,
+          bashEnv: githubBinDir && path.join(githubBinDir, "bash-env"),
+          tokenFromStdin: tokenProfileDir !== undefined,
+        })
+      : shellArgv;
+    const expectedArgv = argv.slice();
+    const expectedEnv = { ...env };
     return {
       mode: params.usePty ? ("pty" as const) : ("child" as const),
-      argv: params.githubProfileDir
-        ? buildGitHubExecLaunchArgv(shellArgv, params.githubProfileDir, {
-            githubHost: env.GH_HOST,
-            bashEnv: githubBinDir && path.join(githubBinDir, "bash-env"),
-            tokenFromStdin: tokenProfileDir !== undefined,
-          })
-        : shellArgv,
+      argv,
+      assertLaunch: params.shellBinding
+        ? (input: SpawnInput, grantEnv?: Record<string, string>) => {
+            if (
+              !("argv" in input) ||
+              !isDeepStrictEqual(input.argv, expectedArgv) ||
+              input.cwd !== params.workdir ||
+              !isDeepStrictEqual(
+                input.env,
+                grantEnv ? { ...expectedEnv, ...grantEnv } : expectedEnv,
+              )
+            ) {
+              throw new GatewayShellError(
+                "Gateway shell invocation changed before launch. Check the command and retry.",
+              );
+            }
+            params.shellBinding?.assertPinned();
+          }
+        : undefined,
       env,
       cwd: params.workdir,
       stdinMode: params.usePty ? ("pipe-open" as const) : ("pipe-closed" as const),
