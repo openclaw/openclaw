@@ -204,6 +204,8 @@ openclaw automations runs --all --status error --limit 20
 
 `run` starts the job now, even if it is disabled, and returns a `runId`. It does not enable the schedule. Interrupting the CLI does not stop the run.
 
+Both `--wait-timeout` and `--poll-interval` require `--wait`. Without it, the CLI rejects either option before queuing the run.
+
 | Flag                         | Effect                                                                    |
 | ---------------------------- | ------------------------------------------------------------------------- |
 | `--wait`                     | Wait for the result. Exits `0` only for `completionStatus: "succeeded"`.  |
