@@ -184,6 +184,37 @@ describe("A2A channel inbound dispatch", () => {
     expect(fixture.task.status.state).toBe("TASK_STATE_COMPLETED");
   });
 
+  it("holds a command wait only for a peer without a url and falls back to the waiting reply", async () => {
+    fixture.dispatch.mockImplementation(async (turn) => {
+      turn.replyOptions?.onQueuedFollowupReplyBatch?.onYielded?.("original");
+      await turn.delivery.deliver({ text: "waiting" }, { kind: "final" });
+      return dispatched(turn);
+    });
+    await fixture.run();
+    const batch = fixture.dispatch.mock.calls[0]![0].replyOptions?.onQueuedFollowupReplyBatch;
+    expect(batch?.holdsCommandWait).toBe(true);
+    expect(fixture.task.status.state).toBe("TASK_STATE_WORKING");
+    await batch?.({
+      kind: "queued-followup",
+      runId: "original",
+      originatingChannel: "a2a",
+      payloads: [],
+      completion: { kind: "completed", stopReason: "yielded" },
+    });
+    expect(fixture.task).toMatchObject({
+      status: { state: "TASK_STATE_COMPLETED" },
+      artifacts: [{ parts: [{ text: "waiting" }] }],
+    });
+
+    fixture = createA2aInboundFixture();
+    fixture.params.account.config.peers!.hermes!.url = "https://hermes.example/a2a/v1";
+    fixture.dispatch.mockImplementation(async (turn) => dispatched(turn));
+    await fixture.run();
+    expect(
+      fixture.dispatch.mock.calls[0]![0].replyOptions?.onQueuedFollowupReplyBatch?.holdsCommandWait,
+    ).toBe(false);
+  });
+
   it.each(["hermes", "crew"])(
     "correlates interleaved same-context replies from %s",
     async (peerName) => {

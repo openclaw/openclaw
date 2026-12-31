@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { rotateAgentEventLifecycleGeneration } from "../../../infra/agent-events.js";
 import { rotateAgentRunRegistryLifecycleGeneration } from "../../../infra/agent-run-registry.js";
+import { chatRef } from "../../../sessions/chat-ref.js";
 import { expectCollected } from "../../../test-utils/retention.js";
 import {
   addSession,
@@ -9,6 +10,7 @@ import {
   getSession,
   markExited,
   markProcessAwaitedByYield,
+  settleNotifyOnExit,
 } from "../../bash-process-registry.js";
 import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
@@ -131,6 +133,51 @@ it("logs the run id and reason when a yielded self-followup's command ends witho
     deleteSession(command.id);
   }
 });
+
+it.each(["answer", "no answer", "not held"] as const)(
+  "settles a source request after its command: %s",
+  async (mode) => {
+    const source = SessionFollowupCompletion.bind({
+      runId: "first",
+      targetAgentId: "main",
+      targetSessionKey: "B",
+      getSourceReplyDeliveryMode: () => "automatic",
+      holdsCommandWait: () => mode !== "not held",
+      custody: { ...owner.request.custody, release: noop },
+    });
+    source.markAccepted("first");
+    const command = createProcessSessionFixture({ id: "source-command", backgrounded: true });
+    command.notifySessionTarget = { sessionId: "s", generation: "g", sessionKey: "B" };
+    addSession(command);
+    try {
+      await markProcessAwaitedByYield(command, "first");
+      const settlement = await source.settle("first", yielded);
+      expect(settlement.kind).toBe(mode === "not held" ? "terminal" : "yielded");
+      if (mode === "not held") {
+        return;
+      }
+      source.finishExecution("first");
+      const preparedReply = {
+        chat: chatRef({ agentId: "main", sessionKey: "B", storePath: "/tmp/store" }),
+        sessionId: "s",
+        payloads: [{ text: "answer" }],
+      };
+      if (mode === "answer") {
+        SessionFollowupCompletion.recordPreparedReply("first", "B", () => preparedReply);
+      }
+      settleNotifyOnExit(command);
+      await expect(source.take()).resolves.toEqual({
+        status: "ok",
+        yielded: true,
+        preparedReply: mode === "answer" ? preparedReply : undefined,
+      });
+    } finally {
+      source.close();
+      markExited(command, 0, null, "completed");
+      deleteSession(command.id);
+    }
+  },
+);
 
 async function yieldCohort(requesterTurnRunId = "first", rearmGeneration = 1, finish = true) {
   const entry: SubagentRunRecord = {

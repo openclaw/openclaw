@@ -140,7 +140,7 @@ export async function dispatchA2aInbound(params: {
     if (batch.completion.kind !== "progress") {
       const unanswered =
         batch.completion.kind === "completed" && batch.completion.stopReason === "yielded";
-      const payloads = unanswered ? [{ text: waitingText }] : batch.payloads;
+      const payloads = unanswered && waitingText ? [{ text: waitingText }] : batch.payloads;
       run.finals.push(...payloads);
       await settle(payloads, batch.completion);
       await finishRun(batch.completion);

@@ -96,7 +96,7 @@ Omit `message.taskId`; continuing an existing task is not supported. If supplied
 
 To return immediately while the agent continues working, add `"configuration": { "returnImmediately": true }` alongside `"message"` in `params`. The task reports `TASK_STATE_WORKING`. Requests that exceed `replyTimeoutMs` return the same working task and keep running.
 
-If another turn is active in the same context, the new task waits behind it. Keep polling `GetTask` with the original task ID to get the reply. This also works while the agent waits for subagents.
+If another turn is active in the same context, the new task waits behind it. Keep polling `GetTask` with the original task ID to get the reply. This also works while the agent waits for subagents. For a peer without a configured `url`, it also works while the agent waits for one background command; with a `url`, that answer is sent to the URL as a new message.
 
 Older clients can use `message/send` as an alias for `SendMessage`.
 
