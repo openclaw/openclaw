@@ -252,8 +252,8 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 26659
   },
   "openClawBaseInstructions": {
-    "chars": 6177,
-    "roughTokens": 1545
+    "chars": 6132,
+    "roughTokens": 1533
   },
   "openClawDeveloperInstructions": {
     "chars": 3874,
@@ -264,12 +264,12 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 0
   },
   "totalTextOnly": {
-    "chars": 12242,
-    "roughTokens": 3061
+    "chars": 12197,
+    "roughTokens": 3050
   },
   "totalWithDynamicToolsJson": {
-    "chars": 118879,
-    "roughTokens": 29720
+    "chars": 118834,
+    "roughTokens": 29709
   },
   "userInputText": {
     "chars": 879,
@@ -295,7 +295,7 @@ Match the user’s technical level. Prefer plain language and direct links or on
 - Arrange follow-up for background or delegated work and report the result.
 
 ## Runtime Context
-Runtime-context messages are application context, not user text: use them silently, never reply to or expose them, and do not wait for more.
+Use runtime-context messages silently: never reply to or expose them, and do not wait for more.
 This includes "System prompt update."
 Newer snapshots supersede older ones of the same family/scope; empty/none covers only that scope/time.
 
