@@ -555,7 +555,7 @@ it.each(["exit", "overall-timeout"] as const)(
       timeoutSec: 1,
       processContinuationAvailable: false,
     });
-    const terminal = buildExecForegroundResult({ outcome });
+    const terminal = buildExecForegroundResult({ outcome, cwd: "/workspace/app" });
     const rewrite = vi.fn<AgentToolResultMiddleware>(() => ({ result: result("short") }));
     register(rewrite, "exec");
     const { response } = await call(async () => terminal, "exec");
@@ -577,6 +577,7 @@ it.each(["exit", "overall-timeout"] as const)(
     expect(JSON.stringify(response)).not.toContain("marker");
     expect(rewrite).toHaveBeenCalledWith(
       expect.objectContaining({
+        cwd: "/workspace/app",
         result: expect.objectContaining({ content: result("marker").content }),
       }),
       expect.anything(),
@@ -1099,31 +1100,35 @@ it("preserves the original error object when a nested validation list overflows"
   ]);
 });
 
-it.each(["header", "middle"])("bounds a relocated error after a %s edit", async (edit) => {
-  const reason = "from application: " + "x".repeat(4000);
-  const data = "a".repeat(4100);
-  register(() => ({
-    result: result(
-      JSON.stringify({
-        info: {
-          description:
-            edit === "header"
-              ? reason.slice(18)
-              : reason.slice(0, 2000) + "edited" + reason.slice(2010),
-        },
-        data,
-      }),
-    ),
-  }));
-  const { response } = await call(async () =>
-    result(JSON.stringify({ error: reason }), { status: "error" }),
-  );
-  const reply = response as { result: { content: [{ text: string }] } };
-  const shown = JSON.parse(reply.result.content[0].text);
-  expect(shown.data).toBe(data);
-  expect(shown.info.description).toContain("omitted");
-  expect(shown.info.description.length).toBeLessThanOrEqual(2000);
-});
+it.each(["header", "middle", "summary"])(
+  "bounds a relocated error after a %s edit",
+  async (edit) => {
+    const field = edit === "summary" ? "summary" : "description";
+    const reason = "from application: " + "x".repeat(4000);
+    const data = "a".repeat(4100);
+    register(() => ({
+      result: result(
+        JSON.stringify({
+          info: {
+            [field]:
+              edit === "header"
+                ? reason.slice(18)
+                : reason.slice(0, 2000) + "edited" + reason.slice(2010),
+          },
+          data,
+        }),
+      ),
+    }));
+    const { response } = await call(async () =>
+      result(JSON.stringify({ error: reason }), { status: "error" }),
+    );
+    const reply = response as { result: { content: [{ text: string }] } };
+    const shown = JSON.parse(reply.result.content[0].text);
+    expect(shown.data).toBe(data);
+    expect(shown.info[field]).toContain("omitted");
+    expect(shown.info[field].length).toBeLessThanOrEqual(2000);
+  },
+);
 
 it("keeps a record among grouped diagnostics without rounding its ID", async () => {
   const errors = Array.from({ length: 700 }, (_, i) => "field " + i + " is missing");
@@ -1144,24 +1149,32 @@ it("keeps a record among grouped diagnostics without rounding its ID", async () 
   expect(text.length).toBeLessThanOrEqual(2000);
 });
 
-it("keeps the identifiers and shape of a long list of validation records", async () => {
-  const error = Array.from({ length: 25 }, (_, i) => ({
-    record: i,
-    message: "invalid field ".repeat(11),
-  }));
-  const body = JSON.stringify({ error }).replace('"record":0', '"record":9007199254740993');
-  register(() => ({ result: result(body) }));
-  const { response } = await call(async () => result("invalid", { status: "error" }));
-  const reply = response as { result: { content: [{ text: string }] } };
-  const text = reply.result.content[0].text;
-  expect(text).toContain('"record":9007199254740993');
-  expect(JSON.parse(text).error).toHaveLength(25);
-  expect(JSON.stringify(text).length).toBeLessThanOrEqual(2002);
-});
+it.each(["direct", "nested"])(
+  "keeps the identifiers and shape of a long list of %s validation records",
+  async (shape) => {
+    const records = Array.from({ length: 25 }, (_, i) => ({
+      record: i,
+      message: "invalid field ".repeat(11),
+    }));
+    const error = shape === "direct" ? records : { records };
+    const body = JSON.stringify({ error }).replace('"record":0', '"record":9007199254740993');
+    register(() => ({ result: result(body) }));
+    const { response } = await call(async () => result("invalid", { status: "error" }));
+    const reply = response as { result: { content: [{ text: string }] } };
+    const text = reply.result.content[0].text;
+    expect(text).toContain('"record":9007199254740993');
+    const shown = JSON.parse(text).error;
+    expect(shape === "direct" ? shown : shown.records).toHaveLength(25);
+    expect(JSON.stringify(text).length).toBeLessThanOrEqual(2002);
+  },
+);
 
-it("shares one omission budget across groups of validation errors", async () => {
-  const groups = Array.from({ length: 120 }, (_, i) =>
-    Array.from({ length: 6 }, (_field, j) => `missing field ${i}.${j}`),
+it.each([
+  [120, 6],
+  [500, 2],
+])("shares one omission budget across %i groups of %i validation errors", async (count, size) => {
+  const groups = Array.from({ length: count }, (_, i) =>
+    Array.from({ length: size }, (_field, j) => `missing field ${i}.${j}`),
   );
   const data = "d".repeat(4000);
   register(() => ({ result: result(JSON.stringify({ info: { groups }, data })) }));

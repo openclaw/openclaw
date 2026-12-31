@@ -3,6 +3,7 @@ import { deserialize, serialize } from "node:v8";
 import type { ContentBlock } from "@modelcontextprotocol/client";
 import { ContentBlockSchema } from "@modelcontextprotocol/core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import { copyInternalToolResultState } from "../../packages/agent-core/src/internal-hooks.js";
 import { USER_TOOL_INTERRUPTION_MESSAGE } from "../../packages/agent-core/src/tool-interruption.js";
 import { runWithSessionMcpToolCallAuthority } from "../agents/agent-bundle-mcp-request-context.js";
@@ -301,6 +302,7 @@ export async function handleMcpJsonRpc(params: {
             (await apply({
               ...errorSource,
               args: copyMiddlewareValue(resultArgs),
+              cwd: isRecord(middlewareDetails) ? readStringValue(middlewareDetails.cwd) : undefined,
               result: {
                 content: segment
                   ? [{ type: "text", text: segment.output }]
