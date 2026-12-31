@@ -49,7 +49,7 @@ function withMcpDefaults(server: McpServer): McpServer {
   if (typeof server.command === "string" && server.url === undefined) {
     return { transport: "stdio", args: [], env: {}, ...server };
   }
-  return typeof server.url === "string" ? { headers: {}, ...server } : server;
+  return typeof server.url === "string" ? { transport: "sse", headers: {}, ...server } : server;
 }
 
 function comparableMcpSettings({ value, unsupported }: McpDefinition) {
@@ -216,7 +216,11 @@ export async function buildClaudePlan(ctx: MigrationProviderContext): Promise<Mi
           value: patch,
           message: `Import Claude MCP server "${name}" from ${first.sourceLabel}.`,
           conflict: !ctx.overwrite && hasMigrationConfigPatchConflict(ctx.config, path, patch),
-          details: { sourceLabel: first.sourceLabel, redactValue: true },
+          details: {
+            sourceLabel: first.sourceLabel,
+            redactValue: true,
+            ...(others.length > 0 ? { matchedMultipleSources: true } : {}),
+          },
         }),
       );
     }

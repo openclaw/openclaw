@@ -59,3 +59,33 @@ it.runIf(process.platform !== "win32")(
     });
   },
 );
+it.each(process.platform === "win32" ? ["directory"] : ["directory", "symlink"])(
+  "observes a compared file replaced by a %s without fingerprinting unrelated contents",
+  async (kind) => {
+    const root = tempDirs.make("openclaw-migration-extra-");
+    const source = path.join(root, "compared.json");
+    const plan: MigrationPlan = {
+      providerId: "fixture",
+      source,
+      items: [],
+      additionalSources: [source],
+      summary: createMigrationSummaryFixture(0, 0, 0),
+    };
+    const snapshot = () => buildSetupMigrationPlanSourceSnapshot(plan);
+    const missing = await snapshot();
+    const target = kind === "symlink" ? path.join(root, "folder") : source;
+    await fs.mkdir(target);
+    if (kind === "symlink") {
+      await fs.symlink(target, source);
+    }
+    const directory = await snapshot();
+    expect(directory).not.toBe(missing);
+    const file = path.join(target, "unrelated");
+    await fs.writeFile(file, "first");
+    expect(await snapshot()).toBe(directory);
+    plan.items.push({ id: "folder", source, kind: "memory", action: "copy", status: "planned" });
+    const item = await snapshot();
+    await fs.writeFile(file, "second");
+    expect(await snapshot()).not.toBe(item);
+  },
+);

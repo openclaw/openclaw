@@ -55,7 +55,7 @@ Onboarding can import only into a fresh OpenClaw setup. If you already use OpenC
 
     If Claude Code and Claude Desktop define the same server with matching settings, OpenClaw imports it once. If their settings differ, OpenClaw skips that server and imports the rest. Choose the definition you want with [`openclaw mcp set`](/cli/mcp/registry#commands).
 
-    `--overwrite` replaces an existing OpenClaw server in full. It never chooses between conflicting Claude definitions.
+    With `--overwrite`, matching definitions from both sources replace the existing OpenClaw server in full. A definition from just one source updates the settings it supplies and keeps other OpenClaw settings, including existing OAuth settings. To switch between a local command and a remote URL, remove the old server settings first. `--overwrite` never chooses between conflicting Claude definitions.
 
     The preview flags settings that do not transfer, including `timeout`, `alwaysLoad`, `oauth`, and `headersHelper`. Check authentication before using a remote server. The preview and report hide MCP configuration values.
 

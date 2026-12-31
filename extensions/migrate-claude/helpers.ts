@@ -6,7 +6,7 @@ import {
   markMigrationItemSkipped,
   MIGRATION_REASON_MISSING_SOURCE_OR_TARGET,
 } from "openclaw/plugin-sdk/migration";
-import { safeStat } from "openclaw/plugin-sdk/path-existence-runtime";
+import { isNotFoundPathError, safeStat } from "openclaw/plugin-sdk/path-existence-runtime";
 import type { MigrationItem } from "openclaw/plugin-sdk/plugin-entry";
 import { decodeUtf8Input } from "openclaw/plugin-sdk/runtime-doctor-migrations";
 import {
@@ -48,7 +48,12 @@ export async function readJsonObject(
   const opened = await fs
     .realpath(filePath)
     .then((resolvedPath) => readRegularFile({ filePath: resolvedPath }))
-    .catch(() => undefined);
+    .catch((error: unknown) => {
+      if (isNotFoundPathError(error)) {
+        consulted?.add(filePath);
+      }
+      return undefined;
+    });
   if (!opened) {
     return {};
   }

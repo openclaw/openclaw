@@ -62,7 +62,13 @@ export function buildClaudeMigrationProvider(
         }
         if (item.kind === "config") {
           items.push(
-            await applyMigrationConfigPatchItem(applyCtx, item, { onOverwrite: "replace-entries" }),
+            await applyMigrationConfigPatchItem(
+              applyCtx,
+              item,
+              item.details?.matchedMultipleSources === true
+                ? { onOverwrite: "replace-entries" }
+                : undefined,
+            ),
           );
         } else if (item.kind === "manual") {
           items.push(applyMigrationManualItem(item));

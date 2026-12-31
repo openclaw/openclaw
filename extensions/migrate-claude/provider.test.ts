@@ -282,6 +282,7 @@ it("plans and imports only Claude Code auto-memory into the selected agent", asy
   });
 
   const plan = await provider.plan(context);
+  expect(plan.additionalSources).toBeUndefined();
   expect(plan.items).toHaveLength(2);
   expect(plan.items.every((item) => item.kind === "memory")).toBe(true);
   expect(plan.items.map((item) => item.details?.relativePath)).toEqual([
@@ -297,6 +298,15 @@ it("plans and imports only Claude Code auto-memory into the selected agent", asy
   expect(imported?.target).toContain(path.join("memory", "imports", "claude-code"));
   await expect(fs.readFile(imported?.target ?? "", "utf8")).resolves.toBe("# API facts\n");
   await expect(fs.access(path.join(targetWorkspace, "USER.md"))).rejects.toThrow();
+});
+
+it("tracks only the missing project MCP file without mistaking an empty project for Claude state", async () => {
+  await fs.mkdir(projectDir);
+  await expect(provider.plan(contextFor(projectDir))).rejects.toThrow("Claude state was not found");
+  await writeFile(path.join(projectDir, "CLAUDE.md"), "# Instructions\n");
+  const plan = await provider.plan(contextFor(projectDir));
+  expect(plan.additionalSources).toEqual([path.join(projectDir, ".mcp.json")]);
+  expect(plan.items.some((item) => item.kind === "config")).toBe(false);
 });
 
 it.each([true, false])(
@@ -322,6 +332,13 @@ it.each([true, false])(
         .filter((item) => item.id.startsWith("config:mcp-server:"))
         .map((item) => item.source),
     ).toEqual(sourceConfigPresent ? [path.join(sourceHome, ".claude.json")] : []);
+    const desktop = path.join(
+      currentHome,
+      "Library/Application Support/Claude/claude_desktop_config.json",
+    );
+    expect(plan.additionalSources).toEqual(
+      sourceConfigPresent ? [desktop] : [path.join(sourceHome, ".claude.json"), desktop],
+    );
     if (sourceConfigPresent) {
       expect(
         planItemById(plan.items, "config:mcp-server:user-claude-json:selected").message,
@@ -534,6 +551,28 @@ it.each([
     expected: { url: remote.url, transport: "streamable-http" },
   },
   {
+    settings: "implicit SSE in Code",
+    codeServer: { url: remote.url },
+    desktopServer: { url: remote.url, type: "sse" },
+    expected: { url: remote.url },
+  },
+  {
+    settings: "implicit SSE in Desktop",
+    codeServer: { url: remote.url, transport: "sse" },
+    desktopServer: { url: remote.url },
+    expected: { url: remote.url, transport: "sse" },
+  },
+  {
+    settings: "implicit SSE versus HTTP",
+    codeServer: { url: remote.url },
+    desktopServer: remote,
+  },
+  {
+    settings: "different headers",
+    codeServer: { url: remote.url, headers: { Region: "east" } },
+    desktopServer: { url: remote.url, headers: { Region: "west" } },
+  },
+  {
     settings: "empty Code",
     codeServer: {},
     desktopServer: commandServer,
@@ -597,9 +636,10 @@ it.each([
     const plan = await provider.plan(context);
     expect(plan.summary.conflicts).toBe(0);
     expect(plan.additionalSources ?? []).toEqual(fromDesktop ? [] : [desktop]);
-    expect(plan.items).toContainEqual(
-      expect.objectContaining({ source: fromDesktop ? desktop : path.join(root, ".claude.json") }),
-    );
+    const shared = expected
+      ? plan.items.find((item) => item.target === "mcp.servers.filesystem")
+      : planItemById(plan.items, "manual:mcp-server:filesystem");
+    expect(shared?.source).toBe(fromDesktop ? desktop : path.join(root, ".claude.json"));
     const result = await provider.apply(context, plan);
 
     expect(result.summary.errors).toBe(0);
@@ -613,11 +653,15 @@ it.each([
   },
 );
 
-it.each([{}, { mcpServers: {} }])(
+it.each([undefined, {}, { mcpServers: {} }])(
   "tracks a consulted Desktop file with no MCP definitions for confirmation: %j",
   async (contents) => {
     const { context, desktop } = await sharedMcp(commandServer, commandServer);
-    await writeJson(desktop, contents);
+    if (contents === undefined) {
+      await fs.unlink(desktop);
+    } else {
+      await writeJson(desktop, contents);
+    }
     const plan = await provider.plan(context);
     expect(plan.additionalSources).toEqual([desktop]);
     expect(plan.items.some((item) => item.source === desktop)).toBe(false);
@@ -705,6 +749,37 @@ it.each([
       expect(json).not.toContain(remote.url);
       expect(json).not.toMatch(/example-argument|example-region|example-client|example-helper/);
     }
+  },
+);
+
+const remoteWithHeaders = { url: remote.url, headers: { Region: "east" } };
+it.each([
+  { sibling: undefined, replace: false },
+  { sibling: {}, replace: false },
+  { sibling: { type: "stdio" }, replace: false },
+  { sibling: { alwaysLoad: false }, replace: false },
+  { sibling: remoteWithHeaders, replace: true },
+])(
+  "overwrites settings for Desktop $sibling (whole entry: $replace)",
+  async ({ sibling, replace }) => {
+    const { context, desktop } = await sharedMcp(remoteWithHeaders, sibling ?? {});
+    if (!sibling) {
+      await fs.unlink(desktop);
+    }
+    const existing = {
+      url: remote.url,
+      auth: "oauth" as const,
+      oauth: { authProfileId: "existing-profile" },
+      enabled: false,
+      toolFilter: { include: ["lookup"] },
+      requestTimeoutMs: 5000,
+    };
+    context.config.mcp = { servers: { filesystem: existing } };
+    const result = await provider.apply({ ...context, overwrite: true });
+    expect(result.summary.errors).toBe(0);
+    expect(context.config.mcp?.servers?.filesystem).toEqual(
+      replace ? remoteWithHeaders : { ...existing, ...remoteWithHeaders },
+    );
   },
 );
 
