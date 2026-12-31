@@ -1,11 +1,7 @@
-import { isDeepStrictEqual } from "node:util";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
-import { resolveConfigEnvVars } from "../config/env-substitution.js";
-import { createConfigRuntimeEnv } from "../config/env-vars.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
-import { resolvePluginConfigEnablement } from "../plugins/plugin-config-enablement.js";
 import type { PluginConfigUiHint } from "../plugins/types.js";
 import { getPath, setPathCreateStrict } from "../secrets/path-utils.js";
 import {
@@ -23,7 +19,6 @@ type ConfigurablePlugin = {
   name: string;
   uiHints: Record<string, PluginConfigUiHint>;
   jsonSchema?: JsonSchemaObject;
-  manifest: PluginManifestRecord;
 };
 
 const loadPluginMetadataSnapshotModule = createLazyRuntimeModule(
@@ -79,13 +74,6 @@ function resolvePluginField(
   };
 }
 
-function hasSavedValue(value: unknown, schemaProp?: JsonSchemaProperty): boolean {
-  return (
-    (value !== undefined && value !== null && value !== "") ||
-    (Array.isArray(schemaProp?.enum) && schemaProp.enum.includes(value))
-  );
-}
-
 function formatCurrentValue(value: unknown): string {
   if (value === undefined || value === null) {
     return "";
@@ -133,7 +121,6 @@ function discoverConfigurablePlugins(
       name: plugin.name ?? plugin.id,
       uiHints: promptableHints,
       jsonSchema: plugin.configSchema,
-      manifest: plugin,
     });
   }
   return result.toSorted((a, b) => a.name.localeCompare(b.name));
@@ -155,15 +142,6 @@ async function listEnabledConfigurableManifestPlugins(params: {
   });
 }
 
-function isListGap(settings: unknown, path: readonly ConcreteConfigPathSegment[]): boolean {
-  let value = settings;
-  return path.some((part) => {
-    const list = Array.isArray(value) ? value : undefined;
-    value = Reflect.get(Object(value), part);
-    return list !== undefined && Number(part) < list.length && value === undefined;
-  });
-}
-
 async function promptPluginFields(params: {
   plugin: ConfigurablePlugin;
   config: OpenClawConfig;
@@ -172,19 +150,16 @@ async function promptPluginFields(params: {
 }): Promise<OpenClawConfig> {
   const { plugin, config, prompter } = params;
   const existing = getExistingPluginConfig(config, plugin.id);
-  type Answer = { pathSegments: ConcreteConfigPathSegment[]; value: unknown };
-  const answers = new Map<string, Answer>();
-  const skipped = new Map<string, Answer>();
+  const updatedConfig = structuredClone(existing);
+  let changed = false;
 
-  const ask = async (key: string, needed = false) => {
-    const hint = plugin.uiHints[key]!;
+  for (const [key, hint] of Object.entries(plugin.uiHints)) {
     const { pathSegments, schemaProp } = resolvePluginField(key, existing, plugin.jsonSchema);
     const currentValue = getPath(existing, pathSegments.map(String));
-    const enumValues = Array.isArray(schemaProp?.enum) ? schemaProp.enum : undefined;
-    const hasValue = hasSavedValue(currentValue, schemaProp);
+    const hasValue = currentValue !== undefined && currentValue !== null && currentValue !== "";
 
     if (hasValue && !params.showConfigured) {
-      return;
+      continue;
     }
 
     const label = terminalText`${hint.label ?? key}`;
@@ -199,53 +174,39 @@ async function promptPluginFields(params: {
         }),
         t("wizard.plugins.sensitiveTitle"),
       );
-      return;
+      continue;
     }
 
     let nextValue: unknown;
-    const choices =
-      enumValues ??
-      (schemaProp?.type === "boolean" && !hasValue && !needed ? [true, false] : undefined);
-    if (choices) {
-      const options = choices.map((choice, index) => ({
+    if (schemaProp?.enum && Array.isArray(schemaProp.enum)) {
+      const options = schemaProp.enum.map((configValue, index) => ({
         value: String(index),
-        label: enumValues
-          ? terminalText`${JSON.stringify(choice) ?? String(choice)}`
-          : choice
-            ? "Yes"
-            : "No",
+        label: terminalText`${JSON.stringify(configValue) ?? String(configValue)}`,
       }));
-      if (!needed) {
+      if (hasValue) {
         options.unshift({
           value: "__keep__",
-          label: hasValue
-            ? t("wizard.plugins.currentValue", {
-                value: terminalText`${formatCurrentValue(currentValue) || JSON.stringify(currentValue)}`,
-              })
-            : t("wizard.plugins.useDefault"),
+          label: t("wizard.plugins.currentValue", {
+            value: terminalText`${formatCurrentValue(currentValue)}`,
+          }),
         });
       }
       const selected = await prompter.select({
         message: `${label}${helpSuffix}`,
         options,
-        initialValue: needed ? undefined : "__keep__",
-        searchable: !enumValues,
+        initialValue: hasValue ? "__keep__" : undefined,
       });
-      const keep = !needed && (selected === "__keep__" || selected === undefined);
-      if (keep) {
-        if (!hasValue) {
-          skipped.set(key, { pathSegments, value: enumValues ? enumValues[0] : false });
-        }
-        return;
+      if (selected === "__keep__") {
+        continue;
       }
-      nextValue = choices[Number(selected)];
+      nextValue = structuredClone(schemaProp.enum[Number(selected)]);
     } else if (schemaProp?.type === "boolean") {
       nextValue = await prompter.confirm({
         message: `${label}${helpSuffix}`,
         initialValue: typeof currentValue === "boolean" ? currentValue : false,
       });
       if (nextValue === currentValue) {
-        return;
+        continue;
       }
     } else {
       const isArray = schemaProp?.type === "array";
@@ -285,7 +246,7 @@ async function promptPluginFields(params: {
       });
       const trimmed = input.trim();
       if (trimmed === currentStr) {
-        return;
+        continue;
       }
       nextValue = trimmed
         ? isArray
@@ -296,75 +257,27 @@ async function promptPluginFields(params: {
         nextValue = JSON.parse(trimmed);
       }
     }
-    answers.set(key, { pathSegments, value: nextValue });
-  };
-
-  for (const key of Object.keys(plugin.uiHints)) {
-    await ask(key);
+    setPathCreateStrict(updatedConfig, pathSegments, nextValue);
+    changed = true;
   }
 
-  const applyAnswers = (values: ReadonlyMap<string, Answer>): OpenClawConfig => {
-    const settings = structuredClone(existing);
-    for (const key of Object.keys(plugin.uiHints)) {
-      const answer = values.get(key);
-      if (answer) {
-        setPathCreateStrict(settings, answer.pathSegments, structuredClone(answer.value));
-      }
-    }
-    return {
-      ...config,
-      plugins: {
-        ...config.plugins,
-        entries: {
-          ...config.plugins?.entries,
-          [plugin.id]: { ...config.plugins?.entries?.[plugin.id], config: settings },
+  if (!changed) {
+    return config;
+  }
+
+  return {
+    ...config,
+    plugins: {
+      ...config.plugins,
+      entries: {
+        ...config.plugins?.entries,
+        [plugin.id]: {
+          ...config.plugins?.entries?.[plugin.id],
+          config: updatedConfig,
         },
       },
-    };
+    },
   };
-
-  const env = createConfigRuntimeEnv(config, process.env);
-  const resolveTyped = ({ pathSegments, value }: Answer): Answer => {
-    const saved = getPath(existing, pathSegments.map(String));
-    const resolve = (item: unknown) =>
-      Array.isArray(saved) && saved.includes(item)
-        ? item
-        : resolveConfigEnvVars(item, env, { onMissing: () => {} });
-    return { pathSegments, value: Array.isArray(value) ? value.map(resolve) : resolve(value) };
-  };
-
-  const findErrors = (tried: Iterable<[string, Answer]>) => {
-    const typed = [...answers].map(([key, answer]) => [key, resolveTyped(answer)] as const);
-    const written = JSON.stringify(applyAnswers(new Map([...tried, ...typed])));
-    const result = resolvePluginConfigEnablement({
-      config: JSON.parse(written),
-      pluginId: plugin.id,
-      manifest: plugin.manifest,
-    });
-    return result.mode === "invalid" ? result.errors : [];
-  };
-
-  const findNeeded = () => {
-    const errors = findErrors([]);
-    const settings = getExistingPluginConfig(applyAnswers(answers), plugin.id);
-    const questions = [...skipped];
-    const named = questions.find(
-      ([, { pathSegments }]) =>
-        isListGap(settings, pathSegments) ||
-        errors.some(({ valuePath }) => isDeepStrictEqual(valuePath, pathSegments.map(String))),
-    );
-    if (named || !errors.length) {
-      return named?.[0];
-    }
-    return questions.find((_, index) => !findErrors(questions.slice(0, index + 1)).length)?.[0];
-  };
-
-  for (let key = findNeeded(); key; key = findNeeded()) {
-    skipped.delete(key);
-    await prompter.note(t("wizard.plugins.needed"), terminalText`${plugin.name}`);
-    await ask(key, true);
-  }
-  return answers.size ? applyAnswers(answers) : config;
 }
 
 export async function setupPluginConfig(params: {
@@ -377,8 +290,9 @@ export async function setupPluginConfig(params: {
   const unconfigured = discoverConfigurablePlugins(manifestPlugins).filter((plugin) => {
     const existing = getExistingPluginConfig(params.config, plugin.id);
     return Object.keys(plugin.uiHints).some((key) => {
-      const { pathSegments, schemaProp } = resolvePluginField(key, existing, plugin.jsonSchema);
-      return !hasSavedValue(getPath(existing, pathSegments.map(String)), schemaProp);
+      const { pathSegments } = resolvePluginField(key, existing, plugin.jsonSchema);
+      const val = getPath(existing, pathSegments.map(String));
+      return val === undefined || val === null || val === "";
     });
   });
 
@@ -448,8 +362,9 @@ export async function configurePluginConfig(params: {
       ...configurable.map((p) => {
         const existing = getExistingPluginConfig(params.config, p.id);
         const configuredCount = Object.keys(p.uiHints).filter((k) => {
-          const { pathSegments, schemaProp } = resolvePluginField(k, existing, p.jsonSchema);
-          return hasSavedValue(getPath(existing, pathSegments.map(String)), schemaProp);
+          const { pathSegments } = resolvePluginField(k, existing, p.jsonSchema);
+          const val = getPath(existing, pathSegments.map(String));
+          return val !== undefined && val !== null && val !== "";
         }).length;
         const totalCount = Object.keys(p.uiHints).length;
         return {

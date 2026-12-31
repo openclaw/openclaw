@@ -2,12 +2,12 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { omitRetiredDreamingConfig } from "./config-normalization-shared.js";
 import { normalizePluginId, normalizePluginsConfig } from "./config-state.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
-import { validatePluginSchemaValue, type JsonSchemaValidationError } from "./schema-validator.js";
+import { validatePluginSchemaValue } from "./schema-validator.js";
 
 export type PluginConfigEnablement =
   | { mode: "ready" }
   | { mode: "missing" }
-  | { mode: "invalid"; error: string; errors: JsonSchemaValidationError[] };
+  | { mode: "invalid"; error: string };
 
 export function resolvePluginConfigEnablement(params: {
   config: OpenClawConfig;
@@ -35,9 +35,5 @@ export function resolvePluginConfigEnablement(params: {
   if (!hasConfig && !result.schemaError) {
     return { mode: "missing" };
   }
-  return {
-    mode: "invalid",
-    error: result.errors[0]?.text ?? "invalid plugin config",
-    errors: result.errors,
-  };
+  return { mode: "invalid", error: result.errors[0]?.text ?? "invalid plugin config" };
 }
