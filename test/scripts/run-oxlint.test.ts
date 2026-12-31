@@ -196,8 +196,6 @@ function selectedShards(group: string, options: Parameters<typeof createOxlintSh
 describe("run-oxlint", () => {
   it("reports a string exit code as the failure it names", async () => {
     const { lines } = await captureFailedTrailer(() => {
-      // process.exitCode accepts a numeric string, which the old typeof guard
-      // dropped: the run failed and said nothing.
       Object.assign(process, { exitCode: "2" });
     });
 

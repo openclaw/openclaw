@@ -46,36 +46,16 @@ function signalExitCode(signal) {
   return typeof signalNumber === "number" ? 128 + signalNumber : 1;
 }
 
-/**
- * Write the fixed-shape terminal marker for a curated gate wrapper, then the
- * human failure line. A detached gate log is judged by this marker: a killed
- * run leaves none, so a pass must not be silent. Only wrappers that name a
- * `failureTool` get it — every other shimmed program keeps its stderr to itself.
- *
- * The text mirrors `scripts/lib/failed-trailer.mts` deliberately rather than
- * importing it: this shim's dependency set is mirrored in packaging manifests
- * and test fixtures, so it stays free of repo-internal imports.
- */
 function writeExitTrailer(tool, exitCode) {
   if (!tool) {
     return;
   }
   console.error(`[${tool}] EXIT ${exitCode}`);
-  // The human line stays last so "final line names the failure" keeps holding.
   if (exitCode !== 0) {
     console.error(`[${tool}] FAILED (exit ${exitCode})`);
   }
 }
 
-/**
- * Hold the terminal marker until the invocation owner's cleanup has settled.
- * `scripts/run-vitest.mjs` still awaits worker disposal after this shim returns,
- * and that disposal can fail the run, so writing `EXIT 0` at child close would
- * mark a run that ends non-zero as clean. Deferring owners get the marker from
- * `reportExit()` once their cleanup settles, and a process-exit fallback covers
- * an owner that never reports. A re-raised signal still writes immediately:
- * the process dies before control returns to any owner.
- */
 function createExitTrailer(options) {
   const write = (exitCode) => writeExitTrailer(options.failureTool, exitCode);
   if (!options.deferExitTrailer) {
@@ -88,8 +68,6 @@ function createExitTrailer(options) {
       return;
     }
     reported = true;
-    // process.exitCode is the settled outcome once the owner's cleanup ran; the
-    // recorded child code only covers an owner that set nothing at all.
     write(process.exitCode ?? recorded ?? 0);
   };
   process.once("exit", reportExit);

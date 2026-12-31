@@ -406,7 +406,6 @@ describe("scripts/changed-lanes", () => {
   });
 
   it.each([
-    // changed-lanes only plans; check-changed is the gate, so it alone ends in a marker.
     ["changed-lanes", ""],
     ["check-changed", "[check:changed] EXIT 0"],
   ])("prints %s help before running checks", (script, marker) => {
@@ -415,8 +414,6 @@ describe("scripts/changed-lanes", () => {
       OPENCLAW_TESTBOX: "1",
     });
     expect(result.status).toBe(0);
-    // Even a gate run that only prints help ends in its terminal marker, so a
-    // truncated detached log never reads as a clean run.
     expect(result.stderr.trim()).toBe(marker);
     expect(result.stdout).toContain(`Usage: node scripts/${script}.mjs`);
     expect(result.stdout).not.toContain("--help: unknown surface");
@@ -466,8 +463,6 @@ describe("scripts/changed-lanes", () => {
 
   it.each([
     ["changed-lanes.mjs", "--jsno", "Unknown option: --jsno"],
-    // The detached gate lanes run the implementation directly, bypassing the
-    // wrapper entirely; the marker has to read the same in both invocation styles.
     ...["check-changed.mjs", "check-changed.mts"].map((script) => [
       script,
       "--dr-run",

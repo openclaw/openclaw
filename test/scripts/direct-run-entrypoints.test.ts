@@ -80,8 +80,6 @@ function writeTsxFixture(modulesDir: string, marker: string) {
   writeFileSync(path.join(dependencyDir, "index.js"), 'export const value = "loaded";\n');
 }
 
-// `run-vitest.mjs` names a `failureTool`, so it is a gate that owns a terminal
-// marker; the plugin-manifest wrapper names none and must stay silent.
 const VITEST_SHIM_WRAPPER = "scripts/run-vitest.mjs" as const;
 const UNCURATED_SHIM_WRAPPER = "scripts/lib/plugin-npm-package-manifest.mjs" as const;
 
@@ -99,9 +97,6 @@ function runExitTrailerFixture(wrapper: Parameters<typeof withShimFixture>[0], s
   });
 }
 
-// The real wrapper's cleanup object is a compiled worker run no unit test can
-// instantiate, so the fixture owns the descriptor, the worker bootstrap and the
-// disposal outcome at the edge; the wrapper, the shim and the child are production.
 function runVitestDisposalFixture(disposeBody: string) {
   return withShimFixture(
     VITEST_SHIM_WRAPPER,
@@ -475,8 +470,6 @@ process.exitCode = child.status ?? 1;
   it.each([0, 5])(
     "ends a gate wrapper run that exits %i with one [test] EXIT line",
     async (code) => {
-      // A pass used to print nothing, so a truncated detached log of a green run
-      // was indistinguishable from a killed one.
       const result = await runExitTrailerFixture(
         VITEST_SHIM_WRAPPER,
         `process.exitCode = ${code};\n`,
@@ -491,8 +484,6 @@ process.exitCode = child.status ?? 1;
   );
 
   it.each([0, 5])("keeps a wrapper without a failureTool silent on exit %i", async (code) => {
-    // Most shimmed programs own their stderr (launchers, stream filters); only
-    // wrappers that name a gate tool may append to it.
     const result = await runExitTrailerFixture(
       UNCURATED_SHIM_WRAPPER,
       `process.exitCode = ${code};\n`,
@@ -506,8 +497,6 @@ process.exitCode = child.status ?? 1;
   it.skipIf(process.platform === "win32")(
     "marks a signal-killed run with the signal exit code",
     async () => {
-      // The wrapper owns the marker, so kill the wrapper and let it forward
-      // SIGTERM down to this child rather than exiting on its own.
       const result = await runExitTrailerFixture(
         VITEST_SHIM_WRAPPER,
         'process.kill(process.ppid, "SIGTERM");\nsetInterval(() => {}, 50);\n',
@@ -530,8 +519,6 @@ process.exitCode = child.status ?? 1;
   ])(
     "reports the settled run code after $cleanup worker disposal of a passing child",
     async ({ disposeBody, status, lines }) => {
-      // The marker used to land at child close, so a disposal failure after a
-      // green child left `[test] EXIT 0` in a run that ends non-zero.
       const result = await runVitestDisposalFixture(disposeBody);
 
       expect(result.status, formatShimResult(result)).toBe(status);

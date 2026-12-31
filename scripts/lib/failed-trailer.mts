@@ -16,17 +16,9 @@ function normalizeExitCode(exitCode: number | string | null | undefined): number
     return 0;
   }
   const parsed = Number(exitCode);
-  // An unparseable exit code still describes a run that ended: report it as a
-  // failure rather than dropping the marker that says the run reached an end.
   return Number.isFinite(parsed) ? parsed : 1;
 }
 
-/**
- * Write the fixed-shape terminal marker, then the human failure line.
- * The marker is unconditional: a killed run leaves no marker at all, so its
- * presence — not the log's length — is what says the run reached an end.
- * The `FAILED` line stays last so a reader still ends on the failure text.
- */
 function writeExitTrailer(
   tool: string,
   exitCode: number | string | null | undefined,
