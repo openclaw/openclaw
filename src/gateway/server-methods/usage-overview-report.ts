@@ -25,6 +25,7 @@ import type {
   UsageOverviewSlice,
 } from "../../shared/usage-types.js";
 import { withUsageRowAttribution } from "./usage-row-attribution.js";
+import type { UsageRequestBudget } from "./usage-session-loading.js";
 
 export type UsageOverviewUsage = {
   packed: UsageOverviewPackedUsage[];
@@ -122,6 +123,7 @@ export function createUsageOverviewReporter(params: {
   options: UsageOverviewOptions | undefined;
   dayBucket: UsageDailyBucket;
   verifySearch: (rows: SessionUsageEntry[], checks: UsageSearchCheck[]) => Promise<void>;
+  read: UsageRequestBudget["read"];
 }): UsageOverviewReporter | undefined {
   const { usage, options, dayBucket } = params;
   if (!usage || !options) {
@@ -174,24 +176,29 @@ export function createUsageOverviewReporter(params: {
             input: usageOverviewReportInput({ rows, usage, options, dayBucket }),
           };
         }
-        const run = (work: UsageOverviewTask) =>
-          pool.run(work, {
+        const run = async () => {
+          const result = await pool.run(task, {
             signal: getAsyncWorkSignal(),
             inputBytes: usageOverviewInputBytes(usage, rows.length),
           });
+          if (result.kind !== "report") {
+            throw new Error("Expected Usage report");
+          }
+          return result;
+        };
         report = {
           members,
-          slice: run(task).then(async (initial) => {
-            let result = initial;
-            if (result.kind === "verify" && task.kind === "report") {
-              await params.verifySearch(rows, result.checks);
-              options.verifiedNames ??= {};
-              result = await run(task);
+          slice: run().then(async ({ value, checks }) => {
+            if (!checks?.length) {
+              return value;
             }
-            if (result.kind !== "report") {
-              throw new Error("Expected Usage report");
-            }
-            return result.value;
+            await params.verifySearch(rows, checks);
+            return options.verifiedNames
+              ? params.read(
+                  async () => (await run()).value,
+                  () => value,
+                )
+              : value;
           }),
         };
       }

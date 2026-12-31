@@ -727,6 +727,7 @@ export const usageHandlers: GatewayRequestHandlers = {
         }
       };
       const reportFor = createUsageOverviewReporter({
+        read: budget.read,
         verifySearch,
         usage: overviewOptions && result.overviewUsage,
         options: overviewOptions,

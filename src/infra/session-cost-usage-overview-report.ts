@@ -41,9 +41,8 @@ export type UsageOverviewTask =
     };
 
 export type UsageOverviewTaskResult =
-  | { kind: "report"; value: UsageOverviewSlice }
-  | { kind: "prepared"; value: UsageModelCohorts }
-  | { kind: "verify"; checks: UsageSearchCheck[] };
+  | { kind: "report"; value: UsageOverviewSlice; checks?: UsageSearchCheck[] }
+  | { kind: "prepared"; value: UsageModelCohorts };
 
 function expandUsageOverviewRows(input: UsageOverviewReportInput): SessionUsageEntry[] {
   const expanded = input.packed.map(({ batch, refreshing }) =>
@@ -114,7 +113,9 @@ export function runUsageOverviewTask(task: UsageOverviewTask): UsageOverviewTask
   }
   const rows = expandUsageOverviewRows(task.input);
   const checks = usageSearchCandidates(rows, task.input.options, task.input.dayBucket);
-  return checks.length
-    ? { kind: "verify", checks }
-    : { kind: "report", value: buildUsageOverviewReport(task.input, rows) };
+  return {
+    kind: "report",
+    value: buildUsageOverviewReport(task.input, rows),
+    ...(checks.length ? { checks } : {}),
+  };
 }
