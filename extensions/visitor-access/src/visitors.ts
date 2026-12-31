@@ -33,6 +33,7 @@ import {
   parseVisitorInput,
   renewalSchema,
   revokeSchema,
+  type VisitorRenewalInput,
 } from "./visitor-input.js";
 import { listVisitors } from "./visitor-list.js";
 
@@ -399,10 +400,14 @@ export class VisitorAccessService {
       let mutationStarted = false;
       try {
         const store = this.actionStore(assertCurrent);
-        const input =
+        const parsed =
           operation === "renew"
-            ? parseVisitorInput(renewalSchema, raw)
-            : parseVisitorInput(inviteSchema, raw);
+            ? {
+                kind: "renew" as const,
+                input: parseVisitorInput<VisitorRenewalInput>(renewalSchema, raw),
+              }
+            : { kind: "invite" as const, input: parseVisitorInput(inviteSchema, raw) };
+        const input = parsed.input;
         if (input.forever && input.days !== undefined) {
           throw new VisitorAccessError("Choose days or forever: true, not both.");
         }
@@ -416,17 +421,41 @@ export class VisitorAccessService {
           }
           expiresAt = Date.now() + days * DAY_MS;
         }
-        const { target, githubLogin: resolvedLogin } =
-          "grantId" in input
-            ? await this.renewalTarget(store, input.grantId)
-            : await this.resolveTarget(input);
+        const recovery =
+          parsed.kind === "renew" && "selectedRecipient" in parsed.input ? parsed.input : undefined;
+        const selectedTarget = recovery
+          ? "email" in recovery.selectedRecipient
+            ? recovery.selectedRecipient.email
+            : recovery.selectedRecipient.githubAccountId
+          : undefined;
+        const mismatch = () =>
+          new VisitorAccessError(
+            "The entered recipient does not match the selected invitation. No changes were made. Enter the selected email or a current GitHub login for the selected account.",
+          );
+        if (recovery && (typeof selectedTarget === "string") !== (recovery.email !== undefined)) {
+          throw mismatch();
+        }
+        const { target, githubLogin: resolvedLogin } = recovery
+          ? await this.resolveTarget(recovery)
+          : parsed.kind === "renew"
+            ? await this.renewalTarget(store, parsed.input.grantId)
+            : await this.resolveTarget(parsed.input);
+        if (recovery && target !== selectedTarget) {
+          throw mismatch();
+        }
         if (typeof target === "number") {
           this.policy.assertGithubConfigured();
         }
         const key = visitorTargetKey(target);
         const previous = await store.lookup(key);
+        if (recovery && previous?.grantId !== recovery.grantId) {
+          throw new VisitorAccessError(
+            "The selected invitation no longer matches this recipient. No changes were made. Review the visitor list before renewing.",
+          );
+        }
         const now = Date.now();
-        const githubLogin = resolvedLogin ?? previous?.githubLogin;
+        const githubLogin =
+          operation === "renew" ? previous?.githubLogin : (resolvedLogin ?? previous?.githubLogin);
         const provenance = invitedVia?.slice(0, 256) ?? previous?.invitedVia;
         const grant: VisitorGrant = {
           ...(typeof target === "string" ? { email: target } : { githubAccountId: target }),
@@ -467,7 +496,7 @@ export class VisitorAccessService {
           access.assertInvitable(target);
           gatewayAccess = access.describe(target, { includeSignInStatus });
           if (operation === "renew" && typeof target === "number") {
-            invitationLogin = access.githubLogin(target);
+            invitationLogin = resolvedLogin ?? access.githubLogin(target);
           }
           mutationStarted = true;
           if (!previous) {

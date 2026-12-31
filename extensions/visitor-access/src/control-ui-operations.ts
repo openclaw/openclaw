@@ -1,10 +1,12 @@
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import type { VisitorInventory } from "./admin.js";
 import type { VisitorInviteDetails, VisitorRevokeDetails } from "./tool-results.js";
+import type { VisitorRenewalRecipient } from "./visitor-input.js";
 
 type Recovery = {
   message: string;
   grantId?: string;
+  selectedRecipient?: VisitorRenewalRecipient;
   phase: "refresh" | "locate" | "ready";
 };
 
@@ -34,7 +36,7 @@ export function visitorAdminAvailable(host: ControlUiHost) {
 
 function rejectedMutation(error: unknown): { reason?: "ambiguous_grant" } | undefined {
   if (!(error instanceof Error) || !("details" in error)) {
-    return;
+    return undefined;
   }
   const details = error.details;
   if (
@@ -43,7 +45,7 @@ function rejectedMutation(error: unknown): { reason?: "ambiguous_grant" } | unde
     !("mutationAccepted" in details) ||
     details.mutationAccepted !== false
   ) {
-    return;
+    return undefined;
   }
   return "reason" in details && details.reason === "ambiguous_grant"
     ? { reason: "ambiguous_grant" }
@@ -97,7 +99,17 @@ export function createVisitorOperations(host: ControlUiHost) {
       if (!current() || state.pending || !recovery || (cursor && recovery.phase === "ready")) {
         return;
       }
-      const found = recovery.grantId && page.grants.some((row) => row.grantId === recovery.grantId);
+      const recipient = recovery.selectedRecipient;
+      const found =
+        recovery.grantId &&
+        page.grants.some(
+          (row) =>
+            row.grantId === recovery.grantId &&
+            (!recipient ||
+              ("email" in recipient
+                ? row.email === recipient.email
+                : row.githubAccountId === recipient.githubAccountId)),
+        );
       publish({
         ...state,
         recovery: { ...recovery, phase: found || !page.nextCursor ? "ready" : "locate" },
@@ -108,9 +120,10 @@ export function createVisitorOperations(host: ControlUiHost) {
       params: Record<string, unknown>;
       label: string;
       grantId?: string;
+      selectedRecipient?: VisitorRenewalRecipient;
     }): Promise<Completion | undefined> {
       if (!current() || !host.connection.connected || state.pending || state.recovery) {
-        return;
+        return undefined;
       }
       publish({ pending: true });
       let completion: Completion;
@@ -138,7 +151,7 @@ export function createVisitorOperations(host: ControlUiHost) {
         }
       } catch (error) {
         if (!current()) {
-          return;
+          return undefined;
         }
         const message = error instanceof Error ? host.redact(error.message) : "";
         const rejected = rejectedMutation(error);
@@ -156,6 +169,9 @@ export function createVisitorOperations(host: ControlUiHost) {
                 ". Review the visitor list before trying again. " +
                 message,
               ...(request.grantId ? { grantId: request.grantId } : {}),
+              ...(request.selectedRecipient
+                ? { selectedRecipient: request.selectedRecipient }
+                : {}),
               phase: "refresh",
             },
           });

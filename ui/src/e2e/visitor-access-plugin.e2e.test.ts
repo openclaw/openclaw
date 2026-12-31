@@ -182,9 +182,11 @@ suite.define(() => {
     },
   );
   it.each(["email", "github"] as const)(
-    "recovers an ambiguous %s renewal through an explicit recipient invitation",
+    "keeps %s recovery bound across correction, reconnect, and navigation",
     async (kind) => {
       await suite.withPage({ viewport }, async ({ page }) => {
+        const selectedRecipient =
+          kind === "email" ? { email: "guest@example.test" } : { githubAccountId: 42 };
         const listed =
           kind === "email"
             ? {
@@ -201,9 +203,20 @@ suite.define(() => {
         const gateway = await installNativePluginMockGateway(page, {
           ...scenario,
           operatorScopes: ["operator.admin"],
-          methodResponses: { [list]: listed, [invite]: { ...invitation, outcome: "renewed" } },
+          methodResponses: {
+            [list]: listed,
+            [renew]: { ...invitation, outcome: "renewed" },
+            [invite]: { ...invitation, outcome: "invited" },
+            "plugins.list": { plugins: [], diagnostics: [], mutationAllowed: true },
+          },
         });
-        await page.goto(suite.server.baseUrl + "plugin?plugin=visitor-access&id=visitors");
+        await page.goto(suite.server.baseUrl + "settings/plugins?tab=advanced");
+        await page.getByRole("heading", { name: "Plugins", exact: true }).waitFor();
+        const openVisitors = async () => {
+          const pages = await openSidebarPages(page);
+          await pages.getByRole("link", { name: "Visitors", exact: true }).click();
+        };
+        await openVisitors();
         const surface = page.locator(".visitor-admin");
         const button = (name: string) => surface.getByRole("button", { name, exact: true });
         await button("Renew").click();
@@ -222,7 +235,6 @@ suite.define(() => {
           .getByRole("alert")
           .getByText(/No changes were made/)
           .waitFor();
-        expect(await surface.getByText(/outcome could not be confirmed/).count()).toBe(0);
         expect(await button("Confirm renewal").count()).toBe(0);
         await surface.getByLabel("Days from now").press("Enter");
         expect(await gateway.getRequests(renew)).toHaveLength(1);
@@ -230,32 +242,151 @@ suite.define(() => {
           .getByRole("dialog")
           .getByRole("button", { name: "Invite visitor", exact: true })
           .click();
-        await surface.getByRole("heading", { name: "Invite visitor", exact: true }).waitFor();
+        await surface
+          .getByRole("heading", { name: "Renew selected invitation", exact: true })
+          .waitFor();
+        expect(await surface.getByLabel("Invite by").isDisabled()).toBe(true);
         expect(await surface.getByLabel("Invite by").inputValue()).toBe(kind);
+        const identity = surface.getByLabel(kind === "email" ? "Sign-in email" : "GitHub login");
+        expect(await identity.inputValue()).toBe(kind === "email" ? "guest@example.test" : "");
+        const wrong = kind === "email" ? "other@example.test" : "wrong-login";
+        await identity.fill(wrong);
+        const mismatch = await gateway.deferNext(renew);
+        await button("Confirm renewal").click();
+        await gateway.waitForRequest(renew, { after: mismatch });
+        await gateway.rejectDeferred(renew, {
+          code: "INVALID_REQUEST",
+          message:
+            "The entered recipient does not match the selected invitation. No changes were made.",
+          details: { mutationAccepted: false },
+        });
+        await surface
+          .getByRole("alert")
+          .getByText(/does not match/)
+          .waitFor();
+        expect(await gateway.getRequests(invite)).toHaveLength(0);
+        expect((await gateway.getRequests(renew))[1]?.params).toEqual({
+          grantId,
+          selectedRecipient,
+          [kind]: wrong,
+          days: 21,
+          note: "Retain this draft",
+        });
+        await reconnectMockGateway(page, gateway);
+        await expect.poll(() => button("Confirm renewal").isEnabled()).toBe(true);
+        expect(await identity.inputValue()).toBe(wrong);
         expect(await surface.getByLabel("Days from now").inputValue()).toBe("21");
         expect(await surface.getByLabel("Note for the visitor").inputValue()).toBe(
           "Retain this draft",
         );
-        if (kind === "email") {
-          expect(await surface.getByLabel("Sign-in email").inputValue()).toBe("guest@example.test");
-        } else {
-          expect(await surface.getByLabel("GitHub login").inputValue()).toBe("");
-          await surface.getByLabel("GitHub login").fill("current-login");
-        }
-        expect(await gateway.getRequests(invite)).toHaveLength(0);
-        await button("Create invitation").click();
+        const matching = kind === "email" ? "guest@example.test" : "renamed-login";
+        await identity.fill(matching);
+        await button("Confirm renewal").click();
         await surface.getByText("Invitation renewed", { exact: true }).waitFor();
-        expect(await gateway.getRequests(renew)).toHaveLength(1);
+        expect((await gateway.getRequests(renew))[2]?.params).toEqual({
+          grantId,
+          selectedRecipient,
+          [kind]: matching,
+          days: 21,
+          note: "Retain this draft",
+        });
+        expect(await gateway.getRequests(invite)).toHaveLength(0);
+        await page.goBack();
+        await page.getByRole("heading", { name: "Plugins", exact: true }).waitFor();
+        await openVisitors();
+        await button("Invite visitor").click();
+        await surface.getByRole("heading", { name: "Invite visitor", exact: true }).waitFor();
+        expect(await surface.getByLabel("Invite by").isEnabled()).toBe(true);
+        await surface.getByLabel("Sign-in email").fill("new@example.test");
+        await button("Create invitation").click();
+        await surface.getByText("Invitation ready", { exact: true }).waitFor();
         expect((await gateway.getRequests(invite)).map((r) => r.params)).toEqual([
-          {
-            [kind]: kind === "email" ? "guest@example.test" : "current-login",
-            days: 21,
-            note: "Retain this draft",
-          },
+          { email: "new@example.test", days: 14 },
         ]);
       });
     },
   );
+  it("keeps an uncertain recovery bound to the original recipient across navigation and pagination", async () => {
+    await suite.withPage({ viewport }, async ({ page }) => {
+      const firstPage = {
+        ...inventory,
+        counts: { ...inventory.counts, recorded: 2 },
+        grants: [
+          { ...inventory.grants[0], githubAccountId: undefined, email: "other@example.test" },
+        ],
+        nextCursor: "v1:" + "a".repeat(64) + ":1",
+        omitted: 1,
+      };
+      const lastPage = { ...inventory, counts: firstPage.counts };
+      const gateway = await installNativePluginMockGateway(page, {
+        ...scenario,
+        operatorScopes: ["operator.admin"],
+        methodResponses: {
+          [list]: firstPage,
+          [renew]: { ...invitation, outcome: "renewed" },
+          "plugins.list": { plugins: [], diagnostics: [], mutationAllowed: true },
+        },
+      });
+      await page.goto(suite.server.baseUrl + "settings/plugins?tab=advanced");
+      await page.getByRole("heading", { name: "Plugins", exact: true }).waitFor();
+      const openVisitors = async () => {
+        const pages = await openSidebarPages(page);
+        await pages.getByRole("link", { name: "Visitors", exact: true }).click();
+      };
+      await openVisitors();
+      const surface = page.locator(".visitor-admin");
+      const button = (name: string) => surface.getByRole("button", { name, exact: true });
+      await button("Show more (1 remaining)").waitFor();
+      await gateway.setMethodResponse(list, lastPage);
+      await button("Show more (1 remaining)").click();
+      await surface
+        .getByRole("article")
+        .filter({ hasText: "GitHub account 42" })
+        .getByRole("button", { name: "Renew", exact: true })
+        .click();
+      const refused = await gateway.deferNext(renew);
+      await button("Confirm renewal").click();
+      await gateway.waitForRequest(renew, { after: refused });
+      await gateway.rejectDeferred(renew, {
+        code: "INVALID_REQUEST",
+        message: "Ambiguous selection. No changes were made.",
+        details: { mutationAccepted: false, reason: "ambiguous_grant" },
+      });
+      await surface
+        .getByRole("dialog")
+        .getByRole("button", { name: "Invite visitor", exact: true })
+        .click();
+      await surface.getByLabel("GitHub login").fill("current-login");
+      const pending = await gateway.deferNext(renew);
+      await button("Confirm renewal").click();
+      await gateway.waitForRequest(renew, { after: pending });
+      await page.goBack();
+      await page.getByRole("heading", { name: "Plugins", exact: true }).waitFor();
+      await gateway.setMethodResponse(list, firstPage);
+      await reconnectMockGateway(page, gateway);
+      await openVisitors();
+      await surface
+        .getByRole("alert")
+        .getByText(/outcome could not be confirmed/)
+        .waitFor();
+      await expect.poll(() => button("Refresh").isEnabled()).toBe(true);
+      expect(await button("Invite visitor").isDisabled()).toBe(true);
+      expect(
+        await surface.getByRole("article").filter({ hasText: "GitHub account 42" }).count(),
+      ).toBe(0);
+      await gateway.setMethodResponse(list, lastPage);
+      await button("Show more (1 remaining)").click();
+      await expect.poll(() => button("Invite visitor").isEnabled()).toBe(true);
+      expect((await gateway.getRequests(renew))[1]?.params).toMatchObject({
+        grantId,
+        selectedRecipient: { githubAccountId: 42 },
+        github: "current-login",
+      });
+      expect(await gateway.getRequests(renew)).toHaveLength(2);
+      expect(await gateway.getRequests(invite)).toHaveLength(0);
+    });
+  });
+
   it("leaves refused cancellation safely and keeps an unmarked outcome uncertain", async () => {
     await suite.withPage({ viewport }, async ({ page }) => {
       const gateway = await installNativePluginMockGateway(page, {

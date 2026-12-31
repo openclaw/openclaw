@@ -13,13 +13,13 @@ import {
   type VisitorOperations,
   type VisitorOperationState,
 } from "./control-ui-operations.js";
+import type { VisitorRenewalRecipient } from "./visitor-input.js";
 import "./control-ui.css";
 
 type Grant = VisitorInventory["grants"][number];
 type InviteDraft = {
-  github: boolean;
-  identity?: string;
-  recipient: string;
+  grantId: string;
+  selectedRecipient: VisitorRenewalRecipient;
   forever: boolean;
   days: string;
   note: string;
@@ -31,6 +31,18 @@ function target(row: VisitorInventory["unmanaged"][number]) {
   return row.email ?? "GitHub account " + row.githubAccountId;
 }
 
+function grantRecipient(grant: Grant): VisitorRenewalRecipient | undefined {
+  return grant.email
+    ? { email: grant.email }
+    : typeof grant.githubAccountId === "number"
+      ? { githubAccountId: grant.githubAccountId }
+      : undefined;
+}
+
+function recipientLabel(recipient: VisitorRenewalRecipient) {
+  return "email" in recipient ? recipient.email : "GitHub account " + recipient.githubAccountId;
+}
+
 function grantLabel(grant: Grant) {
   return [
     target(grant),
@@ -39,6 +51,11 @@ function grantLabel(grant: Grant) {
   ]
     .filter(Boolean)
     .join(" · ");
+}
+
+function formText(data: FormData, name: string): string | undefined {
+  const value = data.get(name);
+  return typeof value === "string" ? value : undefined;
 }
 
 function Visitors(props: {
@@ -139,7 +156,10 @@ function Visitors(props: {
       return;
     }
     setIntent(next);
-    setGithub(next.action === "invite" && Boolean(next.draft?.github));
+    setGithub(
+      next.action === "invite" &&
+        Boolean(next.draft && "githubAccountId" in next.draft.selectedRecipient),
+    );
     setForever(next.action === "invite" && Boolean(next.draft?.forever));
     setReadFailure("");
   }
@@ -149,16 +169,19 @@ function Visitors(props: {
     if (selected?.action !== "renew" || !ambiguous() || disabled() || !props.current()) {
       return;
     }
+    const selectedRecipient = grantRecipient(selected.grant);
+    if (!selected.grant.grantId || !selectedRecipient) {
+      return;
+    }
     const data = new FormData(form);
     open({
       action: "invite",
       draft: {
-        github: !selected.grant.email,
-        identity: selected.grant.email,
-        recipient: target(selected.grant),
+        grantId: selected.grant.grantId,
+        selectedRecipient,
         forever: forever(),
-        days: String(data.get("days") ?? inventory()?.defaultTtlDays ?? ""),
-        note: String(data.get("note") ?? ""),
+        days: formText(data, "days") ?? String(inventory()?.defaultTtlDays ?? ""),
+        note: formText(data, "note") ?? "",
       },
     });
   }
@@ -177,24 +200,38 @@ function Visitors(props: {
       return;
     }
     const data = new FormData(form);
-    const note = String(data.get("note") ?? "").trim();
+    const note = (formText(data, "note") ?? "").trim();
+    const renewal = selected.action === "invite" ? selected.draft : undefined;
+    const selection =
+      renewal ??
+      (selected.action === "invite"
+        ? undefined
+        : { grantId: selected.grant.grantId, selectedRecipient: grantRecipient(selected.grant) });
     setCopyNotice("");
     setReadFailure("");
     const result = await props.operations.run({
-      action: selected.action,
-      label:
-        selected.action === "invite"
-          ? String(data.get("identity")).trim()
+      action: renewal ? "renew" : selected.action,
+      label: renewal
+        ? recipientLabel(renewal.selectedRecipient)
+        : selected.action === "invite"
+          ? (formText(data, "identity") ?? "").trim()
           : grantLabel(selected.grant),
-      ...(selected.action === "invite" ? {} : { grantId: selected.grant.grantId }),
+      ...(selection
+        ? { grantId: selection.grantId, selectedRecipient: selection.selectedRecipient }
+        : {}),
       params:
         selected.action === "revoke"
           ? { grantId: selected.grant.grantId }
           : {
               ...(selected.action === "invite"
-                ? { [github() ? "github" : "email"]: String(data.get("identity")).trim() }
+                ? {
+                    ...(renewal
+                      ? { grantId: renewal.grantId, selectedRecipient: renewal.selectedRecipient }
+                      : {}),
+                    [github() ? "github" : "email"]: (formText(data, "identity") ?? "").trim(),
+                  }
                 : { grantId: selected.grant.grantId }),
-              ...(forever() ? { forever: true } : { days: Number(data.get("days")) }),
+              ...(forever() ? { forever: true } : { days: Number(formText(data, "days")) }),
               ...(note ? { note } : {}),
             },
     });
@@ -416,7 +453,9 @@ function Visitors(props: {
             >
               <h2 id="visitor-action">
                 {selected.action === "invite"
-                  ? "Invite visitor"
+                  ? selected.draft
+                    ? "Renew selected invitation"
+                    : "Invite visitor"
                   : selected.action === "renew"
                     ? "Renew invitation"
                     : "Revoke invitation?"}
@@ -426,8 +465,8 @@ function Visitors(props: {
                   <Show when={selected.draft}>
                     {(draft) => (
                       <p>
-                        Select the exact recipient for {draft().recipient}. No request is sent until
-                        you confirm.
+                        Renew only {recipientLabel(draft().selectedRecipient)}. The entered
+                        recipient is verified before any changes. Confirm this renewal explicitly.
                       </p>
                     )}
                   </Show>
@@ -435,6 +474,7 @@ function Visitors(props: {
                     Invite by
                     <select
                       value={github() ? "github" : "email"}
+                      disabled={Boolean(selected.draft)}
                       onChange={(event) => setGithub(event.currentTarget.value === "github")}
                     >
                       <option value="email">Email</option>
@@ -450,7 +490,11 @@ function Visitors(props: {
                           type="email"
                           name="identity"
                           maxlength={254}
-                          defaultValue={selected.draft?.identity ?? ""}
+                          defaultValue={
+                            selected.draft && "email" in selected.draft.selectedRecipient
+                              ? selected.draft.selectedRecipient.email
+                              : ""
+                          }
                           required
                         />
                       </label>
@@ -572,7 +616,8 @@ function Visitors(props: {
                   >
                     {selected.action === "revoke"
                       ? "Revoke invitation"
-                      : selected.action === "renew"
+                      : selected.action === "renew" ||
+                          (selected.action === "invite" && selected.draft)
                         ? "Confirm renewal"
                         : "Create invitation"}
                   </button>

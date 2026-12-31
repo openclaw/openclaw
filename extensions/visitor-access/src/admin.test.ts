@@ -13,7 +13,8 @@ import {
   visitorGrant,
 } from "./visitors.test-support.js";
 
-vi.mock("openclaw/plugin-sdk/gateway-request-authority", () => ({
+vi.mock("openclaw/plugin-sdk/gateway-request-authority", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/gateway-request-authority")>()),
   getGatewayRequestAuthorityV1: vi.fn(),
 }));
 useVisitorFixtures();
@@ -35,7 +36,10 @@ function setup(fixtureOptions: Parameters<typeof visitorFixture>[0] = {}) {
     errorText: (error: unknown) => visitorErrorText(error, "secret-token"),
   };
   visitorRuntimeStore.setRuntime(runtime);
-  onTestFinished(() => visitorRuntimeStore.clearRuntime());
+  onTestFinished(() => {
+    visitorRuntimeStore.clearRuntime();
+    vi.mocked(getGatewayRequestAuthorityV1).mockReset();
+  });
   registerVisitorAdmin(
     { registerGatewayMethod: (...args) => void methods.set(args[0], args) },
     runtime,
@@ -247,6 +251,103 @@ it("rejects ambiguous grant selections before effects and renews only a unique t
   expect(fixture.grants.get("github:42")).toEqual(grants[1]);
   expect(register).toHaveBeenCalledTimes(1);
   expect(remove).not.toHaveBeenCalled();
+});
+
+it("binds renewal recovery to the selected recipient and original grant", async () => {
+  const grantId = "808851c2-3699-44a8-868a-858846c17da6";
+  const otherId = "20a8296d-4771-4c81-aa92-12245e6038a4";
+  const grants = [
+    visitorGrant(42, { grantId, githubLogin: "invitation-login", note: "Original GitHub note" }),
+    visitorGrant("selected@example.test", { grantId, note: "Original email note" }),
+    visitorGrant(43, { grantId: otherId, note: "Other account note" }),
+    visitorGrant("other@example.test", { grantId: otherId, note: "Other email note" }),
+  ];
+  const { fixture, call } = setup({
+    grants,
+    emails: ["selected@example.test", "other@example.test"],
+    githubAccountIds: [42, 43],
+  });
+  await fixture.service.initialize();
+  fixture.resolveGitHubAccount.mockImplementation(async ({ login }) => ({
+    accountId: login === "wrong-user" ? 43 : 42,
+    login,
+  }));
+  const original = structuredClone([...fixture.grants]);
+  const register = vi.spyOn(fixture.store, "register");
+  fixture.fetcher.mockClear();
+  for (const input of [
+    { selectedRecipient: { githubAccountId: 42 }, github: "wrong-user" },
+    { selectedRecipient: { githubAccountId: 42 }, email: "selected@example.test" },
+    { selectedRecipient: { email: "selected@example.test" }, email: "other@example.test" },
+    { selectedRecipient: { email: "selected@example.test" }, github: "renamed-user" },
+    { selectedRecipient: { githubAccountId: 43 }, github: "wrong-user" },
+    { selectedRecipient: { email: "missing@example.test" }, email: "missing@example.test" },
+    {
+      selectedRecipient: { email: "selected@example.test", githubAccountId: 42 },
+      email: "selected@example.test",
+    },
+    { github: "renamed-user" },
+  ]) {
+    expect(
+      await call("renew", { grantId, ...input, days: 21, note: "Carried draft" }),
+    ).toMatchObject([
+      false,
+      undefined,
+      { code: "INVALID_REQUEST", details: { mutationAccepted: false } },
+    ]);
+    expect([...fixture.grants]).toEqual(original);
+  }
+  expect(register).not.toHaveBeenCalled();
+  expect(fixture.fetcher).not.toHaveBeenCalled();
+  expect(fixture.terminateGrant).not.toHaveBeenCalled();
+  expect(
+    await call("renew", {
+      grantId,
+      selectedRecipient: { githubAccountId: 42 },
+      github: "current-user",
+      days: 21,
+    }),
+  ).toMatchObject([true, { outcome: "renewed", grantId, githubAccountId: 42 }]);
+  expect(
+    await call("renew", {
+      grantId,
+      selectedRecipient: { githubAccountId: 42 },
+      github: "renamed-user",
+      days: 21,
+      note: "Selected account note",
+    }),
+  ).toMatchObject([
+    true,
+    {
+      outcome: "renewed",
+      grantId,
+      githubAccountId: 42,
+      invitationText: expect.stringContaining("@renamed-user"),
+    },
+  ]);
+  expect(fixture.grants.get("github:42")).toMatchObject({
+    githubLogin: "invitation-login",
+    note: "Selected account note",
+    expiresAt: NOW + 21 * DAY_MS,
+  });
+  expect(fixture.grants.get("github:43")).toEqual(grants[2]);
+  expect(fixture.grants.get("other@example.test")).toEqual(grants[3]);
+  expect(
+    await call("renew", {
+      grantId,
+      selectedRecipient: { email: " SELECTED@Example.test " },
+      email: " selected@EXAMPLE.test ",
+      days: 21,
+      note: "Selected email note",
+    }),
+  ).toMatchObject([true, { outcome: "renewed", email: "selected@example.test", grantId }]);
+  expect(fixture.grants.get("selected@example.test")?.note).toBe("Selected email note");
+  expect(fixture.grants.get("github:43")).toEqual(grants[2]);
+  expect(fixture.grants.get("other@example.test")).toEqual(grants[3]);
+  expect(
+    await call("invite", { github: "wrong-user", days: 7, note: "Intentional new recipient" }),
+  ).toMatchObject([true, { githubAccountId: 43 }]);
+  expect(fixture.grants.get("github:43")?.note).toBe("Intentional new recipient");
 });
 
 it("certifies rejection only before any invitation effect", async () => {

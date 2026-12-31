@@ -127,10 +127,14 @@ the previous inviter for replacement text.
 Both actions require confirmation. If stored invitations share a grant ID, renewal
 and revocation refuse that ambiguous selection before changing anything. The page
 reports that no changes were made instead of treating the refusal as an uncertain
-write. For renewal, choose **Invite visitor** in the refusal: it keeps the duration
-and note, carries an email target forward, and asks you to enter the exact current
-GitHub login for an account target. Confirm this new recipient-based request
-explicitly; the ambiguous grant ID is not submitted again.
+write. For renewal, choose **Invite visitor** in the refusal to open
+**Renew selected invitation**. It keeps the duration, note, original grant ID,
+and selected recipient. Enter the selected email or a current GitHub login for
+that same account, then explicitly confirm the renewal. The service verifies the
+canonical email or stable GitHub account ID before any write and rejects a
+changed recipient, recipient kind, or replaced invitation. Recovery never falls
+back to an ordinary invite; cancel it and start **Invite visitor** separately
+when you intend to invite someone else.
 
 For cancellation, use a unique `grantId` to select one invitation. For an email
 target, `visitor_revoke` with an explicit `email` selects that email without
