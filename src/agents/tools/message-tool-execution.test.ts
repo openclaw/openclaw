@@ -471,7 +471,9 @@ it.each([
     message: `Delivered ${testCase.accepted}. Do not resend what was delivered. Delivery of the rest is unconfirmed. Error: attachment rejected`,
   };
 
-  await expect(tool.execute("partial", args)).rejects.toMatchObject(failure);
+  const first = tool.execute("partial", args);
+  await expect(first).rejects.toBe(original);
+  await expect(first).rejects.toMatchObject(failure);
   await expect(tool.execute("partial-again", args)).rejects.toMatchObject(failure);
   expect(sentIdempotencyKey(runMessageAction, 0)).toBeDefined();
   expect(sentIdempotencyKey(runMessageAction, 1)).toBe(sentIdempotencyKey(runMessageAction, 0));

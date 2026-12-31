@@ -129,13 +129,11 @@ export function describeMessageActionPartialDelivery(error: unknown): unknown {
   const accepted = messageIds.length
     ? `${messageIds.length} message(s) before the send failed (accepted message ids: ${messageIds.join(", ")})`
     : "some content before the send failed";
-  return Object.assign(
-    new Error(
-      `Delivered ${accepted}. Do not resend what was delivered. Delivery of the rest is unconfirmed. Error: ${error.message}`,
-      { cause: error },
-    ),
-    error,
-  );
+  const prefix = `Delivered ${accepted}. Do not resend what was delivered. Delivery of the rest is unconfirmed. Error: `;
+  if (!error.message.startsWith(prefix)) {
+    error.message = prefix + error.message;
+  }
+  return error;
 }
 
 export function projectGatewayQueuedDeliveryResult(error: unknown) {
