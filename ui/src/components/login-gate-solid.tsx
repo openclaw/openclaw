@@ -257,21 +257,21 @@ function StatusBody(
   },
 ) {
   const waiting = () => props.feedback.kind === "pairing-required" && props.model.reconnectPending;
+  const requestAgain = () =>
+    props.feedback.kind === "pairing-rejected" || props.feedback.kind === "pairing-expired";
+  const connecting = () => props.model.connecting && !waiting() && !requestAgain();
   const retrySeconds = () =>
     Math.max(0, Math.ceil(((props.model.reconnectAt ?? 0) - props.now) / 1000));
   const connectLabel = () => {
     // Pairing recovery owns its own action copy; the pending hint only fills the ordinary
     // Connect/Retry action.
-    if (props.feedback.kind === "pairing-rejected" || props.feedback.kind === "pairing-expired") {
+    if (requestAgain()) {
       return t("login.failure.pairing.requestAgain");
     }
     if (waiting()) {
       return t("login.failure.pairing.checkNow");
     }
-    if (props.model.connecting) {
-      return t("connection.connecting");
-    }
-    return t("common.connect");
+    return t(connecting() ? "connection.connecting" : "common.connect");
   };
   return (
     <section
@@ -331,7 +331,7 @@ function StatusBody(
         </Show>
         <button
           class="btn login-gate__connect"
-          aria-busy={props.model.connecting ? "true" : undefined}
+          aria-busy={connecting() ? "true" : undefined}
           onClick={() => {
             props.cancelRefresh();
             props.model.onConnect();

@@ -3,6 +3,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConnectErrorDetailCodes as Codes } from "../../../packages/gateway-protocol/src/connect-error-details.js";
 import { registerControlUiReloadGuard } from "../app/document-reload-guard.ts";
+import { en } from "../i18n/locales/en.ts";
 import { showToast } from "../lib/toast.ts";
 import { gatePart as part, mountFailure } from "./login-gate.test-support.ts";
 
@@ -56,7 +57,7 @@ describe("login gate failure recovery", () => {
 
     expect(cleanButton().disabled).toBe(true);
     expect(cleanButton().getAttribute("aria-busy")).toBe("true");
-    expect(cleanButton().textContent?.trim()).toBe("Connecting…");
+    expect(cleanButton().textContent?.trim()).toBe(en.connection.connecting);
 
     // A known failure keeps the action available: retrying is the recovery path.
     const failed = await mountFailure("Gateway unreachable", null);
@@ -65,7 +66,7 @@ describe("login gate failure recovery", () => {
     const failureButton = () => failed.querySelector<HTMLButtonElement>(".login-gate__connect")!;
     expect(failureButton().disabled).toBe(false);
     expect(failureButton().getAttribute("aria-busy")).toBe("true");
-    expect(failureButton().textContent?.trim()).toBe("Connecting…");
+    expect(failureButton().textContent?.trim()).toBe(en.connection.connecting);
   });
 
   it("pauses the busy countdown while hidden and catches up on return and reconnect", async () => {
@@ -77,6 +78,8 @@ describe("login gate failure recovery", () => {
     await element.updateComplete;
     const countdown = () => element.querySelector(".login-gate__retry")?.textContent;
     expect(countdown()).toBe("Retrying in 5s…");
+    expectText(element, "connect", true).toBe("Connect");
+    expect(part(element, "connect").getAttribute("aria-busy")).toBeNull();
 
     await vi.advanceTimersByTimeAsync(1_000);
     expect(countdown()).toBe("Retrying in 4s…");
@@ -348,7 +351,7 @@ describe("login gate failure recovery", () => {
 
   it("shows automatic pairing recovery only while reconnect is pending", async () => {
     const element = await mountFailure("pairing required", Codes.PAIRING_REQUIRED);
-    element.props = { ...element.props, reconnectPending: true };
+    element.props = { ...element.props, reconnectPending: true, connecting: true };
     await element.updateComplete;
 
     expect(element.textContent).toContain(
@@ -358,10 +361,11 @@ describe("login gate failure recovery", () => {
     expect(element.querySelector('[aria-hidden="true"].session-run-spinner')).not.toBeNull();
     const checkNow = part(element, "connect");
     expect(checkNow.textContent?.trim()).toBe("Check now");
+    expect(checkNow.getAttribute("aria-busy")).toBeNull();
     checkNow.click();
     expect(element.props.onConnect).toHaveBeenCalledOnce();
 
-    element.props = { ...element.props, reconnectPending: false };
+    element.props = { ...element.props, reconnectPending: false, connecting: false };
     await element.updateComplete;
     expect(element.textContent).toContain("Once approved, click Connect.");
     expect(element.textContent).not.toContain("Waiting for approval…");
