@@ -114,7 +114,7 @@ type ReconcilePassWork =
   | {
       sessionId?: undefined;
       order: (sessionIds: readonly string[]) => string[];
-      shouldYield: () => boolean;
+      hasPreferred: () => boolean;
     };
 
 export function reconcileRewrittenTranscriptIndex(
@@ -218,13 +218,14 @@ async function reconcilePreparedTranscriptIndexes(
   execution?: OpenClawAgentDatabaseExecution,
 ): Promise<PreparedReconcileResult> {
   const served = new Set<string>();
+  const failed = new Set<string>();
+  const rank = (sessionId: string) => (failed.has(sessionId) ? 2 : served.has(sessionId) ? 0 : 1);
   const backlog: ReconcilePassWork = {
     order: (sessionIds) =>
       sessionIds
         .filter((sessionId) => !preferred.has(sessionId))
-        .toSorted((left, right) => Number(served.has(right)) - Number(served.has(left))),
-    shouldYield: () =>
-      operation.shouldYield() || [...preferred].some((sessionId) => !served.has(sessionId)),
+        .toSorted((left, right) => rank(left) - rank(right)),
+    hasPreferred: () => [...preferred].some((sessionId) => !served.has(sessionId)),
   };
   let reconciledSessions = 0;
   while (true) {
@@ -235,13 +236,21 @@ async function reconcilePreparedTranscriptIndexes(
       served.add(sessionId);
       preferred.delete(sessionId);
       if (await preferredSessionNeedsReconcile(params, sessionId, operation.signal)) {
-        const result = await reconcilePreparedTranscriptIndexesPass(
-          params,
-          operation,
-          { sessionId },
-          execution,
-        );
-        reconciledSessions += result.reconciledSessions;
+        try {
+          const result = await reconcilePreparedTranscriptIndexesPass(
+            params,
+            operation,
+            { sessionId },
+            execution,
+          );
+          reconciledSessions += result.reconciledSessions;
+        } catch (error) {
+          operation.signal.throwIfAborted();
+          failed.add(sessionId);
+          log.warn(
+            `opened session transcript rebuild failed agent=${params.agentId} session=${sessionId} error=${toStringifiedError(error).message}`,
+          );
+        }
       }
     }
     operation.signal.throwIfAborted();
@@ -339,6 +348,9 @@ async function reconcilePreparedTranscriptIndexesPass(
       );
     }
     if (work.sessionId === undefined) {
+      if (work.hasPreferred()) {
+        return { reconciledSessions: 0, pending, yielded: true };
+      }
       sessionIds = work.order(sessionIds);
     }
     if (sessionIds.length === 0) {
@@ -387,8 +399,9 @@ async function reconcilePreparedTranscriptIndexesPass(
               settle(() => reject(new Error("session transcript reconcile worker ended mid-plan")));
               return;
             }
-            if (work.sessionId !== undefined || message.yielded) {
-              settle(() => resolve({ reconciledSessions, pending, yielded: message.yielded }));
+            if (work.sessionId !== undefined || message.yielded || work.hasPreferred()) {
+              const yielded = work.sessionId === undefined;
+              settle(() => resolve({ reconciledSessions, pending, yielded }));
               return;
             }
             try {
@@ -457,7 +470,10 @@ async function reconcilePreparedTranscriptIndexesPass(
                 {
                   accepted: finalized,
                   type: "continue",
-                  ...(work.sessionId === undefined && work.shouldYield() ? { yield: true } : {}),
+                  ...(work.sessionId === undefined &&
+                  (operation.shouldYield() || work.hasPreferred())
+                    ? { yield: true }
+                    : {}),
                 },
                 [],
               );

@@ -268,6 +268,113 @@ it("rebuilds every chat opened during a backlog before the rest of that backlog"
   }
 });
 
+it.each([
+  { during: "scan", dirty: ["a", "b"], opened: "a", work: ["a", "b", "sweep"] },
+  { during: "last rebuild", dirty: ["a"], opened: "b", work: ["a", "b"] },
+])(
+  "rebuilds a chat opened during the $during before other work",
+  async ({ during, dirty, opened, work: expected }) => {
+    const { options, scope, close } = readinessScope("opened-handoff", "a");
+    const gate = createDeferred();
+    const held = createDeferred();
+    let release = () => gate.resolve();
+    try {
+      for (const sessionId of ["a", "b"]) {
+        await fixtures.seedTranscript(
+          { ...scope, sessionId, sessionKey: `agent:main:${sessionId}` },
+          "seed",
+          "Opened handoff",
+          null,
+        );
+      }
+      await waitForSessionTranscriptIndexReconcile(options);
+      const database = openOpenClawAgentDatabase(options);
+      for (const sessionId of dirty) {
+        fixtures.markRebuild(database.db, sessionId);
+      }
+      let paused = held.promise;
+      if (during === "last rebuild") {
+        const ack = holdReconcileAck(observer, "plan-start", "a");
+        paused = ack.paused.then(() => undefined);
+        release = ack.release;
+      }
+      const work: string[] = [];
+      using _ = fixtures.interceptWorkerExecution((execute) => async (command, commandOptions) => {
+        const type =
+          isRecord(command.input) && isRecord(command.input.command)
+            ? command.input.command.type
+            : undefined;
+        if (type === "sweep") {
+          work.push("sweep");
+        }
+        if (type === "listPendingSessions" && during === "scan") {
+          held.resolve();
+          await gate.promise;
+        }
+        return await execute(command, commandOptions);
+      });
+      const observeTask = observer.onTask;
+      observer.onTask = (task) => {
+        observeTask?.(task);
+        task.observeMessage((message) => {
+          if (message.type === "plan-finish") {
+            work.push(message.sessionId);
+          }
+        });
+      };
+      startSessionTranscriptIndexReconcile(options);
+      await paused;
+      fixtures.markRebuild(database.db, opened);
+      startSessionTranscriptIndexReconcile({ ...options, preferredSessionId: opened });
+      release();
+      await waitForSessionTranscriptIndexReconcile(options);
+      expect(work).toEqual(expected);
+      for (const sessionId of ["a", "b"]) {
+        expect(fixtures.rebuildState(database.db, sessionId)).toEqual({ needs_rebuild: 0 });
+      }
+    } finally {
+      release();
+      await close();
+    }
+  },
+);
+
+it("keeps rebuilding healthy chats when an opened chat cannot be rebuilt", async () => {
+  const { options, scope, close } = readinessScope("opened-broken", "a");
+  let release: (() => void) | undefined;
+  try {
+    for (const sessionId of ["a", "b", "broken", "c"]) {
+      await fixtures.seedTranscript(
+        { ...scope, sessionId, sessionKey: `agent:main:${sessionId}` },
+        "seed",
+        "Opened broken",
+        null,
+      );
+    }
+    await waitForSessionTranscriptIndexReconcile(options);
+    const database = openOpenClawAgentDatabase(options);
+    fixtures.markRebuild(database.db);
+    database.db
+      .prepare("UPDATE transcript_events SET event_json = '{' WHERE session_id = ? AND seq = 1")
+      .run("broken");
+    const held = holdReconcileAck(observer, "plan-start", "a");
+    release = held.release;
+    startSessionTranscriptIndexReconcile(options);
+    await held.paused;
+    startSessionTranscriptIndexReconcile({ ...options, preferredSessionId: "broken" });
+    release();
+    await waitForSessionTranscriptIndexReconcile(options);
+    for (const sessionId of ["a", "b", "c"]) {
+      expect(fixtures.rebuildState(database.db, sessionId)).toEqual({ needs_rebuild: 0 });
+    }
+    expect(fixtures.rebuildState(database.db, "broken")).toEqual({ needs_rebuild: 1 });
+    expect(isSessionTranscriptIndexReconcileRunning(options)).toBe(false);
+  } finally {
+    release?.();
+    await close();
+  }
+});
+
 it("asks busy readers once per traversal and keeps a finished scan when a writer turn is lost", async () => {
   const { options, scope, close } = readinessScope("scan-reuse", "zz-late");
   try {

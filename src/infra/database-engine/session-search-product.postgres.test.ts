@@ -29,6 +29,7 @@ import {
   markSessionTranscriptIndexDirtyInTransaction,
   sessionTranscriptIndexNeedsReconcile,
 } from "../../config/sessions/session-transcript-index.js";
+import * as projectionWriter from "../../config/sessions/session-transcript-projection-writer.js";
 import {
   reconcileSessionTranscriptIndexes,
   waitForSessionTranscriptIndexReconcile,
@@ -759,9 +760,29 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
         options,
       ),
     );
-    await expect(
-      reconcileSessionTranscriptIndexes({ ...options, preferredSessionId: "rewrite" }),
-    ).resolves.toEqual({ reconciledSessions: 1 });
+    const pendingAtScan: boolean[] = [];
+    const readBacklog = projectionWriter.readTranscriptIndexBacklog;
+    const scan = vi
+      .spyOn(projectionWriter, "readTranscriptIndexBacklog")
+      .mockImplementation(async (...args) => {
+        pendingAtScan.push(
+          withEngineStoreAdmission(() =>
+            runOpenClawAgentWriteTransaction(
+              ({ db }) => sessionTranscriptIndexNeedsReconcile(db, "rewrite"),
+              options,
+            ),
+          ),
+        );
+        return await readBacklog(...args);
+      });
+    try {
+      await expect(
+        reconcileSessionTranscriptIndexes({ ...options, preferredSessionId: "rewrite" }),
+      ).resolves.toEqual({ reconciledSessions: 1 });
+    } finally {
+      scan.mockRestore();
+    }
+    expect(pendingAtScan).toEqual([false]);
     expect(await hitIds("quartz")).toEqual(["retained"]);
     const target = scope("rewrite");
     expect(
