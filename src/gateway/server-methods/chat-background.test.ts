@@ -14,7 +14,14 @@ import { chatRpc } from "./chat-rpc-fixture.test-support.js";
 import { registerActiveRpcSourceForTest } from "./rpc-source-fixtures.test-support.js";
 import { identifiedClient } from "./sessions-read-cache.test-support.js";
 
-it("moves only the starter's workflow command and shows the action only to them", () =>
+it.each([
+  { starter: "a full operator", scopes: ["operator.read", "operator.write"], moves: true },
+  {
+    starter: "an invitee who can send",
+    scopes: ["operator.sessions.read", "operator.sessions.write"],
+    moves: false,
+  },
+])("moves the workflow command of $starter only if they can stop it in Details", ({ scopes, moves }) =>
   withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
     await captureRuntimeConfigAsyncReader()();
     const runId = "workflow-run";
@@ -24,7 +31,8 @@ it("moves only the starter's workflow command and shows the action only to them"
       createdActor: { type: "human", source: "profile", id: "other" },
     });
     const context = await createHistoryReadContext();
-    const owner = { ...identifiedClient("starter"), connId: "starter" };
+    const starter = identifiedClient("starter");
+    const owner = { ...starter, connId: "starter", connect: { ...starter.connect, scopes } };
     const other = { ...identifiedClient("other"), connId: "other" };
     const params = { ...scope, runId };
     const target = await withGatewaySessionEntry(
@@ -62,8 +70,13 @@ it("moves only the starter's workflow command and shows the action only to them"
       const projectFor = broadcast?.prepareSessionProjection?.();
       const offered = (client: typeof owner) =>
         projectFor?.(client)?.payload?.data?.canMoveToBackground;
-      expect([offered(owner), offered(other)]).toEqual([true, false]);
+      expect([offered(owner), offered(other)]).toEqual([moves, false]);
       await events.handler.dispose();
+      if (!moves) {
+        expect((await chatRpc(context, owner, "chat.background", params))[0]).toBe(false);
+        expect(move).not.toHaveBeenCalled();
+        return;
+      }
 
       const readOnly = { ...owner, connect: { ...owner.connect, scopes: ["operator.read"] } };
       expect((await chatRpc(context, readOnly, "chat.background", params))[0]).toBe(false);

@@ -17,10 +17,7 @@ import {
 } from "../../sessions/session-controller.rpc-sources.js";
 import type { RpcSourceRef } from "../../sessions/session-controller.rpc-sources.types.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
-import {
-  authorizeOperatorScopesForMethod,
-  requiresSessionParticipation,
-} from "../method-scopes.js";
+import { authorizeOperatorScopesForMethod } from "../method-scopes.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { withReadySessionRows } from "../session-row-prepared-read.js";
@@ -74,15 +71,16 @@ function clientRequester(source: RpcSourceRef, client: GatewayClient | null) {
     : requester;
 }
 
+function canStopProcesses(client: GatewayClient | null) {
+  const scope = authorizeOperatorScopesForMethod(
+    "sessions.processes.stop",
+    client?.connect.scopes ?? [],
+  );
+  return scope.allowed && !scope.sessionScope;
+}
+
 export function canClientMoveChatRun(source: RpcSourceRef, client: GatewayClient | null) {
-  const scopes = client?.connect.scopes ?? [];
-  if (
-    commandBackgroundFor(source)?.available() !== true ||
-    !(
-      authorizeOperatorScopesForMethod(METHOD, scopes).allowed ||
-      requiresSessionParticipation(METHOD, scopes, undefined)
-    )
-  ) {
+  if (commandBackgroundFor(source)?.available() !== true || !canStopProcesses(client)) {
     return false;
   }
   try {
@@ -147,7 +145,10 @@ export const handleChatBackground: GatewayRequestHandler = async (options) => {
       }
       const session = { ok: true as const, value: { ...row, cfg: read.state.cfg } };
       const runRequester = bindChatAbortManagedSession(requester, session);
-      if (!canRequesterAbortChatRun(getChatRunAbortAuthority(source), runRequester)) {
+      if (
+        !canStopProcesses(client) ||
+        !canRequesterAbortChatRun(getChatRunAbortAuthority(source), runRequester)
+      ) {
         return { kind: "forbidden" } as const;
       }
       const operation = selectBySessionId(source.input.claim?.operation, row.entry.sessionId);
