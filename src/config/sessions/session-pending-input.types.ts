@@ -56,6 +56,7 @@ export type SessionPendingInputAppend = {
   requesterRecovery?: {
     runId: string;
     originSourceJson: string;
+    independentSessionOnly: boolean;
   };
   mentionInvitations?: readonly SessionMentionInvitation[];
   sourceInputIds?: readonly string[];

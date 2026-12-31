@@ -118,13 +118,14 @@ function persistRequesterRecovery(
   scope: ResolvedTranscriptScope,
   recovery: NonNullable<SessionPendingInputAppend["requesterRecovery"]>,
 ): void {
-  const { runId, originSourceJson } = recovery;
+  const { runId, originSourceJson, independentSessionOnly } = recovery;
   const selected = readSessionEntryRow(database, scope.sessionKey);
   const entry = selected?.entry;
   if (
     entry?.sessionId !== scope.sessionId ||
     (entry.activeWriterRunId !== runId && entry.lifecycleRunId !== runId) ||
     entry.lastRunId === runId ||
+    (independentSessionOnly && !entry.createdIndependently) ||
     restartResumeSkipReason(scope.sessionKey, entry)
   ) {
     return;

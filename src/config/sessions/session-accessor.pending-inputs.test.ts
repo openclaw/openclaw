@@ -365,6 +365,7 @@ it.each([
   await upsertSessionEntryCore(scope(), {
     sessionId,
     updatedAt: 1,
+    ...(sourceTool === "sessions_send" ? { createdIndependently: true } : {}),
     ...(owner === "writer"
       ? { activeWriterRunId: runId }
       : { activeWriterRunId: "finished-run", lifecycleRunId: runId }),
@@ -396,10 +397,28 @@ it.each([
   expect(await submitted(`${runId}:user`)).toEqual(receipt.message);
 });
 
+it("does not mark a person's chat for restart when it starts another session's message", async () => {
+  const runId = "follow-up";
+  await upsertSessionEntryCore(scope(), { sessionId, updatedAt: 1, activeWriterRunId: runId });
+  const receipt = await stage(runId, {
+    message: {
+      ...message(runId, "Do the work"),
+      provenance: { kind: "inter_session", sourceTool: "sessions_send" },
+    },
+    recoverySource: {
+      kind: "channel-owner",
+      sender: { channelId: "telegram", accountId: "test", senderId: "1001" },
+    },
+  });
+  expect(await promote(receipt)).toMatchObject(appendResult(receipt.inputId));
+  expect(loadExactSessionEntry(scope())?.entry.resumeAfterRestart).toBeUndefined();
+});
+
 it("replaces a late commit of the previous run with the newer writer's own recovery", async () => {
   await upsertSessionEntryCore(scope(), {
     sessionId,
     updatedAt: 1,
+    createdIndependently: true,
     lifecycleRunId: "previous",
     activeWriterRunId: "newer",
   });
