@@ -76,6 +76,7 @@ internal fun SettingsDetailScreen(
     SettingsRoute.CronJobs -> CronJobsSettingsScreen(viewModel = viewModel, onBack = onBack)
     SettingsRoute.Usage -> UsageSettingsScreen(viewModel = viewModel, onBack = onBack)
     SettingsRoute.Skills -> SkillsSettingsScreen(viewModel = viewModel, onBack = onBack, navigation = ClawTopBarNavigation.Menu.takeIf { onOpenSidebar != null }, onNavigate = onOpenSidebar ?: {}, onOpenRoute = onOpenRoute)
+    SettingsRoute.Plugins -> PluginsSettingsScreen(viewModel = viewModel, onBack = onBack, navigation = ClawTopBarNavigation.Menu.takeIf { onOpenSidebar != null }, onNavigate = onOpenSidebar ?: {}, onOpenRoute = onOpenRoute)
     SettingsRoute.SystemAgent -> SystemAgentSettingsScreen(viewModel = viewModel, onBack = onBack)
     SettingsRoute.NodesDevices -> NodesDevicesSettingsScreen(viewModel = viewModel, onBack = onBack)
     SettingsRoute.Channels -> ChannelsSettingsScreen(state = viewModel.channelsState.collectAsState().value, isConnected = viewModel.isConnected.collectAsState().value, onRefresh = viewModel::refreshChannels, onBack = onBack)

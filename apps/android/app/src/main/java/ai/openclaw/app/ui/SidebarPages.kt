@@ -49,6 +49,7 @@ internal enum class SidebarDestination(
   Work(stableId = "work", tab = Tab.Overview, icon = ClawIcons.Overview),
   Home(stableId = "home", tab = Tab.Chat, icon = ClawIcons.Chat),
   Skills(stableId = "skills", settingsRoute = SettingsRoute.Skills),
+  Plugins(stableId = "plugins", settingsRoute = SettingsRoute.Plugins),
   Threads(stableId = "threads", tab = Tab.Sessions, icon = ClawIcons.Threads),
   Agents(stableId = "agents", settingsRoute = SettingsRoute.Agents),
   Automations(stableId = "automations", settingsRoute = SettingsRoute.CronJobs),

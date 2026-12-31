@@ -616,6 +616,7 @@ class MainViewModel internal constructor(
   internal val skillsState = runtimeState(initial = GatewaySummaryState<List<GatewaySkillSummary>>()) { it.skillsState }
   val skillsAgentId: StateFlow<String?> = runtimeState(initial = null) { it.skillsAgentId }
   val gatewayHostPlatform: StateFlow<String?> = runtimeState(initial = null) { it.gatewayHostPlatform }
+  val pluginsState: StateFlow<GatewayPluginsState> = runtimeState(initial = GatewayPluginsState()) { it.pluginsState }
   val clawHubSkillMethods: StateFlow<Set<String>> = runtimeState(initial = emptySet()) { it.clawHubSkillMethods }
   val skillMutationKeys: StateFlow<Set<String>> = runtimeState(initial = emptySet()) { it.skillMutationKeys }
   val clawHubSkillSearchState: StateFlow<GatewayClawHubSkillSearchState> =
@@ -1717,6 +1718,17 @@ class MainViewModel internal constructor(
   ): Unit = ensureRuntime().setSkillEnabled(skillKey, enabled)
 
   fun searchClawHubSkills(query: String): Unit = ensureRuntime().searchClawHubSkills(query)
+
+  fun refreshPlugins(): Unit = ensureRuntime().refreshPlugins()
+
+  fun loadPluginListing(catalogId: String): Unit = ensureRuntime().loadPluginListing(catalogId)
+
+  fun setPluginEnabled(
+    pluginId: String,
+    enabled: Boolean,
+  ): Unit = ensureRuntime().setPluginEnabled(pluginId, enabled)
+
+  fun dismissPluginChange(pluginId: String): Unit = ensureRuntime().dismissPluginChange(pluginId)
 
   fun openClawHubRelease(skill: GatewayClawHubSkillSummary): Unit = ensureRuntime().openClawHubRelease(skill)
 

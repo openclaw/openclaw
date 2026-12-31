@@ -119,6 +119,7 @@ internal fun SettingsShellScreen(
       }
       SettingsGroup(nativeString("Tools")) {
         Page(SettingsRoute.Skills, R.drawable.ic_symbol_bolt)
+        Page(SettingsRoute.Plugins, R.drawable.ic_symbol_extension)
       }
       SettingsGroup(nativeString("Configuration")) {
         Page(SettingsRoute.ProvidersModels, R.drawable.ic_symbol_view_in_ar)
