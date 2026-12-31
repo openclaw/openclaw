@@ -38,6 +38,8 @@ const WRITER: OperatorScope[] = ["operator.read", "operator.write"];
 type History = {
   messages: Record<string, unknown>[];
   pendingInputs?: {
+    total: number;
+    queuedCount: number;
     items: Array<{ id: string; runId?: string; message: unknown; state: string; queued?: true }>;
   };
   inputReceipts?: Array<{ runId: string; state: string; queued?: true; cancelled?: true }>;
