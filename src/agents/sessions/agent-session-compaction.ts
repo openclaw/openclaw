@@ -884,7 +884,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
               : {}),
           },
           tokensAfter,
-          preparedIdle || options.historyGuard ? options.itemId : undefined,
+          preparedIdle || options.historyGuard || options.writer ? options.itemId : undefined,
         );
       const target = this.sessionManager.getSessionTarget();
       if (preparedIdle) {
@@ -903,20 +903,25 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
           promptCacheKeepWarmState.held.settleAppend(preparedIdle);
         }
       } catch (error) {
-        if (!preparedIdle) {
+        if (!preparedIdle && !options.writer) {
           throw error;
         }
         if (error instanceof SqliteTranscriptMutationConflictError) {
-          promptCacheKeepWarmState.held.settleAppend(preparedIdle);
+          if (preparedIdle) {
+            promptCacheKeepWarmState.held.settleAppend(preparedIdle);
+          }
           throw error;
         }
         await this.sessionManager.reloadPersistedTranscriptAsync(options.signal);
         assertCommitCurrent();
-        const checkpoint = await this.reconcilePreparedAppend(
-          preparedIdle,
-          assertCommitCurrent,
-          options.signal,
-        );
+        const checkpoint = preparedIdle
+          ? await this.reconcilePreparedAppend(preparedIdle, assertCommitCurrent, options.signal)
+          : this.sessionManager
+              .getBranch()
+              .find(
+                (entry): entry is CompactionEntry =>
+                  entry.type === "compaction" && entry.id === options.itemId,
+              );
         if (!checkpoint) {
           throw error;
         }

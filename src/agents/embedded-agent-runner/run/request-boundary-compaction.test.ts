@@ -3773,6 +3773,34 @@ describe("idle summary held by keep-warm", () => {
     });
   });
 
+  it("keeps the notes of a late summary that was saved although its append failed", async () => {
+    const f = await idleSession({
+      createLateSummaryWriter: async () => ({
+        route: { provider: "utility", model: "small" },
+        createRequest: () => async () => ({
+          content: [{ type: "text", text: checkpointText({ Goal: "Keep the codeword copper." }) }],
+          stopReason: "stop",
+        }),
+      }),
+    });
+    const held = expectDefined(heldFor(f.manager), "held summary");
+    promptCacheKeepWarmState.held.clear();
+    const append = f.manager.appendCompactionAsync.bind(f.manager);
+    vi.spyOn(f.manager, "appendCompactionAsync").mockImplementationOnce(async (...args) => {
+      await append(...args);
+      throw new Error("lost acknowledgement");
+    });
+    expect(waitForHeldSummary("warm-run", true)).toBe(true);
+    await expect(f.prepareRequest(100)).rejects.toMatchObject({
+      name: "RequestBoundaryCompactedSignal",
+    });
+    expect(compactionEntries(f.manager)).toHaveLength(1);
+    expect(loadSessionEntry(f.scope)?.idleSummary).toMatchObject({
+      applied: true,
+      source: { entryId: held.source.entryId },
+    });
+  });
+
   it.each(["saves", "removes"] as const)(
     "%s the row of a held summary when a transcript write is still open",
     async (action) => {
