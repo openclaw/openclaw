@@ -34,7 +34,9 @@ import {
 } from "../outbound-media.js";
 import type { TelegramPromptContextProjectionSequence } from "../prompt-context-projection.js";
 import { buildTelegramSendParams } from "../reply-parameters.js";
+import type { TelegramButtonPlacement } from "../rich-button-rows.js";
 import { TELEGRAM_RICH_TEXT_LIMIT } from "../rich-message.js";
+import { resolveTelegramRichButtons } from "../rich-messages-config.js";
 import { isTelegramEmptyContentError } from "../rich-plain-fallback.js";
 import {
   isTelegramCaptionTooLongError,
@@ -68,6 +70,7 @@ type DeliveryProgress = {
 
 type TelegramReplyChannelData = {
   buttons?: TelegramInlineButtons;
+  buttonPlacement?: TelegramButtonPlacement;
   reaction?: {
     emoji?: unknown;
     replyToId?: unknown;
@@ -92,6 +95,7 @@ function markReplyApplied(progress: DeliveryProgress, replyToId?: number): void 
 type TextReplyParams = {
   text: string;
   replyMarkup?: ReturnType<typeof buildInlineKeyboard>;
+  buttonPlacement?: TelegramButtonPlacement;
   quote?: ReturnType<typeof resolveReplyQuoteForSend>;
   replyToId?: number;
   replyToMode: ReplyToMode;
@@ -130,6 +134,8 @@ function createReplyDeliverer(
         config.richMessages === true
           ? Math.min(config.textLimit, TELEGRAM_RICH_TEXT_LIMIT)
           : Math.min(config.textLimit, 4000),
+      replyMarkup: params.replyMarkup,
+      buttonPlacement: params.buttonPlacement,
       chunkMode: config.chunkMode ?? "length",
       tableMode: config.tableMode,
       richMessages: config.richMessages,
@@ -139,6 +145,7 @@ function createReplyDeliverer(
       (chunk) =>
         chunk.richMessage?.blocks.length || chunk.htmlText?.trim() || chunk.plainText.trim(),
     );
+    const replyMarkup = chunks.some((chunk) => chunk.keyboardRows) ? undefined : params.replyMarkup;
     const suppressReply = chunks.length > 1 && isSingleUseReplyToMode(params.replyToMode);
     return sender.sendText({
       pages: chunks,
@@ -181,10 +188,8 @@ function createReplyDeliverer(
               ...(config.linkPreview === false
                 ? { link_preview_options: { is_disabled: true } }
                 : {}),
-              ...(first &&
-              params.replyMarkup &&
-              (!fallback || fallback.index === fallback.count - 1)
-                ? { reply_markup: params.replyMarkup }
+              ...(first && replyMarkup && (!fallback || fallback.index === fallback.count - 1)
+                ? { reply_markup: replyMarkup }
                 : {}),
             };
           },
@@ -596,6 +601,10 @@ async function deliverReplyPlan(
       allowWebAppButtons: resolveTelegramTargetChatType(params.chatId) === "direct",
       richTables: richMessages,
       htmlText: params.textMode === "html",
+      richButtons:
+        richMessages && params.cfg !== undefined
+          ? resolveTelegramRichButtons({ cfg: params.cfg, accountId: params.accountId })
+          : false,
     });
     const mediaList = reply.mediaUrls?.length
       ? reply.mediaUrls
@@ -725,6 +734,7 @@ async function deliverReplyPlan(
       const textReply: TextReplyParams = {
         text: reply.text || "",
         replyMarkup,
+        buttonPlacement: telegramData?.buttonPlacement,
         quote: replyQuote,
         replyToId,
         replyToMode,

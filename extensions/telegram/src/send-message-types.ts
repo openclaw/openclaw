@@ -9,6 +9,7 @@ import type { ChunkMode } from "openclaw/plugin-sdk/reply-chunking";
 import type { RetryConfig } from "openclaw/plugin-sdk/retry-runtime";
 import type { TelegramInlineButtons } from "./button-types.js";
 import type { createTelegramPromptContextProjectionCursor } from "./prompt-context-projection.js";
+import type { TelegramButtonPlacement } from "./rich-button-rows.js";
 import type { TelegramApiOverride } from "./send-context.js";
 
 export type TelegramSendOpts = {
@@ -48,6 +49,8 @@ export type TelegramSendOpts = {
   messageThreadId?: number;
   directMessagesTopicId?: number;
   buttons?: TelegramInlineButtons;
+  /** @internal Where `buttons` sit inside the rich message, with richButtons. */
+  buttonPlacement?: TelegramButtonPlacement;
   forceDocument?: boolean;
   onDeliveryResult?: (result: TelegramSendResult) => Promise<void> | void;
   /** @internal Cancel remaining physical sends for the current delivery. */

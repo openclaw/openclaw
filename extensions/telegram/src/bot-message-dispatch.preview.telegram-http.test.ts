@@ -3,6 +3,7 @@ import path from "node:path";
 import { projectAgentToolActivity } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { PluginHookReplyPayloadSendingEvent } from "openclaw/plugin-sdk/core";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { renderMessagePresentationFallbackText } from "openclaw/plugin-sdk/interactive-runtime";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
 import { setReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload-testing";
 import { describe, expect, it, vi } from "vitest";
@@ -647,6 +648,126 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
       expect(JSON.stringify(visibleMessages.get(withButtons[0]!))).toContain(answer);
     },
   );
+
+  it.each([
+    {
+      name: "a preview of its beginning",
+      partial: "Two quotes are ready for you to approve.",
+      rows: true,
+    },
+    {
+      name: "a preview of all its text",
+      partial: "TEST quote A ready\n\nTEST quote B ready",
+      rows: true,
+    },
+    {
+      name: "a preview that grows into two messages",
+      partial: "TEST quote A ready, more follows.",
+      filler: 900,
+      rows: false,
+    },
+    {
+      name: "a preview whose rows Telegram rejects",
+      partial: "Two quotes are ready for you to approve.",
+      rejectRows: true,
+      rows: false,
+    },
+    {
+      name: "richButtons off",
+      partial: "Two quotes are ready for you to approve.",
+      richButtons: false,
+      rows: false,
+    },
+  ])(
+    "finishes $name with its buttons inside: $rows",
+    async ({ partial, filler = 0, rejectRows = false, richButtons = true, rows }) => {
+      if (rejectRows) {
+        http.respondToCall = (call) =>
+          JSON.stringify(call.fields).includes('"type":"buttons"')
+            ? { error_code: 400, description: "Bad Request: RICH_MESSAGE_EMOJI_INVALID" }
+            : undefined;
+      }
+      const item = (name: string) => `TEST quote ${name} ready`.padEnd(filler, ".");
+      const presentation: NonNullable<ReplyPayload["presentation"]> = {
+        blocks: ["A", "B"].flatMap((name) => [
+          { type: "text" as const, text: item(name) },
+          {
+            type: "buttons" as const,
+            buttons: [{ label: `Approve ${name}`, value: `::approve ${name}` }],
+          },
+        ]),
+      };
+      const reported: string[] = [];
+      installHook({
+        hookName: "message_sent",
+        handler: (event: { content: string }) => {
+          reported.push(event.content);
+        },
+      });
+      let preview: number[] = [];
+      await runTurn(
+        async (options) => {
+          await options?.onPartialReply?.({ text: partial });
+          await waitForBotApiCall((call) => call.method === "sendRichMessage");
+          preview = [...visibleMessages.keys()];
+        },
+        {
+          textLimit: 1000,
+          telegramCfg: { richMessages: true, richButtons },
+          finalReply: {
+            text: renderMessagePresentationFallbackText({ presentation }),
+            presentation,
+            presentationTextMode: "fallback",
+          },
+        },
+      );
+
+      expect(preview).toHaveLength(1);
+      expect([...visibleMessages.keys()]).toEqual(filler ? [...preview, preview[0]! + 1] : preview);
+      const final = acceptedCalls.findLast((call) => call.method === "editMessageText");
+      const id = [...visibleMessages.keys()].at(-1)!;
+      expect(final?.fields.message_id).toBe(id);
+      const content = visibleMessages.get(id)!;
+      const types = content.startsWith("{")
+        ? (JSON.parse(content) as { blocks: Array<{ type: string }> }).blocks.map(
+            ({ type }) => type,
+          )
+        : [];
+      const keyboard = JSON.stringify(visibleMarkup.get(id));
+      if (rows) {
+        expect(types).toEqual(["paragraph", "buttons", "paragraph", "buttons"]);
+        assertExcludes(keyboard, "Approve");
+      } else {
+        expect(types).not.toContain("buttons");
+        assertContains(content, "TEST quote B ready");
+        assertContains(keyboard, "::approve A", "::approve B");
+      }
+      expect(reported).toEqual([`${item("A")}\n\n${item("B")}`]);
+    },
+  );
+
+  it("shows the buttons of a block reply inside its message", async () => {
+    await produce(
+      async ({ dispatcher }) => {
+        dispatcher.sendBlockReply({
+          presentation: {
+            blocks: [
+              { type: "text", text: "TEST quote A ready" },
+              { type: "buttons", buttons: [{ label: "Approve A", value: "::approve A" }] },
+            ],
+          },
+        });
+        await dispatcher.waitForIdle();
+        dispatcher.sendFinalReply({ text: "That is all." });
+        return { queuedFinal: true, counts: dispatcher.getQueuedCounts() };
+      },
+      { mode: "off", telegramCfg: { richMessages: true, richButtons: true } },
+    );
+
+    const [[id, content]] = [...visibleMessages] as [[number, string]];
+    assertContains(content, '"type":"buttons"', "::approve A");
+    expect(visibleMarkup.get(id)).toBeUndefined();
+  });
 
   it.each([
     { mode: "partial", name: "buttons in the next message", text: undefined },

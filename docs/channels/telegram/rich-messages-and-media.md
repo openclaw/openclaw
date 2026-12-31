@@ -1,5 +1,5 @@
 ---
-summary: "Telegram rich messages, inline buttons, message actions, polls, exec approvals, widgets, media, and stickers"
+summary: "Telegram rich messages, inline buttons, buttons inside messages, message actions, polls, exec approvals, widgets, media, and stickers"
 read_when:
   - Sending buttons, rich blocks, widgets, polls, media, or stickers from an agent
   - Approving exec requests from inside Telegram
@@ -91,6 +91,60 @@ How OpenClaw formats rich Telegram messages and sends buttons, polls, approvals,
     - Clicks no plugin handles reach the agent as `callback_data: <value>`. A value that starts with `/` does not run as a command; use `action: { type: "command" }` for that.
     - A callback value can be at most 62 UTF-8 bytes.
     - When the plugin that sent a control no longer handles it, Telegram removes the controls and replies "This action is no longer available."
+
+  </Accordion>
+
+  <Accordion title="Buttons inside rich messages">
+    With rich messages on, an agent's buttons can sit inside the message, each row under the text it belongs to, instead of in the keyboard below the message. This is opt-in per account:
+
+```json5
+{
+  channels: {
+    telegram: {
+      richMessages: true,
+      richButtons: true,
+    },
+  },
+}
+```
+
+    Each `buttons` or `select` block of a `presentation` becomes rows at its own place in the message (Bot API 10.3 button rows, three buttons per row like the keyboard). To give every item of a report its own actions, alternate a text block and a buttons block:
+
+```json5
+{
+  action: "send",
+  channel: "telegram",
+  to: "123456789",
+  presentation: {
+    blocks: [
+      { type: "text", text: "**Quote A** ready" },
+      {
+        type: "buttons",
+        buttons: [{ label: "Approve A", action: { type: "callback", value: "approve a" } }],
+      },
+      { type: "text", text: "**Quote B** ready" },
+      {
+        type: "buttons",
+        buttons: [{ label: "Approve B", action: { type: "callback", value: "approve b" } }],
+      },
+    ],
+  },
+}
+```
+
+    - Rows hold agent callbacks and links only. The keyboard keeps all of the buttons, as without `richButtons`, when a presentation has:
+      - nothing but buttons, or buttons above its text
+      - approval, question or command buttons, or callback values the agent does not own
+      - an attachment (media captions have no rows)
+      - Markdown that spans two items, such as a link defined under another item
+    - Text and the rows under it always share one message. A report that spans several messages has rows in each of them. When some text and its rows do not fit in one message (`textChunkLimit`), the keyboard carries all buttons.
+    - If Telegram rejects a rich message and OpenClaw falls back to plain text, the rows of that message become its keyboard.
+    - A streamed reply gets its rows when it finishes, in the message that was streaming. One that grew into several messages uses the keyboard.
+    - A press sends the agent the value as written, and the rows stay: Telegram can only take them out by replacing the whole message. A button can therefore be pressed again, and the agent gets its value each time. Give each item its own callback values, because the value is all the agent learns.
+    - To take the buttons away, edit the message: a `message` `edit` with text replaces the message and its rows. Buttons sent with an edit go in the keyboard; an edit with only buttons adds that keyboard and leaves the rows.
+    - A plugin that answers a press replaces the message and its rows with `respond.editMessage`. `respond.editButtons` and `respond.clearButtons` only change the keyboard.
+    - Conversation history and delivery hooks get the same readable text as with a keyboard.
+    - `richButtons` needs `richMessages: true` and changes nothing in HTML text mode. Clients that cannot render rich messages show the whole message as unsupported, so turn it on only where every reader has a current client.
 
   </Accordion>
 

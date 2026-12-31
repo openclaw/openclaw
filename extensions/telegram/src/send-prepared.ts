@@ -213,11 +213,13 @@ export function createTelegramPreparedSender(config: {
         fallback?: TextFallback,
         label = "sendMessage",
         entities?: MessageEntity[],
+        keyboardRows?: InlineKeyboardMarkup["inline_keyboard"],
       ) => {
         const requestParams: Record<string, unknown> = {
           ...prepared.requestParams(fallback),
           ...(html ? { parse_mode: "HTML" as const } : {}),
           ...(entities?.length ? { entities } : {}),
+          ...(keyboardRows ? { reply_markup: { inline_keyboard: keyboardRows } } : {}),
         };
         try {
           return await request(
@@ -245,8 +247,8 @@ export function createTelegramPreparedSender(config: {
         context: params.context,
         warn: config.warn,
         sender: {
-          sendPlain: (text, fallback, label, entities) =>
-            sendPlainOrHtml(text, false, fallback, label, entities),
+          sendPlain: (text, fallback, label, entities, keyboardRows) =>
+            sendPlainOrHtml(text, false, fallback, label, entities, keyboardRows),
           sendHtml: (text) => sendPlainOrHtml(text, true),
           sendRich: async (richMessage) => {
             const rawParams = prepared.requestParams();

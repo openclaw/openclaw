@@ -22,9 +22,15 @@ import {
   resolveTelegramInlineButtons,
   type TelegramButtonBuildOptions,
   type TelegramDroppedControl,
+  type TelegramInlineButtons,
 } from "./button-types.js";
 import { escapeTelegramHtml, escapeTelegramHtmlAttr } from "./format-html.js";
 import { buildInlineKeyboard } from "./inline-keyboard.js";
+import {
+  canPlaceTelegramButtonRows,
+  placeTelegramButtonRows,
+  type TelegramButtonPlacement,
+} from "./rich-button-rows.js";
 
 const TELEGRAM_CONTROL_ONLY_FALLBACK = "Choose an option.";
 const MARKDOWN_PUNCTUATION = /[!-/:-@[-`{-~]/gu;
@@ -146,7 +152,12 @@ export const applyTextToPayload = (payload: ReplyPayload, text: string): ReplyPa
 
 export function canonicalizeTelegramPresentationPayload(
   payload: ReplyPayload,
-  options?: { allowWebAppButtons?: boolean; richTables?: boolean; htmlText?: boolean },
+  options?: {
+    allowWebAppButtons?: boolean;
+    richTables?: boolean;
+    htmlText?: boolean;
+    richButtons?: boolean;
+  },
 ): ReplyPayload {
   const telegramData = payload.channelData?.telegram as
     | (Record<string, unknown> & {
@@ -209,11 +220,29 @@ export function canonicalizeTelegramPresentationPayload(
     }
     return fallback.length > 0;
   };
+  const buildNativeRows = (blocks: MessagePresentationInteractiveBlock[]) =>
+    buildTelegramPresentationButtons(
+      adaptMessagePresentationForChannel({
+        presentation: { blocks },
+        capabilities: {
+          limits: {
+            actions: { maxLabelLength: 64, supportsDisabled: richTables },
+            selects: { maxLabelLength: 64 },
+          },
+        },
+      }),
+      buttonOptions,
+    );
+  const placedControls: Array<{
+    textBlocks: number;
+    native: MessagePresentationInteractiveBlock[];
+  }> = [];
   for (const block of presentation.blocks) {
     if (!presentationControlsSelected || !isMessagePresentationInteractiveBlock(block)) {
       fallbackBlocks.push(block);
       continue;
     }
+    const firstNative = nativeControlBlocks.length;
     if (block.type === "buttons") {
       partitionControls(block.buttons, (buttons) => ({ type: "buttons", buttons }));
     } else if (
@@ -222,19 +251,12 @@ export function canonicalizeTelegramPresentationPayload(
     ) {
       fallbackBlocks.push({ type: "text", text: block.placeholder });
     }
+    placedControls.push({
+      textBlocks: fallbackBlocks.length,
+      native: nativeControlBlocks.slice(firstNative),
+    });
   }
-  const presentationButtons = buildTelegramPresentationButtons(
-    adaptMessagePresentationForChannel({
-      presentation: { blocks: nativeControlBlocks },
-      capabilities: {
-        limits: {
-          actions: { maxLabelLength: 64, supportsDisabled: richTables },
-          selects: { maxLabelLength: 64 },
-        },
-      },
-    }),
-    buttonOptions,
-  );
+  const presentationButtons = buildNativeRows(nativeControlBlocks);
   const buttons = existingButtons ?? presentationButtons;
 
   const { title, titleUrl, ...untitled } = presentation;
@@ -280,11 +302,27 @@ export function canonicalizeTelegramPresentationPayload(
     text: text || (buttons ? TELEGRAM_CONTROL_ONLY_FALLBACK : ""),
   };
   if (buttons) {
+    const buttonPlacement =
+      richTables &&
+      options?.richButtons === true &&
+      canPlaceTelegramButtonRows(payload, normalizedPresentation)
+        ? placeTelegramButtonRows({
+            text,
+            blockTexts: fallbackBlocks.map((block) =>
+              renderTelegramRichFallbackText({ blocks: [block] }),
+            ),
+            controls: placedControls.map(({ textBlocks, native }) => ({
+              textBlocks,
+              rows: buildNativeRows(native)?.length ?? 0,
+            })),
+          })
+        : undefined;
     canonical.channelData = {
       ...payload.channelData,
       telegram: {
         ...telegramData,
         buttons,
+        ...(buttonPlacement ? { buttonPlacement } : {}),
       },
     };
   }
@@ -377,4 +415,28 @@ export function resolveFinalTelegramPresentationText(params: {
       ? appendTelegramDroppedControlFallback(rendered, droppedControls)
       : rendered;
   return finalText !== params.text.trimEnd() ? finalText : undefined;
+}
+
+/** The rows a finished preview can show inside its message, when its text is still theirs. */
+export function resolveFinalTelegramButtonRows(params: {
+  payload: ReplyPayload;
+  text: string;
+  richButtons: boolean;
+  allowWebAppButtons?: boolean;
+}): { buttons: TelegramInlineButtons; buttonPlacement: TelegramButtonPlacement } | undefined {
+  if (!params.richButtons) {
+    return undefined;
+  }
+  const canonical = canonicalizeTelegramPresentationPayload(
+    { ...params.payload, text: params.text },
+    { richTables: true, richButtons: true, allowWebAppButtons: params.allowWebAppButtons },
+  );
+  // SAFETY: canonicalizeTelegramPresentationPayload writes both fields with these types.
+  const { buttons, buttonPlacement } = (canonical.channelData?.telegram ?? {}) as {
+    buttons?: TelegramInlineButtons;
+    buttonPlacement?: TelegramButtonPlacement;
+  };
+  return buttons && buttonPlacement && canonical.text?.trimEnd() === params.text.trimEnd()
+    ? { buttons, buttonPlacement }
+    : undefined;
 }

@@ -1,3 +1,4 @@
+import type { InputRichBlockButtons } from "grammy/types";
 import { createGraphemeChunkEndFinder } from "openclaw/plugin-sdk/text-grapheme";
 import {
   countRichTextChars,
@@ -228,18 +229,66 @@ function splitOversizedRichBlock(block: InputRichBlock, limits: RichBlockLimits)
   return [block];
 }
 
+type RichBlockLimitOptions = { blockLimit?: number; textLimit?: number };
+
+function resolveRichBlockLimits(options: RichBlockLimitOptions): RichBlockLimits {
+  return {
+    textLimit: Math.max(1, Math.floor(options.textLimit ?? 32_768)),
+    blockLimit: Math.max(1, Math.floor(options.blockLimit ?? 500)),
+  };
+}
+
 export function splitTelegramRichBlocks(
   blocks: readonly InputRichBlock[],
-  options: { blockLimit?: number; textLimit?: number } = {},
+  options: RichBlockLimitOptions = {},
 ): InputRichBlock[][] {
-  const blockLimit = Math.max(1, Math.floor(options.blockLimit ?? 500));
-  const textLimit = Math.max(1, Math.floor(options.textLimit ?? 32_768));
   if (blocks.length === 0) {
     return [];
   }
-  const limits = { textLimit, blockLimit };
+  const limits = resolveRichBlockLimits(options);
   const expanded = normalizeInputRichBlocks(blocks).flatMap((block) =>
     splitOversizedRichBlock(block, limits),
   );
   return groupRichBlockItems(expanded, limits, (block) => measureInputRichBlocks([block]));
+}
+
+function withoutLeadingBlankLine(blocks: InputRichBlock[]): InputRichBlock[] {
+  const [first, ...rest] = blocks;
+  return first?.type === "paragraph" && Array.isArray(first.text) && first.text[0] === "\n"
+    ? [{ type: "paragraph", text: first.text.slice(1) }, ...rest]
+    : blocks;
+}
+
+/**
+ * Split entries into pages, keeping an entry that has button rows whole. A page starts without the
+ * blank line that separates it from the one before. Undefined when such an entry does not fit.
+ */
+export function splitTelegramRichBlocksWithRows(
+  entries: ReadonlyArray<{
+    blocks: readonly InputRichBlock[];
+    rows: readonly InputRichBlockButtons[];
+  }>,
+  options: RichBlockLimitOptions,
+): InputRichBlock[][] | undefined {
+  const limits = resolveRichBlockLimits(options);
+  const units: InputRichBlock[][] = [];
+  for (const { blocks, rows } of entries) {
+    const normalized = normalizeInputRichBlocks(blocks);
+    if (rows.length === 0) {
+      units.push(
+        ...normalized.flatMap((block) =>
+          splitOversizedRichBlock(block, limits).map((piece) => [piece]),
+        ),
+      );
+      continue;
+    }
+    const unit = [...normalized, ...rows];
+    if (exceedsRichBlockLimits(measureInputRichBlocks(withoutLeadingBlankLine(unit)), limits)) {
+      return undefined;
+    }
+    units.push(unit);
+  }
+  return groupRichBlockItems(units, limits, measureInputRichBlocks).map((page) =>
+    withoutLeadingBlankLine(page.flat()),
+  );
 }

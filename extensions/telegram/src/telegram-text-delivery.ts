@@ -1,4 +1,4 @@
-import type { MessageEntity } from "grammy/types";
+import type { InlineKeyboardMarkup, MessageEntity } from "grammy/types";
 import type { MarkdownTableMode } from "openclaw/plugin-sdk/config-contracts";
 import { chunkByParagraph, type ChunkMode } from "openclaw/plugin-sdk/reply-chunking";
 import {
@@ -9,6 +9,7 @@ import {
   telegramHtmlToPlainTextFallback,
 } from "./format.js";
 import type { TelegramRichBlocksDegradationReason } from "./rich-block-model.js";
+import { planTelegramButtonRowPages, type TelegramButtonPlacement } from "./rich-button-rows.js";
 import {
   buildTelegramRichMarkdownPlan,
   splitTelegramRichMessageTextChunks,
@@ -30,11 +31,15 @@ export type TelegramTextDeliveryPage = {
   literalOnly?: true;
   richMessage?: TelegramInputRichMessage;
   degradationReasons?: readonly TelegramRichBlocksDegradationReason[];
+  /** The button rows inside this page. A message with such a page has no other keyboard. */
+  keyboardRows?: InlineKeyboardMarkup["inline_keyboard"];
 };
 
 type TelegramTextPlanParams = {
   text: string;
   maxChars: number;
+  replyMarkup?: InlineKeyboardMarkup;
+  buttonPlacement?: TelegramButtonPlacement;
   tableMode?: MarkdownTableMode;
   chunkMode?: ChunkMode;
   textMode?: "html" | "plain";
@@ -88,21 +93,36 @@ export function planTelegramTextDeliveryPages(
     if (!params.richMessage && richPlan.richMessage.blocks.length === 0 && params.text.trim()) {
       return [plainPage(params.text)];
     }
-    const pages = splitTelegramRichMessageTextChunks({ plan: richPlan, textLimit: maxChars }).map(
-      (chunk, index) => {
-        const page = plainPage(chunk.plainText);
-        page.richMessage = chunk.richMessage;
-        if (chunk.richMessage.blocks.every((block) => block.type === "pre")) {
-          page.literalOnly = true;
-        }
-        page.degradationReasons = params.richMessage
-          ? index === 0
-            ? params.degradationReasons
-            : undefined
-          : chunk.degradationReasons;
-        return page;
-      },
-    );
+    const rowChunks =
+      params.replyMarkup && params.buttonPlacement
+        ? planTelegramButtonRowPages({
+            plan: richPlan,
+            keyboard: params.replyMarkup.inline_keyboard,
+            placement: params.buttonPlacement,
+            textLimit: maxChars,
+            tableMode: params.tableMode,
+          })
+        : undefined;
+    const pages = (
+      rowChunks ?? splitTelegramRichMessageTextChunks({ plan: richPlan, textLimit: maxChars })
+    ).map((chunk, index) => {
+      const page = plainPage(chunk.plainText);
+      page.richMessage = chunk.richMessage;
+      if (chunk.keyboardRows) {
+        page.keyboardRows = chunk.keyboardRows;
+      }
+      if (
+        chunk.richMessage.blocks.every((block) => block.type === "pre" || block.type === "buttons")
+      ) {
+        page.literalOnly = true;
+      }
+      page.degradationReasons = params.richMessage
+        ? index === 0
+          ? params.degradationReasons
+          : undefined
+        : chunk.degradationReasons;
+      return page;
+    });
     if (params.richMessage && pages.length === 0 && params.text.trim()) {
       return [
         {
@@ -165,6 +185,7 @@ type TelegramTextPageSender<TPlain, THtml, TRich> = {
       fallback?: { index: number; count: number },
       label?: string,
       entities?: MessageEntity[],
+      keyboardRows?: InlineKeyboardMarkup["inline_keyboard"],
     ) => Promise<TPlain>;
     sendHtml: (html: string) => Promise<THtml>;
     sendRich: (richMessage: TelegramInputRichMessage) => Promise<TRich>;
@@ -211,6 +232,7 @@ export async function* sendTelegramTextPageParts<TPlain, THtml, TRich>(
     yield { result: delivery.result, page };
     return;
   }
+  const lastVisible = delivery.chunks.findLastIndex((chunk) => chunk.trim());
   for (const [index, text] of delivery.chunks.entries()) {
     yield {
       result: await params.sender.sendPlain(
@@ -218,6 +240,7 @@ export async function* sendTelegramTextPageParts<TPlain, THtml, TRich>(
         page.richMessage ? { index, count: delivery.chunks.length } : undefined,
         delivery.label,
         page.literalOnly ? [{ type: "pre", offset: 0, length: text.length }] : undefined,
+        index === lastVisible ? page.keyboardRows : undefined,
       ),
       page: {
         plainText: text,

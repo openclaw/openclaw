@@ -9,6 +9,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { makeTelegramConfig, type TelegramChannelConfig } from "./bot.config.test-support.js";
 import { telegramBotInfoForTest } from "./bot.create-telegram-bot.test-support.js";
 import { createTelegramCallbackContext } from "./bot.test-helpers.js";
+import type { TelegramInteractiveHandlerContext } from "./interactive-dispatch.js";
 import {
   buildTelegramOpaqueCallbackData,
   liveTelegramStopButtons,
@@ -43,6 +44,17 @@ beforeEach(async ({ onTestFinished }) => {
 afterEach(() => {
   clearPluginInteractiveHandlers();
   vi.restoreAllMocks();
+});
+
+const rowMessage = (data: string) => ({
+  reply_markup: undefined,
+  text: undefined,
+  rich_message: {
+    blocks: [
+      { type: "paragraph", text: "Quote A" },
+      { type: "buttons", buttons: [{ text: "Approve", callback_data: data }] },
+    ],
+  },
 });
 
 const startBot = () =>
@@ -124,6 +136,32 @@ it("offers an agent tap to the plugin that owns its value first", async () => {
     callback: { data: "pick:a", namespace: "pick", payload: "a" },
   });
   expect(replySpy).not.toHaveBeenCalled();
+});
+
+it("delivers a tap on a row inside the message and leaves the row there", async () => {
+  await tap("::approve a", rowMessage("::approve a"));
+
+  expect(replySpy.mock.calls[0]?.[0].Body).toContain("callback_data: approve a");
+  expect(editMessageReplyMarkupSpy).not.toHaveBeenCalled();
+});
+
+it("lets a plugin clear the buttons of a message that only has rows", async () => {
+  let cleared: unknown;
+  registerPluginInteractiveHandler("pick-owner", {
+    channel: "telegram",
+    namespace: "pick",
+    handler: async (context) => {
+      const { respond } = context as TelegramInteractiveHandlerContext;
+      cleared = await respond.clearButtons().then(() => "nothing to clear", String);
+      return { handled: true };
+    },
+  });
+  editMessageReplyMarkupSpy.mockRejectedValueOnce(
+    new Error("400: Bad Request: message is not modified"),
+  );
+  await tap("::pick:a", rowMessage("::pick:a"));
+
+  expect(cleared).toBe("nothing to clear");
 });
 
 it("delivers an agent tap in a mention-gated group", async () => {

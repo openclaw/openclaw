@@ -16,6 +16,7 @@ import {
 import {
   buildTelegramRichBlocksPlan,
   buildTelegramRichMarkdownPlan,
+  TELEGRAM_RICH_TEXT_LIMIT,
   type TelegramInputRichMessage,
 } from "./rich-message.js";
 import { resolveTelegramRichMessages, resolveTelegramTableMode } from "./rich-messages-config.js";
@@ -35,7 +36,7 @@ type TelegramEditReplyMarkupOpts = TelegramApiCallOpts &
   Pick<TelegramSendOpts, "buttons" | "signal" | "assertPlatformSendAuthorized">;
 
 type TelegramEditOpts = TelegramEditReplyMarkupOpts &
-  Pick<TelegramSendOpts, "textMode"> & {
+  Pick<TelegramSendOpts, "textMode" | "buttonPlacement"> & {
     richMessage?: TelegramInputRichMessage;
     linkPreview?: boolean;
     editMode?: "text" | "caption" | "auto";
@@ -97,10 +98,24 @@ export async function editMessageTelegram(
       const tableMode = resolveTelegramTableMode(richMessagesParams);
       const htmlText = renderTelegramHtmlText(text, { textMode, tableMode });
 
-      const replyMarkup =
+      const keyboard =
         opts.buttons === undefined
           ? undefined
           : (buildInlineKeyboard(opts.buttons) ?? { inline_keyboard: [] });
+      const rowPages =
+        useRichMessages && opts.buttonPlacement
+          ? planTelegramTextDeliveryPages({
+              text,
+              maxChars: TELEGRAM_RICH_TEXT_LIMIT,
+              replyMarkup: keyboard,
+              buttonPlacement: opts.buttonPlacement,
+              tableMode,
+              richMessages: true,
+              skipEntityDetection: !linkPreviewEnabled,
+            })
+          : [];
+      const rowPage = rowPages.length === 1 && rowPages[0]?.keyboardRows ? rowPages[0] : undefined;
+      const replyMarkup = rowPage ? { inline_keyboard: [] } : keyboard;
       const replyMarkupParams = replyMarkup === undefined ? {} : { reply_markup: replyMarkup };
 
       const commonTextParams: TelegramEditMessageTextParams = {
@@ -133,14 +148,18 @@ export async function editMessageTelegram(
           throw new Error("telegram editMessage failed: empty text");
         }
         const [accepted] = await deliverTelegramTextPage({
-          page,
+          page: rowPage ?? page,
           context: "editMessage",
           warn: (message) => sendLogger.warn(message),
           fallbackLimit: Number.MAX_SAFE_INTEGER,
           sender: {
-            sendPlain: (value, _fallback, label, entities) =>
+            sendPlain: (value, _fallback, label, entities, keyboardRows) =>
               edit(() => {
-                const other = { ...commonTextParams, ...(entities?.length ? { entities } : {}) };
+                const other = {
+                  ...commonTextParams,
+                  ...(entities?.length ? { entities } : {}),
+                  ...(keyboardRows ? { reply_markup: { inline_keyboard: keyboardRows } } : {}),
+                };
                 return Object.keys(other).length
                   ? api.editMessageText(chatId, messageId, value, other)
                   : api.editMessageText(chatId, messageId, value);
@@ -219,6 +238,7 @@ export async function editMessageTelegram(
           chatId,
           message: editedMessage,
           messageId: editedMessage.message_id,
+          text: rowPage?.plainText,
           successfulSendThread,
           ...(botUserId !== undefined ? { botUserId } : {}),
           ...(editedMessage.message_thread_id !== undefined
