@@ -31,6 +31,7 @@ import {
   GatewayLockError,
   type GatewayLockHandle,
 } from "../infra/gateway-lock.js";
+import { resolveGitReleasePrefix } from "../infra/git-release-paths.js";
 import { resolveEffectiveHomeDir } from "../infra/home-dir.js";
 import { readPackageName } from "../infra/package-json.js";
 import { packageReleaseGlobalRoot } from "../infra/package-release-slot-path.js";
@@ -90,6 +91,7 @@ type RemovalOptions = {
 };
 
 type StateRemovalOptions = {
+  beforeReleaseRemoval?: (protectedPaths: readonly string[]) => Promise<void>;
   dryRun?: boolean;
   preservePaths?: readonly string[];
   preserveInstallation?: "cli" | "service";
@@ -1168,10 +1170,20 @@ export async function removeStateAndLinkedPaths(
     await retireFileLogForStateRemoval(requestedStateDir, stateDir);
     await assertSelectedCleanupEntriesCurrent(selected);
     await assertWorkspaceDependencies(workspaces, removals, selected);
+    const beforeReleaseRemoval = opts?.beforeReleaseRemoval;
+    const release = beforeReleaseRemoval
+      ? await resolveLinkedCleanupEntry(
+          resolveGitReleasePrefix({ OPENCLAW_STATE_DIR: stateDir }),
+          lockPaths,
+        )
+      : undefined;
+    const deferred =
+      release?.stat?.isDirectory() && release.parent === stateDir ? release : undefined;
+    const protectedPaths = [...preservePaths, ...lockPaths];
     admission.assertCurrent();
     const stateRemoval = await removePathPreserving(
       stateDir,
-      [...preservePaths, ...lockPaths],
+      deferred ? [...protectedPaths, deferred.entry] : protectedPaths,
       runtime,
       { label: cleanup.stateDir, preserveEntries, env: cleanup.env },
     );
@@ -1182,6 +1194,19 @@ export async function removeStateAndLinkedPaths(
     await assertWorkspaceDependencies(workspaces, removals, selected);
     removalAdmission.assertCurrent();
     await removeSelectedStateEntries(selected, cleanup, runtime, false, lock.assertCurrent);
+    if (deferred && beforeReleaseRemoval) {
+      removalAdmission.assertCurrent();
+      await lock.run(() => beforeReleaseRemoval([...lockPaths, deferred.entry]));
+      await assertSelectedCleanupEntryCurrent(deferred);
+      removalAdmission.assertCurrent();
+      const result = await removePathPreserving(deferred.entry, protectedPaths, runtime, {
+        preserveEntries,
+        env: cleanup.env,
+      });
+      if (!result.ok) {
+        throw new Error("Failed to remove the update installation after workspace cleanup.");
+      }
+    }
     const preservesState = preservePaths.length > 0 || preserveEntries.length > 0;
     if (!preservesState) {
       removalAdmission.assertCurrent();
@@ -1216,6 +1241,7 @@ export async function removeStateAndLinkedPaths(
 }
 
 type WorkspaceRemovalOptions = {
+  protectedPaths?: readonly string[];
   dryRun?: boolean;
   preserveWorkspace?: boolean;
   removeStateRows?: boolean;
@@ -1339,6 +1365,21 @@ async function removeWorkspaceEntries(
   for (const [index, workspace] of workspaces.entries()) {
     const prepared = plan?.workspaces[index];
     const entry = prepared?.entry ?? workspace;
+    if (opts?.protectedPaths) {
+      const target = await captureCleanupPath(entry);
+      if (
+        target.stat &&
+        opts.protectedPaths.some(
+          (protectedPath) =>
+            isCleanupEntryInside(target.entry, protectedPath) ||
+            isCleanupEntryInside(protectedPath, target.entry),
+        )
+      ) {
+        throw new Error(
+          "Cannot remove a workspace that overlaps the running CLI or its state lock.",
+        );
+      }
+    }
     const metadata = plannedMetadata?.filter(
       (candidate) =>
         candidate.removalEntries.includes(entry) &&

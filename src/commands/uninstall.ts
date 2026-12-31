@@ -134,6 +134,7 @@ async function uninstallSelected(
 ) {
   let stateRemoved = false;
   let workspaceBlocked = false;
+  let workspaceFailures: string[] | undefined;
   let failed = false;
   let serviceSafe = true;
   const attemptCleanup = async <T>(
@@ -181,7 +182,7 @@ async function uninstallSelected(
   }
 
   if (scopes.has("state") && cleanupPlan) {
-    const { workspaceDirs } = cleanupPlan;
+    const { workspaceDirs, env } = cleanupPlan;
     const state = await attemptCleanup("State cleanup failed", () =>
       removeStateAndLinkedPaths(cleanupPlan, runtime, {
         dryRun,
@@ -193,17 +194,25 @@ async function uninstallSelected(
         preservePaths: scopes.has("workspace") ? [] : workspaceDirs,
         preserveDefaultWorkspaces: !scopes.has("workspace"),
         removeCompletionHooks: true,
+        beforeReleaseRemoval: scopes.has("workspace")
+          ? async (protectedPaths) => {
+              workspaceFailures = await removeWorkspaceDirs(workspaceDirs, runtime, {
+                env,
+                protectedPaths,
+              });
+            }
+          : undefined,
       }),
     );
     stateRemoved = state ?? false;
-    workspaceBlocked = state === undefined;
+    workspaceBlocked = state === undefined && workspaceFailures === undefined;
     failed ||= !stateRemoved;
   }
 
   if (scopes.has("workspace") && cleanupPlan && workspaceBlocked) {
     runtime.error("Workspace cleanup blocked because state cleanup could not safely complete.");
   } else if (scopes.has("workspace") && cleanupPlan) {
-    const workspace = await attemptCleanup("Workspace cleanup failed", () =>
+    workspaceFailures ??= await attemptCleanup("Workspace cleanup failed", () =>
       removeWorkspaceDirs(cleanupPlan.workspaceDirs, runtime, {
         dryRun,
         removeStateRows: !stateRemoved,
@@ -211,8 +220,8 @@ async function uninstallSelected(
         env: cleanupPlan.env,
       }),
     );
-    if (workspace && workspace.length > 0) {
-      runtime.error(`Workspace cleanup incomplete: ${workspace.join(", ")}`);
+    if (workspaceFailures && workspaceFailures.length > 0) {
+      runtime.error(`Workspace cleanup incomplete: ${workspaceFailures.join(", ")}`);
       failed = true;
     }
   }

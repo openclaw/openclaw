@@ -601,6 +601,36 @@ it.each(["reset", "state-only uninstall", "full uninstall"] as const)(
   },
 );
 
+it("keeps the updated CLI available until external workspace cleanup finishes", async () => {
+  const { state, workspace } = await makeSelectedWorkspace();
+  await state.writeConfig({ agents: { defaults: { workspace } } });
+  const modulePath = await state.writeText(
+    "git-install/releases/current/openclaw/dist/workspace-filesystem.mjs",
+    "export {};",
+  );
+  const legacy = await import("../agents/workspace-legacy-state.js");
+  const cleanup = legacy.removeLegacyWorkspaceStateForReset;
+  const worker = vi
+    .spyOn(legacy, "removeLegacyWorkspaceStateForReset")
+    .mockImplementation(async (...args) => {
+      await fs.access(modulePath);
+      return cleanup(...args);
+    });
+
+  await uninstallCommand(quietRuntime(), {
+    service: true,
+    state: true,
+    workspace: true,
+    yes: true,
+    nonInteractive: true,
+  });
+
+  expect(worker).toHaveBeenCalledOnce();
+  for (const removed of [workspace, state.statePath("git-install")]) {
+    await expect(fs.stat(removed)).rejects.toMatchObject({ code: "ENOENT" });
+  }
+});
+
 it.skipIf(process.platform === "win32").for(["reset", "uninstall"] as const)(
   "keeps the install-cli.sh launcher and private Node installation through full %s",
   async (command) => {
