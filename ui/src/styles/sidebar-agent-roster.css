@@ -4,6 +4,10 @@ openclaw-sidebar-agent-roster {
   width: 100%;
 }
 
+.sidebar-agent-roster__window {
+  overflow-anchor: none;
+}
+
 .sidebar-agent-roster__header {
   --roster-action-width: 32px;
   position: relative;
