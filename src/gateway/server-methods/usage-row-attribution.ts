@@ -1,5 +1,5 @@
-import { groupSessionModelUsage } from "../../infra/session-cost-usage-rollup.js";
 import type { SessionModelUsage } from "../../infra/session-cost-usage.types.js";
+import { groupSessionModelUsage } from "../../shared/usage-aggregates.js";
 import type { SessionUsageEntry } from "../../shared/usage-types.js";
 
 export function withUsageRowAttribution(source: SessionUsageEntry): SessionUsageEntry {

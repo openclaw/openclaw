@@ -174,6 +174,19 @@ function compareModelUsage(left: SessionModelUsage, right: SessionModelUsage): n
   );
 }
 
+export function groupSessionModelUsage(entries: SessionModelUsage[]) {
+  if (entries.length < 2 || !entries.some((entry) => !entry.provider || !entry.model)) {
+    return entries;
+  }
+  const models = new Map<string, SessionModelUsage>();
+  for (const entry of entries) {
+    mergeModelUsage(models, usageModelGroup(entry.provider, entry.model), entry, entry.model);
+  }
+  return models.size === entries.length
+    ? entries
+    : Array.from(models.values()).toSorted(compareModelUsage);
+}
+
 export function createUsageAggregateAccumulator(messageDays?: ReadonlySet<string>) {
   const totals = createEmptyCostUsageTotals();
   const messages = { total: 0, user: 0, assistant: 0, toolCalls: 0, toolResults: 0, errors: 0 };
@@ -265,7 +278,7 @@ export function createUsageAggregateAccumulator(messageDays?: ReadonlySet<string
     for (const tool of usage.toolUsage?.tools ?? []) {
       tools.set(tool.name, (tools.get(tool.name) ?? 0) + tool.count);
     }
-    for (const entry of usage.modelUsage ?? []) {
+    for (const entry of groupSessionModelUsage(usage.modelUsage ?? [])) {
       mergeModelUsage(models, usageModelGroup(entry.provider, entry.model), entry, entry.model);
       mergeModelUsage(providers, entry.provider ?? "unknown", entry, undefined);
     }

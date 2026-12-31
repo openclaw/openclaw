@@ -401,15 +401,6 @@ function sortedModelUsage(
     : values;
 }
 
-export function groupSessionModelUsage(entries: SessionModelUsage[]) {
-  if (entries.length < 2 || !entries.some((entry) => !entry.provider || !entry.model)) {
-    return entries;
-  }
-  const models = new Map<string, SessionModelUsage>();
-  mergeModels(models, entries, usageModelGroup);
-  return models.size === entries.length ? entries : sortedModelUsage(models);
-}
-
 function buildToolUsage(
   tools: Map<string, number>,
   sortTiesByName = true,
