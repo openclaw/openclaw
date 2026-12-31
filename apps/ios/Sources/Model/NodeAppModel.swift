@@ -5710,6 +5710,7 @@ extension NodeAppModel {
             scopes: scopes,
             scopesAreExplicit: forceExplicitScopes,
             caps: [
+                OpenClawGatewayClientCapability.chatHistoryUnclippedRun,
                 OpenClawGatewayClientCapability.chatVideoUpload,
                 "ui-desktop-commands",
                 OpenClawGatewayClientCapability.agentKind,
