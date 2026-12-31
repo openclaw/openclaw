@@ -222,6 +222,33 @@ struct RootSearchRankingTests {
         }
     }
 
+    @Test func `an empty search says when only recent messages were searched`() async {
+        let model = RootSearchModel(debounce: {})
+        for (query, truncated) in [("orchid", true), ("tulip", false)] {
+            model.query = query
+            #expect(!model.searchedRecentOnly)
+            await model.runServerSearch(agentID: "main") { request in
+                guard request.method == "sessions.search" else { return Data(#"{"sessions":[]}"#.utf8) }
+                return Data((truncated ? #"{"results":[],"truncated":true}"# : #"{"results":[]}"#).utf8)
+            }
+            #expect(model.messagePhase == .done)
+            #expect(model.searchedRecentOnly == truncated)
+        }
+    }
+
+    @Test func `a search during indexing says so until the next query`() async {
+        let model = RootSearchModel(debounce: {})
+        model.query = "orchid"
+        await model.runServerSearch(agentID: "main") { request in
+            guard request.method == "sessions.search" else { return Data(#"{"sessions":[]}"#.utf8) }
+            return Data(#"{"results":[],"indexing":true}"#.utf8)
+        }
+        #expect(model.messagePhase == .done)
+        #expect(model.isIndexing)
+        model.query = "tulip"
+        #expect(!model.isIndexing)
+    }
+
     @Test func `the message search reports loading from the first keystroke it will ask about`() {
         let model = RootSearchModel()
         model.query = "s"

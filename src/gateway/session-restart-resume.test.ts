@@ -435,6 +435,11 @@ it.each(["crash", "markers", "failed-preparation", "clean-or-unknown"] as const)
         ["cron:job", {}, false],
         ["subagent:child", {}, false],
         ["dashboard:spawned", { createdVia: "spawn" }, false],
+        [
+          "dashboard:independent",
+          { createdVia: "spawn", createdIndependently: true },
+          mode !== "clean-or-unknown",
+        ],
         ["live", {}, false],
         ...(mode === "markers"
           ? [
@@ -454,6 +459,7 @@ it.each(["crash", "markers", "failed-preparation", "clean-or-unknown"] as const)
           sessionId: name,
           updatedAt: 110,
           createdVia: patch.createdVia,
+          createdIndependently: patch.createdIndependently,
         };
         replaceSessionEntrySync(target, initial);
         await persistGatewaySessionLifecycleEvent({

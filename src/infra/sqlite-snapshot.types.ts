@@ -15,7 +15,14 @@ type SqliteSnapshotStage =
   | "hash"
   | "published-integrity";
 
+export type SqliteSnapshotSourceIndex = {
+  table: string;
+  name: string;
+  columns: readonly [string, string];
+};
+
 export type CreateVerifiedSqliteSnapshotOptions = {
+  sourceIndex?: SqliteSnapshotSourceIndex;
   sourcePath: string;
   targetPath: string;
   sourceAcquisition?: {

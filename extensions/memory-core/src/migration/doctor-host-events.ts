@@ -569,6 +569,7 @@ export const hostEventsStateMigration: PluginDoctorStateMigration = {
       }
       if (source.kind === "rejected") {
         warnings.push(source.reason);
+        advisoryWarningCount += source.linked ? 1 : 0;
         blockedWorkspaces.add(source.workspaceDir);
         continue;
       }

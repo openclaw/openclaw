@@ -1200,6 +1200,7 @@ internal fun canSnoozeSession(session: ChatSessionEntry): Boolean {
 }
 
 private fun isAutomationSession(session: ChatSessionEntry): Boolean {
+  if (session.isMain == true) return false
   val key = session.key.trim().lowercase()
   if (
     cronSessionDisplayKey.containsMatchIn(key) ||

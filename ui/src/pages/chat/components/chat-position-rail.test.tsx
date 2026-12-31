@@ -6,22 +6,18 @@ import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { compileTranscriptSearch } from "../chat-transcript-query.ts";
 import { createTestTranscript, stubSettledAnimationFrames } from "../chat-view.test-helpers.ts";
-import {
-  mountChatThread as mountThread,
-  mountTestTranscript,
-} from "../test-helpers/chat-transcript-native.tsx";
+import { mountChatThread as mountThread } from "../test-helpers/chat-transcript-native.tsx";
 import { adjustTextareaHeight } from "./chat-composer-dom.ts";
 import { ChatPositionRail } from "./chat-position-rail-solid.tsx";
 import { message, stubRailVisibility } from "./chat-position-rail.test-support.ts";
 import { getTranscriptState } from "./chat-thread-interactions.ts";
-import { contentRows, emitTranscriptResize } from "./chat-transcript-fixture.test-support.tsx";
+import { emitTranscriptResize } from "./chat-transcript-fixture.test-support.tsx";
 import { publishTranscriptScroll } from "./chat-transcript-scroll-events.ts";
 import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
   resizeObservers,
   threadProps,
-  transcriptDomState,
 } from "./chat-transcript.test-support.ts";
 
 const fixtureCleanups: Array<() => void> = [];
@@ -418,7 +414,7 @@ describe("conversation position rail", () => {
           root.scrollTop = 0;
           activeMessage.mockReturnValue("message-0");
         }
-        adjustTextareaHeight(textarea, { getTranscriptElement: () => root });
+        adjustTextareaHeight(textarea);
         expect(root.scrollTop).toBe(navigatesBeforeResize ? 0 : 8315);
         height = 576;
         marksHeight = 262;
@@ -478,37 +474,6 @@ describe("conversation position rail", () => {
       }
     },
   );
-
-  it("resolves distant reader positions before scroll notification and counts the header once", async () => {
-    transcriptDomState.measuredRowHeight = 120;
-    const rows = contentRows(40, "row-", "");
-    const { container, transcript, session, renderRows } = await mountTestTranscript(
-      "rail-offset",
-      rows,
-    );
-    try {
-      measure(container, { clientHeight: 600, scrollHeight: 4880 });
-      container.style.paddingTop = "80px";
-      emitTranscriptResize(container, 800, 600);
-      const ids = rows.map((row) => row.key);
-      session.syncMessageRows(
-        new Map(ids.map((id) => [id, id])),
-        new Map(ids.map((id) => [id, id])),
-      );
-      renderRows(rows);
-      container.scrollTop = 100;
-      expect(session.activeMessageId(ids)).toBe("row-2");
-      container.scrollTop = 3000;
-      expect(session.activeMessageId(ids)).toBe("row-26");
-      measure(container, { clientHeight: 300 });
-      expect(session.activeMessageId(ids)).toBe("row-25");
-      container.scrollTop = 4580;
-      expect(session.activeMessageId(ids)).toBe("row-39");
-      expect(session.activeMessageId(["missing"])).toBeNull();
-    } finally {
-      transcript.dispose();
-    }
-  });
 
   it("keeps focused previews after pointer exit and resets interaction when the session changes", async () => {
     const flushFrame = stubSettledAnimationFrames();

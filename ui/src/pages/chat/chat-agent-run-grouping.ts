@@ -50,6 +50,7 @@ export type AgentRunFrameRenderItem = {
     firstAssistant: MessageGroup | undefined;
     representative: MessageGroup | undefined;
     firstBubbleKey: string | null;
+    gap: "none" | "block" | "activity" | "opening" | null;
     work: WorkGroupRenderItem | undefined;
   };
   detachedGroups?: MessageGroup[];

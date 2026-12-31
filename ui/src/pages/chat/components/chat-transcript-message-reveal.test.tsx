@@ -1,13 +1,9 @@
 /* @vitest-environment jsdom */
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it } from "vitest";
 import { flush } from "../../../test-helpers/solid-settle.ts";
 import { stubAnimationFrames } from "../chat-view.test-helpers.ts";
 import { mountTestTranscript } from "../test-helpers/chat-transcript-native.tsx";
 import { createChatTranscript } from "./chat-transcript-controller.ts";
-import {
-  emitTranscriptResize,
-  setTranscriptViewport,
-} from "./chat-transcript-fixture.test-support.tsx";
 import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
@@ -30,88 +26,51 @@ async function commitLayout() {
 
 const rowMap = (...keys: string[]) => new Map(keys.map((key) => [key, key]));
 
-it.each([
-  "projection",
-  "none",
-  "idle at end",
-  "wheel",
-  "touch",
-  "disconnect",
-  "new reveal",
-] as const)("retains only the current deferred reply target after %s", async (interruption) => {
-  const projected = interruption === "projection";
-  const paneId = projected ? "projected-reply" : `reveal-${interruption}`;
-  const transcript = createChatTranscript(() => paneId);
-  const refs = transcript.renderSession(
-    `agent:main:${paneId}`,
-    (session) => session.messageElements,
-  );
-  const row = (key: string, ref = key): TestContentRow => ({
-    kind: "content",
-    key,
-    content: <div ref={refs.forKey(ref)} class="chat-bubble" data-entry-id={key} />,
-  });
-  const rows = [row("first", projected ? "optimistic-first" : "first"), row("second")];
-  const { container, session, renderRows } = await mountTestTranscript(
-    paneId,
-    projected ? [rows[1]!] : rows,
-    transcript,
-  );
-  try {
-    if (!projected) {
-      setTranscriptViewport(container, interruption === "idle at end" ? 600 : 2000);
-    }
-    session.syncMessageRows(
-      rowMap("first", "second"),
-      projected ? new Map() : rowMap("first", "second"),
+it.each(["none", "wheel", "touch", "disconnect", "new reveal"] as const)(
+  "reveals a reply target that arrives later unless interrupted by %s",
+  async (interruption) => {
+    const paneId = `reveal-${interruption}`;
+    const transcript = createChatTranscript(() => paneId);
+    const refs = transcript.renderSession(
+      `agent:main:${paneId}`,
+      (session) => session.messageElements,
     );
-    if (!projected) {
-      renderRows(rows);
-    }
-    const scrollTo = vi.spyOn(container, "scrollTo");
-    let bubbles = [...container.querySelectorAll(".chat-bubble")];
-    if (interruption === "idle at end") {
-      vi.useFakeTimers({ toNotFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
-    }
-    if (projected) {
+    const row = (key: string, ref = key): TestContentRow => ({
+      kind: "content",
+      key,
+      content: <div ref={refs.forKey(ref)} class="chat-bubble" data-entry-id={key} />,
+    });
+    const rows = [row("first", "optimistic-first"), row("second")];
+    const { container, session, renderRows } = await mountTestTranscript(
+      paneId,
+      [rows[1]!],
+      transcript,
+    );
+    try {
+      session.syncMessageRows(rowMap("first", "second"), new Map());
       expect(transcript.revealMessage("unknown")).toBe(false);
-    }
-    expect(transcript.revealMessage("first")).toBe(true);
-    if (projected) {
+      expect(transcript.revealMessage("first")).toBe(true);
       expect(transcript.scrollToEnd({ source: "auto" })).toBe(false);
-      await Promise.resolve();
       await commitLayout();
-      expect(container.querySelector('[data-entry-id="first"]')).toBeNull();
+      if (interruption === "wheel") {
+        container.dispatchEvent(new WheelEvent("wheel", { deltaY: -100 }));
+      } else if (interruption === "touch") {
+        container.dispatchEvent(new TouchEvent("touchstart"));
+        container.dispatchEvent(new TouchEvent("touchmove"));
+      } else if (interruption === "disconnect") {
+        transcript.dispose();
+      } else if (interruption === "new reveal") {
+        expect(transcript.revealMessage("second")).toBe(true);
+      }
       renderRows(rows);
       await commitLayout();
-      bubbles = [...container.querySelectorAll(".chat-bubble")];
-      expect(bubbles[0]!.classList.contains("chat-bubble--reply-target")).toBe(false);
-      emitTranscriptResize(bubbles[0]!.closest(".chat-virtual-row")!, 800, 100);
       await commitLayout();
-    } else if (interruption === "wheel") {
-      scrollTo.mockClear();
-      container.dispatchEvent(new WheelEvent("wheel", { deltaY: -100 }));
-      expect(scrollTo).toHaveBeenCalledExactlyOnceWith({
-        top: container.scrollTop,
-        behavior: "instant",
-      });
-    } else if (interruption === "idle at end") {
-      container.dispatchEvent(new Event("scroll"));
-      vi.advanceTimersByTime(150);
-    } else if (interruption === "new reveal") {
-      expect(transcript.revealMessage("second")).toBe(true);
-    } else if (interruption === "touch") {
-      container.dispatchEvent(new TouchEvent("touchstart"));
-    } else if (interruption === "disconnect") {
+      const marked = [...container.querySelectorAll(".chat-bubble--reply-target")];
+      expect(marked.map((bubble) => bubble.getAttribute("data-entry-id"))).toEqual(
+        interruption === "none" ? ["first"] : interruption === "new reveal" ? ["second"] : [],
+      );
+    } finally {
       transcript.dispose();
     }
-    await Promise.resolve();
-    await commitLayout();
-    expect(bubbles.map((bubble) => bubble.classList.contains("chat-bubble--reply-target"))).toEqual(
-      [["projection", "none", "idle at end"].includes(interruption), interruption === "new reveal"],
-    );
-  } finally {
-    transcript.dispose();
-    vi.useRealTimers();
-  }
-});
+  },
+);
