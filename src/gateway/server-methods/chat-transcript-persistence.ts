@@ -164,31 +164,31 @@ function isAssistantDisplayTextBlock(
   return isAssistantTextContentBlockType(block.type) && typeof block.text === "string";
 }
 
-function cleanTtsDisplayText(text: string): string {
-  return (
-    sanitizeAssistantDisplayText(splitMediaFromOutput(text).text, {
-      preserveBoundaries: true,
-    }) ?? ""
-  );
-}
-
 function prepareOwnedTtsDisplayText(
   blocks: AssistantDisplayTextBlock[],
-  signatureMode?: "preserve" | "final_answer",
+  options: {
+    signature?: "preserve" | "final_answer";
+    keepFileLinks?: (source: AssistantDisplayTextBlock) => boolean;
+  },
 ) {
   const copies = new Map(
     blocks.map((block) => {
       const { textSignature: _textSignature, ...copy } = block;
+      copy.type = "text";
       return [block, copy];
     }),
   );
   applyAssistantDeliveryDirectives({ role: "assistant", content: [...copies.values()] });
+  const keepFileLinks = options.keepFileLinks;
   for (const [source, block] of copies) {
-    block.text = cleanTtsDisplayText(block.text);
+    const { text } = splitMediaFromOutput(block.text, {
+      keepFileLink: keepFileLinks ? () => keepFileLinks(source) : undefined,
+    });
+    block.text = sanitizeAssistantDisplayText(text, { preserveBoundaries: true }) ?? "";
     const signature =
-      signatureMode === "preserve"
+      options.signature === "preserve"
         ? source.textSignature
-        : signatureMode
+        : options.signature
           ? FINAL_DISPLAY_TEXT_SIGNATURE
           : undefined;
     if (typeof signature === "string") {
@@ -237,7 +237,12 @@ function mergeOwnedTtsSupplementDisplay(
   const needsFinalDisplayPhase =
     hasSignedCommentary ||
     priorAnswer.some((block) => parseAssistantTextSignature(block)?.phase === "final_answer");
-  const cleanedPrior = prepareOwnedTtsDisplayText(priorAnswer, "preserve");
+  const keepPreparedAnswerLinks = (block: AssistantDisplayTextBlock) =>
+    !hasSignedCommentary || !modelContent.some((raw) => isDeepStrictEqual(raw, block));
+  const cleanedPrior = prepareOwnedTtsDisplayText(priorAnswer, {
+    signature: "preserve",
+    keepFileLinks: keepPreparedAnswerLinks,
+  });
   let hasAnswer = Boolean(extractAssistantDisplayText([...cleanedPrior.values()])?.trim());
   if (!hasAnswer && previousDisplay && needsFinalDisplayPhase) {
     const afterProgress = content.findLastIndex((block) => commentary.has(block)) + 1;
@@ -245,7 +250,10 @@ function mergeOwnedTtsSupplementDisplay(
       .slice(afterProgress)
       .filter(isAssistantDisplayTextBlock)
       .filter((block) => !parseAssistantTextSignature(block)?.phase);
-    const prepared = prepareOwnedTtsDisplayText(captions, "final_answer");
+    const prepared = prepareOwnedTtsDisplayText(captions, {
+      signature: "final_answer",
+      keepFileLinks: keepPreparedAnswerLinks,
+    });
     for (const [source, block] of prepared) {
       cleanedPrior.set(source, block);
     }
@@ -256,11 +264,10 @@ function mergeOwnedTtsSupplementDisplay(
     const keepFinalPhase =
       needsFinalDisplayPhase ||
       authored.some((block) => parseAssistantTextSignature(block)?.phase === "final_answer");
-    const prepared = prepareOwnedTtsDisplayText(
-      authored,
-      keepFinalPhase ? "final_answer" : undefined,
-    );
-    const answer = [...prepared.values()].filter((block) => block.type === "text" && block.text);
+    const prepared = prepareOwnedTtsDisplayText(authored, {
+      signature: keepFinalPhase ? "final_answer" : undefined,
+    });
+    const answer = [...prepared.values()].filter((block) => block.text);
     content.push(...answer);
     hasAnswer = answer.length > 0;
   }
@@ -284,7 +291,10 @@ function mergeOwnedTtsSupplementDisplay(
       content.push(block);
     }
   }
-  const preparedProgress = prepareOwnedTtsDisplayText(signedProgress, "preserve");
+  const preparedProgress = prepareOwnedTtsDisplayText(signedProgress, {
+    signature: "preserve",
+    keepFileLinks: previousDisplay ? () => true : undefined,
+  });
   return content.map((block) =>
     isAssistantDisplayTextBlock(block)
       ? (cleanedPrior.get(block) ?? preparedProgress.get(block) ?? block)

@@ -20,6 +20,8 @@ import {
   SessionTranscriptWriterClaimReboundError,
   withSessionTranscriptWriteAssertion,
 } from "../../config/sessions/transcript-write-context.js";
+import { normalizeMediaReferenceForComparison } from "../../media/media-reference-comparison.js";
+import { readAssistantDisplayContent } from "../../shared/assistant-display-content.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { runOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
 import {
@@ -30,6 +32,7 @@ import { createGatewayMetadataCloseFixture } from "../server-close.metadata.test
 import { historyPayload, historyRpc } from "./chat-history-fixture.test-support.js";
 import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 import {
+  buildAssistantDisplayRewrite,
   enrichAssistantTranscriptMediaForRun,
   rewriteAssistantTranscriptMessageByIdempotencyKey as rewriteByKey,
   rewriteAssistantTranscriptMessageByTurnIndexAndMedia as rewriteByTurn,
@@ -157,7 +160,9 @@ describe("durable transcript mirror corrections", () => {
   const finalDisplay = (value: string) =>
     text(value, JSON.stringify({ v: 1, phase: "final_answer" }));
   const caption = text("Edited display caption.");
-  const phasedCaption = text(caption.text, finalSignature);
+  const workspaceFile = "file:///workspace/hello.html";
+  const workspaceLink = text("[Page](" + workspaceFile + ")");
+  const phasedCaption = text(workspaceLink.text, finalSignature);
   const speechOnlyDisplay = text(
     "[[tts:text]]Different spoken words.[[/tts:text]]",
     finalSignature,
@@ -166,6 +171,20 @@ describe("durable transcript mirror corrections", () => {
   const image = { type: "image", url: "/api/chat/media/outgoing/example/image/full" };
   const audio = { type: "audio", url: "/api/chat/media/outgoing/example/audio/full" };
   const fallback = text("Audio reply");
+  const unsupported = { type: "attachment_error", attachment: { code: "unsupported-format" } };
+  const linkProjection = readAssistantDisplayContent(
+    buildAssistantDisplayRewrite({
+      message: {
+        role: "assistant",
+        content: [commentary, phasedCaption],
+        openclawDisplayContent: [commentary, image, phasedCaption],
+      },
+      displayContent: [unsupported],
+      mediaBySource: new Map([
+        [normalizeMediaReferenceForComparison(workspaceFile), [unsupported]],
+      ]),
+    }),
+  );
   const progressDirective = text(
     commentary.text + "\nMEDIA:/fixture/private/progress.png",
     commentary.textSignature,
@@ -194,17 +213,20 @@ describe("durable transcript mirror corrections", () => {
       kind: "projected plain caption",
       canonical: speech(written.text),
       priorDisplay: [
-        text(caption.text + "[[tts:text]]Different spoken words.[[/tts:text]]"),
+        {
+          type: "input_text",
+          text: caption.text + "[[tts:text]]Different spoken words.[[/tts:text]]",
+        },
         image,
       ],
       expected: [caption, image],
     },
     {
-      kind: "projected caption and commentary",
-      canonical: [commentary, ...speech(written.text, finalSignature)],
-      priorDisplay: [commentary, image, phasedCaption],
-      expected: [commentary, image, phasedCaption],
-      historyAnswer: caption,
+      kind: "projected workspace link caption and commentary",
+      canonical: [commentary, phasedCaption],
+      priorDisplay: linkProjection,
+      expected: [commentary, image, finalDisplay(workspaceLink.text)],
+      historyAnswer: workspaceLink,
     },
     {
       kind: "projected display-only caption and commentary",
@@ -223,13 +245,22 @@ describe("durable transcript mirror corrections", () => {
     { kind: "unphased answer", canonical: speech(written.text), expected: [written] },
     {
       kind: "literal media marker",
-      canonical: [...speech(literal.text), text("MEDIA:/fixture/private/rendered.wav")],
+      canonical: [
+        ...speech(literal.text),
+        workspaceLink,
+        text("MEDIA:/fixture/private/rendered.wav"),
+      ],
       expected: [literal],
     },
     { kind: "audio-only", canonical: [], expected: [fallback] },
     {
-      kind: "phased written answer",
-      canonical: [commentary, ...speech(written.text, finalSignature)],
+      kind: "phased native output_text answer",
+      canonical: [
+        commentary,
+        ...speech(written.text, finalSignature).map((block) =>
+          Object.assign(block, { type: "output_text" }),
+        ),
+      ],
       expected: [commentary, finalDisplay(written.text)],
       historyAnswer: written,
     },
@@ -313,23 +344,6 @@ describe("durable transcript mirror corrections", () => {
           });
         expect(await rewrite()).toEqual({ messageId: "tts-owner" });
         const rewritten = fixture.snapshot();
-        expect(rewritten).toEqual(
-          before.map((event) =>
-            isRecord(event) && event.id === "tts-owner"
-              ? Object.assign({}, event, {
-                  message: expect.objectContaining({
-                    idempotencyKey,
-                    content: canonical,
-                    openclawDisplayContent: [...expected, audio],
-                    openclawDelivery: {
-                      tts: { tagged: true, text: "Different spoken words." },
-                      mediaUrls: ["voice.wav"],
-                    },
-                  }),
-                })
-              : event,
-          ),
-        );
         expect(await rewrite()).toEqual({ messageId: "tts-owner" });
         expect(fixture.snapshot()).toEqual(rewritten);
         if (historyAnswer) {
@@ -361,6 +375,23 @@ describe("durable transcript mirror corrections", () => {
             { content: [...(historyBoundary ? [emptyFinalBoundary] : []), historyAnswer, audio] },
           ]);
         }
+        expect(rewritten).toEqual(
+          before.map((event) =>
+            isRecord(event) && event.id === "tts-owner"
+              ? Object.assign({}, event, {
+                  message: expect.objectContaining({
+                    idempotencyKey,
+                    content: canonical,
+                    openclawDisplayContent: [...expected, audio],
+                    openclawDelivery: {
+                      tts: { tagged: true, text: "Different spoken words." },
+                      mediaUrls: ["voice.wav"],
+                    },
+                  }),
+                })
+              : event,
+          ),
+        );
       },
     ),
   );
