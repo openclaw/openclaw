@@ -434,6 +434,11 @@ export function createRequestBoundaryCompaction(params: {
         return compactionError;
       }
       if (replaced) {
+        const target = params.session.sessionManager.getSessionTarget();
+        const superseded = idleKey ? promptCacheKeepWarmState.held.get(idleKey, target) : undefined;
+        if (idleKey && superseded) {
+          promptCacheKeepWarmState.held.discard(idleKey, superseded, true);
+        }
         await persistAppliedIdleSummary({
           source: replaced,
           route: { provider: model.provider, model: model.id },
@@ -752,17 +757,25 @@ export function createRequestBoundaryCompaction(params: {
     // history would pay for all of it again, so the request is rebuilt as a bounded view. A summary
     // that is still valid stays held for a later compaction.
     if (endHeldSummaryWait(params.runId)) {
-      const writer =
+      if (
+        !vetoed &&
         params.session.agent.state.pendingToolCalls.size === 0 &&
         params.isToolBoundarySafe?.() === true
-          ? await params.createLateSummaryWriter?.()
-          : undefined;
-      assertActive();
-      if (writer) {
-        const failure = await compact(undefined, { writer, transport: transportBudget });
-        log.warn(
-          `The utility model did not summarize a cold return for ${redactIdentifier(sessionKey)}: ${failure?.message ?? "nothing was committed"}`,
-        );
+      ) {
+        let failure: unknown;
+        const writer = await params.createLateSummaryWriter?.().catch((error: unknown) => {
+          failure = error;
+          return undefined;
+        });
+        assertActive();
+        if (writer) {
+          failure = await compact(undefined, { writer, transport: transportBudget });
+        }
+        if (writer || failure) {
+          log.warn(
+            `The utility model did not summarize a cold return for ${redactIdentifier(sessionKey)}: ${failure ? formatErrorMessage(failure) : "nothing was committed"}`,
+          );
+        }
       }
       log.info(
         `Rebuilding a cold return without its idle summary for ${redactIdentifier(sessionKey)}`,

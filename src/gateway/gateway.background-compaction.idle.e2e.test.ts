@@ -557,6 +557,7 @@ describe("late return with a utility model (400k)", () => {
     await send(key, "Asked two hours later", 20_000);
     expect(requests.slice(0, 2)).toEqual(["summary", "answer"]);
     expect(summaryModels()).toEqual([OTHER_MODEL]);
+    expect(summaryBodies[0]).toContain("end-of-oldest");
     expect(summaryBodies[0]).toContain("Second question");
     expect(answers[0]).toContain("carried-by-checkpoint");
     expect(answers[0]).toContain("Asked two hours later");
@@ -586,7 +587,7 @@ describe("late return with a utility model (400k)", () => {
     await leaveForTwoHours(key);
     fx.summaries = "fail";
     await send(key, "Asked two hours later", 20_000);
-    expect(new Set(summaryModels())).toEqual(new Set([OTHER_MODEL]));
+    expect(summaryModels()).toEqual([OTHER_MODEL]);
     expect(answers).toHaveLength(1);
     expect(answers[0]).not.toContain("carried-by-checkpoint");
     expect(answers[0]).toContain("Earlier messages omitted.");

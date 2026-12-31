@@ -1217,6 +1217,8 @@ export async function runCheckpointCompaction(params: {
   additionalInstructions?: string;
   warm?: CheckpointRequest;
   cold?: CheckpointRequest;
+  /** Asks the cold route only once, for a caller that can go on without a summary. */
+  optional?: boolean;
   signal: AbortSignal;
   recordUsage?: (usage: UsageLike) => void;
 }): Promise<CompactionResult> {
@@ -1311,7 +1313,7 @@ export async function runCheckpointCompaction(params: {
       ] as const)
     : ([
         ["cold", params.cold],
-        ["second cold", params.cold],
+        ["second cold", params.optional ? undefined : params.cold],
       ] as const);
   for (const [variant, summarize] of attempts) {
     if (!summarize) {

@@ -4,7 +4,6 @@ import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import { parseCompactionDetails } from "../../../packages/agent-core/src/harness/compaction/compaction-details.js";
 import { compactionSummaryMaxTokens } from "../../../packages/agent-core/src/harness/compaction/summary-checkpoint-prompt.js";
 import { serializeConversation } from "../../../packages/agent-core/src/harness/compaction/utils.js";
-import { createCompactionSummaryMessage } from "../../../packages/agent-core/src/harness/messages.js";
 import { buildSessionContext } from "../../../packages/agent-core/src/harness/session/session.js";
 import { resolveAgentReasoningOption } from "../../../packages/agent-core/src/reasoning.js";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
@@ -721,20 +720,12 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
           preparation.latestUnresolvedUserRequest,
         ),
         ...(warmSummary ? { warm: warmSummary } : {}),
+        optional: writer !== undefined,
         cold: bound(
           writer
             ? writer.createRequest(async (toolResultMaxChars) =>
                 serializeConversation(
                   await this.agent.convertToLlm([
-                    ...(preparation.previousSummary
-                      ? [
-                          createCompactionSummaryMessage(
-                            preparation.previousSummary,
-                            0,
-                            new Date().toISOString(),
-                          ),
-                        ]
-                      : []),
                     ...preparation.messagesToSummarize,
                     ...preparation.turnPrefixMessages,
                   ]),
