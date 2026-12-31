@@ -170,10 +170,13 @@ it.for([
     }
     expect(result.callerPreserved).toBe(true);
     if (unexpectedExit) {
-      expect(result.output).toContain("Worker exited unexpectedly");
-      if (scenario === "unexpected-start") {
-        expect(result.output).toContain("during starting state");
-      }
+      const cause =
+        scenario === "unexpected-signal"
+          ? "signal SIGKILL"
+          : `exit code ${scenario === "unexpected-exit-zero" ? 0 : 23}`;
+      const phase = scenario === "unexpected-start" ? "starting" : "started";
+      const exit = /Worker exited unexpectedly with (.+?) during (\w+) state/.exec(result.output);
+      expect(exit?.slice(1), exit ? undefined : result.output).toEqual([cause, phase]);
       expect(result.output).toContain("unexpected-exit-tail");
       expect(result.output).not.toContain("[test] passed");
       expect(hasEvent("terminate")).toBe(false);
@@ -182,7 +185,8 @@ it.for([
       expect(result.output).toContain("Timeout waiting for worker to respond");
       expect(hasEvent("terminate")).toBe(true);
     } else if (scenario === "bad-exit") {
-      expect(result.output).toContain("Worker exited during graceful shutdown");
+      const exit = /Worker exited during graceful shutdown \(([^)]+)\)/.exec(result.output);
+      expect(exit?.[1], exit ? undefined : result.output).toBe("code: 23, signal: null");
     } else if (scenario === "custom") {
       expect(result.output).toContain("1 passed");
       expect(result.events).toContainEqual({ event: "stopped-consumed" });

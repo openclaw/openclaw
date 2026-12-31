@@ -199,6 +199,7 @@ export type GatewayServiceReadOptions = {
 
 export type ReadGatewayServiceStateArgs = GatewayServiceEnvArgs & {
   windowsStartupEntry?: string;
+  readObservedWindowsCommand?: GatewayService["readCommand"];
   systemdReadTarget?: GatewayServiceReadOptions["systemdReadTarget"];
   systemdInstallation?: GatewayServiceState["systemdInstallation"];
   requireEffective?: boolean;
@@ -257,9 +258,14 @@ export type ServiceDefinitionMutationCapability =
     };
 
 export function assertServiceDefinitionWritable(capability: ServiceDefinitionMutationCapability) {
-  if (capability.kind === "writable") {
-    return;
+  if (capability.kind !== "writable") {
+    throw new Error(formatServiceDefinitionRefusal(capability));
   }
+}
+
+export function formatServiceDefinitionRefusal(
+  capability: Exclude<ServiceDefinitionMutationCapability, { kind: "writable" }>,
+): string {
   const reason = Object.hasOwn(SERVICE_DEFINITION_REASONS, capability.reason)
     ? capability.reason
     : "inspection-failed";
@@ -270,9 +276,7 @@ export function assertServiceDefinitionWritable(capability: ServiceDefinitionMut
   const code =
     capability.kind === "sealed" ? "SERVICE_DEFINITION_SEALED" : "SERVICE_DEFINITION_UNKNOWN";
   const location = capability.path ? ` ${JSON.stringify(capability.path)}` : "";
-  throw new Error(
-    `${code}: [${reason}] The ${artifact}${location} ${SERVICE_DEFINITION_REASONS[reason]}`,
-  );
+  return `${code}: [${reason}] The ${artifact}${location} ${SERVICE_DEFINITION_REASONS[reason]}`;
 }
 
 export type GatewayServiceCommandSnapshot = {

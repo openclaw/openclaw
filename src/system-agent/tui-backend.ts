@@ -3,6 +3,7 @@ import type {
   SessionsPatchParams,
   SessionsPatchResult,
 } from "../../packages/gateway-protocol/src/index.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { materializeErrorStack } from "../infra/error-graph-internal.js";
 import {
   agentSessionKeysMatchByRequestKey,
@@ -376,7 +377,9 @@ async function runSetupHandoff(
         : hostedSetup.runHostedSearchSetup;
     await runHosted(createClackPrompter(), beforePersistentEffect, runtime);
     if (handoff.target === "gateway") {
-      runtime.log("Done — gateway settings saved. Run `openclaw gateway restart` to apply them.");
+      runtime.log(
+        `Done — gateway settings saved. Run \`${formatRecoveryCommand("openclaw gateway restart")}\` to apply them.`,
+      );
     }
     return;
   }
@@ -436,12 +439,6 @@ export async function runSystemAgentTui(
 
     const handoff = backend.consumeHandoff();
     if (!handoff) {
-      return;
-    }
-    if (handoff.kind === "model-setup") {
-      runtime.error(
-        "OpenClaw cannot replace its active inference route. Run `openclaw onboard` outside this session, then start OpenClaw again.",
-      );
       return;
     }
     if (handoff.kind === "open-setup") {

@@ -423,7 +423,7 @@ export function readSessionActorMemoryProjection(
     case "around-id": {
       const options = selection.options;
       const row = find(options.messageId);
-      const changed = change(options.expectedReadWindow);
+      const changed = options.historical ? undefined : change(options.expectedReadWindow);
       if (changed && (!row || !history.includes(row))) {
         return {
           ...readPage({
@@ -452,7 +452,8 @@ export function readSessionActorMemoryProjection(
         options.direction === "older" &&
         isRecord(row.event) &&
         row.event.type === "reset";
-      let rows = closed || !history.includes(row) ? closedHistory(row) : history;
+      let rows =
+        options.historical || closed || !history.includes(row) ? closedHistory(row) : history;
       if (!rows) {
         return {
           found: false,
@@ -492,6 +493,7 @@ export function readSessionActorMemoryProjection(
       return {
         found: true,
         messages: messages(selected, start, standInAboveBytes),
+        ...(rows !== history ? { historical: true as const } : {}),
         totalMessages: rows.length,
         hasOverreadContext: range.hasOverreadContext && start === range.readStart,
         offset: rows.length - endExclusive,

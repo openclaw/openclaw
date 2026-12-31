@@ -29,8 +29,6 @@ import {
   insertVapidKeyPairIfAbsent,
   isValidWebPushEndpoint,
   isValidWebPushKey,
-  listWebPushSubscriptions,
-  withWebPushSubscriptions,
   readPersistedVapidKeyPair,
   upsertWebPushSubscription,
   setWebPushSubscriptionPreferences,
@@ -38,6 +36,7 @@ import {
   type VapidKeyPair,
   type WebPushSubscription,
   type WebPushMutationGuard,
+  withBoundWebPushSubscriptions,
 } from "./push-web-store.js";
 
 export type WebPushSendResult = {
@@ -189,6 +188,29 @@ export async function registerWebPushSubscription(
   });
 }
 
+/** Deletes the subscriptions that these OpenClaw ID devices registered. */
+export async function deleteWebPushSubscriptionsOfPeers(
+  peerKeys: readonly string[],
+  stateDir?: string,
+): Promise<void> {
+  const ended = await withBoundWebPushSubscriptions(stateDir, (subscriptions) => ({
+    start: async () =>
+      subscriptions.filter(
+        ({ openclawIdPrincipal }) =>
+          openclawIdPrincipal && peerKeys.includes(openclawIdPrincipal.peerKey),
+      ),
+  }));
+  await Promise.all(
+    (ended ?? []).map((subscription) =>
+      deleteWebPushSubscriptionIfCurrent({
+        endpointHash: hashWebPushEndpoint(subscription.endpoint),
+        subscription,
+        stateDir,
+      }),
+    ),
+  );
+}
+
 export async function clearBoundWebPushSubscription(params: {
   endpoint: string;
   expectedDeviceId: string;
@@ -334,26 +356,4 @@ export async function prepareWebPushNotificationSender(
 
     return mapped;
   };
-}
-
-export async function broadcastWebPush(
-  payload: WebPushPayload,
-  baseDir?: string,
-): Promise<WebPushSendResult[]> {
-  assertLegacyWebPushMigrationComplete(baseDir);
-  const subscriptions = await listWebPushSubscriptions(baseDir);
-  if (subscriptions.length === 0) {
-    return [];
-  }
-  const subscriptionIds = new Set(subscriptions.map((entry) => entry.subscriptionId));
-  const send = await prepareWebPushNotificationSender(baseDir);
-  return (
-    (await withWebPushSubscriptions(baseDir, (current) => ({
-      start: () =>
-        send({
-          subscriptions: current.filter((entry) => subscriptionIds.has(entry.subscriptionId)),
-          payload,
-        }),
-    }))) ?? []
-  );
 }

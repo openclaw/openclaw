@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as backupConfigCapture from "../../infra/backup-config-capture.js";
 import { GatewayStateOwnerContentionError } from "../../infra/gateway-state-owner.js";
 import { runPackagePostInstallVerification } from "../../infra/package-update-verification-step.js";
@@ -43,12 +43,13 @@ import { updateResult } from "./update-command-maintenance-fixtures.test-support
 import { runPackageUpdateDoctor } from "./update-command-package.js";
 import { completeUpdateCommandRun, createUpdateRunProgress } from "./update-command-run.js";
 
+const tempDirs = createTempDirTracker();
 afterEach(async () => {
   vi.useRealTimers();
   await closeStateDatabaseForTest();
   vi.restoreAllMocks();
+  tempDirs.cleanup();
 });
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const updateRun = (env: NodeJS.ProcessEnv) => ({
   runId: createUpdateRun({ trigger: "cli" }, { env }).runId,
   env,
@@ -95,7 +96,7 @@ async function createDoctorFixture() {
   await fs.writeFile(path.join(root, "dist", "entry.js"), "export {};\n");
   await writeFixtureJson(path.join(root, "package.json"), { version: "2026.9.4" });
   await fs.writeFile(env.OPENCLAW_CONFIG_PATH, "{}\n");
-  const doctor = (overrides: Partial<Parameters<typeof runPackageUpdateDoctor>[0]> = {}) =>
+  const doctor = (overrides: Partial<Parameters<typeof runPackageUpdateDoctor>[0]>) =>
     runPackageUpdateDoctor({ root, managedServiceEnv: env, progress: {}, ...overrides });
   return { root, env, doctor };
 }

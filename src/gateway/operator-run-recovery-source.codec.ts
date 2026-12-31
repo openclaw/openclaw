@@ -5,7 +5,7 @@ import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 import { GatewayOperatorRoleDefinitionSchema } from "../config/zod-schema.gateway-roles.js";
 import { freezeJsonSnapshot } from "../shared/immutable-data.js";
 import { userChannelAuthorizationReferenceSchema } from "../state/user-channel-authorization-reference.js";
-import { openClawIdRecoveryPrincipalSchema } from "./openclaw-id/tunnel-principal-schema.js";
+import { operatorRecoveryPrincipalSchema } from "./openclaw-id/tunnel-principal-schema.js";
 
 const MAX_RECOVERY_SOURCE_BYTES = 65_536;
 const boundedString = z.string().min(1).max(4096);
@@ -20,7 +20,7 @@ const handshakeRecoverySnapshotSchema = z.strictObject({
   profileId: boundedString,
   version: z.literal(2).optional(),
   participationCeiling: boundSessionParticipationSchema.optional(),
-  openclawIdPrincipal: openClawIdRecoveryPrincipalSchema.optional(),
+  openclawIdPrincipal: operatorRecoveryPrincipalSchema.optional(),
   scopes: z.array(boundedString).max(64),
   assignedRole: boundedString.nullable(),
   githubLogin: boundedString.nullable(),
@@ -178,11 +178,12 @@ function withoutRequesterBound(snapshot: unknown): unknown {
   if (
     !snapshot ||
     typeof snapshot !== "object" ||
-    (snapshot as { requesterBound?: unknown }).requesterBound !== true
+    !("requesterBound" in snapshot) ||
+    snapshot.requesterBound !== true
   ) {
     return snapshot;
   }
-  const { requesterBound: _, ...rest } = snapshot as Record<string, unknown>;
+  const { requesterBound: _, ...rest } = snapshot;
   return rest;
 }
 
@@ -212,18 +213,6 @@ export type OperatorRunRecoverySnapshot = z.infer<typeof operatorRunRecoverySnap
 
 export type RestartRecoveryOperatorSource = z.infer<typeof sourceSchema>;
 
-export function decodeGatewayOperatorRecoverySource(value: unknown): RestartRecoveryOperatorSource {
-  const json = JSON.stringify(value);
-  if (!json || Buffer.byteLength(json, "utf8") > MAX_RECOVERY_SOURCE_BYTES) {
-    throw new Error("Restart recovery operator source exceeds its storage bound.");
-  }
-  const parsed = sourceSchema.safeParse(withoutSnapshotRequesterBound(value));
-  if (!parsed.success) {
-    throw new Error("Restart recovery operator source is invalid; start a new user turn.");
-  }
-  return freezeJsonSnapshot(parsed.data);
-}
-
 export function normalizeGatewayOperatorRecoverySnapshot(
   value: unknown,
 ): OperatorRunRecoverySnapshot | undefined {
@@ -235,12 +224,4 @@ export function normalizeGatewayOperatorRecoverySnapshot(
     withoutRequesterBound(JSON.parse(json)),
   );
   return parsed.success ? freezeJsonSnapshot(parsed.data) : undefined;
-}
-
-export function hasAutomationAdminDelegation(snapshot: OperatorRunRecoverySnapshot): boolean {
-  return (
-    snapshot.sourceIngress !== "principal" &&
-    (snapshot.automationAdmin ?? snapshot.controlUiAdmin) &&
-    snapshot.scopes.includes("operator.admin")
-  );
 }

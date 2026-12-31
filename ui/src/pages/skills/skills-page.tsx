@@ -593,6 +593,9 @@ export function SkillsPage(props: SkillsPageProps) {
     onWorkshop: () => context.navigate("skill-workshop"),
   };
   const libraryPageMenu = () => {
+    if (pageRoute.page()) {
+      return null;
+    }
     const menu = () => <SkillLibraryPageMenu library={library} {...libraryNavigation} />;
     return <FloatingHeaderActions fallback={menu()}>{menu()}</FloatingHeaderActions>;
   };

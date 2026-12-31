@@ -7,12 +7,21 @@ import {
   type ControlUiView,
 } from "openclaw/plugin-sdk/control-ui";
 import { untrack, createSignal, For, onSettled, Show } from "solid-js";
-import { leaseView, planCommand, record, scalar, type Machine } from "../console-shared.js";
+import {
+  leaseView,
+  parseFailedProvider,
+  planCommand,
+  record,
+  scalar,
+  type Machine,
+} from "../console-shared.js";
 import { activityForSession, type ToolActivity } from "./auto-panel.js";
 import {
   boundTarget,
   collection,
+  collectionPayload,
   dispatchProfile,
+  listAvailableLeases,
   loadMachines,
   mergeMachines,
   submitSession,
@@ -76,6 +85,21 @@ function Console(props: {
   const [mode, setMode] = createSignal("off");
   const [version, setVersion] = createSignal("");
   const [pinned, setPinned] = createSignal(host.ui.isNavigationPinned("fleet"));
+  const [selectedProvider, setSelectedProvider] = createSignal("");
+  const [providers, setProviders] = createSignal<string[]>([]);
+  const mergeKnownProviders = (next: readonly (string | undefined)[]) => {
+    setProviders((previous) => {
+      const merged = [...previous];
+      const seen = new Set(merged);
+      for (const item of next) {
+        if (item && !seen.has(item)) {
+          seen.add(item);
+          merged.push(item);
+        }
+      }
+      return merged;
+    });
+  };
   let currentTab = firstTab;
   let root: HTMLDivElement | undefined;
   let resultNode: HTMLDivElement | undefined;
@@ -108,7 +132,7 @@ function Console(props: {
     view().inventory.profiles.length > 0;
 
   async function discover() {
-    if (!host.connection.canAdmin || !target.sessionKey) {
+    if ((!host.connection.canAdmin && !host.connection.canWrite) || !target.sessionKey) {
       return;
     }
     try {
@@ -118,6 +142,9 @@ function Console(props: {
       }
       ui.mode = info.mode;
       ui.provider = typeof info.provider === "string" ? info.provider : undefined;
+      if (ui.provider) {
+        mergeKnownProviders([ui.provider]);
+      }
       setMode(info.mode);
       if (!widget) {
         const reply = await cli({ action: "version" });
@@ -165,11 +192,66 @@ function Console(props: {
         let machines: Machine[] = inventory.machines;
         let note = "";
         if (current() && id === generation && ui.mode !== "off") {
+          const chosen = selectedProvider();
+          const scopedUi = { ...ui, current: () => current() && id === generation };
           try {
-            const leases = (await collection(ui, { action: "list" }, "leases")).map(leaseView);
-            machines = mergeMachines(inventory.machines, leases);
+            let rows: Params[];
+            let listedProviders: string[] | undefined;
+            if (chosen === "__all__") {
+              const all = await listAvailableLeases(scopedUi, { signal });
+              if (!all) {
+                throw new Error("No available Crabbox providers returned leases.");
+              }
+              rows = all.rows;
+              listedProviders = all.providers;
+            } else {
+              const payload = await collectionPayload(
+                scopedUi,
+                { action: "list", ...(chosen ? { provider: chosen } : {}) },
+                "leases",
+              );
+              rows = payload.rows;
+              listedProviders = payload.providers;
+            }
+            if (current() && id === generation) {
+              const leases = rows.map(leaseView);
+              machines = mergeMachines(inventory.machines, leases);
+              mergeKnownProviders([
+                ...(listedProviders ?? []),
+                ...leases.map((lease) => lease.provider),
+                ...(chosen && chosen !== "__all__" ? [chosen] : []),
+              ]);
+            }
           } catch (e) {
-            note = errorText(e);
+            if (
+              !chosen &&
+              !ui.provider &&
+              ui.mode !== "guarded" &&
+              current() &&
+              id === generation
+            ) {
+              let fallback: { rows: Params[]; providers: string[] } | undefined;
+              try {
+                fallback = await listAvailableLeases(scopedUi, {
+                  exclude: [parseFailedProvider(errorText(e))],
+                  signal,
+                });
+              } catch {
+                fallback = undefined;
+              }
+              if (fallback && current() && id === generation) {
+                const leases = fallback.rows.map(leaseView);
+                machines = mergeMachines(inventory.machines, leases);
+                mergeKnownProviders([
+                  ...fallback.providers,
+                  ...leases.map((lease) => lease.provider),
+                ]);
+              } else {
+                note = errorText(e);
+              }
+            } else {
+              note = errorText(e);
+            }
           }
         }
         data = { machines, inventory, note, rows: [], updated: Date.now() };
@@ -324,7 +406,7 @@ function Console(props: {
         root?.querySelector('input:focus,select:focus,[aria-expanded="true"]') ||
         Array.from(
           root?.querySelectorAll<HTMLInputElement | HTMLSelectElement>("input,select") ?? [],
-        ).some((field) => field.value)
+        ).some((field) => field.getAttribute("aria-label") !== "Provider" && field.value)
       ) {
         return;
       }
@@ -341,6 +423,38 @@ function Console(props: {
     if (!fetching) {
       void load();
     }
+  };
+  const providerLabel = () => {
+    const chosen = selectedProvider();
+    if (chosen === "__all__") {
+      return "All available";
+    }
+    if (chosen) {
+      return chosen;
+    }
+    if (ui.provider) {
+      return ui.provider;
+    }
+    const list = providers();
+    if (list.length === 1) {
+      return list[0];
+    }
+    if (list.length > 1) {
+      return list[0] + " +" + (list.length - 1);
+    }
+    return "CLI default";
+  };
+  const modeLabel = () =>
+    mode() === "session"
+      ? "Session"
+      : mode() === "review"
+        ? "Approval required"
+        : mode() === "guarded"
+          ? "Guarded"
+          : "Read only";
+  const selectProvider = (next: string) => {
+    setSelectedProvider(next);
+    void load("fleet");
   };
   const output = () => result();
   const status = () =>
@@ -371,15 +485,7 @@ function Console(props: {
                   </Show>
                 </div>
                 <div class="cb-row cb-meta">
-                  {direct()
-                    ? (ui.provider ?? "CLI default") +
-                      " · " +
-                      (mode() === "review"
-                        ? "Approval required"
-                        : mode() === "guarded"
-                          ? "Guarded"
-                          : "Read only")
-                    : "Session workers"}
+                  {direct() ? providerLabel() + " · " + modeLabel() : "Session workers"}
                 </div>
               </div>
             </div>
@@ -508,6 +614,9 @@ function Console(props: {
                         dispatch={launchProfile}
                         pending={pending()}
                         session={session}
+                        providers={providers()}
+                        selectedProvider={selectedProvider()}
+                        onProvider={selectProvider}
                       />
                     </Show>
                     <Show when={tab() === "commands"}>

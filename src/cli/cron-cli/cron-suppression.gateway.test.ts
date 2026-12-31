@@ -142,6 +142,7 @@ describe("cron CLI delivery suppression readback", () => {
             deps: {},
             job,
             agentId: "main",
+            workspaceDir: "/tmp/openclaw-cron-test-workspace",
             agentSessionKey: sessionKey,
             runSessionKey: sessionKey,
             sessionId,

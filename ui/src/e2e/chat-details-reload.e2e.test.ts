@@ -298,6 +298,11 @@ suite.define(() => {
             Reflect.set(window, "progressReloadFrames", frames);
             requestAnimationFrame(sample);
           });
+          if (delayedEnvironment) {
+            await page.addInitScript(() => {
+              Object.defineProperty(window, "navigation", { value: undefined });
+            });
+          }
           const [environmentModule, compositionModule] = delayedEnvironment
             ? await Promise.all(
                 [

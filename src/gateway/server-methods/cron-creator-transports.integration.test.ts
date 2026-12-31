@@ -1,15 +1,23 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
+import { createDeferred, withinTest, withTestTimeout } from "../../../test/helpers/promise.js";
 import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-  withTestTimeout,
-} from "../../../test/helpers/promise.js";
-import { getAdmittedRunDelegatedAuthority } from "../../agents/admitted-run-context.js";
+  createAdmittedRunOperatorAuthority,
+  getAdmittedRunDelegatedAuthority,
+} from "../../agents/admitted-run-context.js";
 import { persistAuthProfileBatch } from "../../agents/auth-profiles/upsert-with-lock.js";
-import { bindCronRequesterGrant } from "../../agents/cron-creator-authority-context.js";
+import {
+  bindCronRequesterGrant,
+  createCronCreatorAuthorityCapability,
+  runWithCronCreatorAuthorityCapability,
+} from "../../agents/cron-creator-authority-context.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
+import {
+  bindQueuedPersonalCronEditor,
+  createReplyCronAuthorityFactory,
+} from "../../auto-reply/reply/get-reply-run.cron-requester.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import {
   loadSessionEntry,
@@ -22,14 +30,17 @@ import {
   withPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
 import { extractFirstTextBlock } from "../../shared/chat-message-content.js";
+import { linkUserChannelIdentity } from "../../state/user-channel-identities.js";
+import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { linkOpenClawIdUserProfile } from "../../state/user-profile-openclaw-id.worker.js";
 import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
-import { ensureProfileForEmail } from "../../state/user-profiles.js";
+import { ensureGatewayOwnerProfile, ensureProfileForEmail } from "../../state/user-profiles.js";
 import {
   mintAgentRuntimeIdentityToken,
   verifyAgentRuntimeIdentityToken,
 } from "../agent-runtime-identity-token.js";
 import { captureGatewayAuthPolicy } from "../auth-policy.js";
+import { prepareChannelOperatorAuthority } from "../channel-operator-authority.js";
 import {
   captureGatewayDeviceRevocation,
   invalidateGatewayDeviceRevocation,
@@ -45,8 +56,15 @@ import {
   setOpenClawIdTunnelPrincipalLookup,
   type OpenClawIdTunnelPrincipal,
 } from "../openclaw-id/tunnel-principal.js";
-import { decideTurnGrant } from "../operator-admission.js";
-import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
+import {
+  admitScheduledRequesterGrant,
+  decideChannelOwnerPrincipal,
+  decideTurnGrant,
+} from "../operator-admission.js";
+import {
+  captureChannelOperatorRunAuthority,
+  prepareGatewayOperatorRunAuthority,
+} from "../operator-run-authority.js";
 import { hasGatewayAdminScope } from "../operator-scopes.js";
 import { dispatchGatewayRequestInProcess } from "../server-in-process-dispatch.js";
 import { createOperatorClient } from "../server-plugin-in-process-dispatch.test-support.js";
@@ -101,7 +119,7 @@ function boundTo(contextFixture: ReturnType<typeof createCronFixture>, run: Requ
 }
 
 function heldCron(testConfig: OpenClawConfig) {
-  const entered = createDeferred();
+  const entered = createTestCheckpoint();
   const release = createDeferred();
   let hold = false;
   const cron = createCronFixture(async () => {
@@ -126,11 +144,7 @@ function heldCron(testConfig: OpenClawConfig) {
       const rejected = expect(pending).rejects.toThrow(pattern);
       void rejected.catch(() => undefined);
       try {
-        const gate = awaitGateBeforeSettlement(
-          entered.promise,
-          pending,
-          "Mutation settled before Cron validation",
-        );
+        const gate = entered.waitBefore(pending, "Mutation settled before Cron validation");
         await (signal
           ? withinTest(gate, signal)
           : withTestTimeout(gate, 10_000, "Cron validation not reached"));
@@ -347,8 +361,8 @@ it("edits the requester’s personal automations from any conversation without b
     saved.find((j) => j.id === original.id),
     "updated watch",
   );
-  expect(original.operatorSource?.source.snapshot.profileId).toBe(alice);
-  expect(updated.operatorSource?.source.snapshot.profileId).toBe(alice);
+  expect(original.ownerProfileId).toBe(alice);
+  expect(updated.scopeLimit).toEqual(["operator.write"]);
   await turn(bob, byBob, async (tools) => {
     await expect(
       tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "get", jobId: original.id }),
@@ -374,6 +388,177 @@ it("edits the requester’s personal automations from any conversation without b
     ownerProfileId: alice,
     owner: original.owner,
   });
+  const ask = (profileId: string, request: object, scopes?: string[]) =>
+    turn(
+      profileId,
+      byAlice,
+      async (tools) => {
+        await tools.invoke(AUTOMATIONS_TOOL_NAME, { jobId: original.id, ...request });
+      },
+      "embedded",
+      false,
+      { scopes },
+    );
+  const stored = async () =>
+    expectDefined(
+      (await fixture.read()).find((job) => job.id === original.id),
+      "Alice watch",
+    );
+  const before = await stored();
+  for (const request of [
+    { action: "update", job: { enabled: false } },
+    { action: "update", job: { name: "Bob's label" } },
+    { action: "update", job: { payload: { kind: "agentTurn", message: "Bob's instructions" } } },
+    { action: "remove" },
+  ]) {
+    await expect(ask(bob, request), JSON.stringify(request)).rejects.toThrow(
+      "Only this automation’s owner or an administrator can change it.",
+    );
+  }
+  expect(await stored()).toEqual(before);
+  const declared = {
+    declarationKey: "alice-declared",
+    enabled: false,
+    payload: { ...timedPayload, toolsAllow: [] },
+  };
+  await turn(alice, byAlice, async (tools) => {
+    await addJob(tools, "Alice declared", declared);
+    await addJob(tools, "Alice page declaration", { ...declared, declarationKey: "alice-page" });
+  });
+  const aliceDeclared = expectDefined(
+    (await fixture.read()).find((job) => job.name === "Alice declared"),
+    "Alice declared",
+  );
+  const alicePageDeclared = expectDefined(
+    (await fixture.read()).find((job) => job.name === "Alice page declaration"),
+    "Alice page declaration",
+  );
+  const admin = ["operator.admin", "operator.write"];
+  for (const scopes of [undefined, admin]) {
+    await turn(
+      bob,
+      byAlice,
+      async (tools) => {
+        await addJob(tools, "Bob's declaration", {
+          ...declared,
+          payload: { ...timedPayload, message: "Bob's instructions", toolsAllow: [] },
+        });
+      },
+      "embedded",
+      false,
+      { scopes },
+    );
+    expect((await fixture.read()).find((job) => job.id === aliceDeclared.id)).toEqual(
+      aliceDeclared,
+    );
+  }
+  for (const job of [
+    { enabled: true },
+    { name: "Admin's label" },
+    { name: original.name },
+    { schedule: { kind: "every", everyMs: 120_000 } },
+    { enabled: false },
+  ]) {
+    await ask(bob, { action: "update", job }, admin);
+    const kept = await stored();
+    expect(kept, JSON.stringify(job)).toMatchObject({
+      ownerProfileId: alice,
+      scopeLimit: ["operator.write"],
+      name: before.name,
+    });
+    if ("name" in job) {
+      expect(kept.displayName).toBe(job.name === original.name ? undefined : job.name);
+    }
+  }
+  using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+  const pageAdmin = createOperatorClient({ profileId: bob, scopes: ["operator.admin"] });
+  pageAdmin.internal = { authenticatedOperator: true, authenticatedControlUi: true };
+  await expect(
+    dispatchGatewayRequestInProcess(
+      "cron.add",
+      {
+        name: "Admin's page declaration",
+        declarationKey: "alice-page",
+        agentId: alicePageDeclared.agentId,
+        sessionKey: alicePageDeclared.sessionKey,
+        owner: alicePageDeclared.owner,
+        schedule: { kind: "every", everyMs: 60_000 },
+        sessionTarget: alicePageDeclared.sessionTarget,
+        payload: { ...timedPayload, message: "Admin's page instructions" },
+        delivery: { mode: "none" },
+      },
+      { client: pageAdmin, context: fixture.context },
+    ),
+  ).rejects.toThrow("take ownership of it on the Automations page");
+  expect((await fixture.read()).filter((job) => job.declarationKey === "alice-page")).toEqual([
+    alicePageDeclared,
+  ]);
+  await expect(
+    dispatchGatewayRequestInProcess(
+      "cron.add",
+      {
+        name: "Admin's shared-key declaration",
+        declarationKey: declared.declarationKey,
+        agentId: aliceDeclared.agentId,
+        sessionKey: aliceDeclared.sessionKey,
+        owner: aliceDeclared.owner,
+        schedule: { kind: "every", everyMs: 60_000 },
+        sessionTarget: aliceDeclared.sessionTarget,
+        payload: { ...timedPayload, message: "Admin's page instructions" },
+        delivery: { mode: "none" },
+      },
+      { client: pageAdmin, context: fixture.context },
+    ),
+  ).rejects.toThrow("cron declarationKey is ambiguous within caller scope");
+  await dispatchGatewayRequestInProcess(
+    "cron.update",
+    { id: original.id, patch: { schedule: { kind: "every", everyMs: 180_000 } } },
+    { client: pageAdmin, context: fixture.context },
+  );
+  const rescheduled = await stored();
+  expect(rescheduled).toMatchObject({ ownerProfileId: alice, scopeLimit: ["operator.write"] });
+  for (const job of [
+    { payload: { kind: "agentTurn", message: "Admin's words" } },
+    { state: { triggerState: { seen: "Admin's value" } } },
+  ]) {
+    await expect(ask(bob, { action: "update", job }, admin), JSON.stringify(job)).rejects.toThrow(
+      "take ownership of it on the Automations page",
+    );
+  }
+  expect(await stored()).toMatchObject({
+    ownerProfileId: alice,
+    payload: before.payload,
+    schedule: { everyMs: 180_000 },
+    enabled: false,
+  });
+  expect((await stored()).displayName).toBeUndefined();
+  const ownerPage = createOperatorClient({ profileId: alice, scopes: ["operator.write"] });
+  ownerPage.internal = { authenticatedOperator: true, authenticatedControlUi: true };
+  const ownerEdit = (id: string, patch: object) =>
+    dispatchGatewayRequestInProcess(
+      "cron.update",
+      { id, patch },
+      { client: ownerPage, context: fixture.context },
+    );
+  await ownerEdit(original.id, { schedule: { kind: "every", everyMs: 240_000 } });
+  const ownerRescheduled = await stored();
+  expect(ownerRescheduled.schedule).toMatchObject({ everyMs: 240_000 });
+  expect(before.accessSource).toBeDefined();
+  expect(ownerRescheduled.accessSource).toEqual(before.accessSource);
+  const secondWatch = async () =>
+    expectDefined(
+      (await fixture.read()).find((job) => job.name === "Second watch"),
+      "Second watch",
+    );
+  const secondJob = await secondWatch();
+  expect(secondJob).toMatchObject({ ownerProfileId: alice, accessSource: { kind: "gateway" } });
+  expect(secondJob.accessSource?.unsigned).toBeUndefined();
+  await ownerEdit(secondJob.id, {
+    payload: { kind: "agentTurn", message: "Alice's new instructions" },
+  });
+  const rewritten = await secondWatch();
+  expect(rewritten.payload).toMatchObject({ message: "Alice's new instructions" });
+  expect(rewritten.accessSource?.unsigned).toBe(true);
   await ensureMcpLoopbackServer();
   try {
     await turn(
@@ -423,9 +608,7 @@ it("edits the requester’s personal automations from any conversation without b
     owner: original.owner,
     sourceConversation: original.sourceConversation,
   });
-  expect(privateEdit?.operatorSource?.source).toEqual(
-    cliJobs.find((j) => j.id === original.id)?.operatorSource?.source,
-  );
+  expect(privateEdit?.ownerProfileId).toBe(alice);
   const runHistory = sessionRow(
     { sessionKey: "agent:garden:cron:watch:run:history", sessionId: "history" },
     bob,
@@ -560,7 +743,7 @@ it("edits the requester’s personal automations from any conversation without b
     enabled: true,
     ownerProfileId: alice,
     owner: { agentId: "main", sessionKey: `agent:main:cron:${uiJob.id}` },
-    operatorSource: { source: { kind: "gateway", snapshot: { profileId: alice } } },
+    scopeLimit: ["operator.write"],
     scheduledToolPolicy: { mode: "account", ownerSessionKey: `agent:main:cron:${uiJob.id}` },
     payload: { message: "Edited dashboard watch" },
   });
@@ -628,38 +811,18 @@ it("edits the requester’s personal automations from any conversation without b
     "reauthorized watch",
   );
   expect(active.enabled).toBe(true);
-  expect(active.ownerTransferPending).toBeUndefined();
-  expect(active.operatorSource?.source.snapshot.profileId).toBe(bob);
-  await turn(alice, byAlice, async (tools) => {
-    await tools.invoke(AUTOMATIONS_TOOL_NAME, {
-      action: "update",
-      jobId: original.id,
-      job: { schedule: { kind: "every", everyMs: 7200000 } },
-    });
-  });
-  const rescheduled = expectDefined(
-    (await fixture.read()).find((j) => j.id === original.id),
-    "rescheduled watch",
-  );
-  expect(rescheduled).toMatchObject({
-    enabled: true,
-    schedule: { everyMs: 7200000 },
-    ownerProfileId: bob,
-  });
-  expect(rescheduled.operatorSource?.source).toEqual(active.operatorSource?.source);
-  await turn(alice, byBob, async (tools) => {
-    await tools.invoke(AUTOMATIONS_TOOL_NAME, {
-      action: "update",
-      jobId: original.id,
-      job: { payload: { kind: "agentTurn", message: "Creator edited after transfer" } },
-    });
-  });
-  expect((await fixture.read()).find((j) => j.id === original.id)).toMatchObject({
-    enabled: false,
-    ownerProfileId: bob,
-    ownerTransferPending: true,
-    payload: { message: "Creator edited after transfer" },
-  });
+  expect(active.ownerProfileId).toBe(bob);
+  for (const [session, job] of [
+    [byAlice, { schedule: { kind: "every", everyMs: 7200000 } }],
+    [byBob, { payload: { kind: "agentTurn", message: "Creator edited after transfer" } }],
+  ] as const) {
+    await expect(
+      turn(alice, session, async (tools) => {
+        await tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "update", jobId: original.id, job });
+      }),
+    ).rejects.toThrow("Only this automation’s owner or an administrator can change it.");
+  }
+  expect((await fixture.read()).find((j) => j.id === original.id)).toEqual(active);
 });
 
 it.each([
@@ -759,7 +922,7 @@ it.each([
               } else {
                 expect(jobs[0]?.payload).not.toHaveProperty("toolsAllowIsDefault");
               }
-              expect(jobs[0]?.operatorSource?.source.snapshot.scopes).toEqual([scope]);
+              expect(jobs[0]?.scopeLimit).toEqual([scope]);
               if (!ocid) {
                 await addJob(tools, "Converted reminder", {
                   sessionTarget: "main",
@@ -779,12 +942,7 @@ it.each([
                   "converted reminder",
                 );
                 expect(converted.sourceConversation?.sessionKey).toBe(SESSION);
-                expect(converted.operatorSource?.source.snapshot.scopes).toEqual([scope]);
-              }
-              if (ocid) {
-                expect(jobs[0]?.operatorSource?.source.snapshot.openclawIdPrincipal).toEqual(
-                  principal,
-                );
+                expect(converted.scopeLimit).toEqual([scope]);
               }
             }),
             original.authority,
@@ -1156,3 +1314,448 @@ it.each(["admin", "caller", "non-admin"] as const)(
     }
   },
 );
+
+it("lets the owner edit from a chat what was last saved through the Gateway", async () => {
+  const owner = ensureProfileForEmail("automation-owner@example.test").id;
+  const client = createOperatorClient({ profileId: owner, scopes: ["operator.admin"] });
+  client.internal = { authenticatedOperator: true };
+  client.authPolicy = captureGatewayAuthPolicy(config, { role: "operator", authMethod: "token" });
+  const signedIn = expectDefined(
+    await prepareGatewayOperatorRunAuthority({
+      client,
+      context: fixture.context,
+      sourceAuthority: null,
+    }),
+    "Gateway sign-in",
+  );
+  const job = await cronService.add({
+    name: "Daily report",
+    enabled: true,
+    agentId: "main",
+    schedule: { kind: "every", everyMs: 60_000 },
+    sessionTarget: "isolated",
+    wakeMode: "now",
+    payload: { kind: "agentTurn", message: "Original prompt", toolsAllow: [] },
+    owner: { agentId: "main", sessionKey: "agent:main:telegram:group:1", accountId: "default" },
+    delivery: { mode: "none" },
+  });
+  await cronService.update(
+    job.id,
+    { description: "Saved through the Gateway" },
+    { saver: { profileId: owner } },
+  );
+  const runId = "chat-owner-edit";
+  const chatAuthority = createAdmittedRunOperatorAuthority({
+    ...signedIn.authority,
+    recoverySnapshot: undefined,
+  });
+  const creatorAdmission = resolveGatewayChatCronCreatorAuthorityAdmission({
+    runId,
+    resolvedSessionKey: SESSION,
+    client,
+    grant: chatAuthority.grant,
+    operatorAuthority: chatAuthority,
+    hasExplicitOrigin: false,
+    hasRestoredCronContinuation: false,
+    isIncognito: false,
+    isSystemGenerated: false,
+    turnKind: "main",
+    isDirectExternalUser: true,
+  });
+  try {
+    await inRun(
+      runId,
+      creatorAdmission,
+      boundTo(fixture, async (_identity, admitted, creator) => {
+        const tools = await createCreatorTransportTools({
+          transport: "embedded",
+          config,
+          admitted,
+          creator,
+          senderIsOwner: false,
+        });
+        await tools.invoke(AUTOMATIONS_TOOL_NAME, {
+          action: "update",
+          jobId: job.id,
+          job: { payload: { kind: "agentTurn", message: "Edited from the chat" } },
+        });
+      }),
+      chatAuthority,
+    );
+  } finally {
+    fixture.release.resolve();
+    signedIn.release();
+  }
+  expect(await fixture.read()).toMatchObject([
+    { id: job.id, enabled: true, payload: { message: "Edited from the chat" } },
+  ]);
+});
+
+it.each([
+  ["a person without admin", ["operator.read", "operator.write"]],
+  ["the owner", ["operator.admin"]],
+] as const)("keeps the access of %s in automations saved from Telegram", async (_name, scopes) => {
+  const limited = !(scopes as readonly string[]).includes("operator.admin");
+  const email = "telegram-person@example.test";
+  config = { ...config, gateway: { auth: { identityScopes: { [email]: [...scopes] } } } };
+  setRuntimeConfigSnapshot(config);
+  fixture = heldCron(config);
+  const profileId = ensureProfileForEmail(email).id;
+  const sender = { channelId: "telegram", accountId: "default", senderId: "77" };
+  linkUserChannelIdentity(profileId, sender);
+  onTestFinished((await prepareUserProfileCatalog()).release);
+  const link = await prepareChannelOperatorAuthority(config, sender);
+  if (link.state !== "linked") {
+    throw new Error("Expected a linked Telegram person");
+  }
+  const authority = captureChannelOperatorRunAuthority({
+    ...link.operatorProfile,
+    recoveryReference: link.recoveryReference,
+    getRuntimeConfig: () => config,
+  });
+  const turn = async (
+    runId: string,
+    capability: ReturnType<NonNullable<ReturnType<typeof createReplyCronAuthorityFactory>>>,
+    work: (tools: CreatorTransportTools) => Promise<unknown>,
+  ) =>
+    inRun(
+      runId,
+      undefined,
+      boundTo(fixture, async (_identity, admitted) => {
+        const creator = expectDefined(capability, "Telegram automation access");
+        await runWithCronCreatorAuthorityCapability(creator, async () => {
+          await work(
+            await createCreatorTransportTools({
+              transport: "embedded",
+              config,
+              admitted,
+              creator,
+              senderIsOwner: false,
+              turnSourceChannel: "telegram",
+            }),
+          );
+        });
+      }),
+      authority,
+      { sessionKey: SESSION, operatorProfileId: profileId },
+    );
+  const direct = createReplyCronAuthorityFactory(
+    {},
+    {
+      channel: "telegram",
+      accountId: "default",
+      senderId: "77",
+      personalProfileId: profileId,
+      creationSession: {
+        createdActor: { type: "human", source: "profile", id: profileId },
+      },
+    },
+  );
+  await turn("telegram-create", direct?.("telegram-create"), (tools) =>
+    addJob(tools, "Garden check", { enabled: false, sessionTarget: "isolated" }),
+  );
+  const saved = async () => expectDefined((await fixture.read())[0], "saved automation");
+  const expectAccess = async () => {
+    const job = await saved();
+    expect(job.ownerProfileId).toBe(profileId);
+    expect(job.scopeLimit).toEqual(limited ? scopes : undefined);
+    const run = await admitScheduledRequesterGrant(config, "main", {
+      kind: "profile",
+      profileId,
+      scopeLimit: job.scopeLimit,
+    });
+    expect(run?.grant.owner).toBe(!limited);
+  };
+  await expectAccess();
+  const edit = (message: string) => async (tools: CreatorTransportTools) =>
+    tools.invoke(AUTOMATIONS_TOOL_NAME, {
+      action: "update",
+      jobId: (await saved()).id,
+      job: { payload: { kind: "agentTurn", message } },
+    });
+  await turn("telegram-edit", direct?.("telegram-edit"), edit("Edited directly"));
+  expect((await saved()).payload).toMatchObject({ message: "Edited directly" });
+  await expectAccess();
+  await turn(
+    "telegram-queued",
+    bindQueuedPersonalCronEditor(profileId)?.("telegram-queued", authority),
+    edit("Edited from the queue"),
+  );
+  expect((await saved()).payload).toMatchObject({ message: "Edited from the queue" });
+  await expectAccess();
+});
+
+async function openChatOwner(linkedProfileId?: string) {
+  const sender = { channelId: "telegram", accountId: "default", senderId: "123" };
+  if (linkedProfileId) {
+    linkUserChannelIdentity(linkedProfileId, sender);
+  }
+  onTestFinished((await prepareUserProfileCatalog()).release);
+  config = { ...config, commands: { ownerAllowFrom: ["telegram:123"] } };
+  setRuntimeConfigSnapshot(config);
+  fixture = heldCron(config);
+  const authority = captureChannelOperatorRunAuthority({
+    ...expectDefined(decideChannelOwnerPrincipal(config, sender), "chat owner"),
+    getRuntimeConfig: () => config,
+  });
+  return (runId: string, work: (tools: CreatorTransportTools) => Promise<unknown>) =>
+    inRun(
+      runId,
+      undefined,
+      boundTo(fixture, async (_identity, admitted) => {
+        const creator = expectDefined(
+          createCronCreatorAuthorityCapability(
+            runId,
+            { kind: "external", channel: "telegram" },
+            { source: "channel-owner" },
+            undefined,
+            { version: 1, channel: "telegram", accountId: "default", senderId: "123" },
+          ),
+          "chat owner's automation access",
+        );
+        await runWithCronCreatorAuthorityCapability(creator, async () => {
+          await work(
+            await createCreatorTransportTools({
+              transport: "embedded",
+              config,
+              admitted,
+              creator,
+              senderIsOwner: true,
+              turnSourceChannel: "telegram",
+            }),
+          );
+        });
+      }),
+      authority,
+    );
+}
+
+it("saves and edits a linked chat owner's automations as that person", async () => {
+  const profileId = ensureProfileForEmail("linked-chat-owner@example.test").id;
+  const turn = await openChatOwner(profileId);
+  await turn("linked-owner-create", (tools) =>
+    addJob(tools, "Garden check", { enabled: false, sessionTarget: "isolated" }),
+  );
+  const created = expectDefined((await fixture.read())[0], "saved automation");
+  expect(created.ownerProfileId).toBe(profileId);
+  expect(created.scopeLimit).toBeUndefined();
+  await turn("linked-owner-edit", (tools) =>
+    tools.invoke(AUTOMATIONS_TOOL_NAME, {
+      action: "update",
+      jobId: created.id,
+      job: { payload: { kind: "agentTurn", message: "Edited from Telegram" } },
+    }),
+  );
+  const edited = expectDefined((await fixture.read())[0], "edited automation");
+  expect(edited).toMatchObject({
+    ownerProfileId: profileId,
+    payload: { message: "Edited from Telegram" },
+  });
+  expect(edited.scopeLimit).toBeUndefined();
+  await turn("linked-owner-command", (tools) =>
+    tools.invoke(AUTOMATIONS_TOOL_NAME, {
+      action: "update",
+      jobId: created.id,
+      job: { payload: { kind: "command", argv: ["true"] } },
+    }),
+  );
+  const command = expectDefined((await fixture.read())[0], "command automation");
+  expect(command).toMatchObject({ ownerProfileId: profileId, payload: { kind: "command" } });
+  expect(command.toolsAllowProvenance?.channelRequester).toBeUndefined();
+});
+
+it("records who saved a chat owner's command", async () => {
+  ensureGatewayOwnerProfile("Shared owner");
+  const turn = await openChatOwner();
+  const saved = async (name: string) =>
+    expectDefined(
+      (await fixture.read()).find((job) => job.name === name),
+      name,
+    );
+  const sender = { version: 1, channel: "telegram", accountId: "default", senderId: "123" };
+  await turn("chat-owner-create", async (tools) => {
+    await addJob(tools, "Garden check", { enabled: false, sessionTarget: "isolated" });
+    await addJob(tools, "Stretch", {
+      enabled: false,
+      sessionTarget: "main",
+      payload: { kind: "systemEvent", text: "Stretch" },
+    });
+  });
+  const { id } = await saved("Garden check");
+  await turn("chat-owner-command", (tools) =>
+    tools.invoke(AUTOMATIONS_TOOL_NAME, {
+      action: "update",
+      jobId: id,
+      job: { payload: { kind: "command", argv: ["true"] } },
+    }),
+  );
+  expect(await saved("Garden check")).toMatchObject({
+    ownerProfileId: GATEWAY_OWNER_PROFILE_ID,
+    toolsAllowProvenance: { channelRequester: sender },
+  });
+  expect((await saved("Stretch")).toolsAllowProvenance?.channelRequester).toBeUndefined();
+  await turn("chat-owner-reschedule", (tools) =>
+    tools.invoke(AUTOMATIONS_TOOL_NAME, {
+      action: "update",
+      jobId: id,
+      job: { schedule: { kind: "every", everyMs: 7_200_000 } },
+    }),
+  );
+  expect(await saved("Garden check")).toMatchObject({
+    payload: { kind: "command" },
+    schedule: { everyMs: 7_200_000 },
+    toolsAllowProvenance: { channelRequester: sender },
+  });
+});
+
+it.each(["no person", "another person"])(
+  "keeps the access of the owner's automation when the run has %s",
+  async (kind) => {
+    const other =
+      kind === "another person"
+        ? await prepareGatewayOperatorRunAuthority({
+            client: createOperatorClient({
+              profileId: ensureProfileForEmail("automation-owner@example.test").id,
+              scopes: ["operator.admin"],
+            }),
+            context: fixture.context,
+            sourceAuthority: null,
+          })
+        : undefined;
+    onTestFinished(() => other?.release());
+    const profileId = ensureProfileForEmail("telegram-person@example.test").id;
+    const store = (name: string, saver: { profileId: string; scopeLimit?: string[] }) =>
+      fixture.context.cron.add(
+        {
+          name,
+          enabled: false,
+          agentId: "main",
+          schedule: { kind: "every", everyMs: 60_000 },
+          sessionTarget: "isolated",
+          wakeMode: "now",
+          payload: { kind: "agentTurn", message: "Original" },
+          delivery: { mode: "none" },
+          owner: { agentId: "main", sessionKey: SESSION, accountId: "default" },
+        },
+        { saver },
+      );
+    const stored = await store("Stored check", { profileId });
+    const limited = await store("Limited check", { profileId, scopeLimit: ["operator.write"] });
+    const foreign = await store("Foreign check", {
+      profileId: ensureProfileForEmail("automation-owner@example.test").id,
+    });
+    const creator = expectDefined(
+      createReplyCronAuthorityFactory(
+        {},
+        {
+          channel: "telegram",
+          accountId: "default",
+          senderId: "77",
+          personalProfileId: profileId,
+          creationSession: { createdActor: { type: "human", source: "profile", id: profileId } },
+        },
+      )?.("telegram-save"),
+      "Telegram automation access",
+    );
+    await inRun(
+      "telegram-save",
+      undefined,
+      boundTo(fixture, async (_identity, admitted) => {
+        await runWithCronCreatorAuthorityCapability(creator, async () => {
+          const tools = await createCreatorTransportTools({
+            transport: "embedded",
+            config,
+            admitted,
+            creator,
+            senderIsOwner: false,
+            turnSourceChannel: "telegram",
+          });
+          await addJob(tools, "Garden check", { enabled: false, sessionTarget: "isolated" });
+          const update = (job: Record<string, unknown>, jobId = stored.id) =>
+            tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "update", jobId, job });
+          const changed = { payload: { kind: "agentTurn", message: "Changed" } };
+          await update(changed);
+          await update(changed, limited.id);
+          await expect(update(changed, foreign.id)).rejects.toThrow(
+            "owner or an administrator can change it",
+          );
+          await update({ schedule: { kind: "every", everyMs: 7_200_000 } });
+          await update({ name: "Renamed check" });
+          await update({ enabled: true });
+        });
+      }),
+      other?.authority,
+    );
+    const jobs = Object.fromEntries((await fixture.read()).map((job) => [job.name, job]));
+    expect(jobs["Renamed check"]).toMatchObject({
+      id: stored.id,
+      enabled: true,
+      ownerProfileId: profileId,
+      schedule: { everyMs: 7_200_000 },
+      payload: { message: "Changed" },
+    });
+    expect(jobs["Renamed check"]).not.toHaveProperty("scopeLimit");
+    expect(jobs["Limited check"]).toMatchObject({
+      payload: { message: "Changed" },
+      scopeLimit: ["operator.write"],
+    });
+    expect(jobs["Foreign check"]).toMatchObject({ payload: { message: "Original" } });
+    expect(jobs["Garden check"]).toMatchObject({
+      ownerProfileId: profileId,
+      scopeLimit: ["operator.cron"],
+    });
+  },
+);
+
+it("refuses automations from an unlinked Telegram sender", async () => {
+  config = {
+    ...config,
+    gateway: { auth: { identityScopes: { "someone@example.test": ["operator.write"] } } },
+  };
+  setRuntimeConfigSnapshot(config);
+  const job = await cronService.add({
+    name: "Garden check",
+    enabled: false,
+    agentId: "main",
+    schedule: { kind: "every", everyMs: 60_000 },
+    sessionTarget: "isolated",
+    wakeMode: "now",
+    payload: { kind: "agentTurn", message: "Original", toolsAllow: [] },
+    owner: { agentId: "main", sessionKey: SESSION, accountId: "default" },
+    delivery: { mode: "none" },
+  });
+  const sender = { channelId: "telegram", accountId: "default", senderId: "88" };
+  expect(await prepareChannelOperatorAuthority(config, sender)).toEqual({ state: "unlinked" });
+  expect(
+    createReplyCronAuthorityFactory(
+      {},
+      { channel: "telegram", accountId: "default", senderId: "88" },
+    ),
+  ).toBeUndefined();
+  const before = await fixture.read();
+  await inRun(
+    "telegram-unlinked",
+    undefined,
+    boundTo(fixture, async (_identity, admitted) => {
+      const tools = await createCreatorTransportTools({
+        transport: "embedded",
+        config,
+        admitted,
+        senderIsOwner: false,
+        turnSourceChannel: "telegram",
+      });
+      const refused = { details: { gated: true } };
+      expect(await addJob(tools, "Not allowed", { sessionTarget: "isolated" })).toMatchObject(
+        refused,
+      );
+      expect(
+        await tools.invoke(AUTOMATIONS_TOOL_NAME, {
+          action: "update",
+          jobId: job.id,
+          job: { payload: { kind: "agentTurn", message: "Not allowed" } },
+        }),
+      ).toMatchObject(refused);
+    }),
+  );
+  expect(await fixture.read()).toEqual(before);
+});

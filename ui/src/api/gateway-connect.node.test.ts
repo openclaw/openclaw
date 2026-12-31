@@ -1,13 +1,17 @@
 /** @vitest-environment node */
 import { webcrypto } from "node:crypto";
 import {
-  DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS,
   GATEWAY_CLIENT_CAPS,
   MIN_CLIENT_PROTOCOL_VERSION,
   PROTOCOL_VERSION,
 } from "@openclaw/gateway-client/browser";
 import { describe, expect, it, vi } from "vitest";
 import * as nodes from "../lib/nodes/index.ts";
+import {
+  gatewayErrorFrame,
+  gatewayEventFrame,
+  gatewaySuccessFrame,
+} from "../test-helpers/gateway-frames.test-support.ts";
 import {
   challengeConnect,
   startConnect,
@@ -31,12 +35,9 @@ async function acceptConnect(
   { ws, connectFrame }: Awaited<ReturnType<typeof startConnect>>,
   auth: { role: string; scopes: string[] },
 ) {
-  ws.emitMessage({
-    type: "res",
-    id: connectFrame.id,
-    ok: true,
-    payload: { type: "hello-ok", protocol: PROTOCOL_VERSION, auth },
-  });
+  ws.emitMessage(
+    gatewaySuccessFrame(connectFrame.id, { type: "hello-ok", protocol: PROTOCOL_VERSION, auth }),
+  );
   await vi.advanceTimersByTimeAsync(0);
 }
 
@@ -54,16 +55,13 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
       client = createClient({ onHello });
       const first = await startConnect(client);
       const held = client.request("sessions.list").catch(() => undefined);
-      first.ws.emitMessage({
-        type: "res",
-        id: first.connectFrame.id,
-        ok: true,
-        payload: {
+      first.ws.emitMessage(
+        gatewaySuccessFrame(first.connectFrame.id, {
           type: "hello-ok",
           protocol: PROTOCOL_VERSION,
           features: { methods: ["sessions.list"], events: [], catalogRevision: "a".repeat(43) },
-        },
-      });
+        }),
+      );
       await vi.advanceTimersByTimeAsync(0);
       expect(onHello).toHaveReturnedWith(1);
       expect(first.ws.sent.map((frame) => JSON.parse(frame).method)).toEqual([
@@ -91,6 +89,7 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
   });
 
   it("retries an unusable compact hello without negotiation after the catalog import failed", async () => {
+    // mock-isolation: The catalog import itself must fail before any exports are available.
     vi.doMock("./gateway-hello-feature-catalog.ts", () => {
       throw new Error("catalog chunk unavailable");
     });
@@ -101,11 +100,8 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
       const cap = "hello-feature-catalog-v1";
       expect(first.connectFrame.params.caps).toContain(cap);
       await vi.dynamicImportSettled();
-      first.ws.emitMessage({
-        type: "res",
-        id: first.connectFrame.id,
-        ok: true,
-        payload: {
+      first.ws.emitMessage(
+        gatewaySuccessFrame(first.connectFrame.id, {
           type: "hello-ok",
           protocol: PROTOCOL_VERSION,
           features: {
@@ -114,8 +110,8 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
             catalogRevision: "a".repeat(43),
             catalogUnchanged: true,
           },
-        },
-      });
+        }),
+      );
       await vi.advanceTimersByTimeAsync(0);
       expect(onHello).not.toHaveBeenCalled();
       first.ws.emitClose(4008, "connect failed");
@@ -166,19 +162,16 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
       catalog: NonNullable<GatewayBrowserClient["hello"]>["features"],
       maxPayload: number,
     ) => {
-      connection.ws.emitMessage({
-        type: "res",
-        id: connection.connectFrame.id,
-        ok: true,
-        payload: {
+      connection.ws.emitMessage(
+        gatewaySuccessFrame(connection.connectFrame.id, {
           type: "hello-ok",
           protocol: PROTOCOL_VERSION,
           auth,
           features: catalog,
           snapshot: { authMode: "token" },
           policy: { maxPayload },
-        },
-      });
+        }),
+      );
       await vi.dynamicImportSettled();
       await vi.advanceTimersByTimeAsync(0);
     };
@@ -238,12 +231,56 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
     expect(wsInstances).toHaveLength(5);
   });
 
+  it("finishes a slow Control UI handshake on the original socket", async () => {
+    const onHello = vi.fn();
+    client = createClient({ clientName: "openclaw-control-ui", onHello });
+    client.start();
+    const ws = getLatestWebSocket();
+    await vi.advanceTimersByTimeAsync(62_250);
+    expect(ws.lastClose).toBeNull();
+    ws.emitOpen();
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(ws.lastClose).toBeNull();
+    ws.emitConnectChallenge({ nonce: "slow", ts: Date.now() });
+    await client.connectSent;
+    expect(ws.sent).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(ws.lastClose).toBeNull();
+    ws.emitMessage(
+      gatewaySuccessFrame(JSON.parse(ws.sent[0]!).id, {
+        type: "hello-ok",
+        protocol: PROTOCOL_VERSION,
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onHello).toHaveBeenCalledOnce();
+    expect(wsInstances).toHaveLength(1);
+  });
+
+  it.each([
+    { clientName: "openclaw-control-ui", native: false, deadline: 65_000 },
+    { clientName: "openclaw-ios", native: false, deadline: 30_000 },
+    { clientName: "openclaw-control-ui", native: true, deadline: 30_000 },
+  ] as const)(
+    "bounds the challenge wait for $clientName with native auth $native",
+    async ({ clientName, native, deadline }) => {
+      client = createClient({ clientName, nativeConnectAuth: native ? vi.fn() : undefined });
+      client.start();
+      const ws = getLatestWebSocket();
+      ws.emitOpen();
+      await vi.advanceTimersByTimeAsync(deadline - 1);
+      expect(ws.lastClose).toBeNull();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ws.lastClose?.reason).toBe("connect challenge timeout");
+    },
+  );
+
   it("retries after an error-only opening when native close throws", async () => {
     const onClose = vi.fn();
     const onReconnectScheduled = vi.fn();
     vi.spyOn(Math, "random").mockReturnValue(0);
     vi.spyOn(console, "warn").mockImplementation(() => {});
-    client = createClient({ onClose, onReconnectScheduled });
+    client = createClient({ clientName: "openclaw-control-ui", onClose, onReconnectScheduled });
     client.start();
     const ws = getLatestWebSocket();
     const close = vi.spyOn(ws, "close").mockImplementationOnce(() => {
@@ -254,7 +291,7 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
     }
 
     try {
-      await vi.advanceTimersByTimeAsync(DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS);
+      await vi.advanceTimersByTimeAsync(65_000);
     } finally {
       close.mockRestore();
     }
@@ -314,16 +351,13 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
       createClient({ token: "shared-auth-token" }),
     );
 
-    ws1.emitMessage({
-      type: "res",
-      id: connect.id,
-      ok: false,
-      error: {
+    ws1.emitMessage(
+      gatewayErrorFrame(connect.id, {
         code: "INVALID_REQUEST",
         message: "Versions differ",
         details,
-      },
-    });
+      }),
+    );
     await vi.waitFor(() => expect(ws1.readyState).toBe(3), { interval: 1, timeout: 50 });
     ws1.emitClose(4008, "connect failed");
 
@@ -391,11 +425,8 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
       const { ws, connectFrame } = await startConnect(client);
       const deviceId = connectFrame.params.device?.id;
       expect(deviceId).toBe("waiting-browser");
-      ws.emitMessage({
-        type: "res",
-        id: connectFrame.id,
-        ok: false,
-        error: {
+      ws.emitMessage(
+        gatewayErrorFrame(connectFrame.id, {
           code: "NOT_PAIRED",
           message: "pairing required",
           details: {
@@ -406,8 +437,8 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
             ...(decision !== "expired" ? { tickIntervalMs: 30_000 } : {}),
             pauseReconnect: false,
           },
-        },
-      });
+        }),
+      );
       await vi.advanceTimersByTimeAsync(30_000);
       if (decision !== "expired") {
         ws.emitMessage({ type: "event", event: "tick", payload: { ts: Date.now() } });
@@ -426,11 +457,14 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
       }
 
       const resolve = (requestId: string, resolvedDeviceId = deviceId) =>
-        ws.emitMessage({
-          type: "event",
-          event: "device.pair.resolved",
-          payload: { requestId, deviceId: resolvedDeviceId, decision, ts: Date.now() },
-        });
+        ws.emitMessage(
+          gatewayEventFrame("device.pair.resolved", {
+            requestId,
+            deviceId: resolvedDeviceId,
+            decision,
+            ts: Date.now(),
+          }),
+        );
       resolve("another-request");
       resolve("request-first", "another-device");
       expect(ws.readyState).toBe(1);
@@ -484,8 +518,10 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
       GATEWAY_CLIENT_CAPS.TERMINAL_UPLOAD_PATH_STYLE,
       GATEWAY_CLIENT_CAPS.TOOL_EVENTS,
       GATEWAY_CLIENT_CAPS.COMPACT_TOOL_EVENTS,
+      "google-live-interactions-webrtc",
       GATEWAY_CLIENT_CAPS.CHAT_ONLY_ASSISTANT_TEXT,
       GATEWAY_CLIENT_CAPS.CHAT_QUEUE_STATUS,
+      "chat-history-compact-delta-v1",
       GATEWAY_CLIENT_CAPS.HELLO_HEALTH_ON_DEMAND,
       GATEWAY_CLIENT_CAPS.HEALTH_SUMMARY,
       GATEWAY_CLIENT_CAPS.HELLO_PRESENCE_SELF,
@@ -510,6 +546,7 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
       GATEWAY_CLIENT_CAPS.UI_AGENT_GITHUB_SETTINGS,
       GATEWAY_CLIENT_CAPS.UI_COMMANDS,
       GATEWAY_CLIENT_CAPS.ULTRAFAST,
+      GATEWAY_CLIENT_CAPS.UPDATE_HOST_INSTALL,
       GATEWAY_CLIENT_CAPS.USAGE_REFRESHING,
       GATEWAY_CLIENT_CAPS.HELLO_FEATURE_CATALOG,
     ]);
@@ -580,6 +617,7 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
     });
     const { connectFrame } = await startConnect(client);
     expect(connectFrame.params.caps).toContain(GATEWAY_CLIENT_CAPS.SESSION_SEARCH_MATCH_LINES);
+    expect(connectFrame.params.caps).toContain(GATEWAY_CLIENT_CAPS.UPDATE_HOST_INSTALL);
     expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.COMPACT_TOOL_EVENTS);
     expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.SESSION_ROW_DELTAS);
     expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.SESSION_EVENT_FIELD_REFS);

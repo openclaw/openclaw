@@ -35,6 +35,7 @@ export type DevicesProps = Omit<
   canPairDevice: boolean;
   canManagePairing: boolean;
   canAdmin: boolean;
+  canEditBindings: boolean;
   roleAllowsAdmin?: boolean;
   configForm: Record<string, unknown> | null;
   sshConfig?: RuntimeConfigCapability;
@@ -48,7 +49,7 @@ export type DevicesProps = Omit<
   onDevicePairSetupOpen: () => void;
   onDeviceApprove: (requestId: string) => void;
   onDeviceReject: (requestId: string) => void;
-  onDeviceRotate: (device: { id: string; name: string }, role: string, scopes?: string[]) => void;
+  onDeviceRotate: (device: { id: string; name: string }, role: string) => void;
   onDeviceRevoke: (device: { id: string; name: string }, role: string) => void;
   onDeviceRename: (device: { id: string; name: string; operatorLabel?: string }) => void;
   onNodeApprove: (requestId: string) => void;

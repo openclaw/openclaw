@@ -179,6 +179,11 @@ export type WorkerEnvironmentServiceContract = {
     | undefined;
   machineShapeVersion(): number;
   supportsExecutionMode(profileId: string, mode: WorkerPlacementExecutionMode): boolean;
+  resolveNodeRuntimeTarget?(
+    profileId: string,
+    machineClass?: string,
+    os?: string,
+  ): { platform: string; arch?: string } | undefined;
   sandboxExecTargetError?(
     profileId: string,
     machineClass?: string,
@@ -252,7 +257,10 @@ export type WorkerPlacementDispatchRequest = WorkerSessionPlacementDispatchIdent
 };
 
 export type WorkerPlacementDispatchAdmission = <T>(
-  request: Pick<WorkerPlacementDispatchRequest, "sessionId" | "sessionKey" | "agentId">,
+  request: Pick<WorkerPlacementDispatchRequest, "sessionId" | "sessionKey" | "agentId"> &
+    Partial<Pick<WorkerPlacementDispatchRequest, "profileId" | "deviceId" | "inheritedProfile">> & {
+      target?: WorkerPlacementMoveTarget;
+    },
   run: (signal?: AbortSignal, assertSessionCurrent?: () => void) => Promise<T>,
   authorize?: SessionSourceAssertion,
   signal?: AbortSignal,
@@ -284,6 +292,7 @@ export type WorkerPlacementMoveDestination = Pick<
 
 export type WorkerPlacementReclaimRequest = WorkerSessionPlacementIdentity & {
   recoverToGateway?: SessionsReclaimParams["recoverToGateway"];
+  discardUnsaved?: SessionsReclaimParams["discardUnsaved"];
 };
 
 export type WorkerPlacementMoveRequest = WorkerSessionPlacementIdentity & {
@@ -294,8 +303,11 @@ export type WorkerPlacementMoveRequest = WorkerSessionPlacementIdentity & {
 
 export type { WorkerPlacementAuthorization } from "./placement-authorization.js";
 
+export type WorkerPlacementReclaimSource = WorkerPlacementCancellationTarget &
+  Pick<WorkerSessionPlacementRecord, "executionMode">;
+
 export type WorkerPlacementReclaimSourceCheck = ((
-  predecessor?: WorkerPlacementCancellationTarget,
+  predecessor?: WorkerPlacementReclaimSource,
 ) => void) & {
   assertCurrent?: WorkerPlacementAuthorization;
 };
@@ -329,5 +341,6 @@ export type WorkerPlacementDispatchContract = {
     onCleanupError?: (error: unknown) => void,
     authorize?: () => void,
   ): Promise<WorkerEnvironmentServiceRecord>;
+  cancelEnvironmentSetup?(environmentId: string): void;
   reconcileActive?(environmentId?: string): Promise<void>;
 };

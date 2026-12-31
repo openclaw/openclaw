@@ -83,17 +83,24 @@ expectTypeOf<Parameters<PluginReplayState["appendCustomEntry"]>>().toEqualTypeOf
 expectTypeOf<ReturnType<PluginReplayState["appendCustomEntry"]>>().toEqualTypeOf<void>();
 
 type Patch = Parameters<typeof patchSessionEntry>[0];
+type StoreUpdate = Parameters<typeof updateSessionStoreEntry>[0]["update"];
+type EntryWrite = Partial<Omit<SessionEntry, "$creatorSession">>;
+type PublishedResult = Promise<Partial<SessionEntry> | null> | Partial<SessionEntry> | null;
 expectTypeOf<Patch["update"]>().toEqualTypeOf<
   (
     entry: SessionEntry,
     context: { existingEntry?: SessionEntry },
-  ) => Promise<Partial<SessionEntry> | null> | Partial<SessionEntry> | null
+  ) => Promise<EntryWrite | null> | EntryWrite | null
 >();
+expectTypeOf<
+  (entry: SessionEntry, context: { existingEntry?: SessionEntry }) => PublishedResult
+>().toExtend<Patch["update"]>();
 expectTypeOf<Patch["assertCommitAllowed"]>().toEqualTypeOf<(() => void) | undefined>();
 expectTypeOf<ReturnType<NonNullable<Patch["assertCommitAllowed"]>>>().toEqualTypeOf<void>();
-expectTypeOf<Parameters<typeof updateSessionStoreEntry>[0]["update"]>().toEqualTypeOf<
-  (entry: SessionEntry) => Promise<Partial<SessionEntry> | null> | Partial<SessionEntry> | null
+expectTypeOf<StoreUpdate>().toEqualTypeOf<
+  (entry: SessionEntry) => Promise<EntryWrite | null> | EntryWrite | null
 >();
+expectTypeOf<(entry: SessionEntry) => PublishedResult>().toExtend<StoreUpdate>();
 expectTypeOf<ReturnType<typeof getSessionEntry>>().toEqualTypeOf<SessionEntry | undefined>();
 expectTypeOf<ReturnType<typeof patchSessionEntry>>().toEqualTypeOf<Promise<SessionEntry | null>>();
 expectTypeOf<ReturnType<typeof updateSessionStoreEntry>>().toEqualTypeOf<

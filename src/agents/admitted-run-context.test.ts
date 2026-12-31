@@ -207,6 +207,39 @@ it.each(["replacement", "rotation", "abort", "claim-loss"] as const)(
   },
 );
 
+it.each(["during admission", "at final validation"])(
+  "preserves a source revocation %s",
+  async (stage) => {
+    const failure = new Error("Completed-turn transcript anchor changed");
+    const source = vi.fn<() => void>();
+    const revoke = () => {
+      source.mockImplementation(() => {
+        throw failure;
+      });
+    };
+    const duringAdmission = stage === "during admission";
+    const prepared = prepareRun({
+      assertSourceCurrent: source,
+      onAdmitted: duringAdmission ? revoke : undefined,
+    });
+    if (!duringAdmission) {
+      await prepared.admit("embedded");
+      revoke();
+    }
+    const admission = run.resolvePreparedRunAdmission({
+      runId: facts.runId,
+      runtimeKind: "embedded",
+      preparedRunAdmission: prepared,
+    });
+    await expect(admission).rejects.toMatchObject({
+      message: duringAdmission
+        ? "prepared execution authority closed during admission"
+        : "This agent run is no longer active. Start a new turn to retry.",
+      cause: failure,
+    });
+  },
+);
+
 it("retains the first source failure after revocation without reviving authority", async () => {
   const failure = new Error("Completed-turn transcript anchor changed");
   const source = vi.fn<() => void>();
@@ -227,6 +260,11 @@ it("retains the first source failure after revocation without reviving authority
   expect(run.getAdmittedRunDelegatedAuthority(admitted)).toBeUndefined();
   expect(assertActive).toThrow(expect.objectContaining({ cause: failure }));
   expect(prepared.assertSourceCurrent).toThrow(revoked);
+  expect(prepared.assertCurrent).toThrow(revoked);
+  const enter = vi.fn(async () => "entered");
+  const retired = run.runWithPreparedRunSourceScope({ admittedRunContext: admitted }, enter);
+  await expect(retired).rejects.toMatchObject({ cause: failure });
+  expect(enter).not.toHaveBeenCalled();
 });
 
 it("closes generic authority while keeping a recovery-only lease active", async () => {

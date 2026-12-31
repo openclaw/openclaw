@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { SchemaContract } from "../../../packages/gateway-protocol/src/schema-contract.js";
 import type { SessionParticipant } from "../../../packages/gateway-protocol/src/schema/session-participant.js";
 import type {
@@ -189,10 +190,30 @@ export function inheritSpawnSessionOwner(
 
 export type SessionCreatedVia = NonNullable<SessionRow["createdVia"]>;
 
+export type SessionCreatorSource = {
+  sessionKey: string;
+  sessionId: string;
+  requesterSenderIsOwner: boolean;
+  spawnDepth: number;
+};
+
+export function resolveSessionLimitSource(
+  entry: { $creatorSession?: unknown; spawnedBy?: unknown; spawnDepth?: unknown } | undefined,
+): { sessionKey?: string; spawnDepth: number } {
+  const { sessionKey, spawnDepth: depth } = isRecord(entry?.$creatorSession)
+    ? entry.$creatorSession
+    : { sessionKey: entry?.spawnedBy, spawnDepth: entry?.spawnDepth };
+  return {
+    sessionKey: normalizeOptionalString(sessionKey),
+    spawnDepth: typeof depth === "number" && Number.isInteger(depth) && depth > 0 ? depth : 0,
+  };
+}
+
 export function buildSessionCreationStamp(params: {
   via: SessionCreatedVia;
   surface?: SessionRow["createdSurface"];
   createdIndependently?: true;
+  creatorSession?: SessionCreatorSource;
   actor?: SessionCreatedActor;
   now?: number;
   sandbox?: "required";
@@ -203,6 +224,7 @@ export function buildSessionCreationStamp(params: {
   createdVia: SessionCreatedVia;
   createdSurface?: SessionRow["createdSurface"];
   createdIndependently?: true;
+  $creatorSession?: SessionCreatorSource;
   createdActor?: SessionCreatedActor;
   createdAt: number;
   sandbox?: "required";
@@ -212,6 +234,7 @@ export function buildSessionCreationStamp(params: {
   return {
     createdVia: params.via,
     ...(params.createdIndependently ? { createdIndependently: true as const } : {}),
+    ...(params.creatorSession ? { $creatorSession: { ...params.creatorSession } } : {}),
     ...(params.surface ? { createdSurface: params.surface } : {}),
     ...(params.actor ? { createdActor: params.actor } : {}),
     createdAt: params.now ?? Date.now(),
@@ -264,6 +287,7 @@ export function preserveCreationStamp<
         ...entry,
         createdVia: authoritative.createdVia,
         createdIndependently: authoritative.createdIndependently,
+        $creatorSession: authoritative.$creatorSession,
         createdSurface: authoritative.createdSurface,
         createdActor: authoritative.createdActor,
         createdAt: authoritative.createdAt,

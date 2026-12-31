@@ -36,12 +36,14 @@ async function loadSessionsRoute(
   expect(data).toEqual({
     linkedSessionKey: expectedQuery.search ?? null,
     statusFilter: expectedQuery.archivedFilter,
+    ...(expectedQuery.environmentId ? { deviceFilter: expectedQuery.environmentId } : {}),
   });
   expect(
     buildSessionsListQuery(
       context.agentSelection.state.scopeId,
       {
         statusFilter: data.statusFilter,
+        deviceFilter: data.deviceFilter,
         includeGlobal: true,
         includeUnknown: false,
         limit: "50",
@@ -63,10 +65,15 @@ async function loadSessionsRoute(
 
 it.each([
   ["", "writer", { archivedFilter: "active", agentId: "writer" }],
+  [
+    "?status=archived&device=node%3Astudio",
+    null,
+    { archivedFilter: "archived", environmentId: "node:studio" },
+  ],
   ["?status=archived", null, { archivedFilter: "archived" }],
   ["?status=all", "main", { archivedFilter: "all", agentId: "main" }],
   [
-    "?session=agent%3Aresearch%3Alinked",
+    "?session=agent%3Aresearch%3Alinked&device=gateway",
     "main",
     {
       search: "agent:research:linked",

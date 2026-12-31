@@ -2,12 +2,15 @@ import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { listAgentIds, resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
 import { measureGatewayBootstrapStep } from "../cli/startup-trace.js";
 import type { DoctorStartupMigration } from "../commands/doctor-startup-migrations.js";
 import type { LegacyConfigUpdatePlan } from "../commands/doctor/legacy-config-repair.js";
 import type { AutomaticConfigRepairPlan } from "../commands/doctor/shared/automatic-config-repair.js";
 import { createConfigIO, readConfigSnapshotBeforeEngineSelection } from "../config/io.factory.js";
 import { resolveIsConfigReadOnly, resolveStateDir } from "../config/paths.js";
+import { describeConfigSnapshotInputChange } from "../config/snapshot-inputs.js";
+import type { ConfigFileSnapshot } from "../config/types.js";
 import { shouldWarnOnTouchedVersion } from "../config/version.js";
 import { resolveDatabaseEngineSelection } from "../infra/database-engine/config.js";
 import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
@@ -125,6 +128,7 @@ export async function upgradeStateDirectory(params: {
   deferRecoveryCleanup?: (cleanup: StateUpgradeRecoveryCleanup) => boolean;
   skipCorruptAgentStores?: boolean;
   retainedRecoveryIntegrityCheck?: "quick";
+  configRepairSource?: ConfigFileSnapshot;
 }): Promise<StateUpgradeResult> {
   const { env, log } = params;
   const stateDir = path.resolve(resolveStateDir(env));
@@ -144,6 +148,16 @@ export async function upgradeStateDirectory(params: {
       return { configIO: io, ...(await io.readConfigFileSnapshotForWrite()) };
     },
   );
+  const configChange =
+    params.configRepairSource &&
+    describeConfigSnapshotInputChange(params.configRepairSource, snapshot, {
+      compareResolvedConfig: false,
+    });
+  if (configChange) {
+    throw new Error(
+      `The selected config changed during startup (${configChange}). Retry startup so the new config can be validated.`,
+    );
+  }
   const initialSelection = await resolveDatabaseEngineSelection(snapshot.config, env);
   const inventory = await measureStateUpgradeStep("database-inventory", () =>
     withDatabaseEngineSelection(initialSelection, () =>
@@ -169,6 +183,8 @@ export async function upgradeStateDirectory(params: {
     } catch {}
   }
   const convergenceNeeded = !buildId || convergedBuild !== buildId;
+  const configRepairNeeded =
+    convergenceNeeded || !snapshot.valid || params.configRepairSource !== undefined;
   let heartbeatMigration:
     | {
         config: NonNullable<
@@ -203,7 +219,7 @@ export async function upgradeStateDirectory(params: {
         : undefined;
   }
   let configRepair: AutomaticConfigRepairPlan | null = null;
-  if (convergenceNeeded || !snapshot.valid || heartbeatMigration) {
+  if (configRepairNeeded || heartbeatMigration) {
     try {
       configRepair = await measureStateUpgradeStep("config-plan", async () => {
         const { planAutomaticConfigRepair } =
@@ -219,7 +235,7 @@ export async function upgradeStateDirectory(params: {
   }
   let includeRepair: LegacyConfigUpdatePlan | undefined;
   if (
-    (convergenceNeeded || !snapshot.valid) &&
+    configRepairNeeded &&
     !configRepair &&
     !heartbeatMigration &&
     snapshot.includedPaths?.length
@@ -297,6 +313,15 @@ export async function upgradeStateDirectory(params: {
         includeRepair = undefined;
         configWritePending = false;
         workDeferred = true;
+      } else if (snapshot.exists) {
+        if (configWritePending) {
+          const { captureConfigRootWriteTarget } = await import("../config/io.write-safety.js");
+          captureConfigRootWriteTarget(snapshot.path, fs);
+        }
+        await fs.promises.access(path.dirname(snapshot.path), fs.constants.W_OK);
+        if (includeTarget) {
+          await fs.promises.access(path.dirname(includeTarget), fs.constants.W_OK);
+        }
       }
     } catch (error) {
       warnMigration("config migration", error);
@@ -327,13 +352,20 @@ export async function upgradeStateDirectory(params: {
       if (convergenceNeeded || heartbeatMigration) {
         try {
           dataMigrations = await measureStateUpgradeStep("automation-plan", async () => {
-            const [{ withArtifactPreservingStateReads }, { planDoctorStartupMigrations }] =
-              await Promise.all([
-                import("./artifact-preserving-state-reads.js"),
-                import("../commands/doctor-startup-migrations.js"),
-              ]);
-            return withArtifactPreservingStateReads(() =>
-              planDoctorStartupMigrations({ cfg: config, env }),
+            const [
+              { withArtifactPreservingStateReads },
+              { withSqliteSnapshotReuse },
+              { planDoctorStartupMigrations },
+            ] = await Promise.all([
+              import("./artifact-preserving-state-reads.js"),
+              import("../infra/sqlite-snapshot-reuse.js"),
+              import("../commands/doctor-startup-migrations.js"),
+            ]);
+            // A WAL database on a cross-VM mount is copied to be read; planning shares one copy.
+            return withSqliteSnapshotReuse(() =>
+              withArtifactPreservingStateReads(() =>
+                planDoctorStartupMigrations({ cfg: config, env }),
+              ),
             );
           });
         } catch (error) {
@@ -412,6 +444,21 @@ export async function upgradeStateDirectory(params: {
                 (target) => protectedTargets.includes(target) || migrationPaths.has(target.path),
               ),
               ...dataMigrations.flatMap((owner) => owner.fileTargets ?? []),
+              ...(heartbeatMigration && !restore?.existing
+                ? [
+                    ...new Set(
+                      listAgentIds(config).map((agentId) =>
+                        path.join(resolveAgentWorkspaceDir(config, agentId, env), "HEARTBEAT.md"),
+                      ),
+                    ),
+                  ]
+                    .filter(
+                      (file) =>
+                        fs.lstatSync(file, { throwIfNoEntry: false })?.isFile() &&
+                        isUpgradeRestorePath(stateDir, file),
+                    )
+                    .map((file) => ({ path: file, engine: "file" as const }))
+                : []),
               ...(configWritePending || includeRepair || restampConfig
                 ? [{ path: snapshot.path, engine: "file" as const }]
                 : []),
@@ -438,7 +485,9 @@ export async function upgradeStateDirectory(params: {
             new Set([
               ...inventory.targets.map((target) => target.path),
               snapshot.path,
-              ...(restore?.existing?.files.map((file) => file.live) ?? []),
+              ...(restore?.existing?.files
+                .map((file) => file.live)
+                .filter((file) => path.basename(file) !== "HEARTBEAT.md") ?? []),
             ]),
             {
               config,
@@ -477,6 +526,7 @@ export async function upgradeStateDirectory(params: {
           {
             formatStartupMigrationFailure,
             logStateMigrationResult,
+            recordStartupMigrationWarnings,
             throwIfDoctorStateMigrationRefused,
           },
           { closeOpenClawStateDatabaseAsync },
@@ -498,7 +548,7 @@ export async function upgradeStateDirectory(params: {
           captureFreshDoctorMigrationTables,
           async (): Promise<StateUpgradeResult> => {
             for (const file of restore?.existing?.files ?? []) {
-              if (file.preimage !== null) {
+              if (file.preimage !== null && fs.existsSync(file.live)) {
                 recordDoctorMigrationFullBackup(file.live, { path: file.preimage });
               }
             }
@@ -512,6 +562,7 @@ export async function upgradeStateDirectory(params: {
               const paths = credentialMigrations.map((target) => target.path);
               const backup = await backupDoctorMigrationDatabases({
                 env,
+                onPostgresCleanupWarning: (warning) => log.warn(warning),
                 databasePaths: paths,
                 pendingDatabasePaths: paths,
                 pendingMigrations: credentialMigrations.map((target) => ({
@@ -657,6 +708,7 @@ export async function upgradeStateDirectory(params: {
                 if (legacy) {
                   logStateMigrationResult(legacy, log);
                   throwIfDoctorStateMigrationRefused(legacy.stepReceipts);
+                  recordStartupMigrationWarnings(legacy.warnings);
                 } else if (legacyState.agentDir.hasInspectionFailures) {
                   logStateMigrationResult({ ...legacyState, changes: [] }, log);
                   if (legacyState.warningDisposition !== "recoverable") {
@@ -756,6 +808,7 @@ export async function upgradeStateDirectory(params: {
                   plan: includeRepair,
                   jsonMode: true,
                 });
+                log.info(`Migrated config: ${includeRepair.changes.join("; ")}`);
                 upgraded ||= repaired.repaired;
                 for (const warning of repaired.warnings ?? []) {
                   log.warn(warning);

@@ -104,8 +104,10 @@ public enum OpenClawChatHistoryPresentation {
         from rawMessages: [OpenClawKit.AnyCodable]) -> [OpenClawWatchChatItem]
     {
         var occurrences: [String: Int] = [:]
-        let identified = rawMessages.compactMap { raw in
-            self.decodeMessage(raw).map { MessageEntry($0, source: raw) }
+        let identified = rawMessages.compactMap { raw -> MessageEntry? in
+            guard let message = self.decodeMessage(raw),
+                  !message.isToolResult, message.role.lowercased() != "tool" else { return nil }
+            return MessageEntry(message, source: raw)
         }.filter { !$0.text.isEmpty }.map { entry in
             let baseID = entry.message.transcriptMessageID.map { "\(entry.message.role)-\($0)" }
                 ?? Self.fallbackKey(entry)
