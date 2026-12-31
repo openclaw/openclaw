@@ -271,6 +271,7 @@ class SettingsScreensTest {
 
     assertEquals(true, isBehind(""""latestVersion":"1.0.0","commitsBehind":3"""))
     assertEquals(true, isBehind(""""latestVersion":"1.0.1""""))
+    assertEquals(true, isBehind(""""latestVersion":"1.0.0","channel":"dev""""))
     assertEquals(false, isBehind(""""latestVersion":"1.0.0","commitsBehind":0"""))
   }
 

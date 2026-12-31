@@ -15,8 +15,8 @@ import androidx.compose.ui.res.vectorResource
 /** The release the Gateway announced, or null when it runs that release or announced none. */
 internal val GatewayUpdateAvailableSummary.newerVersion: String? get() = latestVersion?.takeIf { it != currentVersion }
 
-/** A Gateway that follows the source branch can be behind without its version changing. */
-internal val GatewayUpdateAvailableSummary.isBehind: Boolean get() = newerVersion != null || (commitsBehind ?: 0) > 0
+/** A Gateway that follows the source branch can be behind without its version changing, and tells only full-access devices by how much. */
+internal val GatewayUpdateAvailableSummary.isBehind: Boolean get() = newerVersion != null || (commitsBehind?.let { it > 0 } ?: (channel == "dev"))
 
 /** Shows what the Gateway runs. Updating it happens on its computer or web dashboard, never on this phone. */
 @Composable
