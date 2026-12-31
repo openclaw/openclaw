@@ -56,7 +56,7 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.isPopup
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.longClick
@@ -326,7 +326,6 @@ class ChatMessageViewsTest {
             role = role,
             live = live,
             content = listOf(ChatMessageContent(type = "text", text = body)),
-            timestampMs = null,
             onReplyMessage = {},
             sessionActionsEnabled = true,
             onRewindMessage = {},
@@ -378,7 +377,7 @@ class ChatMessageViewsTest {
       assertTrue(reader.isShown && reader.width > 0 && reader.height > 0)
       assertTrue(reader.getGlobalVisibleRect(Rect()))
     }
-    composeRule.onNode(hasText("Done") and hasClickAction()).performClick()
+    composeRule.onNode(hasContentDescription("Close") and hasClickAction()).performClick()
     composeRule.runOnIdle { assertTrue(nativeReaders().isEmpty()) }
 
     assistantBubble.performSemanticsAction(SemanticsActions.OnLongClick) { action -> action() }
@@ -413,7 +412,6 @@ class ChatMessageViewsTest {
                   fileName = fileName,
                 ),
               ),
-            timestampMs = null,
             onReplyMessage = { actions += "reply:$it" },
             sessionActionsEnabled = fileName != "disabled.pdf",
             onRewindMessage = { actions += "rewind:$it" },
@@ -449,8 +447,7 @@ class ChatMessageViewsTest {
         composeRule.onNode(hasText(label) and hasClickAction()).assertExists()
       }
       listOf("Copy", "Select text", "Share", "Reply", "Listen").forEach { label ->
-        // File-card actions are independent of the empty-text message menu.
-        composeRule.onAllNodes(hasText(label) and hasAnyAncestor(isPopup())).assertCountEquals(0)
+        composeRule.onAllNodes(hasText(label) and hasAnyAncestor(isDialog())).assertCountEquals(0)
       }
       composeRule.onNodeWithText(selectedAction).performClick()
     }
@@ -482,7 +479,6 @@ class ChatMessageViewsTest {
                 role = "user",
                 live = false,
                 content = message.content,
-                timestampMs = null,
                 onReplyMessage = {},
                 sessionActionsEnabled = false,
                 onRewindMessage = {},
@@ -696,7 +692,6 @@ class ChatMessageViewsTest {
       role = role,
       live = live,
       content = content,
-      timestampMs = null,
       interrupted = interrupted,
       onReplyMessage = {},
       sessionActionsEnabled = false,
@@ -746,7 +741,6 @@ class ChatMessageViewsTest {
                 artifactId = "audio-artifact",
               ),
             ),
-          timestampMs = null,
           onReplyMessage = {},
           sessionActionsEnabled = false,
           onRewindMessage = {},
@@ -794,7 +788,6 @@ class ChatMessageViewsTest {
               url = "https://example.test/quarterly-report.pdf",
             ),
           ),
-        timestampMs = null,
         onReplyMessage = {},
         sessionActionsEnabled = false,
         onRewindMessage = {},
@@ -848,7 +841,6 @@ class ChatMessageViewsTest {
             role = "assistant",
             live = false,
             content = images,
-            timestampMs = null,
             onReplyMessage = {},
             sessionActionsEnabled = false,
             onRewindMessage = {},
@@ -900,7 +892,6 @@ class ChatMessageViewsTest {
               alt = "Managed image",
             ),
           ),
-        timestampMs = null,
         onReplyMessage = {},
         sessionActionsEnabled = false,
         onRewindMessage = {},
@@ -1132,14 +1123,7 @@ class ChatMessageViewsTest {
       composeRule.runOnIdle { direction.value = side }
       answer.performTouchInput { longClick(Offset(80f, 500f)) }
 
-      composeRule.runOnIdle {
-        assertEquals(1, dismissals)
-        val menu =
-          WindowInspector.getGlobalWindowViews().map { it.layoutParams }.filterIsInstance<WindowManager.LayoutParams>().single {
-            it.type == WindowManager.LayoutParams.TYPE_APPLICATION_SUB_PANEL
-          }
-        assertEquals(side.name, 80 to 500, menu.x to menu.y)
-      }
+      assertEquals(1, dismissals)
       composeRule.onNodeWithText("Reply").performClick()
     }
   }

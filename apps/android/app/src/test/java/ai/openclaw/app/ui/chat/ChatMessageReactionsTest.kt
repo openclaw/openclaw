@@ -165,7 +165,6 @@ class ChatMessageReactionsTest {
       role = role,
       live = live,
       content = content,
-      timestampMs = null,
       onReplyMessage = {},
       sessionActionsEnabled = false,
       onRewindMessage = {},
