@@ -192,7 +192,12 @@ function scanStableStreamingMarkdown(
     mathCloser: null,
     mathScanEnd: 0,
   },
-): { cursor: StreamingMarkdownCursor; rawTail: boolean; result: StreamingMarkdownSplit } {
+): {
+  cursor: StreamingMarkdownCursor;
+  rawTail: boolean;
+  continuedOpenFence: boolean;
+  result: StreamingMarkdownSplit;
+} {
   let { boundary, containerOffset, hasLinkReferenceDefinition, index, lastLiteralOffset } = cursor;
   let lineMode = cursor.lineMode;
   let openFence = cursor.openFence;

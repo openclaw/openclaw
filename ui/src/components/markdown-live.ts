@@ -419,14 +419,7 @@ export function toStreamingMarkdownDomParts(
       : undefined;
   const fence =
     state && tailRepairStart === null && tail.length <= MARKDOWN_PARSE_LIMIT
-      ? renderOpenFenceTail(
-          tail,
-          env,
-          renderKey,
-          mathBudget.rendered,
-          state,
-          Boolean(continuedOpenFence),
-        )
+      ? renderOpenFenceTail(tail, env, renderKey, mathBudget.rendered, state, continuedOpenFence)
       : undefined;
   if (state && !fence) {
     state.fence = undefined;
