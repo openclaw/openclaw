@@ -7,6 +7,11 @@ import { withArtifactPreservingStateReads } from "../state/artifact-preserving-s
 import { resolveSkillsWorkspace } from "./skills-cli-gateway.js";
 
 export async function lintAgentSkills(agentId?: string, directory?: string) {
+  if (directory === "") {
+    throw new Error(
+      "Project directory must not be empty. Pass a directory or omit it to check the agent workspace.",
+    );
+  }
   return withArtifactPreservingStateReads(async () => {
     const config = await readBestEffortConfig({ observe: false, pluginValidation: "core-only" });
     const workspace = await resolveSkillsWorkspace({ config, agentId, useSystemAgent: true });

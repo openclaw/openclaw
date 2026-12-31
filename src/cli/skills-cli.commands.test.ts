@@ -171,6 +171,10 @@ const systemAgentConfig = {
 } as const;
 
 describe("skills cli commands", () => {
+  it("rejects an empty lint path instead of checking the current directory", async () => {
+    await expect(run(["lint", ""])).rejects.toThrow("Project directory must not be empty");
+  });
+
   it("lints the selected agent’s skills across non-Git source directories", async () => {
     await withTestDir({ prefix: "skills-lint-" }, async (workspace) => {
       const extra = path.join(workspace, "installed");
