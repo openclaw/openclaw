@@ -480,11 +480,7 @@ export function registerModelsCli(program: Command) {
     applyParentDefaultHelpAction(group.helpCommand(true));
     group.hook("preAction", async (_thisCommand, actionCommand) => {
       if (actionCommand === group) {
-        const { rejectAgentScopedModelCommand, runModelsCommand } =
-          await import("./models-cli.runtime.js");
-        await runModelsCommand(async () => {
-          rejectAgentScopedModelCommand(actionCommand, name);
-        });
+        await withGlobalModelsRuntime(actionCommand, name, async () => {});
       }
     });
 
