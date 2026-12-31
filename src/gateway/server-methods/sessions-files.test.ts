@@ -1460,6 +1460,23 @@ describe("sessions.files preview formats", () => {
     releaseRemote = undefined;
   });
 
+  it("refuses to reveal a workspace that switches to a node adapter during placement", async () => {
+    const context = {
+      workerSessionPlacementService: {
+        getManyAsync: async () => {
+          releaseRemote = registerAgentWorkspaceAccess(workspaceRoot, {
+            bridge: { readFile: vi.fn(), writeFile: vi.fn(), stat: vi.fn() },
+          });
+          return new Map();
+        },
+      },
+    };
+    await expect(files.request("reveal", {}, context)).rejects.toThrow(
+      "Session workspace changed during file access",
+    );
+    expect(hoisted.execOpenPath).not.toHaveBeenCalled();
+  });
+
   it("browses and previews the workspace owner's files without exposing a local copy or unsafe edits", async () => {
     const remote = remoteDirs.make("session-remote-preview-");
     fs.writeFileSync(path.join(workspaceRoot, "result.json"), "Gateway decoy");

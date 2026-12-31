@@ -701,6 +701,9 @@ export const sessionsFilesHandlers: GatewayRequestHandlers = {
           const command = resolveOpenPathCommand(workspaceRoot);
           await loaded.fileWorkspace?.prepareFiles?.(assertCurrent, authority.administrator);
           assertCurrent();
+          if (getAgentWorkspaceAccess(workspaceRoot)) {
+            throw new SessionFileWorkspaceChangedError();
+          }
           let failure: { error: unknown } | undefined;
           try {
             await execOpenPath(command);
