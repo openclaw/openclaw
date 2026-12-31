@@ -2,8 +2,10 @@ import { clampPositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime"
 import { asNullableRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { BrowserRequestTimeoutSource } from "../browser-proxy-timeouts.js";
-import { resolveOptionalBrowserOpenTabTimeoutMs } from "./act-policy.js";
-import { resolveBrowserOperationRequestTimeoutMs } from "./client-actions.js";
+import {
+  resolveOptionalBrowserOpenTabTimeoutMs,
+  resolveBrowserOperationRequestTimeoutMs,
+} from "./act-policy.js";
 import {
   browserClientTimeout,
   postBrowserJson,

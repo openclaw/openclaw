@@ -2,11 +2,12 @@ import type { Command } from "commander";
 import { defaultRuntime } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { shortenHomePath } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
+import { resolveBrowserOperationRequestTimeoutMs } from "../browser/act-policy.js";
 import {
   BROWSER_TAB_REFERENCE_HELP,
   parseBrowserPositiveIntegerOption,
   runBrowserCliRequest,
-  withBrowserActionTimeoutSlack,
   type BrowserParentOpts,
 } from "./browser-cli-shared.js";
 
@@ -87,7 +88,9 @@ export function registerBrowserActionObserveCommands(
           timeoutMs,
           maxChars: opts.maxChars,
         },
-        timeoutMs: withBrowserActionTimeoutSlack(timeoutMs),
+        timeoutMs: resolveBrowserOperationRequestTimeoutMs(
+          timeoutMs ?? resolveTimeoutMs("plugin.browser.response-body", 20_000),
+        ),
         print: (result) => {
           defaultRuntime.log(result.response.body);
           if (result.response.truncated === true) {

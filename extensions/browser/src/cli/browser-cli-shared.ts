@@ -2,13 +2,11 @@ import { runCommandWithRuntime } from "openclaw/plugin-sdk/cli-runtime";
 import { getAsyncWorkSignal } from "openclaw/plugin-sdk/concurrency-runtime";
 import { callGatewayFromCli, type GatewayRpcOpts } from "openclaw/plugin-sdk/gateway-runtime";
 import {
-  addTimerTimeoutGraceMs,
   parseStrictNonNegativeInteger,
   parseStrictPositiveInteger,
 } from "openclaw/plugin-sdk/number-runtime";
 import { danger, defaultRuntime } from "openclaw/plugin-sdk/runtime-env";
 import { parseBooleanValue } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   BROWSER_REQUEST_GATEWAY_METHOD,
   BROWSER_REQUEST_GATEWAY_SCOPES,
@@ -17,7 +15,6 @@ import {
   type BrowserRequestTimeoutSource,
   resolveBrowserProxyTimeouts,
 } from "../browser-proxy-timeouts.js";
-import { BROWSER_ACTION_TRANSPORT_SLACK_MS } from "../browser/act-policy.js";
 import { normalizeBrowserRequestPath } from "../browser/request-policy.js";
 import { normalizeBrowserTimerDelayMs } from "../browser/timer-delay.js";
 
@@ -36,15 +33,6 @@ type BrowserRequestParams = {
   query?: Record<string, string | number | boolean | undefined>;
   body?: unknown;
 };
-
-export function withBrowserActionTimeoutSlack(timeoutMs: number | undefined): number {
-  return (
-    addTimerTimeoutGraceMs(
-      timeoutMs ?? resolveTimeoutMs("plugin.browser.response-body", 20_000),
-      resolveTimeoutMs("plugin.browser.transport-grace", BROWSER_ACTION_TRANSPORT_SLACK_MS),
-    ) ?? 1
-  );
-}
 
 export async function runBrowserCliCommand(
   action: () => Promise<void>,

@@ -114,6 +114,54 @@ describe("registerBrowserCli lazy browser subcommands", () => {
   );
 
   it.each([
+    ["navigate https://example.test", { "plugin.browser.navigation": 90_000 }, 95_000, "inferred"],
+    [
+      "navigate https://example.test",
+      {
+        "plugin.browser.navigation": 90_000,
+        "plugin.browser.navigation.max": 40_000,
+        "plugin.browser.transport-grace": 700,
+      },
+      40_700,
+      "inferred",
+    ],
+    [
+      "--timeout 30000 navigate https://example.test",
+      { "plugin.browser.navigation": 90_000 },
+      30_000,
+      "explicit",
+    ],
+    ["tabs", {}, 45_000, "inferred"],
+    ["tabs", { "plugin.browser.cli.management": 10_000 }, 10_000, "explicit"],
+    ["tab select 1", { "plugin.browser.cli.management": 45_000 }, 45_000, "explicit"],
+    ["tab new", { "plugin.browser.client.open-tab": 90_000 }, 95_000, "inferred"],
+    [
+      "open https://example.test",
+      { "plugin.browser.cli.management": 10_000, "plugin.browser.client.open-tab": 90_000 },
+      10_000,
+      "explicit",
+    ],
+    ["status", { "plugin.browser.cli.management": 150_000 }, 150_000, "explicit"],
+    ["--timeout 30000 tabs", { "plugin.browser.cli.management": 10_000 }, 30_000, "explicit"],
+    ["dialog --accept", { "plugin.browser.download": 1_000 }, 125_000, "inferred"],
+    ["waitfordownload report.pdf", { "plugin.browser.download": 1_000 }, 6_000, "inferred"],
+  ] as const)(
+    "distinguishes request limits from estimates for %s with %j",
+    async (args, settings, timeoutMs, timeoutSource) => {
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({ ...settings, "plugin.browser.proxy.request": 90_000 }),
+      );
+      const call = await run("browser --json " + args);
+      expect(gateway).toHaveBeenCalledOnce();
+      expect(call?.[2]).toMatchObject({ timeoutMs, timeoutSource });
+      const watchdog = timeoutSource === "inferred" ? Math.max(timeoutMs, 90_000) : timeoutMs;
+      expect(call?.[1].timeout).toBe(String(watchdog + 130_000));
+      expect(runtime.writeJson).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
     ["remote default", "wss://gateway.example.test", undefined, undefined, 255_000, false],
     ["explicit loopback", "ws://127.0.0.1:18789", undefined, undefined, 255_000, false],
     ["matching proxy allowance", "wss://gateway.example.test", 600_000, undefined, 730_000, true],

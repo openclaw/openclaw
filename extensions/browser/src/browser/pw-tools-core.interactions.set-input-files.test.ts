@@ -1,5 +1,4 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { DEFAULT_BROWSER_DOWNLOAD_TIMEOUT_MS as downloadTimeout } from "./constants.js";
 import * as harness from "./pw-tools-core.test-harness.js";
 
 harness.installPwToolsCoreTestHooks();
@@ -24,7 +23,7 @@ const extension = {
   ssrfPolicy: {},
 };
 const payload = { name: "a.txt", mimeType: "text/plain", buffer: Buffer.of(1), lastModifiedMs: 1 };
-const nativeOptions = (timeout = downloadTimeout) => ({ timeout, signal: expect.any(AbortSignal) });
+const nativeOptions = (timeout = 120_000) => ({ timeout, signal: expect.any(AbortSignal) });
 const fileStats = (size: number) => ({ size, mtimeMs: payload.lastModifiedMs });
 const setInputFiles = vi.fn(async () => {});
 const locator = { setInputFiles };
@@ -47,6 +46,39 @@ beforeEach(() => {
   detectMime.mockResolvedValue(payload.mimeType);
   resolvePaths.mockResolvedValue({ ok: true, paths: [canonical] });
 });
+
+it.each([
+  [1_000, undefined, 120_000, true],
+  [1_000, 1_500, 1_500, false],
+  [1_000, 3_000, 3_000, true],
+  [180_000, 90_000, 90_000, true],
+] as const)(
+  "keeps download limit %i independent of upload limit %s for a delayed input",
+  async (downloadMs, timeoutMs, expected, succeeds) => {
+    vi.useFakeTimers();
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.browser.download": downloadMs }));
+    try {
+      const delayedInput = vi.fn(async (_files: string[], { timeout }: { timeout: number }) => {
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, Math.min(timeout, 2_000));
+        });
+        if (timeout < 2_000) {
+          throw new Error("file input timed out");
+        }
+      });
+      harness.setPwToolsCoreCurrentRefLocator({ setInputFiles: delayedInput });
+      const pending = upload({ timeoutMs });
+      const outcome = succeeds
+        ? expect(pending).resolves.toBeUndefined()
+        : expect(pending).rejects.toThrow("file input timed out");
+      await Promise.all([outcome, vi.advanceTimersByTimeAsync(2_000)]);
+      expect(delayedInput).toHaveBeenCalledExactlyOnceWith([canonical], nativeOptions(expected));
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+    }
+  },
+);
 
 it("converts guarded chooser uploads to payloads", async () => {
   const fileChooser = { setFiles: vi.fn(async () => {}) };

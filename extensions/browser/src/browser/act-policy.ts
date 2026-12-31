@@ -9,7 +9,11 @@ import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { BROWSER_ACT_KIND_FACTS, type ActKind } from "./act-kinds.js";
 import type { BrowserActRequest } from "./client-actions.types.js";
-import { DEFAULT_BROWSER_ACTION_TIMEOUT_MS } from "./constants.js";
+import {
+  DEFAULT_BROWSER_ACTION_TIMEOUT_MS,
+  DEFAULT_BROWSER_HOOK_TIMEOUT_MS,
+  DEFAULT_BROWSER_DOWNLOAD_TIMEOUT_MS,
+} from "./constants.js";
 import { normalizeBrowserTimerDelayMs } from "./timer-delay.js";
 
 export const ACT_MAX_BATCH_ACTIONS = 100;
@@ -29,6 +33,36 @@ export const EXISTING_SESSION_NAVIGATION_RECHECK_DELAYS_MS = [0, 250, 500] as co
 const EXISTING_SESSION_NAVIGATION_GRACE_MS =
   EXISTING_SESSION_NAVIGATION_RECHECK_DELAYS_MS.reduce<number>((total, delay) => total + delay, 0) +
   (EXISTING_SESSION_NAVIGATION_RECHECK_DELAYS_MS.at(-1) ?? 0);
+
+export function resolveBrowserOperationRequestTimeoutMs(
+  operationMs: number,
+  cfg?: TimeoutConfig,
+): number {
+  return (
+    addTimerTimeoutGraceMs(
+      operationMs,
+      resolveTimeoutMs("plugin.browser.transport-grace", BROWSER_ACTION_TRANSPORT_SLACK_MS, cfg),
+    ) ?? 1
+  );
+}
+
+export type BrowserHookPath =
+  | "/hooks/dialog"
+  | "/hooks/file-chooser"
+  | "/download"
+  | "/wait/download";
+
+export function resolveBrowserHookRequestTimeoutMs(
+  path: BrowserHookPath,
+  timeoutMs?: number,
+): number {
+  const operationMs =
+    clampPositiveTimerTimeoutMs(timeoutMs) ??
+    (path === "/download" || path === "/wait/download"
+      ? resolveTimeoutMs("plugin.browser.download", DEFAULT_BROWSER_DOWNLOAD_TIMEOUT_MS)
+      : DEFAULT_BROWSER_HOOK_TIMEOUT_MS);
+  return resolveBrowserOperationRequestTimeoutMs(operationMs);
+}
 
 export function resolveBrowserNavigationTimeoutMs(
   timeoutMs?: number,
@@ -438,10 +472,8 @@ export function resolveBrowserActRequestTimeoutMs(
     defaultTimeoutMs === undefined ? request : { ...request, timeoutMs: defaultTimeoutMs };
   const existingSessionBudgetMs =
     request.kind === "batch" ? 0 : resolveExistingSessionActTimeouts(request, cfg).requestTimeoutMs;
-  return (
-    addTimerTimeoutGraceMs(
-      Math.max(resolveBrowserActExecutionBudgetMs(managedRequest, cfg), existingSessionBudgetMs),
-      resolveTimeoutMs("plugin.browser.transport-grace", BROWSER_ACTION_TRANSPORT_SLACK_MS, cfg),
-    ) ?? 1
+  return resolveBrowserOperationRequestTimeoutMs(
+    Math.max(resolveBrowserActExecutionBudgetMs(managedRequest, cfg), existingSessionBudgetMs),
+    cfg,
   );
 }

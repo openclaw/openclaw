@@ -1,13 +1,14 @@
 import {
-  addTimerTimeoutGraceMs,
   clampPositiveTimerTimeoutMs,
   resolveTimerTimeoutMs,
 } from "openclaw/plugin-sdk/number-runtime";
 import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
-  BROWSER_ACTION_TRANSPORT_SLACK_MS,
+  type BrowserHookPath,
   resolveBrowserActRequestTimeoutMs,
+  resolveBrowserHookRequestTimeoutMs,
   resolveBrowserNavigationTimeoutMs,
+  resolveBrowserOperationRequestTimeoutMs,
 } from "./act-policy.js";
 import type {
   BrowserActionOk,
@@ -23,10 +24,7 @@ import {
   requestBrowserJson,
   type BrowserClientTarget,
 } from "./client-request.js";
-import {
-  DEFAULT_BROWSER_DOWNLOAD_TIMEOUT_MS,
-  DEFAULT_BROWSER_SCREENSHOT_TIMEOUT_MS,
-} from "./constants.js";
+import { DEFAULT_BROWSER_SCREENSHOT_TIMEOUT_MS } from "./constants.js";
 import type { BrowserDownloadResult } from "./download-types.js";
 import type {
   BrowserConsoleMessage,
@@ -56,18 +54,6 @@ type BrowserActionOptions = {
 
 type BrowserTimedActionOptions = BrowserActionOptions & { timeoutMs?: number };
 
-export function resolveBrowserOperationRequestTimeoutMs(timeoutMs: unknown): number {
-  const operationTimeoutMs =
-    clampPositiveTimerTimeoutMs(timeoutMs) ??
-    resolveTimeoutMs("plugin.browser.download", DEFAULT_BROWSER_DOWNLOAD_TIMEOUT_MS);
-  return (
-    addTimerTimeoutGraceMs(
-      operationTimeoutMs,
-      resolveTimeoutMs("plugin.browser.transport-grace", BROWSER_ACTION_TRANSPORT_SLACK_MS),
-    ) ?? 1
-  );
-}
-
 function projectBrowserOptions<Options extends object>(opts: Options, fields: (keyof Options)[]) {
   return Object.fromEntries(fields.map((key) => [key, opts[key]]));
 }
@@ -89,24 +75,22 @@ export async function browserNavigate(
 }
 
 function createBrowserOperation<Options extends BrowserTimedActionOptions, Result>(
-  path: string,
+  path: BrowserHookPath,
   fields: (keyof Options)[],
   timeoutScope: "local" | "all",
 ) {
-  return async (baseUrl: BrowserClientTarget, opts: Options): Promise<Result> =>
-    await postBrowserJson(
+  return async (baseUrl: BrowserClientTarget, opts: Options): Promise<Result> => {
+    const requestTimeoutMs = resolveBrowserHookRequestTimeoutMs(path, opts.timeoutMs);
+    return await postBrowserJson(
       baseUrl,
       path,
       projectBrowserOptions(opts, fields),
       timeoutScope === "local"
-        ? browserClientTimeout(
-            baseUrl,
-            undefined,
-            resolveBrowserOperationRequestTimeoutMs(opts.timeoutMs),
-          )
-        : resolveBrowserOperationRequestTimeoutMs(opts.timeoutMs),
+        ? browserClientTimeout(baseUrl, undefined, requestTimeoutMs)
+        : requestTimeoutMs,
       opts,
     );
+  };
 }
 
 export const browserArmDialog = createBrowserOperation<

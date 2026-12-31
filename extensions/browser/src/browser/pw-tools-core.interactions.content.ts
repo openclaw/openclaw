@@ -10,7 +10,7 @@ import type { FileChooser, Locator, Page } from "playwright-core";
 import { resolveActPhaseTimeoutMs } from "./act-policy.js";
 import type { CurrentDocumentPolicy } from "./cdp-page-session.js";
 import {
-  DEFAULT_BROWSER_DOWNLOAD_TIMEOUT_MS,
+  DEFAULT_BROWSER_HOOK_TIMEOUT_MS,
   DEFAULT_BROWSER_SCREENSHOT_TIMEOUT_MS,
   EXTENSION_RELAY_MAX_PAYLOAD_BYTES,
 } from "./constants.js";
@@ -583,10 +583,7 @@ export async function setInputFilesViaPlaywright(
     opts,
     async (signal) =>
       await locator.setInputFiles(resolvedFiles, {
-        timeout: normalizeTimeoutMs(
-          opts.timeoutMs,
-          resolveTimeoutMs("plugin.browser.download", DEFAULT_BROWSER_DOWNLOAD_TIMEOUT_MS),
-        ),
+        timeout: normalizeTimeoutMs(opts.timeoutMs, DEFAULT_BROWSER_HOOK_TIMEOUT_MS),
         signal,
       }),
     inputRef || element,

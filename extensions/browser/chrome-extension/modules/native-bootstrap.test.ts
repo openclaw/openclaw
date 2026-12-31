@@ -5,6 +5,7 @@ import {
   createNativeBootstrapController,
   discardRetiredCopilotState,
   prepareRetiredCopilotState,
+  readNativeBootstrapTimeoutMs,
   requestRelayEnsure,
 } from "./native-bootstrap.js";
 
@@ -282,7 +283,7 @@ describe("requestRelayEnsure", () => {
       });
       return { v: 1, ok: true, nonce: request.nonce, relay: "spawned" };
     });
-    await expect(requestRelayEnsure(20123)).resolves.toBeUndefined();
+    await expect(requestRelayEnsure(20123, 30_000)).resolves.toBeUndefined();
   });
 
   it("wakes the relay when the timeout preference read throws synchronously", async () => {
@@ -297,7 +298,9 @@ describe("requestRelayEnsure", () => {
       },
       runtime: { connectNative: () => port },
     });
-    await expect(requestRelayEnsure(20123)).resolves.toBeUndefined();
+    const timeoutMs = await readNativeBootstrapTimeoutMs();
+    expect(timeoutMs).toBe(30_000);
+    await expect(requestRelayEnsure(20123, timeoutMs)).resolves.toBeUndefined();
     expect(port.postMessage).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ op: "ensure_relay", relayPort: 20123 }),
     );
@@ -306,6 +309,8 @@ describe("requestRelayEnsure", () => {
 
   it("reports native disconnection to the reconnect owner's failure handler", async () => {
     ensureChromeApi("disconnect");
-    await expect(requestRelayEnsure(20123)).rejects.toThrow("Native messaging host disconnected.");
+    await expect(requestRelayEnsure(20123, 30_000)).rejects.toThrow(
+      "Native messaging host disconnected.",
+    );
   });
 });

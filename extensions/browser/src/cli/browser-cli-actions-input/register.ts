@@ -4,7 +4,12 @@ import {
   readStringValue,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { shortenHomePath } from "openclaw/plugin-sdk/text-utility-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
+import {
+  type BrowserHookPath,
+  resolveBrowserHookRequestTimeoutMs,
+  resolveBrowserNavigationTimeoutMs,
+  resolveBrowserOperationRequestTimeoutMs,
+} from "../../browser/act-policy.js";
 import type { BrowserActRequest } from "../../browser/client-actions.types.js";
 import { resolveExistingUploadPaths } from "../../browser/paths.js";
 import { registerBrowserResizeCommand } from "../browser-cli-resize.js";
@@ -12,7 +17,6 @@ import {
   BROWSER_TAB_REFERENCE_HELP,
   runBrowserCliCommand,
   runBrowserCliRequest,
-  withBrowserActionTimeoutSlack,
   parseBrowserNonNegativeIntegerOption,
   parseBrowserPositiveIntegerOption,
   type BrowserParentOpts,
@@ -40,8 +44,6 @@ function clickSuccessMessage(message: string) {
   return ({ url }: { url?: string }) =>
     `${message}${typeof url === "string" && url ? ` on ${url}` : ""}`;
 }
-
-const DEFAULT_BROWSER_HOOK_TIMEOUT_MS = 120000;
 
 function parseBrowserWaitLoadState(value: unknown) {
   const load = normalizeOptionalString(value);
@@ -75,9 +77,16 @@ export function registerBrowserActionInputCommands(
     .argument("<url>", "URL to navigate to")
     .option("--target-id <id>", BROWSER_TAB_REFERENCE_HELP)
     .action(async (url: string, opts, cmd) => {
+      const parent = parentOpts(cmd);
       await runBrowserCliRequest<{ url?: string }>({
-        parent: parentOpts(cmd),
+        parent,
         path: "/navigate",
+        timeoutMs: Math.max(
+          parent.timeout === undefined
+            ? 0
+            : parseBrowserPositiveIntegerOption(parent.timeout, "--timeout"),
+          resolveBrowserOperationRequestTimeoutMs(resolveBrowserNavigationTimeoutMs()),
+        ),
         body: { url, targetId: normalizeOptionalString(opts.targetId) },
         errorPolicy: "inline",
         successMessage: (result) => `navigated to ${result.url ?? url}`,
@@ -280,7 +289,8 @@ export function registerBrowserActionInputCommands(
   const runHook = async <T = unknown>(
     parent: BrowserParentOpts,
     opts: { timeoutMs?: unknown; targetId?: unknown },
-    request: Pick<Parameters<typeof runBrowserCliRequest<T>>[0], "path" | "successMessage"> & {
+    request: Pick<Parameters<typeof runBrowserCliRequest<T>>[0], "successMessage"> & {
+      path: BrowserHookPath;
       body: Record<string, unknown>;
     },
   ) => {
@@ -293,9 +303,7 @@ export function registerBrowserActionInputCommands(
         targetId: normalizeOptionalString(opts.targetId),
         timeoutMs,
       },
-      timeoutMs: withBrowserActionTimeoutSlack(
-        timeoutMs ?? resolveTimeoutMs("plugin.browser.download", DEFAULT_BROWSER_HOOK_TIMEOUT_MS),
-      ),
+      timeoutMs: resolveBrowserHookRequestTimeoutMs(request.path, timeoutMs),
       errorPolicy: "inline",
     });
   };

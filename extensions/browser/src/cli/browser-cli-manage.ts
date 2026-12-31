@@ -7,7 +7,10 @@ import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { danger, defaultRuntime, info } from "openclaw/plugin-sdk/runtime-env";
 import { shortenHomePath } from "openclaw/plugin-sdk/text-utility-runtime";
 import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
-import { resolveOptionalBrowserOpenTabTimeoutMs } from "../browser/act-policy.js";
+import {
+  resolveOptionalBrowserOpenTabTimeoutMs,
+  resolveBrowserOperationRequestTimeoutMs,
+} from "../browser/act-policy.js";
 import { formatBrowserGraphicsSummary } from "../browser/chrome.graphics.js";
 import type {
   BrowserCreateProfileResult,
@@ -29,30 +32,37 @@ import {
   resolveBrowserProfileQuery as resolveProfileQuery,
   runBrowserCliCommand as runBrowserCommand,
   runBrowserCliRequest,
-  withBrowserActionTimeoutSlack,
   type BrowserParentOpts,
 } from "./browser-cli-shared.js";
 
 const BROWSER_MANAGE_REQUEST_TIMEOUT_MS = 45_000;
 
-function resolveBrowserManagementTimeout(
-  command: Command,
-  fallbackMs = resolveTimeoutMs("plugin.browser.cli.management", BROWSER_MANAGE_REQUEST_TIMEOUT_MS),
-): number {
+function resolveCommandTimeout(command: Command): number | undefined {
   const timeout = inheritOptionFromParent<string>(command, "timeout", "cli");
   return timeout === undefined
-    ? fallbackMs
+    ? undefined
     : parseBrowserPositiveIntegerOption(timeout, "--timeout");
+}
+
+function managementOptions(
+  command: Command,
+  parent: BrowserParentOpts,
+  estimateMs = BROWSER_MANAGE_REQUEST_TIMEOUT_MS,
+): BrowserParentOpts {
+  const limit =
+    resolveCommandTimeout(command) ?? resolveTimeoutMs("plugin.browser.cli.management", 0);
+  return {
+    ...parent,
+    timeout: String(limit || estimateMs),
+    timeoutSource: limit ? "explicit" : "inferred",
+  };
 }
 
 function resolveTabOpenManagementTimeout(): number | undefined {
   const tabMs = resolveOptionalBrowserOpenTabTimeoutMs();
   return tabMs === undefined
     ? undefined
-    : resolveTimeoutMs(
-        "plugin.browser.cli.management",
-        Math.max(BROWSER_MANAGE_REQUEST_TIMEOUT_MS, withBrowserActionTimeoutSlack(tabMs)),
-      );
+    : Math.max(BROWSER_MANAGE_REQUEST_TIMEOUT_MS, resolveBrowserOperationRequestTimeoutMs(tabMs));
 }
 
 type BrowserDoctorCheck = {
@@ -73,11 +83,11 @@ async function fetchBrowserManagement<T>(
   path: string,
   query?: Parameters<typeof callBrowserRequest>[1]["query"],
 ): Promise<T> {
-  return await callBrowserRequest<T>(
-    parent,
-    { method: "GET", path, query },
-    { timeoutMs: resolveBrowserManagementTimeout(command) },
-  );
+  return await callBrowserRequest<T>(managementOptions(command, parent), {
+    method: "GET",
+    path,
+    query,
+  });
 }
 
 async function runBrowserToggle(
@@ -95,9 +105,9 @@ async function runBrowserToggle(
     query: resolveProfileQuery(profile, params.query),
   });
   const status = await callBrowserRequest<BrowserStatus>(
-    parent,
+    managementOptions(command, parent),
     { method: "GET", path: "/", query: resolveProfileQuery(profile) },
-    { timeoutMs: resolveBrowserManagementTimeout(command), interruptible: false },
+    { interruptible: false },
   );
   if (printJsonResult(parent, status)) {
     return;
@@ -263,9 +273,7 @@ async function runBrowserDoctor(
       >(
         {
           ...parent,
-          timeout: String(
-            Math.min(snapshotMs, resolveBrowserManagementTimeout(command, snapshotMs)),
-          ),
+          timeout: String(Math.min(snapshotMs, resolveCommandTimeout(command) ?? snapshotMs)),
           timeoutSource: "explicit",
         },
         {
@@ -325,12 +333,11 @@ export function registerBrowserManageCommands(
 ) {
   const runManagementRequest = <T = unknown>(
     command: Command,
-    params: Omit<Parameters<typeof runBrowserCliRequest<T>>[0], "parent">,
+    { timeoutMs, ...params }: Omit<Parameters<typeof runBrowserCliRequest<T>>[0], "parent">,
   ) =>
     runBrowserCliRequest<T>({
-      parent: parentOpts(command),
+      parent: managementOptions(command, parentOpts(command), timeoutMs),
       ...params,
-      timeoutMs: resolveBrowserManagementTimeout(command, params.timeoutMs),
     });
 
   browser
@@ -513,10 +520,9 @@ export function registerBrowserManageCommands(
           return;
         }
         await runBrowserCliRequest({
-          parent,
+          parent: managementOptions(cmd, parent),
           path: "/tabs/action",
           body: { action, index: index === undefined ? undefined : index - 1 },
-          timeoutMs: resolveBrowserManagementTimeout(cmd),
           successMessage: action === "select" ? `selected tab ${index}` : "closed tab",
         });
       });
@@ -634,10 +640,9 @@ export function registerBrowserManageCommands(
             into: opts.into,
             domains,
           },
-          timeoutMs: resolveBrowserManagementTimeout(
-            cmd,
+          timeoutMs:
+            resolveCommandTimeout(cmd) ??
             resolveTimeoutMs("plugin.browser.profile-import", 120_000),
-          ),
           successMessage: (result) =>
             info(
               `Imported cookies into "${result.into}": ${result.cookies.imported}/${result.cookies.total} imported, ${result.cookies.failed} failed, ${result.cookies.skipped} skipped; ${result.domains.length} domains`,

@@ -55,16 +55,18 @@ function isHostMissing(error) {
   return RETRYABLE_HOST_ERRORS.some((candidate) => message.includes(candidate));
 }
 
-async function sendNativeBootstrap(chromeApi, request) {
+export async function readNativeBootstrapTimeoutMs() {
   let configuredMs;
   try {
-    const settings = await chromeApi.storage?.local?.get?.(["nativeBootstrapTimeoutMs"]);
+    const settings = await chrome.storage?.local?.get?.(["nativeBootstrapTimeoutMs"]);
     configuredMs = settings?.nativeBootstrapTimeoutMs;
   } catch {}
-  const timeoutMs =
-    Number.isSafeInteger(configuredMs) && configuredMs > 0 && configuredMs <= 2_147_000_000
-      ? configuredMs
-      : NATIVE_MESSAGE_TIMEOUT_MS;
+  return Number.isSafeInteger(configuredMs) && configuredMs > 0 && configuredMs <= 2_147_000_000
+    ? configuredMs
+    : NATIVE_MESSAGE_TIMEOUT_MS;
+}
+
+function sendNativeBootstrap(chromeApi, request, timeoutMs) {
   return new Promise((resolve, reject) => {
     const port = chromeApi.runtime.connectNative(NATIVE_HOST_NAME);
     let settled = false;
@@ -91,9 +93,9 @@ async function sendNativeBootstrap(chromeApi, request) {
   });
 }
 
-export async function requestRelayEnsure(relayPort) {
+export async function requestRelayEnsure(relayPort, timeoutMs) {
   const nonce = randomRelayBase64Url(crypto, 16);
-  await sendNativeBootstrap(chrome, { v: 1, op: "ensure_relay", nonce, relayPort });
+  await sendNativeBootstrap(chrome, { v: 1, op: "ensure_relay", nonce, relayPort }, timeoutMs);
 }
 
 export function createNativeBootstrapController({ getPairing, applyPairing }) {
@@ -141,7 +143,7 @@ export function createNativeBootstrapController({ getPairing, applyPairing }) {
         await writeState("ready");
         return { status: "existing" };
       }
-      const state = await readState();
+      const [state, timeoutMs] = await Promise.all([readState(), readNativeBootstrapTimeoutMs()]);
       if (disabledNow) {
         return { status: "disabled" };
       }
@@ -150,12 +152,11 @@ export function createNativeBootstrapController({ getPairing, applyPairing }) {
       }
       const bootstrap = async (modern) => {
         const nonce = randomRelayBase64Url(crypto, 16);
-        const response = await sendNativeBootstrap(chrome, {
-          v: 1,
-          op: "bootstrap",
-          nonce,
-          ...(modern && { authVersion: 3 }),
-        });
+        const response = await sendNativeBootstrap(
+          chrome,
+          { v: 1, op: "bootstrap", nonce, ...(modern && { authVersion: 3 }) },
+          timeoutMs,
+        );
         return nativeResponse(response, nonce);
       };
       let parsed;

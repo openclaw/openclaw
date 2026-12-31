@@ -9,7 +9,10 @@ import { readNonBlankString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { Frame, Page } from "playwright-core";
-import { DEFAULT_BROWSER_DOWNLOAD_TIMEOUT_MS } from "./constants.js";
+import {
+  DEFAULT_BROWSER_DOWNLOAD_TIMEOUT_MS,
+  DEFAULT_BROWSER_HOOK_TIMEOUT_MS,
+} from "./constants.js";
 import type { BrowserDownloadCandidate, BrowserDownloadResult } from "./download-types.js";
 import {
   assertBrowserNavigationAllowed,
@@ -123,10 +126,7 @@ async function runFileUpload(opts: UploadOptions): Promise<void> {
   opts.signal?.throwIfAborted();
   const atomic = opts.ref !== undefined;
   const armId = bumpUploadArmId();
-  const timeout = normalizeTimeoutMs(
-    opts.timeoutMs,
-    resolveTimeoutMs("plugin.browser.download", DEFAULT_BROWSER_DOWNLOAD_TIMEOUT_MS),
-  );
+  const timeout = normalizeTimeoutMs(opts.timeoutMs, DEFAULT_BROWSER_HOOK_TIMEOUT_MS);
   const controller = new AbortController();
   const signal = opts.signal
     ? AbortSignal.any([opts.signal, controller.signal])
@@ -281,10 +281,7 @@ export async function armDialogViaPlaywright(
   },
 ): Promise<void> {
   const page = await getPageForTargetId(opts);
-  const timeout = normalizeTimeoutMs(
-    opts.timeoutMs,
-    resolveTimeoutMs("plugin.browser.download", DEFAULT_BROWSER_DOWNLOAD_TIMEOUT_MS),
-  );
+  const timeout = normalizeTimeoutMs(opts.timeoutMs, DEFAULT_BROWSER_HOOK_TIMEOUT_MS);
   if (opts.assertCurrent) {
     await assertInteractionCurrent(opts);
   }

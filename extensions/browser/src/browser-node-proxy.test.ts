@@ -192,17 +192,31 @@ it("rejects node file transfer failures without activating host fallback", async
   expect(runtime.fetchBrowserJson).not.toHaveBeenCalled();
 });
 
-it("sends Gateway-owned upload bytes without node-facing source paths", async () => {
-  uploads.prepareBrowserProxyUploadRequest.mockResolvedValueOnce(preparedUpload);
-
-  await browserArmFileChooser(createSessionProxy(), { ...originalBody, timeoutMs: 90_000 });
-
-  expect(runtime.callGatewayTool.mock.lastCall?.[2]).toMatchObject({
-    command: "browser.proxy.upload.v1",
-    params: { ...preparedUpload, timeoutMs: 95_000 },
-  });
-  expect(runtime.callGatewayTool.mock.lastCall).not.toHaveProperty("2.params.body.paths");
-});
+it.each([
+  [undefined, 90_000, 95_000],
+  [1_000, undefined, 125_000],
+  [1_000, 90_000, 95_000],
+] as const)(
+  "sends Gateway-owned upload bytes without node-facing source paths (download %s, upload %s)",
+  async (downloadMs, timeoutMs, expected) => {
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.browser.download": downloadMs }));
+    try {
+      uploads.prepareBrowserProxyUploadRequest.mockResolvedValueOnce(preparedUpload);
+      await browserArmFileChooser(createSessionProxy(), { ...originalBody, timeoutMs });
+      expect(uploads.prepareBrowserProxyUploadRequest).toHaveBeenCalledWith(
+        expect.objectContaining({ body: expect.objectContaining({ ...originalBody, timeoutMs }) }),
+      );
+      expect(runtime.callGatewayTool).toHaveBeenCalledOnce();
+      expect(runtime.callGatewayTool.mock.lastCall?.[2]).toMatchObject({
+        command: "browser.proxy.upload.v1",
+        params: { ...preparedUpload, timeoutMs: expected },
+      });
+      expect(runtime.callGatewayTool.mock.lastCall).not.toHaveProperty("2.params.body.paths");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
 
 it("uses the original Gateway paths when an auto-selected old node lacks upload support", async () => {
   uploads.prepareBrowserProxyUploadRequest.mockResolvedValueOnce(preparedUpload);

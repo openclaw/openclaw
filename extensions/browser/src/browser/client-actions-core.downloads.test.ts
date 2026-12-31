@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { lastBrowserFetchCall as lastFetchCall } from "./client-actions.test-support.js";
 
 const clientFetchMocks = vi.hoisted(() => ({
@@ -8,7 +8,7 @@ const clientFetchMocks = vi.hoisted(() => ({
     download: {
       path: "/tmp/openclaw/downloads/report.pdf",
       suggestedFilename: "report.pdf",
-      url: "https://example.com/report.pdf",
+      url: "https://example.test/report.pdf",
     },
   })),
 }));
@@ -19,6 +19,7 @@ import { browserDownload, browserWaitForDownload } from "./client-actions.js";
 
 describe("browser download client actions", () => {
   beforeEach(() => vi.clearAllMocks());
+  afterEach(() => vi.unstubAllEnvs());
 
   it("preserves the 120 second default download wait", async () => {
     await browserDownload(undefined, { ref: "e12", path: "report.pdf" });
@@ -32,21 +33,35 @@ describe("browser download client actions", () => {
     });
   });
 
-  it("adds transport slack to an explicit wait and preserves profile routing", async () => {
-    await browserWaitForDownload(undefined, {
-      path: "export.csv",
-      targetId: "tab-1",
-      timeoutMs: 30_000,
-      profile: "openclaw",
-    });
-
-    const call = lastFetchCall(clientFetchMocks.fetchBrowserJson.mock.calls);
-    expect(call.url).toBe("/wait/download?profile=openclaw");
-    expect(call.options.timeoutMs).toBe(35_000);
-    expect(JSON.parse(call.options.body ?? "{}")).toEqual({
-      targetId: "tab-1",
-      path: "export.csv",
-      timeoutMs: 30_000,
-    });
-  });
+  it.each([
+    [undefined, 30_000, undefined, 35_000],
+    [1_000, undefined, 700, 1_700],
+    [1_000, 30_000, undefined, 35_000],
+    [180_000, undefined, undefined, 185_000],
+  ] as const)(
+    "keeps download preference %s and explicit wait %s distinct with grace %s",
+    async (configured, timeoutMs, grace, expected) => {
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({
+          "plugin.browser.download": configured,
+          "plugin.browser.transport-grace": grace,
+        }),
+      );
+      await browserWaitForDownload(undefined, {
+        path: "export.csv",
+        targetId: "tab-1",
+        timeoutMs,
+        profile: "openclaw",
+      });
+      const call = lastFetchCall(clientFetchMocks.fetchBrowserJson.mock.calls);
+      expect(call.url).toBe("/wait/download?profile=openclaw");
+      expect(call.options.timeoutMs).toBe(expected);
+      expect(JSON.parse(call.options.body ?? "{}")).toStrictEqual({
+        targetId: "tab-1",
+        path: "export.csv",
+        ...(timeoutMs === undefined ? {} : { timeoutMs }),
+      });
+    },
+  );
 });

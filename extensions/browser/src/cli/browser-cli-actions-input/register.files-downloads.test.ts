@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as browserPathsModule from "../../browser/paths.js";
 import {
   createBrowserProgram,
@@ -63,6 +63,22 @@ describe("browser action input file/download commands", () => {
       },
     });
     expect(lastRequest()?.timeoutMs).toBe(50000);
+  });
+
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each([
+    [["upload", "a.pdf", "--input-ref=file-input"], 125_000],
+    [["upload", "a.pdf", "--timeout-ms=90000"], 95_000],
+    [["dialog", "--accept"], 125_000],
+    [["dialog", "--accept", "--timeout-ms=3000"], 8_000],
+    [["waitfordownload"], 6_000],
+    [["download", "ref-1", "file.txt"], 6_000],
+  ] as const)("isolates the download allowance for %j", async (args, expected) => {
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.browser.download": 1_000 }));
+    await run(...args);
+    expect(gatewayMock).toHaveBeenCalledOnce();
+    expect(lastRequest()?.timeoutMs).toBe(expected);
   });
 
   it("accepts signed and zero-padded download timeouts", async () => {
