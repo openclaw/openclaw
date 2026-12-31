@@ -557,12 +557,18 @@ it.each(["typed message", "parent joins", "later Gateway task"] as const)(
           row.execution.status === "terminal" &&
           ["delivered", "not_required"].includes(row.delivery?.status ?? ""),
       );
-      const history = await client.request<{ messages: unknown[] }>("chat.history", {
-        sessionKey: child.sessionKey,
-      });
+      const historyOf = async (sessionKey: string) => {
+        const history = await client.request<{ messages: unknown[] }>("chat.history", {
+          sessionKey,
+        });
+        return JSON.stringify(history.messages);
+      };
       const answer = kind === "parent joins" ? joinedAnswer : typedAnswer;
-      expect(JSON.stringify(history.messages)).toContain(answer);
+      expect(await historyOf(child.sessionKey)).toContain(answer);
       expect(parentSaw(answer)).toBe(kind === "parent joins");
+      if (kind !== "parent joins") {
+        expect(await historyOf(`agent:main:${parentRunId}`)).not.toContain(answer);
+      }
       if (kind === "later Gateway task") {
         const later = await send("agent", child.sessionKey, laterTask);
         await waitForAgent(client, later.runId);
