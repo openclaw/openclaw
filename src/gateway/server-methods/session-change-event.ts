@@ -72,7 +72,7 @@ type PendingSessionChange = {
   owner: SessionChangeOwner;
   key: string;
   latest?: SessionChange;
-  transcript?: SessionChange;
+  settlement?: SessionChange;
   catalogChanged: boolean;
   due: boolean;
   firstDeferredAt?: number;
@@ -406,10 +406,10 @@ function startPendingSessionChange(pending: PendingSessionChange, leading?: Sess
       await publishSessionChange(pending.context, leading);
     }
     while (pending.due) {
-      const next = pending.transcript ?? pending.latest;
+      const next = pending.settlement ?? pending.latest;
       if (next) {
-        if (pending.transcript === next) {
-          pending.transcript = undefined;
+        if (pending.settlement === next) {
+          pending.settlement = undefined;
         } else {
           pending.latest = undefined;
         }
@@ -425,7 +425,7 @@ function startPendingSessionChange(pending: PendingSessionChange, leading?: Sess
     })
     .then(() => {
       pending.work = undefined;
-      if (pending.due && (pending.transcript || pending.latest)) {
+      if (pending.due && (pending.settlement || pending.latest)) {
         startPendingSessionChange(pending);
       } else if (!pending.timer) {
         releasePendingSessionChange(pending);
@@ -439,7 +439,7 @@ function finishPendingSessionChange(pending: PendingSessionChange): void {
     pending.timer = null;
   }
   pending.due = true;
-  if (pending.transcript || pending.latest) {
+  if (pending.settlement || pending.latest) {
     startPendingSessionChange(pending);
   } else if (!pending.work) {
     releasePendingSessionChange(pending);
@@ -531,13 +531,10 @@ export function emitSessionsChanged(
       ...payload,
       ...(pending.catalogChanged ? { catalogChanged: true as const } : {}),
     };
-    const displaced = pending.latest;
-    if (
-      displaced &&
-      displaced.payload.reason !== payload.reason &&
-      SESSION_TRANSCRIPT_CHANGE_REASONS.has(displaced.payload.reason)
-    ) {
-      pending.transcript = displaced;
+    if (SESSION_TRANSCRIPT_CHANGE_REASONS.has(payload.reason)) {
+      pending.settlement = undefined;
+    } else if (pending.latest?.payload.reason === "agent.input.settled") {
+      pending.settlement = pending.latest;
     }
     pending.latest = { payload: latestPayload, scope, incognito };
     if (pending.due) {

@@ -677,3 +677,71 @@ describe("sessions.changed coalescing", () => {
     }
   });
 });
+
+describe("sessions.changed settlement notices", () => {
+  const sessionKey = "agent:main:chat";
+
+  async function publish(context: GatewayRequestContext, ...reasons: string[]) {
+    for (const reason of reasons) {
+      if (reason === "patch") {
+        mocks.rowLabel = "patched";
+      }
+      await emitAndSettleLeading(context, { reason, sessionKey });
+    }
+    await vi.advanceTimersByTimeAsync(100);
+    return broadcasts(context)
+      .filter(([event]) => event === "sessions.changed")
+      .map(([, payload]) => payload as { reason?: string; label?: string; status?: string });
+  }
+
+  it("publishes a settlement that a row update would hide, then the row update", async () => {
+    const published = await publish(createContext(), "send", "agent.input.settled", "patch");
+
+    expect(published.map(({ reason }) => reason)).toEqual(["send", "agent.input.settled", "patch"]);
+    expect(published[1]).not.toHaveProperty("status", "running");
+    expect(published.at(-1)).toMatchObject({ label: "patched" });
+  });
+
+  it("replaces a waiting send with its settlement as before", async () => {
+    const published = await publish(createContext(), "patch", "send", "agent.input.settled");
+
+    expect(published.map(({ reason }) => reason)).toEqual(["patch", "agent.input.settled"]);
+    expect(published[1]).not.toHaveProperty("status", "running");
+  });
+
+  it("does not replay a send that a row update replaced", async () => {
+    const published = await publish(createContext(), "create", "send", "patch");
+
+    expect(published.map(({ reason }) => reason)).toEqual(["create", "patch"]);
+  });
+
+  it("publishes one settlement when two are separated by a row update", async () => {
+    const published = await publish(
+      createContext(),
+      "send",
+      "agent.input.settled",
+      "patch",
+      "agent.input.settled",
+    );
+
+    expect(published.map(({ reason }) => reason)).toEqual(["send", "agent.input.settled"]);
+    expect(published.at(-1)).toMatchObject({ label: "patched" });
+  });
+
+  it("folds repeated settlements into one trailing notice", async () => {
+    const published = await publish(
+      createContext(),
+      "patch",
+      "agent.input.settled",
+      "agent.input.settled",
+    );
+
+    expect(published.map(({ reason }) => reason)).toEqual(["patch", "agent.input.settled"]);
+  });
+
+  it("lets a newer row update replace a waiting row update as before", async () => {
+    const published = await publish(createContext(), "create", "patch", "patch");
+
+    expect(published.map(({ reason }) => reason)).toEqual(["create", "patch"]);
+  });
+});
