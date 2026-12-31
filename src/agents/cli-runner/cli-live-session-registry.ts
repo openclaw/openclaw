@@ -550,9 +550,7 @@ async function recheckUnconfirmedExits(): Promise<void> {
     unconfirmedExits.delete(record);
     await releaseDetachedExit(record);
   });
-  await raceWithTimeout(Promise.all(checks), IDLE_RETIREMENT_GRACE_MS, () => undefined, {
-    ref: false,
-  });
+  await Promise.all(checks);
 }
 
 function settleRetirement(key: string, record: CliLiveSessionRecord): Promise<void> {
