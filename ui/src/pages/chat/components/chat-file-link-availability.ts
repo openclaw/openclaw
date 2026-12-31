@@ -24,6 +24,7 @@ type AvailabilityChecks = {
   deferredDueAt: Map<string, number>;
   retryTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
   retryTimerDue: number | undefined;
+  finalTurns: Promise<void>;
 };
 const checksByWorkspace = new WeakMap<SessionWorkspaceState, AvailabilityChecks>();
 
@@ -67,6 +68,7 @@ export async function checkFileLinkAvailability(
       deferredDueAt: new Map(),
       retryTimer: undefined,
       retryTimerDue: undefined,
+      finalTurns: Promise.resolve(),
     };
     checksByWorkspace.set(workspace, checks);
     workspace.retireFileLinks = () => retireFileLinkAvailability(workspace);
@@ -190,6 +192,7 @@ export async function checkFileLinkAvailability(
   if (batches.length === 0) {
     return;
   }
+  const finalTurns: AvailabilityBatch[] = [];
   const runBatch = async (
     sessionKey: string,
     agentId: string | undefined,
@@ -261,9 +264,26 @@ export async function checkFileLinkAvailability(
         }
         return transient;
       };
-      const retry = await state.sessions
+      const unresolved = await state.sessions
         .statFiles(sessionKey, batch, { agentId })
         .then(settle, () => settle(null));
+      const retry: typeof unresolved = [];
+      for (const item of unresolved) {
+        // Batch order cannot isolate a link: the Gateway regroups paths by workspace.
+        if (
+          checks.transientRetries.get(item.key) === MAX_TRANSIENT_RETRIES &&
+          checks.deferredRetries.get(item.key) === MAX_DEFERRED_RETRIES
+        ) {
+          finalTurns.push({
+            sessionKey,
+            agentId,
+            batch: [item.reference],
+            batchKeys: [item.key],
+          });
+        } else {
+          retry.push(item);
+        }
+      }
       if (retired() || retry.length === 0) {
         break;
       }
@@ -277,6 +297,16 @@ export async function checkFileLinkAvailability(
       runBatch(sessionKey, agentId, batch, batchKeys),
     ),
   );
+  if (finalTurns.length === 0) {
+    return;
+  }
+  // The Gateway probes one path per workspace at a time, so parallel turns would share a deadline.
+  checks.finalTurns = checks.finalTurns.then(async () => {
+    for (const { sessionKey, agentId, batch, batchKeys } of finalTurns) {
+      await runBatch(sessionKey, agentId, batch, batchKeys);
+    }
+  });
+  await checks.finalTurns;
 }
 
 const unavailableFileLinks = new WeakMap<

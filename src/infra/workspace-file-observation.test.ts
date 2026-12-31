@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { runFsSafeFilesystemTask } from "./fs-safe-filesystem-worker.js";
 import { openNodeSqliteDatabase } from "./node-sqlite.js";
@@ -86,3 +86,21 @@ runs("reports unavailable for a missing file", async () => {
     }),
   ).toEqual({ type: "probe-workspace-file", stat: undefined });
 });
+
+it.each(["win32", "linux"] as const)(
+  "skips an expired probe before opening the file on %s",
+  async (platform) => {
+    const directory = tempDirs.make("workspace-file-probe-expired-");
+    fs.writeFileSync(path.join(directory, "readable.txt"), "readable");
+    using _ = vi.spyOn(process, "platform", "get").mockReturnValue(platform);
+    expect(
+      await observeWorkspacePath({
+        type: "probe-workspace-file",
+        nativeMode: getFsSafeNativeConfig().mode,
+        rootDir: directory,
+        path: "readable.txt",
+        deadline: performance.timeOrigin + performance.now() - 1,
+      }),
+    ).toEqual({ type: "probe-workspace-file", retryable: true });
+  },
+);

@@ -653,7 +653,51 @@ it("turns a later missing link into text even when earlier probes exhaust every 
     await vi.advanceTimersByTimeAsync(10_000);
     expect(document.querySelector("span")?.textContent).toBe("deleted");
     expect([...document.querySelectorAll("a")].map((link) => link.textContent)).toEqual(["a", "b"]);
-    expect(statFiles).toHaveBeenCalledTimes(9);
+    expect(statFiles).toHaveBeenCalledTimes(10);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each([
+  ["an unanchored slow link the Gateway always probes first", 1, "old"],
+  ["more slow links than there are shared attempts", 12, undefined],
+])("gives a missing link its own turn behind %s", async (_label, slowCount, messageEntryId) => {
+  vi.useFakeTimers();
+  try {
+    const workspace = { sessionKey: "agent:main:main", agentId: "main" } as SessionWorkspaceState;
+    const statFiles = vi.fn(
+      async (sessionKey: string, files: { path: string; messageEntryId?: string }[]) => {
+        const probeOrder = [
+          ...files.filter((file) => !file.messageEntryId),
+          ...files.filter((file) => file.messageEntryId),
+        ];
+        const firstSlow = probeOrder.findIndex(({ path }) => path.startsWith("slow/"));
+        return {
+          sessionKey,
+          files: files.map((file) =>
+            firstSlow >= 0 && probeOrder.indexOf(file) >= firstSlow
+              ? { path: file.path, status: "unknown" as const, retryable: true }
+              : { path: file.path, status: "missing" as const },
+          ),
+        };
+      },
+    );
+    const state = { sessions: { statFiles } } as unknown as SessionWorkspaceHost;
+    const links = render(
+      Array.from({ length: slowCount }, (_, i) => `<a data-file-path="slow/${i}">slow</a>`).join(
+        "",
+      ) + '<a data-file-path="./docs/deleted.md">deleted</a>',
+    );
+    if (messageEntryId) {
+      links.at(-1)!.dataset.fileEntryId = messageEntryId;
+    }
+
+    await checkFileLinkAvailability(state, workspace, links);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(document.querySelector("span")?.textContent).toBe("deleted");
+    expect(document.querySelectorAll("a")).toHaveLength(slowCount);
+    expect(statFiles).toHaveBeenCalledTimes(8 + slowCount + 1);
   } finally {
     vi.useRealTimers();
   }

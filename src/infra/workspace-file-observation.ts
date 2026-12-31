@@ -27,16 +27,17 @@ async function probeWorkspaceFile(params: { rootDir?: string; path: string }) {
   }
 }
 
+function workspaceProbeExpired(deadline: number | undefined) {
+  return deadline !== undefined && deadline <= performance.timeOrigin + performance.now();
+}
+
 export function serveWorkspaceFileProbes() {
   process.once("disconnect", () => process.exit(0));
   process.on("message", (command: FsSafeWorkspaceObservationCommand) => {
     if (command.type !== "probe-workspace-file") {
       return;
     }
-    if (
-      command.deadline !== undefined &&
-      command.deadline <= performance.timeOrigin + performance.now()
-    ) {
+    if (workspaceProbeExpired(command.deadline)) {
       process.send?.({ type: command.type, retryable: true });
       return;
     }
@@ -53,6 +54,9 @@ export async function observeWorkspacePath(
     if (process.platform !== "win32") {
       const { probeInSeparateProcess } = await import("./workspace-file-probe-process.js");
       return probeInSeparateProcess(command);
+    }
+    if (workspaceProbeExpired(command.deadline)) {
+      return { type: command.type, retryable: true };
     }
     return { type: command.type, stat: await probeWorkspaceFile(command) };
   }
