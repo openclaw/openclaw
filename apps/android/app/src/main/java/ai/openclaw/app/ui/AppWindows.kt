@@ -128,7 +128,7 @@ internal fun AppModalBottomSheet(
   dragHandle: (@Composable () -> Unit)? = { BottomSheetDefaults.DragHandle() },
   properties: ModalBottomSheetProperties = ModalBottomSheetProperties(),
   sheetGesturesEnabled: Boolean = true,
-  contentWindowInsets: @Composable () -> WindowInsets = { BottomSheetDefaults.modalWindowInsets },
+  contentWindowInsets: @Composable () -> WindowInsets = { BottomSheetDefaults.windowInsets },
   content: @Composable ColumnScope.() -> Unit,
 ) {
   val density = LocalDensity.current
