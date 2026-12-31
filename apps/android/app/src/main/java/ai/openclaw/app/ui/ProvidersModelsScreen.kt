@@ -119,7 +119,7 @@ private fun ProvidersPages(
   val isConnected by viewModel.isConnected.collectAsState()
   val isAdmin by viewModel.operatorAdminScopeAvailable.collectAsState()
   val connection by viewModel.gatewayConnectionDisplay.collectAsState()
-  val gatewayName = rememberGatewayName(viewModel)
+  val gatewayName = settingsGatewayName(viewModel)
   val models by viewModel.providerModelCatalog.collectAsState()
   val providers by viewModel.modelAuthProviders.collectAsState()
   val methods by viewModel.providerSignInMethods.collectAsState()
@@ -276,7 +276,7 @@ private fun ProviderSettingsSignIn(
     controller = controller?.takeIf { it.usable },
     method = method,
     providerName = providers.firstOrNull { it.id.equals(location.provider, ignoreCase = true) }?.displayName ?: method.providerName ?: providerDisplayName(location.provider),
-    gatewayName = rememberGatewayName(viewModel),
+    gatewayName = settingsGatewayName(viewModel),
     onLeave = { leave(onBack) },
     onRestart = { method.choiceId?.let { viewModel.openProviderSettingsAuth()?.start(it) } },
     onOtherProviders = { leave(onOtherProviders) },
@@ -292,7 +292,7 @@ private fun ProviderActionPage(
   onBack: () -> Unit,
   onFinished: () -> Unit,
 ) {
-  val gatewayName = rememberGatewayName(viewModel)
+  val gatewayName = settingsGatewayName(viewModel)
   val models by viewModel.providerModelCatalog.collectAsState()
   val providers by viewModel.modelAuthProviders.collectAsState()
   val controller by viewModel.providerSettingsAuth.collectAsState()
