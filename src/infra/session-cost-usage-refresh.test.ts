@@ -2276,6 +2276,55 @@ test.for([
   },
 );
 
+test.for(["coalesced", "explicit", "notified"] as const)(
+  "retains an external report repair across failed publication (%s)",
+  async (mode, { signal, usage }) => {
+    const { agentId, storePath, dirty, scope, refresh, hold, read, event } = usage;
+    const file = path.resolve(storePath, "..", "..", "external.jsonl");
+    await fs.writeFile(file, usageLine("external"));
+    const actual = await useRealRefresh();
+    const batch = hold("refreshed");
+    const recovery = event();
+    refresh.mockReturnValueOnce(batch.promise).mockImplementationOnce(async (params) => {
+      const result = await actual(params);
+      recovery.resolve();
+      return result;
+    });
+    if (mode !== "explicit") {
+      dirty(file);
+      await tick(30_000, 1);
+    }
+    const report = await scope.track(() => readSession(agentId, file, { maxPublicationWaitMs: 0 }));
+    expect(report.cacheStatus).toMatchObject({ status: "refreshing", staleFiles: 1 });
+    if (mode === "explicit") {
+      await tick(0, 1);
+    }
+    if (mode === "notified") {
+      dirty(file);
+    }
+    batch.reject(new Error("partial batch failed"));
+    await tick(1, 2);
+    await withinTest(recovery.promise, signal);
+    if (mode === "notified") {
+      await tick(29_998, 2);
+    }
+    await vi.advanceTimersByTimeAsync(1);
+    await withinTest(
+      scope.runWhenIdle(() => {}),
+      signal,
+    );
+    expect(refresh.mock.calls.map(([p]) => p.sessionFiles)).toStrictEqual([
+      [file],
+      undefined,
+      [file],
+    ]);
+    expect(await read(file, { maxPublicationWaitMs: 0 })).toMatchObject({
+      cacheStatus: { status: "fresh" },
+      summaries: [{ totalTokens: 10 }],
+    });
+  },
+);
+
 it("reports an existing publication in another scope after the aggregate deadline", async () => {
   await withRefreshFixture(
     async ({ agentId, dirty, newScope, refresh }) => {

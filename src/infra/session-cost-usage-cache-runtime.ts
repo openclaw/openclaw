@@ -154,6 +154,7 @@ type UsageCostRefreshState = {
   pendingForkRecount?: string[];
   storePath: string;
   dirtySessionFiles: Set<string>;
+  requestedSessionFiles: Set<string>;
   staleDuringRefresh: Map<string, string[]>;
   readingSessionFiles: Map<string, UsageCostPublication>;
   readingAliases: Map<string, Set<UsageCostPublication>>;
@@ -1125,6 +1126,7 @@ function enqueueUsageCostCacheRefresh(
     pendingRebuildRows: new Map(),
     storePath: params.storePath,
     dirtySessionFiles: new Set(),
+    requestedSessionFiles: new Set(),
     staleDuringRefresh: new Map(),
     readingSessionFiles: new Map(),
     readingAliases: new Map(),
@@ -1168,6 +1170,8 @@ function mergeUsageCostRefreshRequest(
     }
     if (params.coalesce) {
       state.dirtySessionFiles.add(sessionFile);
+    } else {
+      state.requestedSessionFiles.add(sessionFile);
     }
     const pending = state.pendingSessionFiles.get(sessionFile);
     state.pendingSessionFiles.set(
@@ -1256,6 +1260,21 @@ function usageCostRetryWindow(
     : (queued ?? selected ?? null);
 }
 
+function requeueUsageRepair(
+  state: UsageCostRefreshState,
+  file: string,
+  outcome: "published" | "failed",
+): boolean {
+  const aliases =
+    state.staleDuringRefresh.get(file) ??
+    (outcome === "failed" && state.requestedSessionFiles.has(file) ? [file] : undefined);
+  if (!aliases || aliases.some((alias) => state.pendingSessionFiles.has(alias))) {
+    return false;
+  }
+  state.pendingSessionFiles.set(file, usageCostRetryWindow(state, file));
+  return true;
+}
+
 async function runQueuedUsageCostRefresh(
   state: UsageCostRefreshState,
   refreshes: Map<string, UsageCostRefreshState>,
@@ -1339,6 +1358,7 @@ async function runQueuedUsageCostRefresh(
             for (const file of state.pendingSessionFiles.keys()) {
               if (
                 !state.dirtySessionFiles.has(file) &&
+                !state.requestedSessionFiles.has(file) &&
                 !deferredArchives.has(file) &&
                 !reselectedArchives.has(file)
               ) {
@@ -1484,15 +1504,10 @@ async function runQueuedUsageCostRefresh(
           }
           for (const file of sessionFiles) {
             if (!state.pendingSessionFiles.has(file)) {
-              const aliases = state.staleDuringRefresh.get(file);
-              if (
-                aliases &&
-                !missing.includes(file) &&
-                !aliases.some((alias) => state.pendingSessionFiles.has(alias))
-              ) {
-                state.pendingSessionFiles.set(file, usageCostRetryWindow(state, file));
+              if (!missing.includes(file) && requeueUsageRepair(state, file, "published")) {
                 continue;
               }
+              state.requestedSessionFiles.delete(file);
               state.dirtySessionFiles.delete(file);
               const published = sources.archives?.get(file) ?? file;
               state.readingSessionFiles
@@ -1540,6 +1555,7 @@ async function runQueuedUsageCostRefresh(
             deferredArchives.delete(file);
             reselectedArchives.delete(file);
             state.pendingRebuildRows.delete(file);
+            state.requestedSessionFiles.delete(file);
             state.dirtySessionFiles.delete(file);
             state.readingSessionFiles.get(file)?.resolve();
             state.readingSessionFiles.delete(file);
@@ -1551,6 +1567,9 @@ async function runQueuedUsageCostRefresh(
           return { error };
         }
         recoveredPartialFailure = true;
+        for (const file of selected.keys()) {
+          requeueUsageRepair(state, file, "failed");
+        }
         state.fullRefreshRequested = true;
       } finally {
         state.runningSessionFiles = new Map();
