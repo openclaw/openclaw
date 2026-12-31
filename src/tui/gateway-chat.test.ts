@@ -480,6 +480,35 @@ describe("GatewayChatClient", () => {
     expect(request).toHaveBeenCalledTimes(3);
   });
 
+  it("keeps independent history deadlines while switching chats", async () => {
+    vi.useFakeTimers();
+    const data = { messages: [] };
+    const { request, client } = mockClient(data);
+    const first = { sessionKey: "agent:work:first" };
+    const second = { sessionKey: "agent:work:second" };
+    const unavailable = startupError("history unavailable", { method: "chat.history" }, 1_000);
+    for (const chat of [first, second]) {
+      request.mockRejectedValueOnce(unavailable);
+      await expect(client.loadHistory({ ...chat, recovery: true })).rejects.toBe(unavailable);
+      await vi.advanceTimersByTimeAsync(100);
+    }
+
+    const selected = { ...first, agentId: "work" };
+    const reopened = client.loadHistory(selected);
+    await vi.advanceTimersByTimeAsync(799);
+    expect(request).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(reopened).resolves.toEqual(data);
+    expect(request.mock.calls[2]?.[1]).toEqual(selected);
+
+    const next = client.loadHistory(second);
+    await vi.advanceTimersByTimeAsync(99);
+    expect(request).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(next).resolves.toEqual(data);
+    expect(request.mock.calls[3]?.[1]).toEqual(second);
+  });
+
   it("retries startup-unavailable history only while the backend is active", async () => {
     vi.useFakeTimers();
 

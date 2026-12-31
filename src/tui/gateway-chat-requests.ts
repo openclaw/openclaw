@@ -7,6 +7,7 @@ import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../packages/gateway-protoc
 import type { GatewayClient } from "../gateway/client.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { sleep } from "../utils/sleep.js";
+import { resolveSafeTimeoutDelayMs } from "../utils/timer-delay.js";
 import type { TuiHistoryRequest, TuiRequestScope } from "./tui-backend.js";
 import { loadFullTextForCappedHistory } from "./tui-history-full-text.js";
 
@@ -15,6 +16,10 @@ type WriteRequest = <T>(method: string, params: unknown) => Promise<T>;
 const STARTUP_CHAT_HISTORY_RETRY_TIMEOUT_MS = 60_000;
 const STARTUP_CHAT_HISTORY_DEFAULT_RETRY_MS = 500;
 const STARTUP_CHAT_HISTORY_MAX_RETRY_MS = 5_000;
+
+function requestAgentId({ agentId, sessionKey }: TuiRequestScope) {
+  return agentId ?? parseAgentSessionKey(sessionKey)?.agentId;
+}
 
 function isRetryableStartupUnavailable(err: unknown): err is GatewayClientRequestError {
   if (!(err instanceof GatewayClientRequestError)) {
@@ -49,7 +54,7 @@ export function isLegacyParameterError(err: unknown, method: string, parameter: 
 export class GatewayChatRequests {
   private readonly lifetime = new AbortController();
   private readonly pendingWrites = new Set<TuiRequestScope & { controller: AbortController }>();
-  private historyRetry?: { sessionKey: string; agentId?: string; at: number };
+  private readonly historyRetryAt = new Map<string, number>();
 
   constructor(private readonly client: Pick<GatewayClient, "request">) {}
 
@@ -63,7 +68,7 @@ export class GatewayChatRequests {
   }
 
   cancelPending(scope: TuiRequestScope): void {
-    const agentId = scope.agentId ?? parseAgentSessionKey(scope.sessionKey)?.agentId;
+    const agentId = requestAgentId(scope);
     for (const pending of this.pendingWrites) {
       if (
         pending.sessionKey === scope.sessionKey &&
@@ -81,7 +86,7 @@ export class GatewayChatRequests {
   ): Promise<T> {
     const pending = {
       ...scope,
-      agentId: scope.agentId ?? parseAgentSessionKey(scope.sessionKey)?.agentId,
+      agentId: requestAgentId(scope),
       controller: new AbortController(),
     };
     const signal = this.signalFor(pending.controller.signal);
@@ -180,16 +185,21 @@ export class GatewayChatRequests {
   }
 
   private async requestHistory(opts: TuiHistoryRequest, signal: AbortSignal, recovery?: boolean) {
-    const deadline = performance.now() + STARTUP_CHAT_HISTORY_RETRY_TIMEOUT_MS;
-    const retry = this.historyRetry;
-    if (retry && retry.sessionKey === opts.sessionKey && retry.agentId === opts.agentId) {
-      const remaining = Math.ceil(retry.at - performance.now());
-      if (remaining > 0) {
-        await sleep(remaining, signal);
+    const started = performance.now();
+    const deadline = started + STARTUP_CHAT_HISTORY_RETRY_TIMEOUT_MS;
+    for (const [chat, expiresAt] of this.historyRetryAt) {
+      if (expiresAt <= started) {
+        this.historyRetryAt.delete(chat);
       }
     }
+    const key = JSON.stringify([requestAgentId(opts), opts.sessionKey]);
     for (;;) {
       signal.throwIfAborted();
+      const remaining = Math.ceil((this.historyRetryAt.get(key) ?? 0) - performance.now());
+      if (remaining > 0) {
+        await sleep(remaining, signal);
+        continue;
+      }
       try {
         return await this.client.request("chat.history", opts, { signal });
       } catch (err) {
@@ -198,11 +208,8 @@ export class GatewayChatRequests {
         }
         const now = performance.now();
         if (err.retryAfterMs !== undefined && err.retryAfterMs > 0 && !signal.aborted) {
-          this.historyRetry = {
-            sessionKey: opts.sessionKey,
-            agentId: opts.agentId,
-            at: now + err.retryAfterMs,
-          };
+          const at = now + resolveSafeTimeoutDelayMs(err.retryAfterMs);
+          this.historyRetryAt.set(key, Math.max(at, this.historyRetryAt.get(key) ?? 0));
         }
         const delay = Math.max(err.retryAfterMs ?? STARTUP_CHAT_HISTORY_DEFAULT_RETRY_MS, 100);
         if (recovery || delay > STARTUP_CHAT_HISTORY_MAX_RETRY_MS || now + delay > deadline) {
