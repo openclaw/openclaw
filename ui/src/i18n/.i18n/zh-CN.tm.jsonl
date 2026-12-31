@@ -13846,7 +13846,6 @@
 ["updates.history.errorOutput","Error output","错误输出","2026-12-04T22:48:31.645Z"]
 ["updates.history.facts.earlierVersion","Going back to an earlier version","回退至较早版本","2026-12-07T10:16:15.089Z"]
 ["updates.history.facts.installedAs","Installed as","安装方式","2026-12-07T10:16:15.089Z"]
-["updates.history.facts.installedOn","{kind} on {branch}","{kind}，分支为 {branch}","2026-12-07T10:16:15.089Z"]
 ["updates.history.facts.typical","Typical update","通常更新耗时","2026-12-07T10:16:15.089Z"]
 ["updates.history.facts.typicalOffline","Gateway offline about {downtime}","网关离线约 {downtime}","2026-12-07T14:37:56.167Z"]
 ["updates.history.facts.typicalValue","About {total}","约 {total}","2026-12-07T10:16:15.089Z"]

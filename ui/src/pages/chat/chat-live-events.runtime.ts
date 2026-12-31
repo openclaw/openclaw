@@ -334,6 +334,7 @@ function applyPageGatewayEvent(
     const connectionEpoch = state.connectionEpoch;
     const ownerIsCurrent = captureOutboxPayloadOwner(state);
     const retirement = retireDeliveredQueuedUserTurn(state, terminalPayload.runId, scope, {
+      terminalError: terminalPayload.state === "error",
       retainUntilConsumed: true,
       routingSessionKey: terminalPayload.sessionKey,
     });
