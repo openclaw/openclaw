@@ -80,7 +80,6 @@ import {
 } from "./embedded-agent-runner/history.js";
 import { resolvePromptCacheInputs } from "./embedded-agent-runner/prompt-cache-retention.js";
 import { projectGenericReplayHistory } from "./embedded-agent-runner/replay-history.js";
-import { resolveEmbeddedSessionContextLimits } from "./embedded-agent-runner/run/session-context-limits.js";
 import { isLikelyContextOverflowError } from "./failover/context-overflow.js";
 import { resolveFastModeState } from "./fast-mode.js";
 import {
@@ -871,23 +870,14 @@ async function prepareWarmFork(
 
 async function readSummarySource(
   source: NonNullable<Plan["source"]>,
-  compaction: NonNullable<Series["compaction"]>,
   series: Pick<Series, "nextView" | "windowCovers">,
   signal: AbortSignal,
-  nearHistoryGuard = false,
 ) {
   const manager = await SessionManager.openModelContextAsync(source, {
     through: source,
     signal,
     forkRead: "history",
   });
-  const limits = resolveEmbeddedSessionContextLimits({
-    contextTokenBudget: compaction.contextWindow,
-  });
-  if (!nearHistoryGuard && manager.getHistoryGuardPressure(limits).shouldCompact) {
-    const error = "history guard requires compaction";
-    return { manager, refusal: { ok: false as const, error, cancelled: true } };
-  }
   // The plan reads a bounded suffix; another model's reply before it still makes this route's
   // requests a switch view, whose turns are not this route's to compact, and older turns before
   // it can fall outside the window the summary request reads.
@@ -898,7 +888,7 @@ async function readSummarySource(
     const refusal = { ok: false as const, error, cancelled: true, refusedOnSource: true as const };
     return { manager, refusal };
   }
-  return { manager, view, limits };
+  return { manager, view };
 }
 
 async function summarizeIdleSession(params: {
@@ -916,7 +906,6 @@ async function summarizeIdleSession(params: {
   series: Pick<Series, "promptTokens" | "ttlMs" | "nextView" | "windowCovers">;
   signal: AbortSignal;
   owner?: string;
-  nearHistoryGuard?: boolean;
   lastingFacts?: boolean;
   /** Runs when an attempt is queued, and again with its history size once its model call starts. */
   onAttempt?: (cut?: SummaryCut) => void;
@@ -924,12 +913,11 @@ async function summarizeIdleSession(params: {
   onUsage?: (usage: HistoryUsage) => void;
 }): Promise<SlotOutcome> {
   const { cfg, source, model, compaction, signal } = params;
-  const { nearHistoryGuard } = params;
-  const read = await readSummarySource(source, compaction, params.series, signal, nearHistoryGuard);
+  const read = await readSummarySource(source, params.series, signal);
   if (read.refusal) {
     return read.refusal;
   }
-  const { manager, view, limits } = read;
+  const { manager, view } = read;
   const pin = await readSessionForkPin(manager, source, model, signal);
   const pathEntries = manager.getBranch();
   const entryByMessage = new Map<AgentMessage, { id: string }>();
@@ -954,9 +942,6 @@ async function summarizeIdleSession(params: {
     return { ok: false, error: "nothing to summarize", cancelled: true };
   }
   const { preparation } = work;
-  if (nearHistoryGuard && !manager.fitsHistoryGuardFrom(preparation.firstKeptEntryId, limits)) {
-    return { ok: false, error: "recent history is too large to keep", cancelled: true };
-  }
   // Inside its own idle view the summary request reads only the view, which may hold an earlier
   // request without its outcome; quoted, that request would read as pending. The view holds the
   // idle run's turns whole, so the checkpoint quotes only requests from the run's start on. Earlier
@@ -1328,7 +1313,7 @@ async function processCandidate(
       candidate.waitsWith !== planned &&
       series.interactive &&
       !series.copiedChat &&
-      (await readSummarySource(source, summarize, series, signal));
+      (await readSummarySource(source, series, signal));
     if (!read || !read.refusal || !("refusedOnSource" in read.refusal)) {
       candidate.waitsWith = planned;
       const lastLookAt = dueAt + leadMs / 2 - 2_000;
@@ -1674,7 +1659,6 @@ async function writeEarlySummary(
   session: NonNullable<Awaited<ReturnType<typeof readCandidateSession>>>,
   signal: AbortSignal,
   tracked: BackgroundSummary,
-  nearHistoryGuard: boolean,
   compacting?: CompactingRequest,
   turn?: RunningTurn,
 ): Promise<boolean> {
@@ -1715,9 +1699,7 @@ async function writeEarlySummary(
     const own =
       held.route.provider === series.route.provider && held.route.model === series.route.model;
     const { tokensBefore } = held.result;
-    const covers =
-      tokensBefore >= trigger - 2 * lead ||
-      (nearHistoryGuard && coversCompactionTrigger(tokensBefore, series.promptTokens));
+    const covers = tokensBefore >= trigger - 2 * lead;
     if (own && observed.heldCurrent && covers) {
       return held.notesDue !== undefined;
     }
@@ -1744,7 +1726,6 @@ async function writeEarlySummary(
     expiresAt: touchAt + series.ttlMs,
     signal,
     owner: EARLY_SUMMARY_OWNER,
-    nearHistoryGuard,
     onAttempt: (cut) => tracked.onAttempt(source.entryId, cut),
     onProgress: tracked.onProgress,
     onUsage: compacting?.onUsage,
@@ -1847,8 +1828,6 @@ export async function startEarlySummary(
     await racePromiseWithAbortSignal(unclaimed.done, signal);
     return startEarlySummary(candidate, signal);
   }
-  let nearHistoryGuard =
-    !compacting && (turn ? state.nearHistoryGuard.has(key) : state.nearHistoryGuard.delete(key));
   if (!compacting?.previous) {
     const promptTokens = turn?.promptTokens ?? resolveFreshSessionTotalTokens(session.entry);
     const contextWindow = turn?.contextWindow ?? session.entry.contextTokens;
@@ -1865,10 +1844,9 @@ export async function startEarlySummary(
       promptTokens >=
       resolveCompactionTrigger(contextWindow, reserveTokens) -
         resolveEarlySummaryLead(contextWindow);
-    if (!compacting && !nearHistoryGuard && !nearTokenLimit) {
+    if (!compacting && !nearTokenLimit) {
       return undefined;
     }
-    nearHistoryGuard &&= !nearTokenLimit;
   }
   const compactionCount = session.entry.compactionCount ?? 0;
   const model =
@@ -1911,16 +1889,7 @@ export async function startEarlySummary(
           : await readCandidateSession(source, work);
       }
       return latest
-        ? await writeEarlySummary(
-            cfg,
-            source,
-            latest,
-            work,
-            summary,
-            nearHistoryGuard,
-            compacting,
-            turn,
-          )
+        ? await writeEarlySummary(cfg, source, latest, work, summary, compacting, turn)
         : false;
     },
     "early-compaction-summary",

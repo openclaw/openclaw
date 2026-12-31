@@ -16,6 +16,7 @@ import {
 } from "./session-prompt-state.js";
 import { dropThinkingBlocks } from "./thinking.js";
 import {
+  TOOL_RESULT_SOURCE_HASH,
   getToolResultProjectionBaseKey,
   getToolResultProjectionKeys,
   hashToolResultText,
@@ -627,9 +628,10 @@ export function truncateOversizedToolResultsInMessages(
       if (projectionKey) {
         projectionState.frozen.add(projectionKey);
         if (
-          plan.changedIndices.has(index) &&
           projectedMessage?.role === "toolResult" &&
-          projectedMessage !== originalMessage
+          ((plan.changedIndices.has(index) && projectedMessage !== originalMessage) ||
+            (TOOL_RESULT_SOURCE_HASH in originalMessage &&
+              !projectionState.replacements.has(projectionKey)))
         ) {
           plan.messages[index] = recordToolResultPromptProjection(
             projectionState,

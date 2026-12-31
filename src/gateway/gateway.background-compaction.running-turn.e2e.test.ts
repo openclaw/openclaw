@@ -5,7 +5,6 @@ import { describe, expect, it, vi } from "vitest";
 import { promptCacheKeepWarmState } from "../agents/prompt-cache-keep-warm-candidates.js";
 import * as promptCacheKeepWarm from "../agents/prompt-cache-keep-warm.js";
 import { waitForSessionMaintenance } from "../agents/session-maintenance/coordinator.js";
-import { SessionManager } from "../agents/sessions/session-manager.js";
 import * as sessionEntryReads from "../config/sessions/session-entry-read-runtime.js";
 import {
   ABOVE_EARLY_MARK,
@@ -462,22 +461,21 @@ describe("shared memory gateway", () => {
   }, 180_000);
 
   it.each(["during the turn", "after the turn", "as the turn ends"] as const)(
-    "saves notes once when the last tool round starts a summary for the size limit that is ready %s",
+    "saves notes once when the last tool round starts a summary near the model limit that is ready %s",
     async (moment) => {
       await start("memory");
-      const key = `agent:main:long-turn-size-${moment.replaceAll(" ", "-")}`;
-      vi.spyOn(SessionManager.prototype, "isNearHistoryGuard").mockReturnValue(true);
+      const key = `agent:main:long-turn-limit-${moment.replaceAll(" ", "-")}`;
       fx.summaries = moment === "as the turn ends" ? "write" : "hold";
       const before = { "during the turn": finishSummary, "after the turn": summaryAsked };
       await runLongTurn(
         key,
         [
-          { size: 70_000 },
+          { size: ABOVE_EARLY_MARK },
           ...(moment === "as the turn ends"
             ? []
-            : [{ size: 72_000, before: before[moment], final: true }]),
+            : [{ size: ABOVE_EARLY_MARK + 2_000, before: before[moment], final: true }]),
         ],
-        72_000,
+        ABOVE_EARLY_MARK + 2_000,
       );
       if (moment === "after the turn") {
         await until(() => expect(stored(key)?.status).toBe("done"));

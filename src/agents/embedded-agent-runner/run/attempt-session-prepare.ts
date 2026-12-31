@@ -17,6 +17,7 @@ import { createPreparedEmbeddedAgentSettingsManager } from "../../agent-project-
 import { resolveAgentToolRepeatPolicy } from "../../agent-scope.js";
 import { sanitizeCompactionReplayMessages } from "../../compaction-replay.js";
 import { resolveUserTimezone } from "../../date-time.js";
+import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
 import { bootstrapHarnessContextEngine } from "../../harness/context-engine-lifecycle.js";
 import { isLocalBaseUrl } from "../../model-catalog-route.js";
 import { isOptionalTopLevelSettleWake } from "../../reply-completion.js";
@@ -28,8 +29,12 @@ import { createAgentSession, type CreateAgentSessionOptions } from "../../sessio
 import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
 import { isOutOfTurnHistoryEntry } from "../../sessions/session-manager-codec.js";
 import { sessionManagerOpenTranscriptCohort } from "../../sessions/session-manager-core.js";
-import { sessionManagerReadInitialContext } from "../../sessions/session-manager-current-turn.js";
+import {
+  embeddedModelToolBudget,
+  sessionManagerReadInitialContext,
+} from "../../sessions/session-manager-current-turn.js";
 import { SessionManager } from "../../sessions/session-manager.js";
+import { resolveLiveToolResultMaxChars } from "../../tool-result-limits.js";
 import { runContextEngineMaintenance } from "../context-engine-maintenance.js";
 import { buildEmbeddedExtensionFactories } from "../extensions.js";
 import { log } from "../logger.js";
@@ -126,6 +131,16 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
     }),
   });
   await resourceLoader.reload();
+  if (
+    attempt.operation !== "settled-tool-finalization" &&
+    (!input.activeContextEngineInfo || input.activeContextEngineInfo.id === "legacy")
+  ) {
+    Object.assign(resourceLoader, {
+      [embeddedModelToolBudget]: resolveLiveToolResultMaxChars({
+        contextWindowTokens: attempt.contextTokenBudget ?? DEFAULT_CONTEXT_TOKENS,
+      }),
+    });
+  }
   input.markStage("session-resource-loader");
 
   const hookRunner = getGlobalHookRunner();
@@ -306,13 +321,7 @@ export async function prepareEmbeddedAttemptSessionBoundary(
         }
         orphanRepairStartedAt = Date.now();
         await sessionManager.reloadPersistedTranscriptAsync(input.abortSignal);
-        if (
-          input.historyGuard &&
-          sessionManager.getHistoryGuardPressure?.(resolveEmbeddedSessionContextLimits(attempt))
-            .historyDropped
-        ) {
-          await sessionManager.loadCompactionHistory(input.abortSignal);
-        }
+
         input.abortSignal?.throwIfAborted();
         const reconcileAfterReloadStartedAt = Date.now();
         foreignInputs = await reconcileForeign?.(
@@ -401,8 +410,17 @@ export async function prepareEmbeddedAttemptSessionBoundary(
   }
   if (orphanRepair) {
     const repairedMessages = sanitizeCompactionReplayMessages(
-      (await sessionManager[sessionManagerReadInitialContext]({ historyGuard: input.historyGuard }))
-        .messages,
+      (
+        await sessionManager[sessionManagerReadInitialContext]({
+          historyGuard: input.historyGuard,
+          modelToolMaxChars:
+            attempt.operation === "settled-tool-finalization"
+              ? undefined
+              : resolveLiveToolResultMaxChars({
+                  contextWindowTokens: attempt.contextTokenBudget ?? DEFAULT_CONTEXT_TOKENS,
+                }),
+        })
+      ).messages,
       { preserveSignedThinking: input.preserveSignedThinkingBeforeCompaction },
     );
     activeSession.agent.state.messages = orphanRepair.removeLeaf
