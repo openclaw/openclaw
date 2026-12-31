@@ -93,6 +93,7 @@ export function createInboundMetadataStreamProjector(options?: {
   let heldLineAnchor: TextProjectionEvictionPrefix | null = null;
   let appendOnly = true;
   let leadingTimestampConsumed = false;
+  let consumingTimestampPadding = false;
   let metadataBlockRemoved = false;
   let postMetadataTimestampConsumed = false;
 
@@ -125,6 +126,7 @@ export function createInboundMetadataStreamProjector(options?: {
     heldLineAnchor = null;
     appendOnly = true;
     leadingTimestampConsumed = false;
+    consumingTimestampPadding = false;
     metadataBlockRemoved = false;
     postMetadataTimestampConsumed = false;
   };
@@ -291,6 +293,8 @@ export function createInboundMetadataStreamProjector(options?: {
     lineStart = timestampEnd;
     lineBodyStart = body.length;
     lineMayStartMetadata = true;
+    // The timestamp prefix owns its trailing ASCII spaces; they can arrive in the next delta.
+    consumingTimestampPadding = cursor === text.length;
     holdLine = false;
     holdLineMayBeRejected = false;
   };
@@ -562,6 +566,26 @@ export function createInboundMetadataStreamProjector(options?: {
       return;
     }
     while (cursor < text.length) {
+      if (consumingTimestampPadding) {
+        let next = cursor;
+        while (text[next] === " ") {
+          next += 1;
+        }
+        if (next === text.length) {
+          cursor = next;
+          lineStart = next;
+          lineBodyStart = body.length;
+          resumePassthrough(next);
+          return;
+        }
+        consumingTimestampPadding = false;
+        if (next > cursor) {
+          cursor = next;
+          lineStart = next;
+          lineBodyStart = body.length;
+          resumePassthrough(next);
+        }
+      }
       if (settleLeadingTimestamp(text)) {
         continue;
       }

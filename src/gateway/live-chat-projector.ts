@@ -407,21 +407,21 @@ function findParagraphState(text: string): {
  * A removed media line can become code when a later delta closes an inline backtick run that
  * started before it in the same paragraph. Only those lines need Markdown ownership rechecks.
  */
-function findAtRiskRemovedMediaLineStart(
+function findAtRiskRemovedMediaLineStarts(
   source: string,
   managedUrls: readonly string[],
   paragraphStart: number,
-): number | undefined {
+): number[] {
   if (!source.includes("`") || !/media:/iu.test(source) || managedUrls.length === 0) {
-    return undefined;
+    return [];
   }
   const paragraph = source.slice(paragraphStart);
   const codeSpans = buildCodeSpanIndex(paragraph);
   if (!codeSpans.inlineState.open) {
-    return undefined;
+    return [];
   }
   const ownership = findCodeOwnership(source);
-  let atRisk: number | undefined;
+  const atRisk: number[] = [];
   for (const match of paragraph.matchAll(/[^\r\n]*(?:\r\n|\r|\n|$)/gu)) {
     const raw = match[0];
     if (!raw) {
@@ -440,7 +440,7 @@ function findAtRiskRemovedMediaLineStart(
     // A standalone backtick-wrapped directive opens its own span at the line start;
     // only a span opened before the media line can restore it as literal code.
     if (lineOffset > 0 && codeSpans.isInside(lineOffset - 1) && codeSpans.isInside(lineOffset)) {
-      atRisk = lineStart;
+      atRisk.push(lineStart);
     }
   }
   return atRisk;
@@ -477,7 +477,7 @@ function createMediaDirectiveDisplayFilter(
       let pendingTrailingWhitespace = "";
       let paragraphStart = 0;
       let lineHasNonBlankChar = false;
-      let atRiskRemovedMediaLineStart: number | undefined;
+      let atRiskRemovedMediaLineStarts: number[] = [];
       let ownership: ReturnType<typeof findCodeOwnership> | undefined;
       let lineStart = 0;
       let linePrefixLength = 0;
@@ -606,7 +606,7 @@ function createMediaDirectiveDisplayFilter(
         const paragraph = findParagraphState(source);
         paragraphStart = paragraph.paragraphStart;
         lineHasNonBlankChar = paragraph.lineHasNonBlankChar;
-        atRiskRemovedMediaLineStart = findAtRiskRemovedMediaLineStart(
+        atRiskRemovedMediaLineStarts = findAtRiskRemovedMediaLineStarts(
           source,
           managedUrls,
           paragraphStart,
@@ -627,9 +627,9 @@ function createMediaDirectiveDisplayFilter(
           return reset(input.text);
         }
 
-        const watchAtEntry = atRiskRemovedMediaLineStart;
+        const watchAtEntry = atRiskRemovedMediaLineStarts.length > 0;
         let ownershipMayChange = false;
-        if (watchAtEntry !== undefined) {
+        if (watchAtEntry) {
           ownershipMayChange = !canReuseMarkdownOwnershipForAppend(source, appended);
           if (ownershipMayChange) {
             ownership ??= findCodeOwnership(source);
@@ -638,7 +638,7 @@ function createMediaDirectiveDisplayFilter(
         }
 
         let completedMediaLine: { start: number; end: number } | undefined;
-        let completedMediaLineAtRisk = false;
+        const completedMediaLineAtRiskStarts: number[] = [];
         let completedWhitespaceOnlyLine = false;
         let nonWhitespaceAfterMediaLine = false;
         let resolvedPendingMediaRemoval = false;
@@ -652,10 +652,13 @@ function createMediaDirectiveDisplayFilter(
               completedMediaLine = { start: lineStart, end: offset + 1 };
               const paragraphBeforeMedia =
                 paragraphStart < lineStart ? input.text.slice(paragraphStart, lineStart) : "";
-              completedMediaLineAtRisk =
+              const completedMediaLineAtRisk =
                 paragraphBeforeMedia.includes("`") &&
                 managedUrls.some((url) => input.text.slice(lineStart, offset).includes(url)) &&
                 buildCodeSpanIndex(paragraphBeforeMedia).inlineState.open;
+              if (completedMediaLineAtRisk) {
+                completedMediaLineAtRiskStarts.push(lineStart);
+              }
               nonWhitespaceAfterMediaLine = false;
             }
             if (crlfSecond) {
@@ -693,11 +696,10 @@ function createMediaDirectiveDisplayFilter(
             resolvedPendingMediaRemoval = true;
           }
         }
-        if (
-          atRiskRemovedMediaLineStart !== undefined &&
-          atRiskRemovedMediaLineStart < paragraphStart
-        ) {
-          atRiskRemovedMediaLineStart = undefined;
+        if (atRiskRemovedMediaLineStarts.some((start) => start < paragraphStart)) {
+          atRiskRemovedMediaLineStarts = atRiskRemovedMediaLineStarts.filter(
+            (start) => start >= paragraphStart,
+          );
           ownership = undefined;
         }
         const pendingMediaParagraphEnded =
@@ -765,7 +767,7 @@ function createMediaDirectiveDisplayFilter(
           mediaRemovalPending = false;
           pendingMediaLineStart = undefined;
         }
-        if (ownershipMayChange || completedMediaLineAtRisk) {
+        if (ownershipMayChange || completedMediaLineAtRiskStarts.length > 0) {
           ownership = findCodeOwnership(source);
         }
         if (mediaRemovalPending && pendingMediaLineStart !== undefined) {
@@ -779,26 +781,19 @@ function createMediaDirectiveDisplayFilter(
             pendingMediaLineStart = undefined;
           }
         }
-        if (atRiskRemovedMediaLineStart !== undefined) {
-          const atRiskStart = atRiskRemovedMediaLineStart;
-          if (
-            ownership?.regions.some(
-              (region) => region.start < atRiskStart && atRiskStart < region.end,
-            )
-          ) {
-            atRiskRemovedMediaLineStart = undefined;
-          }
+        if (atRiskRemovedMediaLineStarts.length > 0) {
+          atRiskRemovedMediaLineStarts = atRiskRemovedMediaLineStarts.filter(
+            (start) =>
+              !ownership?.regions.some((region) => region.start < start && start < region.end),
+          );
         }
-        if (
-          completedMediaLineAtRisk &&
-          completedMediaLine &&
-          completedMediaLine.start >= paragraphStart &&
-          !ownership?.regions.some(
-            (region) =>
-              region.start < completedMediaLine.start && completedMediaLine.start < region.end,
-          )
-        ) {
-          atRiskRemovedMediaLineStart = completedMediaLine.start;
+        for (const start of completedMediaLineAtRiskStarts) {
+          if (
+            start >= paragraphStart &&
+            !ownership?.regions.some((region) => region.start < start && start < region.end)
+          ) {
+            atRiskRemovedMediaLineStarts.push(start);
+          }
         }
         const delta =
           visible === previousVisible

@@ -394,7 +394,8 @@ describe("stripInboundMetadata", () => {
         create: createInboundMetadataStreamProjector,
       },
     ]);
-    const previousStartsWith = String.prototype.startsWith;
+    const previousStartsWith = Object.getOwnPropertyDescriptor(String.prototype, "startsWith")!
+      .value as (this: string, searchString: string, position?: number) => boolean;
     let comparedLength = 0;
     const probe = vi.spyOn(String.prototype, "startsWith").mockImplementation(function (
       this: string,
@@ -550,6 +551,17 @@ describe("stripInboundMetadata", () => {
       projection.append(source.slice(offset, offset + 3));
     }
     expect(projection.text).toBe(expected);
+  });
+  it("consumes timestamp padding that arrives in the next delta", () => {
+    const source = "[Wed 2026-03-11 23:51 PDT] hello";
+    const projection = streamProjection();
+
+    expect(projection.append("[Wed 2026-03-11 23:51 PDT]").text).toBe("");
+    expect(projection.append(" ").text).toBe("");
+    const result = projection.append(" hello");
+
+    expect(result.text).toBe("hello");
+    expect(projection.text).toBe(stripInboundMetadata(source));
   });
   it("keeps a later leading timestamp once passthrough text is visible", () => {
     const source = "[Mon 2026-10-24 12:34 UTC] First\n[Tue 2026-10-25 12:34 UTC] Second";

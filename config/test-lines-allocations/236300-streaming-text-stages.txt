@@ -2,6 +2,6 @@
 # The added regression coverage certifies canonical/stream parity, bounded parser work,
 # Gateway live-chat eviction carry, and visibility/privacy filtering across all affected stages.
 # Review follow-up coverage adds quoted MiniMax rollover, media ownership, one-pass delimiter,
-# full-turn proof-window, and bundled-channel regressions.
-# Allocate only the 1467 lines above the unchanged 400-line ordinary allowance.
-1467
+# full-turn proof-window, shipped Slack delivery, and normalized-argument regressions.
+# Allocate only the 1574 lines above the unchanged 400-line ordinary allowance.
+1574

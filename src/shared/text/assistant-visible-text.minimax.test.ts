@@ -287,6 +287,12 @@ describe("MiniMax tool envelopes", () => {
       suffixBeforeClose: " </invoke> AFTER_LITERAL",
       suffix: ' </invoke> AFTER_LITERAL"}\n]<]minimax[>[</invoke>]<]minimax[>[</tool_call>\nDone.',
     },
+    {
+      name: "encoded envelope with a transport separator before JSON arguments",
+      opener: 'Ready.\n]<]minimax[>[<tool_call>]<]minimax[>[<invoke name="exec">]<]minimax[>[',
+      suffixBeforeClose: " </invoke> AFTER_LITERAL",
+      suffix: ' </invoke> AFTER_LITERAL"}\n]<]minimax[>[</invoke>]<]minimax[>[</tool_call>\nDone.',
+    },
   ])(
     "carries JSON quote state in the eviction prefix for $name",
     ({ opener, suffixBeforeClose, suffix }) => {
@@ -312,6 +318,23 @@ describe("MiniMax tool envelopes", () => {
       expect(closed.text).toContain("Done.");
     },
   );
+
+  it("derives JSON quote and escape state after an encoded transport separator", () => {
+    const quoted = scanMinimaxToolCallXml(
+      'Ready.]<]minimax[>[<tool_call>]<]minimax[>[<invoke name="exec">]<]minimax[>[{"command":"printf </invoke>',
+      { recoverUnclosed: false },
+    );
+    expect(quoted.text).toBe("Ready.");
+    expect(quoted.openInvocationJsonPrefix).toBe('{"');
+    expect(quoted.openInvocation?.tag).toBe('<invoke name="exec">');
+
+    const escaped = scanMinimaxToolCallXml(
+      'Ready.]<]minimax[>[<tool_call>]<]minimax[>[<invoke name="exec">]<]minimax[>[{"note":"PRIVATE\\',
+      { recoverUnclosed: false },
+    );
+    expect(escaped.text).toBe("Ready.");
+    expect(escaped.openInvocationJsonPrefix).toBe('{"\\');
+  });
 
   it.each([
     {

@@ -441,6 +441,22 @@ it("clears pending media removal when an ownership rebuild restores the line", (
   expect(projection.append(" ").text).toBe("Intro `x\nMEDIA:chart.png\n` ");
 });
 
+it("keeps an earlier at-risk managed media line when a later media line completes in one delta", () => {
+  const managedMediaUrls = ["chart.png"];
+  const source = "Intro `x\nMEDIA:chart.png\nMEDIA:/tmp/other.png\nx`";
+  const projection = createLiveAssistantTextProjection({ managedMediaUrls });
+
+  expect(projection.append("Intro `x\nMEDIA:chart.png\nMEDIA:/tmp/other.png\n").text).toBe(
+    "Intro `x\nMEDIA:/tmp/other.png",
+  );
+  const closed = projection.append("x`");
+  expect(closed.text).toBe(
+    normalizeLiveAssistantBufferedText(source, { managedMediaUrls, streaming: true }),
+  );
+  expect(closed.text).toContain("MEDIA:chart.png");
+  expect(closed.text).toContain("MEDIA:/tmp/other.png");
+});
+
 it("releases the trailing media hold when a blank line ends the paragraph", () => {
   const source = "Intro `x\nMEDIA:chart.png\n\n`";
   const managedMediaUrls = ["chart.png"];

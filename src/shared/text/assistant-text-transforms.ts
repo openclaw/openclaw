@@ -267,19 +267,24 @@ export function scanMinimaxToolCallXml(
   }
   normalized += text.slice(envelopeCursor);
 
-  const openInvocationInEnvelope = openEncodedEnvelope
-    ? findOpenInvocationTag(text, openEncodedEnvelope.start, sourceCodeRegions)
+  const normalizedEnvelope = openEncodedEnvelope
+    ? text.slice(openEncodedEnvelope.start).replace(encodedTransportBoundaryRe, "")
+    : undefined;
+  const openInvocationInEnvelope = normalizedEnvelope
+    ? findOpenInvocationTag(normalizedEnvelope, 0, findCodeRegions(normalizedEnvelope))
+    : undefined;
+  const encodedJsonPrefix = normalizedEnvelope
+    ? openInvocationJsonPrefix(normalizedEnvelope, openInvocationInEnvelope)
     : undefined;
 
   if (!/minimax:tool_call/i.test(normalized)) {
-    const jsonPrefix = openInvocationJsonPrefix(text, openInvocationInEnvelope);
     return {
       text: normalized,
       pending,
       rescanWhileSuppressed: !recoverUnclosed && incompleteEncodedStart !== undefined,
       ...(openEncodedEnvelope ? { openEncodedEnvelope } : {}),
       ...(openInvocationInEnvelope ? { openInvocation: openInvocationInEnvelope } : {}),
-      ...(jsonPrefix ? { openInvocationJsonPrefix: jsonPrefix } : {}),
+      ...(encodedJsonPrefix ? { openInvocationJsonPrefix: encodedJsonPrefix } : {}),
       ...(!recoverUnclosed && incompleteEncodedStart !== undefined
         ? { incompleteEncodedStart }
         : {}),
@@ -359,10 +364,9 @@ export function scanMinimaxToolCallXml(
     result += normalized.slice(cursor);
   }
   const resolvedOpenInvocation = openEncodedEnvelope ? openInvocationInEnvelope : openInvocation;
-  const jsonPrefix = openInvocationJsonPrefix(
-    openEncodedEnvelope ? text : normalized,
-    resolvedOpenInvocation,
-  );
+  const jsonPrefix = openEncodedEnvelope
+    ? encodedJsonPrefix
+    : openInvocationJsonPrefix(normalized, resolvedOpenInvocation);
   return {
     text: result,
     pending,
