@@ -837,7 +837,19 @@ class GatewaySwitchFixture(GatewayFixture):
         generated.write_text(legacy_entry)
         preferences.write_bytes(single_default)
         app = restart_for_registration(previous)
+        # GIO can launch this quoted command. Generic XDG needs the
+        # package, so keep the original cacheless declaration intact.
+        expect_current_handler(previous, declaration=mime)
+        if self.chrome.command("xdg-mime", "query", "default", mime) != launcher.name:
+            raise RuntimeError("Adopting the quoted native command hid the package")
+        # With the package offline, ordinary adoption also restores
+        # discovery for desktops that have no index.
+        package_binary.unlink()
+        cache.write_bytes(package_cache)
+        generated.write_text(legacy_entry)
+        app = restart_for_registration(previous)
         expect_current_handler(previous)
+        package_binary.symlink_to(binary)
         old_entry = generated.read_text()
         if f'X-OpenClaw-Exec="{previous}" %u' not in old_entry.splitlines() or preferences.read_bytes() != single_default:
             raise RuntimeError("Startup did not record the selected native command in place")
