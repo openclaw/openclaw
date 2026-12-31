@@ -31,9 +31,25 @@ type McpDefinition = {
   settings: McpServer;
 };
 
+function normalizeMcpAliases(server: McpServer): McpServer {
+  const next = { ...server };
+  if (typeof next.workingDirectory === "string") {
+    next.cwd ??= next.workingDirectory;
+    delete next.workingDirectory;
+  }
+  const type = normalizeLowercaseStringOrEmpty(next.type);
+  if (type === "http" || type === "sse" || type === "streamable-http") {
+    next.transport ??= type === "http" ? "streamable-http" : type;
+    delete next.type;
+  } else if (type === "stdio") {
+    delete next.type;
+  }
+  return next;
+}
+
 function withMcpDefaults(server: McpServer): McpServer {
   if (typeof server.command === "string" && server.url === undefined) {
-    return { type: "stdio", args: [], env: {}, ...server };
+    return { transport: "stdio", args: [], env: {}, ...server };
   }
   return typeof server.url === "string" ? { headers: {}, ...server } : server;
 }
@@ -46,6 +62,7 @@ function mapMcpServer(server: McpServer): McpServer {
     "env",
     "cwd",
     "url",
+    "type",
     "transport",
     "headers",
     "connectionTimeoutMs",
@@ -53,15 +70,6 @@ function mapMcpServer(server: McpServer): McpServer {
     if (server[key] !== undefined) {
       next[key] = server[key];
     }
-  }
-  if (next.cwd === undefined && typeof server.workingDirectory === "string") {
-    next.cwd = server.workingDirectory;
-  }
-  const type = normalizeLowercaseStringOrEmpty(server.type);
-  if (type === "http" || type === "sse" || type === "streamable-http") {
-    next.transport ??= type === "http" ? "streamable-http" : type;
-  } else if (type && type !== "stdio") {
-    next.type = server.type;
   }
   return next;
 }
@@ -81,7 +89,7 @@ async function collectMcpSources(source: ClaudeSource) {
       if (!name.trim() || !isRecord(settings)) {
         continue;
       }
-      const entry = { sourceId, sourceLabel, sourcePath, settings };
+      const entry = { sourceId, sourceLabel, sourcePath, settings: normalizeMcpAliases(settings) };
       const group = sources.get(name);
       if (group) {
         group.push(entry);
@@ -153,7 +161,7 @@ export async function buildClaudePlan(ctx: MigrationProviderContext): Promise<Mi
   }
   const targets = resolvePlannedMigrationTargets(ctx);
   const items: MigrationItem[] = [];
-  const skillWarnings: string[] = [];
+  const sourceWarnings: string[] = [];
   const additionalSources = new Set<string>();
   const memoryOnly =
     ctx.itemKinds !== undefined &&
@@ -184,6 +192,12 @@ export async function buildClaudePlan(ctx: MigrationProviderContext): Promise<Mi
         );
         continue;
       }
+      const omitted = ["timeout", "alwaysLoad"].filter((key) => Object.hasOwn(first.settings, key));
+      if (omitted.length) {
+        sourceWarnings.push(
+          `Review "${name}" after import. OpenClaw does not import the Claude MCP settings ${omitted.join(", ")}.`,
+        );
+      }
       const value = mapMcpServer(first.settings);
       if (Object.keys(value).length === 0) {
         continue;
@@ -199,7 +213,7 @@ export async function buildClaudePlan(ctx: MigrationProviderContext): Promise<Mi
           value: patch,
           message: `Import Claude MCP server "${name}" from ${first.sourceLabel}.`,
           conflict: !ctx.overwrite && hasMigrationConfigPatchConflict(ctx.config, path, patch),
-          details: { sourceLabel: first.sourceLabel },
+          details: { sourceLabel: first.sourceLabel, redactValue: true },
         }),
       );
     }
@@ -246,7 +260,7 @@ export async function buildClaudePlan(ctx: MigrationProviderContext): Promise<Mi
         source,
         targets,
         overwrite: ctx.overwrite,
-        warnings: skillWarnings,
+        warnings: sourceWarnings,
       })),
     );
     for (const archivePath of source.archivePaths) {
@@ -281,7 +295,7 @@ export async function buildClaudePlan(ctx: MigrationProviderContext): Promise<Mi
   }
 
   const warnings = [
-    ...skillWarnings,
+    ...sourceWarnings,
     ...(items.some((item) => item.status === "conflict")
       ? [
           "Conflicts were found. Re-run with --overwrite to replace conflicting targets after item-level backups.",

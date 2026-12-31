@@ -56,6 +56,8 @@ Onboarding can import only into a fresh OpenClaw setup. If you already use OpenC
     If Claude Code and Claude Desktop define the same server with matching settings, OpenClaw imports it once. If their settings differ, OpenClaw skips that server and imports the rest. Choose the definition you want with [`openclaw mcp set`](/cli/mcp/registry#commands).
 
     `--overwrite` replaces an existing OpenClaw server in full. It never chooses between conflicting Claude definitions.
+
+    Check the preview for `timeout` and `alwaysLoad` warnings. Those Claude settings do not transfer. The preview and report hide MCP configuration values.
   </Accordion>
   <Accordion title="Skills and commands">
     - Claude skills with a `SKILL.md` file are copied into the OpenClaw workspace skills directory.

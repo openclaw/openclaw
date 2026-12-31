@@ -356,7 +356,9 @@ function redactMigrationValueInternal(value: unknown, seen: WeakSet<object>): un
   const record = value as Record<string, unknown>;
   const next: Record<string, unknown> = {};
   const redactSensitiveDetailsValue =
-    record.sensitive === true && isRecord(record.details) && Object.hasOwn(record.details, "value");
+    isRecord(record.details) &&
+    (record.sensitive === true || record.details.redactValue === true) &&
+    Object.hasOwn(record.details, "value");
   for (const [key, entry] of Object.entries(record)) {
     if (key === "details" && redactSensitiveDetailsValue && isRecord(entry)) {
       const details = redactMigrationValueInternal(entry, seen);

@@ -517,7 +517,7 @@ it.each([
   {
     settings: "working directory",
     codeServer: { command: "npx", workingDirectory: "project" },
-    desktopServer: { command: "npx", workingDirectory: "project" },
+    desktopServer: { command: "npx", cwd: "project" },
     expected: { command: "npx", cwd: "project" },
   },
   {
@@ -529,10 +529,15 @@ it.each([
   {
     settings: "HTTP",
     codeServer: remote,
-    desktopServer: { ...remote, headers: {} },
+    desktopServer: { url: remote.url, transport: "streamable-http", headers: {} },
     expected: { url: remote.url, transport: "streamable-http" },
   },
   { settings: "different command", codeServer: stdio, desktopServer: { command: "bunx" } },
+  {
+    settings: "different working directories",
+    codeServer: { ...stdio, cwd: "project" },
+    desktopServer: { ...stdio, workingDirectory: "elsewhere" },
+  },
   {
     settings: "different arguments",
     codeServer: ordered,
@@ -572,6 +577,23 @@ it.each([
     ).toEqual(expected ? [] : [expect.stringContaining("openclaw mcp set")]);
   },
 );
+
+it("reports omitted settings without exposing the shared server configuration", async () => {
+  const server = { command: "npx", args: ["example-argument"], env: { REGION: "example-region" } };
+  const settings = { ...server, timeout: 5000, alwaysLoad: false };
+  const { context } = await sharedMcp(settings, settings);
+  const plan = await provider.plan(context);
+  expect(plan.warnings).toContainEqual(expect.stringMatching(/filesystem.*timeout, alwaysLoad/));
+  expect(plan.summary.sensitive).toBe(0);
+  const preview = JSON.stringify(redactMigrationPlan(plan));
+  const result = await provider.apply(context, plan);
+  expect(context.config.mcp?.servers?.filesystem).toEqual(server);
+  expect(result.summary.errors).toBe(0);
+  for (const json of [preview, await readText(reportDir, "report.json")]) {
+    expect(json).toContain("mcp.servers.filesystem");
+    expect(json).not.toMatch(/example-argument|example-region/);
+  }
+});
 
 it.each([
   { existing: { url: remote.url }, overwrite: false, match: true },
