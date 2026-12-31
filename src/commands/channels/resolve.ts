@@ -14,6 +14,7 @@ import { formatCliCommand } from "../../cli/command-format.js";
 import { getChannelsCommandSecretTargetIds } from "../../cli/command-secret-targets.js";
 import {
   formatChannelPluginNotInstalledMessage,
+  formatUnknownChannelMessage,
   formatUnsupportedChannelActionMessage,
 } from "../../cli/error-format.js";
 import { throwExpectedCliError } from "../../cli/expected-cli-error.js";
@@ -117,6 +118,9 @@ export async function channelsResolveCommand(opts: ChannelsResolveOptions, runti
     throwExpectedCliError(
       formatChannelPluginNotInstalledMessage({ id: resolvedExplicit.catalogEntry.id }),
     );
+  }
+  if (explicitChannel && !resolvedExplicit?.channelId) {
+    throwExpectedCliError(formatUnknownChannelMessage({ channel: explicitChannel }));
   }
   const selection = explicitChannel
     ? {

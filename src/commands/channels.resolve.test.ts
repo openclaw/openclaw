@@ -145,6 +145,13 @@ describe("channelsResolveCommand", () => {
     },
   );
 
+  it("points an unknown channel to the channel catalog", async () => {
+    mocks.resolveInstallableChannelPlugin.mockResolvedValueOnce({});
+    await expect(
+      channelsResolveCommand({ channel: "slakc", entries: ["general"] }, runtime),
+    ).rejects.toThrow(/Unknown channel "slakc".*channels list --all/);
+  });
+
   it("tells users to add an explicit catalog channel before resolving", async () => {
     mocks.resolveInstallableChannelPlugin.mockResolvedValue({
       catalogEntry: { id: "external-chat" },
