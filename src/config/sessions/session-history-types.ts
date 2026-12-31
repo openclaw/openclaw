@@ -21,6 +21,7 @@ import type {
   SessionTranscriptSummaryResult,
 } from "../../gateway/session-transcript-summary.js";
 import type { AgentHistoryActivity } from "../../infra/agent-activity-events.js";
+import type { TranscriptReadWindow } from "../../sessions/transcript-read-window.js";
 import type { ConversationRecord } from "./conversation-registry.types.js";
 import type { LegacyCompactionMetrics } from "./legacy-compaction-history.js";
 import type {
@@ -47,7 +48,7 @@ import type { InternalSessionEntry, SessionEntry } from "./types.js";
 
 export type ChatHistoryResponsePage = {
   messages: unknown[];
-  readWindow?: string;
+  readWindow?: TranscriptReadWindow;
   activity?: AgentHistoryActivity[];
   messagesBytes: number;
   responseHistoryBytes: number;
@@ -65,14 +66,13 @@ export type ChatHistoryPageCursor = {
   source: string;
   messageId: string;
   direction: "older" | "newer";
-  tailId?: string;
+  read?: Required<Pick<SessionTranscriptPageOptions, "beforeSeq" | "expectedReadWindow">>;
 };
 
 export type ChatHistoryPageAnchor = Pick<
   ChatHistoryPageCursor,
   "sessionId" | "source" | "historical"
 > & {
-  resetSeq?: number;
   direction?: ChatHistoryPageCursor["direction"];
   hasOlder: boolean;
   hasNewer: boolean;
@@ -82,6 +82,7 @@ export type ChatHistoryPageAnchor = Pick<
 };
 
 export type ChatHistoryPage = {
+  readWindow?: TranscriptReadWindow;
   messageModelIndex?: SerializedJsonArrayIndex;
   encodedResponse?: Omit<ChatHistoryResponsePage, "messages" | "activity"> & {
     messages: Uint8Array<ArrayBuffer>;

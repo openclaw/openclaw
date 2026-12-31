@@ -556,7 +556,7 @@ function pagedSource(source: HistoryRow[], defaultLimit: number) {
     const end = Math.max(0, source.length - offset);
     const start = Math.max(0, end - limit);
     return {
-      readWindow: JSON.stringify(source),
+      readWindow: { source: JSON.stringify(source), latestResetRawSeq: null },
       messages: source.slice(start, end),
       offset,
       ...(start > 0 ? { nextOffset: source.length - start } : {}),
@@ -582,33 +582,11 @@ it("ignores late replies after a restart and leaves a sibling chat publishable",
     content: `row ${timestamp}`,
   }));
   const stable = pagedSource(rows.slice(), 1);
+  const changing = pagedSource(rows, 1);
   const { work, read, request, observe } = scribeHistory(
     key,
     3,
-    (req) => {
-      const {
-        sessionKey,
-        limit = 1,
-        offset = 0,
-      } = req.params as {
-        sessionKey: string;
-        limit?: number;
-        offset?: number;
-      };
-      if (sessionKey === sibling) {
-        return stable(req);
-      }
-      const end = Math.max(0, rows.length - offset);
-      const start = Math.max(0, end - limit);
-      return {
-        messages: rows.slice(start, end),
-        readWindow: JSON.stringify(rows),
-        totalMessages: rows.length,
-        offset,
-        hasMore: start > 0,
-        nextOffset: rows.length - start,
-      };
-    },
+    (request) => asOptionalRecord(request.params)?.sessionKey === sibling ? stable(request) : changing(request),
     { sibling },
   );
   expect(await read(0, 1, 8000, sibling)).toMatchObject({ nextOffset: 1 });

@@ -430,19 +430,21 @@ it("builds the CLI history index once per change to its own transcript, even for
   });
 });
 
-const modes = ["append", "late", "rewrite", "evict"];
+const modes = ["append", "late", "rewrite", "evict", "silent tail"];
 it.each(modes)("reads each original indexed CLI turn once (%s)", async (mode) => {
   await withPagingHistory("cli-knowledge", async (fixture) => {
     using builds = vi.spyOn(CliSessionHistoryIndex.prototype, "finish");
     const { scope, entry, readers, filePath } = fixture;
     const key = scope.sessionKey;
+    const count = mode === "silent tail" ? 8 : 7;
     await fixture.setEvents([
       local("first", null, "First", 1, "user"),
       local("second", "first", "Second", 2, "user"),
+      ...(mode === "silent tail" ? [local("silent", "second", "NO_REPLY", 8, "assistant")] : []),
     ]);
     const imported = (n: number) => native(`row-${n}`, `Row ${n}`, n, "user");
     await fs.writeFile(filePath, [3, 4, 5, 6, 7].map(imported).join("\n"));
-    const { work, read } = scribeHistory(key, 7, async ({ params }) => {
+    const { work, read } = scribeHistory(key, count, async ({ params }) => {
       const { cursor, limit, offset } = params as {
         cursor?: string;
         limit: number;
@@ -459,17 +461,21 @@ it.each(modes)("reads each original indexed CLI turn once (%s)", async (mode) =>
         withCliReader(options, readers, async (cli) => {
           const page = await readPreparedPage(options, cli);
           cli.applyPagination(page);
-          return { ...prepareChatHistoryResponsePage(page, options), offset: page.responseOffset };
+          return { ...prepareChatHistoryResponsePage(page, options), offset: page.responseOffset, windowReset: page.windowReset };
         }),
       );
     });
     const size = 2;
     const turns = ["First", "Second", "Row 3", "Row 4", "Row 5", "Row 6", "Row 7"];
-    for (let offset = 0; offset < turns.length; offset += size) {
-      const end = turns.length - offset;
+    const offsets = mode === "silent tail" ? [0, 3, 5, 7] : [0, 2, 4, 6];
+    for (const [pageIndex, offset] of offsets.entries()) {
+      const end = turns.length - pageIndex * size;
       const page = turns.slice(Math.max(0, end - size), end);
       if ((offset > 0 && mode === "append") || (offset === 4 && mode === "late")) {
         await fs.appendFile(filePath, `\n${imported(7 + offset / size)}`);
+      }
+      if (pageIndex === 1 && mode === "silent tail") {
+        await fs.appendFile(filePath, "\n" + imported(9));
       }
       if (offset === 2 && mode === "rewrite") {
         await fs.writeFile(
@@ -501,13 +507,13 @@ it.each(modes)("reads each original indexed CLI turn once (%s)", async (mode) =>
       const before = builds.mock.calls.length;
       expect(await read(offset, size)).toMatchObject({
         messages: page.map((content) => ({ content })),
-        ...(end <= size ? { hasMore: false } : { nextOffset: offset + size }),
+        ...(end <= size ? { hasMore: false } : { nextOffset: offsets[pageIndex + 1] }),
       });
       if (offset === 2 && mode === "evict") {
         expect(builds.mock.calls.length).toBeGreaterThan(before);
       }
     }
-    expect(work.publicationWindow(key, 7)).toBe(7);
+    expect(work.publicationWindow(key, count)).toBe(count);
   });
 });
 
@@ -722,6 +728,7 @@ it.each(["released", "replaced"])("preserves archive cursor behavior: %s", async
             messageId: "native-only",
             direction: "older",
             source: first.anchor!.source,
+            read: { expectedReadWindow: expectDefined(first.readWindow, "captured archive window"), beforeSeq: 3 },
           },
         },
         readers,

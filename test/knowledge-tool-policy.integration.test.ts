@@ -1874,7 +1874,7 @@ it("persists observed listing activity through the plugin-harness tool surface",
           ? { key: src, agentId: "main" }
           : {
               messages: msgs.slice(start, 2 - offset),
-              readWindow: "readable-window",
+              readWindow: { source: "readable-window", latestResetRawSeq: null },
               offset,
               nextOffset: 2 - start,
               hasMore: start > 0,

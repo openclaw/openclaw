@@ -216,7 +216,6 @@ export async function readChatHistoryAnchorPage(
   }
   return {
     ...next,
-    readWindow: page.readWindow,
     messages:
       options.direction === "older"
         ? [...next.messages, ...page.messages]
@@ -436,6 +435,7 @@ async function readIncrementalChatHistoryTailAttempt(params: {
   maxBytes: number;
   offset?: number;
   beforeSeq?: number;
+  expectedReadWindow?: TranscriptReadWindow;
   preserveProjectionContext?: boolean;
   isPageFull?: (
     projection: Pick<
@@ -472,6 +472,7 @@ async function readIncrementalChatHistoryTailAttempt(params: {
           maxBytes: HISTORY_PAGE_MAX_BYTES,
           allowResetArchiveFallback: true,
           captureReadWindow: true,
+          expectedReadWindow: params.expectedReadWindow,
           readOnly: params.readOnly,
         })
       : await params.readers.readSessionMessagesPageWithStatsAsync(params.readScope, {
@@ -491,8 +492,13 @@ async function readIncrementalChatHistoryTailAttempt(params: {
             : {}),
           allowResetArchiveFallback: true,
           captureReadWindow: true,
+          expectedReadWindow: params.expectedReadWindow,
           readOnly: params.readOnly,
         });
+  if (params.expectedReadWindow && (readPage.windowReset ||
+    (!readPage.readWindow && readPage.displaySource !== params.expectedReadWindow.source))) {
+    throw new SessionTranscriptProjectionUnavailableError(params.readScope.sessionId, "window-changed");
+  }
   const readWindow = readPage.readWindow;
   const availableMessages = resolveTranscriptPageEnd(readPage.totalMessages, {
     beforeSeq: requestedBeforeSeq,
@@ -720,6 +726,7 @@ export async function readIncrementalChatHistoryTail(
         ...params,
         offset: 0,
         beforeSeq: undefined,
+        expectedReadWindow: undefined,
       })),
       windowReset: true,
     };

@@ -2,6 +2,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { isDetachedCronSessionTarget } from "../cron/session-target.js";
 import type { CronStoredJob } from "../cron/types.js";
 import { AsyncContext } from "../shared/async-context.js";
+import type { TranscriptReadWindow } from "../sessions/transcript-read-window.js";
 
 export const memoryImportResult = new AsyncContext<(complete: boolean, refusal?: string) => void>(
   Symbol.for("openclaw.memoryImportResult"),
@@ -20,8 +21,7 @@ export const learningProgress = new AsyncContext<LearningProgress>(
 export type ConversationHistoryPage = {
   total: number;
   olderCursor?: string;
-  tailId?: string;
-  readWindow?: string;
+  readWindow?: TranscriptReadWindow;
 };
 
 export const conversationReadActivity = new WeakMap<

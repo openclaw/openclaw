@@ -208,16 +208,18 @@ function continueConversationPage(
   history: ConversationHistoryPage | undefined,
 ): HistoryPage {
   const reset = { messages: [], windowReset: true };
-  if (!history?.readWindow || page.windowReset || page.readWindow !== history.readWindow) {
+  if (!history?.readWindow?.source || page.windowReset ||
+    page.readWindow?.source !== history.readWindow.source ||
+    page.readWindow.latestResetRawSeq !== history.readWindow.latestResetRawSeq) {
     return reset;
   }
-  if (!history.olderCursor || !history.tailId) {
+  if (!history.readWindow.anchor) {
     if (page.offset !== offset || page.totalMessages !== history.total) {
       return reset;
     }
     return { ...page, olderCursor: undefined, newerCursor: undefined };
   }
-  if (page.hasMore && !page.olderCursor) {
+  if (!history.olderCursor || (page.hasMore && !page.olderCursor)) {
     return reset;
   }
   const nextOffset =
@@ -860,13 +862,16 @@ export function createSessionsHistoryTool(opts?: {
           let history = tracked?.history;
           for (;;) {
             const older =
-              readOffset && history?.tailId
+              readOffset && history?.readWindow?.anchor
                 ? decodeChatHistoryPageCursor(history.olderCursor)
                 : undefined;
             const continuation = older
               ? encodeChatHistoryPageCursor({
                   ...older,
-                  tailId: history?.tailId,
+                  read: history?.readWindow ? {
+                    beforeSeq: history.total - (readOffset ?? 0) + 1,
+                    expectedReadWindow: history.readWindow,
+                  } : undefined,
                 })
               : undefined;
             const response =
@@ -886,11 +891,8 @@ export function createSessionsHistoryTool(opts?: {
                   ? undefined
                   : {
                       olderCursor: page.olderCursor,
-                      tailId: readOffset
-                        ? history?.tailId
-                        : readChatHistoryMessageId(page.messages.at(-1)),
                       total: page.totalMessages,
-                      readWindow: page.readWindow,
+                      readWindow: readOffset ? history?.readWindow : page.readWindow,
                     };
             }
             windowReset ||= page.windowReset === true;

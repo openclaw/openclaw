@@ -91,30 +91,9 @@ export async function readChatHistoryPageKernel(
   const attachReplyMessages = (messages: unknown[]) =>
     attachChatHistoryReplyMessages(augmentChatHistoryWithCanvasBlocks(messages), params, options);
   const readSequence = options.readMessageSequence ?? readChatHistoryMessageSeq;
-  if (messageId) {
+  if (messageId && !pageCursor?.read) {
     const direction = pageCursor?.direction;
-    const tail = pageCursor?.tailId
-      ? await options.readers.readSessionMessagesAroundIdWithStatsAsync(readScope, {
-          messageId: pageCursor.tailId,
-          historical: pageCursor.historical,
-          maxMessages: 1,
-          captureReadWindow: true,
-          allowResetArchiveFallback: true,
-          readOnly: options.readOnly,
-        })
-      : undefined;
-    if (
-      tail &&
-      (!tail.found ||
-        tail.windowReset ||
-        !tail.displaySource ||
-        createTranscriptDisplaySource([tail.displaySource]) !== pageCursor?.source ||
-        tail.historical !== pageCursor?.historical)
-    ) {
-      return { messages: [], windowReset: true };
-    }
     const readPage = await readChatHistoryAnchorPage(options.readers, readScope, {
-      expectedReadWindow: tail?.readWindow,
       messageId,
       historical: pageCursor?.historical,
       maxMessages: max + (direction === "older" ? 2 : direction === "newer" ? 1 : 0),
@@ -241,15 +220,6 @@ export async function readChatHistoryPageKernel(
     const oldestSeq = readSequence(cursorMessages[0]);
     return {
       messages: await attachReplyMessages(projected),
-      ...(pageCursor?.tailId && direction === "older" && oldestSeq !== undefined
-        ? {
-            pagination: {
-              offset: readPage.offset,
-              totalMessages: readPage.totalMessages,
-              rawPageMessages: cursorMessages.length,
-            },
-          }
-        : {}),
       ...(projection.activity.length ? { activity: projection.activity } : {}),
       ...(source
         ? {
@@ -261,7 +231,6 @@ export async function readChatHistoryPageKernel(
               hasOlder: direction === "newer" || (oldestSeq !== undefined && oldestSeq > 1),
               hasNewer: direction === "older" || readPage.offset > 0,
               oldestMessageId: readChatHistoryMessageId(cursorMessages[0]),
-              resetSeq: readPage.readWindow?.latestResetRawSeq ?? undefined,
               newestMessageId: readChatHistoryMessageId(cursorMessages.at(-1)),
             },
           }
@@ -274,7 +243,7 @@ export async function readChatHistoryPageKernel(
     readScope,
     effectiveMaxChars,
     max,
-    maxRows: offset === undefined ? max * 2 - 1 : max,
+    maxRows: offset === undefined && !pageCursor?.read ? max * 2 - 1 : max,
     toolResultMaxChars: params.toolResultMaxChars,
     includePluginSteering: params.includePluginSteering,
     includeCommentaryLineRanges: params.includeCommentaryLineRanges,
@@ -282,10 +251,13 @@ export async function readChatHistoryPageKernel(
     isPageFull: (projection) =>
       isChatHistoryResponsePageByteLimited(projection, params, options.readMessageSequence),
     offset,
+    ...pageCursor?.read,
     ...options,
   });
   const { readPage } = incrementalTail;
-  const currentOffset = incrementalTail.windowReset ? 0 : offset;
+  const currentOffset = incrementalTail.windowReset ? 0 : pageCursor?.read
+    ? Math.max(0, readPage.totalMessages - pageCursor.read.beforeSeq + 1)
+    : offset;
   const isOffsetPage = currentOffset !== undefined;
   const includeActiveLeaf = !isOffsetPage || currentOffset === 0;
   const activeLeafEntryId = includeActiveLeaf
@@ -308,6 +280,9 @@ export async function readChatHistoryPageKernel(
     !incrementalTail.projection.assistantErrorPending
       ? { deltaCursor: readPage.deltaCursor }
       : {}),
+    readWindow: readPage.readWindow ?? (readPage.displaySource
+      ? { source: readPage.displaySource, latestResetRawSeq: null }
+      : undefined),
     messages: await attachReplyMessages(incrementalTail.projected),
     ...(incrementalTail.projection.activity.length
       ? { activity: incrementalTail.projection.activity }
@@ -318,7 +293,6 @@ export async function readChatHistoryPageKernel(
           anchor: {
             sessionId,
             source,
-            resetSeq: readPage.readWindow?.latestResetRawSeq ?? undefined,
             hasOlder: incrementalTail.hasOlder,
             hasNewer: (currentOffset ?? 0) > 0,
             oldestMessageId: incrementalTail.oldestMessageId,
