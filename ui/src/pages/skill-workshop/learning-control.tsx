@@ -7,7 +7,7 @@ import { PLUGINS_HUB_DOCS_URLS } from "../plugins/plugins-hub.ts";
 import type { SkillWorkshopMode } from "./mode.ts";
 import type { WorkshopView } from "./view-shared.tsx";
 
-const MODES: readonly SkillWorkshopMode[] = ["off", "propose", "auto"];
+const MODES: readonly SkillWorkshopMode[] = ["auto", "propose", "off"];
 
 export function LearningControl(props: { view: WorkshopView }) {
   const menuId = `sw-learning-${createUniqueId()}`;
