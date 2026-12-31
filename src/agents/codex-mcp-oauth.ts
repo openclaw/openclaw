@@ -297,6 +297,7 @@ async function forward(
   let admission = signal;
   let body: string | undefined;
   let initializing = false;
+  let discoverTools = false;
   const session = req.headers["mcp-session-id"];
   let toolSession: string | undefined;
   let call: { controller: AbortController; dispatched: boolean } | undefined;
@@ -329,6 +330,7 @@ async function forward(
     }
     const method = "method" in parsed.data ? parsed.data.method : undefined;
     initializing = method === "initialize";
+    discoverTools = method === "notifications/initialized" || method === "tools/list";
     if (method === "tools/call" && "id" in parsed.data) {
       toolSession = typeof session === "string" ? session : undefined;
       if (toolSession && binding.expiredSession === toolSession) {
@@ -416,7 +418,7 @@ async function forward(
     clientKey: config.clientKey,
     requestTimeoutMs: config.requestTimeoutMs,
     maxRedirects:
-      (initializing || req.method === "GET") &&
+      (initializing || discoverTools || req.method === "GET") &&
       req.headers["x-openai-agent-assertion"] === undefined &&
       allowsMcpRedirects(config.url, headers)
         ? 10
