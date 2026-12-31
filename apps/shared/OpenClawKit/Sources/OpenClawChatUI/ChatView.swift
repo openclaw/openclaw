@@ -1309,6 +1309,9 @@ extension OpenClawChatView {
                     kind: kind,
                     playback: playback)
             },
+            loadProfileAvatar: { [weak viewModel] id, revision in
+                await viewModel?.transport.loadProfileAvatar(id: id, revision: revision)
+            },
             loadImageThumbnail: { [weak viewModel] id in
                 guard let viewModel else { return nil }
                 return try await viewModel.transport.loadImageThumbnail(
@@ -2158,10 +2161,11 @@ extension OpenClawChatView {
         guard self.showsComposer, self.isComposerEnabled, !self.interactionsDisabled,
               !self.viewModel.usesSuggestionComposer else { return nil }
         return { excerpt, destination in
-            let target = OpenClawChatReplyTarget(
+            var target = OpenClawChatReplyTarget(
                 messageID: message.id,
                 excerpt: excerpt,
                 senderLabel: self.viewModel.replySenderLabel(for: message, assistantName: self.assistantName))
+            if destination != .newChat { target.avatar = ChatReplyAvatarSource(message) }
             if destination == .newChat, !self.viewModel.startNewChatDraft() { return }
             self.selectedText = nil
             self.viewModel.replyTarget = target

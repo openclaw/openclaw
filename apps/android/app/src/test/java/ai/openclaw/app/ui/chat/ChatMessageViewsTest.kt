@@ -167,6 +167,7 @@ class ChatMessageViewsTest {
     bitmap.recycle()
     val releaseOldLoad = CompletableDeferred<Unit>()
     val basePath = mutableStateOf<String?>(null)
+    val ready = mutableStateOf(true)
     var attempts = 0
     composeRule.setContent {
       CompositionLocalProvider(LocalChatImageDecodeDispatcher provides Dispatchers.Unconfined) {
@@ -174,7 +175,7 @@ class ChatMessageViewsTest {
           ChatManagedImage(
             artifactId = "media://inbound/photo.jpg",
             label = "Resolved inbound photo",
-            resolverReady = true,
+            resolverReady = ready.value,
             inboundMediaBasePath = basePath.value,
             loadImage = {
               attempts += 1
@@ -200,6 +201,17 @@ class ChatMessageViewsTest {
     releaseOldLoad.complete(Unit)
     composeRule.waitForIdle()
     composeRule.onNodeWithContentDescription("Resolved inbound photo").assertExists()
+    composeRule.runOnIdle {
+      ready.value = false
+      basePath.value = null
+    }
+    composeRule.onNodeWithContentDescription("Resolved inbound photo").assertExists()
+    composeRule.runOnIdle {
+      basePath.value = "/ui"
+      ready.value = true
+    }
+    composeRule.waitForIdle()
+    assertEquals(2, attempts)
   }
 
   @Test

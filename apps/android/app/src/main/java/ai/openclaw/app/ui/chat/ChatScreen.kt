@@ -222,6 +222,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -240,6 +241,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -264,6 +266,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.window.layout.DisplayFeature
@@ -3695,6 +3698,11 @@ private fun ChatComposer(
     val inputEnabled = ownerReady && !detailsExpanded
     val onOpenDetails: (() -> Unit)? = if (compactHeight) ({ onDetailsExpandedChange(true) }) else null
     val hardwareEnterHandler = remember { PhysicalChatSendKeyHandler() }
+    val focusManager = LocalFocusManager.current
+    var editorFocused by remember { mutableStateOf(false) }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+      if (editorFocused) focusManager.clearFocus()
+    }
     var voiceOptionsExpanded by remember { mutableStateOf(false) }
     val draftStyle = chatDraftStyle()
 
@@ -3766,6 +3774,7 @@ private fun ChatComposer(
                   Modifier
                     .fillMaxWidth()
                     .semantics(mergeDescendants = true) {}
+                    .onFocusChanged { editorFocused = it.isFocused }
                     .onPreInterceptKeyBeforeSoftKeyboard { event ->
                       inputEnabled &&
                         hardwareEnterHandler.handle(
@@ -3948,7 +3957,7 @@ private fun ChatComposer(
             modifier = Modifier.weight(1f),
           )
         } else {
-          inputContent()
+          key(owner.gatewayStableId, owner.agentId, owner.sessionKey) { inputContent() }
         }
       }
     }

@@ -256,7 +256,7 @@ export function createPageState(
     resourceBasePath: context.resourceBasePath,
     chatLocalInputHistoryBySession: {},
     chatStreamRenderFrame: null,
-    chatLastScrollTop: 0,
+    chatLastEndDistance: 0,
     chatLastScrollHeight: 0,
     chatHasAutoScrolled: false,
     imageLightboxRequestVersion: 0,
