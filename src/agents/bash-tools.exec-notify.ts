@@ -28,6 +28,7 @@ import { isAbortError } from "../infra/abort-signal.js";
 import { cronRunAcceptance } from "../infra/agent-run-registry.automation.js";
 import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { sleepWithAbort } from "../infra/backoff.js";
+import { runWithDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveEventSessionKeyForPolicy } from "../infra/event-session-routing.js";
 import {
@@ -697,6 +698,7 @@ async function notifyOnExit(
             );
           const wake: OwedWake = {
             owed,
+            diagnosticTrace: session.diagnosticTrace,
             sessionId: target.sessionId,
             requester: JSON.stringify(operatorSource),
             admit: savedSource
@@ -724,7 +726,9 @@ async function notifyOnExit(
             const { withdraw, settled } =
               stored && !isCronRunSessionKey(eventSessionKey)
                 ? wakeForOwed(wake)
-                : await deliverOnce(wake, stored);
+                : await runWithDiagnosticTraceContext(wake.diagnosticTrace, () =>
+                    deliverOnce(wake, stored),
+                  );
             recordNotifyOnExitRemoval(session, withdraw);
             void settled
               .then((read) => {

@@ -3,9 +3,14 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished } from "vitest";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import { nodeCommand } from "../agents/bash-tools.lifecycle.test-support.js";
+import {
+  onTrustedInternalDiagnosticEvent,
+  waitForDiagnosticEventsDrained,
+} from "../infra/diagnostic-events.js";
+import type { DiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import {
   extractAssistantPhaseText,
   isSilentAssistantTranscriptMessage,
@@ -76,11 +81,39 @@ it(
           "sessions.create",
           { agentId: "main" },
         );
+        let launch: DiagnosticTraceContext | undefined;
+        let wake: DiagnosticTraceContext | undefined;
+        const harnesses = new Map<string, DiagnosticTraceContext>();
+        onTestFinished(
+          onTrustedInternalDiagnosticEvent(
+            (event) => {
+              if (event.type === "tool.execution.started" && event.toolName === "exec") {
+                launch = event.trace;
+              } else if (event.type === "harness.run.started" && event.runId && event.trace) {
+                harnesses.set(event.runId, event.trace);
+              } else if (event.type === "run.started" && event.trigger === "event") {
+                wake = event.trace;
+              }
+            },
+            { include: ["tool.execution.started", "harness.run.started", "run.started"] },
+          ),
+        );
         await sendChatAndWait(fixture.client, sessionKey, "Run the job and update my card.");
         expect(workspace).toBeTruthy();
         await fs.writeFile(path.join(workspace, "release"), "");
         await expect.poll(() => cardResult ?? fixture.errors[0], { timeout: 20_000 }).toBeDefined();
         expect(cardResult).toContain("revision");
+        await waitForDiagnosticEventsDrained();
+        const parent = expectDefined(launch, "exec tool span");
+        const run = expectDefined(wake, "event run span");
+        expect(run.traceId).toBe(parent.traceId);
+        expect([...harnesses.values()]).toContainEqual(
+          expect.objectContaining({
+            traceId: parent.traceId,
+            parentSpanId: expectDefined(parent.spanId, "exec tool span ID"),
+            spanId: expectDefined(run.parentSpanId, "event run parent"),
+          }),
+        );
         expect(await fixture.client.request("progressCard.get", { sessionKey })).toMatchObject({
           card: { markdown: "Job complete" },
         });
