@@ -73,6 +73,7 @@ class PluginsSettingsScreenTest {
       }
       runBlocking { gateway.connect() }
       val viewModel = MainViewModel(app, prefs, SavedStateHandle()).also { viewModels.put("plugins", it) }
+      viewModel.refreshPlugins()
       composeRule.setContent {
         if (mounted.value) {
           ClawDesignTheme { PluginsSettingsScreen(viewModel = viewModel, onBack = {}) }
@@ -121,12 +122,9 @@ class PluginsSettingsScreenTest {
   }
 
   private fun await(text: String) {
-    val deadline = System.nanoTime() + 5_000_000_000
-    while (composeRule.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isEmpty()) {
-      check(System.nanoTime() < deadline) { "\"$text\" never appeared" }
+    composeRule.waitUntil(5_000) {
       shadowOf(Looper.getMainLooper()).idle()
-      composeRule.waitForIdle()
-      Thread.sleep(10)
+      composeRule.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
     }
   }
 }
