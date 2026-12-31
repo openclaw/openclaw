@@ -21,6 +21,7 @@ import {
   defersHistoryGuardSummaryRetry,
   endHeldSummaryWait,
   historyGuardTimeoutKey,
+  historyGuardTimeoutSegment,
   isEngineCompactionDeclined,
   rememberHistoryGuardSummaryTimeout,
   skipsHeldSummary,
@@ -28,7 +29,6 @@ import {
 import { classifyFailoverSignal } from "../../failover/classify.js";
 import { isLikelyContextOverflowError } from "../../failover/context-overflow.js";
 import type { FailoverError } from "../../failover/error.js";
-import { isTimeoutErrorMessage } from "../../failover/message-patterns.js";
 import type { ModelSwitch } from "../../harness/context-handoff.js";
 import {
   coversCompactionTrigger,
@@ -55,6 +55,7 @@ import type { AgentSession } from "../../sessions/agent-session.js";
 import {
   CHECKPOINT_BUDGET_TOKENS,
   CheckpointFitError,
+  CheckpointSummaryError,
 } from "../../sessions/compaction/checkpoint.js";
 import type { CompactionTransportBudget } from "../../sessions/compaction/preparation.types.js";
 import {
@@ -75,6 +76,10 @@ import { recordSessionModelUsage } from "../../sessions/session-model-usage.js";
 import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../../usage.js";
 import { resolveCompactionFailoverError } from "../compact-reasons.js";
 import type { runCompactionHooks, runPostCompactionSideEffects } from "../compaction-hooks.js";
+import {
+  COMPACTION_CEILING_WINDOWS,
+  isCompactionWatchdogTimeout,
+} from "../compaction-safety-timeout.js";
 import { log } from "../logger.js";
 import { takePreparedSummary } from "../prepared-summary.js";
 import type { MeasuredRequestContext } from "../prompt-cache-request-observer.js";
@@ -352,6 +357,7 @@ export function createRequestBoundaryCompaction(params: {
       throw new RequestBoundaryCompactedSignal();
     };
     let startAnnounced = false;
+    let optionalHistoryGuardWait = false;
     const compact = async (
       summary: WarmCheckpointSummary | undefined,
       source: {
@@ -389,6 +395,7 @@ export function createRequestBoundaryCompaction(params: {
               reason: "history_guard" as const,
               historyGuardLimits:
                 params.session.sessionManager.getHistoryGuardLimits(historyLimits),
+              ...(optionalHistoryGuardWait ? { optionalHistoryGuardWait: true as const } : {}),
             }
           : {}),
         onError: (error) => {
@@ -763,6 +770,8 @@ export function createRequestBoundaryCompaction(params: {
       : transport.outputClamp
         ? (requiredReplyTokens(window, transport) ?? maxOutputTokens)
         : Math.max(maxOutputTokens, transportOutputTokens ?? 0);
+    const replyCompletionTokens = requiredReplyTokens(window, transport) ?? summaryOutputTokens;
+    const replyFits = promptTokens + replyCompletionTokens <= Math.min(contextTokens, window);
     if (
       params.discardsHistory &&
       !historyGuard.shouldCompact &&
@@ -881,12 +890,15 @@ export function createRequestBoundaryCompaction(params: {
       liveHistoryDropped ||
       (historyGuard.shouldCompact && params.shortenedHistory);
     const historyGuardTimeoutKeyForSession = historyGuardTimeoutKey(manager);
-    if (
+    const historyGuardSegment = historyGuardTimeoutSegment(manager);
+    optionalHistoryGuardWait =
       historyGuard.shouldCompact &&
-      !overWindow &&
+      replyFits &&
       !historyGuard.historyDropped &&
-      !liveHistoryIncomplete &&
-      defersHistoryGuardSummaryRetry(historyGuardTimeoutKeyForSession)
+      !liveHistoryIncomplete;
+    if (
+      optionalHistoryGuardWait &&
+      defersHistoryGuardSummaryRetry(historyGuardTimeoutKeyForSession, historyGuardSegment)
     ) {
       log.warn("History-guard summary timed out earlier; continuing with the saved history");
       return continueWithoutCompaction();
@@ -970,13 +982,15 @@ export function createRequestBoundaryCompaction(params: {
     const failureKind =
       failure && classifyFailoverSignal({ message: failure, provider: model.provider })?.kind;
     if (
-      historyGuard.shouldCompact &&
-      !overWindow &&
-      !historyGuard.historyDropped &&
-      failure &&
-      isTimeoutErrorMessage(failure)
+      optionalHistoryGuardWait &&
+      compactionError &&
+      ((compactionError instanceof CheckpointSummaryError && compactionError.watchdogTimedOut) ||
+        isCompactionWatchdogTimeout(compactionError))
     ) {
-      rememberHistoryGuardSummaryTimeout(historyGuardTimeoutKeyForSession);
+      rememberHistoryGuardSummaryTimeout(historyGuardTimeoutKeyForSession, {
+        until: Date.now() + params.timeoutMs * COMPACTION_CEILING_WINDOWS,
+        segment: historyGuardSegment,
+      });
     }
     if (
       alreadyFailed &&

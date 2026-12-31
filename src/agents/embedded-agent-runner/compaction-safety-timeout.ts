@@ -7,7 +7,19 @@ import { runAbortableTimeout } from "../../node-host/with-timeout.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 
 const EMBEDDED_COMPACTION_TIMEOUT_MS = 180_000;
-const COMPACTION_CEILING_WINDOWS = 10;
+export const COMPACTION_CEILING_WINDOWS = 10;
+
+export class CompactionWatchdogTimeoutError extends Error {
+  override name = "CompactionWatchdogTimeoutError";
+
+  constructor() {
+    super("Compaction timed out");
+  }
+}
+
+export function isCompactionWatchdogTimeout(error: unknown): boolean {
+  return error instanceof CompactionWatchdogTimeoutError;
+}
 
 export function resolveCompactionTimeoutMs(cfg?: OpenClawConfig): number {
   return (
@@ -42,36 +54,43 @@ export async function compactWithSafetyTimeout<T>(
     } catch {}
   };
 
-  return await runAbortableTimeout(
-    async (timeoutSignal, resetTimeout) => {
-      const abortSignal = opts?.abortSignal;
-      const composedAbortSignal =
-        timeoutSignal && abortSignal
-          ? AbortSignal.any([timeoutSignal, abortSignal])
-          : (timeoutSignal ?? abortSignal);
+  try {
+    return await runAbortableTimeout(
+      async (timeoutSignal, resetTimeout) => {
+        const abortSignal = opts?.abortSignal;
+        const composedAbortSignal =
+          timeoutSignal && abortSignal
+            ? AbortSignal.any([timeoutSignal, abortSignal])
+            : (timeoutSignal ?? abortSignal);
 
-      timeoutSignal?.addEventListener("abort", cancel, { once: true });
+        timeoutSignal?.addEventListener("abort", cancel, { once: true });
 
-      try {
-        return await racePromiseWithAbortSignal(
-          () => trackAsyncWork(() => compact(composedAbortSignal, resetTimeout)),
-          abortSignal,
-          (signal) => {
-            cancel();
-            const reason = signal.reason;
-            return reason instanceof Error
-              ? reason
-              : createAbortError("aborted", reason ? { cause: reason } : undefined);
-          },
-        );
-      } finally {
-        timeoutSignal?.removeEventListener("abort", cancel);
-      }
-    },
-    timeoutMs,
-    "Compaction",
-    deadlineAt - Date.now(),
-  );
+        try {
+          return await racePromiseWithAbortSignal(
+            () => trackAsyncWork(() => compact(composedAbortSignal, resetTimeout)),
+            abortSignal,
+            (signal) => {
+              cancel();
+              const reason = signal.reason;
+              return reason instanceof Error
+                ? reason
+                : createAbortError("aborted", reason ? { cause: reason } : undefined);
+            },
+          );
+        } finally {
+          timeoutSignal?.removeEventListener("abort", cancel);
+        }
+      },
+      timeoutMs,
+      "Compaction",
+      deadlineAt - Date.now(),
+    );
+  } catch (error) {
+    if (error instanceof Error && error.message === "Compaction timed out") {
+      throw new CompactionWatchdogTimeoutError();
+    }
+    throw error;
+  }
 }
 
 type ContextEngineCompactParams = Parameters<ContextEngine["compact"]>[0];

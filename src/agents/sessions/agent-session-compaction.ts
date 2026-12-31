@@ -18,11 +18,12 @@ import { buildCoreCompactionInstructions } from "../agent-hooks/compaction-instr
 import { sanitizeCompactionReplayMessages } from "../compaction-replay.js";
 import { minPositiveContextTokens } from "../context-cache.js";
 import {
+  CompactionWatchdogTimeoutError,
   compactionDeadlineAt,
   compactWithSafetyTimeout,
+  isCompactionWatchdogTimeout,
 } from "../embedded-agent-runner/compaction-safety-timeout.js";
 import { checkpointSummaryRequest } from "../embedded-agent-runner/provider-prompt-state.js";
-import { isTimeoutErrorMessage } from "../failover/message-patterns.js";
 import { readModelServingContextWindow } from "../model-serving-context.js";
 import {
   canStartKeptHistory,
@@ -167,6 +168,7 @@ type CompactionWorkOptions = {
   tokensBefore?: number;
   summaryTimeoutMs?: number;
   historyGuard?: CompactionRequestConstraints["historyGuard"];
+  optionalHistoryGuardWait?: true;
 };
 
 /** @internal */
@@ -544,6 +546,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     }
     const timeoutMs = options.summaryTimeoutMs;
     const deadlineAt = timeoutMs === undefined ? undefined : compactionDeadlineAt(timeoutMs);
+    const shareForegroundWait = options.optionalHistoryGuardWait === true;
     let remainingHistoryGuardMs = timeoutMs;
     const bound =
       (request: CheckpointRequest): CheckpointRequest =>
@@ -552,13 +555,13 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
           if (timeoutMs === undefined) {
             return request(instruction, signal, onProgress);
           }
-          if (options.historyGuard && remainingHistoryGuardMs !== undefined) {
+          if (shareForegroundWait && remainingHistoryGuardMs !== undefined) {
             if (remainingHistoryGuardMs <= 0) {
-              throw new Error("Compaction timed out");
+              throw new CompactionWatchdogTimeoutError();
             }
           }
           const waitMs =
-            options.historyGuard && remainingHistoryGuardMs !== undefined
+            shareForegroundWait && remainingHistoryGuardMs !== undefined
               ? remainingHistoryGuardMs
               : timeoutMs;
           try {
@@ -569,11 +572,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
               { abortSignal: signal, deadlineAt },
             );
           } catch (error) {
-            if (
-              options.historyGuard &&
-              remainingHistoryGuardMs !== undefined &&
-              isTimeoutErrorMessage(formatErrorMessage(error))
-            ) {
+            if (shareForegroundWait && isCompactionWatchdogTimeout(error)) {
               remainingHistoryGuardMs = 0;
             }
             throw error;
@@ -984,6 +983,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       transport?: CompactionTransportBudget;
       reason?: "history_guard";
       historyGuardLimits?: { maxBytes: number; maxEvents: number };
+      optionalHistoryGuardWait?: true;
       hooksHandled?: boolean;
       precomputed?: PromptCacheIdleCompaction;
       tokensBefore?: number;
@@ -1042,6 +1042,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         settings,
         signal: abortController.signal,
         summaryTimeoutMs: options.timeoutMs,
+        ...(options.optionalHistoryGuardWait ? { optionalHistoryGuardWait: true as const } : {}),
         onExtensionCancel: options.onExtensionCancel,
         ...(summary ? { warmSummary: summary } : {}),
         ...(options.precomputed
