@@ -375,6 +375,17 @@ describe("splitMediaFromOutput", () => {
     ]);
   });
 
+  it.each([
+    "MEDIA:`/tmp/a`b.png` 'chart.png'",
+    "MEDIA:'/tmp/a`b.png' `chart.png`",
+    "MEDIA:`/tmp/a`b.png` `chart.png`",
+  ])("keeps the next attachment and inline code after %s", (first) => {
+    expectParsedMediaOutputCase(`${first}\nMEDIA:/tmp/after.png\nUse \`example\`.`, {
+      text: "Use `example`.",
+      mediaUrls: ["/tmp/a`b.png", "chart.png", "/tmp/after.png"],
+    });
+  });
+
   it("keeps filename backticks that close an earlier code example", () => {
     expectUnrecognizedMediaTextCase('Use `example\nMEDIA:"/tmp/a`b.png"');
     expectUnrecognizedMediaTextCase("MEDIA: `example\nMEDIA:/tmp/foo`");
@@ -616,6 +627,11 @@ describe("splitMediaFromOutput", () => {
       ['MEDIA:"second.png" "/tmp/first.png"', ["second.png", "/tmp/first.png"]],
       ['MEDIA:"first.png" "second.png"', ["first.png", "second.png"]],
       ["MEDIA:'/tmp/first.png' 'second.png'", ["/tmp/first.png", "second.png"]],
+      ["MEDIA:`report.pdf` `chart.png`", ["report.pdf", "chart.png"]],
+      ["MEDIA:`first image.png` `second image.png`", ["first image.png", "second image.png"]],
+      ['MEDIA:`report.pdf` "/tmp/chart.png"', ["report.pdf", "/tmp/chart.png"]],
+      ['MEDIA:`"first.png" "second.png"', ["first.png", "second.png"]],
+      ["MEDIA:`/tmp/a`b.png`,`/tmp/next.png`", ["/tmp/a`b.png", "/tmp/next.png"]],
       ['MEDIA:"/tmp/a.png" "b.png" "c.png"', ["/tmp/a.png", "b.png", "c.png"]],
     ] as const) {
       expectParsedMediaOutputCase(input, { mediaUrls: [...mediaUrls] });
@@ -626,6 +642,10 @@ describe("splitMediaFromOutput", () => {
     expectParsedMediaOutputCase('MEDIA:"/tmp/first.png" "second"', {
       mediaUrls: ["/tmp/first.png"],
       text: '"second"',
+    });
+    expectParsedMediaOutputCase("MEDIA:`/tmp/first.png` `second`", {
+      mediaUrls: ["/tmp/first.png"],
+      text: "`second`",
     });
   });
 
@@ -1439,6 +1459,31 @@ describe("stripMatchingMediaDirectives", () => {
       stripMatchingMediaDirectives(
         "MEDIA:images/chart.png images/detail.png notes.txt",
         (url) => url === "images/chart.png" || url === "images/detail.png",
+      ),
+    ).toEqual({ text: "notes.txt", stripped: true });
+  });
+
+  it("preserves unquoted bare filenames as plain text in mixed quoted MEDIA lists", () => {
+    const line = 'MEDIA:"/tmp/chart.png" notes.txt "https://example.com/other.png"';
+    expect(splitMediaFromOutput(line, { extractAudioDirectives: false })).toMatchObject({
+      text: "notes.txt",
+      mediaUrls: ["/tmp/chart.png", "https://example.com/other.png"],
+    });
+    const strippedOne = stripMatchingMediaDirectives(line, (url) => url === "/tmp/chart.png");
+    expect(strippedOne).toEqual({
+      text: 'MEDIA:notes.txt "https://example.com/other.png"',
+      stripped: true,
+    });
+    expect(splitMediaFromOutput(strippedOne.text, { extractAudioDirectives: false })).toMatchObject(
+      {
+        text: "notes.txt",
+        mediaUrls: ["https://example.com/other.png"],
+      },
+    );
+    expect(
+      stripMatchingMediaDirectives(
+        line,
+        (url) => url === "/tmp/chart.png" || url === "https://example.com/other.png",
       ),
     ).toEqual({ text: "notes.txt", stripped: true });
   });

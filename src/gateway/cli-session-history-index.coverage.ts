@@ -15,6 +15,7 @@ type CoverageTextRow = {
   local_seq: number | null;
   text: string | null;
   timestamp: number | null;
+  record_timestamp: number | null;
   external_key: string | null;
   role: string | null;
   consumed: number;
@@ -95,7 +96,7 @@ export function readCliHistoryCoverageUsers(database: DatabaseSync): LocalCovera
     database,
     db
       .selectFrom("messages")
-      .select(["id", "text", "timestamp", "external_key"])
+      .select(["id", "text", "timestamp", "record_timestamp", "external_key"])
       .where("local_seq", "is not", null)
       .where("role", "=", "user")
       .where("consumed", "=", 0)
@@ -112,6 +113,7 @@ export function readCliHistoryCoverageUsers(database: DatabaseSync): LocalCovera
       id: row.id,
       text,
       timestamp: row.timestamp,
+      recordTimestamp: row.record_timestamp,
       externalIdentity: row.external_key !== null,
     });
   }

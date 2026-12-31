@@ -5,7 +5,7 @@ import { assertValidCronUpdatePatch } from "../gateway/server-methods/cron-input
 import { cronTestDeps, cronTestInput } from "./service.fixture-builders.test-support.js";
 import { CronService } from "./service.js";
 import { setupCronServiceSuite } from "./service.test-harness.js";
-import { resolveCronOperatorExecutionRevision } from "./service/jobs-tool-policy.js";
+import { resolveCronRequesterExecutionRevision } from "./service/jobs-tool-policy.js";
 import type { CronServiceDeps } from "./service/state.js";
 import { loadCronStore } from "./store.js";
 import type { CronJobCreate, CronJobPatch, CronStoredJob } from "./types.js";
@@ -220,6 +220,13 @@ const cases: TopicCase[] = [
     expected: primary,
   },
   {
+    name: "switch an inherited webhook to a topic in the report chat",
+    initial: { delivery: primary },
+    config: { failureAlert: { mode: "webhook", to: "https://example.invalid/notify" } },
+    patch: { failureAlert: { mode: "announce", threadId: 41 } },
+    expected: { to: a, threadId: 41 },
+  },
+  {
     name: "switch to a webhook and back without retargeting the failure topic",
     initial: inherited,
     patch: { delivery: { mode: "webhook", to: "https://example.invalid/notify" } },
@@ -325,9 +332,9 @@ it.each(cases)("previews and reloads the failure route for $name", async (scenar
       (await loadCronStore(storePath)).jobs.find((job) => job.id === currentJob.id),
       "persisted job",
     );
-    const revision = resolveCronOperatorExecutionRevision(preview);
-    expect.soft(resolveCronOperatorExecutionRevision(saved)).toBe(revision);
-    expect.soft(resolveCronOperatorExecutionRevision(stored)).toBe(revision);
+    const revision = resolveCronRequesterExecutionRevision(preview);
+    expect.soft(resolveCronRequesterExecutionRevision(saved)).toBe(revision);
+    expect.soft(resolveCronRequesterExecutionRevision(stored)).toBe(revision);
     return stored;
   };
   let stored: CronStoredJob;
@@ -351,8 +358,8 @@ it.each(cases)("previews and reloads the failure route for $name", async (scenar
     await resumed.start();
     const job = expectDefined(await resumed.readJob(stored.id), "reloaded job");
     expect
-      .soft(resolveCronOperatorExecutionRevision(job))
-      .toBe(resolveCronOperatorExecutionRevision(stored));
+      .soft(resolveCronRequesterExecutionRevision(job))
+      .toBe(resolveCronRequesterExecutionRevision(stored));
     if (scenario.marker !== undefined) {
       for (const entry of [stored, job]) {
         const destination = entry.delivery?.failureDestination;
@@ -409,8 +416,8 @@ it("does not create report delivery when clearing an owned alert account", async
       expect.soft(job.delivery).toBeUndefined();
       expect.soft(job.failureAlert).toEqual({});
       expect
-        .soft(resolveCronOperatorExecutionRevision(job))
-        .toBe(resolveCronOperatorExecutionRevision(preview));
+        .soft(resolveCronRequesterExecutionRevision(job))
+        .toBe(resolveCronRequesterExecutionRevision(preview));
     }
   } finally {
     cron.stop();
@@ -535,8 +542,8 @@ it.each([
       }
       for (const entry of [saved, stored, reloaded]) {
         expect
-          .soft(resolveCronOperatorExecutionRevision(entry))
-          .toBe(resolveCronOperatorExecutionRevision(planned));
+          .soft(resolveCronRequesterExecutionRevision(entry))
+          .toBe(resolveCronRequesterExecutionRevision(planned));
         expect.soft(entry.delivery).toStrictEqual(planned.delivery);
         expect.soft(entry.failureAlert).toStrictEqual(planned.failureAlert);
       }

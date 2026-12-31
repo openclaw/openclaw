@@ -15,6 +15,7 @@ import { projectChatDisplayMessages } from "./chat-display-projection.js";
 import { MemoryCliSessionHistoryIndex } from "./cli-session-history-index-memory.js";
 import { CliSessionHistoryIndex } from "./cli-session-history-index.worker.js";
 import { mergeCliHistoryWithLookupStats } from "./cli-session-history-lookup.test-support.js";
+import { readChatHistoryMessageFromReaders } from "./cli-session-history.js";
 import {
   readClaudeCliSessionMessagesAsync,
   mergeImportedChatHistoryMessages,
@@ -320,6 +321,72 @@ describe("cli session history", () => {
     );
     expectDeduped(localMessage, importedMessage);
   });
+
+  it("merges an image turn whose local row does not mention the image", () => {
+    const timestamp = Date.parse("2026-12-01T01:00:00.000Z");
+    const localEntryId = "local-inline-image";
+    const localMessage = user("describe this", timestamp, { id: localEntryId });
+    const importedMessage = user(
+      `describe this\n\n${imagePrompt(localEntryId)}`,
+      timestamp + 1_500,
+      cliMeta("inline-image"),
+    );
+    const before = structuredClone({ localMessage, importedMessage });
+    for (const Index of [CliSessionHistoryIndex, MemoryCliSessionHistoryIndex]) {
+      expect(
+        mergeImportedChatHistoryMessages(
+          { localMessages: [localMessage], importedMessages: [importedMessage] },
+          new Index(),
+        ),
+      ).toEqual([
+        {
+          ...localMessage,
+          __openclaw: { ...localMessage["__openclaw"], ...importedMessage["__openclaw"] },
+        },
+      ]);
+    }
+    expect({ localMessage, importedMessage }).toEqual(before);
+  });
+
+  it.each([true, false])(
+    "keeps separate sends with the same caption apart (secondHasImage=%s)",
+    async (secondHasImage) => {
+      const uploadCaption = "Same caption";
+      const ids = ["first-inline", "second-send"];
+      const local = ids.map((id, index) => user(uploadCaption, 1_000 + index, { id }));
+      const entries = ids.map((id, index) => {
+        const hasImage = index === 0 || secondHasImage;
+        return claudeUser(
+          hasImage
+            ? [
+                {
+                  type: "text",
+                  text: `${uploadCaption}\n\n${formatCliImageTurnContext(hashCliImageTurnEntryId(id))}`,
+                },
+                nativeImage,
+              ]
+            : uploadCaption,
+          { uuid: `native-${id}` },
+        );
+      });
+      await withClaudeProjectsDir(async ({ filePath, readMessages }) => {
+        await writeClaudeEntries(filePath, entries);
+        const imported = await readMessages({ localSessionId: "openclaw-session" });
+        for (const Index of [CliSessionHistoryIndex, MemoryCliSessionHistoryIndex]) {
+          expect(
+            mergeImportedChatHistoryMessages(
+              { localMessages: local, importedMessages: imported },
+              new Index(),
+            ),
+          ).toMatchObject(
+            ids.map((id, index) =>
+              user(uploadCaption, 1_000 + index, { id, externalId: `native-${id}` }),
+            ),
+          );
+        }
+      });
+    },
+  );
 
   it.each([
     {
@@ -649,9 +716,12 @@ describe("cli session history", () => {
     },
   );
 
-  it("does not claim a native media turn with only a positional placeholder", () => {
+  it.each([
+    ["positional placeholder", [null]],
+    ["empty media list", []],
+  ])("does not claim a native media turn with only a %s", (_label, media) => {
     const id = "text-row";
-    const local = user("text only", 1, { id, media: [null] });
+    const local = user("text only", 1, { id, media });
     const imported = user(imagePrompt(id), 2, cliMeta("actual-image"));
     for (const Index of [CliSessionHistoryIndex, MemoryCliSessionHistoryIndex]) {
       expect(
@@ -785,7 +855,10 @@ describe("cli session history", () => {
     }
   });
 
-  it("gives native rows the run of the local turn whose prompt they answer", async () => {
+  it.each([
+    ["started", { idempotencyKey: "run-1:user" }],
+    ["joined", { idempotencyKey: "joined-run:user", steerTargetRunId: "run-1" }],
+  ])("gives native rows the run their local prompt %s", async (_name, promptMeta) => {
     const toolTurn = (id: string) => [
       {
         type: "assistant",
@@ -815,10 +888,10 @@ describe("cli session history", () => {
         { type: "user", uuid: "wake", isMeta: true, message: { role: "user", content: "Woke" } },
         ...toolTurn("woken"),
       ],
-      [user("Spawn and yield", undefined, { idempotencyKey: "run-1:user" })],
+      [user("Spawn and yield", undefined, promptMeta)],
     );
     expect(messages.map((message) => readRecord(message)["__openclaw"])).toEqual([
-      expect.objectContaining({ idempotencyKey: "run-1:user", externalId: "prompt" }),
+      expect.objectContaining({ ...promptMeta, externalId: "prompt" }),
       expect.objectContaining({ externalId: "asked-call", runId: "run-1" }),
       expect.not.objectContaining({ runId: expect.anything() }),
     ]);
@@ -1211,34 +1284,45 @@ describe("reconciles covered attachment-owning CLI assistant aggregates", () => 
 
     const errorAssistants = reconcileAssistants(
       "Send huge",
-      makeAgg("local-agg-err", "Checking.\n\nFinal\nMEDIA:/tmp/huge.png", {
+      makeAgg("local-agg-err", "Checking.\n\nFinal\nMEDIA:https://example.com/failed.png", {
         displayContent: [
           { type: "text", text: "Checking.\n\nFinal" },
           {
             type: "attachment_error",
-            attachment: { code: "file-too-large", kind: "image", label: "huge.png" },
+            attachment: { code: "file-not-found", kind: "image", label: "failed.png" },
           },
         ],
-        mediaUrls: ["/tmp/huge.png"],
+        mediaUrls: ["https://example.com/failed.png"],
       }),
-      [seg("e0", "Checking.", 1_001), seg("e1", "Final\nMEDIA:/tmp/huge.png", 1_002)],
+      [
+        seg("e0", "Checking.", 1_001),
+        seg("e1", "Final\nMEDIA:https://example.com/failed.png", 1_002),
+      ],
     );
-    expect(collectTexts(errorAssistants)).toEqual(["Checking.", "Final"]);
+    expect(collectTexts(errorAssistants)).toEqual([
+      "Checking.",
+      "Final\nMEDIA:https://example.com/failed.png",
+    ]);
     expect(collectBlocks(errorAssistants, "attachment_error")).toHaveLength(1);
-    expect(JSON.stringify(errorAssistants)).not.toContain("MEDIA:");
 
     const inlineImage = { type: "image", mimeType: "image/png", data: "aW5saW5lLWltYWdl" };
-    const inlineAgg = makeAgg("local-agg-inline", "Checking.\n\nDone.\nMEDIA:/tmp/inline.png", {
-      displayContent: [{ type: "text", text: "Checking.\n\nDone." }, inlineImage],
-      mediaUrls: ["/tmp/inline.png"],
-      openclaw: { transcriptPosition: { source: "src-1", rawSeq: 2 } },
-    });
+    const inlineAgg = makeAgg(
+      "local-agg-inline",
+      "Checking.\n\nDone.\nMEDIA:https://example.com/forecast.png",
+      {
+        displayContent: [{ type: "text", text: "Checking.\n\nDone." }, inlineImage],
+        mediaUrls: ["https://example.com/forecast.png"],
+        openclaw: { transcriptPosition: { source: "src-1", rawSeq: 2 } },
+      },
+    );
     const inlineAssistants = reconcileAssistants("Show inline", inlineAgg, [
       seg("i0", "Checking.", 1_001),
-      seg("i1", "Done.\nMEDIA:/tmp/inline.png", 1_002),
+      seg("i1", "Done.\nMEDIA:https://example.com/forecast.png", 1_002),
     ]);
-    expect(collectTexts(inlineAssistants)).toEqual(["Checking.", "Done."]);
-    expect(JSON.stringify(inlineAssistants)).not.toContain("MEDIA:");
+    expect(collectTexts(inlineAssistants)).toEqual([
+      "Checking.",
+      "Done.\nMEDIA:https://example.com/forecast.png",
+    ]);
     const artifactId = collectBlocks(inlineAssistants, "image")[0]?.artifactId;
     expect(typeof artifactId).toBe("string");
     expect(parseTranscriptImageArtifactId(artifactId as string)).toEqual({
@@ -1327,7 +1411,7 @@ describe("reconciles covered attachment-owning CLI assistant aggregates", () => 
     expect(collectBlocks(fencedAssistants, "image")).toHaveLength(1);
   });
 
-  it("strips only proven-owned MEDIA targets and keeps distinct/unbacked links intact", () => {
+  it("strips only proven-owned MEDIA targets and keeps distinct/unbacked links intact", async () => {
     const failed = "https://example.com/failed.png";
     const otherAudio = "https://example.com/other.mp3";
     const error = {
@@ -1344,8 +1428,8 @@ describe("reconciles covered attachment-owning CLI assistant aggregates", () => 
     );
     expect(collectTexts(errorAssistants)).toEqual([
       "Step A",
-      `Final C\nMEDIA:${otherAudio}`,
-      "Custom caption",
+      `Final C\nMEDIA:${failed}\nMEDIA:${otherAudio}`,
+      `Custom caption\nMEDIA:${failed}`,
     ]);
     expect(collectBlocks(errorAssistants, "attachment_error")).toEqual([error]);
 
@@ -1393,6 +1477,126 @@ describe("reconciles covered attachment-owning CLI assistant aggregates", () => 
     expect(deliveryOnlyMerged.map(readChatHistoryMessageId)).not.toContain(
       "local-agg-delivery-only",
     );
+
+    const dropIndex = new CliSessionHistoryIndex();
+    try {
+      dropIndex.appendLocal([
+        { message: user("Send mixed media", 1_000, { id: "local-u-drop", seq: 1 }), seq: 1 },
+        {
+          message: makeAgg("local-agg-delivery-only", baseText, { mediaUrls: ["/tmp/chart.png"] }),
+          seq: 2,
+        },
+      ]);
+      for (const message of [user("Send mixed media", 1_000, cliMeta("u-mixed")), ...segments]) {
+        dropIndex.appendImported(message);
+      }
+      dropIndex.finish();
+      expect(dropIndex.isDroppedLocal(2, "local-agg-delivery-only")).toBe(true);
+      expect(dropIndex.isDroppedLocal(2, "old-archived-reply")).toBe(false);
+      expect(dropIndex.isDroppedLocal(3, "local-agg-delivery-only")).toBe(false);
+      expect(dropIndex.isDroppedLocal(undefined, "local-agg-delivery-only")).toBe(true);
+    } finally {
+      dropIndex.close();
+    }
+
+    await withClaudeProjectsDir(async ({ filePath, projectsDir, sessionId }) => {
+      const ts = Date.parse("2026-11-04T10:00:00.000Z");
+      await writeClaudeEntries(filePath, [
+        {
+          type: "user",
+          uuid: "u-mixed",
+          sessionId,
+          timestamp: new Date(ts).toISOString(),
+          message: { role: "user", content: "Send mixed media" },
+        },
+        {
+          type: "assistant",
+          uuid: "seg-mixed-a",
+          parentUuid: "u-mixed",
+          sessionId,
+          timestamp: new Date(ts + 1).toISOString(),
+          message: { role: "assistant", content: [{ type: "text", text: "Narration A" }] },
+        },
+        {
+          type: "assistant",
+          uuid: "seg-mixed-b",
+          parentUuid: "seg-mixed-a",
+          sessionId,
+          timestamp: new Date(ts + 2).toISOString(),
+          message: { role: "assistant", content: [{ type: "text", text: nativeTail }] },
+        },
+      ]);
+      const activeUser = user("Send mixed media", ts, {
+        id: "active-u",
+        seq: 1,
+        transcriptPosition: { source: "active-src", rawSeq: 1 },
+      });
+      const activeDropped = makeAgg("local-agg-delivery-only", baseText, {
+        mediaUrls: ["/tmp/chart.png"],
+        timestamp: ts + 3,
+        openclaw: { transcriptPosition: { source: "active-src", rawSeq: 2 } },
+      });
+      const archivedReply = makeAgg("old-archived-reply", "Archived reply", {
+        mediaUrls: ["/tmp/archived.png"],
+        timestamp: ts - 10_000,
+        openclaw: { transcriptPosition: { source: "archive-src", rawSeq: 2 } },
+      });
+      const activePage = {
+        messages: [activeUser, activeDropped],
+        totalMessages: 2,
+        activeLeafEntryId: "local-agg-delivery-only",
+        transcriptSource: "active" as const,
+        displaySource: "active-src",
+      };
+      const readers = {
+        readRecentSessionMessagesWithStatsAsync: async () => activePage,
+        readSessionMessagesPageWithStatsAsync: async () => activePage,
+        readSessionMessagesAroundIdWithStatsAsync: async () => ({
+          ...activePage,
+          found: true,
+          offset: 0,
+          hasOverreadContext: false,
+        }),
+        readSessionMessageByIdAsync: async (_scope: unknown, id: string) =>
+          id === "old-archived-reply"
+            ? { found: true as const, oversized: false as const, seq: 2, message: archivedReply }
+            : id === "local-agg-delivery-only"
+              ? { found: true as const, oversized: false as const, seq: 2, message: activeDropped }
+              : { found: false as const, oversized: false as const },
+      };
+      const lookup = (messageId: string) =>
+        readChatHistoryMessageFromReaders(
+          {
+            canonicalKey: "agent:main:archive-collision",
+            sessionAgentId: "main",
+            provider: "claude-cli",
+            sessionId: "openclaw-session",
+            storePath: path.join(path.dirname(filePath), "sessions.json"),
+            entry: {
+              sessionId: "openclaw-session",
+              updatedAt: ts + 10,
+              cliSessionBindings: { "claude-cli": { sessionId } },
+            },
+            max: 50,
+            maxHistoryBytes: 1_000_000,
+            effectiveMaxChars: 100_000,
+            offset: 0,
+            messageId,
+            cliHistoryProjectsDir: projectsDir,
+          },
+          readers,
+        );
+      expect(await lookup("old-archived-reply")).toMatchObject({
+        found: true,
+        oversized: false,
+        seq: 2,
+        message: { __openclaw: { id: "old-archived-reply" } },
+      });
+      expect(await lookup("local-agg-delivery-only")).toEqual({
+        found: false,
+        oversized: false,
+      });
+    });
 
     const captionUrl = "https://example.com/chart.png";
     const repeatedCaption = reconcileAssistants(

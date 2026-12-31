@@ -78,14 +78,13 @@ read_when:
   </Accordion>
 
   <Accordion title="Cron or reminders do not fire. What should I check?">
-    - The Gateway must be running at the scheduled time.
-    - `cron.enabled` must not be `false`, and `OPENCLAW_SKIP_CRON` must not be set.
-    - Check the job's time zone (`--tz`).
+    Run `openclaw automations status` first. If it shows `"enabled": false`, the Gateway's scheduler is off. A manual run can still succeed and send the reminder again.
 
-    Test the job and look at its history:
+    Check that the Gateway was running at the scheduled time and that the automation's time zone (`--tz`) is correct. Include disabled automations in the list, then use the ID to check the run history.
+
     ```bash
-    openclaw automations run <jobId>
-    openclaw automations runs <jobId> --limit 50
+    openclaw automations list --all
+    openclaw automations runs <jobId>
     ```
 
     See [Cron troubleshooting](/automation/cron-jobs/troubleshooting).
@@ -148,11 +147,15 @@ read_when:
 
     **Run the Mac binary over SSH (advanced).**
 
-    1. Create an SSH wrapper for the binary (example: `memo` for Apple Notes):
+    1. Create an SSH wrapper for the binary (example: `memo` for Apple Notes). SSH sends a command string for the remote shell to parse, so quote each argument to preserve spaces and shell characters:
        ```bash
        #!/usr/bin/env bash
        set -euo pipefail
-       exec ssh -T user@mac-host /opt/homebrew/bin/memo "$@"
+       remote_command=/opt/homebrew/bin/memo
+       for arg in "$@"; do
+         remote_command+=" '${arg//\'/\'\\\'\'}'"
+       done
+       exec ssh -T user@mac-host "$remote_command"
        ```
     2. Put the wrapper on `PATH` on the Linux host (for example `~/bin/memo`).
     3. Copy the skill to your workspace or `~/.openclaw/skills` and allow Linux:

@@ -81,6 +81,7 @@ function activeSnapshot(
 
 it.each([
   ["waiting_for_model", "First result.", "slot"],
+  ["provisioning_environment", "", "device"],
   ["waiting_for_state", "", undefined],
 ] as const)("restores %s without a retry or a new run", async (phase, text, waitReason) => {
   const history = activeSnapshot("run-live", text);
@@ -1019,7 +1020,6 @@ it("reconciles cached identical steers by send identity after reload", async () 
     buildLocalUserMessage({
       text: "Keep going",
       runId: sendId,
-      steerTargetRunId: runId,
       createdAt: 1,
       sender: { id: "owner" },
     }),

@@ -15,7 +15,7 @@ import { findCodeRegions } from "../shared/text/code-ranges.js";
 import type { parseInlineDirectives } from "../utils/directive-tags-batch.js";
 import { parseInboundMediaUri } from "./inbound-media-uri.js";
 
-const MEDIA_TOKEN_RE = /\bMEDIA:\s*`?([^\n]+)`?/i;
+const MEDIA_TOKEN_RE = /\bMEDIA:\s*([^\n]+)/i;
 
 type MediaDirectiveMode = boolean | "redact-plain" | "redact-all";
 
@@ -468,10 +468,14 @@ function unwrapQuoted(value: string): string | undefined {
 }
 
 function parseMediaReferences(
-  payload: string,
+  rawPayload: string,
   onReference?: (filename: string, start: number, quoted: boolean) => void,
 ) {
-  const quotedList = readQuotedMediaReferenceList(payload);
+  const startsWithTick = rawPayload.startsWith("`");
+  const tickList = startsWithTick ? readQuotedMediaReferenceList(rawPayload) : null;
+  const offset = startsWithTick && !tickList ? 1 : 0;
+  const payload = rawPayload.slice(offset);
+  const quotedList = tickList ?? readQuotedMediaReferenceList(payload);
   const stripped = unwrapQuoted(payload);
   const unwrapped = quotedList ? undefined : stripped;
   const payloadValue = unwrapped ?? payload;
@@ -485,7 +489,9 @@ function parseMediaReferences(
   for (const part of parts) {
     const quotedPart = unwrapped === undefined ? unwrapQuoted(part) : undefined;
     const candidate = unwrapped ?? quotedPart ?? cleanCandidate(part);
-    if (isValidMedia(candidate, { allowSpaces: true, allowBareFilename: quotedList !== null })) {
+    if (
+      isValidMedia(candidate, { allowSpaces: true, allowBareFilename: quotedPart !== undefined })
+    ) {
       const raw = unwrapped !== undefined ? payload.trim() : part;
       media.push(candidate);
       rawReferences.push({
@@ -506,9 +512,10 @@ function parseMediaReferences(
     if (onReference) {
       const start = payload.indexOf(part, cursor);
       cursor = start + part.length;
+      const reference = quotedList ? part : candidate;
       onReference(
-        candidate,
-        start + part.indexOf(candidate),
+        reference,
+        offset + start + part.indexOf(reference),
         unwrapped !== undefined || quotedPart !== undefined,
       );
     }
@@ -532,7 +539,7 @@ function parseMediaReferences(
       rawReferences[0] = { url: fallback, raw: fallback, quoted: false };
       orderedTokens.length = 0;
       orderedTokens.push({ url: fallback, raw: fallback });
-      onReference?.(fallback, payload.indexOf(fallback), false);
+      onReference?.(fallback, offset + payload.indexOf(fallback), false);
       invalidParts.length = 0;
     }
   }
@@ -549,7 +556,7 @@ function parseMediaReferences(
       });
       orderedTokens.length = 0;
       orderedTokens.push({ url: fallback, raw });
-      onReference?.(fallback, payload.indexOf(fallback), unwrapped !== undefined);
+      onReference?.(fallback, offset + payload.indexOf(fallback), unwrapped !== undefined);
       invalidParts.length = 0;
     }
   }

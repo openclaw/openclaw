@@ -1,10 +1,8 @@
-import { basenameFromAnyPath } from "@openclaw/media-core/file-name";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeOptionalString,
   readStringValue,
 } from "@openclaw/normalization-core/string-coerce";
-import { isReplyMediaFailureCode } from "../auto-reply/reply-payload.js";
 import { isToolResultBlock } from "../chat/tool-content.js";
 import {
   isMeaningfulMediaFact,
@@ -72,6 +70,7 @@ type RewrittenSegmentEntry = {
 type LocalTurn = {
   order: number;
   timestamp?: number;
+  recordTimestamp?: number;
   externalIdentity?: boolean;
 };
 
@@ -79,6 +78,7 @@ type LocalTurnBucket = {
   turns: readonly LocalTurn[];
   cursor: number;
   timestampedByTime: Array<{ index: number; timestamp: number }>;
+  recordedByTime: Array<{ index: number; timestamp: number }>;
   allFrom: number[];
   openFrom: number[];
 };
@@ -95,21 +95,28 @@ function suffixCounts(
   return counts;
 }
 
-function createLocalTurnBucket(turns: readonly LocalTurn[]): LocalTurnBucket {
-  const timestampedByTime = turns
-    .map((turn, index) =>
-      turn.timestamp === undefined ? undefined : { index, timestamp: turn.timestamp },
-    )
-    .filter((entry): entry is { index: number; timestamp: number } => entry !== undefined)
+function sortTurnsByTime(
+  turns: readonly LocalTurn[],
+  read: (turn: LocalTurn) => number | undefined,
+): Array<{ index: number; timestamp: number }> {
+  return turns
+    .flatMap((turn, index) => {
+      const timestamp = read(turn);
+      return timestamp === undefined ? [] : [{ index, timestamp }];
+    })
     .toSorted((left, right) =>
       left.timestamp === right.timestamp
         ? left.index - right.index
         : left.timestamp - right.timestamp,
     );
+}
+
+function createLocalTurnBucket(turns: readonly LocalTurn[]): LocalTurnBucket {
   return {
     turns,
     cursor: 0,
-    timestampedByTime,
+    timestampedByTime: sortTurnsByTime(turns, (turn) => turn.timestamp),
+    recordedByTime: sortTurnsByTime(turns, (turn) => turn.recordTimestamp),
     allFrom: suffixCounts(turns, () => true),
     openFrom: suffixCounts(turns, (turn) => turn.externalIdentity !== true),
   };
@@ -209,20 +216,6 @@ function matchManagedSources(
     }
     remaining.set(kind, Math.max(0, available - entries.count));
   }
-}
-
-function indexAttachmentSources(sources: readonly (string | undefined)[]) {
-  const byName = new Map<string, string | null>();
-  for (const source of sources) {
-    const key = directMediaKey(source);
-    if (!key) {
-      continue;
-    }
-    const name = basenameFromAnyPath(URL.parse(key)?.pathname ?? key);
-    const previous = byName.get(name);
-    byName.set(name, previous === undefined || previous === key ? key : null);
-  }
-  return byName;
 }
 
 function displayableAttachment(value: unknown) {
@@ -336,54 +329,18 @@ export function inspectCliAssistantAggregate(
     ? collectAssistantMediaDirectiveKeys(displayText)
     : new Set<string>();
   const ownedMediaKeySet = new Set<string>();
-  let errorSources: Map<string, string | null> | undefined;
   const managedCounts = new Map<string, number>();
   const delivered = new Set(deliveryMediaUrls);
   let rawMediaKeys: Set<string> | undefined;
   const mediaBlocks =
     display ?? (Array.isArray(record.content) ? (record.content as readonly unknown[]) : undefined);
-  let projectedInlineBlocks: readonly unknown[] | undefined;
-  for (let index = 0; index < (mediaBlocks?.length ?? 0); index += 1) {
-    const item = asOptionalRecord(mediaBlocks?.[index]);
-    if (!item) {
-      continue;
-    }
-    if (item.type === "attachment_error") {
-      const error = displayableAttachment(item.attachment);
-      if (!error || !isReplyMediaFailureCode(error.code)) {
-        continue;
-      }
-      errorSources ??= indexAttachmentSources([
-        ...deliveryMediaUrls,
-        ...mediaFacts.flatMap((fact) => [fact.url, fact.path]),
-      ]);
-      const key = errorSources.get(error.label);
-      if (key && resolveMediaFactKind({ url: key }) === error.kind) {
-        ownedMediaKeySet.add(key);
-      }
+  for (const block of mediaBlocks ?? []) {
+    const item = asOptionalRecord(block);
+    if (!item || item.type === "attachment_error") {
       continue;
     }
     const url = savedMediaUrl(item);
     if (!url) {
-      if (item.type === "image") {
-        const source = asOptionalRecord(item.source);
-        const hasData = [item.data, source?.data].some(
-          (value) => typeof value === "string" && value.length > 0,
-        );
-        if (hasData) {
-          if (projectedInlineBlocks === undefined) {
-            const projected = asOptionalRecord(projectTranscriptImageArtifacts(message));
-            const projectedField = display ? ASSISTANT_DISPLAY_CONTENT_FIELD : "content";
-            projectedInlineBlocks = Array.isArray(projected?.[projectedField])
-              ? (projected[projectedField] as readonly unknown[])
-              : [];
-          }
-          const projectedItem = asOptionalRecord(projectedInlineBlocks[index]);
-          if (typeof projectedItem?.artifactId === "string" && projectedItem.artifactId) {
-            managedCounts.set("image", (managedCounts.get("image") ?? 0) + 1);
-          }
-        }
-      }
       continue;
     }
     const visible = asOptionalRecord(sanitizeChatHistoryContentBlock(item).block);
@@ -697,21 +654,15 @@ function takeAlignedLocalTurn(
   timestamp: number | undefined,
   acceptedOrder: number,
   excludeExternalIdentity: boolean,
+  byRecordTime: boolean,
 ): number | undefined {
-  if (timestamp !== undefined && bucket.timestampedByTime.length > 0) {
-    const start = firstTimestampIndex(
-      bucket.timestampedByTime,
-      timestamp - DEDUPE_TIMESTAMP_WINDOW_MS,
-      false,
-    );
-    const end = firstTimestampIndex(
-      bucket.timestampedByTime,
-      timestamp + DEDUPE_TIMESTAMP_WINDOW_MS,
-      true,
-    );
+  const byTime = byRecordTime ? bucket.recordedByTime : bucket.timestampedByTime;
+  if (timestamp !== undefined && byTime.length > 0) {
+    const start = firstTimestampIndex(byTime, timestamp - DEDUPE_TIMESTAMP_WINDOW_MS, false);
+    const end = firstTimestampIndex(byTime, timestamp + DEDUPE_TIMESTAMP_WINDOW_MS, true);
     let matched: number | undefined;
     for (let index = start; index < end; index += 1) {
-      const turnIndex = bucket.timestampedByTime[index]?.index;
+      const turnIndex = byTime[index]?.index;
       if (turnIndex === undefined) {
         continue;
       }
@@ -746,6 +697,7 @@ export type LocalCoverageUser = {
   id: number;
   text: string;
   timestamp: number | null;
+  recordTimestamp: number | null;
   externalIdentity: boolean;
 };
 
@@ -757,6 +709,7 @@ type ImportedCoverageNote = {
   matchedLocalTurn?: number;
   matchedLocalText?: string | null;
   matchedByIdentity?: boolean;
+  matchedByRecordTime?: boolean;
   excludeExternalIdentity?: boolean;
   toolResult?: boolean;
   hasText?: boolean;
@@ -878,6 +831,7 @@ export function createCliAssistantCoverage(): {
         const turn: LocalTurn = {
           order: user.id,
           ...(user.timestamp === null ? {} : { timestamp: user.timestamp }),
+          ...(user.recordTimestamp === null ? {} : { recordTimestamp: user.recordTimestamp }),
           ...(user.externalIdentity ? { externalIdentity: true } : {}),
         };
         const existing = grouped.get(user.text);
@@ -913,6 +867,7 @@ export function createCliAssistantCoverage(): {
               entry.timestamp ?? undefined,
               entry.matchedLocalTurn,
               entry.excludeExternalIdentity === true,
+              entry.matchedByRecordTime === true,
             )
           : undefined;
         return {};

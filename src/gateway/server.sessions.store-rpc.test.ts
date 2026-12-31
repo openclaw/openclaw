@@ -531,21 +531,19 @@ test.each([false, true])(
       },
     );
     const cron = {
-      list: async () => jobs,
+      list: vi.fn(async () => jobs),
       updateWithPrecondition: update,
       getDefaultAgentId: () => "main",
     };
 
-    const archived = await directSessionHandlerReq(
-      "sessions.patch",
-      {
-        key,
-        agentId: "main",
-        archived: true,
-        expectedSessionId: "sess-bound",
-      },
-      { context: { cron } },
-    );
+    type Client = NonNullable<Parameters<typeof directSessionHandlerReq>[2]>["client"];
+    const patch = (archived: boolean, client?: Client) =>
+      directSessionHandlerReq(
+        "sessions.patch",
+        { key, agentId: "main", archived, expectedSessionId: "sess-bound" },
+        { context: { cron }, client },
+      );
+    const archived = await patch(true);
     if (global) {
       expect(archived).toMatchObject({
         ok: false,
@@ -554,39 +552,71 @@ test.each([false, true])(
       expect(update).not.toHaveBeenCalled();
       return;
     }
-    expect([archived.ok, archived.error]).toEqual([true, undefined]);
+    expect(archived).toMatchObject({
+      ok: true,
+      payload: { automationPause: { status: "completed", paused: 1 } },
+    });
     expect(update.mock.calls.map((call) => call.slice(0, 2))).toEqual([
       ["bound", { enabled: false }],
     ]);
 
     update.mockClear();
-    const restored = await directSessionHandlerReq(
-      "sessions.patch",
-      {
-        key,
-        agentId: "main",
-        archived: false,
-        expectedSessionId: "sess-bound",
-      },
-      { context: { cron } },
-    );
+    const restored = await patch(false);
     expect(restored.ok).toBe(true);
+    expect(restored.payload).not.toHaveProperty("automationPause");
     expect(update).not.toHaveBeenCalled();
 
     const writeScopedClient = {
       connect: { scopes: ["operator.write"] },
-    } as unknown as NonNullable<Parameters<typeof directSessionHandlerReq>[2]>["client"];
-    const writeScopedArchive = await directSessionHandlerReq(
-      "sessions.patch",
-      {
-        key,
-        agentId: "main",
-        archived: true,
-        expectedSessionId: "sess-bound",
-      },
-      { context: { cron }, client: writeScopedClient },
-    );
+    } as unknown as Client;
+    const writeScopedArchive = await patch(true, writeScopedClient);
     expect(writeScopedArchive.ok).toBe(true);
+    expect(writeScopedArchive.payload).toHaveProperty("automationPause", {
+      status: "skipped",
+      reason: "requires-admin",
+    });
     expect(update).not.toHaveBeenCalled();
+
+    expect((await patch(false)).ok).toBe(true);
+    jobs.push({ ...jobs[0]!, id: "second" });
+    update.mockImplementationOnce(async () => {
+      jobs[0]!.enabled = false;
+      throw new Error("lost acknowledgement");
+    });
+    const partial = await patch(true);
+    expect(partial.payload).toHaveProperty("automationPause", { status: "completed", paused: 2 });
+    expect(update.mock.calls.map(([id]) => id)).toEqual(["bound", "second"]);
+    expect((await patch(false)).ok).toBe(true);
+    update.mockClear();
+    cron.list.mockRejectedValueOnce(new Error("scheduler unavailable"));
+    const unavailable = await patch(true);
+    expect(unavailable).toMatchObject({
+      ok: true,
+      payload: { automationPause: { status: "failed", reason: "list" } },
+    });
+    expect(update).not.toHaveBeenCalled();
+    expect((await patch(false)).ok).toBe(true);
+    update.mockImplementationOnce(async () => {
+      await patch(false);
+      throw new Error("interrupted");
+    });
+    const batch = await directSessionHandlerReq(
+      "sessions.patchMany",
+      {
+        targets: [{ key, agentId: "main", expectedSessionId: "sess-bound" }],
+        patch: { archived: true },
+      },
+      { context: { cron } },
+    );
+    expect(batch.payload).toMatchObject({
+      outcomes: [{ ok: true }],
+      automationPause: {
+        status: "failed",
+        reason: "update",
+        paused: 0,
+        failures: { enabled: 1, disabled: 0, unknown: 0 },
+      },
+    });
+    expect(update).toHaveBeenCalledOnce();
   },
 );

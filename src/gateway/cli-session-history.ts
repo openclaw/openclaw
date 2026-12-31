@@ -3,6 +3,7 @@ import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readClaudeReplyContent } from "../agents/cli-output-claude-content.js";
+import { readTranscriptDisplayPosition } from "../chat/transcript-display-position.js";
 import type {
   ChatHistoryPage,
   ChatHistoryPageParams,
@@ -17,6 +18,7 @@ import {
 } from "../sessions/transcript-anchor-page.js";
 import { createTranscriptDisplaySource } from "../sessions/transcript-display-position.js";
 import type { TranscriptReadWindow } from "../sessions/transcript-read-window.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import {
   dropPreSessionStartAnnouncePairs,
   isPreSessionStartAssistantMessage,
@@ -67,6 +69,7 @@ type CachedIndex = {
   leafEventId: string | null;
 };
 const indexes = new Map<string, CachedIndex>();
+const pendingBuilds = new Map<string, Promise<void>>();
 const MAX_INDEXES = 8;
 
 function retire(identity: string): void {
@@ -222,6 +225,13 @@ export async function prepareCliSessionHistoryReader(
     retire(identity);
     cached = undefined;
   }
+  const buildKey = revision?.database ? JSON.stringify([identity, key]) : undefined;
+  const findPending = () => (buildKey ? pendingBuilds.get(buildKey) : undefined);
+  for (let pending = findPending(); !cached && pending; pending = findPending()) {
+    await pending;
+    const built = indexes.get(identity);
+    cached = built?.database === revision?.database && built?.key === key ? built : undefined;
+  }
   const assertCurrent = async () => {
     if (!revision || !readRevision) {
       return;
@@ -239,6 +249,10 @@ export async function prepareCliSessionHistoryReader(
       params.entry?.incognito === true
         ? new MemoryCliSessionHistoryIndex()
         : new CliSessionHistoryIndex();
+    const build = createDeferredCore();
+    if (buildKey) {
+      pendingBuilds.set(buildKey, build.promise);
+    }
     try {
       const coverage = nativeAnswerCoverage();
       const complete = await visitClaudeCliSessionMessages(
@@ -341,6 +355,11 @@ export async function prepareCliSessionHistoryReader(
     } catch (error) {
       index.close();
       throw error;
+    } finally {
+      if (buildKey) {
+        pendingBuilds.delete(buildKey);
+      }
+      build.resolve();
     }
   }
   if (cached.database) {
@@ -480,20 +499,15 @@ export async function prepareCliSessionHistoryReader(
     if (!result.found || result.oversized || result.message === undefined) {
       return result;
     }
-    if (
-      cached.displaySource !== undefined &&
-      result.historyContext?.displaySource !== undefined &&
-      result.historyContext.displaySource !== cached.displaySource
-    ) {
+    const resultMeta = asOptionalRecord(asOptionalRecord(result.message)?.["__openclaw"]);
+    const resultSource =
+      result.historyContext?.displaySource ??
+      readTranscriptDisplayPosition(resultMeta?.transcriptPosition)?.source;
+    if (cached.displaySource !== undefined && resultSource !== cached.displaySource) {
       return result;
     }
     const resultId = readChatHistoryMessageId(result.message);
-    if (
-      index.isDroppedLocal?.(result.seq, resultId ?? messageId) ||
-      (resultId !== undefined &&
-        resultId !== messageId &&
-        index.isDroppedLocal?.(undefined, messageId))
-    ) {
+    if (index.isDroppedLocal?.(result.seq, resultId ?? messageId)) {
       return { found: false, oversized: false };
     }
     const ordinal =

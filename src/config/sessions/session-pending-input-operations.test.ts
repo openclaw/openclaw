@@ -12,7 +12,7 @@ import * as admission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { PluginInstance } from "../../plugins/plugin-instance.js";
 import { chatRef } from "../../sessions/chat-ref.js";
-import { fold, owe, withhold } from "../../sessions/owed.js";
+import { fold, owe, retireUnusedInput, withhold } from "../../sessions/owed.js";
 import { readWithdrawnUserTurnInputId } from "../../sessions/user-turn-transcript-admission.js";
 import { completeUserTurnProcessing } from "../../sessions/user-turn-transcript-processing.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
@@ -229,6 +229,44 @@ it("folds a shared turn's owed results into one stored row in one write", () =>
     });
   }));
 
+it("recognizes a combined command result after losing its commit confirmation", () =>
+  withFixture(async ({ rows }) => {
+    const storePath = resolveSessionStorePathCore(undefined, { agentId: scope.agentId });
+    const to = chatRef({ ...scope, storePath });
+    const first = { id: "exec:first", to, kind: "exec" as const, text: "first" };
+    const second = { ...first, id: "exec:second", text: "second" };
+    await owe(first);
+    await owe(second);
+    let writes = 0;
+    using _ = interceptPendingInputWorker((store, context) => {
+      let admitted: admission.SqliteWorkerOperationAdmission | undefined;
+      context.onAdmission = (value) => {
+        admitted = value;
+      };
+      return {
+        execute: async (command, options) => {
+          const result = await store.execute(command, options);
+          if (command.type === "session.pendingInputs.mutate") {
+            writes++;
+            const observed = expectDefined(admitted, "Expected a native admission");
+            expect(observed.settlement?.kind).toBe("completed");
+            vi.spyOn(observed, "settlement", "get").mockReturnValue({
+              ...observed.settlement,
+              kind: "unknown",
+            });
+            throw new Error("Lost fold confirmation");
+          }
+          return result;
+        },
+      };
+    });
+    await fold({ ...first, text: "first\nsecond" }, [second]);
+    expect(writes).toBe(1);
+    expect(rows("session_pending_inputs", "idempotency_key, state")).toEqual([
+      { idempotency_key: first.id, state: "queued" },
+    ]);
+  }));
+
 it.each(["first", "last"])("refuses a shared exec turn after its %s result is stopped", (stopped) =>
   withFixture(async ({ rows }) => {
     const storePath = resolveSessionStorePathCore(undefined, { agentId: scope.agentId });
@@ -251,6 +289,50 @@ it.each(["first", "last"])("refuses a shared exec turn after its %s result is st
       fold({ ...first, text: [first.text, other.text, last.text].join("\n") }, [other, last]),
     ).rejects.toBeInstanceOf(SessionPendingInputCustodyError);
     expect(snapshot()).toEqual(before);
+  }),
+);
+
+it.each([
+  { input: "queued", unused: true },
+  { input: "missing", unused: true },
+  { input: "failed", unused: true },
+  { input: "user-stop", unused: false },
+] as const)("reports whether a $input input can be replaced", ({ input, unused }) =>
+  withFixture(async ({ rows }) => {
+    const storePath = resolveSessionStorePathCore(undefined, { agentId: scope.agentId });
+    const saved = {
+      id: "wake:user",
+      to: chatRef({ ...scope, storePath }),
+      kind: "exec" as const,
+      text: "Saved wake",
+    };
+    if (input !== "missing") {
+      await owe(saved);
+    }
+    if (input === "failed" || input === "user-stop") {
+      await withhold(saved, input);
+    }
+    expect(await retireUnusedInput(saved)).toBe(unused);
+    expect(rows("session_pending_inputs WHERE state = 'queued'")).toEqual([]);
+  }),
+);
+
+it.each([
+  { stopReason: "rpc", unused: false },
+  { stopReason: "restart", unused: true },
+])("replaces an input cancelled by $stopReason: $unused", ({ stopReason, unused }) =>
+  withFixture(async ({ stage, completions }) => {
+    const storePath = resolveSessionStorePathCore(undefined, { agentId: scope.agentId });
+    const input = await stage("wake", undefined, true);
+    await input.completeAsync!(
+      buildAgentRunTerminalOutcome({ status: "error", error: "cancelled", stopReason }),
+    );
+    input.finish("cancelled", "restart-unrecoverable");
+    await input.settled?.();
+    expect(completions()).toHaveLength(1);
+    expect(await retireUnusedInput({ id: "wake:user", to: chatRef({ ...scope, storePath }) })).toBe(
+      unused,
+    );
   }),
 );
 
