@@ -72,6 +72,8 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let currentClaudeMessageId: string | undefined;
   let currentClaudeMessageText = "";
   let pendingNativeText: string | undefined;
+  let segmentRecorded = false;
+  let unrecordedInterims: CliOutput["unrecordedInterims"];
   const nativeReplies = createClaudeNativeReplies(
     params,
     () => assistantText.length + pendingClaudeText.length,
@@ -325,6 +327,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
 
   const resetReplySegment = () => {
     nativeReplies.start(undefined);
+    segmentRecorded = false;
     segmentStart = assistantText.length;
     currentMessageStart = segmentStart;
     preserveFrom = segmentStart;
@@ -386,9 +389,10 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         parsed,
         sessionId,
         nativeId,
-        preToolText || output?.preToolText ? rawLines : undefined,
+        preToolText || output?.preToolText || unrecordedInterims ? rawLines : undefined,
       );
       if (nativeSource) {
+        segmentRecorded = true;
         pendingNativeText = "";
       }
       params.onAssistantMessage?.(assistant);
@@ -555,6 +559,18 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       }
       output = withCliRawFinalText(settled, finalMessageText);
       if (completedInterim) {
+        if (
+          !segmentRecorded &&
+          params.onNativeReply &&
+          settled.answerTextParts?.includes(partIndex)
+        ) {
+          (unrecordedInterims ??= []).push({
+            partIndex,
+            line: rawLines,
+            timestamp: Date.now(),
+            tainted: params.turnTaint?.observed,
+          });
+        }
         params.onCompletedReply?.(completedInterim, partIndex);
       }
       resetReplySegment();
@@ -822,7 +838,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     },
     getOutput(options?: { interrupted?: boolean }) {
       const interrupted = options?.interrupted && claudeStreamJson && !terminalResultCount;
-      return resolveCliStreamOutput({
+      const result = resolveCliStreamOutput({
         params,
         output,
         parseErrorText,
@@ -841,6 +857,9 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         claudeStreamJson,
         finalStreamedMessageText,
       });
+      return interrupted && result && unrecordedInterims
+        ? { ...result, unrecordedInterims }
+        : result;
     },
   };
 }

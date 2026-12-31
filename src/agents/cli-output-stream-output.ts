@@ -93,6 +93,7 @@ function resolveInterruptedClaudeOutput(
     ...output,
     ...partial,
     text: output?.text ? [output.text, partial.text].join("\n\n") : partial.text,
+    ...(output?.textParts && { textParts: [...output.textParts, partial.text] }),
     ...(narration.length && {
       streamedTextParts: [...previous, state.assistantText],
       preToolText: [...(output?.preToolText ?? []), ...narration],

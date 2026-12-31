@@ -55,10 +55,13 @@ export function resolveCliRestartAssistantRows(params: {
 }) {
   const { output } = params;
   const replies = [...params.nativeReplies];
-  const tail = replies.length ? (output.pendingNativeText ?? "") : output.text;
   const mirrored = new Set(
     output.messagingToolSourceReplyPayloads?.map((reply) => reply.text?.trim()),
   );
+  const visible = (text: string) => !mirrored.has(text.trim());
+  const tail = replies.length
+    ? (output.pendingNativeText ?? "")
+    : (output.textParts?.filter(visible).join("\n\n") ?? output.text);
   const rows =
     replies.length && !params.privateCompletion && output.preToolText?.length
       ? includeStreamedNarration(
@@ -67,9 +70,20 @@ export function resolveCliRestartAssistantRows(params: {
           output.preToolText,
         )
       : replies;
+  const interims =
+    replies.length &&
+    !params.suppressFinal &&
+    output.unrecordedInterims?.flatMap((part) => {
+      const text = output.textParts?.[part.partIndex];
+      return text ? [{ ...part, text }] : [];
+    });
+  const ordered =
+    interims && interims.length
+      ? [...rows, ...interims].toSorted((a, b) => (a.line ?? 0) - (b.line ?? 0))
+      : rows;
   return {
-    text: params.suppressFinal || mirrored.has(tail.trim()) ? "" : tail,
-    nativeReplies: rows.filter((reply) => !mirrored.has(reply.text.trim())),
+    text: !params.suppressFinal && visible(tail) ? tail : "",
+    nativeReplies: ordered.filter((reply) => visible(reply.text)),
   };
 }
 

@@ -47,6 +47,7 @@ import type {
   CliNativeReply,
   CliOutput,
   CliPreToolText,
+  CliUnrecordedInterim,
   CliUsage,
 } from "../cli-output-contracts.js";
 import { buildCliTranscriptCounters, resolveCliTranscriptUsage } from "../cli-transcript-usage.js";
@@ -275,6 +276,7 @@ export async function persistCliAssistantTranscript(params: {
   runParams: RunCliAgentParams;
   text: string;
   narrationOffset?: number;
+  interimPartIndex?: number;
   modelId: string;
   usage?: Usage;
   stopReason: StopReason;
@@ -284,7 +286,9 @@ export async function persistCliAssistantTranscript(params: {
   interim?: true;
   phase?: "commentary";
   timestamp?: number;
-  nativeReplies?: Iterable<CliNativeReply | CliPreToolText>;
+  nativeReplies?: Iterable<
+    CliNativeReply | CliPreToolText | (CliUnrecordedInterim & { text: string })
+  >;
   tainted?: boolean;
   /** The switch view this run's reseed was served; the final reply records it. */
   contextHandoff?: ContextHandoffRecord;
@@ -331,7 +335,7 @@ export async function persistCliAssistantTranscript(params: {
       : undefined;
     for (const reply of params.nativeReplies ?? []) {
       if (
-        !("offset" in reply) &&
+        "externalId" in reply &&
         cliInterimAssistantItemId(runParams.runId, reply) === finalNativeItem
       ) {
         continue;
@@ -342,11 +346,13 @@ export async function persistCliAssistantTranscript(params: {
         modelId: params.modelId,
         ...("offset" in reply
           ? { narrationOffset: reply.offset }
-          : {
-              nativeIdentity: { cliSessionId: reply.cliSessionId, externalId: reply.externalId },
-              interim: true as const,
-              phase: reply.phase,
-            }),
+          : "partIndex" in reply
+            ? { interimPartIndex: reply.partIndex }
+            : {
+                nativeIdentity: { cliSessionId: reply.cliSessionId, externalId: reply.externalId },
+                interim: true as const,
+                phase: reply.phase,
+              }),
         tainted: reply.tainted,
         stopReason: params.stopReason,
         timestamp: reply.timestamp,
@@ -373,9 +379,11 @@ export async function persistCliAssistantTranscript(params: {
     ? cliUsageItemId(runParams.runId)
     : params.narrationOffset !== undefined
       ? `${cliAssistantItemId(runParams.runId)}:narration:${params.narrationOffset}`
-      : params.interim && params.nativeIdentity
-        ? cliInterimAssistantItemId(runParams.runId, params.nativeIdentity)
-        : cliAssistantItemId(runParams.runId);
+      : params.interimPartIndex !== undefined
+        ? `${cliAssistantItemId(runParams.runId)}:part:${params.interimPartIndex}`
+        : params.interim && params.nativeIdentity
+          ? cliInterimAssistantItemId(runParams.runId, params.nativeIdentity)
+          : cliAssistantItemId(runParams.runId);
   const narration =
     params.narrationOffset === undefined ? undefined : { endTurn: false, excludeFromContext: true };
   const receipt = usageOnly
