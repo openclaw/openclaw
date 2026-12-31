@@ -25,7 +25,7 @@ const initial: Binding = { revision: INITIAL_REVISION };
 export function nativeBindingResource(resource: string, revision: string): string {
   return revision === INITIAL_REVISION
     ? resource
-    : `${resource.replace(":harness:", ":harness-binding:")}:${revision}`;
+    : `${resource.replace(":harness:", ":harness:acpx-binding:")}:${revision}`;
 }
 
 export function createNativeSessionBindings(state: {

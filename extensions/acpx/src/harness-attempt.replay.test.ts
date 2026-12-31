@@ -345,7 +345,7 @@ it("publishes the prepared binding before sending the queued prompt", async () =
   expect(ensured).toEqual([
     expect.objectContaining({
       sessionKey: expect.stringMatching(
-        /^agent:agent-1:harness-binding:acp-fixture:.*:candidate-1$/,
+        /^agent:agent-1:harness:acpx-binding:acp-fixture:.*:candidate-1$/,
       ),
     }),
   ]);
