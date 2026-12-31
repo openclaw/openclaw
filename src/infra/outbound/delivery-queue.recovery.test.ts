@@ -1040,7 +1040,7 @@ describe("delivery-queue recovery", () => {
     },
   );
 
-  it.each(["recovered", "deferred", "lookup exhausted", "exhausted", "untyped"] as const)(
+  it.each(["recovered", "unresolved lookup", "retryable lookup", "exhausted", "untyped"] as const)(
     "preserves bounded final-text recovery across storage restart: %s",
     async (outcome) => {
       const id = await enqueue({
@@ -1066,38 +1066,28 @@ describe("delivery-queue recovery", () => {
         lastAttemptAt: Date.now() - 60_000,
       });
       await closeStateDatabaseForTest();
-      if (outcome === "deferred" || outcome === "lookup exhausted") {
-        const reconcile = reconcileAs({ status: "unresolved" });
+      if (outcome === "unresolved lookup" || outcome === "retryable lookup") {
+        const reconcile = reconcileAs({
+          status: "unresolved",
+          retryable: outcome === "retryable lookup",
+        });
         reconcile.mockRejectedValueOnce(
           new PlatformMessageNotDispatchedError("chat not found", { cause: undefined }),
         );
         await recover({ deliver });
         expect(deliver).not.toHaveBeenCalled();
         await closeStateDatabaseForTest();
-        await expectPending({
-          id,
-          retryCount: 1,
-          reconciliationRetryCount: 1,
-          lastError: expect.stringContaining("chat not found"),
-          attemptCount: 1,
-          ambiguousTransportError: true,
-          recoveryState: "unknown_after_send",
-        });
+        await expectPending({ id, retryCount: 2, recoveryState: "unknown_after_send" });
+        const now = Date.now();
+        using clock = vi.spyOn(Date, "now").mockReturnValue(now + 10_000);
         expect((await recover({ deliver })).result.deferredBackoff).toBe(1);
         expect(reconcile).toHaveBeenCalledOnce();
-        setQueuedEntryState(tmpDir(), id, { retryCount: 1, lastAttemptAt: Date.now() - 60_000 });
-        if (outcome === "lookup exhausted") {
-          reconcile.mockResolvedValueOnce({
-            status: "unresolved",
-            retryable: true,
-            error: "lookup failed",
-          });
-          await recover({ deliver });
-          expect(reconcile).toHaveBeenCalledTimes(2);
-          expect(deliver).not.toHaveBeenCalled();
-          await expectRemoved(id);
-          return;
-        }
+        clock.mockReturnValue(now + 60_000);
+        await recover({ deliver });
+        expect(reconcile).toHaveBeenCalledTimes(2);
+        expect(deliver).not.toHaveBeenCalled();
+        await expectRemoved(id);
+        return;
       }
       const transportError = Object.assign(new Error("socket reset"), { code: "ECONNRESET" });
       deliver = vi.fn<DeliverFn>(async (params) => {

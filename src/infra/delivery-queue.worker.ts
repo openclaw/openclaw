@@ -80,12 +80,7 @@ type OutboundDeliveryMutation = {
   expectedPlatformSendAttemptId?: string | null;
 } & (
   | {
-      kind:
-        | "defer-reconciliation"
-        | "fail"
-        | "fail-before-send"
-        | "fail-partial"
-        | "fail-after-send";
+      kind: "fail" | "fail-before-send" | "fail-partial" | "fail-after-send";
       error: string;
       ambiguousTransportError?: true;
     }
@@ -161,16 +156,6 @@ function mutateOutbound(database: OpenClawStateDatabase, input: OutboundDelivery
   const update = (entry: QueuedDelivery): QueuedDelivery => {
     const now = Date.now();
     switch (input.kind) {
-      case "defer-reconciliation":
-        return {
-          ...entry,
-          reconciliationRetryCount: (entry.reconciliationRetryCount ?? 0) + 1,
-          lastAttemptAt: now,
-          lastError: input.error,
-          availableAt: undefined,
-          connectionRetryAt: undefined,
-          producerClaimId: undefined,
-        };
       case "fail":
       case "fail-before-send":
       case "fail-partial":
@@ -178,7 +163,6 @@ function mutateOutbound(database: OpenClawStateDatabase, input: OutboundDelivery
         return {
           ...entry,
           retryCount: entry.retryCount + 1,
-          reconciliationRetryCount: undefined,
           connectionRetryAt: undefined,
           lastAttemptAt: now,
           lastError: input.error,
