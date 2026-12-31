@@ -85,7 +85,9 @@ struct ChatMediaImageBoxTests {
         let id = (isUser ? "media://inbound/" : "artifact_managed_image_") + UUID().uuidString
         let attachment = OpenClawChatMessageContent(
             type: "image", artifactId: isUser ? nil : id, url: isUser ? id : nil, width: 1600, height: 900)
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: paneWidth, height: 852))
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: paneWidth, height: 852)
         let row = ChatMessageBubble(
             message: .init(role: role, content: [attachment], timestamp: nil),
             style: .standard, markdownVariant: .standard, displayOptions: [], showsAssistantAvatar: false,
