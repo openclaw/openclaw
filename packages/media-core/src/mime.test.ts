@@ -190,10 +190,17 @@ describe("mime detection", () => {
     ["How wide should the café menu be?\n", "layout.md", "text/markdown"],
     ["BMI,weight,height\n21.4,65,1.74\n", "data.csv", "text/csv"],
     ["GIFs to send\n", "todo.txt", "text/plain"],
+    ["BMI: 21.4\n", "config.yaml", "application/yaml"],
   ])("keeps readable text %j ahead of a weak media match", async (text, filePath, mime) => {
     const utf8 = Buffer.from(text);
     expect(await detectMime({ buffer: utf8, filePath })).toBe(mime);
     expect(await detectMime({ buffer: utf8, headerMime: mime })).toBe(mime);
+  });
+
+  it("uses the text hint even when a media declaration comes first", async () => {
+    const buffer = Buffer.from("The free plan includes 10 projects.\n");
+    const additionalMimeHints = ["video/quicktime", "text/plain"];
+    expect(await detectMime({ buffer, additionalMimeHints })).toBe("text/plain");
   });
 
   it.each([

@@ -1,6 +1,7 @@
 import path from "node:path";
 import { type MediaKind, mediaKindFromMime } from "./constants.js";
 import { extnameFromAnyPath } from "./file-name.js";
+import { isTextMime } from "./text-mime.js";
 
 export const FILE_TYPE_SNIFF_MAX_BYTES = 1024 * 1024;
 
@@ -198,10 +199,7 @@ function isTextMistakenForMedia(buffer: Buffer, mime: string): boolean {
     .every((byte) => (byte >= 0x20 && byte !== 0x7f) || (byte >= 0x09 && byte <= 0x0d));
 }
 
-async function sniffMime(
-  buffer: Buffer | undefined,
-  hasTextHint: boolean,
-): Promise<string | undefined> {
+async function sniffMime(buffer: Buffer | undefined): Promise<string | undefined> {
   if (!buffer) {
     return undefined;
   }
@@ -213,9 +211,6 @@ async function sniffMime(
         : buffer.subarray(0, FILE_TYPE_SNIFF_MAX_BYTES),
     );
     if (type?.mime) {
-      if (hasTextHint && isTextMistakenForMedia(buffer, type.mime)) {
-        return undefined;
-      }
       return normalizeMimeType(type.mime);
     }
   } catch {}
@@ -270,9 +265,13 @@ export async function detectMimeWithSniff(
     .map((mime) => normalizeMimeType(mime))
     .filter((mime): mime is string => Boolean(mime));
   const headerMime = mimeHints[0];
-  const hasTextHint =
-    extMime?.startsWith("text/") || mimeHints.some((mime) => mime.startsWith("text/"));
-  const sniffed = await sniffMime(opts.buffer, hasTextHint);
+  const sniffed = await sniffMime(opts.buffer);
+  if (opts.buffer && sniffed && isTextMistakenForMedia(opts.buffer, sniffed)) {
+    const textHint = [extMime, ...mimeHints].find((mime) => mime && isTextMime(mime));
+    if (textHint) {
+      return { mime: textHint, sniffed: undefined };
+    }
+  }
   const sniffedGenericContainer =
     sniffed === "application/octet-stream" || sniffed === "application/zip";
 
