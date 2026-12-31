@@ -19,6 +19,7 @@ type PersistReplySessionEntryParams = {
   initialEntry: SessionEntry;
   reassertLiveModelSwitchPending?: boolean;
   requireModelSelectionUnlocked?: boolean;
+  agentId?: string;
   sessionKey: string;
   skipMaintenance?: boolean;
   storePath: string;
@@ -58,7 +59,7 @@ export async function persistReplySessionEntry(
   });
   try {
     persisted = await patchSessionEntryCore(
-      { sessionKey: params.sessionKey, storePath: params.storePath },
+      { agentId: params.agentId, sessionKey: params.sessionKey, storePath: params.storePath },
       (_entry, { existingEntry }) => {
         commitEntry = existingEntry ?? params.initialEntry;
         if (!existingEntry && params.allowCreate === true) {
