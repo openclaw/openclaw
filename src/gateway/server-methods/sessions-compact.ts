@@ -371,7 +371,7 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
                 assertActive,
                 preparedSession,
                 withCompactionPersistenceAsync:
-                  preparedSession?.sessionTarget.sessionKey === compactPrimaryKey
+                  preparedSession
                     ? async (prepared) => {
                         const committed = await persistCompactionBoundaryWithSessionEntryAsync(
                           prepared.scope,
