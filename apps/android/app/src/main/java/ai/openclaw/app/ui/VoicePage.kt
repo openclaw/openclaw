@@ -5,6 +5,7 @@ import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawRow
 import ai.openclaw.app.ui.design.ClawScaffold
 import ai.openclaw.app.ui.design.ClawSectionLabel
+import ai.openclaw.app.ui.design.ClawSpinner
 import ai.openclaw.app.ui.design.ClawSwitch
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.ClawTopBar
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -106,6 +108,7 @@ internal fun VoicePage(
   actions: @Composable RowScope.() -> Unit = {},
   footer: (@Composable () -> Unit)? = null,
   centered: Boolean = false,
+  fillsPage: Boolean = false,
   content: @Composable ColumnScope.() -> Unit,
 ) {
   ClawScaffold(contentPadding = PaddingValues(0.dp)) {
@@ -116,8 +119,7 @@ internal fun VoicePage(
           modifier =
             Modifier
               .fillMaxWidth()
-              .verticalScroll(rememberScrollState())
-              .heightIn(min = maxHeight)
+              .then(if (fillsPage) Modifier.height(maxHeight) else Modifier.verticalScroll(rememberScrollState()).heightIn(min = maxHeight))
               .padding(start = 8.dp, end = 8.dp, bottom = 12.dp),
           verticalArrangement = if (centered) Arrangement.Center else Arrangement.Top,
           horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start,
@@ -158,9 +160,10 @@ internal fun VoiceSectionLabel(title: String) {
   ClawSectionLabel(title, Modifier.padding(start = 12.dp, top = 18.dp, end = 12.dp, bottom = 6.dp))
 }
 
+/** Without an [icon] the heading names work in progress. */
 @Composable
 internal fun VoiceHeading(
-  icon: ImageVector,
+  icon: ImageVector?,
   title: String,
   text: String,
   centered: Boolean = false,
@@ -170,7 +173,11 @@ internal fun VoiceHeading(
     modifier = Modifier.widthIn(max = if (centered) 360.dp else Dp.Unspecified).padding(horizontal = 12.dp, vertical = 24.dp),
     horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start,
   ) {
-    Icon(icon, contentDescription = null, modifier = Modifier.padding(bottom = 14.5.dp).size(36.dp), tint = ClawTheme.colors.accent)
+    if (icon == null) {
+      ClawSpinner(contentDescription = null, modifier = Modifier.padding(bottom = 14.5.dp), size = 32.dp)
+    } else {
+      Icon(icon, contentDescription = null, modifier = Modifier.padding(bottom = 14.5.dp).size(36.dp), tint = ClawTheme.colors.accent)
+    }
     Text(
       text = title,
       modifier = Modifier.semantics { heading() },
