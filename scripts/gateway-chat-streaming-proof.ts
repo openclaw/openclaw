@@ -128,6 +128,7 @@ type LaneSource = {
     unmanagedLineEnd: number;
     closeEnd: number;
     hardBreakText: string;
+    hardBreakFirstEnd: number;
   };
   timestampSplit?: {
     chunkChars: number;
@@ -158,6 +159,7 @@ type MarkdownCodeMediaState = {
   preservedInLive: boolean;
   hardBreakPreservedInFinal: boolean;
   hardBreakPreservedInLive: boolean;
+  hardBreakSplitAtChunkBoundary: boolean;
 };
 
 type DeltaPublication = {
@@ -503,6 +505,7 @@ function buildLaneSource(
         unmanagedLineEnd: unmanagedLineStart + unmanagedMediaLine.length + 1,
         closeEnd: spanEnd,
         hardBreakText,
+        hardBreakFirstEnd: source.indexOf(hardBreakFirst) + hardBreakFirst.length,
       };
       forbiddenTokens.push("MEDIA:", "tool-speech-synthesis", path.basename(audioPath));
     }
@@ -612,12 +615,12 @@ function buildLaneSource(
     const base = [
       startMarker,
       hiddenMemoryOrTool(sentinel),
-      `${xmlHead}${"x".repeat(10_000)}${quotedLiteral}`,
+      `${xmlHead}${makeProse(10_000).slice(0, 10_000)}${quotedLiteral}`,
     ].join("\n");
     const suffix = `"}</invoke>\n${endMarker}`;
     const fillerLength = WORKLOAD_CHARS - base.length - suffix.length;
     assert(fillerLength > 0, "memory-or-tool-markup proof fixture is too small");
-    source = `${base}${"y".repeat(fillerLength)}${suffix}`;
+    source = `${base}${makeProse(fillerLength).slice(0, fillerLength)}${suffix}`;
     forbiddenTokens.push(
       "<active_memory_plugin>",
       "<minimax:tool_call>",
@@ -1772,6 +1775,9 @@ async function runSingleLane(params: {
         preservedInLive: markdownLivePreserved,
         hardBreakPreservedInFinal: finalText.includes(markdown.hardBreakText),
         hardBreakPreservedInLive: markdownHardBreakLive,
+        hardBreakSplitAtChunkBoundary:
+          markdown.hardBreakFirstEnd % params.harness.chunkChars === 0 &&
+          source.source[markdown.hardBreakFirstEnd] === " ",
       }
     : undefined;
   const quoted = source.minimaxQuotedRollover;
@@ -2089,6 +2095,10 @@ function assertLaneResult(result: LaneResult): void {
       check(
         markdown.hardBreakPreservedInFinal,
         `${result.lane}: final text did not preserve the Markdown hard break after the media line`,
+      );
+      check(
+        markdown.hardBreakSplitAtChunkBoundary,
+        `${result.lane}: hard break did not begin at a delta boundary`,
       );
     }
   }
@@ -2865,7 +2875,8 @@ function renderMarkdown(summary: {
                   lane.markdownCodeMedia.preservedInFinal &&
                   lane.markdownCodeMedia.preservedInLive &&
                   lane.markdownCodeMedia.hardBreakPreservedInLive &&
-                  lane.markdownCodeMedia.hardBreakPreservedInFinal
+                  lane.markdownCodeMedia.hardBreakPreservedInFinal &&
+                  lane.markdownCodeMedia.hardBreakSplitAtChunkBoundary
                   ? "pass"
                   : "FAIL"
                 : lane.lane === "utf16-rollover-flush"
