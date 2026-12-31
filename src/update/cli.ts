@@ -60,8 +60,8 @@ import { localGitCommit, resolveTarget, resolveTargetKind } from "./target.js";
 
 const POLL_MS = 2_000;
 const RUN_DEADLINE_MS = PREPARE_DEADLINE_MS + 30 * 60_000;
-const UPDATE_STATUS_COMMAND = `\`${formatRecoveryCommand("openclaw update status")}\``;
-const UPDATE_TIMEOUT_MESSAGE = `The update did not finish in time. Run ${UPDATE_STATUS_COMMAND} to see it.`;
+const statusCommand = () => `\`${formatRecoveryCommand("openclaw update status")}\``;
+const timeoutText = () => `The update did not finish in time. Run ${statusCommand()} to see it.`;
 
 type ReleaseUpdateDeadline = { at: number; expired: Error };
 
@@ -162,7 +162,7 @@ export async function waitForReleaseUpdateFailure(): Promise<string | undefined>
   for (;;) {
     const trial = await readTrial();
     if (!trial) {
-      return `The update trial is no longer available. Run ${UPDATE_STATUS_COMMAND} to see the result.`;
+      return `The update trial is no longer available. Run ${statusCommand()} to see the result.`;
     }
     if (trial.phase === "committed") {
       return undefined;
@@ -182,7 +182,7 @@ export async function waitForReleaseUpdateFailure(): Promise<string | undefined>
     }
     const remaining = deadline - Date.now();
     if (remaining <= 0) {
-      return UPDATE_TIMEOUT_MESSAGE;
+      return timeoutText();
     }
     await sleep(Math.min(POLL_MS, remaining));
   }
@@ -297,7 +297,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   }
   const deadline: ReleaseUpdateDeadline = {
     at: startedAt + (opts.timeoutMs ?? RUN_DEADLINE_MS),
-    expired: new UpdatePreMutationError("timeout", UPDATE_TIMEOUT_MESSAGE),
+    expired: new UpdatePreMutationError("timeout", timeoutText()),
   };
   const switchingToPackage =
     opts.channel !== undefined &&
@@ -452,7 +452,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     (record.status === "running" && !isPendingActivation(record)) ||
     (pin && record.reason === "timeout")
   ) {
-    defaultRuntime.error(UPDATE_TIMEOUT_MESSAGE);
+    defaultRuntime.error(timeoutText());
   } else if (isPendingActivation(record)) {
     const overrideWarning = record.steps.find(
       (step) => step.step === "local-overrides" && step.status === "failed",
@@ -473,10 +473,10 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
         : !opts.restart
           ? `OpenClaw ${record.after?.version} is ready and starts the next time the Gateway starts.`
           : followedActivation
-            ? `The CLI's update time limit ended, but the update is still switching to the new release and continues without the CLI. Run ${UPDATE_STATUS_COMMAND} to see the result.`
+            ? `The CLI's update time limit ended, but the update is still switching to the new release and continues without the CLI. Run ${statusCommand()} to see the result.`
             : expiredBeforeRestart
-              ? `The CLI's update time limit ended before requesting the Gateway restart; the update did not finish and the current version keeps serving. Run ${UPDATE_STATUS_COMMAND} to see the result.`
-              : `The release is prepared, but the Gateway restart could not be confirmed. Run ${UPDATE_STATUS_COMMAND} to see the result.`,
+              ? `The CLI's update time limit ended before requesting the Gateway restart; the update did not finish and the current version keeps serving. Run ${statusCommand()} to see the result.`
+              : `The release is prepared, but the Gateway restart could not be confirmed. Run ${statusCommand()} to see the result.`,
     );
   } else {
     const summary = renderUpdateRunSummary(record);
@@ -569,7 +569,7 @@ async function requestLocalGatewayRestart(
   } catch (error) {
     if (error === deadline.expired && reason === "plugins") {
       throw new Error(
-        `Plugin maintenance completed, but the Gateway restart could not be confirmed before the update timeout. Run ${UPDATE_STATUS_COMMAND} before retrying the restart.`,
+        `Plugin maintenance completed, but the Gateway restart could not be confirmed before the update timeout. Run ${statusCommand()} before retrying the restart.`,
         { cause: error },
       );
     }
@@ -593,7 +593,7 @@ async function requestGatewayUpdate(
     ? {
         ...deadline,
         expired: new Error(
-          `Capability consent could not be confirmed before the update timeout. Run ${UPDATE_STATUS_COMMAND} before retrying. ${consentRetry.origin.nextAction ?? `Run \`${formatRecoveryCommand("openclaw update --accept-capabilities")}\` to retry.`}`,
+          `Capability consent could not be confirmed before the update timeout. Run ${statusCommand()} before retrying. ${consentRetry.origin.nextAction ?? `Run \`${formatRecoveryCommand("openclaw update --accept-capabilities")}\` to retry.`}`,
         ),
       }
     : deadline;
@@ -649,7 +649,7 @@ async function requestGatewayUpdate(
     return { runId: response.runId, supportsConsent, connection };
   } catch (error) {
     if (isGatewayTransportError(error) && error.requestDispatched === true) {
-      throw new Error(UPDATE_TIMEOUT_MESSAGE, { cause: error });
+      throw new Error(timeoutText(), { cause: error });
     }
     if (
       !consentRetry &&

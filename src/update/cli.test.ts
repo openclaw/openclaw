@@ -1668,9 +1668,7 @@ it.each(["pending", "trial", "restoring"] as const)(
 
 it.each(["lab", "default"])("keeps --profile %s in update hints", async (profile) => {
   vi.stubEnv("OPENCLAW_PROFILE", profile);
-  vi.resetModules();
-  const selected = await import("./cli.js");
-  expect(await selected.waitForReleaseUpdateFailure()).toContain(
+  expect(await waitForReleaseUpdateFailure()).toContain(
     `\`openclaw --profile ${profile} update status\``,
   );
   expect(new installationIdentity.UnverifiedForegroundUpdateOwnerError(123).message).toContain(
