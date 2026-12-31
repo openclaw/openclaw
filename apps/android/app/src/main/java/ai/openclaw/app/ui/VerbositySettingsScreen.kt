@@ -26,6 +26,7 @@ import kotlinx.coroutines.launch
 internal fun VerbositySettingsScreen(
   viewModel: MainViewModel,
   onBack: () -> Unit,
+  onOpenRoute: (SettingsRoute) -> Unit,
 ) {
   val state by viewModel.chatVerbosity.collectAsState()
   val connected by viewModel.isConnected.collectAsState()
@@ -68,7 +69,7 @@ internal fun VerbositySettingsScreen(
   ) {
     when {
       !connected -> {
-        GatewayOfflineStatus(viewModel)
+        GatewayOfflineStatus(viewModel) { onOpenRoute(SettingsRoute.Gateway) }
       }
 
       current != null -> {
