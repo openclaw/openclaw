@@ -143,7 +143,6 @@ function uniqueIdentifier(base: string, used: Set<string>): string {
   return candidate;
 }
 
-export class McpNamespaceSchemaInputError extends Error {}
 
 function schemaAcceptsNull(descriptor: Record<string, unknown>): boolean {
   if (descriptor.nullable === true) {
@@ -193,7 +192,7 @@ function mapMcpNamespaceInput(schema: unknown, args: unknown[]): unknown {
     (key) => !Object.hasOwn(input, key) || input[key] === undefined,
   );
   if (missing.length > 0) {
-    throw new McpNamespaceSchemaInputError(
+    throw new Error(
       `Missing required MCP namespace argument${missing.length === 1 ? "" : "s"}: ${missing.join(", ")}`,
     );
   }
