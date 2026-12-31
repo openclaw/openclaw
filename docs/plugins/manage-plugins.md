@@ -257,16 +257,19 @@ openclaw plugins update --all
 openclaw plugins update <plugin-id> --dry-run
 ```
 
-A plugin id reuses its tracked install spec, including dist-tags (`@beta`) and exact pins. For a
-multi-plugin package, any child id updates the whole package.
+Run `openclaw plugins update --all --dry-run` to preview which versions OpenClaw would install.
+For a multi-plugin package, any child ID updates the whole package.
 
 If OpenClaw cannot identify one package owner, update and uninstall stop without changing anything.
 Run `openclaw plugins registry --refresh`, check `openclaw plugins doctor`, and use
 `openclaw doctor --fix` for repairable index state. If that does not help, reinstall the package.
 
-`--all` keeps exact pins and explicit tags, including for official plugins. When a newer default
-release exists, OpenClaw prints the command that replaces the pin. Official plugins without a pin
-follow `update.channel` and the installed core version.
+When you update by plugin ID or with `--all`, OpenClaw can return official plugins to automatic updates.
+On the stable channel, this includes official npm plugins tagged `@beta` or pinned to a release
+at or below your OpenClaw version.
+
+Third-party plugins keep their saved version or tag. When a newer default release is available,
+OpenClaw shows the command to replace the pin.
 
 To return an exact-pinned ClawHub plugin to the default release line:
 
@@ -285,7 +288,7 @@ openclaw plugins update @scope/openclaw-plugin
 An install or update that is killed partway can leave a hidden `.openclaw-install-stage-*` folder
 next to your plugins or hooks. A running Gateway removes it once it is more than 24 hours old.
 
-See [`openclaw plugins`](/cli/plugins#update) for fallback and pinning rules.
+See [Which version an update installs](/cli/plugins/uninstall-and-update#resolving-plugin-id-vs-npm-spec) for channel and pinning rules.
 
 ## Uninstall plugins
 
