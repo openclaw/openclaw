@@ -26,6 +26,7 @@ import {
 import {
   connectWireClient,
   createPairedNodeWorkerHost,
+  pendingWireInput,
   startPairedNodeWorkerGateway,
   type PairedNodeWorkerHost,
 } from "./paired-node-worker-wire-fixture.js";
@@ -179,9 +180,7 @@ it.skipIf(process.platform === "win32")(
       async (_request, response, body) => {
         const parsed = JSON.parse(body) as ChatRequest;
         requests.push(parsed);
-        const user = parsed.messages?.findLast((message) => message.role === "user");
-        const prompt = messageText(user?.content);
-        const answered = parsed.messages?.at(-1)?.role === "tool";
+        const prompt = pendingWireInput(parsed.messages ?? []);
         const call = (id: string, action: string) => {
           writeNativeCompletion(
             response,
@@ -204,15 +203,15 @@ it.skipIf(process.platform === "win32")(
             "tool_calls",
           );
         };
-        if (!answered && prompt.includes("PROOF-READ")) {
+        if (prompt.includes("PROOF-READ")) {
           call(MANAGE_TOOL, "read");
           return;
         }
-        if (!answered && prompt.includes("PROOF-DELETE")) {
+        if (prompt.includes("PROOF-DELETE")) {
           call(MANAGE_TOOL, "delete");
           return;
         }
-        if (!answered && prompt.includes("PROOF-HIDDEN")) {
+        if (prompt.includes("PROOF-HIDDEN")) {
           call(HIDDEN_TOOL, "read");
           return;
         }

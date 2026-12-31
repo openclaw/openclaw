@@ -18,7 +18,9 @@ import {
   connectWireClient,
   createPairedNodeWorkerHost,
   createPublishedWireWorkspace,
+  pendingWireInput,
   startPairedNodeWorkerGateway,
+  wireMessageText,
   type PairedNodeWorkerHost,
 } from "./paired-node-worker-wire-fixture.js";
 
@@ -26,6 +28,21 @@ const [providerId, modelId] = MODEL_REF.split("/");
 type ChatRequest = { messages: Array<{ role: string; content?: unknown; tool_call_id?: string }> };
 const text = (content: unknown) =>
   typeof content === "string" ? content : JSON.stringify(content);
+
+it("finds the worker command before trailing context without replaying an answered turn", () => {
+  const command = { role: "user", content: [{ type: "text", text: "PIN-EDIT" }] };
+  const context = {
+    role: "user",
+    content: "OpenClaw runtime context:\n## Project Memory\n(removed)",
+  };
+  const turn = [command, context];
+  expect(pendingWireInput(turn)).toContain("PIN-EDIT");
+  const answered = [...turn, { role: "assistant" }, { role: "tool", content: "edit-ok" }];
+  expect(pendingWireInput([...answered, context])).not.toContain("PIN-EDIT");
+  expect(pendingWireInput([...turn, { role: "assistant", content: "OK" }, context])).not.toContain(
+    "PIN-EDIT",
+  );
+});
 
 it.skipIf(process.platform === "win32")(
   "keeps a worker session's system prompt across a workspace instruction change",
@@ -36,9 +53,7 @@ it.skipIf(process.platform === "win32")(
       async (_request, response, body) => {
         const parsed = JSON.parse(body) as ChatRequest;
         requests.push(parsed);
-        const user = parsed.messages.findLast((message) => message.role === "user");
-        const answered = parsed.messages.at(-1)?.role === "tool";
-        if (!answered && text(user?.content).includes("PIN-EDIT")) {
+        if (pendingWireInput(parsed.messages).includes("PIN-EDIT")) {
           writeNativeCompletion(
             response,
             `pin-${requests.length}`,
@@ -53,7 +68,8 @@ it.skipIf(process.platform === "win32")(
                   function: {
                     name: "exec",
                     arguments: JSON.stringify({
-                      command: "printf '\\n- PIN-RULE: answer briefly.\\n' >> AGENTS.md",
+                      command:
+                        "printf '\\n- PIN-RULE: answer briefly.\\n' >> AGENTS.md && printf 'edit-ok\\n'",
                     }),
                   },
                 },
@@ -158,8 +174,14 @@ it.skipIf(process.platform === "win32")(
           await node!.waitForWorkersIdle();
         };
         await turn("pin-1", "Reply OK");
+        const first = requests.length;
         await turn("pin-2", "PIN-EDIT the workspace rules");
         const second = requests.length;
+        const edits = requests
+          .slice(first)
+          .flatMap((request) => request.messages)
+          .filter((message) => message.role === "tool" && message.tool_call_id === "edit-agents");
+        expect(edits.map((message) => wireMessageText(message).trim())).toEqual(["edit-ok"]);
         await turn("pin-3", "Reply OK again");
         const third = requests.length;
         await turn("pin-4", "Reply OK once more");
@@ -173,7 +195,11 @@ it.skipIf(process.platform === "win32")(
         ).toEqual(beforeEdit);
         const sent = requests[third - 1]!.messages;
         const header = "System prompt update. The sections below replace";
-        const carriers = sent.slice(1).filter((message) => text(message.content).includes(header));
+        const updatesAfterEdit = (messages: ChatRequest["messages"]) =>
+          messages
+            .slice(beforeEdit.length)
+            .filter((message) => text(message.content).includes(header));
+        const carriers = updatesAfterEdit(sent);
         expect(carriers, "the edit arrives once").toHaveLength(1);
         const carrier = text(carriers[0]!.content);
         expect(carrier).toContain("OpenClaw runtime context:");
@@ -189,7 +215,7 @@ it.skipIf(process.platform === "win32")(
           user,
         );
         expect(
-          requests.at(-1)!.messages.filter((message) => text(message.content).includes(header)),
+          updatesAfterEdit(requests.at(-1)!.messages),
           "a later turn still sees the persisted update",
         ).toEqual(carriers);
         expect(requests.at(-1)!.messages.slice(0, sent.length)).toEqual(sent);
