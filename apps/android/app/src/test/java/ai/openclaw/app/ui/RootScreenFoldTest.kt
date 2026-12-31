@@ -452,7 +452,7 @@ class RootScreenFoldTest {
       assertTrue(windowBounds(composeRule.onNodeWithContentDescription("Show Sidebar")).bottom <= hinge.top)
       val transcript = composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex))
       assertTrue("The actual transcript stays above the fold", windowBounds(transcript).bottom <= hinge.top)
-      for (label in listOf("Send", "Add attachment")) {
+      for (label in listOf("Send message", "Add")) {
         val action = windowBounds(composeRule.onNodeWithContentDescription(label))
         assertTrue("The complete $label action stays below the fold: $action", action.top >= hinge.bottom && action.height() >= 48 && action.bottom <= view.height)
       }
@@ -460,7 +460,7 @@ class RootScreenFoldTest {
         windowBounds(
           composeRule.onNode(
             SemanticsMatcher("Voice input action") {
-              it.config.contains(SemanticsActions.OnClick) && it.config[SemanticsActions.OnClick].label == "Dictation"
+              it.config.contains(SemanticsActions.OnClick) && it.config[SemanticsActions.OnClick].label == "Dictate"
             },
           ),
         )
