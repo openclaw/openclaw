@@ -5,6 +5,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import type { AgentActivityItem } from "../../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { projectAgentActivityItem } from "../../../../../src/agents/agent-activity-presentation.js";
 import { projectAgentToolActivity } from "../../../../../src/infra/agent-activity-events.js";
+import { iconData } from "../../../components/icon-data.ts";
 import {
   WIDGET_PROMPT_EVENT,
   type WidgetPromptEventDetail,
@@ -51,6 +52,18 @@ function mountTool(
 ) {
   return mountCard({ id: name, name, ...card }, options, container);
 }
+
+it("shows the claw icon on the OpenClaw tool row", async () => {
+  const container = await mountTool(
+    "openclaw",
+    { live: true },
+    { expanded: false, runActive: true },
+  );
+  const paths = container.querySelectorAll(".chat-tool-msg-summary__icon svg path");
+  expect(Array.from(paths, (path) => path.getAttribute("d"))).toEqual(
+    iconData.claw.children.map(([, attributes]) => attributes.d),
+  );
+});
 
 it.each(["image", "music", "video"])("labels an implicit %s generation call", async (kind) => {
   const container = await mountTool(
