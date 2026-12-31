@@ -22,7 +22,7 @@ import {
   expectDispatched,
 } from "./run-channel-turn.delivery.test-helpers.js";
 
-const savingDelivered = vi.hoisted(() => ({ fails: false }));
+const custodyWrite = vi.hoisted((): { failAt?: "queued" | "delivered" | "suppressed" } => ({}));
 
 vi.mock("../../infra/outbound/delivery-completion.js", async (importOriginal) => {
   const actual =
@@ -32,7 +32,7 @@ vi.mock("../../infra/outbound/delivery-completion.js", async (importOriginal) =>
     settlePendingFinalDelivery: (
       ...args: Parameters<typeof actual.settlePendingFinalDelivery>
     ): ReturnType<typeof actual.settlePendingFinalDelivery> =>
-      savingDelivered.fails && args[1] === "delivered"
+      custodyWrite.failAt === args[1]
         ? Promise.reject(new Error("database is locked"))
         : actual.settlePendingFinalDelivery(...args),
   };
@@ -41,8 +41,50 @@ vi.mock("../../infra/outbound/delivery-completion.js", async (importOriginal) =>
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-channel-settlement-");
 
 afterEach(() => {
-  savingDelivered.fails = false;
+  custodyWrite.failAt = undefined;
 });
+
+it.each([
+  ["queued", 0, "failed-before-deliver"],
+  ["suppressed", 0, "failed-before-deliver"],
+  ["delivered", 1, "failed-deliver"],
+] as const)(
+  "reports a failed %s write without changing the dispatch receipt",
+  async (state, sends, outcome) => {
+    const storePath = path.join(sessionDirs.make(), "sessions.json");
+    const sessionKey = "agent:main:slack:direct:example";
+    const { completion, entry } = createPendingFinalFixture(storePath, "delivery-1", sessionKey, {
+      text: "answer",
+      context: { channel: "slack", to: "example", accountId: "default" },
+    });
+    await replaceSessionEntry({ sessionKey, storePath }, entry);
+    const payload = setReplyPayloadMetadata(
+      { text: "answer" },
+      { pendingFinalDeliveryCompletion: completion },
+    );
+    const capture = captureReplyDispatchDeliveryOutcome(payload);
+    const deliver = vi.fn(async () => ({
+      visibleReplySent: false,
+      finalization: Promise.resolve({ visibleReplySent: false }),
+    }));
+    const dispatcher = createReplyDispatcher({
+      deliver,
+      beforeDeliver: (reply) => (state === "suppressed" ? null : reply),
+    });
+    custodyWrite.failAt = state;
+    expect(dispatcher.sendFinalReply(payload)).toBe(true);
+    dispatcher.markComplete();
+    const receipt = await dispatcher.waitForIdle();
+    expect(deliver).toHaveBeenCalledTimes(sends);
+    await expect(capture.promise).resolves.toBe(outcome);
+    expect(receipt?.counts.final).toMatchObject({
+      delivered: 0,
+      failedBeforeSend: 1 - sends,
+      failedAfterSend: sends,
+    });
+    expect(capture.getFailureType()).toBe("REPLY_SETTLEMENT_FAILED");
+  },
+);
 
 it.each(["channel turn", "dispatcher"])(
   "keeps the restart record and stays silent when saving a delivered answer fails (%s)",
@@ -96,9 +138,9 @@ it.each(["channel turn", "dispatcher"])(
         delivery: { deliver },
       });
     };
-    savingDelivered.fails = true;
+    custodyWrite.failAt = "delivered";
     await run();
-    savingDelivered.fails = false;
+    custodyWrite.failAt = undefined;
 
     const record = (await readSessionEntryReadOnlyInWorker(scope))?.pendingFinalDelivery;
     expect(record?.deliveries).toEqual([{ id: completion.deliveryId, state: "unknown" }]);

@@ -344,6 +344,7 @@ export function createReplyDispatcher(
     let pendingDelivery = false;
     let failure: ReplyDispatchFailure | undefined;
     let deliveredInFull = false;
+    let custodyWriteFailed = false;
     const metadata = getReplyPayloadMetadata(payload);
     const custody = metadata?.pendingFinalDeliveryCompletion;
     const settleCustody =
@@ -351,7 +352,11 @@ export function createReplyDispatcher(
       ((
         state: Parameters<typeof settleReplyPendingFinalDelivery>[1],
         expectedStates: Parameters<typeof settleReplyPendingFinalDelivery>[2] = ["queued"],
-      ) => settleReplyPendingFinalDelivery(payload, state, expectedStates));
+      ) =>
+        settleReplyPendingFinalDelivery(payload, state, expectedStates).catch((error: unknown) => {
+          custodyWriteFailed = true;
+          throw error;
+        }));
     const settleFailure = async (error: unknown): Promise<ReplyDispatchDeliveryOutcome> => {
       const retryableNoSend = isRetryableDeliveryNotSentError(error);
       const queueHeld = isDeliveryRecoveryOwnedRetry(error);
@@ -372,7 +377,7 @@ export function createReplyDispatcher(
       const settlementFailed = takeFailedReplySettlement(deliveryInfo);
       failure = {
         errorType:
-          fullyDelivered || settlementFailed
+          fullyDelivered || settlementFailed || custodyWriteFailed
             ? "REPLY_SETTLEMENT_FAILED"
             : partialDelivery
               ? "CHANNEL_PARTIAL_DELIVERY"
