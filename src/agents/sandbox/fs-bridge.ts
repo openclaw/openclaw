@@ -467,6 +467,24 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
       "stat files",
       params.signal,
     );
+    const linkFree = await this.pathGuard.statLinkFreePath(target.containerPath, params.signal);
+    if (linkFree) {
+      await this.pathGuard.assertPathSafety(resolved.target, {
+        action: "stat files",
+        signal: params.signal,
+      });
+      return (
+        linkFree.stat && {
+          type: linkFree.stat.isDirectory()
+            ? "directory"
+            : linkFree.stat.isFile()
+              ? "file"
+              : "other",
+          size: linkFree.stat.size,
+          mtimeMs: Math.trunc(linkFree.stat.mtimeMs),
+        }
+      );
+    }
     const anchoredTarget = await this.pathGuard.resolveAnchoredSandboxEntry(
       target,
       "stat files",

@@ -672,12 +672,55 @@ export class SandboxFsPathGuard {
     return resolveSandboxFsMount(this.mountsByContainer, normalized, this.containerOnlyMounts);
   }
 
+  async statLinkFreePath(
+    containerPath: string,
+    signal?: AbortSignal,
+  ): Promise<{ stat: fs.Stats | null } | undefined> {
+    const target = normalizeContainerPathCore(containerPath);
+    const outermost = this.mountsByContainer.findLast((mount) =>
+      isPathInsideContainerRoot(mount.containerRoot, target),
+    );
+    if (
+      process.platform === "win32" ||
+      !outermost ||
+      /[\r\n]/u.test(target) ||
+      this.containerOnlyMounts.some((mask) => isPathInsideContainerRoot(mask, target))
+    ) {
+      return undefined;
+    }
+    let current = normalizeContainerPathCore(outermost.containerRoot);
+    const remaining = path.posix.relative(current, target).split("/").filter(Boolean);
+    for (;;) {
+      const mount = this.resolveMountByContainerPath(current)!;
+      let stat: fs.Stats;
+      try {
+        stat = await fs.promises.lstat(
+          path.join(mount.canonicalHostRoot, path.posix.relative(mount.containerRoot, current)),
+        );
+      } catch (error) {
+        return isMissingPathError(error) ? { stat: null } : undefined;
+      }
+      signal?.throwIfAborted();
+      if (stat.isSymbolicLink()) {
+        return undefined;
+      }
+      const next = remaining.shift();
+      if (next === undefined) {
+        return { stat };
+      }
+      current = path.posix.join(current, next);
+    }
+  }
+
   private async resolveCanonicalContainerPath(params: {
     containerPath: string;
     allowFinalSymlinkForUnlink: boolean;
     resolveIdentity?: boolean;
     signal?: AbortSignal;
   }): Promise<string> {
+    if (await this.statLinkFreePath(params.containerPath, params.signal)) {
+      return normalizeContainerPathCore(params.containerPath);
+    }
     const script = [
       "set -eu",
       'target="$1"',
