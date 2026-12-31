@@ -908,19 +908,19 @@ async function runConfiguredTui(
   const editorClearGeneration = new WeakMap<CustomEditor, number>();
   const getEditorClearGeneration = (target: CustomEditor): number =>
     editorClearGeneration.get(target) ?? 0;
+  const captureDraftCancellation = (target: CustomEditor) => {
+    const clearGeneration = getEditorClearGeneration(target);
+    return () => exitRequested || getEditorClearGeneration(target) !== clearGeneration;
+  };
   const cancelDraftWork = (target: CustomEditor, restore = false): PendingSubmission[] => {
     const pending = pendingDraftWork.get(target);
     editorClearGeneration.set(target, getEditorClearGeneration(target) + 1);
     pendingDraftWork.delete(target);
     editorDrafts.delete(target);
-    // A rolled-back editor still owns its pending reads. Cancel those too, or
-    // they can publish a recovered message after Esc or Ctrl+C cleared it.
     const submissions = pending?.submissions ?? [];
     for (const source of pending?.sources ?? []) {
       if (pendingDraftWork.get(source)?.recoveryTarget === target) {
         const returned = cancelDraftWork(source, restore);
-        // Esc cancels the deferred transfer too. Keep completed images with
-        // their submissions when the restored editor has a different set.
         if (restore && getPendingImages(source).length) {
           if (getPendingImages(target).length) {
             for (const { draft } of returned) {
@@ -941,10 +941,10 @@ async function runConfiguredTui(
   };
   const enqueueDraftWork = (
     target: CustomEditor,
-    work: (clearGeneration: number) => void | Promise<void>,
+    work: (isCancelled: () => boolean) => void | Promise<void>,
     source?: CustomEditor,
   ) => {
-    const clearGeneration = getEditorClearGeneration(target);
+    const isCancelled = captureDraftCancellation(target);
     const pending: PendingDraftWork = pendingDraftWork.get(target) ?? {
       tail: Promise.resolve(),
       submissions: [],
@@ -954,10 +954,10 @@ async function runConfiguredTui(
       pending.sources.push(source);
     }
     const run = () => {
-      if (exitRequested || getEditorClearGeneration(target) !== clearGeneration) {
+      if (isCancelled()) {
         return;
       }
-      return work(clearGeneration);
+      return work(isCancelled);
     };
     const task = pending.tail.then(run, run).finally(() => {
       if (pendingDraftWork.get(target)?.tail === task) {
@@ -1062,10 +1062,9 @@ async function runConfiguredTui(
       const settled = pending.tail;
       void enqueueDraftWork(
         to,
-        async (generation) => {
+        async (isCancelled) => {
           await settled;
-          if (!exitRequested && getEditorClearGeneration(to) === generation) {
-            // A rolled-back editor may have saved a submission here while its image was loading.
+          if (!isCancelled()) {
             transferRecoverable();
             transferImages();
             tui.requestRender();
@@ -1683,7 +1682,7 @@ async function runConfiguredTui(
         if (startupHistory && history && opts.message && !state.autoMessageSent) {
           startupHistory = history;
         }
-        return;
+        return undefined;
       }
       return sendInitialMessage({ history });
     },
@@ -1757,7 +1756,6 @@ async function runConfiguredTui(
       }
       tui.requestRender();
     } else if (!result.superseded && state.historyLoaded && !sessionActions.hasPendingHistory()) {
-      // A failed refresh keeps the rendered transcript and skips the ready callback.
       reportSnapshotReset();
     }
     return result;
@@ -1828,8 +1826,6 @@ async function runConfiguredTui(
         return false;
       }
       current.replacement = "reset";
-      // A pending refresh clears the transcript. Confirm after it settles,
-      // or immediately if the replacement is already visible and idle.
       if (!state.historyLoaded || sessionActions.hasPendingHistory()) {
         return false;
       }
@@ -1959,8 +1955,6 @@ async function runConfiguredTui(
 
   const restoreQueuedEntryToEditor = (entry: QueuedStartupSubmit, notice?: string) => {
     const targetEditor = draftEditorFor(entry);
-    // Pending submissions take the editor's images when their read settles.
-    // Never give a second draft ownership of the queued attachments.
     if (entry.attachments?.length && hasEditorDraft(targetEditor)) {
       rememberDraft(targetEditor, {
         action: "message",
@@ -2059,7 +2053,7 @@ async function runConfiguredTui(
   const attachImagePaths = async (
     target: CustomEditor,
     filePaths: readonly string[],
-    clearGeneration = getEditorClearGeneration(target),
+    isCancelled: () => boolean,
   ) => {
     const added: TuiPendingImageAttachment[] = [];
     const errors: string[] = [];
@@ -2070,7 +2064,7 @@ async function runConfiguredTui(
         break;
       }
       const loaded = await loadPendingImageFromFile(filePath, { index: count + 1 });
-      if (exitRequested || getEditorClearGeneration(target) !== clearGeneration) {
+      if (isCancelled()) {
         return;
       }
       if (!loaded.ok) {
@@ -2080,7 +2074,7 @@ async function runConfiguredTui(
       added.push(loaded.attachment);
       count += 1;
     }
-    if (exitRequested || getEditorClearGeneration(target) !== clearGeneration) {
+    if (isCancelled()) {
       return;
     }
     const isVisibleTarget = target === editor;
@@ -2113,15 +2107,13 @@ async function runConfiguredTui(
     }
     submitBurst.flush();
     const target = editor;
-    await enqueueDraftWork(target, (clearGeneration) =>
-      attachImagePaths(target, parsed, clearGeneration),
-    );
+    await enqueueDraftWork(target, (isCancelled) => attachImagePaths(target, parsed, isCancelled));
   };
 
   type Osc5522PasteTarget = {
     editor: CustomEditor;
     focused: Component | null;
-    clearGeneration: number;
+    isCancelled: () => boolean;
     draft: EditorDraft;
     attach?: () => void | Promise<void>;
   };
@@ -2129,23 +2121,21 @@ async function runConfiguredTui(
   const osc5522Clipboard = createOsc5522ClipboardController<Osc5522PasteTarget>({
     write: (data) => tui.terminal.write(data),
     capturePasteTarget: () => {
-      // OSC 5522 announces the paste before the transfer starts. Only Enter
-      // pressed before that announcement belongs to the previous draft.
       submitBurst.flush();
       return {
         editor,
         focused: tui.getFocusedComponent(),
-        clearGeneration: getEditorClearGeneration(editor),
+        isCancelled: captureDraftCancellation(editor),
         draft: getEditorDraft(editor),
       };
     },
     onPasteTransfer: (done, target) => {
-      if (!target || getEditorClearGeneration(target.editor) !== target.clearGeneration) {
+      if (!target || target.isCancelled()) {
         return;
       }
       void enqueueDraftWork(target.editor, async () => {
         await done;
-        if (!exitRequested && getEditorClearGeneration(target.editor) === target.clearGeneration) {
+        if (!target.isCancelled()) {
           await target.attach?.();
         }
       });
@@ -2174,15 +2164,14 @@ async function runConfiguredTui(
       if (
         target &&
         ((focused === null && recipient !== target.editor) ||
-          (recipient === target.editor &&
-            getEditorClearGeneration(target.editor) !== target.clearGeneration))
+          (recipient === target.editor && target.isCancelled()))
       ) {
         return;
       }
       if (target && recipient === target.editor && target.draft.submittedText !== undefined) {
         const paths = resolveExistingPastedImagePaths(safeText);
         if (paths) {
-          target.attach = () => attachImagePaths(target.editor, paths, target.clearGeneration);
+          target.attach = () => attachImagePaths(target.editor, paths, target.isCancelled);
         } else {
           target.draft.submittedText += safeText.replace(/\r\n?/gu, "\n");
         }
@@ -2194,12 +2183,7 @@ async function runConfiguredTui(
       }
     },
     onPasteError: (message, target) => {
-      if (
-        exitRequested ||
-        (target &&
-          (target.editor !== editor ||
-            getEditorClearGeneration(target.editor) !== target.clearGeneration))
-      ) {
+      if (exitRequested || (target && (target.editor !== editor || target.isCancelled()))) {
         return;
       }
       chatLog.addSystem(message);
@@ -2215,9 +2199,7 @@ async function runConfiguredTui(
     submitBurst.flush();
     const target = editor;
     try {
-      await enqueueDraftWork(target, async (clearGeneration) => {
-        const isCancelled = () =>
-          exitRequested || getEditorClearGeneration(target) !== clearGeneration;
+      await enqueueDraftWork(target, async (isCancelled) => {
         const reportClipboardNotice = (message: string) => {
           if (target === editor && !isCancelled()) {
             chatLog.addSystem(message);
@@ -2550,7 +2532,6 @@ async function runConfiguredTui(
     const draft = editorDrafts.get(target);
     editorDrafts.delete(target);
     const finish = (text: string) => {
-      // Resolving an alias can keep this editor while changing which lifetime a reset aborts.
       const lifetime = snapshot?.sessionGenerationSignal;
       if (editor === target && (!lifetime || lifetime === state.sessionGenerationSignal)) {
         submit(text, snapshot, draft?.recalledMessage);
@@ -2680,8 +2661,8 @@ async function runConfiguredTui(
         return false;
       }
       submitBurst.flush();
-      void enqueueDraftWork(boundEditor, (clearGeneration) =>
-        attachImagePaths(boundEditor, paths, clearGeneration),
+      void enqueueDraftWork(boundEditor, (isCancelled) =>
+        attachImagePaths(boundEditor, paths, isCancelled),
       );
       return true;
     };
@@ -2724,7 +2705,6 @@ async function runConfiguredTui(
       }
       if (pendingDraftWork.has(boundEditor)) {
         const currentDraft = editorDrafts.get(boundEditor);
-        // Submissions may straddle a failed /new. Restore them in Enter order.
         const submissions = cancelDraftWork(boundEditor, true)
           .toSorted((a, b) => a.order - b.order)
           .map(({ draft }) => draft);

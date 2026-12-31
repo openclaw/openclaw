@@ -637,8 +637,6 @@ export function createSessionActions(context: SessionActionContext) {
           : typeof record.sessionId === "string"
             ? record.sessionId
             : null;
-      // During a cold read a live message can identify a replacement before the
-      // reset event arrives. An older reply must not overwrite that projection.
       const observed = state.sessionOccurrence;
       if (
         !openingOccurrence &&

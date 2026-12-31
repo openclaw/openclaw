@@ -358,6 +358,20 @@ export function createEventHandlers(context: EventHandlerContext) {
     tui.requestRender();
   });
 
+  const readSessionEvent = (evt: SessionChangedEvent | SessionMessageEvent) => {
+    const sessionId = typeof evt.sessionId === "string" ? evt.sessionId : null;
+    const matchesCurrent = sessionId === state.currentSessionId;
+    const snapshotSessionId = sessionId ?? state.currentSessionId;
+    const row = evt.session;
+    const snapshot =
+      row &&
+      (!row.sessionId || row.sessionId === snapshotSessionId) &&
+      matchesTuiSessionMetadata(state, row)
+        ? row
+        : undefined;
+    return { sessionId, matchesCurrent, snapshot };
+  };
+
   const handleSessionsChangedEvent = eventHandler((evt: SessionChangedEvent) => {
     if (!matchesSelectedTuiSession(state, evt, { requireAliasOwnership: true })) {
       if (evt.reason === "reset" && evt.sessionKey) {
@@ -405,18 +419,11 @@ export function createEventHandlers(context: EventHandlerContext) {
       return clearStaleStreamingIfNoTrackedRunRemains(evt);
     }
 
-    const nextSessionId = typeof evt.sessionId === "string" ? evt.sessionId : null;
-    const row = evt.session;
-    const snapshot =
-      nextSessionId && row?.sessionId === nextSessionId && matchesTuiSessionMetadata(state, row)
-        ? row
-        : undefined;
+    const { sessionId: nextSessionId, matchesCurrent, snapshot: row } = readSessionEvent(evt);
+    const snapshot = nextSessionId && row?.sessionId ? row : undefined;
     const occurrence = state.sessionOccurrence;
     const sameOccurrence =
-      nextSessionId &&
-      state.currentSessionId === nextSessionId &&
-      snapshot?.lifecycleRevision &&
-      occurrence
+      nextSessionId && matchesCurrent && snapshot?.lifecycleRevision && occurrence
         ? isSameSessionOccurrence(occurrence, {
             sessionId: nextSessionId,
             lifecycleRevision: snapshot.lifecycleRevision,
@@ -424,9 +431,7 @@ export function createEventHandlers(context: EventHandlerContext) {
         : undefined;
     const replacesKnownSession =
       sameOccurrence === false ||
-      (state.currentSessionId !== null &&
-        nextSessionId !== null &&
-        state.currentSessionId !== nextSessionId);
+      (state.currentSessionId !== null && nextSessionId !== null && !matchesCurrent);
     const { runIds, finalizedRunIds, displayedRunIds } =
       runCoordinator.collectTrackedSessionRunIds();
     const preserveRuns = evt.reason === "new" && !replacesKnownSession && runIds.size > 0;
@@ -500,23 +505,25 @@ export function createEventHandlers(context: EventHandlerContext) {
   });
 
   const handleSessionMessageEvent = eventHandler((evt: SessionMessageEvent) => {
+    if (!matchesSelectedTuiSession(state, evt, { requireAliasOwnership: true })) {
+      return;
+    }
+    const { sessionId, matchesCurrent, snapshot } = readSessionEvent(evt);
     const currentUpdatedAt = state.sessionInfo.updatedAt;
-    const priorSession =
-      evt.sessionId && state.currentSessionId && evt.sessionId !== state.currentSessionId;
+    const priorSession = evt.sessionId && state.currentSessionId && !matchesCurrent;
     const isOlderSnapshot =
       typeof evt.updatedAt === "number" && evt.updatedAt < (currentUpdatedAt ?? evt.updatedAt);
     if (
-      !matchesSelectedTuiSession(state, evt, { requireAliasOwnership: true }) ||
-      (priorSession &&
-        (typeof evt.updatedAt !== "number" ||
-          (typeof currentUpdatedAt === "number" && evt.updatedAt <= currentUpdatedAt)))
+      priorSession &&
+      (typeof evt.updatedAt !== "number" ||
+        (typeof currentUpdatedAt === "number" && evt.updatedAt <= currentUpdatedAt))
     ) {
       return;
     }
 
     if (!isOlderSnapshot) {
-      if (typeof evt.sessionId === "string") {
-        state.currentSessionId = evt.sessionId;
+      if (sessionId !== null) {
+        state.currentSessionId = sessionId;
         getTuiSessionProjection(state);
       }
       if (typeof evt.updatedAt === "number" || evt.updatedAt === null) {
@@ -524,12 +531,7 @@ export function createEventHandlers(context: EventHandlerContext) {
       }
     }
 
-    const appliedRow =
-      !isOlderSnapshot &&
-      evt.session &&
-      (!evt.session.sessionId || evt.session.sessionId === state.currentSessionId) &&
-      matchesTuiSessionMetadata(state, evt.session) &&
-      applySessionEventRow?.(evt.session);
+    const appliedRow = !isOlderSnapshot && snapshot && applySessionEventRow?.(snapshot);
     const unboundDisplayedRunIds = [...finalizedRunsWithDisplay.keys()].filter(
       (runId) => !persistedTerminalRunIds.has(runId),
     );

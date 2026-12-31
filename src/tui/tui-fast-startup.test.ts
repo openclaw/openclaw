@@ -183,14 +183,13 @@ async function startGatewayTui(
   ctrl: ReturnType<typeof createControlledBackend>,
   options: Pick<Parameters<typeof runTui>[0], "session" | "message" | "submitBurstWindowMs">,
 ) {
-  // A supplied backend selects local mode, which skips Gateway recovery.
   connectGateway.mockResolvedValueOnce(ctrl.backend);
   const run = runTui({ config: {}, ...options });
   await vi.waitFor(() => expect(ctrl.backend.start).toHaveBeenCalledOnce());
   const term = terminalRef.current!;
   return {
     term,
-    close() {
+    close: () => {
       if (!term.stopped) {
         term.emitInput("\u0003");
         term.emitInput("\u0003");
@@ -550,7 +549,7 @@ describe("runTui progressive non-blocking startup", () => {
               messages: [{ role: "assistant", content: `history for ${sessionKey}` }],
             },
       );
-    const sendGate = createDeferredCore<void>();
+    const sendGate = createDeferredCore();
     const ctrl = createControlledBackend({ loadHistory });
     const sendChat = ctrl.sendChat.mockImplementation(async ({ runId }) => {
       await sendGate.promise;
@@ -674,7 +673,6 @@ describe("runTui progressive non-blocking startup", () => {
       const beforeDraft = term.writes.length;
       term.emitInput("\r");
       if (recall) {
-        // Up during buffered Enter must not fold the withheld launch into this draft.
         term.emitInput("\u001b[A");
         term.emitInput("\r");
       }
@@ -2062,7 +2060,12 @@ describe("runTui progressive non-blocking startup", () => {
           event: "sessions.changed",
           payload: { sessionKey: key, sessionId, reason, session: next },
         });
-        await vi.waitFor(() => expect(loadHistory).toHaveBeenCalledTimes(3));
+        if (reason === "reset") {
+          await vi.waitFor(() => expect(term.renderedText()).toContain(`session ${key} reset`));
+          expect(loadHistory).toHaveBeenCalledTimes(2);
+        } else {
+          await vi.waitFor(() => expect(loadHistory).toHaveBeenCalledTimes(3));
+        }
         expect(signal?.aborted).toBe(false);
         if (reason === "new") {
           ack.resolve({ runId: ctrl.sendChat.mock.calls[0]![0].runId!, status: "started" });
