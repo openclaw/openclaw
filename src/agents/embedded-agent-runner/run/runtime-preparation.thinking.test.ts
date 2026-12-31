@@ -70,9 +70,9 @@ vi.mock("../../model-auth.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../model-auth.js")>()),
   getApiKeyForModelCore: async ({ profileId }: { profileId: string }) =>
     ({
-      apiKey: "fixture-key",
+      apiKey: profileId?.startsWith("github-copilot:") ? "fixture-token" : "fixture-key",
       mode:
-        profileId === "openai:subscription" || profileId.startsWith("github-copilot:")
+        profileId === "openai:subscription" || profileId?.startsWith("github-copilot:")
           ? "token"
           : "api-key",
       source: "fixture",
@@ -600,16 +600,13 @@ describe("selected route thinking metadata at runtime preparation", () => {
                     previousRetryFailoverReason: null,
                     traceAttempts: [],
                   });
-            if (offered === "medium" && caller === "prompt") {
-              await expect(recover()).rejects.toBe(sdkError);
-            } else {
-              const outcome = await recover();
-              expect(outcome.action).toBe(offered === "low" ? "retry" : "proceed");
-              if (outcome.action === "retry") {
-                expect(outcome.thinkLevel).toBe("low");
-                runtime.setThinkLevel(outcome.thinkLevel, selected);
-                expect((await send()).stopReason).toBe("stop");
-              }
+            const decision = await recover().then(
+              (outcome) => ({ outcome, error: undefined }),
+              (error: unknown) => ({ outcome: undefined, error }),
+            );
+            if (decision.outcome?.action === "retry") {
+              runtime.setThinkLevel(decision.outcome.thinkLevel, selected);
+              expect((await send()).stopReason).toBe("stop");
             }
             expect(requests.slice(baseline)).toEqual(
               (offered === "low" ? ["none", "low"] : ["none"]).map((effort) => ({
@@ -617,6 +614,15 @@ describe("selected route thinking metadata at runtime preparation", () => {
                 authorization: "Bearer fixture-token",
               })),
             );
+            if (offered === "medium" && caller === "prompt") {
+              expect(decision.error).toBe(sdkError);
+            } else {
+              expect(decision.error).toBeUndefined();
+              expect(decision.outcome?.action).toBe(offered === "low" ? "retry" : "proceed");
+              if (offered === "low") {
+                expect(decision.outcome?.thinkLevel).toBe("low");
+              }
+            }
           } finally {
             runtime.stopRuntimeAuthRefreshTimer();
           }
