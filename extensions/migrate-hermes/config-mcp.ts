@@ -2,6 +2,7 @@ import { isStringArray } from "openclaw/plugin-sdk/collection-input-runtime";
 import { createMigrationManualItem } from "openclaw/plugin-sdk/migration";
 import { asPositiveFiniteNumber as readPositiveNumber } from "openclaw/plugin-sdk/number-runtime";
 import type { MigrationItem } from "openclaw/plugin-sdk/plugin-entry";
+import { formatCliCommand } from "openclaw/plugin-sdk/setup-tools";
 import {
   asBoolean,
   asOptionalRecord,
@@ -9,6 +10,7 @@ import {
   normalizeOptionalString,
   parseBooleanValue,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { shellEscape } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { resolveMcpEnvReferences } from "./config-env.js";
 import { sanitizeName } from "./helpers.js";
 
@@ -239,26 +241,27 @@ export function planHermesMcpServer(params: {
   }
   const oauth = asOptionalRecord(raw.oauth);
   if (auth === "oauth" || oauth) {
+    const command = formatCliCommand("openclaw mcp login", process.env, { recovery: true });
+    const login = `${command} ${/^[a-zA-Z0-9_.-]+$/.test(name) ? name : shellEscape(name)}`;
     add(
       "oauth-login",
       `Hermes MCP server "${name}" requires OAuth login in OpenClaw.`,
-      `Run "openclaw mcp login ${name}" after migration.`,
+      `Run "${login}" after migration.`,
     );
+    if (
+      oauth &&
+      Object.keys(oauth).some(
+        (keyName) =>
+          !["authProfileId", "scope", "redirectUrl", "clientMetadataUrl"].includes(keyName),
+      )
+    ) {
+      add(
+        "oauth-client",
+        `Hermes MCP server "${name}" uses pre-registered OAuth client settings that were not copied into OpenClaw config.`,
+        `Run "${login}" and configure supported OAuth metadata manually.`,
+      );
+    }
   }
-  if (
-    oauth &&
-    Object.keys(oauth).some(
-      (keyName) =>
-        !["authProfileId", "scope", "redirectUrl", "clientMetadataUrl"].includes(keyName),
-    )
-  ) {
-    add(
-      "oauth-client",
-      `Hermes MCP server "${name}" uses pre-registered OAuth client settings that were not copied into OpenClaw config.`,
-      `Run "openclaw mcp login ${name}" and configure supported OAuth metadata manually.`,
-    );
-  }
-
   const activePatterns = include ?? exclude;
   if (activePatterns?.some(hasUnsupportedToolPattern)) {
     add(

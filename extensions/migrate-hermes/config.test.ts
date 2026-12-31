@@ -121,6 +121,7 @@ skills: {config: {prototype: {mode: untrusted}, safe-skill: {mode: safe}}}`,
   });
 
   it("maps model endpoints and remote MCP policy", async () => {
+    vi.stubEnv("OPENCLAW_PROFILE", "work");
     await h.write(
       "config.yaml",
       `model:
@@ -165,6 +166,11 @@ mcp_servers:
         [["client", "Key"].join("")]: "placeholder",
       }),
     });
+    for (const hint of ["oauth-login", "oauth-client"]) {
+      expect(item(plan, `manual:mcp-server-${hint}:remote`)?.reason).toContain(
+        "openclaw --profile work mcp login remote",
+      );
+    }
     mcp(plan, "protected", { url: "https://protected.example/rpc", transport: "streamable-http" });
     manual(
       plan,

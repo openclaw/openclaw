@@ -9,6 +9,7 @@ import {
 } from "../../commands/migrate.js";
 import { defaultRuntime } from "../../runtime.js";
 import { runCommandWithRuntime } from "../cli-utils.js";
+import { formatRecoveryCommand } from "../command-format.js";
 import { inheritOptionFromParent } from "../command-options.js";
 import { throwExpectedCliError } from "../expected-cli-error.js";
 import { formatHelpExamples } from "../help-format.js";
@@ -95,7 +96,7 @@ function readSharedMigrationOptions(opts: Record<string, unknown>, command?: Com
 function rejectUnsupportedApplyDryRun(command: Command): void {
   if (inheritOptionFromParent<boolean>(command, "dryRun") === true) {
     throw new Error(
-      "--dry-run is not supported for `openclaw migrate apply`. Run `openclaw migrate plan <provider>` or `openclaw migrate <provider> --dry-run` instead.",
+      `--dry-run is not supported for \`openclaw migrate apply\`. Run \`${formatRecoveryCommand("openclaw migrate plan <provider>")}\` or \`${formatRecoveryCommand("openclaw migrate <provider> --dry-run")}\` instead.`,
     );
   }
 }

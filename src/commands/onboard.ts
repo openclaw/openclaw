@@ -147,7 +147,7 @@ function validatePreflightOptions(opts: OnboardOptions, runtime: RuntimeEnv): bo
     (opts.nonInteractive && (opts.flow === "import" || opts.importSource || opts.importSecrets));
   if (requiresProvider && !opts.importFrom?.trim()) {
     return reject(
-      `--import-from is required for migration import. Run ${formatCliCommand("openclaw migrate list")} to choose a provider.`,
+      `--import-from is required for migration import. Run ${formatRecoveryCommand("openclaw migrate list")} to choose a provider.`,
     );
   }
   return true;

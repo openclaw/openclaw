@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { gatewayCredentialScope } from "../../packages/gateway-client/src/gateway-origin-scope.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "../cli/command-format.js";
 import { ConfigMutationConflictError, replaceConfigFile } from "../config/config.js";
 import { readConfigFileSnapshot } from "../config/io.js";
 import { logConfigUpdated } from "../config/logging.js";
@@ -52,7 +52,7 @@ async function runNonInteractiveSetupExclusive(opts: OnboardOptions, runtime: Ru
       rejectOnboardingOption(
         opts,
         runtime,
-        `--import-from is required for non-interactive migration import. Run ${formatCliCommand("openclaw migrate list")} to choose a provider.`,
+        `--import-from is required for non-interactive migration import. Run ${formatRecoveryCommand("openclaw migrate list")} to choose a provider.`,
       );
       return undefined;
     }
@@ -63,7 +63,7 @@ async function runNonInteractiveSetupExclusive(opts: OnboardOptions, runtime: Ru
       const currentSnapshot = await readConfigFileSnapshot();
       if (!currentSnapshot.valid) {
         throw new Error(
-          "Migration target config became invalid. Run `openclaw doctor --fix` to apply supported repairs.",
+          `Migration target config became invalid. Run \`${formatRecoveryCommand("openclaw doctor --fix")}\` to apply supported repairs.`,
         );
       }
       return currentSnapshot;
