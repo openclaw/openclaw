@@ -104,13 +104,14 @@ class ChatAttachmentExporterTest {
       val existing = provider.add("clip.mp4", byteArrayOf(1, 2, 3))
       provider.add("clip (1).mp4", byteArrayOf(4))
       val exporter = exporter(serving())
+      val sameName = video.copy(key = "artifact:artifact-2")
 
-      exporter.save(listOf(video))
-      val saved = exporter.awaitTransfer(video.key) { it is ChatAttachmentTransfer.Saved } as ChatAttachmentTransfer.Saved
+      exporter.save(listOf(video, sameName))
+      val saved = listOf(video, sameName).map { (exporter.awaitTransfer(it.key) { state -> state is ChatAttachmentTransfer.Saved } as ChatAttachmentTransfer.Saved).displayName }
 
-      assertEquals("clip (2).mp4", saved.displayName)
+      assertEquals(setOf("clip (2).mp4", "clip (3).mp4"), saved.toSet())
       assertArrayEquals(byteArrayOf(1, 2, 3), existing.file.readBytes())
-      assertEquals(3, provider.items.size)
+      assertEquals(4, provider.items.size)
       assertArrayEquals(
         bytes,
         provider.items.values

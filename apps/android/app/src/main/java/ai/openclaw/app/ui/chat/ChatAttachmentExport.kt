@@ -87,14 +87,20 @@ internal fun ChatMessageContent.toAttachmentDescriptor(): ChatAttachmentDescript
       return null
     }
   }
-  val mimeType = chatAttachmentMimeType(mimeType, fileName)
+  val name = attachmentName()
+  val mimeType = chatAttachmentMimeType(mimeType, name)
   return ChatAttachmentDescriptor(
     key = key,
-    fileName = chatAttachmentFileName(fileName, mimeType, stem),
+    fileName = chatAttachmentFileName(name, mimeType, stem),
     mimeType = mimeType,
     source = source,
   )
 }
+
+/** The Gateway sends the file name of a photo from the agent as its description. */
+internal fun ChatMessageContent.attachmentName(): String? =
+  fileName?.takeIf(String::isNotBlank)
+    ?: alt?.takeIf { type == "image" && fileExtension(it)?.let(MIME_TYPE_BY_EXTENSION::get)?.startsWith("image/") == true }
 
 /** Distinct attachments in message order; the same artifact shown twice is offered once. */
 internal fun List<ChatMessageContent>.toAttachmentDescriptors(): List<ChatAttachmentDescriptor> = mapNotNull { it.toAttachmentDescriptor() }.distinctBy { it.key }

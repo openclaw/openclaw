@@ -91,7 +91,7 @@ internal data class ChatPhoto(
 internal fun ChatMessageContent.toChatPhoto(): ChatPhoto =
   ChatPhoto(
     alt = alt?.takeIf(String::isNotBlank),
-    fileName = fileName?.takeIf(String::isNotBlank),
+    fileName = attachmentName(),
     mimeType = mimeType,
     artifactId = imageLoadKey().takeIf { base64.isNullOrBlank() },
     base64 = base64?.takeIf(String::isNotBlank),
