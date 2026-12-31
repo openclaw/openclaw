@@ -870,6 +870,7 @@ class MainViewModel internal constructor(
   internal suspend fun clearChatComposerGateway(stableId: String) {
     val gateway = stableId.trim()
     if (gateway.isEmpty()) return
+    ConversationReplyNotifier(nodeApp).retireGateway(gateway)
     shareLaunchMutex.withLock { clearChatComposerOwners { it.gatewayStableId == gateway } }
   }
 
@@ -1268,7 +1269,6 @@ class MainViewModel internal constructor(
     target: ConversationNotificationTarget,
     rejectedReply: String? = null,
   ) {
-    // Park the text with its own chat first: opening that chat can fail while its Gateway is unavailable.
     if (rejectedReply != null) {
       val owner = target.toComposerOwner()
       chatComposerState.textDrafts[owner] = mergeSharedChatText(rejectedReply, chatComposerState.textDrafts[owner])

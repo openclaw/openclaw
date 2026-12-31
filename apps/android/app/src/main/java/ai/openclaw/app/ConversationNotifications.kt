@@ -29,6 +29,7 @@ import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
 import androidx.core.net.toUri
+import androidx.core.os.BundleCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
 import java.security.MessageDigest
@@ -47,6 +48,7 @@ private const val extraSessionKey = "ai.openclaw.app.extra.CONVERSATION_SESSION_
 private const val extraRunId = "ai.openclaw.app.extra.CONVERSATION_RUN_ID"
 private const val extraLaunchToken = "ai.openclaw.app.extra.CONVERSATION_LAUNCH_TOKEN"
 private const val extraRejectedReply = "ai.openclaw.app.extra.CONVERSATION_REJECTED_REPLY"
+private const val extraGatewayDigest = "ai.openclaw.app.extra.CONVERSATION_GATEWAY_DIGEST"
 private const val extraPublicationGeneration = "ai.openclaw.app.extra.CONVERSATION_PUBLICATION_GENERATION"
 private const val remoteInputReply = "ai.openclaw.app.remote_input.CONVERSATION_REPLY"
 private const val notificationIntentScheme = "openclaw"
@@ -425,7 +427,6 @@ internal class ConversationReplyNotifier(
       if (!canPostNotifications()) return@synchronized false
       val submitted = reply.take(maxReplyLength)
       val rejected = outcome == ConversationNotificationReplyOutcome.NotAdmitted
-      // Tapping the alert dismisses it, so both of its targets must carry the only copy of a rejected reply.
       val contentIntent = if (rejected) editPendingIntent(target, generation, submitted) else contentPendingIntent(target)
       val text =
         when (outcome) {
@@ -433,6 +434,7 @@ internal class ConversationReplyNotifier(
           ConversationNotificationReplyOutcome.NotAdmitted -> nativeString("Reply not sent. You: \$reply", submitted)
           ConversationNotificationReplyOutcome.Unknown -> nativeString("Reply status unknown. Check the chat before sending again.")
         }
+      val details = if (outcome == ConversationNotificationReplyOutcome.Unknown) listOf(text, submitted).joinToString("\n\n") else text
       val actionLabel = if (rejected) nativeString("Edit reply") else nativeString("Open chat")
       // Reply outcomes update the notice; Android may retain and re-enqueue a canceled direct reply.
       post(
@@ -440,14 +442,13 @@ internal class ConversationReplyNotifier(
         baseBuilder(target, conversationTitle(target, session = null), contentIntent, generation, publicText = nativeString("Chat"))
           .setSilent(outcome == ConversationNotificationReplyOutcome.Admitted)
           .setContentText(text)
-          .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+          .setStyle(NotificationCompat.BigTextStyle().bigText(details))
           .addAction(0, actionLabel, contentIntent)
           .build(),
       )
       true
     }
 
-  /** Clears the alert whose reply moved into the chat, never a newer alert for the same conversation. */
   fun dismissRejectedReply(
     target: ConversationNotificationTarget,
     generation: PendingIntent?,
@@ -455,6 +456,18 @@ internal class ConversationReplyNotifier(
     synchronized(publicationLock) {
       if (generation == null || generation != publicationGeneration(target, PendingIntent.FLAG_NO_CREATE)) return
       notificationManager().cancel(target.notificationTag, conversationNotificationId)
+    }
+  }
+
+  fun retireGateway(stableId: String) {
+    val gateway = stableDigest(stableId)
+    synchronized(publicationLock) {
+      for (active in notificationManager().activeNotifications) {
+        val extras = active.notification.extras
+        if (extras.getString(extraGatewayDigest) != gateway) continue
+        BundleCompat.getParcelable(extras, extraPublicationGeneration, PendingIntent::class.java)?.cancel()
+        notificationManager().cancel(active.tag, active.id)
+      }
     }
   }
 
@@ -498,6 +511,7 @@ internal class ConversationReplyNotifier(
       .setContentIntent(contentIntent)
       .setPublicVersion(publicVersion(contentIntent, publicText))
       .addExtras(Bundle().apply { putParcelable(extraPublicationGeneration, generation) })
+      .addExtras(Bundle().apply { putString(extraGatewayDigest, stableDigest(target.gatewayStableId)) })
       .setAutoCancel(true)
       .setOnlyAlertOnce(false)
       .setGroup(conversationGroup)
@@ -555,7 +569,6 @@ internal class ConversationReplyNotifier(
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 
-  // One immutable, single-use token serves the alert and its action, so a reply cannot be recovered twice.
   private fun editPendingIntent(
     target: ConversationNotificationTarget,
     generation: PendingIntent,

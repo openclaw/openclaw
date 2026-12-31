@@ -373,7 +373,7 @@ class ConversationNotificationsTest {
   }
 
   @Test
-  fun unknownReplyOnlyOffersConversationCheck() {
+  fun unknownReplyKeepsPrivateSubmittedTextAndOnlyOffersConversationCheck() {
     val original = postAssistantReply(target, "Synthetic reply")
     val reply = replyFrom(original)
 
@@ -382,6 +382,12 @@ class ConversationNotificationsTest {
     val notification = currentNotification()
     assertEquals(Notification.VISIBILITY_PRIVATE, notification.visibility)
     assertEquals("Reply status unknown. Check the chat before sending again.", notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+    assertTrue(
+      notification.extras
+        .getCharSequence(Notification.EXTRA_BIG_TEXT)
+        .toString()
+        .contains("Keep this submitted reply"),
+    )
     assertEquals(original.contentIntent, notification.contentIntent)
     assertEquals(
       "Open chat",
@@ -510,6 +516,18 @@ class ConversationNotificationsTest {
       assertEquals(replacedByNewerAlert, notificationManager().activeNotifications.any { it.tag == target.notificationTag })
       trampoline.destroy()
     }
+  }
+
+  @Test
+  fun removingAnAccountRetiresItsAlertsAndTheirReplies() {
+    val other = target.copy(gatewayStableId = "other-gateway")
+    val reply = replyFrom(postAssistantReply(target, "Synthetic reply"))
+    postAssistantReply(other, "Reply from another Gateway")
+
+    ConversationReplyNotifier(context).retireGateway(target.gatewayStableId)
+
+    assertEquals(listOf(other.notificationTag), notificationManager().activeNotifications.map { it.tag })
+    assertFalse(ConversationReplyNotifier(context).completeReply(reply, "Continue", ConversationNotificationReplyOutcome.NotAdmitted) { true })
   }
 
   private fun postAssistantReply(
