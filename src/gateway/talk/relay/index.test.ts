@@ -1717,6 +1717,7 @@ describe("talk realtime gateway relay", () => {
           submitResult(fixture.session, callId, WORKING_RESULT, { willContinue: true }),
         timeOut: () =>
           submitResult(fixture.session, callId, { error: "OpenClaw tool call timed out" }),
+        fail: (error: string) => submitResult(fixture.session, callId, { error }),
         finalAnswer: (result = "Original done") =>
           submitResult(fixture.session, callId, { result }),
       };
@@ -1994,7 +1995,7 @@ describe("talk realtime gateway relay", () => {
           await fixture.finishSpeaking();
         }
         emitAgentEvent({ runId: "run-1", stream: "lifecycle", data: { phase: "error" } });
-        await fixture.timeOut();
+        await fixture.fail("The model is unavailable.");
         await fixture.finishSpeaking();
         await fixture.finishSpeaking();
         await fixture.finishSpeaking();
@@ -2003,7 +2004,7 @@ describe("talk realtime gateway relay", () => {
           ...(suppression && updated
             ? []
             : ["OpenClaw stopped before finishing. Details are in the chat."]),
-          ...(suppression ? ["OpenClaw tool call timed out"] : []),
+          ...(suppression ? ["The model is unavailable."] : []),
         ]);
         const closed = submitToolResult.mock.calls.filter(
           ([id, , options]) => ["older", "newest"].includes(id) && !options?.willContinue,
