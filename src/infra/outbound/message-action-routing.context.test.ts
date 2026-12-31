@@ -290,6 +290,7 @@ describe("runMessageAction context isolation", () => {
           { target: `${chat}:topic:5`, messageThreadId: 7 },
           { target: `${chat}:topic:5`, threadId: "5", messageThreadId: 7 },
           { target: chat, threadId: "7" },
+          { target: `${chat}:topic:5`, threadId: `${chat}:topic:7` },
           { target: `${chat}:topic:7` },
           { target: chat, topLevel: true },
           { target: chat, threadId: null },
@@ -309,6 +310,7 @@ describe("runMessageAction context isolation", () => {
           { target: `${chat}:topic:7`, messageThreadId: 5 },
           { target: `${chat}:topic:7`, threadId: "7", messageThreadId: 5 },
           { target: chat, topLevel: true, messageThreadId: 5 },
+          { target: `${chat}:topic:5`, threadId: `${chat}:topic:5` },
         ]) {
           await expect(run(params, source), JSON.stringify(params)).resolves.toMatchObject({
             channel: "telegram",
@@ -354,6 +356,7 @@ describe("runMessageAction context isolation", () => {
     { to: "-1001111111111:topic:7", threadId: "7", messageThreadId: 5 },
     { to: "-1001111111111:topic:7", threadId: null, messageThreadId: 5 },
     { to: "-1001111111111", threadId: "5.0" },
+    { to: "-1001111111111", threadId: "-1001111111111:topic:5" },
     { to: "-1001111111111", topLevel: true, messageThreadId: 5 },
   ])("delivers an allowed Telegram send through core to the checked topic: %j", async (input) => {
     const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({

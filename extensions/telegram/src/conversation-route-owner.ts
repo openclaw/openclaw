@@ -262,8 +262,12 @@ export const prepareTelegramOutboundConversationPermissionKeys: NonNullable<
   if (!chatId) {
     return [];
   }
+  const scopedThreadId =
+    typeof params.threadId === "string" ? parseTelegramThreadId(params.threadId) : undefined;
   const override =
-    readTelegramThreadId(params) ??
+    readTelegramThreadId(
+      scopedThreadId === undefined ? params : { ...params, threadId: scopedThreadId },
+    ) ??
     (params.topLevel !== true && params.threadId !== null
       ? parseTelegramThreadId(resolveTelegramAutoThreadId({ to, toolContext }))
       : undefined);
