@@ -408,8 +408,8 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
         () => this.state === pageState && this.presented && this.isConnected,
       );
     pageState.refreshSessionPullRequests = (options) => this.refreshSessionPullRequests(options);
-    pageState.openSessionCompanion = (question, images) =>
-      this.openSessionCompanion(pageState, question, "", images);
+    pageState.openSessionCompanion = (question, attachments) =>
+      this.openSessionCompanion(pageState, question, "", attachments);
     this.state = pageState;
     if (this.sessionKey) {
       const initialSessionKey = this.setPaneSessionKey(this.sessionKey);

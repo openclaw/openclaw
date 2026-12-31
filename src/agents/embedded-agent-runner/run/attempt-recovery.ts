@@ -740,6 +740,7 @@ export async function recoverEmbeddedRunAttempt(input: {
     recoveryReason &&
     (await failoverRetryController.maybeRetryTransient({
       reason: recoveryReason,
+      rejectedWithoutOutput: rejectedWithoutOutput && usesTranscript,
       sameModelRetry: retryPolicy?.sameModelRetry,
       retryDelaysMs: retryPolicy?.retryDelaysMs,
       code: retryCode,

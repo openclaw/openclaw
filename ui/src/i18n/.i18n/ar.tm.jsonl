@@ -13866,7 +13866,6 @@
 ["updates.history.errorOutput","Error output","مخرجات الأخطاء","2026-12-04T22:52:06.404Z"]
 ["updates.history.facts.earlierVersion","Going back to an earlier version","العودة إلى إصدار سابق","2026-12-07T10:18:52.874Z"]
 ["updates.history.facts.installedAs","Installed as","مثبّت بصيغة","2026-12-07T10:18:52.874Z"]
-["updates.history.facts.installedOn","{kind} on {branch}","{kind} على {branch}","2026-12-07T10:18:52.874Z"]
 ["updates.history.facts.typical","Typical update","التحديث المعتاد","2026-12-07T10:18:52.874Z"]
 ["updates.history.facts.typicalOffline","Gateway offline about {downtime}","البوابة غير متصلة لمدة {downtime} تقريبًا","2026-12-07T14:38:47.897Z"]
 ["updates.history.facts.typicalValue","About {total}","نحو {total}","2026-12-07T10:18:52.874Z"]

@@ -2856,6 +2856,7 @@
     "native.apple.3d91de55ac46969e": "스킬 허용 목록에 의해 차단되었습니다.",
     "native.apple.3daa9d32e2ab1652": "실행 시 자동 연결",
     "native.apple.3dcede2497f8ebb1": "전면 카메라로 전환",
+    "native.apple.3dda6bca69adb7ac": "API 키를 저장하지 못했습니다. 다시 시도하세요.",
     "native.apple.3de95899b3297585": "잘못된 Watch 메시지 제출 시간입니다.",
     "native.apple.3df72eeef2997669": "Gateway TLS를 활성화하거나 수동 설정에서 Tailscale Serve HTTPS 호스트를 입력하세요. 암호화되지 않은 연결은 신뢰할 수 있는 사설 LAN 주소에서만 사용하세요.",
     "native.apple.3dfd01a0e7106a37": "%@ 비활성화할까요?",
