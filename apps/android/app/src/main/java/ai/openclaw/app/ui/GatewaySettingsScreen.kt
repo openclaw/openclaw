@@ -334,7 +334,7 @@ private fun GatewaySetupCodeScreen(
     FoldAwarePrompt(
       onDismissRequest = { confirmReplacement = false },
       title = nativeString("Replace gateway setup?"),
-      text = { Text(gatewaySettingsSetupResetConfirmationText(), style = ClawTheme.type.body, color = ClawTheme.colors.text) },
+      text = { Text(gatewaySettingsSetupResetConfirmationText()) },
       actions = {
         ClawTextButton(text = nativeString("Cancel"), onClick = { confirmReplacement = false })
         ClawTextButton(

@@ -14,14 +14,17 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.window.PopupProperties
 import androidx.compose.material3.AlertDialog as PlatformAlertDialog
 import androidx.compose.material3.DropdownMenu as PlatformDropdownMenu
@@ -40,12 +43,26 @@ private fun windowContent(
   }
 
 @Composable
+private fun DialogScrim() {
+  val window = (LocalView.current.parent as? DialogWindowProvider)?.window ?: return
+  val amount = MaterialTheme.colorScheme.scrim.alpha
+  SideEffect { window.setDimAmount(amount) }
+}
+
+@Composable
 internal fun AppDialog(
   onDismissRequest: () -> Unit,
   properties: DialogProperties = DialogProperties(),
   content: @Composable () -> Unit,
 ) {
-  PlatformDialog(onDismissRequest, properties, windowContent(LocalDensity.current, content))
+  PlatformDialog(
+    onDismissRequest,
+    properties,
+    windowContent(LocalDensity.current) {
+      DialogScrim()
+      content()
+    },
+  )
 }
 
 @Composable
@@ -74,7 +91,11 @@ internal fun AppAlertDialog(
   val density = LocalDensity.current
   PlatformAlertDialog(
     onDismissRequest = onDismissRequest,
-    confirmButton = windowContent(density, confirmButton),
+    confirmButton =
+      windowContent(density) {
+        DialogScrim()
+        confirmButton()
+      },
     dismissButton = dismissButton?.let { windowContent(density, it) },
     title = title?.let { windowContent(density, it) },
     text = text?.let { windowContent(density, it) },
