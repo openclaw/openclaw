@@ -4,7 +4,6 @@ import ai.openclaw.app.hasPermission
 import ai.openclaw.app.i18n.NativeText
 import ai.openclaw.app.i18n.nativeText
 import android.Manifest
-import android.content.ClipboardManager
 import android.content.Intent
 import android.provider.Settings
 import androidx.activity.compose.LocalActivity
@@ -61,6 +60,7 @@ internal fun setupCodeRejection(
 /** Where the person is among the ways to provide a setup code. The code itself is never saved. */
 internal class GatewaySetupMethodsState(
   pages: List<SetupMethodPage> = listOf(SetupMethodPage.Methods),
+  private var pickImageFirst: Boolean = false,
 ) {
   var pages by mutableStateOf(pages)
     private set
@@ -111,6 +111,9 @@ internal class GatewaySetupMethodsState(
 
   fun retryScan() = retireResults()
 
+  /** True once, so returning to these pages never reopens the image picker. */
+  fun takeImageRequest(): Boolean = pickImageFirst.also { pickImageFirst = false }
+
   private fun retireResults() {
     reading = null
     rejection = null
@@ -134,7 +137,6 @@ internal fun GatewaySetupMethods(
   onSetupCode: (String, SetupCodeSource) -> Unit,
   modifier: Modifier = Modifier,
   reviewing: Boolean = false,
-  chooseImage: Boolean = false,
 ) {
   val context = LocalContext.current
   val activity = LocalActivity.current
@@ -193,7 +195,7 @@ internal fun GatewaySetupMethods(
         .addOnFailureListener { finish(null) }
     }
   val pickImage = { gallery.launch("image/*") }
-  LaunchedEffect(Unit) { if (chooseImage) pickImage() }
+  LaunchedEffect(state) { if (state.takeImageRequest()) pickImage() }
 
   when (state.page) {
     SetupMethodPage.Methods -> {
@@ -250,10 +252,7 @@ internal fun GatewaySetupMethods(
         rejection = state.rejection,
         onBack = onBack,
         onCodeChange = state::editCode,
-        onPaste = {
-          val clip = context.getSystemService(ClipboardManager::class.java)?.primaryClip
-          if (clip != null && clip.itemCount > 0) state.editCode(clip.getItemAt(0).coerceToText(context).toString().trim())
-        },
+        onPaste = { context.clipboardText()?.let(state::editCode) },
         onContinue = { accept(resolveScannedSetupCodeResult(state.code), SetupCodeSource.Entry) },
         onGetNewCode = { state.open(SetupMethodPage.Guide) },
         modifier = modifier,

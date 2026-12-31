@@ -2,6 +2,7 @@ package ai.openclaw.app.ui
 
 import ai.openclaw.app.ui.design.ClawTheme
 import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
@@ -57,6 +58,8 @@ internal fun FoldAwareDialog(
   dismissOnBackPress: Boolean = true,
   dismissOnClickOutside: Boolean = true,
   securePolicy: SecureFlagPolicy = SecureFlagPolicy.Inherit,
+  // A page fills the fold-safe pane and owns its insets; a prompt floats inside it.
+  page: Boolean = false,
   content: @Composable () -> Unit,
 ) {
   val activity = LocalActivity.current
@@ -81,10 +84,24 @@ internal fun FoldAwareDialog(
     val geometry = rememberOverlayWindowGeometry(activity, activityView, LocalView.current)
     Layout(
       modifier =
-        Modifier.fillMaxSize().dismissOnOutsideTap(Unit, { promptBounds }) {
-          if (outsideEnabled) dismiss()
+        if (page) {
+          Modifier.fillMaxSize().background(ClawTheme.colors.canvas)
+        } else {
+          Modifier.fillMaxSize().dismissOnOutsideTap(Unit, { promptBounds }) {
+            if (outsideEnabled) dismiss()
+          }
         },
       content = {
+        if (page) {
+          Box(
+            Modifier
+              .recalculateWindowInsets()
+              .clipToBounds()
+              .fillMaxSize()
+              .semantics { paneTitle = title },
+          ) { content() }
+          return@Layout
+        }
         Box(
           Modifier
             .recalculateWindowInsets()

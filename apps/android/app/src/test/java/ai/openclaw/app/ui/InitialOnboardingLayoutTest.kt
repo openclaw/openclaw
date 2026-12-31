@@ -41,7 +41,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -54,8 +53,7 @@ import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
-import androidx.compose.ui.test.assertIsNotSelected
-import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
@@ -64,7 +62,6 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isDisplayed
-import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -78,7 +75,6 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
-import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.dp
@@ -149,10 +145,10 @@ class InitialOnboardingLayoutTest {
     withOnboarding { _, _ ->
       composeRule.onNodeWithText("Continue").performClick()
       composeRule.onNodeWithText("Set up manually").performClick()
-      assertInputPresentation("https://gateway.example.test", "http://127.0.0.1:18790", secret = false, scroll = true)
-      assertInputPresentation("Paste token", "synthetic-token", secret = true, scroll = true)
-      assertInputPresentation("Password optional", "synthetic-password", secret = true, scroll = true)
-      composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performScrollToIndex(0)
+      composeRule.onNodeWithTag("gateway-address").performTextReplacement("http://127.0.0.1:18790")
+      composeRule.onNodeWithTag("gateway-address").assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.Password))
+      composeRule.onNodeWithTag("gateway-secret").performScrollTo().performTextReplacement("synthetic-token")
+      composeRule.onNodeWithTag("gateway-secret").assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
       composeRule.onNodeWithContentDescription("Back").performClick()
       composeRule.onNodeWithText("Enter setup code").performScrollTo().performClick()
       composeRule.onNodeWithText("Continue").assertIsNotEnabled()
@@ -166,75 +162,19 @@ class InitialOnboardingLayoutTest {
   }
 
   @Test
-  @Config(qualifiers = "w480dp-h800dp-420dpi")
-  fun horizontalTransportChoicesExposeSelectionAndKeepForcedTlsDisabled() = verifyTransportChoices(fontScale = 1f)
-
-  @Test
-  @Config(qualifiers = "w480dp-h800dp-420dpi")
-  fun stackedTransportChoicesExposeSelectionAndKeepForcedTlsDisabled() = verifyTransportChoices(fontScale = 2f)
-
-  private fun verifyTransportChoices(fontScale: Float) {
-    withOnboarding(fontScale = fontScale, viewportWidth = 480.dp) { _, _ ->
+  fun remoteAddressNeedsTlsWhileAPrivateOneOnlyWarns() {
+    withOnboarding { _, _ ->
       composeRule.onNodeWithText("Continue").performClick()
-      composeRule.onNodeWithText("Set up manually").performClick()
-
-      fun changeHost(
-        previous: String,
-        next: String,
-      ) {
-        composeRule.onNode(hasSetTextAction() and hasText(previous)).performScrollTo().performTextReplacement(next)
-      }
-      changeHost("https://gateway.example.test", "127.0.0.1")
-      val cleartext = composeRule.onNodeWithText("Unencrypted")
-      val tls = composeRule.onNodeWithText("Secure (TLS)")
-
-      fun assertTransport(
-        tlsSelected: Boolean,
-        cleartextEnabled: Boolean = true,
-      ) {
-        tls.performScrollTo().assertIsDisplayed().assertIsEnabled()
-        cleartext.assertIsDisplayed()
-        if (tlsSelected) {
-          tls.assertIsSelected()
-          cleartext.assertIsNotSelected()
-        } else {
-          cleartext.assertIsSelected()
-          tls.assertIsNotSelected()
-        }
-        for (choice in listOf(cleartext, tls)) {
-          choice.assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
-          val bounds = choice.fetchSemanticsNode().touchBoundsInRoot
-          val minimum = with(composeRule.density) { 48.dp.toPx() }
-          assertTrue("Transport choice keeps its minimum touch width", bounds.width >= minimum)
-          assertTrue("Transport choice keeps its minimum touch height", bounds.height >= minimum)
-        }
-        if (cleartextEnabled) cleartext.assertIsEnabled() else cleartext.assertIsNotEnabled()
-      }
-      assertTransport(tlsSelected = false)
-      val clearBounds = cleartext.getUnclippedBoundsInRoot()
-      val tlsBounds = tls.getUnclippedBoundsInRoot()
-      if (fontScale == 1f) {
-        assertEquals(clearBounds.top, tlsBounds.top)
-        assertTrue("Normal font exercises the horizontal choices", tlsBounds.left >= clearBounds.right)
-      } else {
-        assertEquals(clearBounds.left, tlsBounds.left)
-        assertTrue("Large font exercises the stacked choices", tlsBounds.top >= clearBounds.bottom)
-      }
-      tls.performClick()
-      assertTransport(tlsSelected = true)
-      changeHost("127.0.0.1", "gateway.example.com")
-      assertTransport(tlsSelected = true, cleartextEnabled = false)
-      cleartext.performClick()
-      assertTransport(tlsSelected = true, cleartextEnabled = false)
-      // Returning local exposes an accidental disabled callback that forced TLS would hide.
-      changeHost("gateway.example.com", "127.0.0.1")
-      assertTransport(tlsSelected = true)
-      cleartext.performClick()
-      assertTransport(tlsSelected = false)
-      changeHost("127.0.0.1", "gateway.example.com")
-      assertTransport(tlsSelected = true, cleartextEnabled = false)
-      changeHost("gateway.example.com", "127.0.0.1")
-      assertTransport(tlsSelected = false)
+      composeRule.onNodeWithText("Set up manually").performScrollTo().performClick()
+      val address = composeRule.onNodeWithTag("gateway-address")
+      val tls = composeRule.onNode(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch))
+      address.performTextReplacement("gateway.example.com")
+      tls.assertIsOn().performClick()
+      composeRule.onNodeWithText("Turn on TLS to test this remote connection.").assertIsDisplayed()
+      composeRule.onNodeWithText("Test connection").assertIsNotEnabled()
+      address.performTextReplacement("192.168.1.20:18789")
+      composeRule.onNodeWithText("Traffic is unencrypted. Use only on a trusted private network.").assertIsDisplayed()
+      composeRule.onNodeWithText("Test connection").assertIsEnabled()
     }
   }
 
@@ -886,7 +826,7 @@ class InitialOnboardingLayoutTest {
     val url = "http://127.0.0.1:${gateway.port}"
     composeRule.onNodeWithText("Continue").performClick()
     composeRule.onNodeWithText("Set up manually").performClick()
-    composeRule.onNode(hasSetTextAction() and hasText("https://gateway.example.test")).performScrollTo().performTextReplacement(url)
+    composeRule.onNodeWithTag("gateway-address").performTextReplacement(url)
     composeRule.onNodeWithText("Test connection").performClick()
     composeRule.onNode(hasText(url) and hasAnyAncestor(isDialog())).assertIsDisplayed()
     composeRule.onNodeWithText("Connect").performClick()
@@ -1028,8 +968,6 @@ class InitialOnboardingLayoutTest {
               previousFingerprintSha256 = "cd".repeat(32),
               systemTrustAvailable = true,
             ),
-          confirmLabel = stringResource(R.string.trust_and_continue),
-          cancelLabel = stringResource(R.string.cancel),
           onAccept = { accepted.add(it) },
           onUseSystemTrust = { systemTrustCount++ },
           onDecline = { declineCount++ },
@@ -1038,9 +976,9 @@ class InitialOnboardingLayoutTest {
     }
 
     composeRule.onNode(hasSetTextAction()).assertDoesNotExist()
-    composeRule.onNodeWithText("Old SHA-256:", substring = true).assertIsDisplayed()
-    composeRule.onNodeWithText("Trust and continue").assertIsEnabled().performClick()
-    composeRule.onNodeWithText("Use system trust").performClick()
+    composeRule.onNodeWithText("Connect").performClick()
+    composeRule.onNodeWithText("Trust only this certificate").performClick()
+    composeRule.onNodeWithText("Connect").performClick()
     composeRule.onNodeWithText("Cancel").performClick()
     assertEquals(listOf<String?>(null), accepted)
     assertEquals(1, systemTrustCount)
@@ -1055,9 +993,7 @@ class InitialOnboardingLayoutTest {
     composeRule.setContent {
       ClawDesignTheme {
         GatewayTrustDialog(
-          prompt = gatewayTrustPrompt.copy(systemTrustAvailable = true),
-          confirmLabel = "Trust and continue",
-          cancelLabel = "Cancel",
+          prompt = gatewayTrustPrompt,
           onAccept = { accepted.add(it) },
           onUseSystemTrust = { systemTrustCount++ },
           onDecline = { declineCount++ },
@@ -1065,17 +1001,16 @@ class InitialOnboardingLayoutTest {
       }
     }
     val input = composeRule.onNode(hasSetTextAction())
-    val trust = composeRule.onNodeWithText("Trust and continue")
-    trust.performScrollTo().assertIsNotEnabled().performClick()
+    val trust = composeRule.onNodeWithText("Trust and connect")
+    trust.assertIsNotEnabled().performClick()
     input.performScrollTo().performTextReplacement("not-a-fingerprint")
-    trust.performScrollTo().assertIsNotEnabled()
+    trust.assertIsNotEnabled()
     assertTrue(accepted.isEmpty())
     input.performScrollTo().performTextReplacement(List(32) { "AB" }.joinToString(":"))
-    trust.performScrollTo().assertIsEnabled().performClick()
-    composeRule.onNodeWithText("Use system trust").performScrollTo().performClick()
-    composeRule.onNodeWithText("Cancel").performScrollTo().performClick()
+    trust.assertIsEnabled().performClick()
+    composeRule.onNodeWithText("Cancel").performClick()
     assertEquals(listOf("ab".repeat(32)), accepted)
-    assertEquals(1, systemTrustCount)
+    assertEquals(0, systemTrustCount)
     assertEquals(1, declineCount)
   }
 
@@ -1121,29 +1056,6 @@ class InitialOnboardingLayoutTest {
     assertTrue("$label should stay inside the viewport's bottom edge", child.bottom <= parent.bottom)
   }
 
-  private fun assertInputPresentation(
-    initialText: String,
-    value: String,
-    secret: Boolean,
-    scroll: Boolean = false,
-  ) {
-    val input = composeRule.onNode(hasSetTextAction() and hasText(initialText))
-    if (scroll) input.performScrollTo()
-    input.performClick().performTextReplacement(value)
-    val focusedInput = composeRule.onNode(hasSetTextAction() and isFocused())
-    val layouts = mutableListOf<TextLayoutResult>()
-    focusedInput.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
-    assertEquals(
-      "$initialText must use the expected visible input presentation",
-      if (secret) "\u2022".repeat(value.length) else value,
-      layouts
-        .single()
-        .layoutInput.text.text,
-    )
-    focusedInput.assert(
-      if (secret) SemanticsMatcher.keyIsDefined(SemanticsProperties.Password) else SemanticsMatcher.keyNotDefined(SemanticsProperties.Password),
-    )
-  }
 }
 
 private class OnboardingApprovalGateway(
