@@ -379,11 +379,6 @@
   display: none;
 }
 
-/* A collapsed reason never makes the row taller than one without it. */
-.chat-queue__copy:has(.chat-queue__reason[aria-expanded="false"]) .chat-queue__text {
-  -webkit-line-clamp: 1;
-}
-
 .chat-queue__reason-text {
   grid-column: copy / -1;
   min-width: 0;

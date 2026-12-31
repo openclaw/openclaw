@@ -116,6 +116,8 @@ export async function steerQueuedChatMessage(host: ChatHost, id: string): Promis
       setSteerFeedback(view, runId, {
         kind: "queued",
         ...describeQueuedSteer(result.reason, t),
+        outcome: result,
+        previousOutcome: input.steerOutcome,
       });
       show(steering, { ...steering, steerOutcome: result });
     }

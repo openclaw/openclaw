@@ -462,7 +462,6 @@ function ChatQueueItem(rowProps: {
   const editing = () => edit()?.editingId === item().id;
   const reason = () => (editing() || paused() ? undefined : item().steerNote);
   const reasonText = createMemo(() => reason()?.text);
-  // Each explanation starts closed, also when the same one returns after another attempt.
   const reasonDisclosure = createMemo(() => {
     reasonText();
     return createSignal(false);

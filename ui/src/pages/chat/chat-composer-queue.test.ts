@@ -497,6 +497,33 @@ describe("chat composer steering queue", () => {
     },
   );
 
+  it("keeps a fresh result while history still has the older one", async () => {
+    const outcome = (reason: "busy" | "incompatible" | "target_ended") => ({
+      steerOutcome: { status: "queued" as const, reason },
+    });
+    const { host, view, queued } = pendingSteerFixture({
+      "chat.steerNow": { status: "queued", reason: "busy" },
+      "chat.history": () => Promise.reject(new Error("History unavailable")),
+    });
+    const read = (item: ReturnType<typeof outcome>) =>
+      applyChatPendingInputs(host, { items: [{ ...queued, ...item }], total: 1, queuedCount: 1 });
+    const steer = async () => {
+      read(outcome("target_ended"));
+      await host.steerQueuedChatMessage(`pending-input:${queued.id}`);
+      expect(rowNotes(view)).toEqual([t("chat.pendingInputs.steerBusy")]);
+      read(outcome("target_ended"));
+      expect(queuedNotes(view)).toEqual([t("chat.pendingInputs.steerBusy")]);
+    };
+    await steer();
+    read(outcome("incompatible"));
+    expect(queuedNotes(view)).toEqual([t("chat.pendingInputs.steerIncompatible")]);
+    await steer();
+    read(outcome("busy"));
+    expect(steerNote(view)).toBeUndefined();
+    read(outcome("target_ended"));
+    expect(queuedNotes(view)).toEqual([t("chat.pendingInputs.steerTargetEnded")]);
+  });
+
   it("replaces a refusal with the first outcome history records", async () => {
     const { host, view, queued } = pendingSteerFixture({
       "chat.steerNow": () =>

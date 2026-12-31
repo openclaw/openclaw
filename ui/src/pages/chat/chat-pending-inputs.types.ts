@@ -33,6 +33,7 @@ export type ChatSteerNote = {
   kind: "queued" | "refused" | "unconfirmed";
   label: string;
   text: string;
+  outcome?: ChatPendingInputsPage["items"][number]["steerOutcome"];
   previousOutcome?: ChatPendingInputsPage["items"][number]["steerOutcome"];
 };
 export type ChatSteerFeedback = ReadonlyMap<string, ChatSteerNote>;

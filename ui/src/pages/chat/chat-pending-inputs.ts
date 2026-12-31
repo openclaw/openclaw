@@ -240,7 +240,7 @@ function settleSteerFeedback(
       pending &&
       ((note.kind === "refused" && !pending.queued) ||
         (pending.steerOutcome &&
-          (note.kind === "queued" ||
+          (pending.steerOutcome.reason === note.outcome?.reason ||
             pending.steerOutcome.reason !== note.previousOutcome?.reason)));
     const absent =
       !receipt && page && isCompletePendingInputPage(page) && queriedRunIds?.includes(runId);
