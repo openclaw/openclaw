@@ -57,6 +57,7 @@ import ai.openclaw.app.ui.chat.ChatComposerStateStore
 import ai.openclaw.app.ui.chat.PendingAttachment
 import ai.openclaw.app.ui.chat.chatComposerTextDraftsFromSnapshot
 import ai.openclaw.app.ui.chat.matchesSession
+import ai.openclaw.app.ui.chat.mergeSharedChatText
 import ai.openclaw.app.ui.chat.shouldMigrateComposerDraft
 import ai.openclaw.app.ui.chat.toOutgoingAttachment
 import ai.openclaw.app.ui.gatewayProxyAccountLockedMessage
@@ -1224,7 +1225,15 @@ class MainViewModel internal constructor(
     _requestedHomeDestination.value = destination
   }
 
-  internal fun openConversationNotification(target: ConversationNotificationTarget) {
+  internal fun openConversationNotification(
+    target: ConversationNotificationTarget,
+    rejectedReply: String? = null,
+  ) {
+    // Park the text with its own chat first: opening that chat can fail while its Gateway is unavailable.
+    if (rejectedReply != null) {
+      val owner = target.toComposerOwner()
+      chatComposerState.textDrafts[owner] = mergeSharedChatText(rejectedReply, chatComposerState.textDrafts[owner])
+    }
     // Like the picker, an explicit open supersedes older queued UI navigation.
     // Runtime selection separately protects already accepted connections.
     launchGatewayConnectionOperation { runtime, isCurrent ->

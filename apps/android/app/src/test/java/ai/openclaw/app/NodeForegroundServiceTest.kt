@@ -623,7 +623,7 @@ class NodeForegroundServiceTest {
             .toString(),
         )
         assertNull(update.publicVersion.extras.getCharSequence(Notification.EXTRA_BIG_TEXT))
-        assertEquals("Reply queued", update.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+        assertEquals("Reply queued. You: $text", update.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
         assertTrue(
           update.extras
             .getCharSequence(Notification.EXTRA_BIG_TEXT)
@@ -631,7 +631,7 @@ class NodeForegroundServiceTest {
             .contains(text),
         )
         assertEquals(
-          "Open conversation",
+          "Open chat",
           update.actions
             .single()
             .title
@@ -804,7 +804,7 @@ class NodeForegroundServiceTest {
       assertEquals(commandId, sent["idempotencyKey"]?.jsonPrimitive?.content)
       assertTrue("The approved Reply must produce exactly one chat.send", sends.isEmpty())
       val update = manager.activeNotifications.single { it.tag == target.notificationTag }.notification
-      assertEquals("Reply queued", update.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+      assertEquals("Reply queued. You: $text", update.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
       assertTrue(
         update.extras
           .getCharSequence(Notification.EXTRA_BIG_TEXT)
@@ -1016,7 +1016,7 @@ class NodeForegroundServiceTest {
         } finally {
           trampoline.destroy()
         }
-      val delivered = requireNotNull(parseConversationNotificationLaunchIntent(forwarded, app.conversationNotificationLaunchStore::take))
+      val delivered = requireNotNull(parseConversationNotificationLaunchIntent(forwarded, app.conversationNotificationLaunchStore::take)).target
       assertEquals(target, delivered)
       val existingOperations =
         viewModel.viewModelScope.coroutineContext.job.children
@@ -1205,7 +1205,7 @@ class NodeForegroundServiceTest {
         } finally {
           trampoline.destroy()
         }
-      val delivered = requireNotNull(parseConversationNotificationLaunchIntent(forwarded, app.conversationNotificationLaunchStore::take))
+      val delivered = requireNotNull(parseConversationNotificationLaunchIntent(forwarded, app.conversationNotificationLaunchStore::take)).target
       assertEquals(target, delivered)
       val beforeOpen =
         viewModel.viewModelScope.coroutineContext.job.children
