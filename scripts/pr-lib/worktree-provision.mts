@@ -23,6 +23,7 @@ import {
   requireGitCommandOutput,
 } from "../../src/infra/git-exec.js";
 import { lstatIfExists } from "../../src/infra/path-existence.js";
+import { OpenClawStateLeaseError } from "../../src/state/openclaw-state-lease-error.js";
 import { isDirectRunUrl } from "../lib/direct-run.mjs";
 import { formatProvisionError } from "./worktree-provision-error.mjs";
 
@@ -267,8 +268,35 @@ async function provisionPrWorktree(params: ProvisionParams): Promise<void> {
     params.signal,
   );
   const waitBudget = { remainingMs: WORKTREE_CREATE_LEASE_WAIT_MS };
+  const waitForPrCapacity = async (
+    error: WorktreeCapacityContentionError,
+    signal: AbortSignal | undefined,
+    commitGuard: () => void,
+  ) => {
+    try {
+      await waitForWorktreeCapacity(error, {
+        env: storageEnv,
+        waitBudget,
+        signal,
+        commitGuard,
+      });
+    } catch (waitError) {
+      if (
+        waitError instanceof Error &&
+        waitError.cause instanceof OpenClawStateLeaseError &&
+        waitError.cause.code === "OPENCLAW_STATE_LEASE_HELD"
+      ) {
+        throw new Error(
+          `PR worktree provisioning timed out waiting for disk space reserved by another PR checkout: ${error.message}`,
+          { cause: waitError },
+        );
+      }
+      throw waitError;
+    }
+  };
   for (;;) {
     let checkoutStarted = false;
+    let reservedDiskSpace = false;
     const runProvision = async (guard: WorktreeAllocationGuard) => {
       const assertCurrent = () => {
         guard.signal?.throwIfAborted();
@@ -356,16 +384,31 @@ async function provisionPrWorktree(params: ProvisionParams): Promise<void> {
         );
         advertisedCleanupGrace = true;
       }
-      const requireSpace = (cloneBytes?: number) =>
-        guard.requireDiskSpace(
-          [
-            { path: destination, bytes: cloneBytes ?? 2 * gitBytes },
-            { path: commonDir, bytes: 0 },
-            { path: root, bytes: 0 },
-            { path: stateDir, bytes: 0 },
-          ],
-          "worktree allocation",
-        );
+      const requireSpace = async (cloneBytes?: number) => {
+        const bytes = cloneBytes ?? 2 * gitBytes;
+        for (;;) {
+          try {
+            await guard.requireDiskSpace(
+              [
+                { path: destination, bytes },
+                { path: commonDir, bytes: 0 },
+                { path: root, bytes: 0 },
+                { path: stateDir, bytes: 0 },
+              ],
+              "worktree allocation",
+            );
+            if (bytes > 0) {
+              reservedDiskSpace = true;
+            }
+            return;
+          } catch (error) {
+            if (!(error instanceof WorktreeCapacityContentionError) || reservedDiskSpace) {
+              throw error;
+            }
+            await waitForPrCapacity(error, guard.signal, assertCurrent);
+          }
+        }
+      };
       assertCurrent();
       await requireSpace(0);
       assertCurrent();
@@ -532,12 +575,7 @@ async function provisionPrWorktree(params: ProvisionParams): Promise<void> {
       if (!(error instanceof WorktreeCapacityContentionError) || checkoutStarted) {
         throw error;
       }
-      await waitForWorktreeCapacity(error, {
-        env: storageEnv,
-        waitBudget,
-        signal: params.signal,
-        commitGuard: assertPrAuthority,
-      });
+      await waitForPrCapacity(error, params.signal, assertPrAuthority);
     }
   }
 }

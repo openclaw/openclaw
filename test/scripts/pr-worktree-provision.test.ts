@@ -561,19 +561,24 @@ esac
       pr42.once("error", reject);
       pr42.once("close", resolve);
     });
-    for (let i = 0; i < 600 && !existsSync(pr42Started) && pr42.exitCode === null; i++) {
-      await delay(50);
-    }
-    expect(existsSync(pr42Started), pr42Stderr).toBe(true);
+    let pr42Exit: number | null;
     try {
+      for (let i = 0; i < 600 && !existsSync(pr42Started) && pr42.exitCode === null; i++) {
+        await delay(50);
+      }
+      expect(existsSync(pr42Started), pr42Stderr).toBe(true);
       nextPr(f, 43);
       expect(existsSync(pr43Started)).toBe(true);
       expect(existsSync(timedOut)).toBe(false);
     } finally {
       f.configure({ metadata: f.metadata });
       writeFileSync(pr43Done, "done\n");
+      if (!existsSync(pr42Started) && pr42.exitCode === null) {
+        pr42.kill("SIGTERM");
+      }
+      pr42Exit = await pr42Done;
     }
-    expect(await pr42Done, pr42Stderr).toBe(0);
+    expect(pr42Exit, pr42Stderr).toBe(0);
     expectSeed(f, 42);
     expectSeed(f, 43);
   });
