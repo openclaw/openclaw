@@ -1,9 +1,12 @@
+import fs from "node:fs/promises";
 import { createServer } from "node:http";
+import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import { nodeCommand } from "../agents/bash-tools.lifecycle.test-support.js";
 import { runEmbeddedAgent } from "../agents/embedded-agent.js";
+import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { deleteTestEnvValue } from "../test-utils/env.js";
 import { createChatFixture } from "./gateway-chat-fixture.test-support.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
@@ -27,20 +30,21 @@ it(
   { timeout: 120_000 },
   async () => {
     let jobId = "";
+    let workspace = "";
     const errorFrames: Array<Record<string, unknown>> = [];
-    // A webhook delivery keeps exec exit notices armed; delivery mode "none" disarms them.
-    const receiver = createServer((incoming, response) => {
+    const exitNoticeWebhook = createServer((incoming, response) => {
       incoming.resume();
       incoming.on("end", () => response.writeHead(200).end("ok"));
     });
     await new Promise<void>((resolve) => {
-      receiver.listen(0, "127.0.0.1", resolve);
+      exitNoticeWebhook.listen(0, "127.0.0.1", resolve);
     });
-    const address = receiver.address();
-    const webhookUrl = `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}/cron`;
+    const address = exitNoticeWebhook.address();
+    const exitNoticeWebhookUrl = `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}/cron`;
     const fixture = createChatFixture("exec-wake-cron-terminal", {
       configure: (config) => {
         deleteTestEnvValue("OPENCLAW_SKIP_CRON");
+        workspace = config.agents?.defaults?.workspace ?? "";
         return {
           ...config,
           agents: { ...config.agents, entries: { main: {} } },
@@ -77,14 +81,32 @@ it(
           return "Job finished cleanly.";
         }
         if (body.includes("Command still running")) {
-          // Hold the turn open so the command exit is saved while the run is still active.
+          await fs.writeFile(path.join(workspace, "release"), "");
+          const database = openOpenClawAgentDatabase({ agentId: "main" });
+          await expect
+            .poll(
+              () =>
+                (
+                  database.db
+                    .prepare(
+                      "SELECT COUNT(*) AS count FROM session_pending_inputs WHERE state = 'queued' AND idempotency_key LIKE 'exec:%' AND message_json LIKE '%Exec completed%'",
+                    )
+                    .get() as { count: number }
+                ).count,
+              { timeout: 30_000, interval: 100 },
+            )
+            .toBeGreaterThanOrEqual(1);
           await new Promise((resolve) => {
             setTimeout(resolve, 1_500);
           });
           return "Waiting for the job.";
         }
         writeToolCall(response, "exec", {
-          command: nodeCommand('console.log("job finished");'),
+          command: nodeCommand(`const fs = require("node:fs");
+            console.log("job started");
+            const timer = setInterval(() => {
+              if (fs.existsSync("release")) { clearInterval(timer); console.log("job finished"); }
+            }, 50);`),
           yieldMs: 10,
           timeoutSeconds: 30,
         });
@@ -124,7 +146,7 @@ it(
             schedule: { kind: "every", everyMs: 86_400_000 },
             sessionTarget: "isolated",
             wakeMode: "now",
-            delivery: { mode: "webhook", to: webhookUrl, bestEffort: true },
+            delivery: { mode: "webhook", to: exitNoticeWebhookUrl, bestEffort: true },
             payload: {
               kind: "agentTurn",
               message: "Run the cron job and report when it finishes.",
@@ -164,7 +186,7 @@ it(
           expect(fixture.errors).toEqual([]);
         } finally {
           await new Promise<void>((resolve) => {
-            receiver.close(() => resolve());
+            exitNoticeWebhook.close(() => resolve());
           });
         }
       },
