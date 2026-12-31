@@ -1,0 +1,555 @@
+package ai.openclaw.app.ui
+
+import ai.openclaw.app.CronEditorDraftState
+import ai.openclaw.app.GatewayCronActionState
+import ai.openclaw.app.GatewayCronJobDetail
+import ai.openclaw.app.GatewayCronJobDetailFailure
+import ai.openclaw.app.GatewayCronJobDetailState
+import ai.openclaw.app.GatewayCronNoticeKind
+import ai.openclaw.app.GatewayCronRunHistoryState
+import ai.openclaw.app.GatewayCronRunSummary
+import ai.openclaw.app.MainViewModel
+import ai.openclaw.app.R
+import ai.openclaw.app.i18n.nativeString
+import ai.openclaw.app.i18n.resolveNativeText
+import ai.openclaw.app.reconcileRestoredAction
+import ai.openclaw.app.ui.design.ClawEmptyState
+import ai.openclaw.app.ui.design.ClawLoadingState
+import ai.openclaw.app.ui.design.ClawPlainIconButton
+import ai.openclaw.app.ui.design.ClawSecondaryButton
+import ai.openclaw.app.ui.design.ClawStatus
+import ai.openclaw.app.ui.design.ClawStatusStrip
+import ai.openclaw.app.ui.design.ClawTextButton
+import ai.openclaw.app.ui.design.ClawTheme
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+private enum class CronDetailPage {
+  Overview,
+  Configuration,
+  Edit,
+}
+
+@Composable
+internal fun CronJobDetailScreen(
+  viewModel: MainViewModel,
+  jobId: String,
+  links: ShellLinks,
+  onBack: () -> Unit,
+) {
+  val detailState by viewModel.cronJobDetailState.collectAsState()
+  val historyState by viewModel.cronRunHistoryState.collectAsState()
+  val actionState by viewModel.cronActionState.collectAsState()
+  val pendingRunJobIds by viewModel.pendingCronRunJobIds.collectAsState()
+  val canEdit by viewModel.operatorAdminScopeAvailable.collectAsState()
+  val connection by viewModel.gatewayConnectionDisplay.collectAsState()
+  val gatewayName by viewModel.serverName.collectAsState()
+  val activeGatewayId by viewModel.activeGatewayStableId.collectAsState()
+  val connected = connection.isConnected
+  val activity = LocalActivity.current
+  var page by rememberSaveable(jobId) { mutableStateOf(CronDetailPage.Overview) }
+  val ownerGatewayId by rememberSaveable(jobId) { mutableStateOf(activeGatewayId) }
+
+  fun leave() {
+    viewModel.cronEditorDraftMemory.clear(jobId)
+    viewModel.dismissCronActionNotice(jobId)
+    onBack()
+  }
+
+  fun navigateUp() {
+    if (page == CronDetailPage.Overview) leave() else page = CronDetailPage.Overview
+  }
+  BackHandler(onBack = ::navigateUp)
+
+  LaunchedEffect(activeGatewayId) {
+    if (ownerGatewayId != null && activeGatewayId != ownerGatewayId) leave()
+  }
+
+  DisposableEffect(activity, viewModel, jobId) {
+    onDispose {
+      viewModel.clearCronJobDetail()
+      if (cronDetailDisposalClearsTransientState(activity?.isChangingConfigurations == true)) {
+        viewModel.cronEditorDraftMemory.clear(jobId)
+        viewModel.dismissCronActionNotice(jobId)
+      }
+    }
+  }
+
+  LaunchedEffect(connected, jobId) {
+    if (connected) viewModel.loadCronJobDetail(jobId)
+  }
+
+  val loaded = (detailState as? GatewayCronJobDetailState.Loaded)?.job?.takeIf { it.id == jobId }
+  var lastJob by remember(jobId) { mutableStateOf<GatewayCronJobDetail?>(null) }
+  LaunchedEffect(loaded) { if (loaded != null) lastJob = loaded }
+  val failure = (detailState as? GatewayCronJobDetailState.Error)?.takeIf { it.id == jobId }?.reason
+  val job = loaded ?: lastJob?.takeIf { failure != GatewayCronJobDetailFailure.Missing && failure != GatewayCronJobDetailFailure.AccessDenied }
+
+  var draft by remember(viewModel, jobId) { mutableStateOf(viewModel.cronEditorDraftMemory.get(jobId)) }
+  var restoredDraftNeedsActionCheck by remember(viewModel, jobId) { mutableStateOf(draft?.savePending == true) }
+
+  fun updateDraft(value: CronEditorDraftState?) {
+    draft = value
+    viewModel.cronEditorDraftMemory.set(jobId, value)
+  }
+  LaunchedEffect(connected, actionState, restoredDraftNeedsActionCheck) {
+    if (restoredDraftNeedsActionCheck) {
+      updateDraft(draft?.reconcileRestoredAction(isConnected = connected, jobId = jobId, actionState = actionState))
+      restoredDraftNeedsActionCheck = false
+    }
+  }
+  LaunchedEffect(connected) {
+    if (!connected) updateDraft(draft?.saveAborted())
+  }
+  LaunchedEffect(loaded) {
+    loaded?.takeIf { it.scheduleEditable }?.let { current ->
+      updateDraft(draft?.observeJob(current) ?: CronEditorDraftState.from(current))
+    }
+  }
+  LaunchedEffect(actionState, loaded) {
+    val notice = (actionState as? GatewayCronActionState.Notice)?.takeIf { it.id == jobId } ?: return@LaunchedEffect
+    val observed = draft?.observeSaveNotice(notice.kind)
+    updateDraft(
+      loaded?.takeIf { it.scheduleEditable }?.let { current ->
+        observed?.observeJob(current) ?: CronEditorDraftState.from(current)
+      } ?: observed,
+    )
+  }
+  val notice = (actionState as? GatewayCronActionState.Notice)?.takeIf { it.id == jobId }
+  LaunchedEffect(notice?.deleted) {
+    if (notice?.deleted == true) leave()
+  }
+
+  if (job == null) {
+    CronDetailUnavailablePage(
+      gatewayName = gatewayName,
+      connected = connected,
+      failure = failure,
+      onReload = { viewModel.loadCronJobDetail(jobId) },
+      onReconnect = viewModel::refreshGatewayConnection,
+      onOpenGateway = links.openGateway,
+      onBack = ::leave,
+    )
+    return
+  }
+
+  when (page) {
+    CronDetailPage.Configuration -> {
+      CronConfigurationPage(job, onBack = ::navigateUp)
+    }
+
+    CronDetailPage.Edit -> {
+      CronJobEditPage(
+        job = job,
+        draft = draft ?: CronEditorDraftState.from(job),
+        onDraftChange = ::updateDraft,
+        actionState = actionState,
+        enabled = canEdit && connected,
+        onSave = { edit -> viewModel.updateCronJob(original = job, edit = edit) },
+        onDelete = { viewModel.deleteCronJob(job.id) },
+        onBack = ::navigateUp,
+      )
+    }
+
+    CronDetailPage.Overview -> {
+      CronOverviewPage(
+        viewModel = viewModel,
+        job = job,
+        links = links,
+        gatewayName = gatewayName,
+        connected = connected,
+        canEdit = canEdit,
+        refreshFailed = failure != null,
+        queued = jobId in pendingRunJobIds,
+        busy = actionState is GatewayCronActionState.Running,
+        notice = notice,
+        unsavedChanges = draft?.requiresResolution == true,
+        historyState = historyState,
+        onEdit = { page = CronDetailPage.Edit },
+        onOpenConfiguration = { page = CronDetailPage.Configuration },
+        onBack = ::leave,
+      )
+    }
+  }
+}
+
+internal fun cronDetailDisposalClearsTransientState(isChangingConfigurations: Boolean): Boolean = !isChangingConfigurations
+
+@Composable
+private fun CronDetailUnavailablePage(
+  gatewayName: String?,
+  connected: Boolean,
+  failure: GatewayCronJobDetailFailure?,
+  onReload: () -> Unit,
+  onReconnect: () -> Unit,
+  onOpenGateway: () -> Unit,
+  onBack: () -> Unit,
+) {
+  WorkPage(title = nativeString("Automation"), onNavigate = onBack) {
+    when {
+      !connected || failure == GatewayCronJobDetailFailure.Offline -> {
+        workOfflineItems(gatewayName, onReconnect, onOpenGateway)
+      }
+
+      failure == GatewayCronJobDetailFailure.Missing -> {
+        item {
+          ClawEmptyState(
+            title = nativeString("Automation not found"),
+            icon = ImageVector.vectorResource(R.drawable.ic_symbol_event_busy),
+            action = { ClawSecondaryButton(nativeString("Automations"), onBack) },
+          )
+        }
+      }
+
+      failure == GatewayCronJobDetailFailure.AccessDenied -> {
+        item {
+          ClawEmptyState(
+            title = nativeString("You can’t view this automation"),
+            body = nativeString("Sign in with an account that can manage it."),
+            icon = ImageVector.vectorResource(R.drawable.ic_symbol_lock),
+          )
+        }
+      }
+
+      failure == GatewayCronJobDetailFailure.Failed -> {
+        item { WorkLoadFailure(nativeString("Couldn’t load automation"), onReload) }
+      }
+
+      else -> {
+        item { ClawLoadingState(nativeString("Loading automation")) }
+      }
+    }
+  }
+}
+
+@Composable
+private fun CronOverviewPage(
+  viewModel: MainViewModel,
+  job: GatewayCronJobDetail,
+  links: ShellLinks,
+  gatewayName: String?,
+  connected: Boolean,
+  canEdit: Boolean,
+  refreshFailed: Boolean,
+  queued: Boolean,
+  busy: Boolean,
+  notice: GatewayCronActionState.Notice?,
+  unsavedChanges: Boolean,
+  historyState: GatewayCronRunHistoryState,
+  onEdit: () -> Unit,
+  onOpenConfiguration: () -> Unit,
+  onBack: () -> Unit,
+) {
+  val agents by viewModel.gatewayAgents.collectAsState()
+  val defaultAgentId by viewModel.gatewayDefaultAgentId.collectAsState()
+  val models by viewModel.modelCatalog.collectAsState()
+  val sessions by viewModel.chatSessions.collectAsState()
+  val active = queued || job.runningAtMs != null
+  val writable = canEdit && connected
+
+  WorkPage(
+    title = nativeString("Automation"),
+    onNavigate = onBack,
+    actions = {
+      if (writable && !active && job.scheduleEditable) {
+        ClawPlainIconButton(ImageVector.vectorResource(R.drawable.ic_symbol_edit), nativeString("Edit automation"), onEdit)
+      }
+    },
+    footer =
+      if (!writable) {
+        null
+      } else {
+        {
+          CronActionBar(
+            job = job,
+            enabled = !active && !busy && !unsavedChanges,
+            onRun = { viewModel.runCronJob(job.id) },
+            onToggleEnabled = { viewModel.setCronJobEnabled(id = job.id, enabled = !job.enabled) },
+          )
+        }
+      },
+  ) {
+    if (!connected) {
+      item {
+        ClawStatusStrip(
+          text = nativeString("Offline"),
+          modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+          icon = ImageVector.vectorResource(R.drawable.ic_symbol_cloud_off),
+          actionLabel = nativeString("Retry"),
+          onAction = viewModel::refreshGatewayConnection,
+        )
+      }
+    } else if (refreshFailed) {
+      item {
+        ClawStatusStrip(
+          text = nativeString("Couldn’t refresh automation"),
+          modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+          icon = ImageVector.vectorResource(R.drawable.ic_symbol_error_outline),
+          status = ClawStatus.Danger,
+          actionLabel = nativeString("Retry"),
+          onAction = { viewModel.loadCronJobDetail(job.id) },
+        )
+      }
+    }
+    item { CronSummary(job, active = if (job.runningAtMs != null) nativeString("Running") else nativeString("Queued").takeIf { queued }, offlineGateway = (gatewayName ?: nativeString("Gateway")).takeIf { !connected }) }
+    if (connected && !canEdit) item { CronViewOnlyNote() }
+    if (unsavedChanges) {
+      item {
+        ClawStatusStrip(
+          text = nativeString("Unsaved changes"),
+          modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+          icon = ImageVector.vectorResource(R.drawable.ic_symbol_edit),
+          actionLabel = nativeString("Edit"),
+          onAction = onEdit,
+        )
+      }
+    }
+    if (notice != null) item { CronNotice(notice) }
+    item {
+      WorkPair(
+        first = {
+          WorkBox { Text(cronTaskText(job), Modifier.padding(12.dp), style = ClawTheme.type.body, color = ClawTheme.colors.text) }
+          CronRecentRuns(job.id, historyState, onRefresh = { viewModel.refreshCronRunHistory(job.id) })
+        },
+        second = {
+          val agentId = job.agentId ?: defaultAgentId
+          val boundChat = job.sessionKey?.takeIf { job.sessionTarget == "current" || job.sessionTarget.startsWith("session:") }
+          val boundSession = sessions.firstOrNull { it.key == boundChat }
+          val usesModel = job.payloadKind == "agentTurn" || job.payloadKind == "systemEvent"
+          WorkSectionLabel(nativeString("Details"))
+          if (job.scheduleKind != "on-exit") WorkRow(nativeString("Schedule"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_repeat), value = job.scheduleLabel.resolveNativeText())
+          WorkRow(nativeString("Run in"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_chat_bubble_outline), value = cronSessionTargetLabel(job.sessionTarget))
+          if (usesModel) {
+            WorkRow(nativeString("Agent"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_person_outline), value = agents.firstOrNull { it.id == agentId }?.name ?: agentId ?: nativeString("Default agent"))
+            WorkRow(
+              nativeString("Model"),
+              icon = ImageVector.vectorResource(R.drawable.ic_symbol_deployed_code),
+              value = job.payloadModel?.let { model -> models.firstOrNull { it.id == model || "$\${it.provider}/$\${it.id}" == model }?.name ?: model } ?: nativeString("Agent default"),
+            )
+          }
+          if (job.payloadKind == "systemEvent") {
+            WorkRow(nativeString("System event"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_notifications), detail = cronWakeModeLabel(job.wakeMode))
+          }
+          if (boundChat != null) {
+            WorkRow(
+              boundSession?.let { it.label ?: it.displayName ?: it.derivedTitle } ?: nativeString("Open chat"),
+              icon = ImageVector.vectorResource(R.drawable.ic_symbol_forum),
+              onClick = { links.openChat(boundChat, job.agentId) },
+            )
+          }
+          WorkRow(nativeString("Configuration"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_tune), onClick = onOpenConfiguration)
+        },
+      )
+    }
+  }
+}
+
+@Composable
+private fun CronSummary(
+  job: GatewayCronJobDetail,
+  active: String?,
+  offlineGateway: String?,
+) {
+  val nextRun = offlineGateway ?: cronNextRunText(job)
+  val textColor = ClawTheme.colors.text
+  Column(Modifier.padding(start = 12.dp, top = 10.dp, end = 12.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Text(
+      job.name,
+      Modifier.semantics { heading() },
+      style = ClawTheme.type.title.copy(fontSize = 25.sp, lineHeight = 32.5.sp, fontWeight = FontWeight.Bold),
+      color = textColor,
+    )
+    Text(
+      buildAnnotatedString {
+        if (active != null && offlineGateway == null) {
+          withStyle(SpanStyle(color = textColor, fontWeight = FontWeight.Bold)) { append(active) }
+          append(" · ")
+        }
+        append(nextRun)
+      },
+      Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+      style = ClawTheme.type.label.copy(fontWeight = FontWeight.Normal),
+      color = ClawTheme.colors.textMuted,
+    )
+  }
+}
+
+@Composable
+private fun CronViewOnlyNote() {
+  Row(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+    Icon(ImageVector.vectorResource(R.drawable.ic_symbol_lock), contentDescription = null, modifier = Modifier.size(18.dp), tint = ClawTheme.colors.textMuted)
+    WorkNote(nativeString("Only admins can edit automations."), Modifier)
+  }
+}
+
+@Composable
+private fun CronNotice(notice: GatewayCronActionState.Notice) {
+  val (icon, status) =
+    when (notice.kind) {
+      GatewayCronNoticeKind.Success -> R.drawable.ic_symbol_check_circle to ClawStatus.Success
+      GatewayCronNoticeKind.Warning -> R.drawable.ic_symbol_info to ClawStatus.Warning
+      GatewayCronNoticeKind.Error -> R.drawable.ic_symbol_error_outline to ClawStatus.Danger
+    }
+  ClawStatusStrip(
+    text = notice.message.resolveNativeText(),
+    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+    icon = ImageVector.vectorResource(icon),
+    status = status,
+  )
+}
+
+@Composable
+private fun CronActionBar(
+  job: GatewayCronJobDetail,
+  enabled: Boolean,
+  onRun: () -> Unit,
+  onToggleEnabled: () -> Unit,
+) {
+  WorkActionBar {
+    val runIcon = ImageVector.vectorResource(R.drawable.ic_symbol_play_arrow)
+    if (job.enabled) {
+      ClawSecondaryButton(nativeString("Run now"), onRun, enabled = enabled, icon = runIcon)
+      ClawTextButton(nativeString("Pause"), onToggleEnabled, enabled = enabled, icon = ImageVector.vectorResource(R.drawable.ic_symbol_pause))
+    } else {
+      ClawSecondaryButton(nativeString("Resume"), onToggleEnabled, enabled = enabled, icon = ImageVector.vectorResource(R.drawable.ic_symbol_play_circle))
+      ClawTextButton(nativeString("Run once"), onRun, enabled = enabled, icon = runIcon)
+    }
+  }
+}
+
+@Composable
+private fun CronRecentRuns(
+  jobId: String,
+  state: GatewayCronRunHistoryState,
+  onRefresh: () -> Unit,
+) {
+  val runs = (state as? GatewayCronRunHistoryState.Loaded)?.takeIf { it.id == jobId }?.runs
+  val failed = (state as? GatewayCronRunHistoryState.Error)?.id == jobId
+  WorkHeading(nativeString("Recent runs")) {
+    ClawPlainIconButton(ImageVector.vectorResource(R.drawable.ic_symbol_refresh), nativeString("Refresh runs"), onRefresh)
+  }
+  when {
+    failed -> WorkNote(nativeString("Couldn’t load runs"))
+    runs == null -> WorkNote(nativeString("Loading runs"))
+    runs.isEmpty() -> WorkNote(nativeString("No runs yet"))
+    else -> runs.forEach { CronRunRow(it) }
+  }
+}
+
+@Composable
+internal fun CronRunRow(
+  run: GatewayCronRunSummary,
+  onClick: (() -> Unit)? = null,
+) {
+  val failed = run.status.equals("error", ignoreCase = true)
+  WorkRow(
+    title = formatCronTimestamp(run.ts),
+    detail = run.error ?: run.summary ?: run.durationMs?.let(::cronDurationLabel),
+    value = cronRunStatusLabel(run.status),
+    valueColor = if (failed) ClawTheme.colors.warning else ClawTheme.colors.textMuted,
+    valueWeight = if (failed) FontWeight.SemiBold else FontWeight.Medium,
+    onClick = onClick,
+  )
+}
+
+@Composable
+private fun CronConfigurationPage(
+  job: GatewayCronJobDetail,
+  onBack: () -> Unit,
+) {
+  val context = LocalContext.current
+  val copy: @Composable (String, String) -> Unit = { title, value ->
+    WorkCopyRow(title, value) { context.copyTextWithConfirmation("OpenClaw $title", value, nativeString("\${title} copied", title)) }
+  }
+  WorkPage(title = nativeString("Configuration"), onNavigate = onBack) {
+    item { Text(job.name, Modifier.fillMaxWidth().padding(12.dp).semantics { heading() }, style = ClawTheme.type.section, color = ClawTheme.colors.text) }
+    item {
+      WorkPair(
+        first = {
+          WorkSectionLabel(nativeString("Schedule"))
+          copy(nativeString("Session target"), job.sessionTarget)
+          job.scheduleCronExpr?.let { copy(nativeString("Expression"), it) }
+          job.scheduleTimezone?.let { copy(nativeString("Time zone"), it) }
+          job.scheduleAt?.let { copy(nativeString("Run at"), it) }
+          job.scheduleCommand?.let { copy(nativeString("Command"), it) }
+          job.scheduleCwd?.let { copy(nativeString("Working directory"), it) }
+          copy(nativeString("Automation ID"), job.id)
+          job.scheduleEveryMs?.let { WorkRow(nativeString("Interval"), value = job.scheduleLabel.resolveNativeText()) }
+          job.scheduleAnchorMs?.let { WorkRow(nativeString("Starts"), value = formatCronTimestamp(it)) }
+          job.scheduleStaggerMs?.takeIf { it > 0L }?.let { WorkRow(nativeString("Stagger"), value = cronDurationLabel(it)) }
+          WorkRow(nativeString("Wake"), value = cronWakeModeLabel(job.wakeMode))
+          WorkRow(nativeString("Delete after run"), value = if (job.deleteAfterRun) nativeString("Yes") else nativeString("No"))
+          WorkSectionLabel(nativeString("Delivery"))
+          WorkRow(nativeString("Mode"), value = cronDeliveryModeLabel(job.delivery?.mode))
+          job.delivery?.channel?.let { WorkRow(nativeString("Channel"), value = cronDeliveryChannelLabel(it)) }
+          job.delivery?.to?.let { copy(nativeString("Recipient"), it) }
+          job.delivery?.accountId?.let { WorkRow(nativeString("Account"), value = it) }
+          WorkRow(nativeString("Failure alert"), value = cronFailureAlertText(job))
+          job.failureAlert.cooldownMs
+            ?.takeIf { it > 0L }
+            ?.let { WorkRow(nativeString("Cooldown"), value = cronDurationLabel(it)) }
+        },
+        second = {
+          WorkSectionLabel(nativeString("Activity"))
+          WorkRow(nativeString("Created"), value = formatCronTimestamp(job.createdAtMs))
+          WorkRow(nativeString("Updated"), value = formatCronTimestamp(job.updatedAtMs))
+          WorkRow(nativeString("Last run"), value = formatCronTimestamp(job.lastRunAtMs))
+          job.lastDurationMs?.let { WorkRow(nativeString("Duration"), value = cronDurationLabel(it)) }
+          WorkRow(nativeString("Consecutive errors"), value = (job.consecutiveErrors ?: 0L).toString())
+          job.consecutiveSkipped?.takeIf { it > 0L }?.let { WorkRow(nativeString("Consecutive skips"), value = it.toString()) }
+          job.lastDeliveryStatus?.let { WorkRow(nativeString("Last delivery"), value = cronDeliveryStatusLabel(it)) }
+        },
+      )
+    }
+    if (job.description.isNotBlank()) {
+      item {
+        WorkSectionLabel(nativeString("Description"))
+        WorkBodyText(job.description)
+      }
+    }
+  }
+}
+
+private fun cronFailureAlertText(job: GatewayCronJobDetail): String {
+  val alert = job.failureAlert
+  val after = alert.after
+  return when {
+    alert.enabled == false -> nativeString("Off")
+    after == 1L -> nativeString("After 1 error")
+    after != null -> nativeString("After \${count} errors", after)
+    alert.enabled == null -> nativeString("Default")
+    else -> nativeString("On")
+  }
+}

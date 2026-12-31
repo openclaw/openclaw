@@ -3,16 +3,11 @@ package ai.openclaw.app.ui
 import ai.openclaw.app.CronEditorDraftState
 import ai.openclaw.app.GatewayCronActionState
 import ai.openclaw.app.GatewayCronJobDetail
-import ai.openclaw.app.GatewayCronRunHistoryState
 import ai.openclaw.app.i18n.NativeStringResources
 import ai.openclaw.app.parseGatewayCronJobDetail
 import ai.openclaw.app.ui.design.ClawDesignTheme
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasAnyAncestor
@@ -107,7 +102,7 @@ class CronDeletionIdentityTest {
   }
 
   private fun openConfirmation() {
-    val delete = composeRule.onNodeWithText("Delete Automation")
+    val delete = composeRule.onNodeWithText("Delete automation")
     delete.performScrollTo()
     delete.performClick()
     composeRule.waitForIdle()
@@ -123,22 +118,16 @@ class CronDeletionIdentityTest {
     composeRule.setContent {
       val job = selected.value
       ClawDesignTheme {
-        Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-          CronJobManagementPanel(
-            job = job,
-            editorDraft = CronEditorDraftState.from(job),
-            onEditorDraftChange = {},
-            historyState = GatewayCronRunHistoryState.Idle,
-            actionState = GatewayCronActionState.Idle,
-            runPending = false,
-            operatorAdminScopeAvailable = true,
-            onRun = {},
-            onToggleEnabled = {},
-            onSave = {},
-            onRefreshHistory = {},
-            onDelete = { deleted.add(job.id) },
-          )
-        }
+        CronJobEditPage(
+          job = job,
+          draft = CronEditorDraftState.from(job),
+          onDraftChange = {},
+          actionState = GatewayCronActionState.Idle,
+          enabled = true,
+          onSave = {},
+          onDelete = { deleted.add(job.id) },
+          onBack = {},
+        )
       }
     }
   }

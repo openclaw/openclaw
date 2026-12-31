@@ -3,6 +3,7 @@ package ai.openclaw.app.ui
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.ui.chat.ChatOfflineNoticeKind
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.window.layout.DisplayFeature
 
 @Composable
@@ -76,15 +77,30 @@ internal fun ShellDestination(
     }
 
     Tab.Settings -> {
-      SettingsShellScreen(
-        viewModel = viewModel,
-        route = nav.settingsRoute,
-        showSidebarButton = showSidebarButton,
-        onOpenSidebar = onOpenSidebar,
-        onRouteChange = nav::openSettingsRouteFromHome,
-        onBack = nav::back,
-        onOpenCommand = onOpenCommand,
-      )
+      CompositionLocalProvider(
+        LocalShellLinks provides
+          ShellLinks(
+            openMenu = onOpenSidebar.takeIf { showSidebarButton },
+            openGateway = { nav.openSettingsRoute(SettingsRoute.Gateway) },
+            openFiles = { nav.openDetailTab(Tab.Files) },
+            openChat = { sessionKey, agentId ->
+              viewModel.switchChatSession(sessionKey, agentId)
+              nav.selectTab(Tab.Chat)
+            },
+            automationJobId = nav.automationJobId,
+            openAutomationFromList = nav::openAutomationFromList,
+          ),
+      ) {
+        SettingsShellScreen(
+          viewModel = viewModel,
+          route = nav.settingsRoute,
+          showSidebarButton = showSidebarButton,
+          onOpenSidebar = onOpenSidebar,
+          onRouteChange = nav::openSettingsRouteFromHome,
+          onBack = nav::back,
+          onOpenCommand = onOpenCommand,
+        )
+      }
     }
   }
 }

@@ -16,6 +16,8 @@ internal class ShellNavigation(
   returnTab: Tab? = null,
   settingsRouteFromHome: Boolean = false,
   dashboardSessionKey: String = "main",
+  automationJobId: String? = null,
+  automationFromList: Boolean = false,
 ) {
   var activeTab by mutableStateOf(activeTab)
     private set
@@ -23,6 +25,12 @@ internal class ShellNavigation(
     private set
   var dashboardSessionKey by mutableStateOf(dashboardSessionKey)
     private set
+
+  var automationJobId by mutableStateOf(automationJobId)
+    private set
+
+  // Back from an automation opened in the list returns to the list, not to the shell origin.
+  private var automationFromList by mutableStateOf(automationFromList)
 
   // Single-slot origin: Back from a cross-tab detail (settings route, Sessions,
   // Providers) returns to the tab that opened it; deeper history intentionally
@@ -36,6 +44,7 @@ internal class ShellNavigation(
   /** Tab-bar-style switch: Back from the selected tab returns to Overview. */
   fun selectTab(tab: Tab) {
     if (tab == Tab.Settings) settingsRoute = SettingsRoute.Home
+    clearAutomation()
     settingsRouteFromHome = false
     returnTab = null
     activeTab = tab
@@ -43,6 +52,7 @@ internal class ShellNavigation(
 
   /** Opens a settings route from another tab, remembering the origin for Back. */
   fun openSettingsRoute(route: SettingsRoute) {
+    clearAutomation()
     settingsRoute = route
     settingsRouteFromHome = false
     openDetailTab(Tab.Settings)
@@ -50,8 +60,26 @@ internal class ShellNavigation(
 
   /** Opens a settings route from the Settings Home list; Back returns to Home. */
   fun openSettingsRouteFromHome(route: SettingsRoute) {
+    clearAutomation()
     settingsRoute = route
     settingsRouteFromHome = true
+  }
+
+  /** Opens one automation from anywhere in the app; Back returns to the origin. */
+  fun openAutomation(jobId: String) {
+    openSettingsRoute(SettingsRoute.CronJobs)
+    automationJobId = jobId
+  }
+
+  /** Opens one automation from the Automations list; Back returns to the list. */
+  fun openAutomationFromList(jobId: String) {
+    automationJobId = jobId
+    automationFromList = true
+  }
+
+  private fun clearAutomation() {
+    automationJobId = null
+    automationFromList = false
   }
 
   /** Opens a detail tab (Sessions, Providers) from another tab, remembering the origin for Back. */
@@ -68,6 +96,11 @@ internal class ShellNavigation(
 
   /** Unwinds one Back step: settings detail to Home or origin, otherwise tab to origin or Overview. */
   fun back() {
+    if (activeTab == Tab.Settings && automationJobId != null) {
+      val returnToList = automationFromList
+      clearAutomation()
+      if (returnToList) return
+    }
     if (activeTab == Tab.Settings && settingsRoute != SettingsRoute.Home) {
       settingsRoute = SettingsRoute.Home
       if (settingsRouteFromHome) {
@@ -95,7 +128,11 @@ internal class ShellNavigation(
             nav.returnTab?.name.orEmpty(),
             nav.settingsRouteFromHome.toString(),
             nav.dashboardSessionKey,
-          )
+          ) +
+            listOfNotNull(
+              nav.automationJobId?.let { "automation=$it" },
+              "automationList=true".takeIf { nav.automationFromList },
+            )
         },
         restore = { saved ->
           ShellNavigation(
@@ -104,6 +141,8 @@ internal class ShellNavigation(
             returnTab = saved[2].takeIf { it.isNotEmpty() }?.let(::restoreTab),
             settingsRouteFromHome = saved[3].toBoolean(),
             dashboardSessionKey = saved.getOrNull(4) ?: "main",
+            automationJobId = saved.drop(5).firstOrNull { it.startsWith("automation=") }?.substringAfter('='),
+            automationFromList = "automationList=true" in saved.drop(5),
           )
         },
       )

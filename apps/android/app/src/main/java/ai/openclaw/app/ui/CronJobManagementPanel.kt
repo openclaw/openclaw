@@ -4,22 +4,15 @@ import ai.openclaw.app.CronEditorDraftState
 import ai.openclaw.app.GatewayCronActionState
 import ai.openclaw.app.GatewayCronJobDetail
 import ai.openclaw.app.GatewayCronJobEdit
-import ai.openclaw.app.GatewayCronNoticeKind
 import ai.openclaw.app.GatewayCronPayloadEdit
-import ai.openclaw.app.GatewayCronRunHistoryState
-import ai.openclaw.app.GatewayCronRunSummary
 import ai.openclaw.app.GatewayCronScheduleEdit
+import ai.openclaw.app.R
 import ai.openclaw.app.i18n.nativeString
-import ai.openclaw.app.i18n.resolveNativeText
-import ai.openclaw.app.ui.design.ClawIconBadge
-import ai.openclaw.app.ui.design.ClawListItem
-import ai.openclaw.app.ui.design.ClawListPanel
 import ai.openclaw.app.ui.design.ClawPanel
 import ai.openclaw.app.ui.design.ClawPrimaryButton
 import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawSegmentedControl
-import ai.openclaw.app.ui.design.ClawStatus
-import ai.openclaw.app.ui.design.ClawStatusPill
+import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTextField
 import ai.openclaw.app.ui.design.ClawTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -27,17 +20,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.Icon
@@ -51,44 +38,37 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 @Composable
-internal fun CronJobManagementPanel(
+internal fun CronJobEditPage(
   job: GatewayCronJobDetail,
-  editorDraft: CronEditorDraftState,
-  onEditorDraftChange: (CronEditorDraftState) -> Unit,
-  historyState: GatewayCronRunHistoryState,
+  draft: CronEditorDraftState,
+  onDraftChange: (CronEditorDraftState) -> Unit,
   actionState: GatewayCronActionState,
-  runPending: Boolean,
-  operatorAdminScopeAvailable: Boolean,
-  onRun: () -> Unit,
-  onToggleEnabled: () -> Unit,
+  enabled: Boolean,
   onSave: (GatewayCronJobEdit) -> Unit,
-  onRefreshHistory: () -> Unit,
   onDelete: () -> Unit,
+  onBack: () -> Unit,
 ) {
   val busy = actionState is GatewayCronActionState.Running
-  val notice = (actionState as? GatewayCronActionState.Notice)?.takeIf { it.id == job.id }
-  var showDeleteConfirmation by remember(job.id) { mutableStateOf(false) }
+  var confirmDelete by remember(job.id) { mutableStateOf(false) }
 
-  if (showDeleteConfirmation) {
+  if (confirmDelete) {
     AppConfirmationDialog(
       title = nativeString("Delete automation?"),
       confirmLabel = nativeString("Delete"),
       onConfirm = {
-        showDeleteConfirmation = false
+        confirmDelete = false
         onDelete()
       },
-      onDismiss = { showDeleteConfirmation = false },
+      onDismiss = { confirmDelete = false },
       text = {
-        Column(
-          modifier = Modifier.verticalScroll(rememberScrollState()),
-          verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
           Text(job.name)
           Text(job.id)
           Text(nativeString("This permanently removes the automation and its schedule from the gateway."))
@@ -97,118 +77,33 @@ internal fun CronJobManagementPanel(
     )
   }
 
-  notice?.let { value ->
-    SettingsMessagePanel(
-      text = value.message.resolveNativeText(),
-      color =
-        when (value.kind) {
-          GatewayCronNoticeKind.Success -> ClawTheme.colors.success
-          GatewayCronNoticeKind.Warning -> ClawTheme.colors.warning
-          GatewayCronNoticeKind.Error -> ClawTheme.colors.danger
-        },
-    )
-  }
-
-  if (!operatorAdminScopeAvailable) CronAdminAccessPanel()
-  if (editorDraft.requiresResolution) {
-    SettingsMessagePanel(
-      text =
-        if (editorDraft.hasIncomingConflict) {
-          nativeString("This automation changed while you were editing. Revert to the latest gateway version before saving.")
-        } else {
-          nativeString("Save or revert your edits before running, enabling, disabling, deleting, or refreshing this automation.")
-        },
-      color = ClawTheme.colors.warning,
-    )
-  }
-
-  CronActionPanel(
-    job = job,
-    enabled = operatorAdminScopeAvailable && !busy && !editorDraft.requiresResolution,
-    busy = busy,
-    runPending = runPending,
-    onRun = onRun,
-    onToggleEnabled = onToggleEnabled,
-    onDelete = { showDeleteConfirmation = true },
-  )
-  CronEditorPanel(
-    job = job,
-    draft = editorDraft,
-    onDraftChange = onEditorDraftChange,
-    enabled =
-      operatorAdminScopeAvailable &&
-        !busy &&
-        !editorDraft.savePending &&
-        !editorDraft.saveSucceeded,
-    canRevert = !busy && !editorDraft.savePending && !editorDraft.saveSucceeded,
-    busy = busy,
-    onSave = onSave,
-  )
-  CronRunHistoryPanel(
-    jobId = job.id,
-    state = historyState,
-    onRefresh = onRefreshHistory,
-  )
-}
-
-@Composable
-private fun CronAdminAccessPanel() {
-  ClawPanel(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-    CronPanelHeading(title = nativeString("Admin access required"), icon = Icons.Default.Lock)
-    Text(
-      text =
-        nativeString(
-          "Cron changes require operator.admin. Setup codes intentionally do not grant it. Reconnect with the gateway's shared token or password to request admin access. If this device still lacks it, approve the pending scope upgrade from an existing admin client.",
-        ),
-      style = ClawTheme.type.body,
-      color = ClawTheme.colors.textMuted,
-    )
-  }
-}
-
-@Composable
-private fun CronActionPanel(
-  job: GatewayCronJobDetail,
-  enabled: Boolean,
-  busy: Boolean,
-  runPending: Boolean,
-  onRun: () -> Unit,
-  onToggleEnabled: () -> Unit,
-  onDelete: () -> Unit,
-) {
-  ClawPanel(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-    Row(
-      modifier = Modifier.fillMaxWidth(),
-      horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-      ClawPrimaryButton(
-        // Localization: the pending branch is a disabled execution status, not a command.
-        text =
-          when {
-            busy -> nativeString("Working")
-            runPending -> nativeString("Run Pending")
-            else -> nativeString("Run Now")
-          },
-        onClick = onRun,
-        modifier = Modifier.weight(1f),
-        enabled = enabled && !runPending,
-        icon = Icons.Default.PlayArrow,
-      )
-      ClawSecondaryButton(
-        text = if (job.enabled) nativeString("Disable") else nativeString("Enable"),
-        onClick = onToggleEnabled,
-        modifier = Modifier.weight(1f),
-        enabled = enabled,
-        icon = if (job.enabled) Icons.Default.Pause else Icons.Default.PlayArrow,
-      )
+  WorkPage(title = nativeString("Edit automation"), onNavigate = onBack) {
+    item {
+      Column(Modifier.padding(horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (draft.hasIncomingConflict) {
+          SettingsMessagePanel(
+            text = nativeString("This automation changed while you were editing. Revert to the latest gateway version before saving."),
+            color = ClawTheme.colors.warning,
+          )
+        }
+        CronEditorPanel(
+          job = job,
+          draft = draft,
+          onDraftChange = onDraftChange,
+          enabled = enabled && !busy && !draft.savePending && !draft.saveSucceeded,
+          canRevert = !busy && !draft.savePending && !draft.saveSucceeded,
+          busy = busy,
+          onSave = onSave,
+        )
+        ClawTextButton(
+          text = nativeString("Delete automation"),
+          onClick = { confirmDelete = true },
+          enabled = enabled && !busy && !draft.requiresResolution,
+          icon = ImageVector.vectorResource(R.drawable.ic_symbol_delete),
+          color = ClawTheme.colors.danger,
+        )
+      }
     }
-    ClawSecondaryButton(
-      text = nativeString("Delete Automation"),
-      onClick = onDelete,
-      modifier = Modifier.fillMaxWidth(),
-      enabled = enabled,
-      icon = Icons.Default.Delete,
-    )
   }
 }
 
@@ -537,52 +432,6 @@ private fun CronPayloadEditor(
 }
 
 @Composable
-private fun CronRunHistoryPanel(
-  jobId: String,
-  state: GatewayCronRunHistoryState,
-  onRefresh: () -> Unit,
-) {
-  val loading = (state as? GatewayCronRunHistoryState.Loading)?.id == jobId
-  val runs = (state as? GatewayCronRunHistoryState.Loaded)?.takeIf { it.id == jobId }?.runs.orEmpty()
-  val error = (state as? GatewayCronRunHistoryState.Error)?.takeIf { it.id == jobId }?.message
-  CronPanelHeading(
-    title = nativeString("Recent Runs"),
-    icon = Icons.Default.History,
-    modifier = Modifier.fillMaxWidth(),
-  ) {
-    ClawSecondaryButton(
-      text = if (loading) nativeString("Loading") else nativeString("Reload"),
-      onClick = onRefresh,
-      enabled = !loading,
-      icon = Icons.Default.Refresh,
-    )
-  }
-  when {
-    error != null -> {
-      SettingsMessagePanel(text = error, color = ClawTheme.colors.warning)
-    }
-
-    runs.isEmpty() -> {
-      SettingsMessagePanel(text = if (loading) nativeString("Loading recent runs…") else nativeString("No recent runs yet."))
-    }
-
-    else -> {
-      ClawListPanel(items = runs) { run ->
-        ClawListItem(
-          title = formatCronTimestamp(run.ts),
-          subtitle = cronRunSubtitle(run),
-          leading = { ClawIconBadge(icon = Icons.Default.Schedule) },
-          trailing = {
-            val (text, status) = cronRunStatus(run.status)
-            ClawStatusPill(text = text, status = status)
-          },
-        )
-      }
-    }
-  }
-}
-
-@Composable
 private fun CronPanelHeading(
   title: String,
   icon: ImageVector,
@@ -634,14 +483,6 @@ internal fun cronWakeModeOptions(): List<CronWakeModeOption> =
 
 internal fun cronWakeModeLabel(code: String): String = cronWakeModeOptions().firstOrNull { it.code == code }?.label ?: code
 
-internal fun cronRunSubtitle(run: GatewayCronRunSummary): String =
-  listOfNotNull(
-    run.durationMs?.let { durationMs -> nativeString("\${durationMs}ms", durationMs) },
-    run.deliveryStatus?.let(::cronDeliveryStatusLabel),
-    run.model,
-    run.error ?: run.summary,
-  ).joinToString(" · ").ifBlank { nativeString("No details") }
-
 internal fun cronDeliveryStatusLabel(status: String): String =
   when (status.lowercase()) {
     "delivered" -> nativeString("Delivered")
@@ -649,12 +490,4 @@ internal fun cronDeliveryStatusLabel(status: String): String =
     "unknown" -> nativeString("Unknown")
     "not-requested" -> nativeString("Not requested")
     else -> status
-  }
-
-private fun cronRunStatus(status: String?): Pair<String, ClawStatus> =
-  when (status?.lowercase()) {
-    "ok" -> "OK" to ClawStatus.Success
-    "error" -> nativeString("Issue") to ClawStatus.Danger
-    "skipped" -> nativeString("Skipped") to ClawStatus.Warning
-    else -> nativeString("Unknown") to ClawStatus.Neutral
   }
