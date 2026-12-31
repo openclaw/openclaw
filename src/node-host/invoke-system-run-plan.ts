@@ -323,16 +323,26 @@ export async function resolveSystemRunFiles(params: {
       !plan.ok && Array.isArray(plan.inspection)
         ? plan.inspection
         : candidates.map((candidate) => candidate.sourceSegment);
-    const trusted = trustedCwdSegmentCount(segments);
+    const startup = hasPosixShellStartupBeforeInlineCommand(shell);
+    const additional = plan.ok
+      ? plan.nestedSegments
+      : plan.reviewPlan?.ok
+        ? plan.reviewPlan.nestedSegments
+        : undefined;
     const nested = candidates[0]?.transport;
     if (nested?.kind === "shell-wrapper") {
       launches.push({
         execution: await resolveExternalLauncher(nested.wrapperArgv, payload),
         argvIndex: null,
+        changedDirectory: startup,
         dynamicArguments: !hasLiteralShellWords(nested.wrapperSegment),
       });
     }
-    for (const [index, segment] of segments.entries()) {
+    const all = additional ? [...segments, ...additional] : segments;
+    const nestedStartup =
+      additional && all.some((segment) => hasPosixShellStartupBeforeInlineCommand(segment.argv));
+    const trustedCount = startup ? 0 : trustedCwdSegmentCount(nestedStartup ? segments : all);
+    for (const [index, segment] of all.entries()) {
       const { resolution } = segment;
       const argv = resolution?.effectiveArgv ?? segment.argv;
       const inline = isPosixScriptShell(argv[0] ?? "") && resolveShellWrapperTransportArgv(argv);
@@ -341,7 +351,7 @@ export async function resolveSystemRunFiles(params: {
       }
       const context = {
         argvIndex: null,
-        changedDirectory: index >= trusted,
+        changedDirectory: index >= trustedCount,
         dynamicArguments: !hasLiteralShellWords(segment),
       };
       const { launchers } = await resolveExternalLaunchers({
@@ -364,8 +374,7 @@ export async function resolveSystemRunFiles(params: {
     if (
       !resolvedPath ||
       !resolvedRealPath ||
-      (index === null &&
-        (launch.changedDirectory || hasPosixShellStartupBeforeInlineCommand(shell)) &&
+      (launch.changedDirectory &&
         !hasStableExecutableLookup(rawExecutable, execution, params.env)) ||
       (await isAmbiguousShellScriptPath(rawExecutable, params.cwd))
     ) {

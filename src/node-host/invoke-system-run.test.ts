@@ -1177,11 +1177,20 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         argPattern: commandResolution.buildCwdBoundHashedArgPattern(["env", print, "ok"], cwd),
       };
       vi.stubEnv("PATH", [bin, "/usr/bin", "/bin"].join(path.delimiter));
-      const invoke = (payload: string, allowlist: execApprovals.ExecAllowlistEntry[]) => {
+      const invoke = (
+        payload: string,
+        allowlist: execApprovals.ExecAllowlistEntry[],
+        flag = "-c",
+      ) => {
         approvalsStore.saveExecApprovals(
           policy("allowlist", "off", "deny", { main: { allowlist } }),
         );
-        return runLocal({ command: ["/bin/sh", "-c", payload], cwd, security: "allowlist" });
+        return runLocal({
+          command: ["/bin/sh", flag, payload],
+          ...(flag === "-lc" ? { rawCommand: payload } : {}),
+          cwd,
+          security: "allowlist",
+        });
       };
       for (const payload of ["env /usr/bin/printf ok", "true && env /usr/bin/printf ok"]) {
         const denied = await invoke(payload, [child]);
@@ -1197,6 +1206,11 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         (await invoke("env /usr/bin/printf other", [child, grant])).runCommand,
       ).not.toHaveBeenCalled();
       const afterChange = "cd . && env /usr/bin/printf ok";
+      const login = "env /usr/bin/printf ok";
+      expect((await invoke(login, [child, grant], "-lc")).runCommand).not.toHaveBeenCalled();
+      expect(
+        (await invoke(login, [child, { pattern: prefix }], "-lc")).runCommand,
+      ).toHaveBeenCalledOnce();
       const rules = [child, { pattern: "cd" }];
       expect((await invoke(afterChange, [...rules, grant])).runCommand).not.toHaveBeenCalled();
       expect(
@@ -1225,13 +1239,15 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     },
   );
 
-  it.skipIf(process.platform === "win32")(
-    "keeps the selected launcher through review of a runtime argument",
-    async () => {
+  it
+    .skipIf(process.platform === "win32")
+    .each(['env /usr/bin/printf "$HOME"', "/bin/sh -c 'env /usr/bin/printf OK'"])(
+    "keeps the selected launcher through review of %s",
+    async (payload) => {
       const cwd = fixtureDir("runtime-arg-");
       const bin = fixtureDir("runtime-bin-");
       vi.stubEnv("PATH", [bin, "/usr/bin", "/bin"].join(path.delimiter));
-      const command = ["/bin/sh", "-c", 'env /usr/bin/printf "$HOME"'];
+      const command = ["/bin/sh", "-c", payload];
       const prepared = await prepareCwd(command, cwd);
       requireApprovalPlan(prepared);
       const review = { preparedPlan: prepared.plan, approvalDecision: "allow-once" as const };

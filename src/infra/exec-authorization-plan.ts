@@ -80,6 +80,7 @@ export type ExecAuthorizationPlan =
       dialect: ExecAuthorizationDialect;
       originalCommand: string;
       groups: ExecAuthorizationGroup[];
+      nestedSegments?: ExecCommandSegment[];
       operators: CommandOperator[];
     }
   | {
@@ -875,6 +876,15 @@ async function planFromExplanation(params: {
     groups,
     operators: params.explanation.operators ?? [],
   };
+  if (nestedSteps.length) {
+    const projected = new Set(
+      groups.flatMap((group) => group.candidates.map((candidate) => candidate.sourceStep)),
+    );
+    const nested = nestedSteps.filter(({ step }) => !projected.has(step));
+    if (nested.length) {
+      plan.nestedSegments = nested.map(({ segment }) => segment);
+    }
+  }
   if (bindOutput && !params.context.localFileBinding) {
     return unanalyzablePlan({
       dialect: plan.dialect,

@@ -215,11 +215,17 @@ async function buildSystemRunAllowAlwaysCoverage(params: {
       if (!authorizationPlan.ok) {
         return { complete: false, patterns: [] };
       }
-      const candidates = authorizationPlan.groups.flatMap((group) => group.candidates);
-      segments = candidates
-        .filter((candidate) => candidate.allowAlways)
-        .map((candidate) => candidate.sourceSegment);
-      complete = segments.length === candidates.length;
+    const candidates = authorizationPlan.groups.flatMap((group) => group.candidates);
+    if (
+      preferMacAppExecHost &&
+      candidates.some((candidate) => candidate.sourceSegment.resolution?.wrapperChain?.length)
+    ) {
+      return { complete: false, patterns: [] };
+    }
+    segments = candidates
+      .filter((candidate) => candidate.allowAlways)
+      .map((candidate) => candidate.sourceSegment);
+    complete = segments.length === candidates.length;
     }
   } else {
     const analysis = await analyzeArgvCommand({ argv: params.argv, cwd, env: params.env });
@@ -716,7 +722,7 @@ export async function handleInvoke(
           : { complete: false, patterns: [] };
         const { shellPayload } = prepared;
         const launcher =
-          prepared.receivers?.length && shellPayload && security === "allowlist"
+          prepared.receivers?.length && shellPayload
             ? await prepareLauncherAccess(
                 { argv: plan.argv, cwd: plan.cwd ?? undefined, env: prepared.env, shellPayload },
                 prepared.receivers,
@@ -747,7 +753,8 @@ export async function handleInvoke(
             launcher === undefined
               ? coverage
               : {
-                  complete: coverage.complete && launcher?.reusable === true,
+                  complete:
+                    !preferMacAppExecHost && coverage.complete && launcher?.reusable === true,
                   patterns: [...coverage.patterns, ...(launcher?.patterns ?? [])],
                 },
         });

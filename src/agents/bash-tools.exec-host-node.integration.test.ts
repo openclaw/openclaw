@@ -86,7 +86,7 @@ let afterPrepare: (payload: {
   appSupportsCwdArgvV2?: boolean;
 }) => Promise<void>;
 let request: ExecuteNodeHostCommandParams & { workdir: string };
-let resolveDecision: (result: { decision: string }) => void;
+let resolveDecision: (result: { decision: string | null }) => void;
 let decisionEntered: Deferred;
 beforeEach(async ({ onTestFinished }) => {
   vi.stubEnv("BASH_ENV", undefined);
@@ -124,7 +124,7 @@ beforeEach(async ({ onTestFinished }) => {
     warnings: [],
     turnSourceChannel: "webchat",
   };
-  const decision = new Promise<{ decision: string }>((resolve) => {
+  const decision = new Promise<{ decision: string | null }>((resolve) => {
     resolveDecision = resolve;
   });
   decisionEntered = createDeferred();
@@ -1214,26 +1214,75 @@ it("keeps ordinary node timeouts when background is requested", async () => {
   expect(run?.[2].timeoutMs).toBe(1_805_000);
 });
 
+async function privateEnvCommand() {
+  const bin = await fs.mkdtemp(path.join(request.workdir, "bin-"));
+  const launcher = path.join(bin, "env");
+  await fs.writeFile(launcher, '#!/bin/sh\nexec /usr/bin/env "$@"\n', { mode: 0o700 });
+  vi.stubEnv("PATH", [bin, "/usr/bin", "/bin"].join(path.delimiter));
+  return { command: "env /usr/bin/printf active", child: { pattern: printfRealPath }, launcher };
+}
+
+it.skipIf(process.platform === "win32")(
+  "checks the launcher before dispatching a Gateway allowlist timeout fallback",
+  async () => {
+    const { command, child } = await privateEnvCommand();
+    saveRules([child], { security: "full", ask: "off", askFallback: "allowlist" });
+    resolveDecision({ decision: null });
+    await expect(execute({ command, ask: "always" })).rejects.toThrow("approval-timeout");
+    expect(invokeCount).toBe(0);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "offers only one-time approval for a launcher the delegated host cannot save",
+  async () => {
+    const { command } = await privateEnvCommand();
+    nodeHost.app = true;
+    onTestCleanup(() => {
+      nodeHost.app = false;
+    });
+    saveRules([]);
+    using capability = vi.spyOn(jsonlSocket, "requestJsonlSocket").mockResolvedValue(true);
+    using companion = vi.spyOn(execHost, "requestExecHostViaSocket").mockResolvedValue({
+      ok: true,
+      payload: { exitCode: 0, success: true, timedOut: false, stdout: "active", stderr: "" },
+    });
+    resolveDecision({ decision: "allow-once" });
+    await executeWithApproval({ command });
+    expect(capability).toHaveBeenCalledOnce();
+    const approval = rpc.mock.calls.find(([method]) => method === "exec.approval.request")?.[2];
+    expect(approval?.unavailableDecisions).toEqual(["allow-always"]);
+    expect(companion.mock.calls[0]?.[0].request.approvalDecision).toBe("allow-once");
+  },
+);
+
 it.skipIf(process.platform === "win32")(
   "applies the caller's allowlist to the node launcher and saves the reviewed invocation",
   async () => {
-    const bin = await fs.mkdtemp(path.join(request.workdir, "bin-"));
-    const launcher = path.join(bin, "env");
-    await fs.writeFile(launcher, '#!/bin/sh\nexec /usr/bin/env "$@"\n', { mode: 0o700 });
-    vi.stubEnv("PATH", [bin, "/usr/bin", "/bin"].join(path.delimiter));
-    const command = "env /usr/bin/printf active";
-    const child = { pattern: printfRealPath };
+    const { command, child, launcher } = await privateEnvCommand();
     const full = { security: "full", ask: "off" } as const;
     saveRules([child], full);
     await expect(execute({ command, security: "allowlist" })).rejects.toThrow("allowlist miss");
     expect(invokeCount).toBe(0);
-    saveRules([child, { pattern: launcher }], full);
-    afterPrepare = async () => saveRules([child], full);
-    const withdrawn = await execute({ command, security: "allowlist" });
-    expect(withdrawn.details).toMatchObject({
-      status: "failed",
-      aggregated: expect.stringContaining("approval state"),
-    });
+    const rules = [child, { pattern: launcher }];
+    for (const entry of [undefined, ...rules]) {
+      const save = (allowlist: ExecAllowlistEntry[]) =>
+        saveExecApprovals({
+          version: 1,
+          defaults: full,
+          agents: {
+            main: { allowlist },
+            "*": { allowlist: entry ? [{ ...entry, source: "allow-always" }] : [] },
+          },
+        });
+      save(rules);
+      afterPrepare = async () => save(rules.filter((rule) => rule !== (entry ?? rules[1])));
+      const withdrawn = await execute({ command, security: "allowlist" });
+      expect(withdrawn.details).toMatchObject({
+        status: "failed",
+        aggregated: expect.stringContaining("approval state"),
+      });
+    }
     afterPrepare = async () => {};
     saveRules([child]);
     resolveDecision({ decision: "allow-always" });

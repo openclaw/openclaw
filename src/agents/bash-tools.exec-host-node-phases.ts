@@ -1000,7 +1000,10 @@ export async function analyzeNodeApprovalRequirement(params: {
     unboundExecutableLookup: inspection.some((segment) => segment.shellBinding === "changed-path"),
     autoReviewEligibility,
     allowAlwaysPersistence:
-      oneShotLauncher || (launcherSatisfied !== undefined && !coverage?.complete)
+      oneShotLauncher ||
+      (launcherSatisfied !== undefined || params.prepared.execHost === "app") &&
+      !params.prepared.unverifiedCompanion &&
+      !params.prepared.allowAlwaysCoverage?.complete
         ? { kind: "one-shot", reasons: ["no-reusable-pattern"] }
         : await resolveAllowAlwaysPersistenceDecision({
             agentId: params.prepared.agentId,
