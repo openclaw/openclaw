@@ -140,9 +140,7 @@ async function fixture(
   }) => Promise<void>,
 ) {
   await withTempHome(async (home) => {
-    if (process.platform === "win32") {
-      mockProcessPlatform("linux");
-    }
+    mockProcessPlatform("linux");
     using _ = vi
       .spyOn(await import("../gateway/desktop/computer-target.js"), "desktopSetupSupported")
       .mockResolvedValue(true);

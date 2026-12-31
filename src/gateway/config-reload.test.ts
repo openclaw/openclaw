@@ -1936,6 +1936,10 @@ describe("startGatewayConfigReloader", () => {
       (await service.status({ probe: false, includeDesktop: true })).desktop;
     using stored = vi.spyOn(consent, "hasStoredComputerConsent").mockResolvedValue(false);
     using capture = vi.spyOn(consent, "captureComputerConsent").mockResolvedValue(async () => true);
+    const platform =
+      process.platform === "darwin"
+        ? vi.spyOn(process, "platform", "get").mockReturnValue("linux")
+        : undefined;
     try {
       await withEnvAsync({ OPENCLAW_CONFIG_PATH: desktopConfigPath }, async () => {
         for (const [computer, hash] of [
@@ -1986,6 +1990,7 @@ describe("startGatewayConfigReloader", () => {
         expectCalls(0, harness.onHotReload, harness.onRestart);
       });
     } finally {
+      platform?.mockRestore();
       await service.close();
     }
   });
