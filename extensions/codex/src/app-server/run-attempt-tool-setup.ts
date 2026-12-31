@@ -294,6 +294,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
       acquireClient: () =>
         connection.attemptClientFactory({
           ...runtime.clientOptions,
+          requireConfirmedStartupCleanup: Boolean(handoff),
           startOptions: connection.appServer.start,
           agentId: sessionAgentId,
           assertCurrent: () => {

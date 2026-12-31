@@ -113,6 +113,7 @@ type CodexAppServerClientStartupOptions = Omit<
     | "timeoutMs"
     | "abandonSignal"
     | "onStartedClient"
+    | "requireConfirmedStartupCleanup"
     | "assertCurrent"
     | "assertCurrentAsync"
   > & {
@@ -189,6 +190,7 @@ export type CodexAppServerClientOptions = {
   agentDir?: string;
   config?: Parameters<typeof resolveCodexAppServerAuthProfileIdForAgent>[0]["config"];
   onStartedClient?: (client: CodexAppServerClient) => void;
+  requireConfirmedStartupCleanup?: boolean;
   abandonSignal?: AbortSignal;
   /** Caller authority for startup of an isolated, caller-owned client. */
   assertCurrent?: () => void;
@@ -649,6 +651,7 @@ export async function createIsolatedCodexAppServerClient(
       abandonSignal,
       assertCurrent: options?.assertCurrent,
       assertCurrentAsync: options?.assertCurrentAsync,
+      requireConfirmedStartupCleanup: options?.requireConfirmedStartupCleanup,
       onStartedClient: (client) => {
         trackIsolatedCodexAppServerClient(client);
         options?.onStartedClient?.(client);
@@ -669,6 +672,12 @@ async function startInitializedCodexAppServerClientOnce(
   params: CodexAppServerClientStartupOptions,
 ): Promise<CodexAppServerClient> {
   const acquireStartedAt = performance.now();
+  const closeFailedClient = async (client: CodexAppServerClient) => {
+    const result = await client.closeAndWait();
+    if (params.requireConfirmedStartupCleanup && result.cleanup === "uncertain") {
+      throw new Error("Codex isolated client cleanup could not be confirmed");
+    }
+  };
   const timeoutMs = params.timeoutMs ?? 0;
   const abandonSignal = params.abandonSignal ?? params.lifetime.controller.signal;
   const waitForStartup = <T>(
@@ -803,12 +812,9 @@ async function startInitializedCodexAppServerClientOnce(
       if (starting) {
         await ownCodexStartup(
           params.lifetime,
-          starting.then(
-            (lateClient) => lateClient.closeAndWait(),
-            (startupError: unknown) => {
-              error = startupError;
-            },
-          ),
+          starting.then(closeFailedClient, (startupError: unknown) => {
+            error = startupError;
+          }),
         );
       }
       if (yieldInstalledCodex(index, startOptions.command, error)) {
@@ -961,7 +967,7 @@ async function startInitializedCodexAppServerClientOnce(
       return client;
     } finally {
       if (!ready) {
-        await ownCodexStartup(params.lifetime, client.closeAndWait());
+        await ownCodexStartup(params.lifetime, closeFailedClient(client));
       }
     }
   }

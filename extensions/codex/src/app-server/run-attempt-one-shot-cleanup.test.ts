@@ -189,83 +189,96 @@ describe("Codex one-shot cleanup receipts", () => {
     ).toHaveLength(2);
   });
 
-  it.each(["ready", "setup failure", "timeout", "disconnect", "uncertain shutdown", "denied"])(
-    "owns a cold vision CLI client through startup: %s",
-    async (scenario) => {
-      const params = createParams(
-        path.join(tempDir, "cold.jsonl"),
-        path.join(tempDir, "workspace"),
+  it.each([
+    "ready",
+    "setup failure",
+    "timeout",
+    "disconnect",
+    "uncertain shutdown",
+    "denied",
+    "initialize timeout",
+    "initialize timeout with uncertain shutdown",
+  ])("owns a cold vision CLI client through startup: %s", async (scenario) => {
+    const params = createParams(path.join(tempDir, "cold.jsonl"), path.join(tempDir, "workspace"));
+    params.oneShotCliRun = true;
+    params.cleanupBundleMcpOnRunEnd = true;
+    params.disableTools = false;
+    params.model = createCodexTestModel("codex", ["text", "image"]);
+    params.runtimePlan = createCodexRuntimePlanFixture();
+    setCodexTestModelSupportsTools(params, true);
+    const unconfirmed =
+      scenario === "uncertain shutdown" ||
+      scenario === "initialize timeout with uncertain shutdown";
+    const disconnected = unconfirmed
+      ? respondingHarness().client
+      : scenario === "disconnect" || scenario === "initialize timeout"
+        ? localCatalogClient()
+        : undefined;
+    if (disconnected && scenario.startsWith("initialize timeout")) {
+      vi.spyOn(disconnected, "initialize").mockRejectedValueOnce(
+        new CodexAppServerStartupError("timed_out"),
       );
-      params.oneShotCliRun = true;
-      params.cleanupBundleMcpOnRunEnd = true;
-      params.disableTools = false;
-      params.model = createCodexTestModel("codex", ["text", "image"]);
-      params.runtimePlan = createCodexRuntimePlanFixture();
-      setCodexTestModelSupportsTools(params, true);
-      const disconnected =
-        scenario === "disconnect"
-          ? localCatalogClient()
-          : scenario === "uncertain shutdown"
-            ? respondingHarness().client
-            : undefined;
-      setCodexTestToolFactory(params, () => {
-        disconnected?.close();
-        if (scenario === "setup failure") {
-          throw new Error("tool setup failed");
-        }
-        return [createRuntimeDynamicTool("message")];
-      });
-      setRuntimeConfigSnapshot({});
-      await writeExistingBinding(params.sessionFile, params.workspaceDir, {
-        rolloutPath: path.join(tempDir, "sessions", "existing.jsonl"),
-        dynamicToolsFingerprint: codexDynamicToolsFingerprint([]),
-      });
-      const harness = respondingHarness({
-        ...responses(),
-        "configRequirements/read": { requirements: null },
-        "thread/backgroundTerminals/list": { data: [], nextCursor: null },
-      });
-      const start = vi.spyOn(CodexAppServerClient, "start");
-      if (disconnected) {
-        start.mockResolvedValueOnce(disconnected);
-      } else if (scenario === "timeout") {
-        start.mockRejectedValueOnce(new CodexAppServerStartupError("timed_out"));
-      } else if (scenario === "denied") {
-        start.mockRejectedValueOnce(new Error("catalog access denied"));
+    }
+    setCodexTestToolFactory(params, () => {
+      disconnected?.close();
+      if (scenario === "setup failure") {
+        throw new Error("tool setup failed");
       }
-      start
-        .mockResolvedValueOnce(harness.client)
-        .mockRejectedValue(new Error("unexpected extra client"));
-      const run = runCodexAppServerAttempt(params, {
-        bindingStore: testCodexAppServerBindingStore,
-      });
-      try {
-        if (scenario === "uncertain shutdown") {
-          await expect(run).rejects.toThrow("Codex isolated client cleanup could not be confirmed");
-          expect(start).toHaveBeenCalledOnce();
-          return;
-        }
-        if (scenario === "denied") {
-          await expect(run).rejects.toThrow("catalog access denied");
-          expect(start).toHaveBeenCalledOnce();
-          return;
-        }
-        if (scenario === "setup failure") {
-          await expect(run).rejects.toThrow("tool setup failed");
-        } else {
-          await run.waitForTurnAccepted();
-          completeTurn(harness);
-          expectSuccessfulRun(await run);
-        }
-        expect(start).toHaveBeenCalledTimes(scenario === "timeout" || disconnected ? 2 : 1);
-        expect(harness.client.getCloseError()).toBeDefined();
-      } finally {
-        await disconnected?.closeAndWait();
-        harness.client.close();
-        await run.catch(() => undefined);
+      return [createRuntimeDynamicTool("message")];
+    });
+    setRuntimeConfigSnapshot({});
+    await writeExistingBinding(params.sessionFile, params.workspaceDir, {
+      rolloutPath: path.join(tempDir, "sessions", "existing.jsonl"),
+      dynamicToolsFingerprint: codexDynamicToolsFingerprint([]),
+    });
+    const harness = respondingHarness({
+      ...responses(),
+      "configRequirements/read": { requirements: null },
+      "thread/backgroundTerminals/list": { data: [], nextCursor: null },
+    });
+    const start = vi.spyOn(CodexAppServerClient, "start");
+    if (disconnected) {
+      start.mockResolvedValueOnce(disconnected);
+      if (unconfirmed) {
+        start.mockRejectedValueOnce(new Error("unexpected replacement after uncertain shutdown"));
       }
-    },
-  );
+    } else if (scenario === "timeout") {
+      start.mockRejectedValueOnce(new CodexAppServerStartupError("timed_out"));
+    } else if (scenario === "denied") {
+      start.mockRejectedValueOnce(new Error("catalog access denied"));
+    }
+    start
+      .mockResolvedValueOnce(harness.client)
+      .mockRejectedValue(new Error("unexpected extra client"));
+    const run = runCodexAppServerAttempt(params, {
+      bindingStore: testCodexAppServerBindingStore,
+    });
+    try {
+      if (unconfirmed) {
+        await expect(run).rejects.toThrow("Codex isolated client cleanup could not be confirmed");
+        expect(start).toHaveBeenCalledOnce();
+        return;
+      }
+      if (scenario === "denied") {
+        await expect(run).rejects.toThrow("catalog access denied");
+        expect(start).toHaveBeenCalledOnce();
+        return;
+      }
+      if (scenario === "setup failure") {
+        await expect(run).rejects.toThrow("tool setup failed");
+      } else {
+        await run.waitForTurnAccepted();
+        completeTurn(harness);
+        expectSuccessfulRun(await run);
+      }
+      expect(start).toHaveBeenCalledTimes(scenario === "timeout" || disconnected ? 2 : 1);
+      expect(harness.client.getCloseError()).toBeDefined();
+    } finally {
+      await disconnected?.closeAndWait();
+      harness.client.close();
+      await run.catch(() => undefined);
+    }
+  });
 
   it("uses host-owned tools for strict one-shot Codex runs", async () => {
     const harness = respondingHarness({
