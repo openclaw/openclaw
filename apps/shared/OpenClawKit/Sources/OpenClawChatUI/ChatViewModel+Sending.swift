@@ -132,12 +132,15 @@ extension OpenClawChatViewModel {
         guard let draft = captureSendDraft(queueMode: queueMode, onLocalAcceptance: onLocalAcceptance) else {
             return nil
         }
+        self.acceptedMessageActions[draft.sendID] = self.acceptedMessageObserver?()
         isSubmittingDraft = true
         isSendingAttachmentDraft = !draft.attachments.isEmpty || !draft.preparationIDs.isEmpty
         self.statusStrip.didSend()
         self.showOptimisticSend(draft)
         let task = Task {
-            guard case let .accepted(response, attempt) = await self.performSend(draft) else { return }
+            let outcome = await self.performSend(draft)
+            if case .finished(false) = outcome { self.acceptedMessageActions[draft.sendID] = nil }
+            guard case let .accepted(response, attempt) = outcome else { return }
             await self.settleAcceptedLiveSend(response, attempt: attempt)
         }
         self.composerDraftSync.send = task
@@ -967,7 +970,14 @@ extension OpenClawChatViewModel {
                 idempotencyKey: attempt.runId,
                 attachments: attempt.encodedAttachments)
             let accepted = response.status != "error" && response.status != "timeout"
-            if accepted { self.finishAcceptedComposerSend(attempt.draft) }
+            if accepted {
+                self.notifyAcceptedMessage(
+                    inputRunID: attempt.runId,
+                    runID: response.runId,
+                    sessionKey: sessionKey,
+                    agentID: attempt.draft.session.deliveryAgentID)
+                self.finishAcceptedComposerSend(attempt.draft)
+            }
             guard isCurrentSession(attempt.draft.session) else { return .finished(accepted) }
             if accepted { haptics.perform(.messageSent) }
             return self.adoptLiveSendResponse(response, attempt: attempt)
@@ -980,6 +990,14 @@ extension OpenClawChatViewModel {
                 preparedDelivery: preparedDelivery)
             return .finished(false)
         }
+    }
+
+    func notifyAcceptedMessage(inputRunID: String, runID: String, sessionKey: String, agentID: String?) {
+        self.acceptedMessageActions.removeValue(forKey: inputRunID)?(OpenClawChatAcceptedMessage(
+            inputRunID: inputRunID,
+            runID: runID,
+            sessionKey: sessionKey,
+            agentID: agentID))
     }
 
     /// False when the run already ended, so there is no reply left to follow.

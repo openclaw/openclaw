@@ -441,7 +441,7 @@ struct ChatComposerPrimaryButton: View {
 /// Press feedback like the app's interactive glass buttons: the disc swells under the finger.
 /// It animates in only and snaps back on release, so it never blends into the role cross-fade
 /// that the same release starts. Reduce Motion dims instead of scaling.
-private struct ChatComposerPrimaryButtonStyle: ButtonStyle {
+struct ChatComposerPrimaryButtonStyle: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {

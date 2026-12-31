@@ -227,6 +227,7 @@ struct OpenClawChatComposer: View {
             ChatComposerAddSheet(
                 viewModel: self.viewModel,
                 isAttachmentInputEnabled: self.isAttachmentInputEnabled,
+                offersCamera: !self.isTalkLive,
                 onCloseButton: { self.closeAddSheet(self.addSheetReturnsFocus ? .focusDraft : nil) },
                 onAttachPhotos: { assets in
                     guard self.isAttachmentInputEnabled, !assets.isEmpty else { return }
@@ -430,6 +431,9 @@ struct OpenClawChatComposer: View {
     private var composerContent: some View {
         VStack(alignment: .leading, spacing: 4) {
             if self.composerChrome == .clean {
+                #if os(iOS)
+                self.talkCallBar
+                #endif
                 self.cleanComposerCard
             } else {
                 if self.style == .standard, self.presentedVoiceNote == nil {
@@ -450,6 +454,9 @@ struct OpenClawChatComposer: View {
                 }
             }
         }
+        #if os(iOS)
+        .modifier(self.talkTransition)
+        #endif
     }
 
     @ViewBuilder
@@ -759,7 +766,7 @@ struct OpenClawChatComposer: View {
     }
     #endif
 
-    /// The draft and everything attached to it; on iPhone Talk holds it (ChatTalkComposerRow.swift).
+    /// The draft and everything attached to it.
     var cleanComposerDraft: some View {
         VStack(alignment: .leading, spacing: 8) {
             #if os(iOS)

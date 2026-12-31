@@ -1,3 +1,4 @@
+import OpenClawKit
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
@@ -85,32 +86,44 @@ extension OpenClawChatTalkControl {
 }
 
 #if os(iOS)
-/// The composer card while Talk is on: it takes the place of the draft's row, in the same height.
-/// The call controls lead and stay in place when Stop appears on the trailing side.
 @MainActor
-struct ChatTalkComposerRow<Trailing: View>: View {
+struct ChatTalkCallBar: View {
     let control: OpenClawChatTalkControl
     let sessionKey: String
-    let controlHeight: CGFloat
-    @ViewBuilder let trailing: () -> Trailing
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
+    @ScaledMetric(relativeTo: .body) private var markDiameter: CGFloat = 36
+    private static let touchSize = CleanChatComposerMetrics.controlTouchSize
 
     var body: some View {
         let presentation = ChatTalkPresentation(control: self.control)
-        HStack(spacing: 0) {
-            self.endButton(presentation)
-            // Mute does nothing while an issue keeps the microphone closed; the issue's action takes the room.
-            if presentation.mark != .issue, let toggleMicrophone = self.control.toggleMicrophone {
-                self.muteButton(toggleMicrophone)
-            }
+        HStack(spacing: 10) {
             self.callState(presentation)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            self.trailing()
+            if presentation.offersSettings, let openSettings = self.control.openSettings {
+                Button(action: openSettings) {
+                    Text("Settings")
+                        .font(OpenClawChatTypography.body)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(.primary)
+                        .frame(minHeight: CleanChatComposerMetrics.controlTouchSize)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text("Open Settings"))
+                .accessibilityIdentifier("chat-talk-open-settings")
+            }
+            HStack(spacing: 6) {
+                if presentation.mark != .issue, let toggleMicrophone = self.control.toggleMicrophone {
+                    self.muteButton(toggleMicrophone)
+                }
+                self.endButton(presentation)
+            }
         }
-        .frame(minHeight: self.controlHeight)
-        .padding(CleanChatComposerMetrics.collapsedControlInset)
+        .padding(.leading, 6)
+        .padding(.trailing, 2)
+        .padding(.vertical, 2)
+        .modifier(ChatTalkCallBarSurface())
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-talk-row")
         .onChange(of: presentation.status) { _, status in
@@ -128,13 +141,20 @@ struct ChatTalkComposerRow<Trailing: View>: View {
         return Button {
             self.control.toggle(self.sessionKey)
         } label: {
-            Image(systemName: "phone.down")
+            Image(systemName: "phone.down.fill")
                 .font(OpenClawChatTypography.composerGlyph)
-                .foregroundStyle(OpenClawChatTheme.danger)
-                .frame(width: self.controlHeight, height: self.controlHeight)
+                .foregroundStyle(.white)
+                .frame(width: self.markDiameter, height: self.markDiameter)
+                .background(CleanChatComposerMetrics.sendFill, in: Circle())
+                .overlay {
+                    Circle().strokeBorder(
+                        Color.white.opacity(CleanChatComposerMetrics.sendBorderOpacity(enabled: true)),
+                        lineWidth: 1)
+                }
+                .frame(width: Self.touchSize, height: Self.touchSize)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ChatComposerPrimaryButtonStyle())
         .accessibilityLabel(Text(self.control.endAccessibilityLabel ?? accessibility.label))
         .accessibilityValue(Text(accessibility.value))
         .accessibilityIdentifier("chat-end-talk")
@@ -148,9 +168,11 @@ struct ChatTalkComposerRow<Trailing: View>: View {
         return Button(action: toggle) {
             ChatComposerMicSymbol.image(muted: muted)
                 .font(OpenClawChatTypography.composerMicGlyph)
-                .foregroundStyle(CleanChatComposerMetrics.footerInk)
+                .foregroundStyle(muted ? Color(uiColor: OpenClawIOSBrand.danger) : .primary)
                 .contentTransition(.symbolEffect(.replace))
-                .frame(width: self.controlHeight, height: self.controlHeight)
+                .frame(width: self.markDiameter, height: self.markDiameter)
+                .modifier(ChatTalkGlassDisc())
+                .frame(width: Self.touchSize, height: Self.touchSize)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -170,7 +192,7 @@ struct ChatTalkComposerRow<Trailing: View>: View {
                         .font(OpenClawChatTypography.caption)
                         .foregroundStyle(CleanChatComposerMetrics.footerInk)
                 }
-                .frame(maxWidth: .infinity, minHeight: self.controlHeight, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: Self.touchSize, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -179,13 +201,16 @@ struct ChatTalkComposerRow<Trailing: View>: View {
             .accessibilityIdentifier("chat-show-talk")
         } else {
             self.state(presentation)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
     private func state(_ presentation: ChatTalkPresentation) -> some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 10) {
             self.mark(presentation.mark)
-                .frame(width: 28, height: 20)
+                .frame(width: 22, height: 16)
+                .frame(width: self.markDiameter, height: self.markDiameter)
+                .background(Color.primary.opacity(0.08), in: Circle())
                 .accessibilityHidden(true)
             Text(presentation.text)
                 .font(OpenClawChatTypography.body)
@@ -194,19 +219,6 @@ struct ChatTalkComposerRow<Trailing: View>: View {
                 .truncationMode(presentation.showsHeardWords ? .head : .tail)
                 .accessibilityLabel(Text(presentation.status))
                 .accessibilityIdentifier("chat-talk-status")
-            if presentation.offersSettings, let openSettings = self.control.openSettings {
-                Button(action: openSettings) {
-                    Text("Settings")
-                        .font(OpenClawChatTypography.body)
-                        .fontWeight(.semibold)
-                        .foregroundStyle(.primary)
-                        .frame(minHeight: self.controlHeight)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Text("Open Settings"))
-                .accessibilityIdentifier("chat-talk-open-settings")
-            }
         }
     }
 
@@ -222,9 +234,9 @@ struct ChatTalkComposerRow<Trailing: View>: View {
                         level: self.control.resolvedLevel,
                         speechActive: !self.control.partialTranscript.isEmpty)
                     : .speaking(level: self.control.resolvedLevel),
-                palette: Self.neutralPalette)
+                palette: chatTalkNeutralPalette)
         case .muted:
-            TalkWaveformView(phase: .idle, palette: Self.neutralPalette)
+            TalkWaveformView(phase: .idle, palette: chatTalkNeutralPalette)
         case .thinking:
             ChatWorkingClawView(parked: true, tint: CleanChatComposerMetrics.footerInk)
                 .scaleEffect(0.8)
@@ -234,9 +246,25 @@ struct ChatTalkComposerRow<Trailing: View>: View {
                 .foregroundStyle(CleanChatComposerMetrics.footerInk)
         }
     }
+}
 
-    private static var neutralPalette: TalkWaveformPalette {
-        chatTalkNeutralPalette
+private struct ChatTalkCallBarSurface: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.glassEffect(.regular, in: .capsule)
+        } else {
+            content.background(.regularMaterial, in: Capsule())
+        }
+    }
+}
+
+private struct ChatTalkGlassDisc: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.glassEffect(.regular.interactive(), in: Circle())
+        } else {
+            content.background(.regularMaterial, in: Circle())
+        }
     }
 }
 
@@ -244,56 +272,50 @@ struct ChatTalkComposerRow<Trailing: View>: View {
 private let chatTalkNeutralPalette = TalkWaveformPalette(
     active: [.primary.opacity(0.7), .primary.opacity(0.45), .primary.opacity(0.25)],
     inactive: [.primary.opacity(0.3)])
-#endif
 
-#if os(iOS)
 extension OpenClawChatComposer {
-    /// While Talk is on, the card is the Talk surface: its row takes the draft's place in the same card.
-    /// The draft stays mounted out of sight, so its text, selection and attachments are there when Talk ends.
     var cleanComposerCardContent: some View {
         VStack(spacing: 0) {
-            self.cleanComposerDraft
-                .modifier(ChatTalkDraftHold(isHeld: self.isTalkLive))
-            if self.isTalkLive, let talkControl {
-                self.talkRow(talkControl)
+            if self.isTalkLive, self.talkControl?.messageReplyOutput == .chatOnly,
+               self.isFocused || self.hasComposerContent
+            {
+                self.talkChatOnlyNotice
             }
+            self.cleanComposerDraft
         }
         .fixedSize(horizontal: false, vertical: true)
-        .modifier(ChatTalkTransition(isTalkLive: self.isTalkLive, isFocused: self.$isFocused))
+    }
+
+    var talkTransition: ChatTalkTransition {
+        ChatTalkTransition(isTalkLive: self.isTalkLive, isFocused: self.$isFocused)
+    }
+
+    @ViewBuilder
+    var talkCallBar: some View {
+        if self.isTalkLive, let talkControl {
+            ChatTalkCallBar(control: talkControl, sessionKey: self.viewModel.sessionKey)
+                .padding(.bottom, 4)
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
+        }
+    }
+
+    private var talkChatOnlyNotice: some View {
+        Text("This voice connection can’t read replies to messages aloud. They appear in chat.")
+            .font(OpenClawChatTypography.caption)
+            .foregroundStyle(CleanChatComposerMetrics.footerStrongInk)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, CleanChatComposerMetrics.editorInlineInset)
+            .padding(.top, 10)
+            .accessibilityIdentifier("chat-talk-chat-only")
     }
 
     var isTalkLive: Bool {
         self.composerChrome == .clean && self.talkControl?.isEnabled == true
     }
-
-    func talkRow(_ control: OpenClawChatTalkControl) -> some View {
-        ChatTalkComposerRow(
-            control: control,
-            sessionKey: self.viewModel.sessionKey,
-            controlHeight: self.cleanControlHeight)
-        {
-            self.cleanCaptureAndPrimaryControls
-        }
-        .transition(.opacity)
-    }
-}
-
-/// Keeps the draft mounted and out of sight while Talk is on: no height, no hit testing, hidden from
-/// VoiceOver. Its text view keeps its text and selection, and its tiles stay staged.
-struct ChatTalkDraftHold: ViewModifier {
-    let isHeld: Bool
-
-    func body(content: Content) -> some View {
-        content
-            .frame(height: self.isHeld ? 0 : nil, alignment: .top)
-            .opacity(self.isHeld ? 0 : 1)
-            .allowsHitTesting(!self.isHeld)
-            .accessibilityHidden(self.isHeld)
-    }
 }
 
 /// Entering and leaving Talk is one cross-fade of the card's content; the card keeps its place.
-/// Talk puts the keyboard away, since the draft it would type into is held.
 struct ChatTalkTransition: ViewModifier {
     let isTalkLive: Bool
     @Binding var isFocused: Bool
@@ -303,7 +325,7 @@ struct ChatTalkTransition: ViewModifier {
         content
             // Content entering and leaving in place: ease-out, as short as the main button's own cross-fade.
                 .animation(self.reduceMotion ? nil : .easeOut(duration: 0.2), value: self.isTalkLive)
-                .onChange(of: self.isTalkLive, initial: true) { _, live in
+                .onChange(of: self.isTalkLive) { _, live in
                     guard live else { return }
                     // A false focus request is not a blur in the text view, so put the keyboard away directly.
                     self.isFocused = false

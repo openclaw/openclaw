@@ -66,6 +66,7 @@ struct ChatPickerAttachmentFocus: ViewModifier {
 struct ChatComposerAddSheet: View {
     @Bindable var viewModel: OpenClawChatViewModel
     let isAttachmentInputEnabled: Bool
+    let offersCamera: Bool
     let onCloseButton: () -> Void
     let onAttachPhotos: ([PHAsset]) -> Void
     let onClose: (ChatComposerAddFollowUp?) -> Void
@@ -353,7 +354,7 @@ struct ChatComposerAddSheet: View {
                 library: self.library,
                 selection: self.$selection,
                 isEnabled: self.isAttachmentInputEnabled,
-                onCamera: { self.onClose(.camera) },
+                onCamera: self.offersCamera ? { self.onClose(.camera) } : nil,
                 onAttach: { self.attach(self.selection.attaching($0)) })
                 .listRowInsets(EdgeInsets())
                 .listRowBackground(Color.clear)
@@ -401,7 +402,7 @@ private struct ChatComposerPhotoRow: View {
     let library: ChatRecentPhotosLibrary
     @Binding var selection: ChatRecentPhotoSelection
     let isEnabled: Bool
-    let onCamera: () -> Void
+    let onCamera: (() -> Void)?
     let onAttach: (String) -> Void
 
     @Environment(\.openURL) private var openURL
@@ -479,23 +480,26 @@ private struct ChatComposerPhotoRow: View {
         UIImagePickerController.isSourceTypeAvailable(.camera)
     }
 
+    @ViewBuilder
     private var cameraTile: some View {
-        Button(action: self.onCamera) {
-            VStack(spacing: 4) {
-                Image(systemName: "camera").font(.title3)
-                Text("Camera")
-                    .font(OpenClawChatTypography.footnote)
-                    .lineLimit(1)
-                    .fixedSize()
+        if let onCamera {
+            Button(action: onCamera) {
+                VStack(spacing: 4) {
+                    Image(systemName: "camera").font(.title3)
+                    Text("Camera")
+                        .font(OpenClawChatTypography.footnote)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+                .frame(width: self.side, height: self.side)
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: Self.tileShape)
+                .contentShape(Self.tileShape)
             }
-            .frame(width: self.side, height: self.side)
-            .background(Color(uiColor: .secondarySystemGroupedBackground), in: Self.tileShape)
-            .contentShape(Self.tileShape)
+            .buttonStyle(.plain)
+            .foregroundStyle(Color.primary)
+            .disabled(!self.cameraAvailable)
+            .accessibilityIdentifier("chat-composer-add-camera")
         }
-        .buttonStyle(.plain)
-        .foregroundStyle(Color.primary)
-        .disabled(!self.cameraAvailable)
-        .accessibilityIdentifier("chat-composer-add-camera")
     }
 
     private var morePhotosTile: some View {

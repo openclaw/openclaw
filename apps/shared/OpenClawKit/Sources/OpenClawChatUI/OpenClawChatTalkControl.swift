@@ -37,6 +37,28 @@ public enum OpenClawChatTalkIssue: Equatable, Sendable {
     case speechFailed
 }
 
+public struct OpenClawChatAcceptedMessage: Equatable, Sendable {
+    public let inputRunID: String
+    public let runID: String
+    public let sessionKey: String
+    public let agentID: String?
+
+    public init(inputRunID: String, runID: String, sessionKey: String, agentID: String?) {
+        self.inputRunID = inputRunID
+        self.runID = runID
+        self.sessionKey = sessionKey
+        self.agentID = agentID
+    }
+}
+
+public typealias OpenClawChatAcceptedMessageAction = @MainActor (OpenClawChatAcceptedMessage) -> Void
+
+public enum OpenClawChatTalkReplyOutput: Equatable, Sendable {
+    case undecided
+    case spoken
+    case chatOnly
+}
+
 public struct OpenClawChatTalkControl {
     public var isEnabled: Bool
     public var isListening: Bool
@@ -61,6 +83,7 @@ public struct OpenClawChatTalkControl {
     public var openSettings: (@MainActor () -> Void)?
     /// Returns to an app-owned call screen while keeping the conversation active.
     public var showCall: (@MainActor () -> Void)?
+    public var messageReplyOutput: OpenClawChatTalkReplyOutput?
     public var toggle: @MainActor (_ sessionKey: String) -> Void
 
     private let levelProvider: (@MainActor () -> Double)?

@@ -23,8 +23,9 @@ enum ChatComposerPrimaryRole: Equatable {
         isLocalVoiceCaptureActive: Bool,
         talk: Talk) -> Self?
     {
-        // The call row owns End Talk. Only a stoppable reply needs the trailing slot during Talk.
+        // The call row owns End Talk.
         if case let .live(canStop) = talk {
+            if hasDraftToSend { return .send }
             return canStop ? .stop : nil
         }
         if hasReplyToStop {

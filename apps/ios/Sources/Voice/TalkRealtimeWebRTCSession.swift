@@ -19,7 +19,12 @@ protocol TalkRealtimeWebRTCSessionDelegate: AnyObject {
         _ session: TalkRealtimeWebRTCSession,
         didFailTranscriptPersistenceForEntry entryId: String,
         error: Error)
+    func realtimeSession(_ session: TalkRealtimeWebRTCSession, didAnswerConsultRun runID: String)
     func realtimeSessionDidFinish(_ session: TalkRealtimeWebRTCSession)
+}
+
+extension TalkRealtimeWebRTCSessionDelegate {
+    func realtimeSession(_: TalkRealtimeWebRTCSession, didAnswerConsultRun _: String) {}
 }
 
 @MainActor
@@ -172,6 +177,8 @@ final class TalkRealtimeWebRTCSession: NSObject {
     private static let historyFallbackTimeoutSeconds = 5
     private static let stillWorkingDelaySeconds = 6
     private static let assistantPlaybackDrainGraceSeconds = 1.8
+    private static let turnResponseGrace: Duration = .seconds(2)
+    private static let gptLiveModelPrefix = "gpt-live"
 
     private nonisolated static func failure(_ code: Int, _ message: String) -> NSError {
         NSError(domain: "TalkRealtimeWebRTC", code: code, userInfo: [NSLocalizedDescriptionKey: message])
@@ -208,6 +215,8 @@ final class TalkRealtimeWebRTCSession: NSObject {
     private var readinessWaiter: CheckedContinuation<Void, Error>?
     private var readinessTimeout: Task<Void, Never>?
     private var assistantAudioActive = false
+    private var inputSpeechActive = false
+    private var inputSpeechEndedAt: ContinuousClock.Instant?
     private var assistantAudioFinishTask: Task<Void, Never>?
     private var ownsAudioSessionActivation = false
     private var audioLevelPollTask: Task<Void, Never>?
@@ -608,6 +617,7 @@ final class TalkRealtimeWebRTCSession: NSObject {
             self.scheduleAssistantAudioFinished()
             return true
         case "input_audio_buffer.speech_started":
+            self.inputSpeechActive = true
             if self.assistantAudioActive {
                 return true
             }
@@ -615,6 +625,8 @@ final class TalkRealtimeWebRTCSession: NSObject {
             self.delegate?.realtimeSession(self, didChangeStatus: "Listening")
             return true
         case "input_audio_buffer.speech_stopped", "input_audio_buffer.committed":
+            self.inputSpeechActive = false
+            self.inputSpeechEndedAt = .now
             self.delegate?.realtimeSession(self, didDetectInputSpeech: false)
             return true
         default:
@@ -761,6 +773,7 @@ final class TalkRealtimeWebRTCSession: NSObject {
             if Task.isCancelled || self.stopped {
                 return
             }
+            self.delegate?.realtimeSession(self, didAnswerConsultRun: run.id)
             self.submitToolResult(callId: callId, result: ["result": result])
         } catch is CancellationError {
             return
@@ -1068,6 +1081,47 @@ final class TalkRealtimeWebRTCSession: NSObject {
             try await Task.sleep(nanoseconds: 300_000_000)
         }
         return nil
+    }
+
+    var readsMessageReplies: Bool {
+        Self.readsMessageReplies(model: self.session?.model)
+    }
+
+    static func readsMessageReplies(model: String?) -> Bool {
+        guard let model = model?.trimmedNonEmpty?.lowercased() else { return false }
+        return model != self.gptLiveModelPrefix && !model.hasPrefix("\(self.gptLiveModelPrefix)-")
+    }
+
+    var canSpeakMessageReply: Bool {
+        let turnIsSettled = self.inputSpeechEndedAt.map { ContinuousClock.now - $0 > Self.turnResponseGrace } ?? true
+        return !self.stopped && self.dataChannel?.readyState == .open && self.readsMessageReplies &&
+            !self.assistantAudioActive && !self.inputSpeechActive && turnIsSettled && self.activeToolTasks.isEmpty
+    }
+
+    func speakMessageReply(_ text: String) {
+        self.markAssistantAudioActive()
+        self.scheduleAssistantAudioFinished()
+        for event in Self.messageReplyEvents(text) {
+            self.sendRealtimeEvent(event)
+        }
+    }
+
+    static func messageReplyEvents(_ text: String) -> [[String: Any]] {
+        let instruction = [
+            "I sent OpenClaw a message in the chat during this call. Do not call a tool for it.",
+            "Tell me OpenClaw's reply, which is:",
+        ].joined(separator: " ")
+        return [
+            [
+                "type": "conversation.item.create",
+                "item": [
+                    "type": "message",
+                    "role": "user",
+                    "content": [["type": "input_text", "text": "\(instruction)\n\n\(text)"]],
+                ],
+            ],
+            ["type": "response.create"],
+        ]
     }
 
     private func submitToolResult(callId: String, result: [String: String]) {

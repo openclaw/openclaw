@@ -20,6 +20,7 @@ sidebarTitle: "Client UI"
 ## iOS UI
 
 - When the Chat composer is empty and idle, tap **Start voice conversation**. **End voice conversation** stops listening and playback but not agent work already accepted. Use **Stop response** to stop the reply. If you typed a follow-up, clear the draft to see Stop again.
+- On iPhone and iPad, the Chat composer stays as it is while Talk is live, including model and effort selection. A call bar above it shows the call state, **Mute** and **End voice conversation**. Type or paste a message, or tap **+** to choose photos or files, then tap **Send** without ending Talk. The agent gets the message in the same chat, and Talk reads the reply aloud with native speech or OpenAI Realtime over WebRTC. With GPT-Live or the Gateway relay, the reply appears in Chat only, and the message box says so. To take a new photo with **+** → **Camera**, end Talk first.
 - For camera sharing, set these on the Gateway and use an OpenAI Platform API key with GPT-Live-1.2 access: `talk.realtime.mode: "realtime"`, `talk.realtime.provider: "openai"`, `talk.realtime.transport: "webrtc"`, and `talk.realtime.model: "gpt-live-1.2"`. The camera control appears only on that model.
 - The call opens with the camera off. Tap **Share camera** and allow access. The bottom-right preview shows what you share; tap **Switch camera** on it to change lenses.
 - **Show chat** keeps the call and camera running. Tap the voice status in Chat to return. **Stop sharing camera** keeps voice connected. Sharing stops when the app leaves the foreground or the call ends.

@@ -1891,6 +1891,11 @@ extension OpenClawChatViewModel {
         _ command: OpenClawChatOutboxCommand,
         outbox: any OpenClawChatCommandOutbox) async -> OutboxFlushDisposition
     {
+        self.notifyAcceptedMessage(
+            inputRunID: command.id,
+            runID: command.id,
+            sessionKey: command.deliverySessionKey,
+            agentID: command.agentID)
         // Deliberately no pendingRuns adoption for background flushes: the
         // reply still lands via handleChatEvent's external-run final branch,
         // handleSessionMessageEvent, and the post-drain history refresh. Run
