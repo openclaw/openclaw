@@ -167,16 +167,24 @@ export function resolveFailureDestination(
           channel = undefined;
         }
         if (!hasExplicitTo) {
-          to = resolvedOverrideMode === "webhook" ? inheritedWebhook?.to : undefined;
+          to = undefined;
         }
         if (!hasAccountIdField) {
-          accountId = resolvedOverrideMode === "webhook" ? inheritedWebhook?.accountId : undefined;
+          accountId = undefined;
         }
       }
       mode = effectiveOverrideMode;
     }
-    if (mode === "webhook" && normalizeHttpWebhookUrl(to)) {
-      inheritedWebhook = { to, accountId };
+    if (mode === "webhook") {
+      if (!hasToField && !to && inheritedWebhook) {
+        to = inheritedWebhook.to;
+        if (!hasAccountIdField) {
+          accountId = inheritedWebhook.accountId;
+        }
+      }
+      if (normalizeHttpWebhookUrl(to)) {
+        inheritedWebhook = { to, accountId };
+      }
     }
   }
 

@@ -294,6 +294,16 @@ const cases: TopicCase[] = [
     destination: { mode: "announce" },
   },
   {
+    name: "inherit the webhook URL when a job alert keeps its former chat channel",
+    initial: {
+      delivery: primary,
+      failureAlert: { mode: "announce", channel: "telegram", to: b, threadId: 55 },
+    },
+    config: { failureAlert: { mode: "webhook", to: notify } },
+    patch: { failureAlert: { mode: "webhook" } },
+    expected: { to: notify },
+  },
+  {
     name: "keep the job-level webhook's configured URL after switching the nested destination to chat",
     initial: { delivery: nestedWebhook, failureAlert: { mode: "webhook" } },
     config: { failureAlert: { mode: "webhook", to: "https://example.test/global" } },
