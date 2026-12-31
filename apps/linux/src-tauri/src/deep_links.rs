@@ -482,19 +482,19 @@ enum CacheAdjustment<'a> {
 }
 
 #[cfg(target_os = "linux")]
-fn update_cached_handler(
-    path: &Path,
-    mime: &str,
-    handler: &str,
-    position: Option<usize>,
-    adjustment: Option<CacheAdjustment<'_>>,
-    deadline: Instant,
-) -> Result<(), Box<dyn std::error::Error>> {
-    use gtk::gio::{
-        self,
-        prelude::{FileExt, FileExtManual},
-    };
+struct CacheLock(std::fs::File);
 
+#[cfg(target_os = "linux")]
+impl Drop for CacheLock {
+    fn drop(&mut self) {
+        // A concurrent fork can keep the open file description alive
+        // until exec. Release our lock even while a duplicate exists.
+        let _ = self.0.unlock();
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn lock_cache(path: &Path, deadline: Instant) -> Result<CacheLock, Box<dyn std::error::Error>> {
     use std::os::unix::fs::OpenOptionsExt;
 
     // A new index has no ETag and replacement changes its inode. Keep
@@ -511,14 +511,31 @@ fn update_cached_handler(
     }
     loop {
         match lock.try_lock() {
-            Ok(()) => break,
+            Ok(()) => return Ok(CacheLock(lock)),
             Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
             Err(err) => return Err(err.into()),
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn update_cached_handler(
+    path: &Path,
+    mime: &str,
+    handler: &str,
+    position: Option<usize>,
+    adjustment: Option<CacheAdjustment<'_>>,
+    deadline: Instant,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use gtk::gio::{
+        self,
+        prelude::{FileExt, FileExtManual},
+    };
+
     const GROUP: &str = "MIME Cache";
+    let _lock = lock_cache(path, deadline)?;
     if path.is_symlink() || (path.try_exists()? && !path.is_file()) {
         return Err("Unexpected desktop cache path".into());
     }
@@ -3075,11 +3092,19 @@ mod tests {
         assert_eq!(cached_handlers(&dir, mime).unwrap(), [id]);
         assert_eq!(cached_handlers(&dir, test).unwrap(), ["test.desktop"]);
         let lock = dir.join(".openclaw-mimeinfo.lock");
-        let held = std::fs::File::options().write(true).open(&lock).unwrap();
-        held.try_lock().unwrap();
-        assert!(update(false).is_err());
+        let held = lock_cache(&file, Instant::now()).unwrap();
+        let inherited = held.0.try_clone().unwrap();
+        assert!(matches!(
+            update(false)
+                .unwrap_err()
+                .downcast_ref::<std::fs::TryLockError>(),
+            Some(std::fs::TryLockError::WouldBlock)
+        ));
         assert_eq!(cached_handlers(&dir, mime).unwrap(), [id]);
         drop(held);
+        update(false).unwrap();
+        assert_eq!(cache_position(&dir, mime, id), None);
+        drop(inherited);
         std::fs::write(&file, "invalid").unwrap();
         assert!(update(true).is_err());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "invalid");
