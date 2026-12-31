@@ -6358,7 +6358,11 @@ class ChatComposerLayoutTest {
     editor.performClick().performTextReplacement("Draft during retry")
     applyChatImeInsets()
     composeRule.runOnIdle { height.value = 360.dp }
-    val shared = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "Shared line")
+    val shared =
+      Intent(Intent.ACTION_SEND)
+        .setType("application/zip")
+        .putExtra(Intent.EXTRA_TEXT, "Shared line")
+        .putExtra(Intent.EXTRA_STREAM, Uri.parse("content://ai.openclaw.test.missing/archive.zip"))
     composeRule.runOnIdle { assertTrue(model.handleShareLaunchIntent(shared)) }
     composeRule.waitUntil { composeRule.onAllNodesWithText("To ", substring = true).fetchSemanticsNodes().isNotEmpty() }
     composeRule.onNodeWithText("To ", substring = true).assertIsDisplayed()
@@ -6377,6 +6381,7 @@ class ChatComposerLayoutTest {
     composeRule.onNode(hasText(nativeString("Gateway offline")) and hasClickAction()).assertIsDisplayed().performClick()
     composeRule.onNodeWithText(nativeString("Connection settings")).assertIsDisplayed()
     composeRule.onNodeWithText(nativeString("Retry")).assertIsDisplayed()
+    composeRule.onNodeWithText("Skipped 1 file · Unsupported file type").performScrollTo().assertIsDisplayed()
   }
 
   @Test

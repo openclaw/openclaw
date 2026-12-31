@@ -207,7 +207,8 @@ internal fun ChatComposer(
   onOpenAttachments: () -> Unit,
   onRemoveAttachment: (String) -> Unit,
   onRetryAttachment: (String) -> Unit,
-  shareReview: @Composable () -> Unit,
+  shareNotices: @Composable (Modifier) -> Unit,
+  shareDestination: (@Composable () -> Unit)?,
   voiceNoteState: VoiceNoteRecorderState,
   voiceNoteElapsedMs: Long,
   voiceNoteLevel: Float,
@@ -267,8 +268,9 @@ internal fun ChatComposer(
         }
       }
     }
+    shareNotices(if (detailsExpanded) Modifier.padding(horizontal = 10.dp) else Modifier)
+    if (detailsExpanded) shareDestination?.invoke()
     // Short panes keep their height for the text being written; files stay reachable in Details.
-    if (detailsExpanded) shareReview()
     if ((compactHeight || detailsExpanded) && attachments.isNotEmpty()) ChatDraftAttachments(attachments, onRemove = onRemoveAttachment, onRetry = onRetryAttachment)
     ChatComposerSuggestions(
       suggestions =
@@ -622,7 +624,18 @@ internal fun ChatComposer(
           }
         }
       }
-      if (!detailsExpanded) shareReview()
+      if (!detailsExpanded) {
+        if (compactHeight) {
+          shareNotices(
+            Modifier
+              .weight(1f, fill = false)
+              .padding(horizontal = gutter)
+              .heightIn(max = 48.dp)
+              .verticalScroll(rememberScrollState()),
+          )
+        }
+        shareDestination?.invoke()
+      }
       Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = gutter).heightIn(max = inputHeightLimit),
         verticalAlignment = Alignment.CenterVertically,

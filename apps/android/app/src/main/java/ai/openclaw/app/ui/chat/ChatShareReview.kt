@@ -9,13 +9,11 @@ import ai.openclaw.app.ui.design.ClawStatus
 import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawTheme
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -81,25 +79,20 @@ private fun skippedAttachmentLine(
   }
 
 @Composable
-internal fun ChatShareReviewContent(
-  agentName: String?,
-  chatTitle: String,
+internal fun ChatShareNotices(
   skipped: List<SkippedAttachment>,
   attachments: List<PendingAttachment>,
   hasDraft: Boolean,
-  compact: Boolean,
   onRetry: (String) -> Unit,
   onDismiss: () -> Unit,
+  modifier: Modifier = Modifier,
 ) {
-  if (!hasDraft && skipped.isEmpty()) return
+  val preparing = attachments.any { it.preparation == AttachmentPreparation.Preparing }
   val unreadable = attachments.filter { it.preparation == AttachmentPreparation.Failed }
-  val strip =
-    Modifier
-      .padding(horizontal = 10.dp, vertical = 4.dp)
-      .border(1.dp, ClawTheme.colors.hairline, RoundedCornerShape(ClawTheme.radii.card))
-  val bounds = if (compact) Modifier.heightIn(max = 48.dp).verticalScroll(rememberScrollState()) else Modifier
-  Column(Modifier.fillMaxWidth().then(bounds)) {
-    if (attachments.any { it.preparation == AttachmentPreparation.Preparing }) {
+  if (!preparing && unreadable.isEmpty() && skipped.isEmpty()) return
+  val strip = Modifier.border(1.dp, ClawTheme.colors.hairline, RoundedCornerShape(ClawTheme.radii.card))
+  Column(modifier.fillMaxWidth().padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    if (preparing) {
       ClawStatusStrip(nativeString("Preparing attachments"), strip)
     } else if (unreadable.isNotEmpty()) {
       ClawStatusStrip(
@@ -120,11 +113,18 @@ internal fun ChatShareReviewContent(
         onAction = onDismiss,
       )
     }
-    Text(
-      text = if (agentName == null) nativeString("To \$chat", chatTitle) else nativeString("To \$agent · \$chat", agentName, chatTitle),
-      modifier = Modifier.fillMaxWidth().padding(start = 18.dp, top = 4.dp, end = 18.dp, bottom = 2.dp),
-      style = ClawTheme.type.label,
-      color = ClawTheme.colors.textMuted,
-    )
   }
+}
+
+@Composable
+internal fun ChatShareDestination(
+  agentName: String?,
+  chatTitle: String,
+) {
+  Text(
+    text = if (agentName == null) nativeString("To \$chat", chatTitle) else nativeString("To \$agent · \$chat", agentName, chatTitle),
+    modifier = Modifier.fillMaxWidth().padding(start = 18.dp, top = 4.dp, end = 18.dp, bottom = 2.dp),
+    style = ClawTheme.type.label,
+    color = ClawTheme.colors.textMuted,
+  )
 }
