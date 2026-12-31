@@ -620,7 +620,7 @@ export class TranscriptScrollOwner {
     return Number(nativeScrollTop?.get?.call(element) ?? 0);
   }
 
-  #write(top: number): void {
+  #write(top: number, mode: "absolute" | "relative" = "absolute"): void {
     const element = this.#element;
     if (!element) {
       return;
@@ -630,7 +630,8 @@ export class TranscriptScrollOwner {
     this.#top = this.#read(element);
     if (this.#top !== before) {
       this.#written = this.#top;
-      this.#eventTop += this.#top - before;
+      const pendingReaderDelta = mode === "relative" ? before - this.#eventTop : 0;
+      this.#eventTop = this.#top - pendingReaderDelta;
     }
   }
 
@@ -681,7 +682,7 @@ export class TranscriptScrollOwner {
       const top = this.#read(this.#element);
       this.#setBoxHeight(box, Math.max(box.offsetHeight, content.offsetHeight + paddingAbove(box)));
       this.#setShift(content, exact ? 0 : this.#shift - whole);
-      this.#write(top - whole);
+      this.#write(top - whole, "relative");
       if (this.#top !== top - whole) {
         this.#setMarks([]);
         this.#control = null;

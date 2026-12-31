@@ -227,6 +227,22 @@ it.each([
   expect(await largestMove(reading, () => {})).toBeLessThan(1);
 });
 
+it("attributes a coalesced wheel and instant jump to the landing", async () => {
+  const { host, thread, wheel, distance } = await mount();
+  const offsets = observeOffsets(thread);
+  const moved = wheel(-120);
+  expect(distance()).toBe(120);
+  host.transcript.scrollToEnd({ behavior: "auto" });
+  expect(distance()).toBe(0);
+  expect(offsets).toHaveLength(0);
+  await moved;
+  await expect.poll(() => offsets.at(-1)?.scrolling).toBe(false);
+  expect(offsets).toEqual([
+    expect.objectContaining({ delta: 0, programmatic: true, scrolling: true }),
+    expect.objectContaining({ delta: 0, programmatic: false, scrolling: false }),
+  ]);
+});
+
 it("reports reader movement even if layout settles before native scroll delivery", async () => {
   const { host, thread, wheel, distance } = await mount();
   const offsets = observeOffsets(thread);
