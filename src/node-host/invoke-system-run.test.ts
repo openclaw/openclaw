@@ -941,23 +941,29 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   it.skipIf(process.platform === "win32")(
     "keeps the current directory when ordinary prepared execution omits cwd",
     async () => {
-      const printf = "/usr/bin/printf";
-      const command = [printf, "ok"];
+      const command = ["/usr/bin/printf", "ok"];
+      const printf = fs.realpathSync("/usr/bin/printf");
       const prepared = await buildSystemRunApprovalPlan({ command });
       requireApprovalPlan(prepared);
+      expect(prepared.plan.argv).toEqual([printf, "ok"]);
       approvalsStore.saveExecApprovals(
         policy("allowlist", "off", "deny", {
-          main: { allowlist: [{ pattern: fs.realpathSync(printf) }] },
+          main: { allowlist: [{ pattern: printf }] },
         }),
       );
-      const request = { command, systemRunPlan: prepared.plan };
+      const request = { command: prepared.plan.argv, systemRunPlan: prepared.plan };
       const result = await runLocal(request);
-      expectOk(result.sendInvokeResult);
-      expect(runArgv(result.runCommand)).toEqual(command);
+      expect(invokeResult(result.sendInvokeResult)).toMatchObject({ ok: true });
+      expectCommandPinnedToCanonicalPath(
+        result.runCommand,
+        printf,
+        ["ok"],
+        fs.realpathSync(process.cwd()),
+      );
       const elsewhere = await prepareCwd(command, fixtureDir("other-dir-"));
       requireApprovalPlan(elsewhere);
       for (const denied of [
-        await runLocal({ command, systemRunPlan: elsewhere.plan }),
+        await runLocal({ ...request, systemRunPlan: elsewhere.plan }),
         await runLocal({ ...request, approvalDecision: "allow-once" }),
         await runLocal({ ...request, approvalSource: "ask-fallback" }),
       ]) {
