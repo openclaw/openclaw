@@ -247,6 +247,7 @@ export function buildSessionEventContext(params: {
     | "memoryImport"
     | "recoverScriptWake"
     | "recoverQueuedInput"
+    | "recoveredInputProvenance"
     | "groupSpace"
     | "groupParentId"
     | "groupChannel"
