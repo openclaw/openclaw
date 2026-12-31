@@ -921,6 +921,8 @@ suite.define(() => {
         await compaction(2, { phase: "end", completed: true });
         await pane.getByText("Compacting", { exact: true }).waitFor({ state: "detached" });
         await expect.poll(() => counts.allTextContents()).toEqual(["1 subagent running"]);
+        // Activity labels hold briefly, so the clock must run for the file read to replace the compaction.
+        await page.clock.setSystemTime(now + 2_500);
         await gateway.emitGatewayEvent("session.tool", {
           sessionKey: parent.key,
           agentId: "main",
@@ -935,8 +937,10 @@ suite.define(() => {
             args: { path: "prices.md" },
           },
         });
-        await pane.locator(".chat-activity-group").last().waitFor({ state: "attached" });
-        await pane.locator(".chat-bubble-activity--working").waitFor({ state: "detached" });
+        await pane
+          .locator(".chat-activity-group__label--live")
+          .filter({ hasText: "prices.md" })
+          .waitFor();
         await expect.poll(() => counts.allTextContents()).toEqual(["1 subagent running"]);
         await capture("6-follow-up-tool");
         const followUpReply = {
