@@ -350,9 +350,14 @@ it.each([
   },
 );
 
-it.each(["allowed", "revoked"] as const)(
-  "runs a message another session queued before the restart while its sender has access: %s",
-  async (access) => {
+it.each([
+  { sender: "unchanged", endCause: undefined },
+  { sender: "without access", endCause: "revoked" },
+  { sender: "deleted", endCause: "restart-unrecoverable" },
+  { sender: "reset", endCause: "restart-unrecoverable" },
+])(
+  "runs a queued message from another session after the restart only when its sender is unchanged: $sender",
+  async ({ sender, endCause }) => {
     const created = await createFixture();
     await using fixture = created.fixture;
     expectStarted(await fixture.send());
@@ -361,15 +366,19 @@ it.each(["allowed", "revoked"] as const)(
     const provenance = {
       kind: "inter_session",
       sourceTool: "sessions_send",
-      sourceSessionKey: "agent:main:sender",
+      sourceSessionKey:
+        sender === "deleted" ? "agent:main:deleted-sender" : fixture.scope.sessionKey,
     };
     openOpenClawAgentDatabase({ agentId: fixture.scope.agentId, path: retained.target.storePath })
       .db.prepare(
         "UPDATE session_pending_inputs SET message_json = json_remove(json_set(message_json, '$.provenance', json(?)), '$.__openclaw.senderIdentity'), origin_source_json = json_set(origin_source_json, '$.permissionCeiling', 'read-only') WHERE input_id = ?",
       )
       .run(JSON.stringify(provenance), inputId);
-    if (access === "revoked") {
+    if (sender === "without access") {
       persistDevices(resolveStateDir(), [], "both");
+    }
+    if (sender === "reset") {
+      await patchSessionEntryCore(retained.target, () => ({ sessionStartedAt: Date.now() + 1 }));
     }
     using enqueue = vi.spyOn(sessionEvents, "enqueueSessionEventForHost").mockReturnValue({
       id: "recovered-message",
@@ -381,8 +390,8 @@ it.each(["allowed", "revoked"] as const)(
     await continueSessionQueuedInputs(fixture.context, retained.target, retained);
 
     expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
-    expect(enqueue).toHaveBeenCalledTimes(access === "allowed" ? 1 : 0);
-    if (access === "allowed") {
+    expect(enqueue).toHaveBeenCalledTimes(endCause ? 0 : 1);
+    if (!endCause) {
       const [text, options] = enqueue.mock.calls[0]!;
       expect(text).toBe(fixture.params.message);
       expect(options).toMatchObject({
@@ -394,7 +403,7 @@ it.each(["allowed", "revoked"] as const)(
       return;
     }
     expect((await listSessionPendingInputs(fixture.scope)).items).toMatchObject([
-      { id: inputId, state: "cancelled", endCause: "revoked" },
+      { id: inputId, state: "cancelled", endCause },
     ]);
   },
 );

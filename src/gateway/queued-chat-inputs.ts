@@ -65,6 +65,26 @@ import { resolveGatewaySessionStoreTargetInWorker } from "./session-utils-store-
 
 type Target = { agentId: string; storePath: string; sessionKey: string; sessionId: string };
 
+async function readSendingSession(
+  context: GatewayRequestContext,
+  send: { sourceSessionKey: string; sourceAgentId?: string; acceptedAt: number },
+  assertCurrent?: () => void,
+) {
+  const sender = await resolveGatewaySessionStoreTargetInWorker({
+    cfg: context.getRuntimeConfig(),
+    key: send.sourceSessionKey,
+    agentId: send.sourceAgentId,
+    assertActive: assertCurrent,
+    projection: "full",
+  });
+  const entry = sender.store[sender.canonicalKey];
+  // A reset or /new keeps sessionId and createdAt but restarts sessionStartedAt; a missing value is not a new chat.
+  return !entry ||
+    (entry.sessionStartedAt !== undefined && entry.sessionStartedAt > send.acceptedAt)
+    ? undefined
+    : { sender, entry };
+}
+
 /** Tells the agent that sent a queued `sessions_send` message about a dropped or unconfirmed send. */
 export async function noticeUndeliveredSend(
   context: GatewayRequestContext,
@@ -95,19 +115,12 @@ export async function noticeUndeliveredSend(
     target.sessionKey === "global" && cfg.session?.scope === "global"
       ? resolveAgentMainSessionKey({ cfg, agentId: target.agentId })
       : target.sessionKey;
-  const sender = await resolveGatewaySessionStoreTargetInWorker({
-    cfg,
-    key: sourceSessionKey,
-    agentId: send.sourceAgentId,
-    assertActive: assertCurrent,
-    projection: "full",
-  });
-  const entry = sender.store[sender.canonicalKey];
-  // A reset or /new keeps sessionId and createdAt but restarts sessionStartedAt; a missing value is not a new chat.
-  if (
-    !entry ||
-    (entry.sessionStartedAt !== undefined && entry.sessionStartedAt > send.acceptedAt)
-  ) {
+  const sending = await readSendingSession(
+    context,
+    { sourceSessionKey, sourceAgentId: send.sourceAgentId, acceptedAt: send.acceptedAt },
+    assertCurrent,
+  );
+  if (!sending) {
     context.logGateway.warn(
       send.unconfirmed
         ? `Message ${send.runId} from ${sourceSessionKey} may not have been delivered, and its sending chat no longer exists or was reset.`
@@ -115,6 +128,7 @@ export async function noticeUndeliveredSend(
     );
     return;
   }
+  const { sender, entry } = sending;
   const result = await runWithoutOwnedSessionTranscriptWrites(() =>
     appendSessionTranscriptReport(
       {
@@ -257,6 +271,17 @@ async function recoverSessionSend(
   signal: AbortSignal | undefined,
   assertCurrent: () => void,
 ) {
+  const sourceSessionKey = message.provenance?.sourceSessionKey;
+  if (
+    !sourceSessionKey ||
+    !(await readSendingSession(
+      context,
+      { sourceSessionKey, acceptedAt: row.accepted_at },
+      assertCurrent,
+    ))
+  ) {
+    throw new Error("The sending session was deleted or reset before its queued message ran.");
+  }
   const operatorSource = decodeQueuedOperatorRecoverySource(JSON.parse(row.origin_source_json!));
   const authority = await prepareSessionSystemTurnAuthority({
     context,
