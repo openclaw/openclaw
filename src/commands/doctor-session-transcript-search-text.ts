@@ -2,7 +2,11 @@ import type { DatabaseSync } from "node:sqlite";
 import { note } from "../../packages/terminal-core/src/note.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
+import {
+  executeSqliteQuerySync,
+  getNodeSqliteKysely,
+  iterateSqliteQuerySync,
+} from "../infra/kysely-sync.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { resolveTargetSqliteOptions } from "../infra/session-sqlite-migration-readers.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
@@ -28,7 +32,7 @@ type SearchTextDatabase = {
 
 type SearchTextRepair = { rowid: number; sessionId: string; text: string; normalized: string };
 
-const SCAN_PAGE_ROWS = 512;
+const REPAIR_PAGE_ROWS = 512;
 
 type SessionTranscriptSearchTextParams = {
   cfg: OpenClawConfig;
@@ -50,35 +54,31 @@ function scanParams(params: SessionTranscriptSearchTextParams) {
   };
 }
 
-function* searchTextRepairPages(database: DatabaseSync): Generator<SearchTextRepair[]> {
+function* searchTextRepairPages(
+  database: DatabaseSync,
+  pageRows = REPAIR_PAGE_ROWS,
+): Generator<SearchTextRepair[]> {
   const db = getNodeSqliteKysely<SearchTextDatabase>(database);
-  let after = 0;
-  for (;;) {
-    const rows = executeSqliteQuerySync(
-      database,
-      db
-        .selectFrom("session_transcript_fts")
-        .select(["rowid", "session_id", "text"])
-        .where("rowid", ">", after)
-        .orderBy("rowid")
-        .limit(SCAN_PAGE_ROWS),
-    ).rows;
-    if (rows.length === 0) {
-      return;
+  let page: SearchTextRepair[] = [];
+  for (const row of iterateSqliteQuerySync(
+    database,
+    db.selectFrom("session_transcript_fts").select(["rowid", "session_id", "text"]),
+  )) {
+    if (typeof row.text !== "string" || !NON_ASCII.test(row.text)) {
+      continue;
     }
-    after = rows.at(-1)!.rowid;
-    const repairs = rows.flatMap((row) => {
-      if (typeof row.text !== "string" || !NON_ASCII.test(row.text)) {
-        return [];
-      }
-      const normalized = row.text.normalize("NFC");
-      return normalized === row.text
-        ? []
-        : [{ rowid: row.rowid, sessionId: row.session_id, text: row.text, normalized }];
-    });
-    if (repairs.length > 0) {
-      yield repairs;
+    const normalized = row.text.normalize("NFC");
+    if (normalized === row.text) {
+      continue;
     }
+    page.push({ rowid: row.rowid, sessionId: row.session_id, text: row.text, normalized });
+    if (page.length === pageRows) {
+      yield page;
+      page = [];
+    }
+  }
+  if (page.length > 0) {
+    yield page;
   }
 }
 
@@ -131,8 +131,10 @@ export async function checkSessionTranscriptSearchTextRepairPending(
           let database: DatabaseSync | undefined;
           try {
             database = openNodeSqliteDatabase(target.sqlitePath, { readOnly: true });
-            if (!searchTextRepairPages(database).next().done) {
-              return "work";
+            for (const page of searchTextRepairPages(database, 1)) {
+              if (page.length > 0) {
+                return "work";
+              }
             }
           } catch {
             undecidable = true;
