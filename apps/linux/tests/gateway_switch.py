@@ -853,8 +853,18 @@ class GatewaySwitchFixture(GatewayFixture):
             app = restart_for_registration()
             if cache.read_text() != f"[MIME Cache]\n{mime}={first.name};{last.name};\n":
                 raise RuntimeError("Package cleanup displaced a working generic handler")
-        router.unlink()
         system_router.unlink()
+        # A TryExec check can give GIO and generic XDG different working
+        # defaults. Removing a later entry should leave both alone.
+        router.write_text(remaining.read_text().replace("router %u", "primary %u") + "TryExec=/offline/router\n")
+        cache.write_text(f"[MIME Cache]\n{mime}={router.name};{launcher.name};{remaining.name};\n")
+        app = restart_for_registration()
+        expect_handler(remaining.name)
+        if self.chrome.command("xdg-open", "openclaw://dashboard") != "primary openclaw://dashboard":
+            raise RuntimeError("Package removal displaced a working generic command")
+        if self.chrome.command("gio", "open", "openclaw://dashboard") != "router openclaw://dashboard":
+            raise RuntimeError("Package removal changed the TryExec fallback")
+        router.unlink()
         files.unlink()
         bare.unlink()
         system_bridge.unlink()
@@ -1383,8 +1393,13 @@ class GatewaySwitchFixture(GatewayFixture):
             legacy_package = alternate / launcher.name
             legacy_package.write_bytes(package_bytes)
             system_cache.write_text(f"[MIME Cache]\n{mime}={launcher.name};\n")
-            for leader in (None, "missing-launcher", generated.name, "deleted.desktop"):
-                if leader == "missing-launcher":
+            for leader in ("no-query", None, "missing-launcher", generated.name, "deleted.desktop"):
+                if leader == "no-query":
+                    # A fresh install with just the indexed legacy package.
+                    standby = system_router.rename(system_router.with_suffix(".offline"))
+                    unavailable.write_text("#!/bin/sh\nexit 3\n")
+                    unavailable.chmod(0o700)
+                elif leader == "missing-launcher":
                     # Keep the GIO-only row left by the first launch.
                     generated.unlink()
                 elif leader:
@@ -1392,12 +1407,18 @@ class GatewaySwitchFixture(GatewayFixture):
                         generated.unlink()
                     cache.write_text(f"[MIME Cache]\n{mime}={leader};\n")
                 app = restart_for_registration(inner)
+                if leader == "no-query":
+                    unavailable.unlink()
+                    standby.rename(system_router)
                 expect_current_handler(spaced_image, declaration=mime)
                 if preferences.exists() or self.chrome.command("xdg-mime", "query", "default", mime) != launcher.name:
                     raise RuntimeError("Adding the GIO handler displaced the system package")
                 for opener in (("xdg-open",), ("gio", "open")):
                     if self.chrome.command(*opener, "openclaw://dashboard") != "openclaw://dashboard":
                         raise RuntimeError("The old package or quoted image dropped the URL")
+                if leader == "no-query":
+                    generated.unlink()
+                    cache.unlink()
             generated.unlink()
             cache.unlink()
             legacy_package.rename(local_package)

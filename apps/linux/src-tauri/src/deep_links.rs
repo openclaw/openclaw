@@ -2060,13 +2060,18 @@ fn register_handler(
     // A database rebuild can normalize a GIO-only row. Check that the
     // system package is still the next generic route before restoring it.
     let system_package = || {
-        if prior_order.is_empty() {
-            return default.as_deref().ok() == Some(launcher.as_str());
+        if let Ok(id) = &default {
+            if prior_order.is_empty() {
+                return id == &launcher;
+            }
+            if prior_order.first() != Some(id) && id != &launcher {
+                return false;
+            }
         }
-        // A hidden row already resolves the lower package. A rebuilt
-        // index exposes the stale user ID until the split is restored.
-        (prior_order.first() == default.as_ref().ok() || default.as_ref().ok() == Some(&launcher))
-            && lower_route().as_ref() == Some(&launcher)
+        // A failed desktop query says nothing about generic XDG. A
+        // verified system row can still carry the URL while GIO uses
+        // the image, both at first launch and after a cache rebuild.
+        lower_route().as_ref() == Some(&launcher)
             && prior_order
                 .iter()
                 .all(|id| id == &generated || missing_launcher(id))
@@ -2272,10 +2277,14 @@ fn register_handler(
                 continue;
             };
             let generic = support.min(UriDelivery::BothOpeners);
-            match accepts_uri(id) {
-                Some(false) if gio_position.is_some_and(|position| position < i) => continue,
-                Some(true) if generic == UriDelivery::BothOpeners => return Some(i),
-                _ => {}
+            if accepts_uri(id) == Some(false) {
+                if gio_position.is_some_and(|position| position < i) {
+                    continue;
+                }
+            } else if generic == UriDelivery::BothOpeners {
+                // GIO can skip a working generic command because of
+                // TryExec. Keep that command and GIO's own fallback.
+                return Some(i);
             }
             if generic > best {
                 leader = Some(i);
