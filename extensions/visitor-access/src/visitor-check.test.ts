@@ -1,3 +1,4 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/plugin-entry";
 import { Value } from "typebox/value";
 import { afterEach, describe, expect, it } from "vitest";
 import { visitorErrorText } from "./errors.js";
@@ -30,14 +31,22 @@ describe("visitor_check", () => {
     cloudflareAccessOidc: githubProvider,
   };
 
-  function setup(options: Parameters<typeof visitorFixture>[0] = {}, senderIsOwner = true) {
-    const config: NonNullable<typeof options.gatewayConfig> = options.gatewayConfig ?? { gateway };
+  function setup(
+    {
+      auth = { mode: "trusted-proxy", trustedProxy },
+      ...options
+    }: Parameters<typeof visitorFixture>[0] & {
+      auth?: NonNullable<OpenClawConfig["gateway"]>["auth"];
+    } = {},
+    senderIsOwner = true,
+  ) {
+    const config = options.gatewayConfig ?? { gateway: { ...gateway, auth } };
     const fixture = visitorFixture({ ...options, gatewayConfig: config });
     visitorRuntimeStore.setRuntime({
       service: fixture.service,
       readInviter: async () => undefined,
       assertGithubSignIn: () => assertGithubSignIn(config.gateway?.auth),
-      readVisitorRole: () => resolveVisitorRole(config),
+      readVisitorRole: () => resolveVisitorRole(config).name,
       readSignInUrl: () => resolveVisitorSignInUrl(config),
       errorText: (error) => visitorErrorText(error, visitorConfig.apiToken),
     });
@@ -45,23 +54,31 @@ describe("visitor_check", () => {
       senderIsOwner,
       assertInvocationCurrent: fixture.authority.assertCurrent,
     }).find((entry) => entry.name === "visitor_check")!;
-    return { ...fixture, tool, check: () => tool.execute("check", {}) };
+    const check = async (args: Record<string, unknown> = {}) => {
+      const grants = structuredClone([...fixture.grants]);
+      const result = await tool.execute("check", args);
+      expect([...fixture.grants]).toEqual(grants);
+      expect(fixture.mutations()).toEqual([]);
+      expect(fixture.gatewayRequest).not.toHaveBeenCalled();
+      expect(fixture.resolveGitHubAccount).not.toHaveBeenCalled();
+      return result;
+    };
+    return { ...fixture, tool, check };
   }
 
   it("rejects target-specific arguments before reading setup", async () => {
     const fixture = setup();
-    const result = await fixture.tool.execute("check", { email: "guest@example.test" });
+    const result = await fixture.check({ email: "guest@example.test" });
     expect(result).toMatchObject({
       isError: true,
       details: { error: true },
       content: [{ text: expect.stringContaining("{}") }],
     });
     expect(fixture.fetcher).not.toHaveBeenCalled();
-    expect(fixture.gatewayRequest).not.toHaveBeenCalled();
   });
 
   it("inspects email setup without a GitHub mapping or a first policy write", async () => {
-    const fixture = setup();
+    const fixture = setup({ gatewayConfig: { gateway } });
     const result = await fixture.check();
     expect(Value.Check(fixture.tool.outputSchema!, result.details)).toBe(true);
     expect(result.details).toMatchObject({
@@ -78,10 +95,6 @@ describe("visitor_check", () => {
       sandbox: "unverified",
     });
     expect(result.content[0]).toMatchObject({ text: expect.stringContaining("first invite") });
-    expect(fixture.grants.size).toBe(0);
-    expect(fixture.mutations()).toEqual([]);
-    expect(fixture.gatewayRequest).not.toHaveBeenCalled();
-    expect(fixture.resolveGitHubAccount).not.toHaveBeenCalled();
   });
 
   it.each<[string, "trusted-proxy" | "token", typeof trustedProxy]>([
@@ -97,9 +110,7 @@ describe("visitor_check", () => {
     ],
     ["trusted-proxy", "token", trustedProxy],
   ])("blocks only GitHub when sign-in requires %s", async (prerequisite, mode, proxy) => {
-    const fixture = setup({
-      gatewayConfig: { gateway: { ...gateway, auth: { mode, trustedProxy: proxy } } },
-    });
+    const fixture = setup({ auth: { mode, trustedProxy: proxy } });
     const result = await fixture.check();
     expect(result.details).toMatchObject({
       email: "configured",
@@ -107,8 +118,6 @@ describe("visitor_check", () => {
       githubMappingError: expect.stringContaining(prerequisite),
     });
     expect(result.content[0]).toMatchObject({ text: expect.stringContaining(prerequisite) });
-    expect(fixture.mutations()).toEqual([]);
-    expect(fixture.grants.size).toBe(0);
   });
 
   it.each([
@@ -116,14 +125,9 @@ describe("visitor_check", () => {
     ["https://example.cloudflareaccess.com", "configured"],
   ])("reports GitHub setup for the configured Access JWT issuer %s", async (issuer, github) => {
     const fixture = setup({
-      gatewayConfig: {
-        gateway: {
-          ...gateway,
-          auth: {
-            mode: "trusted-proxy",
-            trustedProxy: { ...trustedProxy, cloudflareAccessJwt: { issuer, audience: "test" } },
-          },
-        },
+      auth: {
+        mode: "trusted-proxy",
+        trustedProxy: { ...trustedProxy, cloudflareAccessJwt: { issuer, audience: "test" } },
       },
     });
     const result = await fixture.check();
@@ -134,7 +138,6 @@ describe("visitor_check", () => {
       });
       expect(result.content[0]).toMatchObject({ text: expect.stringContaining("issuer") });
     }
-    expect(fixture.mutations()).toEqual([]);
   });
 
   it.each<[string, Partial<typeof guestRole>, string]>([
@@ -159,7 +162,6 @@ describe("visitor_check", () => {
         },
       };
       const fixture = setup({ gatewayConfig: config });
-      const before = await fixture.store.entries();
       const result = await fixture.check();
       expect(result.details).toMatchObject({
         email: "blocked",
@@ -183,8 +185,6 @@ describe("visitor_check", () => {
         sandbox: "unverified",
       });
       expect(recovered.details).not.toHaveProperty("roleError");
-      expect(await fixture.store.entries()).toEqual(before);
-      expect(fixture.mutations()).toEqual([]);
     },
   );
 
@@ -195,14 +195,7 @@ describe("visitor_check", () => {
       grants: [grant, visitorGrant("missing@example.test")],
       emails: [grant.email],
       githubAccountIds: [42],
-      gatewayConfig: {
-        gateway: {
-          ...gateway,
-          auth: { mode: "trusted-proxy", trustedProxy },
-        },
-      },
     });
-    const before = await fixture.store.entries();
     const result = await fixture.check();
     expect(result.details).toMatchObject({
       policy: "present",
@@ -221,8 +214,6 @@ describe("visitor_check", () => {
       github: "configured",
       accountSeats: { status: "unknown", occupied: 0, capacity: null },
     });
-    expect(await fixture.store.entries()).toEqual(before);
-    expect(fixture.mutations()).toEqual([]);
   });
 
   it("reports independent role and policy errors and recovers on a new read", async () => {
@@ -239,7 +230,6 @@ describe("visitor_check", () => {
     expect(result.details).not.toHaveProperty("signInUrl");
     expect(JSON.stringify(result)).not.toContain(visitorConfig.apiToken);
     expect((await fixture.check()).details).toMatchObject({ policy: "missing", usedVisitors: 0 });
-    expect(fixture.mutations()).toEqual([]);
   });
 
   it("does not return partial diagnostics after authority is withdrawn during a policy read", async () => {

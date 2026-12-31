@@ -55,17 +55,19 @@ export function isRestrictedVisitorRole(role: GatewayRole): boolean {
   return visitorRoleProblems(role).length === 0;
 }
 
-export function resolveVisitorRole(config: VisitorRuntimeConfig): string {
+export class VisitorRoleError extends VisitorAccessError {}
+
+export function resolveVisitorRole(config: VisitorRuntimeConfig) {
   const roles = config.gateway?.roles;
   const name = roles?.default;
   if (!name || !roles) {
-    throw new VisitorAccessError(
+    throw new VisitorRoleError(
       "Visitor Access needs a restricted guest role. Define staff and guest roles in gateway.roles.definitions. Assign staff roles before changing the default. Set gateway.roles.default to the guest role name.",
     );
   }
   const role = Object.hasOwn(roles.definitions, name) ? roles.definitions[name] : undefined;
   if (!role) {
-    throw new VisitorAccessError(
+    throw new VisitorRoleError(
       "The role named by gateway.roles.default is not defined in gateway.roles.definitions. Define the restricted guest role or correct the default name.",
     );
   }
@@ -75,9 +77,9 @@ export function resolveVisitorRole(config: VisitorRuntimeConfig): string {
       role.accessPolicyPlugin === "visitor-access"
         ? "Correct the existing guest role in place."
         : "If this is your dedicated guest role, correct it in place. For a staff default: Keep staff roles unchanged and configure a separate guest role in gateway.roles.definitions. Assign staff roles before changing gateway.roles.default.";
-    throw new VisitorAccessError(
+    throw new VisitorRoleError(
       `${recovery} Missing guest role requirements: ${problems.join(" ")}`,
     );
   }
-  return name;
+  return { name, role };
 }

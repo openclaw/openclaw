@@ -70,7 +70,7 @@ function registerVisitorPlugin(api: OpenClawPluginApi): void {
       }
     },
     assertGithubSignIn: () => assertGithubSignIn(api.runtime.config.current().gateway?.auth),
-    readVisitorRole: () => resolveVisitorRole(api.runtime.config.current()),
+    readVisitorRole: () => resolveVisitorRole(api.runtime.config.current()).name,
     readSignInUrl: () => resolveVisitorSignInUrl(api.runtime.config.current()),
     errorText: (error) => visitorErrorText(error, config.apiToken),
   };
