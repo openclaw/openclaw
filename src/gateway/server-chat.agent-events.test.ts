@@ -2669,6 +2669,26 @@ describe("agent event handler", () => {
     expect(h.broadcastToConnIds).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])(
+    "buffers hidden assistant text for reconnect only when session projection is allowed (%s)",
+    async (projectSessionMessages) => {
+      const runId = "run-reconnect";
+      const sessionKey = "session-reconnect";
+      const h = createHarness({ resolveSessionKeyForRun: () => sessionKey });
+      registerAgentRunContext(runId, {
+        sessionKey,
+        isControlUiVisible: false,
+        projectSessionMessages,
+      });
+      await h.emit(runId, "assistant", { text: "answer fragment" });
+      expect(h.chatRunState.resolveBuffer(runId).text).toBe(
+        projectSessionMessages ? "answer fragment" : "",
+      );
+      await h.end(runId, 2);
+      await h.handler.dispose();
+    },
+  );
+
   it("does not project maintenance child events onto its selected parent session", async () => {
     const runId = "run-maintenance-child";
     const sessionKey = "session-maintenance-parent";
