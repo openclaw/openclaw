@@ -228,6 +228,22 @@ describe("resident update launcher", () => {
     expect(run.stdout()).toBe('["update","status"]\n');
   });
 
+  it.each([
+    {
+      name: "limits memory arenas for a service without the setting",
+      value: undefined,
+      arenas: "2",
+    },
+    { name: "keeps the service value for memory arenas", value: "4", arenas: "4" },
+  ])("$name", async ({ value, arenas }) => {
+    const { launcher } = await fixture(
+      "",
+      "console.log(`ARENAS ${process.env.MALLOC_ARENA_MAX}`); ready();",
+    );
+    const running = start(launcher, undefined, undefined, { MALLOC_ARENA_MAX: value });
+    await output(running.child, `ARENAS ${arenas}\n`, running.stdout);
+  });
+
   it("commits a pending trial only after the new child announces ready", async () => {
     const { prefix, launcher } = await fixture("ready();");
     await pending(prefix);
