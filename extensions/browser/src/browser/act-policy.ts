@@ -403,7 +403,7 @@ export function resolveBrowserToolActOptions(
     (driver !== "existing-session" || facts.existingSessionTimeout) &&
     (request.kind !== "wait" || hasWaitCondition(request)) &&
     !("timeoutMs" in request && request.timeoutMs !== undefined)
-      ? resolveActDefaultMs(request.kind, driver, cfg)
+      ? resolveActDefaultMs(request.kind, driver, cfg, 0) || undefined
       : undefined;
   if (requestedTimeoutMs !== undefined) {
     return { timeoutMs: requestedTimeoutMs };
