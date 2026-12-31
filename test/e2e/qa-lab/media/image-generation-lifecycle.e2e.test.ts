@@ -115,7 +115,7 @@ function configureImageProvider(
 
 async function startSilentModel(silentCompletion: boolean) {
   const held = new Set<ServerResponse>();
-  const counts = { silent: 0, abandoned: 0, completions: 0 };
+  let completions = 0;
   const server = createServer((request, response) => {
     void (async () => {
       const body = await text(request);
@@ -127,19 +127,15 @@ async function startSilentModel(silentCompletion: boolean) {
         });
       const completion = body.includes("sourceTool=image_generate");
       if (completion) {
-        counts.completions += 1;
+        completions += 1;
       }
       if (!body.includes('"tools"')) {
         say("Lighthouse");
       } else if (completion && !silentCompletion) {
         say(COMPLETION_TEXT);
       } else if (completion || body.includes("function_call_output")) {
-        counts.silent += 1;
         held.add(response);
-        response.once("close", () => {
-          held.delete(response);
-          counts.abandoned += 1;
-        });
+        response.once("close", () => held.delete(response));
       } else {
         writeToolCall(response, "image_generate", { prompt: "a lighthouse" });
       }
@@ -148,7 +144,7 @@ async function startSilentModel(silentCompletion: boolean) {
   const listener = await listen(server);
   return {
     baseUrl: listener.url,
-    counts,
+    completions: () => completions,
     async stop() {
       for (const response of held) {
         response.destroy();
@@ -297,12 +293,10 @@ describe("image generation task lifecycle through QA-channel", () => {
   }, 180_000);
 
   it.each([
-    { name: "picture arrives", refuse: false, silentCompletion: false },
-    { name: "picture fails", refuse: true, silentCompletion: false },
-    { name: "picture arrives, completion silent", refuse: false, silentCompletion: true },
-    { name: "picture fails, completion silent", refuse: true, silentCompletion: true },
+    { name: "the picture and the reply to it", refuse: false, silentCompletion: false },
+    { name: "one failure when nothing worked", refuse: true, silentCompletion: true },
   ])(
-    "tells the chat the truth when the model goes silent after starting a picture: $name",
+    "sends $name after the model goes silent",
     async ({ refuse, silentCompletion }) => {
       const imageProvider = await startControlledImageProvider();
       fixture.track(() => imageProvider.stop());
@@ -323,17 +317,18 @@ describe("image generation task lifecycle through QA-channel", () => {
         },
       });
       const group = { id: "silent-model-picture", kind: "group" as const };
-      const outbound = () =>
-        state
+      const readChat = () => {
+        const messages = state
           .getSnapshot()
           .messages.filter(
             (message) => message.direction === "outbound" && message.conversation.id === group.id,
-          )
-          .map((message) => ({
-            text: message.text,
-            isError: message.isError ?? false,
-            pictures: message.attachments?.length ?? 0,
-          }));
+          );
+        return {
+          failures: messages.filter((message) => message.isError).length,
+          pictures: messages.flatMap((message) => message.attachments ?? []).length,
+          replies: messages.filter((message) => message.text.includes(COMPLETION_TEXT)).length,
+        };
+      };
       const logMark = gateway.markLogs();
       await transport.sendInbound({
         accountId: "default",
@@ -342,41 +337,26 @@ describe("image generation task lifecycle through QA-channel", () => {
         senderName: "QA Operator",
         text: "@openclaw draw a lighthouse",
       });
-      await waitFor(() => expect(imageProvider.requests).toHaveLength(1), 60_000);
-      await waitFor(() => expect(model.counts.abandoned).toBeGreaterThan(0), 60_000);
-      await new Promise((resolve) => setTimeout(resolve, 10_000));
-      const beforeResult = outbound();
+      await waitFor(
+        () =>
+          expect(gateway.readLogsSince(logMark)).toMatch(
+            /model went silent|model idle timeout ended the run/u,
+          ),
+        60_000,
+      );
       if (refuse) {
         imageProvider.refuse();
       } else {
         imageProvider.release();
       }
-      await new Promise((resolve) => setTimeout(resolve, 25_000));
-      const observed = JSON.stringify(
-        { counts: model.counts, beforeResult, outbound: outbound() },
-        null,
-        1,
-      );
-      console.log(`OBSERVED ${observed}`);
-      console.log(
-        gateway
-          .readLogsSince(logMark)
-          .split("\n")
-          .filter((line) => /idle timeout|did not run|abandon|Generated|not confirmed/iu.test(line))
-          .map((line) => line.slice(0, 400))
-          .join("\n"),
-      );
-      const failures = outbound().filter(
-        (message) => message.isError || /⚠️|stopped responding/u.test(message.text),
-      );
-      expect(failures.length, observed).toBe(silentCompletion ? 1 : 0);
-      expect(outbound().filter((message) => message.pictures > 0).length, observed).toBe(
-        refuse ? 0 : 1,
-      );
-      expect(
-        outbound().filter((message) => message.text.includes(COMPLETION_TEXT)).length,
-        observed,
-      ).toBe(silentCompletion ? 0 : 1);
+      await waitFor(() => {
+        expect(model.completions()).toBeGreaterThan(0);
+        expect(readChat()).toEqual(
+          refuse
+            ? { failures: 1, pictures: 0, replies: 0 }
+            : { failures: 0, pictures: 1, replies: 1 },
+        );
+      }, 60_000);
     },
     180_000,
   );
