@@ -172,6 +172,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Difference
+import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.GppMaybe
 import androidx.compose.material.icons.filled.HourglassEmpty
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -325,9 +326,9 @@ internal fun resolveChatComposerPrimaryAction(
     else -> ChatComposerPrimaryAction.Talk
   }
 
-private enum class ComposerFocus { PreserveSelection, End }
+internal enum class ComposerFocus { PreserveSelection, End }
 
-private enum class ChatComposerPickerPage { Models, Permissions }
+internal enum class ChatComposerPickerPage { Models, Permissions }
 
 private const val PRIMARY_ACTION_REPEAT_TAP_WINDOW_MS = 700L
 
@@ -1014,6 +1015,46 @@ internal fun ChatScreen(
     }
   }
 
+  val canOpenSideChat = composerOwnerReady && gatewayConnectionDisplay.isConnected && viewModel.canOpenSideChat()
+  val toggleTalk: () -> Unit = {
+    if (talkActive || viewModel.talkSetupReadiness.value.launch.requiresSetup) {
+      onToggleTalk()
+    } else if (!talkStarting) {
+      val target = viewModel.selectedTalkTarget()
+      talkStarting = true
+      scope.launch {
+        try {
+          if (viewModel.shouldStartWebRtcTalk(target)) liveCameraTarget = target else onToggleTalk()
+        } catch (failure: CancellationException) {
+          throw failure
+        } catch (_: Exception) {
+          viewModel.showTalkSetupMessage(nativeText("Could not load Talk configuration. Check the selected Gateway and try again."))
+        } finally {
+          talkStarting = false
+        }
+      }
+    }
+  }
+  val sideChat by viewModel.sideChat.collectAsState()
+  sideChat?.let { opened ->
+    LaunchedEffect(opened, selectionGeneration) {
+      dictationController.cancel()
+      if (opened.parentSelectionGeneration != selectionGeneration) viewModel.closeSideChat(opened)
+    }
+    ChatSideChatSheet(
+      viewModel = viewModel,
+      sideChat = opened,
+      talkActive = talkActive,
+      talkStarting = talkStarting,
+      onToggleTalk = toggleTalk,
+      onOpenProvidersModels = {
+        viewModel.closeSideChat(opened)
+        onOpenProvidersModels()
+      },
+      onDismiss = { viewModel.closeSideChat(opened) },
+    )
+  }
+
   val headerContent: @Composable ((() -> Unit)?, () -> Unit) -> Unit = { onJumpToLatest, dismissDetails ->
     ChatHeader(
       sessionOwner = composerOwner,
@@ -1054,6 +1095,15 @@ internal fun ChatScreen(
       },
       modelDiscoveryRetrying = modelDiscoveryRetrying,
       onRefresh = refreshChat,
+      onOpenSideChat =
+        if (canOpenSideChat && !talkActive) {
+          {
+            dismissDetails()
+            viewModel.openSideChat()
+          }
+        } else {
+          null
+        },
       onOpenDashboard = {
         dismissDetails()
         onOpenDashboard(sessionKey)
@@ -1358,25 +1408,7 @@ internal fun ChatScreen(
       },
       talkActive = talkActive,
       talkStarting = talkStarting,
-      onToggleTalk = {
-        if (talkActive || viewModel.talkSetupReadiness.value.launch.requiresSetup) {
-          onToggleTalk()
-        } else if (!talkStarting) {
-          val target = viewModel.selectedTalkTarget()
-          talkStarting = true
-          scope.launch {
-            try {
-              if (viewModel.shouldStartWebRtcTalk(target)) liveCameraTarget = target else onToggleTalk()
-            } catch (failure: CancellationException) {
-              throw failure
-            } catch (_: Exception) {
-              viewModel.showTalkSetupMessage(nativeText("Could not load Talk configuration. Check the selected Gateway and try again."))
-            } finally {
-              talkStarting = false
-            }
-          }
-        }
-      },
+      onToggleTalk = toggleTalk,
       onFixConnection = onOpenGatewaySettings,
       onRetryConnection = viewModel::refreshGatewayConnection,
       onOpenProvidersModels = ::openProviderSignIn,
@@ -1397,6 +1429,12 @@ internal fun ChatScreen(
         }
         val ownerSnapshot = composerOwner
         if (!viewModel.isCurrentChatComposerOwner(ownerSnapshot)) return@ChatComposer
+        if (canOpenSideChat && !talkActive && attachments.isEmpty()) {
+          sideChatQuestion(inputDrafts[ownerSnapshot])?.let {
+            viewModel.openSideChat(it)
+            return@ChatComposer
+          }
+        }
         val result =
           viewModel.beginChatComposerSend(
             owner = ownerSnapshot,
@@ -1695,7 +1733,7 @@ internal fun rememberChatOfflineNotice(display: GatewayConnectionDisplay): ChatO
 }
 
 @Composable
-private fun rememberChatPicker(
+internal fun rememberChatPicker(
   viewModel: MainViewModel,
   targetAllowed: (ChatComposerOwner) -> Boolean = { true },
 ): ChatModelPickerSessionOwner {
@@ -1757,6 +1795,7 @@ private fun ChatHeader(
   onNewChatInWorktree: () -> Unit,
   modelDiscoveryRetrying: Boolean,
   onRefresh: () -> Unit,
+  onOpenSideChat: (() -> Unit)?,
   onOpenDashboard: () -> Unit,
   onOpenBrowser: (() -> Unit)?,
   onOpenReviewDiff: () -> Unit,
@@ -1890,6 +1929,7 @@ private fun ChatHeader(
           onDismissRequest = { actionsMenuExpanded = false },
           items =
             buildList {
+              onOpenSideChat?.let { add(FoldAwareMenuItem("side-chat", nativeString("Side Chat"), it, Icons.Default.Forum)) }
               add(
                 FoldAwareMenuItem(
                   "refresh",
@@ -1963,7 +2003,8 @@ private fun HeaderIcon(
 }
 
 @Composable
-private fun ChatMessageList(
+internal fun ChatMessageList(
+  wrapsContent: Boolean = false,
   sessionKey: String,
   mainSessionKey: String,
   fullMessageOwner: ChatComposerOwner,
@@ -2106,6 +2147,7 @@ private fun ChatMessageList(
     minimumReaderHeight = minimumReaderHeight,
     touchTarget = ClawTheme.spacing.touchTarget,
     modifier = modifier,
+    wrapsContent = wrapsContent,
     header = { compact, tabletop -> header(onJumpToLatest, compact, tabletop) },
     status = conversationStatus,
     composer = { compact, tabletop -> composer(onJumpToLatest, compact, tabletop) },
@@ -2122,13 +2164,14 @@ private fun ChatMessageList(
             key(fullMessageOwner, selectionGeneration, sessionKey) {
               rememberChatCodeReaderForRow(messages, reply, fullMessageOwner, activeRunCount, visibleContent)
             }
-          ChatBrowserLayout(browser = browser, modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+          val listFill = if (wrapsContent) Modifier.fillMaxWidth() else Modifier.fillMaxSize()
+          ChatBrowserLayout(browser = browser, modifier = listFill.padding(horizontal = if (wrapsContent) 24.dp else 16.dp), wrapsContent = wrapsContent) {
             LazyColumn(
-              modifier = Modifier.fillMaxSize().nestedScroll(readerScroll.nestedScrollConnection).onGloballyPositioned(readerScroll.navigation.anchors::viewportPlaced),
+              modifier = listFill.nestedScroll(readerScroll.nestedScrollConnection).onGloballyPositioned(readerScroll.navigation.anchors::viewportPlaced),
               state = readerScroll.listState,
               reverseLayout = true,
-              verticalArrangement = Arrangement.spacedBy(12.dp),
-              contentPadding = PaddingValues(top = 6.dp, bottom = 3.dp),
+              verticalArrangement = Arrangement.spacedBy(if (wrapsContent) 16.dp else 12.dp),
+              contentPadding = if (wrapsContent) PaddingValues(vertical = 8.dp) else PaddingValues(top = 6.dp, bottom = 3.dp),
             ) {
               if (historyPaging.hasNewer) {
                 item(key = "history-newer") {
@@ -2316,7 +2359,7 @@ private fun ChatMessageList(
               }
             }
 
-            if (timeline.items.isEmpty() && !historyPaging.hasOlder && !historyPaging.hasNewer) {
+            if (!wrapsContent && timeline.items.isEmpty() && !historyPaging.hasOlder && !historyPaging.hasNewer) {
               val empty = emptyChatState(historyLoading = historyLoading, historyAccess = historyAccess, healthOk = healthOk, gatewayOffline = gatewayOffline)
               if (empty != EmptyChatState.GatewayOffline || showRecovery) {
                 EmptyChatBody(
@@ -3347,7 +3390,7 @@ private fun DiffStatChip(
 }
 
 @Composable
-private fun ChatNotice(
+internal fun ChatNotice(
   title: String,
   body: String,
   trailingContent: (@Composable () -> Unit)? = null,
@@ -3596,8 +3639,10 @@ private fun minimumChatInputHeight(): Dp {
 }
 
 @Composable
-private fun ChatComposer(
+internal fun ChatComposer(
   owner: ChatComposerOwner,
+  containerColor: Color = ClawTheme.colors.surfaceRaised,
+  gutter: Dp = 8.dp,
   onInputPositioned: (LayoutCoordinates) -> Unit,
   agentName: String?,
   ownerReady: Boolean,
@@ -3749,7 +3794,7 @@ private fun ChatComposer(
     Surface(
       modifier = Modifier.weight(1f).onGloballyPositioned(onInputPositioned).testTag("chat-composer-surface"),
       shape = RoundedCornerShape(20.dp),
-      color = ClawTheme.colors.surfaceRaised,
+      color = containerColor,
       contentColor = ClawTheme.colors.text,
       border = BorderStroke(1.dp, ClawTheme.colors.borderStrong),
       shadowElevation = 1.dp,
@@ -3972,7 +4017,7 @@ private fun ChatComposer(
     }
   }
 
-  BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+  BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = gutter)) {
     val inputHeightLimit = if (compactHeight) maxHeight else maxOf(minimumChatInputHeight(), maxHeight - ClawTheme.spacing.touchTarget)
     Column(
       modifier = if (detailsExpanded) Modifier.clearAndSetSemantics {} else Modifier,
@@ -4040,7 +4085,7 @@ private fun ChatComposer(
   }
 }
 
-private fun attachmentOmissionGuidance(reasons: Set<ChatComposerAttachmentNotice>): NativeText {
+internal fun attachmentOmissionGuidance(reasons: Set<ChatComposerAttachmentNotice>): NativeText {
   val parts =
     buildList {
       if (ChatComposerAttachmentNotice.UnsupportedType in reasons) {
@@ -4371,7 +4416,7 @@ private fun ChatEffortSliderTrack(
 }
 
 @Composable
-private fun ChatEffortPopover(
+internal fun ChatEffortPopover(
   opening: ChatModelPickerSession,
   composerAnchor: LayoutCoordinates?,
   admit: () -> Boolean,
@@ -4520,7 +4565,7 @@ internal fun branchMetadataText(branch: SessionBranch): String {
 }
 
 @Composable
-private fun ChatModelPickerContent(
+internal fun ChatModelPickerContent(
   models: List<GatewayModelSummary>,
   favorites: Set<String>,
   selectedModelLabel: String,
@@ -4904,7 +4949,7 @@ internal fun ChatPermissionIcon(
 }
 
 @Composable
-private fun ChatPermissionPicker(
+internal fun ChatPermissionPicker(
   selectedMode: ChatPermissionMode?,
   canSelectFull: Boolean,
   enabled: Boolean = true,

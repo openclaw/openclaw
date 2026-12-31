@@ -3,6 +3,7 @@ package ai.openclaw.app
 import ai.openclaw.app.chat.AndroidClientDatabases
 import ai.openclaw.app.chat.ChatAgentSessionSelectionOwner
 import ai.openclaw.app.chat.ChatCacheScope
+import ai.openclaw.app.chat.ChatCommandOutbox
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.chat.ChatReactionAccess
@@ -24,6 +25,7 @@ import ai.openclaw.app.chat.SelectedTalkTarget
 import ai.openclaw.app.chat.SessionDiffSnapshot
 import ai.openclaw.app.chat.SessionForkResult
 import ai.openclaw.app.chat.SessionRewindResult
+import ai.openclaw.app.chat.SideChats
 import ai.openclaw.app.gateway.DeviceAuthEntry
 import ai.openclaw.app.gateway.DeviceAuthStore
 import ai.openclaw.app.gateway.DeviceIdentityStore
@@ -1459,6 +1461,9 @@ class NodeRuntime internal constructor(
         _gatewayVersion.value = hello.serverVersion
         _gatewayUpdateAvailable.value = hello.updateAvailable
         chat.onOperatorHello(hello)
+        sideChats.current.value
+          ?.controller
+          ?.onOperatorHello(hello)
         val operatorScopes = normalizeOperatorScopes(hello.authScopes)
         _operatorScopes.value = operatorScopes
         _operatorRoleAllowsAdmin.value = hello.authRoleAllowsAdmin
@@ -1498,6 +1503,9 @@ class NodeRuntime internal constructor(
         clearOperatorGatewayState(retirePendingCronRuns = false)
         chat.applyMainSessionKey(resolveMainSessionKey())
         chat.onDisconnected(message)
+        sideChats.current.value
+          ?.controller
+          ?.onDisconnected(message)
         val wearFailure = wearConnectionFailure(operatorConnectionProblem?.code, message)
         updateStatus {
           operatorConnected = false
@@ -1544,6 +1552,9 @@ class NodeRuntime internal constructor(
       operatorStatusText = "Connected"
     }
     publishOperatorConnection(connected = true, status = "Connected")
+    sideChats.current.value
+      ?.controller
+      ?.onGatewayConnected()
     // Bootstrap can connect the node before operator access is ready.
     refreshNodesDevices()
     scope.launch {
@@ -2080,32 +2091,39 @@ class NodeRuntime internal constructor(
     return chat.sessions.value.firstOrNull { it.key == owner.sessionKey && it.ownerAgentId == owner.agentId }
   }
 
+  private fun liveChatController(
+    chatScope: CoroutineScope,
+    transcriptCache: ChatTranscriptCache?,
+    commandOutbox: ChatCommandOutbox,
+  ): ChatController =
+    ChatController(
+      scope = chatScope,
+      session = operatorSession,
+      isGatewayReady = { operatorConnected },
+      json = json,
+      transcriptCache = transcriptCache,
+      cacheScope = ::chatCacheScope,
+      currentDefaultAgentId = { gatewayDefaultAgentId.value },
+      currentDefaultAgentRevision = gatewayDefaultAgentRevision::get,
+      gatewayAdvertisesMethod = ::gatewayAdvertisesMethod,
+      gatewayAdvertisesCapability = ::gatewayAdvertisesCapability,
+      currentGatewayCatalogRevision = { gatewayMethodsEpoch.value },
+      inboundMediaBasePath = { _gatewaySourcePreviewConfig.value?.basePath },
+      commandOutbox = commandOutbox,
+      recordModelRecent = prefs::recordModelRecent,
+      onSessionDeleted = ::publishChatSessionDeletion,
+      onOfflineDefaultAgentRestored = { prepareMainSessionKey(it, MainSessionUpdate.Sync) },
+      onAssistantReplyFinalized = { owner, runId, text ->
+        if (!_isForeground.value) {
+          ConversationReplyNotifier(appContext).show(owner, runId, text, conversationSession(owner))
+        }
+      },
+    )
+
   internal val chat: ChatController =
     when (mode) {
       NodeRuntimeMode.Live -> {
-        ChatController(
-          scope = scope,
-          session = operatorSession,
-          isGatewayReady = { operatorConnected },
-          json = json,
-          transcriptCache = chatTranscriptCache,
-          cacheScope = ::chatCacheScope,
-          currentDefaultAgentId = { gatewayDefaultAgentId.value },
-          currentDefaultAgentRevision = gatewayDefaultAgentRevision::get,
-          gatewayAdvertisesMethod = ::gatewayAdvertisesMethod,
-          gatewayAdvertisesCapability = ::gatewayAdvertisesCapability,
-          currentGatewayCatalogRevision = { gatewayMethodsEpoch.value },
-          inboundMediaBasePath = { _gatewaySourcePreviewConfig.value?.basePath },
-          commandOutbox = chatCommandOutbox,
-          recordModelRecent = prefs::recordModelRecent,
-          onSessionDeleted = ::publishChatSessionDeletion,
-          onOfflineDefaultAgentRestored = { prepareMainSessionKey(it, MainSessionUpdate.Sync) },
-          onAssistantReplyFinalized = { owner, runId, text ->
-            if (!_isForeground.value) {
-              ConversationReplyNotifier(appContext).show(owner, runId, text, conversationSession(owner))
-            }
-          },
-        )
+        liveChatController(scope, chatTranscriptCache, chatCommandOutbox)
       }
 
       NodeRuntimeMode.ScreenshotFixture -> {
@@ -2127,6 +2145,21 @@ class NodeRuntime internal constructor(
     }.also {
       it.applyMainSessionKey(_mainSessionKey.value)
     }
+
+  internal val sideChats =
+    SideChats(
+      scope = scope,
+      chat = { chat },
+      allowed = {
+        operatorConnected && operatorScopesAllowWrite(_operatorScopes.value) && gatewayAdvertisesCapability("session-side-chat-v1") == true
+      },
+      createController = { childScope ->
+        // Shared recovery would park the open chat's own sends, so a side chat keeps its outbox in memory.
+        val storage = AndroidClientDatabases.inMemory(appContext)
+        checkNotNull(childScope.coroutineContext[Job]).invokeOnCompletion { storage.close() }
+        liveChatController(childScope, transcriptCache = null, commandOutbox = storage.commandOutbox())
+      },
+    )
 
   private val messageSpeechControllerLazy =
     lazy {
@@ -2967,6 +3000,7 @@ class NodeRuntime internal constructor(
       drainIdleGatewaySessionTails()
       if (!isCurrent()) return false
       // A deliberate disconnect retains reconnect ownership. Authentication replacement does not.
+      sideChats.retire()
       chat.onGatewayScopeChanging(retireRunState = true)
       // Replacing authentication retires the old identity even when the endpoint is unchanged.
       // Purge only that gateway; ordinary switches retain every gateway's offline state.
@@ -3958,17 +3992,20 @@ class NodeRuntime internal constructor(
 
   fun setTalkModeEnabled(value: Boolean): Unit = setVoiceCaptureMode(if (value) VoiceCaptureMode.TalkMode else VoiceCaptureMode.Off, userEndedTalk = !value)
 
+  /** Talk belongs to the conversation on top: an open side chat, else the chat behind it. */
+  internal fun selectedTalkTarget(): SelectedTalkTarget = (sideChats.current.value?.controller ?: chat).selectedTalkTarget()
+
   internal fun startTalkAfterPermission(target: SelectedTalkTarget): Unit = setVoiceCaptureMode(VoiceCaptureMode.TalkMode, expectedTalkTarget = target)
 
   private var liveCameraSession: ai.openclaw.app.voice.LiveCameraSession? = null
 
   internal suspend fun shouldStartWebRtcTalk(target: SelectedTalkTarget): Boolean {
-    check(_isForeground.value && chat.selectedTalkTarget() == target) { "Select the conversation before starting Talk." }
+    check(_isForeground.value && selectedTalkTarget() == target) { "Select the conversation before starting Talk." }
     val lease = checkNotNull(operatorSession.captureRequestLease(target.gatewayId)) { "Connect the Gateway before starting Talk." }
     if (!lease.supportsMethod("talk.config")) return false
     val readiness = _talkSetupReadiness.value.takeIf { it.webRtcCallConfigured != null } ?: refreshTalkSetupReadinessFromGateway()
     currentCoroutineContext().ensureActive()
-    check(lease.isCurrent() && _isForeground.value && chat.selectedTalkTarget() == target) { "Talk conversation changed." }
+    check(lease.isCurrent() && _isForeground.value && selectedTalkTarget() == target) { "Talk conversation changed." }
     if (readiness.webRtcCallConfigured != true || !lease.supportsMethod("talk.client.create")) return false
     return try {
       lease.requireRealtimeOfferTransport()
@@ -3979,7 +4016,7 @@ class NodeRuntime internal constructor(
   }
 
   internal fun requireLiveCameraTransport(target: SelectedTalkTarget): GatewaySession.RequestLease {
-    check(_isForeground.value && chat.selectedTalkTarget() == target) { "Select a conversation before starting live camera." }
+    check(_isForeground.value && selectedTalkTarget() == target) { "Select a conversation before starting live camera." }
     val lease = checkNotNull(operatorSession.captureRequestLease(target.gatewayId)) { "Connect the Gateway before starting live camera." }
     check(lease.supportsMethod("talk.client.create")) { "Update the Gateway to use live camera." }
     lease.requireRealtimeOfferTransport()
@@ -3997,7 +4034,7 @@ class NodeRuntime internal constructor(
       ai.openclaw.app.voice.LiveCameraSession(
         lease = lease,
         target = target,
-        isSelected = { _isForeground.value && chat.selectedTalkTarget() == target },
+        isSelected = { _isForeground.value && selectedTalkTarget() == target },
         releaseMicrophone = {
           if (liveCameraSession === owner) {
             liveCameraSession = null
@@ -4470,7 +4507,7 @@ class NodeRuntime internal constructor(
     expectedTalkTarget: SelectedTalkTarget? = null,
   ) {
     // Microphone handoff can suspend while the user switches chats.
-    val target = if (mode == VoiceCaptureMode.TalkMode) chat.selectedTalkTarget() else null
+    val target = if (mode == VoiceCaptureMode.TalkMode) selectedTalkTarget() else null
     if (expectedTalkTarget != null && expectedTalkTarget != target) return
     val talkSessionKey = target?.callKey
     if (talkSessionKey.equals("unknown", true) || talkSessionKey.equals("global", true)) {
@@ -5083,6 +5120,7 @@ class NodeRuntime internal constructor(
     invalidateNodeCapabilityApprovalState()
     val connectAttemptId = beginConnectAttempt(endpoint, intent)
     connectingEndpoint = endpoint
+    sideChats.retire()
     chat.onGatewayScopeChanging()
     val attempt = checkNotNull(acceptedConnectAttempt.value)
     val restoration = scope.launch(start = CoroutineStart.LAZY) { chat.restoreSelectedGatewayOfflineState() }
@@ -5942,6 +5980,7 @@ class NodeRuntime internal constructor(
     }
     if (retireRunState) updateGatewayDefaultAgentId(null)
     invalidateVoiceWakeWordsForGateway()
+    sideChats.retire()
     chat.onGatewayScopeChanging(retireRunState)
     stopMessageSpeech()
     micCapture.onGatewayScopeChanging()
@@ -6124,7 +6163,7 @@ class NodeRuntime internal constructor(
     idempotencyKey: String,
     canAdmit: () -> Boolean = { true },
   ): Boolean =
-    chat.sendMessageAwaitAcceptance(
+    (sideChats.controllerFor(owner) ?: chat).sendMessageAwaitAcceptance(
       message = message,
       thinkingLevel = thinking,
       attachments = attachments,
@@ -6340,6 +6379,9 @@ class NodeRuntime internal constructor(
       wearRealtimeTalkController.handleGatewayEvent(event, payloadJson)
     }
     chat.handleGatewayEvent(event, payloadJson)
+    sideChats.current.value
+      ?.controller
+      ?.handleGatewayEvent(event, payloadJson)
     if (event == "chat" && !payloadJson.isNullOrBlank()) {
       runCatching { json.parseToJsonElement(payloadJson) }
         .getOrNull()

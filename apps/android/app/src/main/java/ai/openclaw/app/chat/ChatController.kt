@@ -1823,10 +1823,28 @@ class ChatController internal constructor(
     switchSession("main", rememberSelection = false)
   }
 
+  /** The open chat, once its saved history can start a side chat. */
+  internal fun sideChatSource(): SessionActionSnapshot? =
+    synchronized(gatewayScopeApplyLock) {
+      currentSessionActionSnapshot(_sessionKey.value)?.takeIf {
+        it.gatewayScope != null && it.sessionKey != "main" && !_sessionId.value.isNullOrBlank() && _messages.value.isNotEmpty() &&
+          hasCurrentHistorySnapshot(it.sessionKey) && !_sessionBranchSwitching.value && !isSessionModelSelectionLocked(sessionSettingsKey(it.sessionKey))
+      }
+    }
+
+  internal suspend fun forkSideChat(source: SessionActionSnapshot): String? =
+    forkSession(
+      parentKey = source.sessionKey,
+      ownerAgentId = source.ownerAgentId,
+      fromLastCompleted = selectedActiveRunPresentationState.value.count > 0 || _pendingRunCount.value > 0,
+      sideChat = true,
+    )
+
   suspend fun forkSession(
     parentKey: String,
     ownerAgentId: String? = null,
     fromLastCompleted: Boolean = false,
+    sideChat: Boolean = false,
   ): String? {
     val sessionKey = parentKey.trim().takeIf { it.isNotEmpty() } ?: return null
     val requestCacheScope = currentCacheScope()
@@ -1839,13 +1857,14 @@ class ChatController internal constructor(
           put("parentSessionKey", JsonPrimitive(sessionKey))
           put("fork", JsonPrimitive(true))
           if (fromLastCompleted) put("forkFrom", JsonPrimitive("last-completed"))
+          if (sideChat) put("surface", JsonPrimitive("side-chat"))
           // Keep the fork under the selected row's captured agent; omitting agentId can
           // create the child under a newer gateway default for unscoped parent keys.
           capturedOwnerAgentId?.let { put("agentId", JsonPrimitive(it)) }
         }
       val lease = captureRequestLease(requestCacheScope) ?: throw GatewayRequestNotEnqueued("not connected")
       val createdKey = parseCreatedSessionKey(json, requestSessionCreate(requestCacheScope, params, lease))
-      fetchSessionsForCurrentWindow(archived = false)
+      if (sideChat) refreshSessionsForCurrentWindow() else fetchSessionsForCurrentWindow(archived = false)
       createdKey
     } catch (err: Throwable) {
       updateErrorText(err.message)
@@ -2020,7 +2039,7 @@ class ChatController internal constructor(
     )
   }
 
-  private fun isCurrentSessionAction(snapshot: SessionActionSnapshot): Boolean =
+  internal fun isCurrentSessionAction(snapshot: SessionActionSnapshot): Boolean =
     snapshot.gatewayScope == currentCacheScope() &&
       snapshot.sessionKey == _sessionKey.value &&
       snapshot.ownerAgentId == resolveAgentIdForSessionKey(_sessionKey.value)?.trim()?.lowercase() &&

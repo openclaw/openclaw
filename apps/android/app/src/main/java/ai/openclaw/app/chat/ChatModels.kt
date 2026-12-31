@@ -632,6 +632,7 @@ data class ChatHistoryPosition(
   val source: String,
   val rawSeq: Long,
   val activity: ChatHistoryActivityPosition? = null,
+  val inherited: Boolean = false,
 )
 
 /**

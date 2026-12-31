@@ -8,6 +8,7 @@ import ai.openclaw.app.chat.ChatHistoryAccess
 import ai.openclaw.app.chat.ChatHistoryPaging
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatOutboxItem
+import ai.openclaw.app.chat.ChatOutboxStatus
 import ai.openclaw.app.chat.ChatPendingToolCall
 import ai.openclaw.app.chat.ChatPermissionMode
 import ai.openclaw.app.chat.ChatProgressCard
@@ -27,6 +28,7 @@ import ai.openclaw.app.chat.SessionBranch
 import ai.openclaw.app.chat.SessionDiffSnapshot
 import ai.openclaw.app.chat.SessionGroupCatalogSnapshot
 import ai.openclaw.app.chat.SessionWakeDeadline
+import ai.openclaw.app.chat.SideChat
 import ai.openclaw.app.chat.defaultChatThinkingLevelSelection
 import ai.openclaw.app.chat.resolveChatComposerOwner
 import ai.openclaw.app.chat.runCatchingCancellable
@@ -82,8 +84,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -1381,7 +1385,7 @@ class MainViewModel internal constructor(
     pendingTalkSetupMessageMutable.update { if (it === message) null else it }
   }
 
-  internal fun selectedTalkTarget(): SelectedTalkTarget = ensureRuntime().chat.selectedTalkTarget()
+  internal fun selectedTalkTarget(): SelectedTalkTarget = ensureRuntime().selectedTalkTarget()
 
   internal fun startTalkAfterPermission(target: SelectedTalkTarget): Unit = ensureRuntime().startTalkAfterPermission(target)
 
@@ -1757,6 +1761,44 @@ class MainViewModel internal constructor(
 
   fun loadCurrentChat(): Unit = ensureRuntime().loadCurrentChat()
 
+  internal val sideChat: StateFlow<SideChat?> = runtimeState(initial = null) { it.sideChats.current }
+
+  internal fun canOpenSideChat(): Boolean = runtimeRef.value?.sideChats?.canOpen() == true
+
+  /** Forks the open chat. A [question] leaves the draft and sends itself once the side chat is ready. */
+  internal fun openSideChat(question: String? = null) {
+    val sideChats = runtimeRef.value?.sideChats ?: return
+    val parent = currentChatComposerOwner() ?: return
+    val drafts = chatComposerState.textDrafts
+    val typed = drafts[parent]
+    viewModelScope.launch {
+      val opened = sideChats.open() ?: return@launch
+      if (question == null) return@launch
+      if (drafts[parent] == typed) drafts[parent] = ""
+      drafts[opened.owner] = question
+      combine(opened.controller.healthOk, sideChats.current) { ready, shown -> ready || shown !== opened }.first { it }
+      if (sideChats.current.value === opened && drafts[opened.owner] == question) {
+        beginChatComposerSend(opened.owner, opened.controller.thinkingLevel.value)
+      }
+    }
+  }
+
+  /** Ends the side chat after its last send settles. A message the Gateway never took becomes that chat's draft. */
+  internal fun closeSideChat(sideChat: SideChat) {
+    if (runtimeRef.value?.sideChats?.hide(sideChat) != true) return
+    if (talkModeEnabled.value) setTalkModeEnabled(false)
+    viewModelScope.launch {
+      chatComposerState.sendStates.first { it[sideChat.owner]?.activeOperationIds.isNullOrEmpty() }
+      val unsent =
+        sideChat.controller.outboxItems.value
+          .filter { it.status == ChatOutboxStatus.Queued || it.status == ChatOutboxStatus.Failed }
+          .map { it.text }
+      val drafts = chatComposerState.textDrafts
+      if (unsent.isNotEmpty()) drafts[sideChat.owner] = (unsent + drafts[sideChat.owner]).filter(String::isNotBlank).joinToString("\n\n")
+      sideChat.release()
+    }
+  }
+
   fun refreshChat(): Unit = ensureRuntime().chat.refresh()
 
   internal fun chatSetMessageReaction(
@@ -1996,7 +2038,10 @@ class MainViewModel internal constructor(
       ?.gatewayConnectionHandoff
       ?.value
       ?.pending != true &&
-      (currentChatComposerOwner() ?: currentOrProvisionalChatComposerOwner()) == expected
+      (
+        (currentChatComposerOwner() ?: currentOrProvisionalChatComposerOwner()) == expected ||
+          runtimeRef.value?.sideChats?.controllerFor(expected) != null
+      )
 
   internal fun createProviderAuthController(owner: ChatComposerOwner): ProviderAuthController? {
     val runtime = ensureRuntime()

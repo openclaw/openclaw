@@ -48,12 +48,13 @@ import androidx.core.net.toUri
 internal fun ChatBrowserLayout(
   browser: @Composable (Dp) -> Unit,
   modifier: Modifier = Modifier,
+  wrapsContent: Boolean = false,
   transcript: @Composable BoxScope.() -> Unit,
 ) {
   BoxWithConstraints(modifier) {
     val availableHeight = maxHeight
     Column {
-      Box(Modifier.weight(1f), content = transcript)
+      Box(Modifier.weight(1f, fill = !wrapsContent), content = transcript)
       browser(availableHeight)
     }
   }

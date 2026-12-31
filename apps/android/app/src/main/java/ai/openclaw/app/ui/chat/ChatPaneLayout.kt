@@ -37,6 +37,7 @@ internal fun ChatPaneLayout(
   minimumReaderHeight: Dp,
   touchTarget: Dp,
   modifier: Modifier = Modifier,
+  wrapsContent: Boolean = false,
   header: @Composable (compact: Boolean, tabletop: Boolean) -> Unit,
   transcript: @Composable () -> Unit,
   status: @Composable () -> Unit,
@@ -51,6 +52,14 @@ internal fun ChatPaneLayout(
         if (up.uptimeMillis - down.uptimeMillis < viewConfiguration.longPressTimeoutMillis) keyboard?.hide()
       }
     }
+  if (wrapsContent) {
+    Column(modifier) {
+      header(false, false)
+      Box(transcriptModifier.weight(1f, fill = false)) { transcript() }
+      composer(false, false)
+    }
+    return
+  }
   SubcomposeLayout(modifier.fillMaxSize()) { constraints ->
     val width = constraints.maxWidth
     val height = constraints.maxHeight
