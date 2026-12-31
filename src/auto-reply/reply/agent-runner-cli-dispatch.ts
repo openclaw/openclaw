@@ -504,7 +504,7 @@ async function runCliAgentWithLifecycleInternal(
           payloads: [{ text: finalReasoningText, isReasoning: true }, ...(result.payloads ?? [])],
         }
       : result;
-    if (cliText) {
+    if (cliText && !params.runParams.privateExecWake) {
       emitAgentEvent({
         runId: params.runId,
         stream: "assistant",

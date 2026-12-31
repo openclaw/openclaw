@@ -81,6 +81,30 @@ afterEach(() => {
 });
 
 describe("runCliAgentWithLifecycle", () => {
+  it.each(["unmarked", "withheld"] as const)(
+    "returns the %s private exec final without broadcasting it to live chat",
+    async (privateExecWake) => {
+      const runId = "private-exec-final";
+      mockCliEvents([], [{ text: "private result" }]);
+      const events: unknown[] = [];
+      const stop = onAgentEvent((event) => {
+        if (event.runId === runId && event.stream === "assistant") {
+          events.push(event.data);
+        }
+      });
+      try {
+        const result = await runCliAgentWithLifecycle({
+          runId,
+          runParams: createRunParams(runId, { privateExecWake }),
+        });
+        expect(result.payloads).toEqual([{ text: "private result" }]);
+        expect(events).toEqual([]);
+      } finally {
+        stop();
+      }
+    },
+  );
+
   it("settles workspace attribution before launching a CLI backend", async () => {
     const enteredGate = createEnteredGate();
     cliDispatchState.runCliAgentMock.mockResolvedValueOnce({ payloads: [], meta: {} });
