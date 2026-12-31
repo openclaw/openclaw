@@ -11,6 +11,7 @@ import type {
 import { readAgentDatabasePreflightTargets } from "./openclaw-agent-db-registry.read.js";
 import { describeDeferredStateSchemaPublication } from "./openclaw-database-preflight.messages.js";
 import type { OpenClawDatabaseSchemaPreflight } from "./openclaw-database-preflight.types.js";
+import { WITHDRAWN_STATE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 import { getStateSchemaVersionAdmission } from "./openclaw-state-db-admission.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
 import {
@@ -76,7 +77,10 @@ export function inspectStateDatabaseSchema(
       }
       throw error;
     }
-    const readerVersion = runtime ? readStateSchemaMinReader(database) : contentVersion;
+    const readerVersion =
+      runtime || contentVersion === WITHDRAWN_STATE_SCHEMA_VERSION
+        ? readStateSchemaMinReader(database)
+        : contentVersion;
     if (readerVersion > supportedVersion) {
       const writerAppVersion = readSqliteWriterAppVersion(database);
       schemas.incompatible.push({
