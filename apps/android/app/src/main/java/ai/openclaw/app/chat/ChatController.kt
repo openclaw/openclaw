@@ -772,6 +772,7 @@ class ChatController internal constructor(
       presentedSessions.value = presented
       if (invalidateBrowser && changed) sessionBrowserRevisionMutable.update { it + 1 }
       publishReactionAccess()
+      releaseHeldMessages()
     }
   }
 
@@ -1146,6 +1147,13 @@ class ChatController internal constructor(
   private val outboxBranchReconcileRequested = AtomicBoolean(false)
   private val outboxBranchReconcileRetryScheduled = AtomicBoolean(false)
   private val queuedOutboxRechecks = ConcurrentHashMap.newKeySet<String>()
+
+  /** Chats whose next message waits for the reply in progress. */
+  private val heldOutboxScopes = mutableSetOf<ChatOutboxScope>()
+
+  // A direct send is journaled as queued for the instant before it is claimed; it never waited.
+  private val admittingMessageIdState = MutableStateFlow<String?>(null)
+  internal val admittingMessageId: StateFlow<String?> = admittingMessageIdState.asStateFlow()
   private val outboxRecoveryMutex = Mutex()
   private var outboxPublicationRevision = 0L
   private var outboxRecoveryComplete = false
@@ -3671,6 +3679,23 @@ class ChatController internal constructor(
     canAdmit: () -> Boolean = { true },
     onSaved: () -> Unit = {},
   ): Boolean {
+    admittingMessageIdState.value = idempotencyKey
+    try {
+      return admitMessage(message, thinkingLevel, attachments, expectedOwner, idempotencyKey, canAdmit, onSaved)
+    } finally {
+      admittingMessageIdState.compareAndSet(idempotencyKey, null)
+    }
+  }
+
+  private suspend fun admitMessage(
+    message: String,
+    thinkingLevel: String,
+    attachments: List<OutgoingAttachment>,
+    expectedOwner: ChatComposerOwner?,
+    idempotencyKey: String?,
+    canAdmit: () -> Boolean,
+    onSaved: () -> Unit,
+  ): Boolean {
     val sendCacheScope = currentCacheScope()
     val sendSelectionGeneration = chatSelectionGeneration.value
     val trimmed = message.trim()
@@ -3772,7 +3797,9 @@ class ChatController internal constructor(
       publishOutbox()
       return true
     }
-    if (sessionHasDurableBacklog(journaled)) {
+    val journaledScope = journaled.outboxScope()
+    val waitsHere = journaledScope != null && waitsForReply(journaled) && !steersByDefault(journaledScope) && holdForReply(journaledScope)
+    if (waitsHere || sessionHasDurableBacklog(journaled)) {
       // An older row for this session is still queued or unresolved; a direct dispatch
       // would reorder the conversation, so the FIFO flush owns delivery.
       requestOutboxFlush()
@@ -3911,6 +3938,7 @@ class ChatController internal constructor(
           outputTokens = selectedRunId?.let { telemetry[it]?.outputTokens },
           stopping = stopping,
         )
+      releaseHeldMessages()
     }
   }
 
@@ -4189,11 +4217,39 @@ class ChatController internal constructor(
   private suspend fun sessionHasDurableBacklog(row: ChatOutboxItem): Boolean {
     val outboxScope = currentCacheScope() ?: return false
     val rows = runCatching { commandOutbox.load(outboxScope.gatewayId) }.getOrDefault(emptyList())
+    val replyAhead = row.outboxScope()?.let(::replyAhead) == true
     for (other in rows) {
       if (other.id == row.id) break
-      if (other.outboxScope() == row.outboxScope() && outboxRowUnresolved(other)) return true
+      if (other.outboxScope() != row.outboxScope() || !outboxRowUnresolved(other)) continue
+      // A command for the running reply passes messages that wait for that reply to end.
+      if (replyAhead && !waitsForReply(row) && other.status == ChatOutboxStatus.Queued && waitsForReply(other)) continue
+      return true
     }
     return false
+  }
+
+  /** A reply is running in this chat, so an ordinary message waits for its own turn. */
+  private fun replyAhead(scope: ChatOutboxScope): Boolean =
+    synchronized(gatewayScopeApplyLock) {
+      val selected = sameOutboxSession(scope.sessionKey, _sessionKey.value) && scope.ownerAgentId == resolveAgentIdForSessionKey(_sessionKey.value)?.trim()?.lowercase()
+      if (selected) return selectedActiveRunPresentationState.value.count > 0
+      val gatewayId = currentCacheScope()?.gatewayId
+      pendingRunProjectionsByRunId.values.any {
+        it.owner.gatewayStableId == gatewayId && it.owner.agentId == scope.ownerAgentId && sameOutboxSession(it.owner.sessionKey, scope.sessionKey)
+      } || sessionEntry(scope)?.hasActiveRun == true
+    }
+
+  private fun sessionEntry(scope: ChatOutboxScope): ChatSessionEntry? = _sessions.value.firstOrNull { sameOutboxSession(it.key, scope.sessionKey) && (it.ownerAgentId ?: scope.ownerAgentId) == scope.ownerAgentId }
+
+  /** Commands act on the reply itself; other messages wait unless this chat steers by default. */
+  private fun waitsForReply(row: ChatOutboxItem): Boolean = row.gatedEpoch == null
+
+  private fun steersByDefault(scope: ChatOutboxScope): Boolean = sessionEntry(scope)?.effectiveQueueMode in setOf(null, "steer", "interrupt")
+
+  private fun releaseHeldMessages() {
+    synchronized(gatewayScopeApplyLock) {
+      if (heldOutboxScopes.removeAll { !replyAhead(it) } && _healthOk.value) requestOutboxFlush()
+    }
   }
 
   // Queued/sending rows are still ahead in FIFO order, and an orphaned accepted row holds its
@@ -6418,6 +6474,31 @@ class ChatController internal constructor(
     }
   }
 
+  /** Rewrites one waiting message; false means it already left the queue. */
+  internal suspend fun editQueuedMessage(
+    id: String,
+    text: String,
+  ): Boolean {
+    val outboxScope = currentCacheScope() ?: return false
+    val saved =
+      runCatchingCancellable {
+        // The caller allows an empty caption only for a message with attachments.
+        commandOutbox.updateQueuedText(id, text.ifBlank { CHAT_ATTACHMENT_PLACEHOLDER_TEXT }, gatedEpoch = if (text.startsWith("/")) outboxScope.connectionGeneration else null)
+      }.getOrDefault(false)
+    publishOutbox()
+    // The edit supersedes any dispatch that was about to claim the old text.
+    if (saved && _healthOk.value) requestOutboxFlush()
+    return saved
+  }
+
+  /** Drops one waiting message; false means it already left the queue. */
+  internal suspend fun discardQueuedMessage(id: String): Boolean {
+    val discarded = runCatchingCancellable { commandOutbox.deleteIfQueued(id) }.getOrDefault(false)
+    publishOutbox()
+    if (discarded && _healthOk.value) requestOutboxFlush()
+    return discarded
+  }
+
   private suspend fun publishOutbox() {
     // Supersede older reads without making a claimed send wait on another refresh's I/O.
     val (outboxScope, revision) =
@@ -6586,13 +6667,20 @@ class ChatController internal constructor(
     val blockedSessions = mutableSetOf<Any>()
     for (row in rows) {
       val session: Any = row.outboxScope() ?: normalizeRequestedSessionKey(row.sessionKey)
-      val branchReady =
-        row.outboxScope()?.let { isOutboxBranchReconciled(gatewayScope, it) } == true
+      val outboxScope = row.outboxScope()
+      val branchReady = outboxScope != null && isOutboxBranchReconciled(gatewayScope, outboxScope)
+      if (outboxScope != null && row.status == ChatOutboxStatus.Queued && waitsForReply(row) && holdForReply(outboxScope)) continue
       if (row.status == ChatOutboxStatus.Queued && session !in blockedSessions && branchReady) return row
       if (outboxRowUnresolved(row)) blockedSessions.add(session)
     }
     return null
   }
+
+  /** Checks and records the wait together, so a reply ending in between still releases it. */
+  private fun holdForReply(scope: ChatOutboxScope): Boolean =
+    synchronized(gatewayScopeApplyLock) {
+      replyAhead(scope).also { held -> if (held) heldOutboxScopes.add(scope) }
+    }
 
   private suspend fun reconcilePendingOutboxBranchScopes(
     flushScope: ChatCacheScope,
@@ -9201,6 +9289,7 @@ class ChatController internal constructor(
       permissionModePending = obj["permissionModePending"].asBooleanOrNull(),
       fastMode = ChatFastMode.fromWireValue(obj["fastMode"].asStringOrNull()),
       effectiveFastMode = ChatFastMode.fromWireValue(obj["effectiveFastMode"].asStringOrNull()),
+      effectiveQueueMode = obj.nonBlankString("effectiveQueueMode"),
       hasFastModeMetadata = "fastMode" in obj,
       hasEffectiveFastModeMetadata = "effectiveFastMode" in obj,
       contextTokens = obj["contextTokens"].asLongOrNull(),
@@ -10607,6 +10696,7 @@ internal fun mergeChatSessionEntry(
     // an authoritative event supplies the replacement session ID.
     sessionId = next.sessionId ?: existing.sessionId,
     updatedAtMs = next.updatedAtMs ?: existing.updatedAtMs,
+    effectiveQueueMode = next.effectiveQueueMode ?: existing.effectiveQueueMode,
     ownerAgentId = next.ownerAgentId ?: existing.ownerAgentId,
     createdActorType = next.createdActorType ?: existing.createdActorType,
     createdVia = next.createdVia ?: existing.createdVia,

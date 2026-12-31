@@ -240,6 +240,7 @@ internal fun ChatScreen(
   val assistantAutoSendInFlight by viewModel.assistantAutoSendInFlight.collectAsState()
   val remoteAddress by viewModel.remoteAddress.collectAsState()
   val outboxItems by viewModel.chatOutboxItems.collectAsState()
+  val admittingMessageId by viewModel.chatAdmittingMessageId.collectAsState()
   val outboxPresentationRestored by viewModel.chatOutboxPresentationRestored.collectAsState()
   val messageSpeechState by viewModel.chatMessageSpeech.collectAsState()
   val manualHost by viewModel.manualHost.collectAsState()
@@ -945,7 +946,7 @@ internal fun ChatScreen(
     healthOk = healthOk,
     gatewayOffline = gatewayOffline,
     showRecovery = offlineNotice == ChatOfflineNoticeKind.Panel,
-    outboxItems = currentSessionOutboxItems.filterNot { it.id in renameWarnings },
+    outboxItems = currentSessionOutboxItems.filterNot { it.id in renameWarnings || it.status == ChatOutboxStatus.Queued },
     recoveryOutboxItems =
       outboxItemsForRecovery(
         items = outboxItems,
@@ -1014,6 +1015,13 @@ internal fun ChatScreen(
       onDetailsExpandedChange = { detailsExpanded = it },
       conversationHeader = { dismissDetails -> headerContent(onJumpToLatest, dismissDetails) },
       composerNotices = {
+        ChatQueuedMessages(
+          messages = remember(currentSessionOutboxItems, admittingMessageId) { chatWaitingMessages(currentSessionOutboxItems, admittingMessageId) },
+          chatTitle = activeSessionTitle,
+          loadImagePreview = viewModel::loadChatOutboxImagePreview,
+          onEdit = viewModel::editQueuedChatMessage,
+          onDiscard = viewModel::discardQueuedChatMessage,
+        )
         if (!tabletop) conversationStatus()
         renameWarnings.forEach { (id, warning) ->
           ComposerWarning(warning) {
