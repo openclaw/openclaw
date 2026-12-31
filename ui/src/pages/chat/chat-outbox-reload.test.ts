@@ -7,12 +7,18 @@ import {
 } from "../../app/stale-chunk-reload.ts";
 import * as storedPayload from "../../lib/chat/outbox-payload-store.runtime.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
+import { storageTargetForComposer } from "../../lib/chat/outbox-store.ts";
 import { showToast } from "../../lib/toast.ts";
 import {
   createApplicationGateway,
   createApplicationGatewaySnapshot,
 } from "../../test-helpers/application-context-fixtures.ts";
-import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
+import { createSessionsListResult } from "../../test-helpers/chat-model.ts";
+import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import {
+  gatewayHelloForMethods,
+  sessionMutationGatewayHello,
+} from "../../test-helpers/gateway-methods.ts";
 import {
   getChatAttachmentDataUrl,
   registerChatAttachmentPayload,
@@ -23,6 +29,7 @@ import {
 } from "./chat-delivery-attachments.test-support.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import { noteRecoveryPane } from "./chat-outbox-scopes.ts";
 import { removeQueuedMessage } from "./chat-queue.ts";
 import {
   resumeChatQueue,
@@ -195,43 +202,141 @@ function failedRetryFixture() {
   return { host, owner, scope, failed, detach, gateway, publish };
 }
 
-it.each(["original connection", "another Retry", "reconnected"] as const)(
-  "verifies a Retry save after losing write access: %s",
-  async (scenario) => {
-    const { host, owner, failed, gateway, publish } = failedRetryFixture();
-    const recover = interruptQueueReadback(host, failed.text);
-    await retryQueuedChatMessage(host, failed.id, { source: "user" });
-    expect(canReloadControlUiDocument()).toBe(false);
-    if (scenario === "reconnected") {
-      host.connectionEpoch += 1;
-    }
-    const access = (scope: string) => {
-      host.hello = sessionMutationGatewayHello([scope]);
-      publish({ ...gateway.snapshot, hello: host.hello });
+it.each([
+  "original connection",
+  "another Retry",
+  "reconnected",
+  "reconnected Retry",
+  "replacement pane",
+] as const)("verifies a Retry save after losing write access: %s", async (scenario) => {
+  const { host, owner, failed, gateway, publish, detach, scope } = failedRetryFixture();
+  const recover = interruptQueueReadback(host, failed.text);
+  await retryQueuedChatMessage(host, failed.id, { source: "user" });
+  expect(canReloadControlUiDocument()).toBe(false);
+  if (scenario !== "original connection" && scenario !== "another Retry") {
+    host.connectionEpoch += 1;
+  }
+  const pane =
+    scenario === "replacement pane"
+      ? makeChatHost({
+          client: createTestGatewayClient(host.request),
+          settings: host.settings,
+          outboxRecovery: host.outboxRecovery,
+          sessionKey: scope.sessionKey,
+        })
+      : host;
+  if (pane !== host) {
+    detach();
+    expect(chatOutboxOwner(pane)).toBe(owner);
+    onTestFinished(owner.subscribe(pane));
+    noteRecoveryPane(pane, owner);
+  }
+  const access = (permission: string) => {
+    pane.hello = sessionMutationGatewayHello([permission]);
+    publish({ ...gateway.snapshot, client: pane.client, hello: pane.hello });
+  };
+  onTestFinished(() => {
+    access("operator.write");
+    owner.syncHost(pane);
+    removeQueuedMessage(pane, failed.id, { discard: true });
+  });
+  access("operator.read");
+  owner.syncHost(pane);
+  expect(canReloadControlUiDocument()).toBe(false);
+  expect(owner.failedDraft(failed.id)?.draftText).toBe(failed.text);
+  expect(owner.admissions.pending(failed.id)).toBeDefined();
+  recover();
+  const key = storageTargetForComposer(pane).key;
+  const stored = sessionStorage.getItem(key);
+  expect(stored).not.toBeNull();
+  const write = vi.spyOn(sessionStorage, "setItem");
+  if (scenario === "another Retry" || scenario === "reconnected Retry") {
+    await retryQueuedChatMessage(pane, failed.id, { source: "user" });
+  } else {
+    owner.syncHost(pane);
+  }
+  expect(canReloadControlUiDocument()).toBe(true);
+  expect(owner.admissions.pending(failed.id)).toBeUndefined();
+  expect(owner.failedDraft(failed.id)).toBeUndefined();
+  expect(pane.chatQueue).toMatchObject([
+    { id: failed.id, text: failed.text, sendRunId: failed.sendRunId, sendState: "failed" },
+  ]);
+  expect(sessionStorage.getItem(key)).toBe(stored);
+  expect(write).not.toHaveBeenCalled();
+  expect(host.request).not.toHaveBeenCalled();
+  expect(removeQueuedMessage(pane, failed.id, { discard: true })).toBe("removed");
+  expect(listStoredChatOutboxes(pane)).toEqual([]);
+  expect(pane.chatQueue).toEqual([]);
+  expect(host.request).not.toHaveBeenCalled();
+});
+
+it.each([
+  "foreign owner",
+  "retired recovery",
+  "wrong conversation",
+  "inactive client",
+  "unready account",
+  "paused work",
+  "missing method",
+  "blocked participation",
+  "detached pane",
+] as const)("keeps local Retry verification fenced for a %s", async (boundary) => {
+  const { host, owner, failed, gateway, publish, detach, scope } = failedRetryFixture();
+  const client = host.client!;
+  const recover = interruptQueueReadback(host, failed.text);
+  await retryQueuedChatMessage(host, failed.id, { source: "user" });
+  host.connectionEpoch += 1;
+  host.hello = sessionMutationGatewayHello(["operator.read"]);
+  publish({ ...gateway.snapshot, hello: host.hello });
+  const key = storageTargetForComposer(host).key;
+  onTestFinished(() => {
+    vi.restoreAllMocks();
+    host.sessionKey = scope.sessionKey;
+    host.sessionsResult = null;
+    host.gatewayWorkPaused = false;
+    host.hello = sessionMutationGatewayHello();
+    publish({ ...gateway.snapshot, client, hello: host.hello });
+    const release = owner.subscribe(host);
+    noteRecoveryPane(host, owner);
+    owner.syncHost(host);
+    removeQueuedMessage(host, failed.id, { discard: true });
+    release();
+  });
+  if (boundary === "foreign owner") {
+    vi.spyOn(client, "recoveryScope", "get").mockReturnValue("foreign-owner");
+  } else if (boundary === "retired recovery") {
+    vi.spyOn(client, "offlineRecoveryRetired", "get").mockReturnValue(true);
+  } else if (boundary === "wrong conversation") {
+    host.sessionKey = "agent:main:other";
+  } else if (boundary === "inactive client") {
+    publish({ ...gateway.snapshot, client: createTestGatewayClient(host.request) });
+  } else if (boundary === "unready account") {
+    vi.spyOn(client, "recoveryScopeReady", "get").mockReturnValue(false);
+  } else if (boundary === "paused work") {
+    host.gatewayWorkPaused = true;
+  } else if (boundary === "missing method") {
+    host.hello = gatewayHelloForMethods([], ["operator.read"]);
+    publish({ ...gateway.snapshot, hello: host.hello });
+  } else if (boundary === "blocked participation") {
+    host.sessionsResult = {
+      ...createSessionsListResult(),
+      count: 1,
+      sessions: [
+        { key: scope.sessionKey, kind: "direct", sharingRole: "viewer", invitedAccess: "read" },
+      ],
     };
-    recover();
-    const restore = () => {
-      access("operator.write");
-      owner.syncHost(host);
-    };
-    onTestFinished(restore);
-    access("operator.read");
-    if (scenario === "another Retry") {
-      await retryQueuedChatMessage(host, failed.id, { source: "user" });
-    } else {
-      owner.syncHost(host);
-    }
-    if (scenario === "reconnected") {
-      expect(canReloadControlUiDocument()).toBe(false);
-      expect(owner.failedDraft(failed.id)?.draftText).toBe(failed.text);
-      restore();
-    }
-    expect(canReloadControlUiDocument()).toBe(true);
-    expect(owner.failedDraft(failed.id)).toBeUndefined();
-    expect(host.chatQueue).toMatchObject([{ id: failed.id, sendState: "failed" }]);
-    expect(host.request).not.toHaveBeenCalled();
-  },
-);
+  } else {
+    detach();
+  }
+  recover();
+  const stored = sessionStorage.getItem(key);
+  expect(owner.admissions.verifyForMutation(failed.id)).toBe("unverified");
+  expect(owner.admissions.pending(failed.id)).toBeDefined();
+  expect(owner.failedDraft(failed.id)?.draftText).toBe(failed.text);
+  expect(canReloadControlUiDocument()).toBe(false);
+  expect(sessionStorage.getItem(key)).toBe(stored);
+  expect(host.request).not.toHaveBeenCalled();
+});
 
 it("protects an unverified Retry and offers Review only for confirmed local input", async () => {
   const { host, owner, scope, failed } = failedRetryFixture();
