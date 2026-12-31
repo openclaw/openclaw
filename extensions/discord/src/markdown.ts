@@ -208,5 +208,7 @@ function normalizeDiscordBold(markdown: string): string {
 }
 
 export function renderDiscordMarkdown(markdown: string, tableMode: MarkdownTableMode): string {
-  return normalizeDiscordBold(convertMarkdownTables(markdown, tableMode));
+  return normalizeDiscordBold(
+    convertMarkdownTables(markdown, tableMode, { preserveImageMarkdown: true }),
+  );
 }

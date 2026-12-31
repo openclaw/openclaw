@@ -31,6 +31,10 @@ describe("renderDiscordMarkdown", () => {
     expect(renderDiscordMarkdown(table, "code")).toBe(
       "```\n| A   | B   |\n| --- | --- |\n| x   | y   |\n```",
     );
+    const chart = "![](https://example.test/q1.png)";
+    expect(renderDiscordMarkdown(`| Chart |\n| --- |\n| ${chart} |`, "bullets")).toBe(
+      `• Chart: ${chart}`,
+    );
 
     const oversized = "x".repeat(2_001);
     expect(renderDiscordMarkdown(oversized, "off")).toBe(oversized);

@@ -13,6 +13,8 @@ import { analyzeMatrixSpoilers, type MatrixSpoilerAnalysis } from "./format-spoi
 import type { MatrixClient } from "./sdk.js";
 
 export { MATRIX_FORMAT_PROFILE, renderMatrixMarkdownTables } from "./format-profile.js";
+const MATRIX_IMAGE_PLACEHOLDER = "[Image]";
+const VISIBLE_IMAGE_LABEL = /[^\s\p{Default_Ignorable_Code_Point}]/u;
 const MATRIX_STYLE_MARKERS = {
   underline: { open: "<u>", close: "</u>" },
   spoiler: { open: "<span data-mx-spoiler>", close: "</span>" },
@@ -108,9 +110,17 @@ function shouldSuppressAutoLink(
 
 md.renderer.rules.image = (tokens, idx, options, env, self) => {
   const token = tokens[idx];
-  return token?.children?.length
-    ? self.renderInline(token.children, options, env)
-    : escapeHtml(token?.content ?? "");
+  const children = token?.children;
+  if (
+    children?.some((child) => child.type === "image" || VISIBLE_IMAGE_LABEL.test(child.content))
+  ) {
+    return self.renderInline(children, options, env);
+  }
+  if (!children?.length && token?.content && VISIBLE_IMAGE_LABEL.test(token.content)) {
+    return escapeHtml(token.content);
+  }
+  const src = String(token?.attrGet("src") ?? "");
+  return /^https?:\/\//iu.test(src) ? escapeHtml(src) : MATRIX_IMAGE_PLACEHOLDER;
 };
 
 md.renderer.rules.html_block = (tokens, idx) => escapeHtml(tokens[idx]?.content ?? "");
@@ -401,6 +411,7 @@ export function renderMatrixBody(analysis: MatrixSpoilerAnalysis): string {
     }
   }
   const ir = markdownToIR(body, {
+    emptyImageText: MATRIX_IMAGE_PLACEHOLDER,
     enableHtmlUnderline: true,
     headingStyle: "rich",
     linkify: true,
