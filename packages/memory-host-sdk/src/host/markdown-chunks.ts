@@ -69,35 +69,63 @@ function takeTailByEstimatedChars(text: string, budget: number): string {
   return text.slice(start);
 }
 
-const WORD_CHARACTER = /[\p{L}\p{N}\p{M}]/u;
+const WORD_CHARACTER = /[\p{L}\p{N}\p{M}_]/u;
 
 function isWordCodePoint(codePoint: number | undefined): boolean {
   return codePoint !== undefined && WORD_CHARACTER.test(String.fromCodePoint(codePoint));
 }
 
-function splitsWord(text: string, index: number): boolean {
-  const previous = text.charCodeAt(index - 1);
-  const next = text.charCodeAt(index);
-  if (previous >= 0xd800 && previous <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
-    return true;
-  }
-  const previousStart =
-    previous >= 0xdc00 && previous <= 0xdfff && index >= 2 ? index - 2 : index - 1;
-  return (
-    isWordCodePoint(text.codePointAt(previousStart)) && isWordCodePoint(text.codePointAt(index))
-  );
+function codePointBefore(text: string, index: number): number | undefined {
+  const low = text.charCodeAt(index - 1);
+  const high = text.charCodeAt(index - 2);
+  return low >= 0xdc00 && low <= 0xdfff && high >= 0xd800 && high <= 0xdbff
+    ? text.codePointAt(index - 2)
+    : text.codePointAt(index - 1);
 }
 
-function endBeforeSplitWord(text: string, start: number, end: number): number {
-  if (end >= text.length || !splitsWord(text, end)) {
-    return end;
+type SplitWordBridge = { text: string; lineNo: number; before: number; after: number };
+
+function bridgeAcrossCut(
+  text: string,
+  cut: number,
+  from: number,
+  size: number,
+  maxChars: number,
+  lineNo: number,
+): SplitWordBridge | undefined {
+  const lower = Math.max(from, cut - size);
+  const to = Math.min(text.length, cut + size);
+  let start = cut;
+  for (let point = codePointBefore(text, start); start > lower && isWordCodePoint(point);) {
+    start -= (point ?? 0) > 0xffff ? 2 : 1;
+    point = codePointBefore(text, start);
   }
-  for (let index = end - 1; index > start + (end - start) / 2; index -= 1) {
-    if (!splitsWord(text, index)) {
-      return index;
-    }
+  let end = cut;
+  for (let point = text.codePointAt(end); end < to && isWordCodePoint(point);) {
+    end += (point ?? 0) > 0xffff ? 2 : 1;
+    point = text.codePointAt(end);
   }
-  return end;
+  if (start === cut || end === cut || start <= lower || end >= to || end - start > size) {
+    return undefined;
+  }
+  const pad = Math.floor((size - (end - start)) / 2);
+  let left = Math.max(from, start - pad);
+  let right = Math.min(to, end + pad);
+  const leftUnit = text.charCodeAt(left);
+  if (leftUnit >= 0xdc00 && leftUnit <= 0xdfff) {
+    left += 1;
+  }
+  const rightUnit = text.charCodeAt(right - 1);
+  if (rightUnit >= 0xd800 && rightUnit <= 0xdbff) {
+    right -= 1;
+  }
+  let bridge = text.slice(left, right);
+  if (estimateStringChars(bridge) > maxChars) {
+    bridge = text.slice(start, end);
+  }
+  return estimateStringChars(bridge) > maxChars
+    ? undefined
+    : { text: bridge, lineNo, before: cut - start, after: end - cut };
 }
 
 export function createMarkdownChunker(
@@ -110,6 +138,11 @@ export function createMarkdownChunker(
   let current: Array<{ line: string; lineNo: number }> = [];
   let currentChars = 0;
   let pendingLine = "";
+  let pendingBridge: SplitWordBridge | undefined;
+
+  const emit = (text: string, startLine: number, endLine: number) => {
+    onChunk({ startLine, endLine, text, hash: sha256Hex(text), embeddingInput: { text } });
+  };
 
   const flush = () => {
     const firstEntry = current[0];
@@ -124,15 +157,7 @@ export function createMarkdownChunker(
         text += (entry.lineNo === current[i - 1]?.lineNo ? "" : "\n") + entry.line;
       }
     }
-    const startLine = firstEntry.lineNo;
-    const endLine = lastEntry.lineNo;
-    onChunk({
-      startLine,
-      endLine,
-      text,
-      hash: sha256Hex(text),
-      embeddingInput: { text },
-    });
+    emit(text, firstEntry.lineNo, lastEntry.lineNo);
   };
 
   const carryOverlap = (window: number) => {
@@ -170,9 +195,17 @@ export function createMarkdownChunker(
 
   const appendSegment = (segment: string, lineNo: number, chars: number) => {
     const lineSize = chars + 1;
+    const bridge = pendingBridge;
+    pendingBridge = undefined;
+    let joined = true;
     if (currentChars + lineSize > maxChars && current.length > 0) {
       flush();
       carryOverlap(Math.min(overlapChars, Math.max(0, maxChars - lineSize)));
+      const carried = current.at(-1);
+      joined = carried?.lineNo === lineNo && carried.line.length >= (bridge?.before ?? 0);
+    }
+    if (bridge && !(joined && segment.length >= bridge.after)) {
+      emit(bridge.text, bridge.lineNo, bridge.lineNo);
     }
     current.push({ line: segment, lineNo });
     currentChars += lineSize;
@@ -186,45 +219,49 @@ export function createMarkdownChunker(
         appendSegment("", lineNo, 0);
       } else {
         for (let start = 0; start < line.length;) {
-          if (!endOfLine && line.length - start <= maxChars) {
+          if (!endOfLine && line.length - start <= maxChars + overlapChars) {
             pendingLine = line.slice(start);
             break;
           }
           const coarse = truncateUtf16Safe(line.slice(start), maxChars);
-          const windowEnd = start + coarse.length;
-          let partStart = start;
-          if (estimateStringChars(coarse) > maxChars) {
+          const coarseChars = estimateStringChars(coarse);
+          if (coarseChars > maxChars) {
+            let partStart = 0;
+            let partEnd = 0;
             let partChars = 0;
-            for (let index = start; index < windowEnd;) {
-              const length = (line.codePointAt(index) ?? 0) > 0xffff ? 2 : 1;
-              const chars = estimateStringChars(line.slice(index, index + length));
-              while (partChars + chars > maxChars) {
-                const cut = endBeforeSplitWord(line, partStart, index);
-                appendSegment(
-                  line.slice(partStart, cut),
+            for (const character of coarse) {
+              const chars = estimateStringChars(character);
+              if (partChars + chars > maxChars) {
+                appendSegment(coarse.slice(partStart, partEnd), lineNo, partChars);
+                pendingBridge = bridgeAcrossCut(
+                  line,
+                  start + partEnd,
+                  start,
+                  overlapChars,
+                  maxChars,
                   lineNo,
-                  partChars - estimateStringChars(line.slice(cut, index)),
                 );
-                partChars = estimateStringChars(line.slice(cut, index));
-                partStart = cut;
+                partStart = partEnd;
+                partChars = 0;
               }
+              partEnd += character.length;
               partChars += chars;
-              index += length;
             }
+            appendSegment(coarse.slice(partStart), lineNo, partChars);
+          } else {
+            appendSegment(coarse, lineNo, coarseChars);
           }
-          const end = endBeforeSplitWord(line, partStart, windowEnd);
-          if (
-            partStart > start &&
-            end === windowEnd &&
-            splitsWord(line, end) &&
-            !splitsWord(line, partStart)
-          ) {
-            start = partStart;
-            continue;
+          start += coarse.length;
+          if (start < line.length) {
+            pendingBridge = bridgeAcrossCut(
+              line,
+              start,
+              start - coarse.length,
+              overlapChars,
+              maxChars,
+              lineNo,
+            );
           }
-          const piece = line.slice(partStart, end);
-          appendSegment(piece, lineNo, estimateStringChars(piece));
-          start = end;
         }
       }
     },
@@ -232,6 +269,7 @@ export function createMarkdownChunker(
       flush();
       current = [];
       currentChars = 0;
+      pendingBridge = undefined;
     },
   };
 }

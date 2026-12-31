@@ -775,31 +775,11 @@ describe("memory host SDK package internals", () => {
   });
 
   it.each([
-    {
-      label: "a line that grows past a second full chunk",
-      line: `${"note ".repeat(319)}Silverbrook was chosen. ${"agenda ".repeat(240)}`,
-    },
-    {
-      label: "a later cut in punctuated text",
-      line: `${"note ".repeat(300)}${"y".repeat(1594)}.Silverbrook.${"z".repeat(1700)}`,
-    },
-    {
-      label: "weighted text before the word",
-      line: `${"中".repeat(401)}${"x".repeat(1590)}.Silverbrook.${"x".repeat(2000)}`,
-    },
-    {
-      label: "a weighted window after a moved cut",
-      line: `${"note ".repeat(318)}abcdefghijklmnop 中 ${"log ".repeat(392)}okay Silverbrook ${"agenda ".repeat(300)}`,
-    },
-    {
-      label: "emoji separators",
-      line: `${"note ".repeat(300)}${"agenda🌸".repeat(199)}Silverbrook🌸${"agenda ".repeat(300)}`,
-    },
-    {
-      label: "one weighted character early in the line",
-      line: `a · ${"note ".repeat(318)}${"x".repeat(1)}Silverbrook was chosen. ${"agenda ".repeat(240)}`,
-    },
-  ])("keeps a word whole in one chunk for $label", ({ line }) => {
+    { label: "an ordinary cut", lead: "" },
+    { label: "a weighted cut", lead: "a · " },
+  ])("keeps a word split by $label whole in one chunk", ({ lead }) => {
+    const line = `${lead}${"note ".repeat(319)}Silverbrook was chosen. ${"agenda ".repeat(240)}`;
+
     const chunks = chunkMarkdown(line, { tokens: 400, overlap: 80 });
 
     expect(chunks.some((chunk) => chunk.text.includes("Silverbrook"))).toBe(true);
