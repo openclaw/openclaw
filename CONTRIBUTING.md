@@ -22,7 +22,7 @@ OpenClaw people page: https://www.openclaw.org/people
 3. **Refactor-only PRs** → Don't open a PR. We are not accepting refactor-only changes unless a maintainer explicitly asks for them as part of a concrete fix.
 4. **Test/CI-only PRs for known `main` failures** → Don't open a PR. The Maintainer team is already tracking those failures, and PRs that only tweak tests or CI to chase them will be closed unless they are required to validate a new fix.
 5. **Questions and setup help** → [Official OpenClaw support](https://community.openclaw.ai/)
-6. **New hosting or model provider listings** → Propose a [new listing or guide](VISION.md#third-party-hosting-and-model-provider-docs) in a GitHub issue. Explain what the shared instructions miss and who will retest the setup as the service changes. Wait for a maintainer to agree, then link the issue in your PR. Corrections and instructions needed to use a supported integration don't need this extra step.
+6. **Third-party hosting and model provider docs** → We close issues and PRs proposing new vendor guides, listings, or one-click deployment templates or links outside the [documented exceptions](VISION.md#third-party-hosting-and-model-provider-docs). Publish these in the provider's own docs instead. If an exception applies, cite the Foundation's decision or the integration OpenClaw maintains. Corrections to existing guides, listings, templates, and links are welcome.
 
 ## Cloning
 
