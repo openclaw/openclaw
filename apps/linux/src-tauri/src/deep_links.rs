@@ -2119,7 +2119,7 @@ fn register_handler(
             deadline,
         )
     };
-    let finish = || {
+    let update_package = || {
         let position = if matches!(action, Registration::IndexPackage) {
             Some(0)
         } else if evict_package {
@@ -2129,357 +2129,362 @@ fn register_handler(
         };
         update(&launcher, position, package_removal)
     };
-    let mut cached = prior_order.contains(&generated);
-    // Clearing a slot can follow a removed declaration or an explicit
-    // opt-out. Match the original prefix before either ID disappears.
-    let removed = matches!(action, Registration::Removed { .. });
-    let clear = (cached && default.is_ok() && (removed || evict_package || !advertises))
-        .then(|| withdrawal(true));
-    // Removal names a desktop ID. We can retire its slot even when
-    // we cannot read or do not own the file behind that ID.
-    if linked || commands.is_err() {
-        if removed && cached {
-            update(&generated, None, clear)?;
-        }
-        finish()?;
-        return commands.map(|_| ()).map_err(Into::into);
-    }
-    let (command, registered) = commands?;
-    if matches!(action, Registration::IndexPackage) {
-        return finish();
-    }
-    let mut local = Vec::new();
-    let adjustment = match action {
-        Registration::BehindBackup => default.as_deref().ok().map(CacheAdjustment::Preserve),
-        Registration::Repair if drops_url && default.as_deref().ok() == Some(launcher.as_str()) => {
-            Some(CacheAdjustment::Repair {
-                missing: &[],
-                local: &[],
-                expose: true,
-            })
-        }
-        // Moving a deleted leader behind us breaks XDG again on opt-out.
-        // An offline command still has a launcher and keeps its priority.
-        Registration::RecoverXdg
-        | Registration::Selected {
-            shared_fallback: true,
-            ..
-        } if default.is_ok() => {
-            let missing = stale_prefix(true);
-            if !prior_order.is_empty() {
-                local = local_fallbacks(&applications, &mime, &[&generated, &launcher])?;
-                local.retain(|id| !local_opt_out(id));
+    let update_generated = || -> Result<(), Box<dyn std::error::Error>> {
+        let mut cached = prior_order.contains(&generated);
+        // Clearing a slot can follow a removed declaration or an explicit
+        // opt-out. Match the original prefix before either ID disappears.
+        let removed = matches!(action, Registration::Removed { .. });
+        let clear = (cached && default.is_ok() && (removed || evict_package || !advertises))
+            .then(|| withdrawal(true));
+        // Removal names a desktop ID. We can retire its slot even when
+        // we cannot read or do not own the file behind that ID.
+        if linked || commands.is_err() {
+            if removed && cached {
+                update(&generated, None, clear)?;
             }
-            Some(CacheAdjustment::Repair {
-                missing,
-                local: &local,
-                expose: true,
-            })
+            return commands.map(|_| ()).map_err(Into::into);
         }
-        _ => None,
-    };
-    let set_position = |position: Option<usize>| {
-        update(
-            &generated,
-            position,
-            if position.is_none() {
-                clear
-            } else {
-                adjustment
-            },
-        )
-    };
-    let keep = matches!(
-        action,
-        Registration::Keep | Registration::RepairCommand | Registration::Offer { .. }
-    );
-    // Generic XDG takes the user's defaults.list before the cache without
-    // probing Exec. In mimeapps.list it can skip even a valid quoted path.
-    let shared_router = match action {
-        Registration::Offer { user_defaults, .. } => {
-            user_defaults
-                || indexed_legacy
-                || current
-                    .as_ref()
-                    .and_then(|info| info.commandline())
-                    .is_some_and(|line| {
-                        line.to_str()
-                            .and_then(|s| s.split_ascii_whitespace().next())
-                            .and_then(glib::find_program_in_path)
-                            .is_some()
-                    })
+        let (command, registered) = commands?;
+        if matches!(action, Registration::IndexPackage) {
+            return Ok(());
         }
-        _ => false,
-    };
-    let offer = may_offer && shared_router;
-    // The bare type in a legacy index is invisible to cacheless XDG.
-    // Repairing that slot must not opt it into another discovery path.
-    let preserve_discovery = keep && (!offer || (cached && advertises));
-    let recover_xdg = matches!(action, Registration::RecoverXdg);
-    // MIME Applications §2 permits per-desktop defaults but reserves
-    // associations for the shared list. GIO can open a selected desktop
-    // ID without advertising the scheme in every session.
-    let explicit_only = matches!(
-        action,
-        Registration::Selected {
-            desktop_only: true,
-            ..
-        } | Registration::Removed { selected: true }
-    );
-    if !installed && (preserve_discovery || (removed && !explicit_only)) {
-        // An orphan in the user index still blocks the next router. A
-        // nested or system launcher can legitimately share this ID.
-        let orphan = current.is_some()
-            && prior_order.first() == Some(&generated)
-            && default.as_deref().map_or(true, |id| id == generated);
-        if (removed || orphan) && cached && owns_entry(&generated, None, None)? {
-            set_position(None)?;
-        }
-        return finish();
-    }
-    let version = app.package_info().version.to_string();
-    let image_version = appimage.as_ref().map(|_| version.as_str());
-    // XDG may still report the package we're removing. A repaired
-    // command can become the first slot even without a saved default.
-    let was_quoted = command.as_deref().is_some_and(|line| line.starts_with('"'));
-    let surviving_route = if (needs_quotes || was_quoted)
-        && !prior_order.is_empty()
-        && default.is_ok()
-        && ((evict_package && advertises)
-            || matches!(
-                action,
-                Registration::Selected { .. } | Registration::RepairCommand
-            )) {
-        let first = stale_prefix(true).len();
-        // Leave the lower route in its own index so its next update
-        // takes effect and a menu-specific choice stays in that menu.
-        let usable =
-            |id: &str| id != generated && id != launcher && generic_route(id).unwrap_or(false);
-        match prior_order.get(first) {
-            Some(id) => usable(id),
-            None => {
-                let prefix = std::env::var("XDG_MENU_PREFIX").unwrap_or_default();
-                application_directories()
-                    .skip(1)
-                    .find_map(|dir| indexed_route(&dir, &prefix, &mime))
-                    .is_some_and(|id| usable(&id) && !local_opt_out(&id))
+        let mut local = Vec::new();
+        let adjustment = match action {
+            Registration::BehindBackup => default.as_deref().ok().map(CacheAdjustment::Preserve),
+            Registration::Repair
+                if drops_url && default.as_deref().ok() == Some(launcher.as_str()) =>
+            {
+                Some(CacheAdjustment::Repair {
+                    missing: &[],
+                    local: &[],
+                    expose: true,
+                })
             }
-        }
-        .then_some(first)
-    } else {
-        None
-    };
-    // A package withdrawal can expose a quoted command even without
-    // an Exec write. After a move GIO cannot select it until we repair it.
-    let follow_router = |quoted: bool, repaired: bool| {
-        if let Some(router) =
-            surviving_route.filter(|&i| quoted && prior_order[..i].contains(&generated))
-        {
-            return update(
-                &generated,
-                None,
-                Some(CacheAdjustment::FollowRouter {
-                    order: &prior_order,
-                    router,
-                    // A menu or a router missing TryExec can leave GIO
-                    // without a handler. Only a shared selection reaches
-                    // the image in every desktop without its cache slot.
-                    gio_only: router == prior_order.len()
-                        && !matches!(
-                            action,
-                            Registration::Selected {
-                                desktop_only: false,
-                                ..
-                            }
-                        )
-                        && (current_id.as_deref() == Some(&generated)
-                            || (current.is_none() && repaired)),
-                }),
-            )
-            .map(|()| true);
-        }
-        Ok(false)
-    };
-    // GIO can open a quoted path while generic XDG uses the fallback.
-    let quoted_fallback = needs_quotes
-        && match action {
-            Registration::Offer { protect_backup, .. } => protect_backup,
-            Registration::Selected { .. } if surviving_route.is_some() => true,
-            Registration::Selected { .. } => default.as_deref().map_or(true, |id| {
-                // The query saw the old executable. A move into a
-                // directory with spaces can expose the cached router.
-                if id == generated && prior_order.is_empty() {
-                    return backup_conflict(
-                        application_directories(),
-                        &mime,
-                        &[&generated, if drops_url { &launcher } else { "" }],
-                    );
+            // Moving a deleted leader behind us breaks XDG again on opt-out.
+            // An offline command still has a launcher and keeps its priority.
+            Registration::RecoverXdg
+            | Registration::Selected {
+                shared_fallback: true,
+                ..
+            } if default.is_ok() => {
+                let missing = stale_prefix(true);
+                if !prior_order.is_empty() {
+                    local = local_fallbacks(&applications, &mime, &[&generated, &launcher])?;
+                    local.retain(|id| !local_opt_out(id));
                 }
-                let id = if id == generated {
-                    prior_order.first().map_or(id, String::as_str)
+                Some(CacheAdjustment::Repair {
+                    missing,
+                    local: &local,
+                    expose: true,
+                })
+            }
+            _ => None,
+        };
+        let set_position = |position: Option<usize>| {
+            update(
+                &generated,
+                position,
+                if position.is_none() {
+                    clear
                 } else {
-                    id
-                };
-                !id.is_empty()
-                    && id != generated
-                    && (id != launcher || !drops_url)
-                    && resolved_handler(id)
-            }),
+                    adjustment
+                },
+            )
+        };
+        let keep = matches!(
+            action,
+            Registration::Keep | Registration::RepairCommand | Registration::Offer { .. }
+        );
+        // Generic XDG takes the user's defaults.list before the cache without
+        // probing Exec. In mimeapps.list it can skip even a valid quoted path.
+        let shared_router = match action {
+            Registration::Offer { user_defaults, .. } => {
+                user_defaults
+                    || indexed_legacy
+                    || current
+                        .as_ref()
+                        .and_then(|info| info.commandline())
+                        .is_some_and(|line| {
+                            line.to_str()
+                                .and_then(|s| s.split_ascii_whitespace().next())
+                                .and_then(glib::find_program_in_path)
+                                .is_some()
+                        })
+            }
             _ => false,
         };
-    let selection_only = explicit_only || quoted_fallback;
-    // GIO can reach a saved backup while XDG sees an empty or
-    // stale result. A failed query is not evidence of either.
-    let missing_backup = matches!(
-        action,
-        Registration::Selected {
-            shared_fallback: true,
-            ..
+        let offer = may_offer && shared_router;
+        // The bare type in a legacy index is invisible to cacheless XDG.
+        // Repairing that slot must not opt it into another discovery path.
+        let preserve_discovery = keep && (!offer || (cached && advertises));
+        let recover_xdg = matches!(action, Registration::RecoverXdg);
+        // MIME Applications §2 permits per-desktop defaults but reserves
+        // associations for the shared list. GIO can open a selected desktop
+        // ID without advertising the scheme in every session.
+        let explicit_only = matches!(
+            action,
+            Registration::Selected {
+                desktop_only: true,
+                ..
+            } | Registration::Removed { selected: true }
+        );
+        if !installed && (preserve_discovery || (removed && !explicit_only)) {
+            // An orphan in the user index still blocks the next router. A
+            // nested or system launcher can legitimately share this ID.
+            let orphan = current.is_some()
+                && prior_order.first() == Some(&generated)
+                && default.as_deref().map_or(true, |id| id == generated);
+            if (removed || orphan) && cached && owns_entry(&generated, None, None)? {
+                set_position(None)?;
+            }
+            return Ok(());
         }
-    ) && default.is_ok();
-    // Every advertised slot is a shared fallback, even behind a live
-    // router. Without the file, restore only an otherwise dead first slot.
-    let shared = !removed
-        && ((cached && advertises)
-            || (!installed && current.is_none() && prior_order.first() == Some(&generated)));
-    let mut defer = selection_only && !installed && !shared;
-    let mut record_only = false;
-    let (exec, write_launcher) = if installed {
-        if !owns_entry(&generated, Some(&file), command.as_deref().map(OsStr::new))? {
-            return finish();
-        }
-        let named = entry
-            .value("Desktop Entry", "Name")
-            .is_ok_and(|value| value.as_str() == product);
-        let stock = named && entry.boolean("Desktop Entry", "NoDisplay").unwrap_or(false);
-        // Generic xdg-mime scans desktop files for the literal "type;" when
-        // no cache answers. Withdraw our declaration too. Only a withdrawal
-        // we recorded can be undone when the user clears the removal.
-        let withdraw = removed && advertises;
-        // A later database rebuild can put this declaration ahead of an
-        // implicit router. Keep the marker until both resolvers can safely
-        // discover the launcher again, even across application restarts.
-        let withdrawn = declared.is_some()
-            && entry
-                .value("Desktop Entry", WITHDRAWN)
-                .is_ok_and(|value| value.as_str() == mime);
-        // AOT could create the common launcher first. Its name permits
-        // ordinary association cleanup only, never command replacement.
-        let shared_test = profile.is_none()
-            && (withdraw || withdrawn)
-            && !named
-            && legacy_test_target(
-                &file,
-                name,
-                "OpenClaw-Tauri AOT",
-                "x-scheme-handler/openclaw-aot",
-            )
-            .is_some();
-        let association = (named || registered.is_some() || shared_test)
-            && entry.string("Desktop Entry", "Type")?.as_str() == "Application"
-            && !entry.boolean("Desktop Entry", "Hidden").unwrap_or(false);
-        defer = selection_only && (withdraw || (withdrawn && !advertises));
-        // GIO alone may have selected this ID only for the current
-        // desktop. A conflicting XDG choice still needs its own route.
-        let restore = withdrawn && !removed && !defer && (!keep || shared_router);
-        // Removal names the desktop ID. Even a renamed image or a wrapper
-        // reappears on reindex if its launcher still advertises the scheme.
-        // Only command repair below needs to identify the executable.
-        let changed = (withdraw || restore) && association;
-        if changed {
-            if withdraw {
-                // Updating the key in place preserves other types and the
-                // position of a legacy Exec appended by Tauri.
-                let remaining = types
-                    .split(';')
-                    .filter(|value| *value != mime)
-                    .collect::<Vec<_>>()
-                    .join(";");
-                entry.set_value("Desktop Entry", "MimeType", &remaining);
-                entry.set_string("Desktop Entry", WITHDRAWN, &mime);
-            } else {
-                entry.remove_key("Desktop Entry", WITHDRAWN)?;
-                if !advertises {
-                    // The legacy format must stay recognizable until the
-                    // command and its registration are upgraded together.
-                    if registered.is_none() && types.is_empty() {
-                        entry.set_value("Desktop Entry", "MimeType", &mime);
+        let version = app.package_info().version.to_string();
+        let image_version = appimage.as_ref().map(|_| version.as_str());
+        // XDG may still report the package we're removing. A repaired
+        // command can become the first slot even without a saved default.
+        let was_quoted = command.as_deref().is_some_and(|line| line.starts_with('"'));
+        let surviving_route = if (needs_quotes || was_quoted)
+            && !prior_order.is_empty()
+            && default.is_ok()
+            && ((evict_package && advertises)
+                || matches!(
+                    action,
+                    Registration::Selected { .. } | Registration::RepairCommand
+                )) {
+            let first = stale_prefix(true).len();
+            // Leave the lower route in its own index so its next update
+            // takes effect and a menu-specific choice stays in that menu.
+            let usable =
+                |id: &str| id != generated && id != launcher && generic_route(id).unwrap_or(false);
+            match prior_order.get(first) {
+                Some(id) => usable(id),
+                None => {
+                    let prefix = std::env::var("XDG_MENU_PREFIX").unwrap_or_default();
+                    application_directories()
+                        .skip(1)
+                        .find_map(|dir| indexed_route(&dir, &prefix, &mime))
+                        .is_some_and(|id| usable(&id) && !local_opt_out(&id))
+                }
+            }
+            .then_some(first)
+        } else {
+            None
+        };
+        // A package withdrawal can expose a quoted command even without
+        // an Exec write. After a move GIO cannot select it until we repair it.
+        let follow_router = |quoted: bool| {
+            if let Some(router) =
+                surviving_route.filter(|&i| quoted && prior_order[..i].contains(&generated))
+            {
+                return update(
+                    &generated,
+                    None,
+                    Some(CacheAdjustment::FollowRouter {
+                        order: &prior_order,
+                        router,
+                        // The current desktop can prefer another handler. Keep
+                        // the advertised slot for other GIO sessions unless a
+                        // shared selection reaches it without this cache row.
+                        gio_only: router == prior_order.len()
+                            && advertises
+                            && !matches!(
+                                action,
+                                Registration::Selected {
+                                    desktop_only: false,
+                                    ..
+                                }
+                            ),
+                    }),
+                )
+                .map(|()| true);
+            }
+            Ok(false)
+        };
+        // GIO can open a quoted path while generic XDG uses the fallback.
+        let quoted_fallback = needs_quotes
+            && match action {
+                Registration::Offer { protect_backup, .. } => protect_backup,
+                Registration::Selected { .. } if surviving_route.is_some() => true,
+                Registration::Selected { .. } => default.as_deref().map_or(true, |id| {
+                    // The query saw the old executable. A move into a
+                    // directory with spaces can expose the cached router.
+                    if id == generated && prior_order.is_empty() {
+                        return backup_conflict(
+                            application_directories(),
+                            &mime,
+                            &[&generated, if drops_url { &launcher } else { "" }],
+                        );
+                    }
+                    let id = if id == generated {
+                        prior_order.first().map_or(id, String::as_str)
                     } else {
-                        entry.set_value("Desktop Entry", "MimeType", &format!("{mime};{types}"));
+                        id
+                    };
+                    !id.is_empty()
+                        && id != generated
+                        && (id != launcher || !drops_url)
+                        && resolved_handler(id)
+                }),
+                _ => false,
+            };
+        let selection_only = explicit_only || quoted_fallback;
+        // GIO can reach a saved backup while XDG sees an empty or
+        // stale result. A failed query is not evidence of either.
+        let missing_backup = matches!(
+            action,
+            Registration::Selected {
+                shared_fallback: true,
+                ..
+            }
+        ) && default.is_ok();
+        // Every advertised slot is a shared fallback, even behind a live
+        // router. Without the file, restore only an otherwise dead first slot.
+        let shared = !removed
+            && ((cached && advertises)
+                || (!installed && current.is_none() && prior_order.first() == Some(&generated)));
+        let mut defer = selection_only && !installed && !shared;
+        let mut record_only = false;
+        let (exec, write_launcher) = if installed {
+            if !owns_entry(&generated, Some(&file), command.as_deref().map(OsStr::new))? {
+                return Ok(());
+            }
+            let named = entry
+                .value("Desktop Entry", "Name")
+                .is_ok_and(|value| value.as_str() == product);
+            let stock = named && entry.boolean("Desktop Entry", "NoDisplay").unwrap_or(false);
+            // Generic xdg-mime scans desktop files for the literal "type;" when
+            // no cache answers. Withdraw our declaration too. Only a withdrawal
+            // we recorded can be undone when the user clears the removal.
+            let withdraw = removed && advertises;
+            // A later database rebuild can put this declaration ahead of an
+            // implicit router. Keep the marker until both resolvers can safely
+            // discover the launcher again, even across application restarts.
+            let withdrawn = declared.is_some()
+                && entry
+                    .value("Desktop Entry", WITHDRAWN)
+                    .is_ok_and(|value| value.as_str() == mime);
+            // AOT could create the common launcher first. Its name permits
+            // ordinary association cleanup only, never command replacement.
+            let shared_test = profile.is_none()
+                && (withdraw || withdrawn)
+                && !named
+                && legacy_test_target(
+                    &file,
+                    name,
+                    "OpenClaw-Tauri AOT",
+                    "x-scheme-handler/openclaw-aot",
+                )
+                .is_some();
+            let association = (named || registered.is_some() || shared_test)
+                && entry.string("Desktop Entry", "Type")?.as_str() == "Application"
+                && !entry.boolean("Desktop Entry", "Hidden").unwrap_or(false);
+            defer = selection_only && (withdraw || (withdrawn && !advertises));
+            // GIO alone may have selected this ID only for the current
+            // desktop. A conflicting XDG choice still needs its own route.
+            let restore = withdrawn && !removed && !defer && (!keep || shared_router);
+            // Removal names the desktop ID. Even a renamed image or a wrapper
+            // reappears on reindex if its launcher still advertises the scheme.
+            // Only command repair below needs to identify the executable.
+            let changed = (withdraw || restore) && association;
+            if changed {
+                if withdraw {
+                    // Updating the key in place preserves other types and the
+                    // position of a legacy Exec appended by Tauri.
+                    let remaining = types
+                        .split(';')
+                        .filter(|value| *value != mime)
+                        .collect::<Vec<_>>()
+                        .join(";");
+                    entry.set_value("Desktop Entry", "MimeType", &remaining);
+                    entry.set_string("Desktop Entry", WITHDRAWN, &mime);
+                } else {
+                    entry.remove_key("Desktop Entry", WITHDRAWN)?;
+                    if !advertises {
+                        // The legacy format must stay recognizable until the
+                        // command and its registration are upgraded together.
+                        if registered.is_none() && types.is_empty() {
+                            entry.set_value("Desktop Entry", "MimeType", &mime);
+                        } else {
+                            entry.set_value(
+                                "Desktop Entry",
+                                "MimeType",
+                                &format!("{mime};{types}"),
+                            );
+                        }
                     }
                 }
             }
-        }
-        // GIO can still launch an opted-out handler from a stale cache.
-        // An edited Exec blocks command repair, not index maintenance.
-        let inactive = removed
-            || !entry.has_key("Desktop Entry", "MimeType")?
-            || !entry
-                .string_list("Desktop Entry", "MimeType")?
-                .iter()
-                .any(|value| value.as_str() == mime);
-        let clear_slot = inactive && cached && (registered.is_some() || named || shared_test);
-        cached &= !clear_slot;
-        // A per-desktop choice can still launch a withdrawn image.
-        let track = !inactive || defer || (preserve_discovery && withdrawn && types.is_empty());
-        // Neither resolver has to select a backup during its upgrade.
-        // Record a verified in-place launch without rewriting its Exec.
-        let repair = track
-            && stock
-            && (!preserve_discovery
-                || appimage.is_some()
-                || (registered.is_some() && matches!(action, Registration::RepairCommand)))
-            && !custom_launch(&entry)?
-            && command.as_deref().is_some_and(|command| {
-                let Some(previous) =
-                    generated_target(command, registered.as_deref(), name, product, target)
-                else {
-                    return false;
-                };
-                // A menu or defaults.list can mask any cached fallback.
-                // Never trade a runnable unquoted command for a quoted one
-                // while the previous installation is still available.
-                if needs_quotes
-                    && !command.starts_with('"')
-                    && previous != target
-                    && glib::find_program_in_path(&previous).is_some()
-                {
-                    return false;
-                }
-                // Keep a withdrawn command intact. An active desktop
-                // choice still needs a form generic xdg-mime can run.
-                record_only = previous == target && (preserve_discovery || inactive);
-                if keep {
-                    let eligible = match registered.as_deref() {
-                        None => previous == target,
-                        Some(saved) if matches_record(command, &previous, saved) => {
-                            // A live backup still needs the version checks below.
-                            previous == target
-                                || !previous.exists()
-                                || (cached && advertises && appimage.is_some())
-                        }
-                        Some(saved) => {
-                            // Tauri appends the package command on rollback.
-                            // Recover only the same recorded image after removal.
-                            offer
-                                && previous == Path::new(PACKAGED_EXECUTABLE)
-                                && !previous.exists()
-                                && exec.as_deref() == Some(saved)
-                        }
+            // GIO can still launch an opted-out handler from a stale cache.
+            // An edited Exec blocks command repair, not index maintenance.
+            let inactive = removed
+                || !entry.has_key("Desktop Entry", "MimeType")?
+                || !entry
+                    .string_list("Desktop Entry", "MimeType")?
+                    .iter()
+                    .any(|value| value.as_str() == mime);
+            let clear_slot = inactive && cached && (registered.is_some() || named || shared_test);
+            cached &= !clear_slot;
+            // A per-desktop choice can still launch a withdrawn image.
+            let track = !inactive || defer || (preserve_discovery && withdrawn && types.is_empty());
+            // Neither resolver has to select a backup during its upgrade.
+            // Record a verified in-place launch without rewriting its Exec.
+            let repair = track
+                && stock
+                && (!preserve_discovery
+                    || appimage.is_some()
+                    || (registered.is_some() && matches!(action, Registration::RepairCommand)))
+                && !custom_launch(&entry)?
+                && command.as_deref().is_some_and(|command| {
+                    let Some(previous) =
+                        generated_target(command, registered.as_deref(), name, product, target)
+                    else {
+                        return false;
                     };
-                    if !eligible {
+                    // A menu or defaults.list can mask any cached fallback.
+                    // Never trade a runnable unquoted command for a quoted one
+                    // while the previous installation is still available.
+                    if needs_quotes
+                        && !command.starts_with('"')
+                        && previous != target
+                        && glib::find_program_in_path(&previous).is_some()
+                    {
                         return false;
                     }
-                }
-                defer |=
-                    selection_only && !shared && glib::find_program_in_path(&previous).is_none();
-                can_repair_target(&entry, &previous, target, product, &mime, image_version)
-            });
-        let exec = exec.filter(|_| repair);
-        // Resolve all candidates before even a MIME-only write. A
-        // wrapper can become eligible again when a system router goes away.
-        let position =
-            if track && association && !selection_only && exec.is_none() {
+                    // Keep a withdrawn command intact. An active desktop
+                    // choice still needs a form generic xdg-mime can run.
+                    record_only = previous == target && (preserve_discovery || inactive);
+                    if keep {
+                        let eligible = match registered.as_deref() {
+                            None => previous == target,
+                            Some(saved) if matches_record(command, &previous, saved) => {
+                                // A live backup still needs the version checks below.
+                                previous == target
+                                    || !previous.exists()
+                                    || (cached && advertises && appimage.is_some())
+                            }
+                            Some(saved) => {
+                                // Tauri appends the package command on rollback.
+                                // Recover only the same recorded image after removal.
+                                offer
+                                    && previous == Path::new(PACKAGED_EXECUTABLE)
+                                    && !previous.exists()
+                                    && exec.as_deref() == Some(saved)
+                            }
+                        };
+                        if !eligible {
+                            return false;
+                        }
+                    }
+                    defer |= selection_only
+                        && !shared
+                        && glib::find_program_in_path(&previous).is_none();
+                    can_repair_target(&entry, &previous, target, product, &mime, image_version)
+                });
+            let exec = exec.filter(|_| repair);
+            // Resolve all candidates before even a MIME-only write. A
+            // wrapper can become eligible again when a system router goes away.
+            let position = if track && association && !selection_only && exec.is_none() {
                 let append = !cached
                     && ((restore && shared_router)
                         || matches!(action, Registration::Repair | Registration::BehindBackup)
@@ -2490,144 +2495,151 @@ fn register_handler(
             } else {
                 None
             };
-        if changed {
+            if changed {
+                begin_write()?;
+                entry.save_to_file(&file)?;
+            }
+            if clear_slot {
+                set_position(None)?;
+            }
+            if !track {
+                return Ok(());
+            }
+            if position.is_some() {
+                set_position(position)?;
+            }
+            let Some(exec) = exec else {
+                // The native build cannot rewrite a portable installation.
+                // Tauri's original quoted launcher predates command records.
+                if evict_package
+                    && cached
+                    && stock
+                    && association
+                    && was_quoted
+                    && !custom_launch(&entry)?
+                {
+                    // A renamed image has the same quoting problem. Only its
+                    // cache order can change here, never its path or command.
+                    let legacy = registered.is_none()
+                        && types == mime
+                        && entry.keys("Desktop Entry")?.len() == 6
+                        && entry
+                            .value("Desktop Entry", "Terminal")
+                            .is_ok_and(|s| s.as_str() == "false")
+                        && command
+                            .as_deref()
+                            .and_then(desktop_path)
+                            .is_some_and(|path| {
+                                path.extension() == Some(OsStr::new("AppImage"))
+                                    || path.file_name() == Some(name)
+                                    || product_image(&path, product)
+                            });
+                    if command == registered || legacy {
+                        follow_router(true)?;
+                    }
+                }
+                return Ok(());
+            };
+            // Switching away and back with Tauri can leave the original command
+            // last. Restore our order so a later in-place edit stays user-owned.
+            let restore_order = registered.is_some() && exec_is_last(&entry);
+            if restore_order {
+                entry.remove_key("Desktop Entry", REGISTERED_EXEC)?;
+                if image_version.is_some() {
+                    entry.remove_key("Desktop Entry", IMAGE_VERSION)?;
+                }
+            }
+            let write = registered.as_deref() != Some(exec.as_str())
+                || (!preserve_discovery && !selection_only && types == mime)
+                || restore_order
+                || (!record_only && command.as_deref() != Some(exec.as_str()))
+                || entry.value("Desktop Entry", IMAGE_VERSION).ok().as_deref() != image_version;
+            (exec, write)
+        } else {
+            let Some(exec) = exec else {
+                return Ok(());
+            };
+            if !owns_entry(&generated, Some(&file), None)? {
+                return Ok(());
+            }
+            begin_write()?;
+            std::fs::create_dir_all(&applications)?;
+            entry.set_string("Desktop Entry", "Type", "Application");
+            entry.set_string("Desktop Entry", "Name", product);
+            entry.set_boolean("Desktop Entry", "NoDisplay", true);
+            entry.set_boolean("Desktop Entry", "Terminal", false);
+            (exec, true)
+        };
+        if write_launcher {
+            if defer {
+                // GIO will follow a stale slot as soon as the target
+                // reappears, even without a MimeType declaration.
+                if cached {
+                    set_position(None)?;
+                }
+                entry.set_value("Desktop Entry", "MimeType", "");
+                entry.set_string("Desktop Entry", WITHDRAWN, &mime);
+            } else if !installed || (!selection_only && !preserve_discovery) {
+                // The generic cacheless scan needs a literal trailing delimiter.
+                entry.set_value("Desktop Entry", "MimeType", &format!("{mime};"));
+            }
+            if !record_only {
+                entry.set_string("Desktop Entry", "Exec", &exec);
+            }
+            entry.set_string("Desktop Entry", REGISTERED_EXEC, &exec);
+            if let Some(version) = image_version {
+                entry.set_string("Desktop Entry", IMAGE_VERSION, version);
+            }
             begin_write()?;
             entry.save_to_file(&file)?;
         }
-        if clear_slot {
-            set_position(None)?;
+        // Once the router leads, reusing the old bare package's position
+        // would put the quoted command back in front of it.
+        let quoted = if record_only {
+            was_quoted
+        } else {
+            exec.starts_with('"')
+        };
+        if removed || follow_router(quoted)? || preserve_discovery || selection_only {
+            return Ok(());
         }
-        if !track {
-            return finish();
+        if offer {
+            if !cached {
+                set_position(Some(usize::MAX))?;
+            }
+            return Ok(());
         }
-        if position.is_some() {
-            set_position(position)?;
-        }
-        let Some(exec) = exec else {
-            // The native build cannot rewrite a portable installation.
-            // Tauri's original quoted launcher predates command records.
-            if evict_package
-                && cached
-                && stock
-                && association
-                && was_quoted
-                && !custom_launch(&entry)?
+        if let Registration::Selected { promote_quoted, .. } = action {
+            // Index a returning backup only after the launcher is usable and
+            // only ahead of a confirmed stale slot or into an empty index.
+            if missing_backup
+                || (promote_quoted
+                    && exec.starts_with('"')
+                    && prior_order.first() != Some(&generated))
             {
-                // A renamed image has the same quoting problem. Only its
-                // cache order can change here, never its path or command.
-                let legacy = registered.is_none()
-                    && types == mime
-                    && entry.keys("Desktop Entry")?.len() == 6
-                    && entry
-                        .value("Desktop Entry", "Terminal")
-                        .is_ok_and(|s| s.as_str() == "false")
-                    && command
-                        .as_deref()
-                        .and_then(desktop_path)
-                        .is_some_and(|path| {
-                            path.extension() == Some(OsStr::new("AppImage"))
-                                || path.file_name() == Some(name)
-                                || product_image(&path, product)
-                        });
-                if command == registered || legacy {
-                    follow_router(true, false)?;
-                }
+                set_position(Some(0))?;
             }
-            return finish();
+            return Ok(());
+        }
+        // A directory rebuild drops system-only fallbacks from other schemes.
+        // Edit just our row, leaving earlier routers ahead of a broken package.
+        let position = if recover_xdg {
+            Some(0)
+        } else if drops_url {
+            cached_before(&prior_order, &launcher, &generated)
+                .filter(|index| *index == 0 || current_id.as_deref() == Some(launcher.as_str()))
+        } else {
+            None
         };
-        // Switching away and back with Tauri can leave the original command
-        // last. Restore our order so a later in-place edit stays user-owned.
-        let restore_order = registered.is_some() && exec_is_last(&entry);
-        if restore_order {
-            entry.remove_key("Desktop Entry", REGISTERED_EXEC)?;
-            if image_version.is_some() {
-                entry.remove_key("Desktop Entry", IMAGE_VERSION)?;
-            }
+        if let Some(index) = position.or((!cached).then_some(usize::MAX)) {
+            set_position(Some(index))?;
         }
-        let write = registered.as_deref() != Some(exec.as_str())
-            || (!preserve_discovery && !selection_only && types == mime)
-            || restore_order
-            || (!record_only && command.as_deref() != Some(exec.as_str()))
-            || entry.value("Desktop Entry", IMAGE_VERSION).ok().as_deref() != image_version;
-        (exec, write)
-    } else {
-        let Some(exec) = exec else {
-            return finish();
-        };
-        if !owns_entry(&generated, Some(&file), None)? {
-            return finish();
-        }
-        begin_write()?;
-        std::fs::create_dir_all(&applications)?;
-        entry.set_string("Desktop Entry", "Type", "Application");
-        entry.set_string("Desktop Entry", "Name", product);
-        entry.set_boolean("Desktop Entry", "NoDisplay", true);
-        entry.set_boolean("Desktop Entry", "Terminal", false);
-        (exec, true)
+        Ok(())
     };
-    if write_launcher {
-        if defer {
-            // GIO will follow a stale slot as soon as the target
-            // reappears, even without a MimeType declaration.
-            if cached {
-                set_position(None)?;
-            }
-            entry.set_value("Desktop Entry", "MimeType", "");
-            entry.set_string("Desktop Entry", WITHDRAWN, &mime);
-        } else if !installed || (!selection_only && !preserve_discovery) {
-            // The generic cacheless scan needs a literal trailing delimiter.
-            entry.set_value("Desktop Entry", "MimeType", &format!("{mime};"));
-        }
-        if !record_only {
-            entry.set_string("Desktop Entry", "Exec", &exec);
-        }
-        entry.set_string("Desktop Entry", REGISTERED_EXEC, &exec);
-        if let Some(version) = image_version {
-            entry.set_string("Desktop Entry", IMAGE_VERSION, version);
-        }
-        begin_write()?;
-        entry.save_to_file(&file)?;
-    }
-    // Once the router leads, reusing the old bare package's position
-    // would put the quoted command back in front of it.
-    let quoted = if record_only {
-        was_quoted
-    } else {
-        exec.starts_with('"')
-    };
-    if removed || follow_router(quoted, !defer)? || preserve_discovery || selection_only {
-        return finish();
-    }
-    if offer {
-        if !cached {
-            set_position(Some(usize::MAX))?;
-        }
-        return finish();
-    }
-    if let Registration::Selected { promote_quoted, .. } = action {
-        // Index a returning backup only after the launcher is usable and
-        // only ahead of a confirmed stale slot or into an empty index.
-        if missing_backup
-            || (promote_quoted && exec.starts_with('"') && prior_order.first() != Some(&generated))
-        {
-            set_position(Some(0))?;
-        }
-        return finish();
-    }
-    // A directory rebuild drops system-only fallbacks from other schemes.
-    // Edit just our row, leaving earlier routers ahead of a broken package.
-    let position = if recover_xdg {
-        Some(0)
-    } else if drops_url {
-        cached_before(&prior_order, &launcher, &generated)
-            .filter(|index| *index == 0 || current_id.as_deref() == Some(launcher.as_str()))
-    } else {
-        None
-    };
-    if let Some(index) = position.or((!cached).then_some(usize::MAX)) {
-        set_position(Some(index))?;
-    }
-    finish()
+    // Both decisions are already resolved. A malformed or read-only
+    // generated launcher must not cancel the independent package change.
+    // Finish it last so both updates can check the original cache order.
+    update_generated().and(update_package())
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

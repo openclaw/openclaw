@@ -731,12 +731,18 @@ class GatewaySwitchFixture(GatewayFixture):
         target = applications.parent / "custom-handler.desktop"
         target.write_bytes(without_type)
         other_row = "x-scheme-handler/openclaw-aot=isolated.desktop;"
-        for state in ("linked", "withdrawn", "dangling", "invalid"):
+        incomplete = b"[Desktop Entry]\nName=OpenClaw\nNoDisplay=true\nExec=/usr/bin/true %u\n"
+        malformed = {
+            "invalid": b"invalid desktop file\n",
+            "no-type": incomplete,
+            "bad-list": incomplete + b"Type=Application\nMimeType=text/plain\\z;\n",
+        }
+        for state in ("linked", "withdrawn", "dangling", "invalid", "no-type", "bad-list"):
             removals = withdrawal if state == "withdrawn" else only_package
             preferences.write_bytes(removals)
             extra = f"{generated.name};" if state == "withdrawn" else ""
-            if state == "invalid":
-                generated.write_bytes(b"invalid desktop file\n")
+            if state in malformed:
+                generated.write_bytes(malformed[state])
             else:
                 if state == "dangling":
                     target.unlink()
@@ -747,8 +753,8 @@ class GatewaySwitchFixture(GatewayFixture):
             expect_handler(remaining.name)
             if not os.path.samestat(original, generated.lstat()) or preferences.read_bytes() != removals:
                 raise RuntimeError("Package withdrawal replaced a user launcher or preference")
-            if state == "invalid":
-                if generated.read_bytes() != b"invalid desktop file\n":
+            if state in malformed:
+                if generated.read_bytes() != malformed[state]:
                     raise RuntimeError("Repaired an unrelated malformed launcher")
             elif generated.readlink() != target or (target.read_bytes() if target.exists() else None) != (
                 None if state == "dangling" else without_type
@@ -1699,6 +1705,23 @@ class GatewaySwitchFixture(GatewayFixture):
                     raise RuntimeError("The generic system route displaced the selected GIO image")
                 if self.chrome.command("xdg-open", "openclaw://dashboard") != "router openclaw://dashboard":
                     raise RuntimeError("The system router with a missing TryExec lost the generic URL")
+            # XFCE can select a different app altogether. GIO still needs
+            # the advertised image in sessions without that preference.
+            alternate_router.write_text(direct.replace("echo router", "echo xfce"))
+            desktop.write_text(f"[Default Applications]\n{mime}={alternate_router.name};\n")
+            cache.write_text(f"[MIME Cache]\n{mime}={launcher.name};{generated.name};\n")
+            os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"
+            app = restart_for_registration(inner)
+            if self.chrome.command("gio", "open", "openclaw://dashboard") != "xfce openclaw://dashboard":
+                raise RuntimeError("The XFCE router lost the link")
+            del os.environ["XDG_CURRENT_DESKTOP"]
+            expect_current_handler(outer)
+            if self.chrome.command("gio", "open", "openclaw://dashboard") != "openclaw://dashboard":
+                raise RuntimeError("An XFCE router erased the shared GIO handler")
+            if self.chrome.command("xdg-open", "openclaw://dashboard") != "router openclaw://dashboard":
+                raise RuntimeError("An XFCE router displaced the generic handler")
+            desktop.write_bytes(single_default)
+            alternate_router.unlink()
             system_router.rename(router)
             router.write_text(direct)
             system_cache.unlink()
