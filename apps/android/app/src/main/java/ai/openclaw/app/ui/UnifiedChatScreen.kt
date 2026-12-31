@@ -3,6 +3,7 @@ package ai.openclaw.app.ui
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.ui.chat.ChatInfoScreen
 import ai.openclaw.app.ui.chat.ChatOfflineNoticeKind
+import ai.openclaw.app.ui.chat.ChatPluginHost
 import ai.openclaw.app.ui.chat.ChatScreen
 import ai.openclaw.app.ui.chat.LocalChatEndPull
 import ai.openclaw.app.ui.chat.LocalChatWrapCode
@@ -53,38 +54,40 @@ internal fun UnifiedChatShellScreen(
     LaunchedEffect(selectionGeneration) { if (selectionGeneration != openedSelection) onCloseChatInfo() }
   }
 
-  ClawScaffold(
-    // An unplaced chat keeps its reader, draft and running work, but draws nothing and leaves the accessibility tree.
-    modifier =
-      Modifier.layout { measurable, constraints ->
-        val chat = measurable.measure(constraints)
-        layout(chat.width, chat.height) { if (!chatInfoOpen) chat.place(0, 0) }
-      },
-    contentPadding = PaddingValues(start = 0.dp, top = 8.dp, end = 0.dp, bottom = 0.dp),
-    contentWindowInsets = WindowInsets.safeDrawing,
-  ) {
-    CompositionLocalProvider(
-      LocalChatEndPull provides chatEndPullTarget(viewModel, onOpenSessions, onOpenChatInfo),
-      LocalChatWrapCode provides wrapCode,
+  ChatPluginHost(viewModel, onOpenGatewaySettings, chatInfoOpen = chatInfoOpen) {
+    ClawScaffold(
+      // An unplaced chat keeps its reader, draft and running work, but draws nothing and leaves the accessibility tree.
+      modifier =
+        Modifier.layout { measurable, constraints ->
+          val chat = measurable.measure(constraints)
+          layout(chat.width, chat.height) { if (!chatInfoOpen) chat.place(0, 0) }
+        },
+      contentPadding = PaddingValues(start = 0.dp, top = 8.dp, end = 0.dp, bottom = 0.dp),
+      contentWindowInsets = WindowInsets.safeDrawing,
     ) {
-      ChatScreen(
-        viewModel = viewModel,
-        offlineNotice = offlineNotice,
-        talkActive = talkModeEnabled,
-        showSidebarButton = showSidebarButton,
-        onOpenSidebar = onOpenSidebar,
-        onOpenChatInfo = onOpenChatInfo,
-        onOpenDashboard = onOpenDashboard,
-        onOpenGatewaySettings = onOpenGatewaySettings,
-        onOpenProvidersModels = onOpenProvidersModels,
-        onOpenAutomation = onOpenAutomation,
-        chatUnobscured = chatUnobscured && !chatInfoOpen,
-        tabletopPanes = tabletopPanes,
-        features = features,
-        onOpenSessions = onOpenSessions,
-        sessionActions = sessionActions,
-        onOpenAgents = onOpenAgents,
-      )
+      CompositionLocalProvider(
+        LocalChatEndPull provides chatEndPullTarget(viewModel, onOpenSessions, onOpenChatInfo),
+        LocalChatWrapCode provides wrapCode,
+      ) {
+        ChatScreen(
+          viewModel = viewModel,
+          offlineNotice = offlineNotice,
+          talkActive = talkModeEnabled,
+          showSidebarButton = showSidebarButton,
+          onOpenSidebar = onOpenSidebar,
+          onOpenChatInfo = onOpenChatInfo,
+          onOpenDashboard = onOpenDashboard,
+          onOpenGatewaySettings = onOpenGatewaySettings,
+          onOpenProvidersModels = onOpenProvidersModels,
+          onOpenAutomation = onOpenAutomation,
+          chatUnobscured = chatUnobscured && !chatInfoOpen,
+          tabletopPanes = tabletopPanes,
+          features = features,
+          onOpenSessions = onOpenSessions,
+          sessionActions = sessionActions,
+          onOpenAgents = onOpenAgents,
+        )
+      }
     }
   }
   if (chatInfoOpen) {

@@ -15,6 +15,31 @@ import org.junit.Test
 
 class ChatMessageContentParsingTest {
   @Test
+  fun pluginRecommendationsKeepTheirPlaceAndRequireACatalogIdentity() {
+    val message =
+      Json
+        .parseToJsonElement(
+          """
+          {"role":"assistant","content":[
+            {"type":"text","text":"GitHub shows what merged."},
+            {"type":"clawhub","kind":"plugin","id":"ch_github","name":" GitHub ","official":true,"installed":false},
+            {"type":"clawhub","kind":"plugin","id":"github","name":"No catalog identity","official":true,"installed":false},
+            {"type":"clawhub","kind":"skill","id":"@studio/notes","name":"Notes","official":true,"installed":false},
+            {"type":"text","text":"Diffs compares files."},
+            {"type":"clawhub","kind":"plugin","id":"ch_diffs","name":"Diffs","official":true,"installed":true,"pluginId":"diffs"}
+          ]}
+          """.trimIndent(),
+        ).jsonObject
+
+    val content = parseChatMessageContents(message)
+    assertEquals(listOf("text", "clawhub", "text", "clawhub"), content.map { it.type })
+    assertEquals(
+      listOf(ChatPluginRecommendation("ch_github", "GitHub", official = true), ChatPluginRecommendation("ch_diffs", "Diffs", official = true, pluginId = "diffs")),
+      content.mapNotNull { it.pluginRecommendation },
+    )
+  }
+
+  @Test
   fun dispatcherCallsDisplayTheCalledToolWithoutChangingCallIdentity() {
     val cases =
       listOf(

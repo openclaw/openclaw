@@ -62,12 +62,30 @@ data class GatewayPluginFeature(
 
 data class GatewayPluginListing(
   val id: String,
+  val name: String?,
   val publisher: String?,
+  val publisherHandle: String?,
+  val official: Boolean,
+  val installed: Boolean,
+  val pluginId: String?,
+  val version: String?,
+  val install: GatewayPluginInstallSource?,
   val summary: String?,
   val websiteUrl: String?,
   val features: List<GatewayPluginFeature>,
   val category: String?,
+  val partial: Boolean = false,
 )
+
+sealed interface GatewayPluginInstallSource {
+  data class ClawHub(
+    val packageName: String,
+  ) : GatewayPluginInstallSource
+
+  data class Official(
+    val pluginId: String,
+  ) : GatewayPluginInstallSource
+}
 
 sealed interface GatewayPluginListingState {
   data object Loading : GatewayPluginListingState
@@ -76,6 +94,7 @@ sealed interface GatewayPluginListingState {
 
   data class Loaded(
     val listing: GatewayPluginListing,
+    val stale: Boolean = false,
   ) : GatewayPluginListingState
 }
 
@@ -223,7 +242,9 @@ internal class GatewayPlugins(
       }
     connection.publish {
       mutableState.update { current ->
-        val next = listing?.let(GatewayPluginListingState::Loaded) ?: current.listings[catalogId] as? GatewayPluginListingState.Loaded ?: GatewayPluginListingState.Failed
+        val known = current.listings[catalogId] as? GatewayPluginListingState.Loaded
+        val fresh = listing?.takeUnless { it.partial && known != null }?.let { GatewayPluginListingState.Loaded(it, stale = it.partial) }
+        val next = fresh ?: known?.copy(stale = true) ?: GatewayPluginListingState.Failed
         current.copy(listings = current.listings + (catalogId to next))
       }
     }
@@ -334,14 +355,40 @@ internal fun parsePluginListing(
   val catalog = entry?.get("catalog").asObjectOrNull()
   val detail = root?.get("detail").asObjectOrNull()
   val author = detail?.get("author").asObjectOrNull()
+  val local = entry?.get("local").asObjectOrNull()
+  val official = catalog.boolean("official")
+  val installed = local.boolean("installed")
+  val handle = author.nonBlankString("handle") ?: catalog.nonBlankString("author")
   return GatewayPluginListing(
     id = catalogId,
-    publisher = author.nonBlankString("displayName") ?: author.nonBlankString("handle") ?: catalog.nonBlankString("author"),
+    name = catalog.nonBlankString("name"),
+    publisher = author.nonBlankString("displayName") ?: handle,
+    publisherHandle = handle?.let { "@" + it.removePrefix("@") },
+    official = official,
+    installed = installed,
+    pluginId = local.nonBlankString("pluginId"),
+    version = detail?.get("selectedRelease").asObjectOrNull().nonBlankString("version"),
+    // Only what the Gateway calls official and installable is offered; text in a reply never is.
+    install = if (official && !installed && local.nonBlankString("action") == "install") pluginInstallSource(local, detail) else null,
     summary = catalog.nonBlankString("summary"),
     websiteUrl = listOf("documentationUrl", "repositoryUrl").firstNotNullOfOrNull { key -> detail.nonBlankString(key)?.takeIf { it.startsWith("https://") } },
-    features = pluginFeatures(detail, pluginId = entry?.get("local").asObjectOrNull().nonBlankString("pluginId")),
+    features = pluginFeatures(detail, pluginId = local.nonBlankString("pluginId")),
     category = catalog?.get("categories").names().firstOrNull(),
+    partial = detail.nonBlankString("remoteError") != null,
   )
+}
+
+private fun pluginInstallSource(
+  local: JsonObject?,
+  detail: JsonObject?,
+): GatewayPluginInstallSource? {
+  val install = local?.get("install").asObjectOrNull()
+  val packageName = if (install == null) detail.nonBlankString("packageName") else install.nonBlankString("packageName")
+  return when (install.nonBlankString("source")) {
+    "official" -> install.nonBlankString("pluginId")?.let(GatewayPluginInstallSource::Official)
+    "clawhub", null -> packageName?.let(GatewayPluginInstallSource::ClawHub)
+    else -> null
+  }
 }
 
 private val pluginFamilies =
