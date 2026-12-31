@@ -374,7 +374,7 @@ export async function executePluginOwnedProcess(params: {
   };
   let watchdog: ReturnType<typeof createCliPluginWatchdog> | undefined;
 
-  let releaseCapacityWait: (() => void) | undefined;
+  let releaseCapacityWait: ReturnType<typeof registerAgentRunCapacityWait>;
   let slotWait: SessionWatchdogWait | undefined;
   let waitingForSlot = false;
   const onSlotWait = (waiting: boolean) => {
