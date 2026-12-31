@@ -546,8 +546,8 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
       }),
       parentSession:
         parentSession &&
-        this.viewport?.shownSessionKeys?.some((key) =>
-          areUiSessionKeysEquivalent(key, parentSession.key),
+        this.viewport?.shownSessionKeys?.some((shownKey) =>
+          areUiSessionKeysEquivalent(shownKey, parentSession.key),
         )
           ? null
           : parentSession,

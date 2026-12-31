@@ -67,7 +67,6 @@ type ChatPagePaneRenderOptions = {
   panePosition: { column: number; row: number };
   sessionSlots: readonly (string | undefined)[];
   splitMode: boolean;
-  /** Sessions visible side by side in this split; empty when one pane fills the page. */
   shownSessionKeys: readonly string[];
   unbound: boolean;
   weight: number;

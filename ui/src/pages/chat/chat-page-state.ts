@@ -486,18 +486,21 @@ export function createChatPageState(
   }
 
   function closeCreatingPane(layout: ChatSplitLayout, paneId: string) {
+    const source = draftSources.get(paneId);
     return closePane(
       layout,
       paneId,
       retainedSessions.unboundPaneIds,
-      draftSources.get(paneId) ?? {},
+      source?.replacedSessionKey ? undefined : (source ?? {}),
     );
   }
 
   function withoutCreatingPanes(layout: ChatSplitLayout | undefined) {
     let saved = layout;
     for (const id of creatingPaneIds(layout)) {
-      saved = saved && closeCreatingPane(saved, id);
+      const replaced = draftSources.get(id)?.replacedSessionKey;
+      saved =
+        saved && (replaced ? setPaneSession(saved, id, replaced) : closeCreatingPane(saved, id));
     }
     if (saved && layout && saved !== layout && !findPane(saved, layout.activePaneId)) {
       const routeKey = paneData()?.sessionKey ?? "";
@@ -604,6 +607,8 @@ export function createChatPageState(
         routeSessionKey: () => paneData()?.sessionKey ?? "",
         persist: persistLayout,
         forget: (id, key) => retainedSessions.forgetSession(id, key),
+        focus: (id, key) =>
+          requestAnimationFrame(() => retainedSessions.findPane(id, key)?.focusComposerInput?.()),
         navigate: (key) => updateRoute(key, true),
         close: closeSplitPane,
       });

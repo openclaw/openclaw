@@ -2695,6 +2695,7 @@
     {"path":"apps/ios/Sources/Design/ChatProTab.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.cea8f9534c6f3753","source":"Connect"},
     {"path":"apps/ios/Sources/Design/ChatProTab.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.2d2158e2ac060bad","source":"Connect this iPad to OpenClaw on your computer."},
     {"path":"apps/ios/Sources/Design/ChatProTab.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.c6727fd7ebfdd4fd","source":"Connect this iPhone to OpenClaw on your computer."},
+    {"path":"apps/ios/Sources/Design/ChatProTab.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.ba9b43d709f5a74a","source":"Couldn’t load your side chats. Try again."},
     {"path":"apps/ios/Sources/Design/ChatProTab.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.d4585ebba758679a","source":"Couldn’t open this session."},
     {"path":"apps/ios/Sources/Design/ChatProTab.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.43897219557a06ad","source":"Message %@"},
     {"path":"apps/ios/Sources/Design/ChatProTab.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.5b99d43ec0bd6619","source":"Message subagent"},

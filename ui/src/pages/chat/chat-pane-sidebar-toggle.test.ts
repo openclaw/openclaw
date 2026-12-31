@@ -138,6 +138,7 @@ describe("chat pane sidebar toggles", () => {
           navigable: () => true,
           routeSessionKey: () => state.sessionKey,
           forget: vi.fn(),
+          focus: vi.fn(),
           persist: (saved) => {
             layout = saved;
           },

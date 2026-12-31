@@ -36,6 +36,9 @@ import {
 } from "./sidebar-layout.ts";
 
 export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
+  abstract focusComposerInput(): boolean;
+  protected abstract observedParentSessionRow(): GatewaySessionRow | null;
+
   sidebarRegionElement: HTMLElement | null = null;
   sidebarRegionView: HTMLElementTagNameMap["openclaw-chat-sidebar-region"] | null = null;
   protected reviewReturn?: { content: SidebarContent; source: HTMLButtonElement };
@@ -563,6 +566,7 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
             current,
             focused,
             split: (key, options) => this.onPaneSessionChange?.(this.paneId, key, options),
+            focusComposer: () => this.focusComposerInput(),
           },
           question,
           draft,
@@ -601,13 +605,15 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
   protected sideChatBehindAction(): (() => void) | undefined {
     const state = this.state;
     const row = state ? selectedChatSessionRow(state) : undefined;
-    const parent = state?.sessionsResult?.sessions.find(
-      (candidate) => candidate.key === row?.parentSessionKey,
-    );
-    return row && isSideChatBehind(row, parent) ? () => void this.openNewSideChat(row) : undefined;
+    const parent =
+      state?.sessionsResult?.sessions.find(
+        (candidate) => candidate.key === row?.parentSessionKey,
+      ) ?? this.observedParentSessionRow();
+    return row && isSideChatBehind(row, parent ?? undefined)
+      ? () => void this.openNewSideChat(row)
+      : undefined;
   }
 
-  /** New in a side chat: an unsent one for the same main chat takes over this pane. */
   protected async openNewSideChat(row: GatewaySessionRow): Promise<void> {
     const state = this.state;
     const parentSessionKey = row.parentSessionKey;

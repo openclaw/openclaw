@@ -122,18 +122,16 @@ enum ChatSideChat {
             search: nil,
             archived: false,
             includeGlobal: false,
-            spawnedBy: parentKey,
-            timeoutMs: 3000)
+            spawnedBy: parentKey)
     }
 
     static func findExisting(
         parentKey: String,
         on gateway: GatewayNodeSession,
-        route: GatewayNodeSessionRoute) async -> [OpenClawChatSessionEntry]
+        route: GatewayNodeSessionRoute) async throws -> [OpenClawChatSessionEntry]
     {
-        guard let data = try? await gateway.request(self.existingRequest(parentKey: parentKey), ifCurrentRoute: route),
-              let list = try? JSONDecoder().decode(OpenClawChatSessionsListResponse.self, from: data)
-        else { return [] }
+        let data = try await gateway.request(self.existingRequest(parentKey: parentKey), ifCurrentRoute: route)
+        let list = try JSONDecoder().decode(OpenClawChatSessionsListResponse.self, from: data)
         return self.existing(in: list.sessions, parentKey: parentKey)
     }
 

@@ -22,19 +22,28 @@ export function openSplitPane(draft: string, restore?: SplitPaneRestore) {
   };
 }
 
-/** Shows an existing side chat: the pane that already has one of `keys`, or a new pane for the requested key. */
-export function reopenSplitPane(keys: readonly string[]) {
+export function reopenSplitPane(keys: readonly string[], focus: boolean) {
   return (page: SplitPanePage): boolean => {
     const layout = page.layout();
-    const shown =
-      layout &&
-      panesOf(layout).find((pane) =>
-        keys.some((key) => areUiSessionKeysEquivalent(key, pane.sessionKey)),
-      );
+    const panes = layout ? panesOf(layout) : [];
+    const shown = keys
+      .map((key) => panes.find((pane) => areUiSessionKeysEquivalent(key, pane.sessionKey)))
+      .find((pane) => pane !== undefined);
     if (layout && shown) {
       page.persist(setActivePane(layout, shown.id));
       page.navigate(shown.sessionKey);
+      if (focus) {
+        page.focus(shown.id, shown.sessionKey);
+      }
       return true;
+    }
+    if (focus) {
+      preparePaneSessionHandoff(page.context(), page.next.activePaneId, page.sessionKey, {
+        draft: "",
+        attachments: [],
+        focus,
+        keepComposer: true,
+      });
     }
     page.persist(page.next);
     page.navigate(page.sessionKey);
@@ -55,6 +64,12 @@ export function openPendingSplitPane(pending: (pane: PendingSplitPane) => void) 
       page.sources.set(newPaneId, {
         paneId,
         columnId: findPane(next, paneId)?.column.id ?? "",
+      });
+    } else {
+      page.sources.set(paneId, {
+        paneId,
+        columnId: findPane(next, paneId)?.column.id ?? "",
+        replacedSessionKey: page.sourceSessionKey,
       });
     }
     page.persist(setActivePane(next, paneId));

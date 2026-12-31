@@ -1,11 +1,10 @@
 import { Show } from "solid-js";
-import { IconButton } from "../../../components/solid/icon-button.tsx";
+import { IconButton, iconButtonClass } from "../../../components/solid/icon-button.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { Menu } from "../../../components/solid/menu.tsx";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import type { SideChatSwitcher as SideChatSwitcherModel } from "../side-chats.ts";
-import "../../../styles/chat/side-chat-switcher.css";
 
 registerEnglishCatalog(registerChatSessionEnglish);
 
@@ -28,7 +27,7 @@ export function SideChatSwitcher(props: {
             class="side-chat-switcher__menu"
             placement="bottom-end"
             label={t("chat.sessionHeader.sideChats")}
-            triggerClass="side-chat-switcher__trigger"
+            triggerClass={`${iconButtonClass({ size: 28 })} side-chat-switcher__trigger`}
             triggerAttributes={{ title: t("chat.sessionHeader.sideChats") }}
             items={items().map((item) => ({
               id: item.key,
@@ -40,7 +39,7 @@ export function SideChatSwitcher(props: {
                   </Show>
                 </span>
               ),
-              details: <span class="side-chat-switcher__detail">{item.detail}</span>,
+              details: <span class="session-menu__sub">{item.detail}</span>,
             }))}
             onSelect={(item) => props.model?.onSelect(item.id)}
             trigger={<Icon name={props.mobile ? "chevronDown" : "history"} />}
@@ -60,7 +59,7 @@ export function SideChatSwitcher(props: {
           >
             <button
               type="button"
-              class="side-chat-switcher__new side-chat-switcher__new--labelled"
+              class="btn btn--ghost btn--xs side-chat-switcher__new"
               aria-label={t("chat.sessionHeader.newSideChat")}
               onClick={() => props.model?.onNew?.()}
             >

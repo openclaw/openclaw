@@ -255,6 +255,7 @@ struct ChatProTab: View {
                     }
                 }
                 if let latest = ChatSideChat.existing(in: model.sessions, parentKey: row.key).first {
+                    self.foundSideChats = nil
                     show(latest)
                     return
                 }
@@ -262,12 +263,21 @@ struct ChatProTab: View {
                 self.sideChatRequest = id
                 Task { @MainActor in
                     defer { if self.sideChatRequest == id { self.sideChatRequest = nil } }
-                    let found = await ChatSideChat.findExisting(
-                        parentKey: row.key, on: self.appModel.operatorSession, route: supported.route)
-                    guard self.sideChatRequest == id, self.sideChat == nil, self.sideChatOwner == owner,
-                          self.viewModel === model, model.currentSessionTarget == target else { return }
-                    self.foundSideChats = ChatSideChatLookup(owner: owner, chats: found)
-                    show(found.first)
+                    let isCurrent = {
+                        self.sideChatRequest == id && self.sideChat == nil && self.sideChatOwner == owner
+                            && self.viewModel === model && model.currentSessionTarget == target
+                    }
+                    do {
+                        let found = try await ChatSideChat.findExisting(
+                            parentKey: row.key, on: self.appModel.operatorSession, route: supported.route)
+                        guard isCurrent() else { return }
+                        self.foundSideChats = ChatSideChatLookup(owner: owner, chats: found)
+                        show(found.first)
+                    } catch {
+                        guard isCurrent() else { return }
+                        self.appModel.toasts.post(
+                            .failure(String(localized: "Couldn’t load your side chats. Try again.")))
+                    }
                 }
                 return
             }

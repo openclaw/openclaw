@@ -9,7 +9,6 @@ import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.t
 import type { ChatRunError } from "../../lib/chat/chat-types.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
-import "../../styles/chat/side-chat-switcher.css";
 import { renderGuestWelcomeStatus } from "./components/chat-guest-welcome.tsx";
 import { ChatLazyBoundary } from "./components/chat-lazy-boundary.tsx";
 import type { ParticipantApprovalNotice } from "./session-approval-projection.ts";
@@ -142,9 +141,13 @@ export function renderChatComposerNotices(props: ChatComposerNoticesProps) {
         {(owner) => renderGuestWelcomeStatus(owner)}
       </Show>
       <Show when={props.onNewSideChat}>
-        <div class="side-chat-behind" role="note">
-          <span>{t("chat.sessionHeader.sideChatBehind")}</span>
-          <button type="button" onClick={() => props.onNewSideChat?.()}>
+        <div class="session-menu__description" role="note">
+          {t("chat.sessionHeader.sideChatBehind")}{" "}
+          <button
+            type="button"
+            class="btn btn--ghost btn--xs"
+            onClick={() => props.onNewSideChat?.()}
+          >
             {t("chat.sessionHeader.sideChatStartNew")}
           </button>
         </div>

@@ -41,8 +41,8 @@ export type PendingSplitPane = {
   select: (sessionKey: string) => void;
 };
 export type SplitPanePage = {
-  /** Drops a session that was never created from the pane's kept sessions. */
   forget: (paneId: string, sessionKey: string) => void;
+  focus: (paneId: string, sessionKey: string) => void;
   context: () => ApplicationContext;
   paneId: string;
   sourceSessionKey: string;

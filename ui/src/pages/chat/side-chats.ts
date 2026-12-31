@@ -1,7 +1,9 @@
 import type { GatewaySessionRow } from "../../api/types.ts";
+import type { ApplicationContext } from "../../app/context.ts";
 import { formatRelativeTimestamp } from "../../lib/format.ts";
 import { resolveSessionTitleText } from "../../lib/session-display.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
+import { readSessionChangedEvent } from "../../lib/sessions/session-row-reconcile.ts";
 
 export type SideChatSwitcher = {
   items: readonly { key: string; title: string; detail: string }[];
@@ -14,7 +16,6 @@ function lastUsedAt(row: GatewaySessionRow): number {
   return row.lastInteractionAt ?? row.createdAt ?? 0;
 }
 
-/** The chat's side chats, most recently used first. */
 export function sideChatsOf(
   sessions: readonly GatewaySessionRow[] | undefined,
   parentSessionKey: string | undefined,
@@ -33,19 +34,35 @@ export function sideChatsOf(
 
 const foundSideChats = new WeakMap<object, readonly GatewaySessionRow[]>();
 
-/** Keeps what a Gateway lookup found, so the switcher can offer chats the loaded list leaves out. */
 export function rememberSideChats(
+  gateway: ApplicationContext["gateway"],
   client: object,
   parentSessionKey: string,
   rows: readonly GatewaySessionRow[],
 ): void {
+  if (!foundSideChats.has(client)) {
+    const stop = gateway.subscribeEvents(({ event, payload }) => {
+      if (gateway.snapshot.client !== client) {
+        stop();
+        return;
+      }
+      const change = event === "sessions.changed" ? readSessionChangedEvent(payload) : null;
+      if (change && (change.archived || change.reason === "delete")) {
+        foundSideChats.set(
+          client,
+          (foundSideChats.get(client) ?? []).filter(
+            (row) => !areUiSessionKeysEquivalent(row.key, change.key),
+          ),
+        );
+      }
+    });
+  }
   const others = (foundSideChats.get(client) ?? []).filter(
     (row) => !areUiSessionKeysEquivalent(row.parentSessionKey ?? "", parentSessionKey),
   );
   foundSideChats.set(client, [...others, ...rows]);
 }
 
-/** The switcher's side chats: loaded ones, then any others a lookup on this connection found. */
 export function switchableSideChats(
   client: object | null | undefined,
   sessions: readonly GatewaySessionRow[] | undefined,
@@ -67,7 +84,6 @@ export function sideChatItems(rows: readonly GatewaySessionRow[], fallbackTitle:
   }));
 }
 
-/** The main chat was used after this side chat last was, so its copied context is out of date. */
 export function isSideChatBehind(
   row: GatewaySessionRow | undefined,
   parent: GatewaySessionRow | undefined,

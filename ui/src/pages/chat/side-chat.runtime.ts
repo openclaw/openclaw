@@ -53,8 +53,8 @@ export type SideChatHost = {
   current: () => boolean;
   focused: { element: Element | null; value: string | null };
   split: (sessionKey: string, options: PaneSessionChangeOptions) => boolean | void;
-  /** The draft takes over the pane that asked for it, e.g. New in a side chat. */
   takeOver?: { current: () => boolean };
+  focusComposer?: () => boolean;
 };
 
 type DraftOptions = {
@@ -71,20 +71,19 @@ const forking = new WeakSet<object>();
 const latestOpen = new WeakMap<object, symbol>();
 const setAsideDrafts = new WeakMap<
   ApplicationContext["chatSubmissions"],
-  { scope: ReturnType<typeof gatewayPresentationScope>; inputs: Map<string, SideChatInput> }
+  { scope: ReturnType<typeof gatewayPresentationScope>; inputs: Map<string, SideChatInput[]> }
 >();
 
-/** Unsent new-chat input per parent, kept while the person looks at another side chat. */
-function draftsSetAside(context: ApplicationContext): Map<string, SideChatInput> {
+function draftsSetAside(context: ApplicationContext): Map<string, SideChatInput[]> {
   const scope = gatewayPresentationScope(context.gateway);
   const kept = setAsideDrafts.get(context.chatSubmissions);
   if (kept?.scope === scope) {
     return kept.inputs;
   }
-  for (const input of kept?.inputs.values() ?? []) {
+  for (const input of [...(kept?.inputs.values() ?? [])].flat()) {
     releaseChatAttachmentPayloads(input.attachments);
   }
-  const inputs = new Map<string, SideChatInput>();
+  const inputs = new Map<string, SideChatInput[]>();
   setAsideDrafts.set(context.chatSubmissions, { scope, inputs });
   return inputs;
 }
@@ -204,12 +203,16 @@ function openDraft(host: SideChatHost, options: DraftOptions): boolean {
         composer.flushInput?.();
         const { attachments } = composer.attachmentDraft;
         if (composer.message.trim() || attachments.length) {
-          draftsSetAside(context).set(host.parentSessionKey, {
-            text: composer.message,
-            attachments: cloneChatAttachmentsForIndependentOwner(attachments),
-            createdAt: Date.now(),
-            ...(composer.mentions.length ? { mentions: composer.mentions } : {}),
-          });
+          const setAside = draftsSetAside(context);
+          setAside.set(host.parentSessionKey, [
+            ...(setAside.get(host.parentSessionKey) ?? []),
+            {
+              text: composer.message,
+              attachments: cloneChatAttachmentsForIndependentOwner(attachments),
+              createdAt: Date.now(),
+              ...(composer.mentions.length ? { mentions: composer.mentions } : {}),
+            },
+          ]);
         }
         setDrafting(false);
         pane?.select(sessionKey);
@@ -350,10 +353,8 @@ function openDraft(host: SideChatHost, options: DraftOptions): boolean {
     );
     return true;
   }
-  const setAside = draftsSetAside(context);
-  const kept = setAside.get(host.parentSessionKey);
+  const kept = draftsSetAside(context).get(host.parentSessionKey)?.pop();
   if (kept) {
-    setAside.delete(host.parentSessionKey);
     restoreInput(composer, kept);
   }
   setDrafting(true);
@@ -479,26 +480,21 @@ async function create(
   }
 }
 
-/** The loaded session list can lag (a phone-width browser loads it late) or leave out older chats. */
 async function findSideChats(host: SideChatHost): Promise<GatewaySessionRow[]> {
   const loaded = sideChatsOf(host.state.sessionsResult?.sessions, host.parentSessionKey);
   const client = host.state.client;
   if (loaded.length || !client) {
     return loaded;
   }
-  try {
-    const result = await client.request<{ sessions?: GatewaySessionRow[] }>("sessions.list", {
-      rowMode: "compact",
-      excludeDock: true,
-      limit: 200,
-      spawnedBy: host.parentSessionKey,
-    });
-    const found = sideChatsOf(result.sessions, host.parentSessionKey);
-    rememberSideChats(client, host.parentSessionKey, found);
-    return found;
-  } catch {
-    return [];
-  }
+  const result = await client.request<{ sessions?: GatewaySessionRow[] }>("sessions.list", {
+    rowMode: "compact",
+    excludeDock: true,
+    limit: 200,
+    spawnedBy: host.parentSessionKey,
+  });
+  const found = sideChatsOf(result.sessions, host.parentSessionKey);
+  rememberSideChats(host.context.gateway, client, host.parentSessionKey, found);
+  return found;
 }
 
 export async function openSideChat(
@@ -511,7 +507,7 @@ export async function openSideChat(
     if (attachments.length) {
       showToast({ severity: "error", message: t("chat.sendErrors.newSessionLoading") });
     }
-    return Promise.resolve(false);
+    return false;
   }
   const request = Symbol("open side chat");
   latestOpen.set(host.owner, request);
@@ -523,30 +519,32 @@ export async function openSideChat(
     !openDrafts.get(host.owner)?.isOpen()
   ) {
     if (selectedChatSessionRow(host.state)?.createdSurface === "side-chat") {
-      return Promise.resolve(true);
+      return host.focusComposer?.() ?? true;
     }
+    const ownsFocus = focusUnchanged(host.focused);
     const existing = await findSideChats(host);
     if (!host.current() || latestOpen.get(host.owner) !== request) {
       return false;
     }
     if (existing[0]) {
       const opened = host.split(existing[0].key, {
-        splitRight: reopenSplitPane(existing.map((row) => row.key)),
+        splitRight: reopenSplitPane(
+          existing.map((row) => row.key),
+          ownsFocus(),
+        ),
       });
-      return Promise.resolve(opened !== false);
+      return opened !== false;
     }
   }
   const key = isIncognitoSessionKey(host.parentSessionKey)
     ? undefined
     : `agent:${host.agentId}:dashboard:${generateUUID()}`;
   if (key && !question && !draft && !attachments.length) {
-    return Promise.resolve(
-      openDraft(host, {
-        key,
-        busy: () => forking.has(host.owner),
-        create: (pane, text, turn) => void create(host, key, pane, text, turn, ""),
-      }),
-    );
+    return openDraft(host, {
+      key,
+      busy: () => forking.has(host.owner),
+      create: (pane, text, turn) => void create(host, key, pane, text, turn, ""),
+    });
   }
   const input = { text: question, attachments, createdAt: Date.now() };
   const turn = attachments.length ? prepareTurn(host.context, input) : undefined;
