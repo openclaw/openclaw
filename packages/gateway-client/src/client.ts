@@ -206,7 +206,6 @@ export class GatewayClient {
   private nodeProtocolTransitionPending = false;
   private omitRejectedComputerUse = false;
   private pendingDeviceTokenRetry = false;
-  private sentSuppliedTokenAlone = false;
   private deviceTokenRetryBudgetUsed = false;
   private approvalRuntimeTokenCompatibilityDisabled = false;
   private approvalRuntimeTokenRetryBudgetUsed = false;
@@ -299,7 +298,6 @@ export class GatewayClient {
           }
 
           const auth = buildGatewayConnectAuth(selectedAuth);
-          this.sentSuppliedTokenAlone = Boolean(auth?.token && !auth.deviceToken);
           const scopes = resolveGatewayConnectScopes({
             requestedScopes: this.opts.scopes,
             usingStoredDeviceToken,
@@ -450,6 +448,10 @@ export class GatewayClient {
       onConnectHello: (helloOk, authority) => {
         const assembled = authority.plan;
         authority.assertCurrent();
+        const sentAuth = assembled.params.auth;
+        if (sentAuth?.token && !sentAuth.deviceToken) {
+          markHelloSentSuppliedTokenAlone(helloOk);
+        }
         const role = this.opts.role ?? "operator";
         const authInfo = helloOk.auth;
         const observation = this.connectionStoredToken;
@@ -537,9 +539,6 @@ export class GatewayClient {
         return stored instanceof Promise ? stored.then(complete) : complete();
       },
       onHello: (hello) => {
-        if (this.sentSuppliedTokenAlone) {
-          markHelloSentSuppliedTokenAlone(hello);
-        }
         this.opts.onHelloOk?.(hello);
       },
       onConnectFailure: (error, context) => {
