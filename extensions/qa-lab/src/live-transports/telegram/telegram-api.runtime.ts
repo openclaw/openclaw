@@ -24,6 +24,7 @@ async function readTelegramBotApi(url: string, body: Record<string, string>) {
       url,
       policy: { allowPrivateNetwork: true },
       auditContext: "qa-lab-telegram-group-access",
+      capture: false,
       timeoutMs: 10_000,
       init: {
         method: "POST",
@@ -59,15 +60,14 @@ export async function describeTelegramBotGroupAccess(params: {
   const readsAll = bot?.can_read_all_group_messages;
   const role = TELEGRAM_GROUP_ROLES.find((candidate) => candidate === member?.status);
   const privacy = readsAll === true ? "off" : readsAll === false ? "on" : "unavailable";
-  const withheld = readsAll === false && role !== "administrator" && role !== "creator";
-  return [
-    `bot group access=[privacy mode=${privacy}, role=${role ?? "unavailable"}]`,
-    ...(withheld
-      ? [
-          "Telegram may withhold plain mentions from this bot; ask the credential pool owner to turn its privacy mode off",
-        ]
-      : []),
-  ].join("; ");
+  const access = `primary group bot access=[privacy mode=${privacy}, role=${role ?? "unavailable"}]`;
+  if (role === "left" || role === "kicked") {
+    return `${access}; this bot is not in the primary group; ask the credential pool owner to add it back`;
+  }
+  if (readsAll === false && role !== "administrator" && role !== "creator") {
+    return `${access}; Telegram may withhold plain mentions in this group; ask the credential pool owner to turn the bot's privacy mode off, then re-add the bot if mentions still do not arrive`;
+  }
+  return access;
 }
 
 export function buildTelegramQaConfig(params: {

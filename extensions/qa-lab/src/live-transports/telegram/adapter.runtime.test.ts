@@ -361,8 +361,12 @@ it("maps, filters, edits, and resets native messages under lease health", async 
 it("reports filtered updates and recent message writes on a canary timeout", async () => {
   const onUpdate = observe();
   const state = createQaBusState();
-  mocks.fetchWithSsrFGuard.mockImplementation(async ({ url, init }) => {
+  mocks.fetchWithSsrFGuard.mockImplementation(async ({ url, init, capture }) => {
+    expect(capture).toBe(false);
     const member = url === "http://127.0.0.1:3210/botsut-token/getChatMember";
+    if (!member) {
+      expect(url).toBe("http://127.0.0.1:3210/botsut-token/getMe");
+    }
     expect(JSON.parse(init.body)).toEqual(member ? { chat_id: "-100123", user_id: "200" } : {});
     return {
       response: Response.json({
@@ -410,7 +414,9 @@ it("reports filtered updates and recent message writes on a canary timeout", asy
     .catch((caught: unknown) => String(caught));
   expect(error).toContain("updates=3; filtered=3; matched=0");
   expect(error).toContain("proxy getUpdates=[empty=2, nonempty=1, updates=2, http409=1");
-  expect(error).toContain("bot group access=[privacy mode=on, role=member]; Telegram may withhold");
+  expect(error).toContain(
+    "primary group bot access=[privacy mode=on, role=member]; Telegram may withhold",
+  );
   mocks.pollingCounts.mockImplementationOnce(() => {
     throw new Error("private proxy error");
   });
