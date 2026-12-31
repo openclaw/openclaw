@@ -150,6 +150,12 @@ suite.define(() => {
       __openclaw: { id: `report-${seq}`, seq },
     });
     const stateRevision = { sessionInfo: "saved-session", pendingInputs: "none" };
+    const notesHistory = {
+      sessionId: notes.sessionId,
+      sessionInfo: notes,
+      stateRevision,
+      messages: [{ role: "assistant", content: "Notes ready." }],
+    };
     const savedHistory = {
       sessionId: report.sessionId,
       sessionInfo: report,
@@ -165,12 +171,7 @@ suite.define(() => {
         methodResponses: { "sessions.list": sessionsListResponse([workspace, notes, report]) },
         sessionTranscripts: {
           [workKey]: { messages: [{ role: "assistant", content: "Workspace ready." }] },
-          [notesKey]: {
-            sessionId: notes.sessionId,
-            sessionInfo: notes,
-            stateRevision,
-            messages: [{ role: "assistant", content: "Notes ready." }],
-          },
+          [notesKey]: notesHistory,
           [reportKey]: savedHistory,
         },
       });
