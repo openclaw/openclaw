@@ -142,7 +142,7 @@ export async function requestA2aPeer(params: {
       beforeRequest: params.beforeRequest,
       init: {
         method: "POST",
-        headers,
+        headers: request.method === "GetTask" ? { ...headers, "A2A-Version": "1.0" } : headers,
         body: JSON.stringify(request),
       },
     });
@@ -167,11 +167,11 @@ export async function requestA2aPeer(params: {
 
       const { id, error, result } = parsed.data;
       const correlated = id === request.id;
-      const methodMissing =
-        error?.code === -32601 &&
+      const unsupported =
+        (error?.code === -32601 || (reading && error?.code === -32009)) &&
         result === undefined &&
         (correlated || id === undefined || id === null);
-      if (attempt === 0 && methodMissing) {
+      if (attempt === 0 && unsupported) {
         request.method = reading ? "tasks/get" : "message/send";
         continue;
       }

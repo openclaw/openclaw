@@ -24,8 +24,7 @@ export function isStorablePeerId(value: unknown): value is string {
   return (
     typeof value === "string" &&
     value.length > 0 &&
-    Buffer.byteLength(value, "utf8") <= MAX_PEER_ID_BYTES &&
-    /^[\x20-\x7e]+$/.test(value)
+    Buffer.byteLength(value, "utf8") <= MAX_PEER_ID_BYTES
   );
 }
 

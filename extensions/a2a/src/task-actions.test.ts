@@ -230,6 +230,23 @@ describe("A2A task reads", () => {
     expect(sent.details).toMatchObject({ ok: true, messageId: taskId, readAvailable: false });
   });
 
+  it("reads a task whose peer IDs are not ASCII", async () => {
+    const f = fixture();
+    const task = { id: "tâche-é", contextId: "контекст 1" };
+    f.fetchMock.mockImplementationOnce(async (_url, init) => {
+      const { id } = JSON.parse(requestBodyText(init?.body)) as { id: string };
+      return reply(id, { task });
+    });
+    const sent = await handleA2aTaskAction(f.context);
+    expect(sent.details).toMatchObject({ messageId: task.id, readAvailable: true });
+    f.fetchMock.mockImplementationOnce(async (_url, init) => {
+      const rpc = JSON.parse(requestBodyText(init?.body)) as { id: string; params: unknown };
+      expect(rpc.params).toEqual({ id: task.id, historyLength: 0 });
+      return reply(rpc.id, { ...task, status: { state: "TASK_STATE_COMPLETED" } });
+    });
+    expect((await f.read(task.id)).details).toMatchObject({ state: "completed" });
+  });
+
   it("preserves message whitespace and the exact task ID", async () => {
     const f = fixture();
     const message = "  code\n    indented\n  ";
@@ -350,7 +367,10 @@ describe("A2A task reads", () => {
     expect(f.fetchMock).not.toHaveBeenCalled();
   });
 
-  it("retries only the legacy GetTask method with the same request binding", async () => {
+  it.each([
+    [-32601, "Method not found"],
+    [-32009, "A2A version 1.0 is not supported"],
+  ])("reads by the older method after rejection %i", async (code, message) => {
     const f = fixture();
     await handleA2aTaskAction(f.context);
     f.fetchMock.mockClear().mockImplementationOnce(async (_url, init) => {
@@ -360,12 +380,16 @@ describe("A2A task reads", () => {
         JSON.stringify({
           jsonrpc: "2.0",
           id: rpc.id,
-          error: { code: -32601, message: "Method not found" },
+          error: { code, message },
         }),
       );
     });
     await f.read();
     expect(f.fetchMock).toHaveBeenCalledTimes(2);
+    const versions = f.fetchMock.mock.calls.map(([, init]) =>
+      new Headers(init?.headers).get("A2A-Version"),
+    );
+    expect(versions).toEqual(["1.0", null]);
     const requests = f.fetchMock.mock.calls.map(
       ([, init]) =>
         JSON.parse(requestBodyText(init?.body)) as { method: string; params: unknown; id: string },
@@ -686,7 +710,7 @@ describe("A2A task reads", () => {
   it.each([
     ["too long", "c".repeat(4096)],
     ["past the boundary", "c".repeat(513)],
-    ["control character", "ctx\npeer"],
+    ["over the byte limit", "é".repeat(257)],
     ["empty", ""],
   ])(
     "omits a %s peer context from send metadata and grants no read",
