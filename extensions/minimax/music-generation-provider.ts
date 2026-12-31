@@ -61,20 +61,14 @@ function resolveStreamEnvelopeMaxBytes(maxBytes: number): number {
   );
 }
 
-function* musicEventPayloads(event: string) {
-  const lines = event
+function musicEventPayloads(event: string) {
+  return event
     .split(/\r\n|\n|\r/u)
     .filter((line) => line.startsWith("data:"))
-    .map((line) => line.slice(5).trim())
-    .filter(Boolean);
-  if (
-    lines.length > 1 &&
-    lines.every((line) => line === "[DONE]" || (line.startsWith("{") && line.endsWith("}")))
-  ) {
-    yield* lines;
-  } else {
-    yield lines.join("\n");
-  }
+    .map((line) => line.slice("data:".length).trim())
+    .filter(Boolean)
+    .join("\n")
+    .split(/(?<=\})\n(?=\{|\[DONE\])/u);
 }
 
 export function buildMinimaxMusicGenerationProvider(

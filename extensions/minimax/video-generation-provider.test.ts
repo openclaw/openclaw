@@ -678,7 +678,12 @@ function expectDownloadFetchTimeout(url: string, totalTimeoutMs: number): void {
 describe("minimax music generation provider", () => {
   it("keeps complete music events separated by a single newline", async () => {
     mockResponse(
-      [streamFrame({ status: 1, audio: "666f" }), streamFrame({ status: 2 })]
+      [
+        streamFrame({ status: 1, audio: "66" }),
+        streamFrame({ status: 1, audio: "6f" }),
+        'data: {"data":\ndata: {"status":2}}',
+        "data: [DONE]",
+      ]
         .map((frame) => frame.trimEnd())
         .join("\n"),
     );
