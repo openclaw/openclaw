@@ -64,11 +64,16 @@ function presentExternalRewrite(
   if (!original || !/^\s*[[{]/u.test(original) || !/^\s*[[{]/u.test(text)) {
     return wrap(text);
   }
-  function frame(before: unknown, after: unknown): unknown {
+  function frame(before: unknown, after: unknown, key?: string): unknown {
     if (typeof after === "string") {
+      if (before === after) {
+        return after;
+      }
       if (
-        typeof before === "string" &&
-        (before === after || findExternalContentFrames(before).length === 0)
+        (source === "web_search" || source === "web_fetch") &&
+        (key === "url" || (source === "web_fetch" && key === "finalUrl")) &&
+        /^https?:\/\/[^\s]+$/iu.test(after) &&
+        URL.canParse(after)
       ) {
         return after;
       }
@@ -76,31 +81,44 @@ function presentExternalRewrite(
     }
     if (Array.isArray(after)) {
       const previous = Array.isArray(before) ? before : [];
-      // A URL may have both dated and undated entries. Match the metadata
-      // independently of the position or the rewritten title and excerpt.
-      const rowKey = (row: Record<string, unknown>) =>
-        JSON.stringify([row.url, typeof row.published === "string" ? row.published : null]);
-      const byMetadata = new Map<string, unknown>();
-      if (source === "web_search") {
-        for (const row of previous) {
-          if (isRecord(row) && typeof row.url === "string") {
-            byMetadata.set(rowKey(row), row);
+      if (source !== "web_search") {
+        return after.map((value, index) => frame(previous[index], value));
+      }
+      // A formatter can change the URL and reorder rows. Preserve unchanged
+      // fields (including publication dates) by value within each column.
+      const columns = new Map<string, Set<string>>();
+      for (const row of previous) {
+        if (!isRecord(row)) {
+          continue;
+        }
+        for (const [field, value] of Object.entries(row)) {
+          if (typeof value !== "string") {
+            continue;
           }
+          const values = columns.get(field) ?? new Set<string>();
+          values.add(value);
+          columns.set(field, values);
         }
       }
-      return after.map((value, index) => {
-        const match =
-          isRecord(value) && typeof value.url === "string"
-            ? byMetadata.get(rowKey(value))
-            : undefined;
-        return frame(match ?? previous[index], value);
+      return after.map((row, index) => {
+        if (!isRecord(row)) {
+          return frame(previous[index], row);
+        }
+        return Object.fromEntries(
+          Object.entries(row).map(([field, value]) => [
+            field,
+            typeof value === "string" && columns.get(field)?.has(value)
+              ? value
+              : frame(undefined, value, field),
+          ]),
+        );
       });
     }
     if (isRecord(after)) {
       return Object.fromEntries(
-        Object.entries(after).map(([key, value]) => [
-          key,
-          frame(isRecord(before) ? before[key] : undefined, value),
+        Object.entries(after).map(([field, value]) => [
+          field,
+          frame(isRecord(before) ? before[field] : undefined, value, field),
         ]),
       );
     }

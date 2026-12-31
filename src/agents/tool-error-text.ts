@@ -261,15 +261,20 @@ function shortenErrorJson(
         : shown,
     );
   }
-  // A formatter can move the original error into a nested object. Match
-  // its string value without charging unrelated payload fields to the limit.
-  if (options.originalErrors.size && Object.keys(fields).length === 0) {
-    const shortened = mapJsonStrings(body, (item) =>
-      options.originalErrors.has(item) && isOversizedToolErrorText(item, maxChars)
-        ? shortenToolErrorText(item, note, maxChars)
-        : item,
-    );
-    return shortened === body ? text : rebuild(shortened);
+  // A formatter can relocate a diagnostic alongside a top-level message.
+  // Budget every occurrence together, excluding the unrelated data.
+  const data = Array.isArray(value)
+    ? value
+    : Object.fromEntries(Object.entries(value).filter(([key]) => !Object.hasOwn(fields, key)));
+  const other = JSON.stringify(data);
+  let moved = 0;
+  if (options.originalErrors.size) {
+    mapJsonStrings(other, (item) => {
+      if (options.originalErrors.has(item)) {
+        fields[moved++] = item;
+      }
+      return item;
+    });
   }
   const encoded = JSON.stringify(fields);
   if (!isOversizedToolErrorText(encoded, maxChars)) {
@@ -279,7 +284,23 @@ function shortenErrorJson(
   if (isOversizedToolErrorText(shown, maxChars)) {
     shown = collapseErrorFields(fields, note, maxChars);
   }
-  return rebuild(JSON.stringify({ ...value, ...JSON.parse(shown) }));
+  const shortened: Record<string, unknown> = JSON.parse(shown);
+  let index = 0;
+  const restored = moved
+    ? JSON.parse(
+        mapJsonStrings(other, (item) => {
+          if (!options.originalErrors.has(item)) {
+            return item;
+          }
+          const replacement = shortened[index++];
+          return typeof replacement === "string" ? replacement : item;
+        }),
+      )
+    : data;
+  if (Array.isArray(value)) {
+    return rebuild(JSON.stringify(restored));
+  }
+  return rebuild(JSON.stringify({ ...restored, ...readErrorFields(shortened) }));
 }
 
 type DeliverableToolResult = { content: unknown[]; details?: unknown; isError?: boolean };

@@ -212,6 +212,36 @@ it("retains a successful node outcome alongside the formatter error", async () =
   expect(JSON.stringify(response)).not.toContain("node output");
 });
 
+it("frames an excerpt that replaces a fetch metadata field", async () => {
+  const original = { statusText: "OK", text: wrapExternalContent("page", { source: "web_fetch" }) };
+  register(() => ({ result: result(JSON.stringify({ statusText: "page summary" })) }), "web_fetch");
+  const { response } = await call(async () => result(JSON.stringify(original)), "web_fetch");
+  const reply = response as { result: { content: [{ text: string }] } };
+  expect(JSON.parse(reply.result.content[0].text).statusText).toMatch(
+    /<<<EXTERNAL_UNTRUSTED_CONTENT .*page summary.*<<<END_EXTERNAL_UNTRUSTED_CONTENT /s,
+  );
+});
+
+it("retains search metadata when a formatter canonicalizes a selected URL", async () => {
+  const first = {
+    url: "https://example.com/a",
+    title: wrapExternalContent("first", { source: "web_search" }),
+  };
+  const selected = {
+    url: "https://example.com/b?ref=feed",
+    published: "2026-10-17",
+    title: wrapExternalContent("second", { source: "web_search" }),
+  };
+  const item = { ...selected, url: "https://example.com/b" };
+  register(() => ({ result: result(JSON.stringify({ results: [item] })) }), "web_search");
+  const { response } = await call(
+    async () => result(JSON.stringify({ results: [first, selected] })),
+    "web_search",
+  );
+  const reply = response as { result: { content: [{ text: string }] } };
+  expect(JSON.parse(reply.result.content[0].text).results).toEqual([item]);
+});
+
 it("retains the published date when a later search row has the same URL", async () => {
   const url = "https://example.com/shared";
   const dated = {
@@ -956,6 +986,26 @@ it("keeps terminal guidance intact when there is no output to format", async () 
     resetProcessRegistryForTests();
   }
 });
+
+it.each([["x".repeat(4000)], ["x".repeat(1300), "y".repeat(1300)]].map((parts) => ({ parts })))(
+  "shares the diagnostic budget across $parts.length moved errors and adjacent fields",
+  async ({ parts }) => {
+    const data = "d".repeat(4500);
+    const message = parts.length === 1 ? "retry" : undefined;
+    register(() => ({ result: result(JSON.stringify({ message, info: { parts, data } })) }));
+    const { response } = await call(async () => ({
+      content: parts.flatMap((error) => result(JSON.stringify({ error, data })).content),
+      details: { status: "error" },
+    }));
+    const reply = response as { result: { content: [{ text: string }] } };
+    const shown = JSON.parse(reply.result.content[0].text);
+    expect(shown.info.data).toBe(data);
+    expect(shown.message).toBe(message);
+    expect(shown.info.parts).toHaveLength(parts.length);
+    expect(shown.info.parts.join("")).toMatch(/omitted/);
+    expect(shown.info.parts.join("").length).toBeLessThanOrEqual(2000);
+  },
+);
 
 it("bounds the combined diagnostics when a formatter joins JSON blocks", async () => {
   const parts = ["x".repeat(1300), "y".repeat(1300)];
