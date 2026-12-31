@@ -195,6 +195,8 @@ async function reuseOfflineAsset(cache, asset, previous) {
 }
 
 const failedAssetFetches = new WeakSet();
+// Keep the worker's 404 history bounded to scripts and stylesheets in this build.
+const missingBundles = new Set();
 
 async function cacheOfflineAsset(cache, asset, signal, previous) {
   try {
@@ -220,6 +222,10 @@ async function cacheOfflineAsset(cache, asset, signal, previous) {
       return false;
     }
     failedAssetFetches.delete(asset);
+    // A private response can repair the browser's HTTP copy without entering Cache Storage.
+    if (response.ok) {
+      missingBundles.delete(`/${asset.path}`);
+    }
     if (!cacheableResponse(response) || signal.aborted) {
       return false;
     }
@@ -426,10 +432,6 @@ async function reportControlUiHttpFailure(event) {
     }
   } catch {}
 }
-
-// Remember only this build's missing bundles while this worker is running.
-// Reload must leave healthy files in the browser's HTTP cache available offline.
-const missingBundles = new Set();
 
 async function isRecoveryWindow(clientId) {
   try {

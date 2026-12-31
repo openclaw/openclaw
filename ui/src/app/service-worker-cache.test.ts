@@ -287,6 +287,40 @@ describe("Control UI service worker HTTP recovery", () => {
     expect(worker.cachePut).not.toHaveBeenCalled();
   });
 
+  it("uses a private HTTP copy restored by a background download", async () => {
+    vi.useFakeTimers();
+    try {
+      const scope = "https://control.example/openclaw/";
+      const worker = createFetchServiceWorker(scope, {
+        clientUrl: scope + "logs?openclaw_mount_recovery=1",
+      });
+      const asset = offlineBootFixture.deferredAssets[0]!;
+      const url = scope + asset.path;
+      worker.fetch.mockImplementation(async () => new Response("build asset"));
+      await worker.install();
+      worker.fetch.mockResolvedValueOnce(new Response("missing", { status: 404 }));
+      expect((await worker.dispatch({ url }))?.status).toBe(404);
+
+      const cached = () => new Response("build asset", { headers: { "Cache-Control": "private" } });
+      worker.fetch.mockImplementation(async () => cached());
+      const background = worker.probe({ saveData: false });
+      await vi.runAllTimersAsync();
+      await background;
+      expect(worker.fetch).toHaveBeenCalledWith(
+        url,
+        expect.objectContaining({ integrity: asset.integrity }),
+      );
+      expect(worker.cache.has(url)).toBe(false);
+
+      worker.fetch.mockImplementation(async (_, options) =>
+        options ? Response.error() : cached(),
+      );
+      expect(await (await worker.dispatch({ url }))?.text()).toBe("build asset");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("respects explicit cache modes and skips private and unrelated reads during recovery", async () => {
     const worker = createFetchServiceWorker("https://control.example/", {
       clientUrl: "https://control.example/debug?openclaw_mount_recovery=2",
