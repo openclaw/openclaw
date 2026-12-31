@@ -507,6 +507,7 @@ export class AppSidebarOwner
               !host().sessionData.sessionsResult?.hasMore)
           }
           sections={groups().sections}
+          runningChildParents={groups().runningChildParents}
           nativeSessionsHaveMore={groups().needsListButton === true}
           nativeSessionsLoading={host().sessionData.sessionsLoading}
           catalogRenderer={Catalog}
@@ -546,6 +547,7 @@ export class AppSidebarOwner
               }
               roster={roster()}
               sections={groups().sections}
+              runningChildParents={groups().runningChildParents}
             />
           </SidebarViewBoundary>
         </Show>

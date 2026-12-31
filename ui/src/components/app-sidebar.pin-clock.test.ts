@@ -167,6 +167,31 @@ it("wakes a cross-agent pin on the all-agent roster read, not a primary sidebar 
   expect(sessionKeys(sidebar)).toEqual([before.key, crossAgent.key, rosterAnchor.key]);
 });
 
+it("wakes an off-page running pin without leaving the running filter", async () => {
+  const { sidebar, sessions, result } = await mount(wakeAt + 60_000);
+  const pin = { ...target, hasActiveRun: true, status: "running" as const };
+  sidebar.sessionKey = before.key;
+  sessions.publishList({ result: { ...result, ts: wakeAt - 100, sessions: [pin], count: 1 } });
+  await settleRoster(sidebar);
+  const page = { ...result, ts: wakeAt - 100, sessions: [before], count: 1 };
+  sessions.publishList({ result: page });
+  sidebar.toggleRunningSessions();
+  await settleRoster(sidebar);
+  const updated = { ...page, ts: wakeAt, sessions: [pin, before], count: 2 };
+  sessions.refresh.mockImplementation(async () => {
+    sessions.publishList({ result: updated });
+  });
+  const reads = sessions.refresh.mock.calls.length;
+  await vi.advanceTimersByTimeAsync(99);
+  expect(sessions.refresh).toHaveBeenCalledTimes(reads);
+  expect(sessionKeys(sidebar)).toEqual([]);
+  await vi.advanceTimersByTimeAsync(2);
+  await settleRoster(sidebar);
+  expect(sessions.refresh).toHaveBeenCalledTimes(reads + 1);
+  expect(sessionKeys(sidebar)).toEqual([pin.key]);
+  expect(pinnedKeys(sidebar)).toEqual([]);
+});
+
 it.each([false, true])(
   "wakes a saved active reference outside the Archived query using its Gateway clock (wake read stalls: %s)",
   async (stall) => {

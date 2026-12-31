@@ -274,6 +274,19 @@ it("hides empty filtered native groups and preserves other section owners", () =
   expect(sectionIds(rows, { ...input, emptyGroupsMode: "never" })).toContain("category:Empty");
 });
 
+it("keeps the native list and pager in place when a catalog arrives", () => {
+  const rows = Array.from({ length: 20 }, (_, i) => sessionRow(`chat-${i}`));
+  const before = project(rows, {}).sections[0]!;
+  expect(before.renderHeader).toBe(false);
+  const { sections } = project(rows, { catalogIds: ["external"] });
+  expect(sections.map(({ id }) => id)).toEqual(["ungrouped", "catalog:external"]);
+  expect(sections[0]).toMatchObject({
+    renderHeader: false,
+    visibleRowCount: before.visibleRowCount,
+    totalRowCount: rows.length,
+  });
+});
+
 it("continues native Other on scroll only with grouping set to none", () => {
   const rows = Array.from({ length: 20 }, (_, index) => sessionRow(`row-${index}`));
   const alpha = rows.map((row) => ({ ...row, category: "Alpha" }));

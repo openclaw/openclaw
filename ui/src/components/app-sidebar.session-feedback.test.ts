@@ -493,6 +493,32 @@ describe("sidebar session feedback", () => {
     expect(sessionKeys(sidebar)).toEqual([]);
   });
 
+  it.each(["status:archived", "owner:profile-sam", "involving-me"])(
+    "keeps a routed running Home out of single-agent results excluded by %s",
+    async (filter) => {
+      const home = rosterSession("main", Date.now(), {
+        hasActiveRun: true,
+        status: "running",
+        owner: { actor: owners[0] },
+      });
+      const { sidebar, context, sessions, result } = await mountRoster(undefined, [home]);
+      await useSidebarMode(sidebar, context, "chip");
+      sidebar.sessionKey = home.key;
+      sidebar.toggleRunningSessions();
+      await vi.waitFor(() => expect(sessionKeys(sidebar)).toEqual([home.key]));
+      const empty = { ...result, count: 0, sessions: [] };
+      sessions.list.mockResolvedValue(empty);
+      await selectFilter(sidebar, filter);
+      sessions.publishList({ result: empty });
+      sidebar.sessionData.activeSessionLineageRoot = home;
+      sidebar.invalidate();
+      await vi.waitFor(() => expect(sidebar.sessionData.sessionsResult?.sessions).toEqual([]));
+      await vi.waitFor(() => expect(sidebar.textContent).toContain(hint));
+      expect(sidebar.mainSessionRow()?.key).toBe(home.key);
+      expect(sessionKeys(sidebar)).toEqual([]);
+    },
+  );
+
   it("only adds a running saved pin to statuses that include active sessions", async () => {
     const key = "agent:main:release";
     const pin = {
@@ -514,6 +540,62 @@ describe("sidebar session feedback", () => {
       await vi.waitFor(() => expect(sessionKeys(sidebar)).toEqual(status === "all" ? [key] : []));
     }
   });
+
+  it.each(["chip", "roster"] as const)(
+    "shows a pending child read and retries it in the running %s list",
+    async (mode) => {
+      const key = "agent:main:project";
+      const child = {
+        key: "agent:main:subagent:review",
+        kind: "direct",
+        spawnedBy: key,
+        hasActiveRun: true,
+        status: "running",
+      } as const;
+      const parent = {
+        key,
+        kind: "direct",
+        agentId: "main",
+        label: "Review notes",
+        hasActiveSubagentRun: true,
+      } as const;
+      const { sidebar, sessions, context } = await mountRoster(
+        undefined,
+        [parent],
+        undefined,
+        [],
+        [],
+        [child],
+      );
+      await useSidebarMode(sidebar, context, mode);
+      if (mode === "chip") {
+        sessions.publishList({
+          result: { ...sessions.result, hasMore: true, nextOffset: 1 },
+        });
+      }
+      const read = createDeferred<never>();
+      const list = sessions.list.getMockImplementation()!;
+      sessions.list.mockImplementation((options) =>
+        options?.spawnedBy === key ? read.promise : list(options),
+      );
+      sidebar.toggleRunningSessions();
+      await vi.waitFor(() =>
+        expect(sidebar.sessionData.loadingChildSessionKeys.has(key)).toBe(true),
+      );
+      await expectHint(sidebar);
+      expect(
+        sidebar.querySelector('.sidebar-session-empty-hint[role="status"]')?.textContent,
+      ).toContain("Loading");
+      sessions.list.mockImplementation(list);
+      read.reject(new Error("Cannot load child sessions"));
+      const retry = await pageButton(sidebar, `[data-retry-child-sessions="${key}"]`);
+      expect(retry.getAttribute("aria-label")).toContain("Review notes");
+      await expectHint(sidebar);
+      retry.click();
+      await vi.waitFor(() => expect(sessionKeys(sidebar)).toEqual([key]));
+      expect(sidebar.querySelector("[data-retry-child-sessions]")).toBeNull();
+    },
+  );
 
   it.each(["queued", "running"] as const)(
     "checks an unloaded %s subagent before showing its parent",

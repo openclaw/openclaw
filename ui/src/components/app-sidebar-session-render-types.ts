@@ -196,6 +196,8 @@ export type SidebarSessionListHost = SessionListHost & {
     Pick<
       SessionDataOwner,
       | "context"
+      | "loadedChildSessionKeys"
+      | "loadingChildSessionKeys"
       | "sessionsLoading"
       | "sessionsStartingUp"
       | "sessionsResult"

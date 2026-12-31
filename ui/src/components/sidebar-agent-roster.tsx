@@ -14,8 +14,7 @@ import { areUiSessionKeysEquivalent } from "../lib/sessions/session-key.ts";
 import { templateCreatorAction } from "../pages/templates/creator-owner.ts";
 import { canCreateTemplateDraft } from "../pages/templates/draft-navigation.ts";
 import type { AppSidebarRenderHost } from "./app-sidebar-render.tsx";
-import { renderSessionFilterEmpty } from "./app-sidebar-session-filter-summary.tsx";
-import { renderSessionListFrame } from "./app-sidebar-session-list-render.tsx";
+import { renderSessionListFrame, SessionListFeedback } from "./app-sidebar-session-list-render.tsx";
 import type { SidebarVisibleSections } from "./app-sidebar-session-projection.ts";
 import type { SessionListHost } from "./app-sidebar-session-render-types.ts";
 import { renderSessionSection as SessionSection } from "./app-sidebar-session-section-render.tsx";
@@ -60,6 +59,7 @@ export function SidebarAgentRoster(props: {
   active: boolean;
   roster: RosterHost["sessionData"]["rosterSnapshot"];
   sections: SidebarVisibleSections["sections"];
+  runningChildParents?: SidebarVisibleSections["runningChildParents"];
 }) {
   const context = useApplication();
   const hostProjection = createMemo(() => projectOwner(props.host, (host) => host));
@@ -281,14 +281,17 @@ export function SidebarAgentRoster(props: {
                     <SessionSection host={host()} section={section()} personHeaders={undefined} />
                   )}
                 </Show>
-                {renderSessionFilterEmpty(
-                  host(),
-                  sectionsById().size === 0,
-                  host().connected &&
+                <SessionListFeedback
+                  host={host()}
+                  parents={props.runningChildParents}
+                  empty={sectionsById().size === 0}
+                  settled={
+                    host().connected &&
                     !error() &&
                     !snapshot()?.loading &&
-                    snapshot()?.membershipReady === true,
-                )}
+                    snapshot()?.membershipReady === true
+                  }
+                />
               </div>
             }
           >

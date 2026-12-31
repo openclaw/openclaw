@@ -113,7 +113,7 @@ export type SidebarVisibleSections = {
   })[];
   visibleRows: SidebarRecentSession[];
   needsListButton?: boolean;
-  runningChildParents?: ReadonlySet<string>;
+  runningChildParents?: ReadonlyMap<string, string>;
   /** The route kept a row the ordinary page window would not have shown. */
   routeShapedWindow?: boolean;
 };
@@ -620,7 +620,7 @@ export class SidebarSessionProjection {
     this.#previousInput = { ...input, subtitle: { ...input.subtitle } };
 
     const observed = new Set<string>();
-    const runningChildParents = input.runningOnly ? new Set<string>() : undefined;
+    const runningChildParents = input.runningOnly ? new Map<string, string>() : undefined;
     const running: SidebarRecentSession[] | undefined = input.runningOnly ? [] : undefined;
     const pending = [...input.rows, ...(input.referencedRows ?? [])];
     for (const session of pending) {
@@ -630,9 +630,9 @@ export class SidebarSessionProjection {
       observed.add(session.key);
       if (running) {
         if (session.hasActiveSubagentRun && !session.hasActiveRun) {
-          runningChildParents?.add(session.key);
+          runningChildParents?.set(session.key, session.label);
           for (const key of session.childLoadParentKeys ?? []) {
-            runningChildParents?.add(key);
+            runningChildParents?.set(key, session.label);
           }
         }
         if (
@@ -728,7 +728,12 @@ export class SidebarSessionProjection {
     const ungroupedHasPeerHeader =
       pinnedKeys.size > 0 ||
       (grouping !== "none" &&
-        sections.some(({ id }) => id !== "ungrouped" && id !== soloOwnerSectionId));
+        sections.some(
+          ({ id }) =>
+            id !== "ungrouped" &&
+            id !== soloOwnerSectionId &&
+            (!id.startsWith("catalog:") || input.collapsedSections.has("ungrouped")),
+        ));
     const visibleRows: SidebarRecentSession[] = [];
     let needsListButton = roster?.hasMore === true;
     let routeShapedWindow = false;

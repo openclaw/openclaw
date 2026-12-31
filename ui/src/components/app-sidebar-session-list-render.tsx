@@ -149,8 +149,47 @@ function renderSessionListBody(params: Parameters<typeof renderSessionList>[0]) 
     </For>
   );
 }
+export function SessionListFeedback(props: {
+  host: SidebarSessionListHost;
+  parents?: ReadonlyMap<string, string>;
+  empty: boolean;
+  settled: boolean;
+}) {
+  const checks = createMemo(() => {
+    const data = props.host.sessionData;
+    const failed: [string, string][] = [];
+    let pending = false;
+    for (const [key, label] of props.parents ?? []) {
+      if (data.childSessionErrorsByParent.has(key)) {
+        failed.push([key, label]);
+      } else if (data.loadingChildSessionKeys.has(key) || !data.loadedChildSessionKeys.has(key)) {
+        pending = true;
+      }
+    }
+    return { failed, pending };
+  });
+  return (
+    <>
+      <For each={checks().failed}>
+        {([key, label]) => renderChildSessionLoadError(() => props.host, key, label)}
+      </For>
+      <Show when={checks().pending && props.empty && props.host.connected}>
+        <span class="sidebar-session-empty-hint" role="status">
+          {t("common.loading")}
+        </span>
+      </Show>
+      {renderSessionFilterEmpty(
+        props.host,
+        props.empty,
+        props.settled && !checks().pending && checks().failed.length === 0,
+      )}
+    </>
+  );
+}
+
 export function renderSessionList(params: {
   host: SidebarSessionListHost;
+  runningChildParents?: ReadonlyMap<string, string>;
   empty: boolean;
   sections: RenderableSessionSection[];
   nativeSessionsHaveMore: boolean;
@@ -170,19 +209,24 @@ export function renderSessionList(params: {
         loading={params.nativeSessionsLoading}
         focusList={() => list.focus({ preventScroll: true })}
       />
-      {renderSessionFilterEmpty(
-        host(),
-        (params.empty || host().sessionsRunningOnly) &&
-          params.sections.every((section) => section.totalRowCount === 0),
-        host().connected &&
+      <SessionListFeedback
+        host={host()}
+        parents={params.runningChildParents}
+        empty={
+          (params.empty || host().sessionsRunningOnly) &&
+          params.sections.every((section) => section.totalRowCount === 0)
+        }
+        settled={
+          host().connected &&
           host().sessionData.sessionsResult !== null &&
           !host().sessionData.sessionsLoading &&
           !host().sessionData.sessionListError &&
           !params.nativeSessionsHaveMore &&
           (host().sessionsRunningOnly ||
             (params.catalogs.catalogs.length === 0 &&
-              areSessionCatalogsSettled(host().sessionData))),
-      )}
+              areSessionCatalogsSettled(host().sessionData)))
+        }
+      />
       {!host().sessionsRunningOnly && host().sessionsStatusFilter === "archived" && params.empty ? (
         <span class="sidebar-session-empty-hint">{t("sessionsView.noArchivedSessions")}</span>
       ) : undefined}
@@ -221,6 +265,9 @@ function PinnedSessionSection(params: { host: SidebarSessionListHost }) {
   );
   const section = createMemo((): RenderableSessionSection | undefined => {
     const host = params.host;
+    if (host.sessionsRunningOnly) {
+      return undefined;
+    }
     const zone = host.sidebarZone();
     const sessions = host.sessionDataContext?.sessions;
     const gatewayTime = host.gatewayPinTime;
@@ -268,6 +315,9 @@ export function renderSessionListFrame(host: () => SidebarSessionListHost, body:
       : [];
   });
   const homeLoadKeys = createMemo(() => {
+    if (host().sessionsRunningOnly) {
+      return [];
+    }
     const loadKeysValue = loadKeys();
     const homeValue = home();
     return loadKeysValue?.length ? loadKeysValue : homeValue ? [homeValue.key] : [];
@@ -298,9 +348,7 @@ export function renderSessionListFrame(host: () => SidebarSessionListHost, body:
         </div>
       ) : undefined}
       {renderSessionListError(host())}
-      <Show when={!host().sessionsRunningOnly}>
-        <PinnedSessionSection host={host()} />
-      </Show>
+      <PinnedSessionSection host={host()} />
       {body}
     </section>
   );
