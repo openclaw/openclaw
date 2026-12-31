@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.util.Locale
@@ -80,22 +81,25 @@ fun ChatCodeBlock(
   ChatBlock {
     if (showHeader) ChatBlockHeader(title = codeLanguageName(language), copyLabel = nativeString("Copy code"), copyText = code)
     Box(Modifier.padding(start = 16.dp, top = if (showHeader) 0.dp else 14.dp, end = 16.dp, bottom = if (short) 14.dp else 0.dp)) {
-      if (short) SelectableCode(source) else FadedPreview(source)
+      if (short) SelectableCode(source) else FadedPreview(content = source)
     }
     if (!short) {
       val readers = rememberChatReaders()
       val label = if (lineCount > PREVIEW_LINES) nativeString("Show all \$count lines", lineCount) else nativeString("Show all code")
-      ChatMoreButton(label) { readers.open { onDismiss -> ChatCodeReader(code, language, readers.quote, onDismiss) } }
+      ChatMoreButton(label) { readers.open { onDismiss -> ChatCodeReader(code, language, readers.quote, onDismiss, renders = isComplete) } }
     }
   }
 }
 
 /** The first lines of something longer, fading into the action that opens the rest. */
 @Composable
-internal fun FadedPreview(content: @Composable () -> Unit) {
+internal fun FadedPreview(
+  maxHeight: Dp = with(LocalDensity.current) { (CODE_LINE_HEIGHT * PREVIEW_LINES).toDp() },
+  content: @Composable () -> Unit,
+) {
   Box(
     Modifier
-      .heightIn(max = with(LocalDensity.current) { (CODE_LINE_HEIGHT * PREVIEW_LINES).toDp() })
+      .heightIn(max = maxHeight)
       .clipToBounds()
       .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
       .drawWithContent {
