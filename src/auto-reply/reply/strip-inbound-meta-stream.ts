@@ -293,7 +293,6 @@ export function createInboundMetadataStreamProjector(options?: {
     lineStart = timestampEnd;
     lineBodyStart = body.length;
     lineMayStartMetadata = true;
-    // The timestamp prefix owns its trailing ASCII spaces; they can arrive in the next delta.
     consumingTimestampPadding = cursor === text.length;
     holdLine = false;
     holdLineMayBeRejected = false;

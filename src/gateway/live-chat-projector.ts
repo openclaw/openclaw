@@ -68,6 +68,10 @@ function trailingWhitespaceStart(text: string): number {
   return index;
 }
 
+function normalizeSettledMediaWhitespaceLines(text: string): string {
+  return text.replace(/^[ \t]+(?=\r?$)/gmu, "");
+}
+
 export function normalizeLiveAssistantBufferedText(
   text: string,
   options?: {
@@ -725,7 +729,10 @@ function createMediaDirectiveDisplayFilter(
           return identity && delta === appended ? input : { text: visible, delta };
         }
         active ||= Boolean(completedMediaLine);
-        const appendSafe = !active || (!linePrefixComplete && !completedWhitespaceOnlyLine);
+        const whitespaceOnlyLineNeedsMediaRecheck =
+          completedWhitespaceOnlyLine &&
+          (mediaRemovalPending || atRiskRemovedMediaLineStarts.length > 0);
+        const appendSafe = !active || (!linePrefixComplete && !whitespaceOnlyLineNeedsMediaRecheck);
         if (
           !completedMediaLine &&
           !resolvedPendingMediaRemoval &&
@@ -747,7 +754,9 @@ function createMediaDirectiveDisplayFilter(
             pendingTrailingWhitespace += appended;
             return { text: visible, delta: "" };
           }
-          const stableAppend = pendingTrailingWhitespace + appended.slice(0, appendedTrailingStart);
+          const stableAppend = normalizeSettledMediaWhitespaceLines(
+            pendingTrailingWhitespace + appended.slice(0, appendedTrailingStart),
+          );
           pendingTrailingWhitespace = appended.slice(appendedTrailingStart);
           visible += stableAppend;
           return { text: visible, delta: stableAppend };

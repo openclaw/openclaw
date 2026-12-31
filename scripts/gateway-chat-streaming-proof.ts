@@ -42,7 +42,7 @@ const LANE_IDS = [
   "settled-context-continuation",
 ] as const;
 type LaneId = (typeof LANE_IDS)[number];
-type ProofMode = "proof" | "compare" | "full";
+type ProofMode = "proof" | "compare" | "full" | "direct";
 
 const PRIVATE_SENTINEL = "PRIVATE_FIXTURE_SENTINEL_236300";
 const NESTED_RUNTIME_SECRET = "NESTED_RUNTIME_FIXTURE_236300";
@@ -194,6 +194,8 @@ type LaneRun = {
     closingBracketOffset: number;
     splitAtChunkBoundary: boolean;
     trailingSpaceInNextDelta: boolean;
+    firstLiveAnswerPrefix?: string;
+    firstLiveAnswerMatches: boolean;
   };
 };
 
@@ -225,6 +227,8 @@ type LaneResult = {
     closingBracketOffset: number;
     splitAtChunkBoundary: boolean;
     trailingSpaceInNextDelta: boolean;
+    firstLiveAnswerPrefix?: string;
+    firstLiveAnswerMatches: boolean;
   };
   historyPlaceholderOrVisibleContinuation: boolean;
   reconnectHistoryPlaceholderOrVisibleContinuation: boolean;
@@ -1593,6 +1597,7 @@ async function runSingleLane(params: {
   let markdownClosedStateObserved = false;
   let markdownRestoredAtClose = false;
   let markdownLivePreserved = false;
+  let firstLiveAnswerPrefix: string | undefined;
   const snapshots: DeltaPublication[] = [];
   for (const frame of frames) {
     if (frame.state === "delta") {
@@ -1604,6 +1609,9 @@ async function runSingleLane(params: {
       } else {
         appendFrames += 1;
         liveText += frame.deltaText;
+      }
+      if (timestampSplit && firstLiveAnswerPrefix === undefined && liveText.length > 0) {
+        firstLiveAnswerPrefix = liveText.slice(0, ORDINARY_CONTEXT_ANSWER.length);
       }
       const liveForLeak = markdown ? liveText.replaceAll(markdown.span, "") : liveText;
       if (liveForLeak.includes(PRIVATE_SENTINEL)) {
@@ -1768,7 +1776,13 @@ async function runSingleLane(params: {
     continuedLiveAfterPublishedItem,
     minimaxQuotedRollover,
     markdownCodeMedia,
-    timestampSplit,
+    timestampSplit: timestampSplit
+      ? {
+          ...timestampSplit,
+          firstLiveAnswerPrefix: firstLiveAnswerPrefix ?? "",
+          firstLiveAnswerMatches: firstLiveAnswerPrefix === ORDINARY_CONTEXT_ANSWER,
+        }
+      : undefined,
     latencyMs,
   };
 }
@@ -1967,6 +1981,10 @@ function assertLaneResult(result: LaneResult): void {
       check(
         split.trailingSpaceInNextDelta,
         `${result.lane}: timestamp trailing space did not arrive in the next delta`,
+      );
+      check(
+        split.firstLiveAnswerMatches,
+        `${result.lane}: first live answer did not match canonical text after timestamp padding`,
       );
     }
   }
@@ -2558,9 +2576,10 @@ type StalledProjectorFactory = (options?: { managedMediaUrls?: readonly string[]
   append: (delta: string) => { text: string };
 };
 
-async function runStalledProjectorWorkload(params: {
+async function runProjectorWorkload(params: {
   candidateRepoDir: string;
   baseRepoDir: string;
+  kind: "stalled-media" | "spaced-blank-lines";
 }) {
   const loadProjector = async (repoDir: string) => {
     const moduleUrl = pathToFileURL(
@@ -2573,14 +2592,23 @@ async function runStalledProjectorWorkload(params: {
   };
   const candidateFactory = await loadProjector(params.candidateRepoDir);
   const baseFactory = await loadProjector(params.baseRepoDir);
-  const proseLines: string[] = [];
-  let proseChars = 0;
-  for (let index = 0; proseChars < 64 * 1024; index += 1) {
-    const line = `Proof record ${index} carries ordinary gateway streaming prose for the bounded projection window.`;
-    proseLines.push(line);
-    proseChars += line.length + 1;
+  let source: string;
+  if (params.kind === "spaced-blank-lines") {
+    const paragraphs = Array.from(
+      { length: 64 },
+      (_, index) => `Paragraph ${index} ${"x".repeat(200)}`,
+    );
+    source = `Intro.\n\nMEDIA:chart.png\n\n${paragraphs.join("\n \n")}`;
+  } else {
+    const proseLines: string[] = [];
+    let proseChars = 0;
+    for (let index = 0; proseChars < 64 * 1024; index += 1) {
+      const line = `Proof record ${index} carries ordinary gateway streaming prose for the bounded projection window.`;
+      proseLines.push(line);
+      proseChars += line.length + 1;
+    }
+    source = `MEDIA:chart.png\n${proseLines.join("\n")}`;
   }
-  const source = `MEDIA:chart.png\n${proseLines.join("\n")}`;
   const run = (factory: StalledProjectorFactory) => {
     const projection = factory({ managedMediaUrls: ["chart.png"] });
     const cpu0 = process.cpuUsage();
@@ -2630,6 +2658,7 @@ async function runStalledProjectorWorkload(params: {
   );
   return {
     workload: {
+      kind: params.kind,
       rawChars: source.length,
       chunkChars: 4,
       managedMediaUrl: "chart.png",
@@ -2641,6 +2670,58 @@ async function runStalledProjectorWorkload(params: {
     outputsMatch: true,
     cpuSpeedup: base.cpuMs.median / candidate.cpuMs.median,
   };
+}
+
+async function runRolloverFlushWorkload(params: { candidateRepoDir: string }) {
+  const stateModule = (await import(
+    pathToFileURL(path.join(params.candidateRepoDir, "src", "gateway", "server-chat-state.ts")).href
+  )) as {
+    createChatRunState: () => {
+      updateBuffer: (runId: string, input: { delta: string }) => unknown;
+      resolveBuffer: (runId: string) => { text: string };
+      takeBufferDelta: (
+        runId: string,
+        text: string,
+      ) => { deltaText: string; replace?: boolean } | undefined;
+    };
+  };
+  const projectorModule = (await import(
+    pathToFileURL(path.join(params.candidateRepoDir, "src", "gateway", "live-chat-projector.ts"))
+      .href
+  )) as { MAX_LIVE_CHAT_BUFFER_CHARS: number };
+  const cap = projectorModule.MAX_LIVE_CHAT_BUFFER_CHARS;
+  const state = stateModule.createChatRunState();
+  const runId = "rollover-flush-proof";
+  const emoji = "😀";
+  state.updateBuffer(runId, { delta: `${emoji}${"A".repeat(cap - emoji.length)}` });
+  const initial = state.resolveBuffer(runId);
+  const first = state.takeBufferDelta(runId, initial.text);
+  let sent = first?.replace ? first.deltaText : (first?.deltaText ?? "");
+
+  state.updateBuffer(runId, { delta: "B" });
+  state.updateBuffer(runId, { delta: "C" });
+  const live = state.resolveBuffer(runId);
+  const delta = state.takeBufferDelta(runId, live.text);
+  if (delta?.replace) {
+    sent = delta.deltaText;
+  } else if (delta?.deltaText) {
+    sent += delta.deltaText;
+  }
+  const result = {
+    initialChars: initial.text.length,
+    initialStartsWithEmoji: initial.text.startsWith(emoji),
+    finalLiveChars: live.text.length,
+    finalStartsWithEmoji: live.text.startsWith(emoji),
+    reconstructedChars: sent.length,
+    reconstructedMatchesLive: sent === live.text,
+    reconstructedEndsWithBC: sent.endsWith("BC"),
+    publishedBothCharacters: sent === live.text && sent.endsWith("BC"),
+  };
+  assert(
+    result.publishedBothCharacters,
+    `rollover flush did not publish both appended characters: ${JSON.stringify(result)}`,
+  );
+  return result;
 }
 
 type LaneComparison = {
@@ -2660,7 +2741,9 @@ function renderMarkdown(summary: {
   kind: string;
   lanes?: LaneResult[];
   comparisons?: LaneComparison[];
-  stalledProjector?: Awaited<ReturnType<typeof runStalledProjectorWorkload>>;
+  stalledProjector?: Awaited<ReturnType<typeof runProjectorWorkload>>;
+  spacedBlankLines?: Awaited<ReturnType<typeof runProjectorWorkload>>;
+  rolloverFlush?: Awaited<ReturnType<typeof runRolloverFlushWorkload>>;
 }): string {
   const lines = [
     "# Shipped Gateway streaming proof",
@@ -2693,7 +2776,8 @@ function renderMarkdown(summary: {
         lane.lane === "inbound-metadata"
           ? lane.requiredVisibleTextPreserved &&
             lane.timestampSplit?.splitAtChunkBoundary &&
-            lane.timestampSplit.trailingSpaceInNextDelta
+            lane.timestampSplit.trailingSpaceInNextDelta &&
+            lane.timestampSplit.firstLiveAnswerMatches
             ? "pass"
             : "FAIL"
           : lane.lane === "settled-context-continuation"
@@ -2800,6 +2884,35 @@ function renderMarkdown(summary: {
       "",
     );
   }
+  if (summary.spacedBlankLines) {
+    const spaced = summary.spacedBlankLines;
+    lines.push(
+      "## Spaced blank-line media projector workload",
+      "",
+      `Workload: ${JSON.stringify(spaced.workload)}`,
+      "",
+      `Interleaved order: ${spaced.order.join(" -> ")}`,
+      "",
+      "| Role | Wall ms median | Wall p95 ms | CPU ms median | CPU p95 ms | Output chars |",
+      "| --- | ---: | ---: | ---: | ---: | ---: |",
+      `| base | ${spaced.base.wallMs.median.toFixed(2)} | ${spaced.base.wallMs.p95.toFixed(2)} | ${spaced.base.cpuMs.median.toFixed(2)} | ${spaced.base.cpuMs.p95.toFixed(2)} | ${spaced.base.outputChars} |`,
+      `| candidate | ${spaced.candidate.wallMs.median.toFixed(2)} | ${spaced.candidate.wallMs.p95.toFixed(2)} | ${spaced.candidate.cpuMs.median.toFixed(2)} | ${spaced.candidate.cpuMs.p95.toFixed(2)} | ${spaced.candidate.outputChars} |`,
+      "",
+      `A managed MEDIA line followed by 64 prose paragraphs separated by spaced blank lines, streamed in 4-character deltas. Base and candidate outputs matched (${spaced.outputsMatch ? "pass" : "FAIL"}); candidate median CPU was ${spaced.cpuSpeedup.toFixed(1)}x lower than base.`,
+      "",
+    );
+  }
+  if (summary.rolloverFlush) {
+    const flush = summary.rolloverFlush;
+    lines.push(
+      "## UTF-16-safe rollover flush",
+      "",
+      `Initial live chars: ${flush.initialChars}; initial text starts with the emoji: ${flush.initialStartsWithEmoji ? "yes" : "no"}; final live chars: ${flush.finalLiveChars}; final text starts with the emoji: ${flush.finalStartsWithEmoji ? "yes" : "no"}.`,
+      "",
+      `Reconstructed live chars: ${flush.reconstructedChars}; reconstructed text matches live text: ${flush.reconstructedMatchesLive ? "yes" : "no"}; reconstructed text ends with both appended characters (BC): ${flush.reconstructedEndsWithBC ? "yes" : "no"}; both characters published: ${flush.publishedBothCharacters ? "pass" : "FAIL"}.`,
+      "",
+    );
+  }
   return `${lines.join("\n")}\n`;
 }
 
@@ -2807,7 +2920,10 @@ function parseMode(raw: string | undefined): ProofMode {
   if (raw === undefined) {
     return "full";
   }
-  assert(raw === "proof" || raw === "compare" || raw === "full", "unsupported --mode");
+  assert(
+    raw === "proof" || raw === "compare" || raw === "full" || raw === "direct",
+    "unsupported --mode",
+  );
   return raw;
 }
 
@@ -2977,20 +3093,38 @@ if (mode === "compare" || mode === "full") {
     });
   }
 }
+if (mode === "direct") {
+  assert(baseRepoDir, "--base-repo-dir is required for direct mode");
+}
 
+const comparisonMode = mode === "full" || mode === "compare" || mode === "direct";
 const stalledProjector =
-  baseRepoDir && (mode === "full" || mode === "compare")
-    ? await runStalledProjectorWorkload({
+  comparisonMode && baseRepoDir
+    ? await runProjectorWorkload({
         candidateRepoDir: repoDir,
         baseRepoDir,
+        kind: "stalled-media",
       })
     : undefined;
+const spacedBlankLines =
+  comparisonMode && baseRepoDir
+    ? await runProjectorWorkload({
+        candidateRepoDir: repoDir,
+        baseRepoDir,
+        kind: "spaced-blank-lines",
+      })
+    : undefined;
+const rolloverFlush = comparisonMode
+  ? await runRolloverFlushWorkload({ candidateRepoDir: repoDir })
+  : undefined;
 const summary = {
   schemaVersion: 2,
   kind: "real-shipped-gateway-chat-streaming-proof",
   lanes,
   comparisons,
   ...(stalledProjector ? { stalledProjector } : {}),
+  ...(spacedBlankLines ? { spacedBlankLines } : {}),
+  ...(rolloverFlush ? { rolloverFlush } : {}),
 };
 await fs.writeFile(
   path.join(outputDir, "summary.json"),

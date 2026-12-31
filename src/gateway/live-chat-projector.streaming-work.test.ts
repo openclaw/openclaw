@@ -621,3 +621,20 @@ it("bounds managed-media parsing after a completed directive line", () => {
   expect(parserWork.media.calls).toBeLessThanOrEqual(64);
   expect(parserWork.media.characters).toBeLessThanOrEqual(source.length * 2);
 });
+
+it("bounds managed-media parsing with spaced blank lines between paragraphs", () => {
+  const paragraphs = Array.from(
+    { length: 64 },
+    (_, index) => `Paragraph ${index} ${"x".repeat(200)}`,
+  );
+  const source = `Intro.\n\nMEDIA:chart.png\n\n${paragraphs.join("\n \n")}`;
+  const managedMediaUrls = ["chart.png"];
+  const expected = stripAssistantMediaDirectivesForDisplay(source, managedMediaUrls);
+  resetParserWork();
+
+  const result = stream(source, { managedMediaUrls });
+
+  expect(result.text).toBe(expected);
+  expect(parserWork.media.calls).toBeLessThanOrEqual(64);
+  expect(parserWork.media.characters).toBeLessThanOrEqual(source.length * 2);
+});

@@ -441,9 +441,9 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
         delete cursor.pendingEvictedDelta;
         return next;
       }
-      const delta =
-        cursor.pendingEvictedDelta ??
-        (projectedEnd === rawEnd ? "" : rawText.slice(projectedEnd - rawOffset));
+      const pending = cursor.pendingEvictedDelta ?? "";
+      const suffix = projectedEnd === rawEnd ? "" : rawText.slice(projectedEnd - rawOffset);
+      const delta = `${pending}${suffix}`;
       cursor.projectedRawEnd = rawEnd;
       delete cursor.pendingEvictedDelta;
       return delta ? projector.append(delta) : undefined;

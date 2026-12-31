@@ -278,6 +278,31 @@ describe("live assistant eviction carry", () => {
     }
   });
 
+  it("publishes an append that arrives after a UTF-16-safe eviction in the same flush", () => {
+    const state = createChatRunState();
+    const runId = "utf16-rollover-append";
+    const emoji = "😀";
+    state.updateBuffer(runId, { delta: `${emoji}${"A".repeat(CAP - emoji.length)}` });
+    const initial = state.resolveBuffer(runId);
+    expect(initial.text).toHaveLength(CAP);
+    const first = state.takeBufferDelta(runId, initial.text);
+    let sent = first?.replace ? first.deltaText : (first?.deltaText ?? "");
+
+    state.updateBuffer(runId, { delta: "B" });
+    state.updateBuffer(runId, { delta: "C" });
+    const live = state.resolveBuffer(runId);
+    const delta = state.takeBufferDelta(runId, live.text);
+    if (delta?.replace) {
+      sent = delta.deltaText;
+    } else if (delta?.deltaText) {
+      sent += delta.deltaText;
+    }
+
+    expect(live.text).toHaveLength(CAP);
+    expect(live.text.endsWith("BC")).toBe(true);
+    expect(sent).toBe(live.text);
+  });
+
   it("preserves nested protected runtime context across rollover", () => {
     const head = `Before.\n${INTERNAL_RUNTIME_CONTEXT_BEGIN}\n${INTERNAL_RUNTIME_CONTEXT_BEGIN}\n`;
     const outerSecret = "OUTER_PROTECTED_SECRET";
