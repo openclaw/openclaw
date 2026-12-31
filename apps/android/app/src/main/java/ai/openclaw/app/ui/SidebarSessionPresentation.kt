@@ -149,7 +149,7 @@ internal fun sidebarSessionPresentation(
 ): SidebarSessionPresentation {
   val activeSessions = sidebarRecentSessions(sessions, currentSessionKey, nowMs, personalPins)
   // Catalog sections own their rows, so those rows neither nest here nor hold children here.
-  val listed = activeSessions.filter { it.pinned == true || it.key !in excludedSessionKeys }
+  val listed = activeSessions.filter { !isHomeSession(it.key, it) && (it.pinned == true || it.key !in excludedSessionKeys) }
   val parentByKey = navigationParentLinks(listed)
   val childrenByParent = listed.filter { it.key in parentByKey }.groupBy { parentByKey.getValue(it.key) }
   val latestActivity = mutableMapOf<String, Long>()

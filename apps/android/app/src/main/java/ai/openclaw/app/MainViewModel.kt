@@ -589,8 +589,7 @@ class MainViewModel internal constructor(
   internal suspend fun loadMoreChatSessions(): Boolean = ensureRuntime().chat.loadMoreSessions()
 
   val sessionCustomGroups: StateFlow<List<String>> = prefs.sessionCustomGroups
-  val sidebarPageOrder: StateFlow<List<String>> = prefs.sidebarPageOrder
-  val sidebarVisiblePages: StateFlow<List<String>> = prefs.sidebarVisiblePages
+  val sidebarPages: StateFlow<List<String>> = prefs.sidebarPages
   val sessionCatalogAvailable: StateFlow<Boolean> =
     runtimeState(initial = false) { it.sessionCatalogAvailable }
   internal val personalSessionPinAccess = runtimeState(initial = PersonalSessionPinAccess.Unsupported) { it.personalSessionPinAccess }
@@ -1952,9 +1951,7 @@ class MainViewModel internal constructor(
     viewModelScope.launch { ensureRuntime().createSessionCatalogEntry(catalogId) }
   }
 
-  fun setSidebarPageOrder(pageIds: List<String>): Unit = prefs.setSidebarPageOrder(pageIds)
-
-  fun setSidebarVisiblePages(pageIds: List<String>): Unit = prefs.setSidebarVisiblePages(pageIds)
+  fun setSidebarPages(pageIds: List<String>): Unit = prefs.setSidebarPages(pageIds)
 
   /** Reads the authoritative flows at commit time so stale Compose callbacks cannot cross chats. */
   private fun currentChatComposerOwner(): ChatComposerOwner? {
