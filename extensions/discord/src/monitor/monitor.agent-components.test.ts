@@ -442,6 +442,28 @@ it.each([
     requests: 0,
   },
   {
+    name: "the allow of a parent channel listed with #",
+    guild: {
+      ...deny,
+      channels: { "*": {}, "#lobby": { ...allow, users: ["123456789"] } },
+    },
+    expected: allow.tools,
+  },
+  {
+    name: "the server's rules in a second garden",
+    guild: {
+      ...deny,
+      channels: {
+        "*": {},
+        "135000000000000444": { ...allow, users: ["1"] },
+        garden: { ...allow, users: ["1"] },
+        meadow: {},
+      },
+    },
+    fetchChannel: async () => ({ type: ChannelType.GuildText, name: "garden" }),
+    expected: deny.tools,
+  },
+  {
     name: "the parent's entry by ID",
     guild: { ...allow, channels: { "*": {}, "9001": deny, lobby: allow } },
     fetchChannel: missing,
@@ -485,6 +507,7 @@ it.each([
   },
   { name: "a disabled parent channel", channels: { "*": {}, lobby: { enabled: false } } },
   { name: "a parent channel without the sender", channels: { "*": {}, lobby: { users: ["1"] } } },
+  { name: "a # parent without the sender", channels: { "*": {}, "#lobby": { users: ["1"] } } },
   {
     name: "a parent channel with an accent without the sender",
     channels: { "*": {}, café: { users: ["1"] }, caf: {} },

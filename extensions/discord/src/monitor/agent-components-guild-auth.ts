@@ -3,6 +3,7 @@ import { isDangerousNameMatchingEnabled } from "openclaw/plugin-sdk/dangerous-na
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { resolveOpenProviderRuntimeGroupPolicy } from "openclaw/plugin-sdk/runtime-group-policy";
 import { hasUnresolvedDiscordChannelName } from "../channel-policy-state.js";
+import { resolveDiscordPolicyScope } from "../group-policy.js";
 import {
   replyUnavailableComponentInteraction,
   resolveDiscordChannelContext,
@@ -16,8 +17,8 @@ import type {
 } from "./agent-components.types.js";
 import {
   normalizeDiscordAllowList,
-  normalizeDiscordDisplaySlug,
   resolveDiscordAllowListMatch,
+  resolveDiscordChannelConfig,
   resolveDiscordChannelConfigWithFallback,
   resolveDiscordChannelPolicyCommandAuthorizer,
   resolveDiscordGuildEntry,
@@ -33,7 +34,6 @@ function resolveComponentGuildContext(params: {
   interaction: AgentComponentInteraction;
   channelId: string;
   rawGuildId: string | undefined;
-  parentName?: string;
 }) {
   const guildInfo = resolveDiscordGuildEntry({
     guild: params.interaction.guild ?? undefined,
@@ -47,10 +47,8 @@ function resolveComponentGuildContext(params: {
     channelName: channelCtx.channelName,
     channelSlug: channelCtx.channelSlug,
     parentId: channelCtx.parentId,
-    parentName: params.parentName ?? channelCtx.parentName,
-    parentSlug: params.parentName
-      ? normalizeDiscordDisplaySlug(params.parentName)
-      : channelCtx.parentSlug || undefined,
+    parentName: channelCtx.parentName,
+    parentSlug: channelCtx.parentSlug,
     scope: channelCtx.isThread ? "thread" : "channel",
   });
   const { groupPolicy } = resolveOpenProviderRuntimeGroupPolicy({
@@ -174,8 +172,16 @@ export async function resolveAuthorizedComponentInteraction(params: {
       await replyUnavailableComponentInteraction(params.interaction, notice);
       return null;
     }
-    const named = resolveComponentGuildContext({ ...params, ...interactionCtx, ctx, parentName });
-    if (!(await admitMember(named.channelConfig))) {
+    const { channelKey = "*" } = resolveDiscordPolicyScope({
+      cfg: ctx.cfg,
+      accountId: ctx.accountId,
+      groupId: interactionCtx.channelId,
+      groupParentId: parentId,
+      groupChannel: parentName,
+      groupSpace: guildInfo?.id,
+    });
+    const rule = resolveDiscordChannelConfig({ guildInfo, channelId: channelKey, channelSlug: "" });
+    if (!(await admitMember(rule))) {
       return null;
     }
   }
