@@ -174,7 +174,6 @@ internal fun ChatScreen(
   onOpenAgents: () -> Unit = {},
   onOpenSideChat: (() -> Unit)? = null,
   onShareChat: (() -> Unit)? = null,
-  audience: @Composable () -> Unit = {},
 ) {
   val talkEntry = rememberTalkEntry(viewModel, onOpenConnection = onOpenGatewaySettings)
   val talkSetupCheck by viewModel.talkSetupCheck.collectAsState()
@@ -446,6 +445,10 @@ internal fun ChatScreen(
   }
   val composerState = remember(viewModel) { viewModel.chatComposerState }
   val inputDrafts = composerState.textDrafts
+  val chatPeople by viewModel.chatPeople.collectAsState()
+  var peopleOpen by remember(composerOwner) { mutableStateOf(false) }
+  ChatPeoplePresence(viewModel, composerOwner, activeSession?.sessionId, visible = foreground && composerOwnerReady) { inputDrafts[composerOwner] }
+  if (peopleOpen) ChatPeopleSheet(chatPeople, onDismiss = { peopleOpen = false })
   val imagePickerOwnerCheckpoint =
     rememberSaveable(saver = ChatComposerMediaCheckpoint.Saver) { ChatComposerMediaCheckpoint() }
   val filePickerOwnerCheckpoint =
@@ -806,7 +809,15 @@ internal fun ChatScreen(
           }
         },
       jumpMenuAction = jumpMenuAction,
-      audience = audience,
+      audience = {
+        ChatAudience(
+          chatPeople,
+          onClick = {
+            dismissDetails()
+            peopleOpen = true
+          },
+        )
+      },
       menuItems =
         if (unsavedChat) {
           listOf(
@@ -1099,6 +1110,7 @@ internal fun ChatScreen(
         )
       }
       ChatWorkspaceNotice(viewModel, activeSession, activeSessionTitle, gatewayConnectionDisplay.isConnected, canWriteSessionSettings) { reviewedConflict = it }
+      ChatTypingLine(chatPeople.typing)
       renameWarnings.forEach { (id, warning) ->
         ComposerWarning(warning) {
           TextButton(onClick = { if (viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) viewModel.retryChatOutboxCommand(id) }) { Text(nativeString("Retry")) }

@@ -244,6 +244,8 @@ data class GatewayHelloSummary(
   val bootId: String? = null,
   val recoveryScope: String? = null,
   val appliedConfigHash: String? = null,
+  /** More than one person signs in to this Gateway, so its chats can have an audience. */
+  val hasMultiplePeople: Boolean = false,
 )
 
 internal data class GatewaySessionRouting(
@@ -2166,6 +2168,7 @@ class GatewaySession(
             bootId = server?.get("bootId").asJsonStringOrNull(),
             recoveryScope = authObj?.get("recoveryScope").asJsonStringOrNull(),
             appliedConfigHash = snapshot?.get("appliedConfigHash").asJsonStringOrNull(),
+            hasMultiplePeople = obj["policy"].asObjectOrNull()?.get("hasMultipleSessionSharingIdentities").asBooleanOrNull() == true,
           ),
       )
     }
