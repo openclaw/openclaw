@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 PROFILE = "child-result-while-followup-pending"
-PARENT = "dacff68c1c0d0f92e6458ad8cff81a6de2e68349"
+PARENT = "a1af21ea17389f3d7299279938aca4393d392d9a"
 PRODUCT = "3b096816dea3710a11b119de3a96edfe5c407aa0"
 TREE = "ecbca4d8e3c08d0fb305e09e367268f89a513270"
 SUITE = "src/gateway/server.child-result-while-followup-pending.product.test.ts"
@@ -18,11 +18,15 @@ PRIOR = {"run":"52905979096","head":"9519c1fa3916219df6ce3f7a153c958a7a61f161","
          "artifact":"18305659989","sha256":"4960822b350149112f7a89651b6ad4ae80fb4541436a3ee77d3e731e59014d91"}
 STOP = {"run":"52909640586","head":"152514b633469257ef49a486894b3bc9da9b5c42","attempt":1,"failedAuthorization":"163803718022",
         "skippedTrial":"163806839177","terminalJobs":20,"skippedJobs":19,"artifactCount":0}
-FIRST_TRIAL = {"run":"52914704147","head":PARENT,"attempt":1,"authorization":"163820283798","trial":"163823184084",
+FIRST_TRIAL = {"run":"52914704147","head":"dacff68c1c0d0f92e6458ad8cff81a6de2e68349","attempt":1,"authorization":"163820283798","trial":"163823184084",
                "artifact":"18308794163","sha256":"01b80b5e04b4f30f72c16d53e16cccfc14026828f24ed0e35862741104ed7624",
                "receiptSha256":"7df46494bfe9a38da445b89892a6aa5a1f60bc83eead18684f524760fab171b6","outcome":"inconclusive"}
+SECOND_TRIAL = {"run":"52923528262","head":PARENT,"attempt":1,"authorization":"163849093702","trial":"163849270223",
+                "artifact":"18312733314","sha256":"6c7c889dbaa0fc408f9aa1cb353154e8091a5b0f1080508942e206e00c92a2dc",
+                "receiptSha256":"f0fab45f232c0436f143b29295d4ec7051399041c1fb00b2aa456b7fab0906a5","outcome":"inconclusive"}
 WINDOW = {"witnessRun":"52905979096","witnessJob":"163791775106","cutoffInclusive":"2026-12-31T01:50:00Z",
           "runs":["52890551071","52894887332","52896783700","52899434068","52900165361","52882095507","52884131985","52886206569"],
+          "additionalWitnessRun":"52914704147","additionalWitnessJob":"163820283798","additionalRuns":["52888705763","52905979096","52909640586"],
           "anonymousReads":50,"notBefore":"2026-12-31T06:16:14Z"}
 
 def need(ok):
@@ -126,6 +130,8 @@ def diagnostic(path):
     flags=set("rootSendStarted parentArrived parentModelMatch rootAckSeenAtParentArrival rootPromptMatch spawnIssued spawnPairOrdered spawnReceiptAccepted spawnRegistryMatch spawnContinuationPromptMatch yieldIssued childArrived receiptReadyAtChildArrival childReceiptAvailable childRegistryMatch childBackendMatch childTaskMatch providerArrived beforeCleanup childRegistryFound childRegistryKeyMatch".split())
     counts=set("rootBuilder childBuilder spawnBuilder followupBuilder resumeBuilder spawnCallMatches spawnOutputMatches".split())
     enums={
+        "rootTextForm":"plain not-single row-unbound different stored-sender read-unavailable",
+        "followupTextForm":"plain not-single row-unbound different stored-sender read-unavailable",
         "rootAck":"matched mismatch rpc-error","rootAckStatus":"started absent other","firstModel":"parent child other",
         "parentBackend":"no-operation session-mismatch unattached root followup other","yieldWait":"waiting matched expired",
         "firstStop":"text-projection builder-not-unique user-provenance current-item runtime-carrier authored-framing inter-session-framing child-binding child-task child-session model-route parent-backend followup-prompt root-prompt spawn-output spawn-continuation resume-binding completion-fields observation-expired parent-identity provider-json provider-observation setup-observation root-rpc-error root-ack-mismatch yield-wait-error yield-wait-expired trial-observation parent-operation root-prompt-probe spawn-tool-issue spawn-receipt-parse spawn-continuation-probe yield-tool-issue child-receipt-wait child-owner-probe child-prompt-probe child-session-probe",
@@ -141,7 +147,7 @@ def main():
     run=os.environ["GITHUB_RUN_ID"];head=os.environ["GITHUB_SHA"]
     need(hexstr(head,40) and head!=PARENT and re.fullmatch(r"[1-9][0-9]{0,19}",run) and os.environ["GITHUB_RUN_ATTEMPT"]=="1")
     result=dict(profile=PROFILE,parent=PARENT,validation=head,product=PRODUCT,tree=TREE,run=run,attempt=1,
-                prior=PRIOR,authorizationStop=STOP,firstTrial=FIRST_TRIAL,uniquenessWindow=WINDOW,suite=SUITE,title=TITLE,outcome="inconclusive",boundary="selection")
+                prior=PRIOR,authorizationStop=STOP,firstTrial=FIRST_TRIAL,secondTrial=SECOND_TRIAL,uniquenessWindow=WINDOW,suite=SUITE,title=TITLE,outcome="inconclusive",boundary="selection")
     try:
         need(raw(root/"out"/"entry",8)==b"1\n")
         try: result["diagnostic"]=diagnostic(root/"out"/"diagnostic.json")

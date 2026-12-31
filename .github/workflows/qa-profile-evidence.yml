@@ -456,7 +456,8 @@ jobs:
             }
             if (["queue-105-ui","responses-phases-235877","child-result-while-followup-pending"].includes(process.env.CHECK_PROFILE)) {
               const childCase = process.env.CHECK_PROFILE === "child-result-while-followup-pending";
-              const childParent = "dacff68c1c0d0f92e6458ad8cff81a6de2e68349";
+              const childParent = "a1af21ea17389f3d7299279938aca4393d392d9a";
+              const firstChildTrialHead = "dacff68c1c0d0f92e6458ad8cff81a6de2e68349";
               const childStopHead = "152514b633469257ef49a486894b3bc9da9b5c42";
               const childWitness = "9519c1fa3916219df6ce3f7a153c958a7a61f161";
               const phaseCase = childCase || process.env.CHECK_PROFILE === "responses-phases-235877";
@@ -479,7 +480,7 @@ jobs:
               const firstUiHead = "8e784d8505b27a41d9e8710346e109ee520359e4";
               const qualifiedHead = "8678cef487d558f0605a716a0d7f908cfac5d097";
               const signedParent = childCase ? childParent : phaseCase ? phaseParent : parent;
-              const phaseChain = [context.sha, ...(childCase ? [childParent, childStopHead, childWitness] : []), phaseParent, phaseFirstStop, phaseSecond, phaseFirst, phaseBase,
+              const phaseChain = [context.sha, ...(childCase ? [childParent, firstChildTrialHead, childStopHead, childWitness] : []), phaseParent, phaseFirstStop, phaseSecond, phaseFirst, phaseBase,
                 parent, managerFirstHead, recoveryThirdHead, recoverySecondHead, recoveryFirstHead, continuousHead,
                 oldShapeHead, providerFailedHead, firstUiHead, qualifiedHead];
               const chainPath = "/commits?" + new URLSearchParams({ sha: context.sha, per_page: String(phaseChain.length), page: "1" });
@@ -501,7 +502,7 @@ jobs:
               let check = "child identity", retryLeft = 1, bytesLeft = 2 * 1024 * 1024;
               // Signed prefix (1); preparation (4); twelve other historical runs (3 each),
               // two auth stops (3 each); current unique dispatch (1). No quota probe.
-              // Child: 50 prior reads + 3 for trial 1 - 3 further witnessed singletons = 50.
+              // Child: 50 prior reads + 3 for trial 2 - 3 singletons checked by signed job 163820283798 = 50.
               // Count physical attempts before fetch, including failed transport. No anonymous retry for this case.
               let phaseReadsLeft = childCase ? 50 : 48, childCalls = 0;
               if (childCase) retryLeft = 0;
@@ -574,7 +575,7 @@ jobs:
               try {
                 insist(/^[0-9a-f]{40}$/.test(context.sha) && new Set([context.sha, parent, managerFirstHead, recoveryThirdHead, recoverySecondHead, recoveryFirstHead, continuousHead, oldShapeHead, providerFailedHead, firstUiHead, qualifiedHead]).size === 11);
                 if (phaseCase) {
-                  insist(phaseChain.length === (childCase ? 19 : 16) && new Set(phaseChain).size === phaseChain.length);
+                  insist(phaseChain.length === (childCase ? 20 : 16) && new Set(phaseChain).size === phaseChain.length);
                   const rows = await read("signed-chain", chainPath);
                   insist(Array.isArray(rows) && rows.length === phaseChain.length);
                   for (const [i, expectedSha] of phaseChain.entries()) {
@@ -634,10 +635,12 @@ jobs:
                 // Signed job 163791775106 checked all branches and dates for these eight heads.
                 // Their immutable creation times place the originals inside this inclusive window.
                 const cutoff = "2026-12-31T01:50:00Z", cutoffMs = Date.parse(cutoff);
-                const windowHeads = new Set([phaseBase, phaseFirst, phaseSecond, phaseFirstStop, phaseParent,
-                  recoverySecondHead, recoveryThirdHead, managerFirstHead]);
+                const earlierHeads = [phaseBase, phaseFirst, phaseSecond, phaseFirstStop, phaseParent,
+                  recoverySecondHead, recoveryThirdHead, managerFirstHead];
+                const additionalHeads = new Set([parent, childWitness, childStopHead]);
+                const windowHeads = new Set([...earlierHeads, ...additionalHeads]);
                 const windowUsed = new Set();
-                let windowRows, windowStarted, witnessCompleted;
+                let windowRows, windowStarted, witnessCompleted, additionalWitnessCompleted;
                 const utc = s => {
                   const ms = Date.parse(s);
                   insist(typeof s === "string" && Number.isFinite(ms) && new Date(ms).toISOString().replace(".000Z", "Z") === s);
@@ -802,30 +805,47 @@ jobs:
                   }
                 }
                 if (childCase) {
-                  const trial = await onlyDispatch("unique-first-child-trial", childParent);
-                  verifyRun(trial, 52914704147, childParent, "child-result-while-followup-pending", "failure");
-                  insist(trial.workflow_id === prior.workflow_id);
-                  const jobs = await attemptJobs("first-child-trial-jobs", trial);
-                  const auth = 163820283798, test = 163823184084;
-                  insist(jobs.length === 20 && jobs.every(j => j.conclusion ===
-                    (j.id === auth ? "success" : j.id === test ? "failure" : "skipped")));
-                  for (const [id, name] of [[auth, "Authorize workflow actor"], [test, "Verify child result while a follow-up remains pending"]]) {
-                    const hits = jobs.filter(j => j.id === id || j.name === name);
-                    insist(hits.length === 1 && hits[0].id === id && hits[0].name === name);
+                  for (const [tag, head, runId, auth, test, zipId, digest] of [
+                    ["first-child-trial", firstChildTrialHead, 52914704147, 163820283798, 163823184084, 18308794163,
+                      "01b80b5e04b4f30f72c16d53e16cccfc14026828f24ed0e35862741104ed7624"],
+                    ["second-child-trial", childParent, 52923528262, 163849093702, 163849270223, 18312733314,
+                      "6c7c889dbaa0fc408f9aa1cb353154e8091a5b0f1080508942e206e00c92a2dc"],
+                  ]) {
+                    const trial = await onlyDispatch("unique-" + tag, head);
+                    verifyRun(trial, runId, head, "child-result-while-followup-pending", "failure");
+                    insist(trial.workflow_id === prior.workflow_id);
+                    const jobs = await attemptJobs(tag + "-jobs", trial);
+                    insist(jobs.length === 20 && jobs.every(j => j.conclusion ===
+                      (j.id === auth ? "success" : j.id === test ? "failure" : "skipped")));
+                    for (const [id, name] of [[auth, "Authorize workflow actor"], [test, "Verify child result while a follow-up remains pending"]]) {
+                      const hits = jobs.filter(j => j.id === id || j.name === name);
+                      insist(hits.length === 1 && hits[0].id === id && hits[0].name === name);
+                    }
+                    if (runId === 52914704147) {
+                      const job = jobs.find(j => j.id === 163820283798);
+                      insist(job?.status === "completed" && job.conclusion === "success" && Array.isArray(job.steps));
+                      const gates = job.steps.filter(s => s.name === "Require maintainer-level repository access");
+                      insist(gates.length === 1 && gates[0].number === 2 && gates[0].status === "completed" && gates[0].conclusion === "success");
+                      const start = utc(gates[0].started_at), end = utc(gates[0].completed_at);
+                      insist(cutoffMs <= utc(trial.created_at) && utc(trial.created_at) <= start && start <= end &&
+                        end <= utc(job.completed_at) && utc(job.completed_at) <= windowStarted);
+                      additionalWitnessCompleted = end;
+                    }
+                    const list = await read(tag + "-artifact", "/actions/runs/" + runId + "/artifacts?per_page=100&page=1");
+                    insist(list.total_count === 1 && Array.isArray(list.artifacts) && list.artifacts.length === 1);
+                    const zip = list.artifacts[0];
+                    insist(zip.id === zipId && zip.expired === false && zip.workflow_run?.id === trial.id &&
+                      zip.workflow_run.head_sha === head && zip.name === "child-result-while-followup-pending-" + head + "-" + runId + "-1" &&
+                      zip.digest === "sha256:" + digest);
                   }
-                  const list = await read("first-child-trial-artifact", "/actions/runs/52914704147/artifacts?per_page=100&page=1");
-                  insist(list.total_count === 1 && Array.isArray(list.artifacts) && list.artifacts.length === 1);
-                  const zip = list.artifacts[0];
-                  insist(zip.id === 18308794163 && zip.expired === false && zip.workflow_run?.id === trial.id &&
-                    zip.workflow_run.head_sha === childParent && zip.name === "child-result-while-followup-pending-" + childParent + "-52914704147-1" &&
-                    zip.digest === "sha256:01b80b5e04b4f30f72c16d53e16cccfc14026828f24ed0e35862741104ed7624");
                 }
                 const current = await onlyDispatch("unique-current-dispatch", context.sha);
                 verifyRun(current, context.runId, context.sha, process.env.CHECK_PROFILE, null);
                 insist(current.workflow_id === prior.workflow_id && current.actor?.login === context.actor && (!phaseCase || phaseReadsLeft === 0));
                 if (childCase) {
-                  insist(childCalls === 50 && windowUsed.size === 8 && Number.isFinite(witnessCompleted) &&
-                    windowRows.every(r => !windowHeads.has(r.head_sha) || utc(r.created_at) <= witnessCompleted) &&
+                  insist(childCalls === 50 && windowUsed.size === 11 && Number.isFinite(witnessCompleted) && Number.isFinite(additionalWitnessCompleted) &&
+                    windowRows.every(r => !windowHeads.has(r.head_sha) ||
+                      utc(r.created_at) <= (additionalHeads.has(r.head_sha) ? additionalWitnessCompleted : witnessCompleted)) &&
                     windowRows.some(r => r.id === current.id && r.head_sha === context.sha && r.created_at === current.created_at));
                 }
                 const created = Date.parse(current.created_at), now = Date.now();
@@ -4030,7 +4050,7 @@ jobs:
         working-directory: harness
         run: |
           set -euo pipefail
-          parent=dacff68c1c0d0f92e6458ad8cff81a6de2e68349
+          parent=a1af21ea17389f3d7299279938aca4393d392d9a
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && "$(git show -s --format=%P HEAD)" == "$parent" ]]
           changed=(.github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/child-result-while-followup-pending-run.sh scripts/qa/chaos-claw/child-result-while-followup-pending-verify.py scripts/qa/chaos-claw/child-result-while-followup-pending.test.ts.txt)
           git diff --name-only --no-renames "$parent" HEAD | cmp - <(printf '%s\n' "${changed[@]}" | LC_ALL=C sort)
@@ -4038,9 +4058,9 @@ jobs:
             [[ -f "$file" && ! -L "$file" ]] || exit 1
           done
           sha256sum -c --strict --status <<'SHA256'
-          1f667aa9bea06be9cf19fa3b90afbedff8ee5bd41aea352a03a51b52b6ec0420  scripts/qa/chaos-claw/child-result-while-followup-pending-run.sh
-          dc7e5eeb7bf4e49a5b323324d0f4d6a9857b2082befa1d0b6ecc5442d8ea0c66  scripts/qa/chaos-claw/child-result-while-followup-pending-verify.py
-          3890d0b72f499b90930caae62fffe3adbfb8891763f9761b1579134968f7ffec  scripts/qa/chaos-claw/child-result-while-followup-pending.test.ts.txt
+          7b77cfe9e0c9a9236944b9eaa60810430204383024ee8c3a764f3297c013ab77  scripts/qa/chaos-claw/child-result-while-followup-pending-run.sh
+          fc82af7073cdc1f152d27c523a945d1549781a59142e9818c7b079ec25a15efa  scripts/qa/chaos-claw/child-result-while-followup-pending-verify.py
+          2ebc7abe3b8e522f381c1df0690213bb9ae68ed9c2e9aaec699ccf4b3947bdfa  scripts/qa/chaos-claw/child-result-while-followup-pending.test.ts.txt
           SHA256
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -9,12 +9,15 @@ import { prepareSystemPrompt } from "../../packages/ai/src/utils/system-prompt-c
 import { isRuntimeContextMessage, labelRuntimeContextContent } from "../../packages/llm-core/src/types.js";
 import { isCompletionCheckRequest } from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { projectPersistedSenderMessage } from "../agents/embedded-agent-runner/run/attempt-history.js";
 import { buildSubagentPrivateCompletionInstruction } from "../agents/subagents/completion/subagent-completion-instructions.js";
 import { subscribeSubagentRunChanges } from "../agents/subagents/registry/subagent-registry-publication.js";
 import { getSubagentRunByRunId, resetSubagentRegistryForTests } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
 import { buildSubagentSpawnEnvelope } from "../agents/subagents/spawn/subagent-system-prompt.js";
 import { loadTranscriptEvents } from "../config/sessions/session-accessor.js";
 import { readInterSessionPromptEnvelope } from "../sessions/input-provenance.js";
+import { isUserMessage } from "../sessions/user-turn-transcript.message.js";
+import { buildRunUserTurnIdempotencyKey } from "../sessions/user-turn-transcript.metadata.js";
 import { getAttachedBackend, getSessionControllerOperation } from "../sessions/session-controller.state.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createChatFixture } from "./gateway-chat-fixture.test-support.js";
@@ -99,7 +102,7 @@ it("consumes the yielded helper's current result before answering the admitted f
 
   // Sidecar only: null means unobserved. Neither observations nor the grader depend on these fields.
   const diagnostic: Row = Object.fromEntries(("rootSendStarted parentArrived parentModelMatch rootAckSeenAtParentArrival rootPromptMatch spawnIssued spawnPairOrdered spawnReceiptAccepted spawnRegistryMatch spawnContinuationPromptMatch yieldIssued childArrived receiptReadyAtChildArrival childReceiptAvailable childRegistryMatch childBackendMatch childTaskMatch providerArrived beforeCleanup childRegistryFound childRegistryKeyMatch " +
-    "rootBuilder childBuilder spawnBuilder followupBuilder resumeBuilder spawnCallMatches spawnOutputMatches rootAck rootAckStatus firstModel parentBackend yieldWait firstStop").split(" ").map(k => [k, null]));
+    "rootTextForm followupTextForm rootBuilder childBuilder spawnBuilder followupBuilder resumeBuilder spawnCallMatches spawnOutputMatches rootAck rootAckStatus firstModel parentBackend yieldWait firstStop").split(" ").map(k => [k, null]));
   let frozen = false;
   const flush = () => {
     try {
@@ -151,6 +154,27 @@ it("consumes the yielded helper's current result before answering the admitted f
     if (observeParent) record("parentBackend", !op ? "no-operation" : !sameSession ? "session-mismatch" : !run ? "unattached" :
       run === root ? "root" : run === follow ? "followup" : "other");
     return run;
+  };
+  const externalPrompt = async (values: string[], expected: string, source: string, field: "rootTextForm" | "followupTextForm") => {
+    const observed = (form: string, match: boolean) => { record(field, form); return match; };
+    if (values.length !== 1) return observed("not-single", false);
+    if (values[0] === expected) return observed("plain", true);
+    // Rebuild the full sender projection from this committed source; don't parse a wire header as provenance.
+    try {
+      const events = await loadTranscriptEvents({ agentId: "main", sessionId: sid, sessionKey: key, readConsistency: "latest" }) as Row[];
+      const inputKey = buildRunUserTurnIdempotencyKey(source);
+      const rows = events.filter(e => e?.type === "message" && e.message?.idempotencyKey === inputKey);
+      const row = rows.length === 1 ? rows[0] : undefined;
+      const m: unknown = row?.message;
+      if (active(key, sid) !== source || !id(row?.id) || !isUserMessage(m) || m.operatorMessage ||
+          m.display === false || m.excludeFromContext === true || m.provenance?.kind !== "external_user" ||
+          m.content !== expected || !id(m.__openclaw?.senderId) || isRuntimeContextMessage(m))
+        return observed("row-unbound", false);
+      const projected = projectPersistedSenderMessage(m);
+      if (projected.role !== "user" || typeof projected.content !== "string" || projected.content === expected ||
+          values[0] !== projected.content) return observed("different", false);
+      return observed("stored-sender", true);
+    } catch { return observed("read-unavailable", false); }
   };
   const childRegistry = (c: SpawnReceipt) => {
     const row = getSubagentRunByRunId(c.runId); record("childRegistryFound", !!row);
@@ -211,10 +235,11 @@ it("consumes the yielded helper's current result before answering the admitted f
           known(run, "unbound parent backend");
           if (run === follow) {
             const start = a.findLastIndex(x => x.role === "assistant" || x.type === "function_call_output") + 1;
-            known(equal(authored(b, start, undefined, count("followupBuilder")), [question]), "unverified complete follow-up question");
-            early ||= !consumed; note("answer", { parent: tag(key), run: tag(run), prompt: hash(question), sha: hash(answer), early }); return answer;
+            const beforeResult = !consumed;
+            known(await externalPrompt(authored(b, start, undefined, count("followupBuilder")), question, follow, "followupTextForm"), "unverified complete follow-up question");
+            early ||= beforeResult; note("answer", { parent: tag(key), run: tag(run), prompt: hash(question), sha: hash(answer), early }); return answer;
           }
-          if (run === root && !spawned) { site = "root-prompt-probe"; known(check("rootPromptMatch", equal(authored(b, 0, undefined, count("rootBuilder")), [ask])), "unverified initial prompt"); spawned = true;
+          if (run === root && !spawned) { site = "root-prompt-probe"; known(check("rootPromptMatch", await externalPrompt(authored(b, 0, undefined, count("rootBuilder")), ask, root, "rootTextForm")), "unverified initial prompt"); spawned = true;
             site = "spawn-tool-issue";
             const sent = issue(res, "sessions_spawn", spawn, { task, taskName: name, label: name, agentId: "main", model: childRef, context: "isolated", runtime: "subagent", completionTarget: "parent" }); record("spawnIssued", true); return sent; }
           site = "spawn-receipt-parse";

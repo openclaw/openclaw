@@ -167,7 +167,7 @@ original
 git --git-dir="$stock/.git" --work-tree="$root/app" diff --quiet HEAD --
 install -m 0444 "$assets/child-result-while-followup-pending.test.ts.txt" "$suite"
 patched() {
-  printf '%s  %s\n' 3890d0b72f499b90930caae62fffe3adbfb8891763f9761b1579134968f7ffec "$suite" \
+  printf '%s  %s\n' 2ebc7abe3b8e522f381c1df0690213bb9ae68ed9c2e9aaec699ccf4b3947bdfa "$suite" \
     30ee95ec192c2188829a2342f6bfd6f27da54d24639c0aafd57e7cddbaf5fea4 pnpm-lock.yaml \
     8cca52dc2aab0081ac153a3c7ad36224cd72b6d7cfea413746b7b97f6a3d8942 "$root/tool/pnpm" | sha256sum -c --status
 }
