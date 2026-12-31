@@ -134,8 +134,9 @@ function readIndentedValue(
   const sequenceItem = /^-(?:\s|$)/;
   const first = blockScalar ? undefined : rest.find((line) => !/^\s*(?:#|$)/.test(line));
   const indentless = first !== undefined && sequenceItem.test(first);
+  const boundary = rest.findIndex((next) => next !== "" && !/^\s/.test(next));
   const stop = blockScalar
-    ? rest.findIndex((next) => next !== "" && !/^\s/.test(next))
+    ? boundary
     : rest.findIndex(
         (next) => next !== "" && !/^[\s#]/.test(next) && !(indentless && sequenceItem.test(next)),
       );
@@ -146,6 +147,17 @@ function readIndentedValue(
   const closer = rest[stop];
   if (!blockScalar && doc.errors.length && closer && /^[}\]]/.test(closer)) {
     source += closer + "\n";
+    doc = parseDocument(source, options);
+  }
+  const error = doc.errors[0];
+  if (error && boundary >= 0 && boundary < tail.length) {
+    const firstValue = isMap(doc.contents) ? doc.contents.items[0]?.value : undefined;
+    const end =
+      isCollection(firstValue) || isScalar(firstValue) ? firstValue.range?.[2] : undefined;
+    source =
+      end !== undefined && end < source.length && end <= error.pos[0]
+        ? source.slice(0, end)
+        : lines.slice(keyIndex, keyIndex + 1 + boundary).join("\n") + "\n";
     doc = parseDocument(source, options);
   }
   const pair = doc.errors.length === 0 && isMap(doc.contents) ? doc.contents.items[0] : undefined;
@@ -164,25 +176,30 @@ function keyLineComment({ srcToken }: Pair) {
   return firstBreak?.type === "comment" ? firstBreak : undefined;
 }
 
-function frontmatterText(pair: Pair, source: string, capture?: string): string {
+function rawCollectionText(pair: Pair, source: string): string | undefined {
   const { key, value } = pair;
+  if (!isScalar(key) || !key.range || !isCollection(value) || !value.range) {
+    return undefined;
+  }
+  const comment = keyLineComment(pair);
+  const raw = comment
+    ? source.slice(key.range[1], comment.offset).replace(/[ \t]+$/, "") +
+      source.slice(comment.offset + comment.source.length, value.range[1])
+    : source.slice(key.range[1], value.range[1]);
+  return raw.replace(/^\s*:\s*/, "").trimEnd();
+}
+
+function frontmatterText(pair: Pair, source: string, capture?: string): string {
+  const { value } = pair;
   if (isScalar(value)) {
     return scalarText(value);
   }
   const comment = keyLineComment(pair);
-  if (
-    isCollection(value) &&
-    value.flow &&
-    (comment || capture !== undefined) &&
-    value.range &&
-    isScalar(key) &&
-    key.range
-  ) {
-    const raw = comment
-      ? source.slice(key.range[1], comment.offset).replace(/[ \t]+$/, "") +
-        source.slice(comment.offset + comment.source.length, value.range[1])
-      : source.slice(key.range[1], value.range[1]);
-    return raw.replace(/^\s*:\s*/, "").trimEnd();
+  if (isCollection(value) && value.flow && (comment || capture !== undefined)) {
+    const raw = rawCollectionText(pair, source);
+    if (raw !== undefined) {
+      return raw;
+    }
   }
   if (isCollection(value) && comment) {
     value.commentBefore = value.commentBefore?.split("\n").slice(1).join("\n") || null;
@@ -192,9 +209,7 @@ function frontmatterText(pair: Pair, source: string, capture?: string): string {
   try {
     return stringify(value, { verifyAliasOrder: false }).trimEnd();
   } catch {
-    return isCollection(value) && value.range
-      ? source.slice(value.range[0], value.range[1]).trimEnd()
-      : unquote(capture ?? "");
+    return rawCollectionText(pair, source) ?? unquote(capture ?? "");
   }
 }
 

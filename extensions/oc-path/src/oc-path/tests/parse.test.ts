@@ -26,6 +26,7 @@ describe("parseMd", () => {
     ['["a#b", bob] # note', '["a#b", bob]', "inline"],
     ["&team\u00a0east\n  - Alice", "&team\u00a0east", "inline"],
     ["&team\u00a0#east # reviewers\n  [Alice, Bob]", "&team\u00a0#east\n  [Alice, Bob]"],
+    ["&ids # reviewers\n  - &team\u00a0east Alice", "&ids\n  - &team\u00a0east Alice"],
     ["# reviewers\n  - &team\u00a0east Alice", "- &team\u00a0east Alice", "inline"],
     ["# reviewers\n  - alice\n  - bob", "- alice\n- bob"],
     ["# workflow\n  build: fast\n  test: full", "build: fast\ntest: full"],
@@ -91,6 +92,19 @@ describe("parseMd", () => {
     const raw = `---\nnote: ${header}\n  # heading\n- stray\n---\n`;
     expect(parseMd(raw).frontmatter[0]?.value).toBe("# heading");
   });
+
+  it("keeps a complete list when the next commented field is malformed", () => {
+    const raw = "---\nowners:\n  [Alice, Bob]\n# Next field\n  status: [unclosed\n---\n";
+    expect(parseMd(raw).frontmatter).toEqual([{ key: "owners", value: "[ Alice, Bob ]", line: 2 }]);
+  });
+
+  it.each(["", "# next\n"])(
+    "keeps all list items before a malformed neighbor with %j",
+    (separator) => {
+      const raw = `---\nowners: # team\n  - Alice\n# keep\n  - Bob\n${separator}  status: [unclosed\n---\n`;
+      expect(parseMd(raw).frontmatter[0]?.value).toBe("- Alice\n# keep\n- Bob");
+    },
+  );
 
   it("keeps the fallback serialization of a flow list without a key-line comment", () => {
     const raw = "---\nowners:\n  [Alice, Bob] # team\nstatus: [unclosed\n---\n";
