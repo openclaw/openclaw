@@ -143,7 +143,7 @@ function resolveNodeSkillCwdParam<T extends { cwd?: unknown }>(params: T, nodeId
 
 async function buildSystemRunAllowAlwaysCoverage(params: {
   authorizationPlan?: ExecAuthorizationPlan;
-  delegatedArgv?: string[];
+  boundArgv?: string[];
   argv: string[];
   allowlist: ExecAllowlistEntry[];
   rawCommand?: string | null;
@@ -229,7 +229,7 @@ async function buildSystemRunAllowAlwaysCoverage(params: {
         params.argv.length === 3 &&
         path.basename(params.argv[0] ?? "") === "sh" &&
         params.argv[1] === "-c" &&
-        isStaticMacShellPayload(params.delegatedArgv?.[2] ?? shellWrapper.command) &&
+        isStaticMacShellPayload(params.boundArgv?.[2] ?? shellWrapper.command) &&
         candidates.length === 1 &&
         candidate?.transport.kind === "direct" &&
         isReusableMacTarget(
@@ -734,7 +734,7 @@ export async function handleInvoke(
             prepared.receivers?.length)
             ? await buildSystemRunAllowAlwaysCoverage({
                 authorizationPlan: prepared.authorizationPlan,
-                delegatedArgv: prepared.delegatedArgv,
+                boundArgv: prepared.boundArgv,
                 argv: prepared.plan.argv,
                 allowlist:
                   execPolicy.security === "allowlist" ? execPolicy.approvals.allowlist : [],

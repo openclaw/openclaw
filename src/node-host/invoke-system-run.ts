@@ -705,6 +705,7 @@ async function evaluateSystemRunPolicyPhase(
     inlineEvalHit,
     allowlistMatches,
     allowlistAuthorizationSatisfied,
+    segmentAllowlistEntries,
     segments,
     segmentSatisfiedBy,
     authorizationPlan: allowlistEvaluation.authorizationPlan,
@@ -746,7 +747,7 @@ async function revalidateSystemRunApprovedPathBindings(
       ok: true as const,
       snapshot: null,
       receivers: undefined,
-      delegatedArgv: undefined,
+      boundArgv: undefined,
       lookupName: undefined,
       guardStartup: false,
       guardLogin: false,
@@ -791,13 +792,13 @@ async function revalidateSystemRunApprovedPathBindings(
 
 type PreparedLaunchers = {
   receivers?: readonly SystemRunReceiver[];
-  delegatedArgv?: string[];
+  boundArgv?: string[];
   guardStartup?: boolean;
   guardLogin?: boolean;
 };
 
 async function resolveLauncherAccess(
-  command: NodeCommand & Partial<Pick<SystemRunPolicyPhase, "cwdBoundSegments">>,
+  command: NodeCommand & Pick<SystemRunPolicyPhase, "cwdBoundSegments" | "segmentAllowlistEntries">,
   prepared: PreparedLaunchers,
   execArgv: string[],
   allowlist: NodeExecPolicy["approvals"]["allowlist"],
@@ -823,7 +824,7 @@ async function resolveLauncherAccess(
     }
     files = rendered;
   }
-  const argv = files.delegatedArgv ?? execArgv;
+  const argv = files.boundArgv ?? execArgv;
   if (argv !== execArgv) {
     const pinned = await check(argv, delegated);
     if (!pinned.ok) {
@@ -838,7 +839,12 @@ async function resolveLauncherAccess(
     guardLogin: files.guardLogin || prepared.guardLogin,
     launcher:
       files.receivers?.length && command.shellPayload
-        ? matchSystemRunLaunchers(files.receivers ?? [], allowlist, command.cwd)
+        ? matchSystemRunLaunchers(
+            files.receivers,
+            allowlist,
+            command.segmentAllowlistEntries,
+            command.cwd,
+          )
         : undefined,
   };
 }
@@ -864,7 +870,11 @@ export async function prepareLauncherAccess(
   const access =
     execArgv &&
     (await resolveLauncherAccess(
-      { ...command, cwdBoundSegments: evaluation.cwdBoundSegments },
+      {
+        ...command,
+        cwdBoundSegments: evaluation.cwdBoundSegments,
+        segmentAllowlistEntries: evaluation.segmentAllowlistEntries,
+      },
       files,
       execArgv,
       policy.approvals.allowlist,
@@ -915,6 +925,13 @@ async function executeSystemRunPhase(
     );
     return;
   }
+  if (phase.approvalDecision === "allow-always" && launcher && !launcher.canSaveChildren) {
+    await phase.deny(
+      "SYSTEM_RUN_DENIED: the launcher cannot keep a saved child command in the approved directory. Use Allow once, run directly or use a compatible wrapper.",
+      "approval-required",
+    );
+    return;
+  }
   if (requiresLocalAllowlist && launcher) {
     if (!launcher.satisfied) {
       await phase.deny(
@@ -926,7 +943,7 @@ async function executeSystemRunPhase(
     phase.allowlistMatches.push(...launcher.matches);
   }
 
-  const requireLoginCwd = access.guardLogin || (requiresLocalAllowlist && launcher?.guardLogin);
+  const requireLoginCwd = access.guardLogin;
   const canGuardLogin = !opts.preferMacAppExecHost && carriesLoginPath(execArgv, phase.env);
   if (requireLoginCwd && (!phase.cwd || !canGuardLogin)) {
     await phase.deny(
@@ -981,8 +998,8 @@ async function executeSystemRunPhase(
       current = await readExecApprovalsSnapshotAsync(undefined, { current: true });
     } catch {
       await phase.deny(
-        "SYSTEM_RUN_DENIED: could not read exec approvals. Retry when the approval store is available.",
-        "approval-store-unavailable",
+        "Exec policy unavailable: could not read exec approvals. Retry when the approval store is available.",
+        "approval-read-failed",
       );
       return;
     }
@@ -1017,8 +1034,8 @@ async function executeSystemRunPhase(
           }),
       ...(!Object.keys(requestedExecutables).length &&
       files.lookupName &&
-      files.delegatedArgv &&
-      argvArraysMatch(execArgv, files.delegatedArgv) &&
+      files.boundArgv &&
+      argvArraysMatch(execArgv, files.boundArgv) &&
       requiresLocalAllowlist &&
       !macApprovalDecision &&
       macApprovalSource !== "auto-review"
@@ -1119,14 +1136,19 @@ async function executeSystemRunPhase(
     allowAlwaysDecision = { kind: "one-shot", reasons: ["no-reusable-pattern"] };
   }
   const guardSavedCwd = canGuardLogin && allowAlwaysDecision?.kind === "patterns";
-  let guardCwdAt: number | undefined;
-  if (access.guardStartup || requireLoginCwd || guardSavedCwd) {
+  let guardCwd: ReturnType<typeof resolvePosixShellPayload> = null;
+  if (
+    access.guardStartup ||
+    (requiresLocalAllowlist && launcher?.guardStartup) ||
+    requireLoginCwd ||
+    guardSavedCwd
+  ) {
     const payload = resolvePosixShellPayload(execArgv);
     if (!payload || !phase.cwd || execArgv[payload.index]?.trim() !== payload.command) {
       await phase.deny("SYSTEM_RUN_DENIED: execution plan mismatch", "execution-plan-miss");
       return;
     }
-    guardCwdAt = payload.index;
+    guardCwd = payload;
   }
   let assertCommittedAuthorization: () => void;
   try {
@@ -1174,7 +1196,7 @@ async function executeSystemRunPhase(
       opts.signal,
       assertCurrent,
       opts.params.pty === true,
-      ...(guardCwdAt !== undefined ? [guardCwdAt] : []),
+      ...(guardCwd ? [guardCwd] : []),
     );
     if (authorizationDenied) {
       throw new Error("Exec approval changed before execution");

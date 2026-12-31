@@ -1421,6 +1421,19 @@ it.skipIf(process.platform === "win32")(
 );
 
 it.skipIf(process.platform === "win32")(
+  "offers one-time use when a private launcher cannot preserve the saved child directory",
+  async () => {
+    const { command } = await privateEnvCommand();
+    saveRules([]);
+    resolveDecision({ decision: "allow-once" });
+    const result = await executeWithApproval({ command });
+    expect(result.details).toMatchObject({ status: "completed", aggregated: "active" });
+    const approval = rpc.mock.calls.find(([method]) => method === "exec.approval.request")?.[2];
+    expect(approval?.unavailableDecisions).toEqual(["allow-always"]);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
   "applies the caller's allowlist to the node launcher and saves the reviewed invocation",
   async () => {
     const { command, child, launcher } = await privateEnvCommand();

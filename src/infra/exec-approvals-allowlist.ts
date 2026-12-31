@@ -525,7 +525,9 @@ async function resolveSegmentAllowlistMatch(params: {
   if (
     isCwdBoundHashedArgPattern(executableMatch?.argPattern) &&
     params.context.transportArgv &&
-    (hasPosixShellStartupBeforeInlineCommand(effectiveArgv) ||
+    ((!isWindowsPlatform(params.context.platform) &&
+      isPosixScriptShell(params.context.transportArgv[0] ?? "")) ||
+      hasPosixShellStartupBeforeInlineCommand(effectiveArgv) ||
       hasPosixShellStartupBeforeInlineCommand(params.context.transportArgv))
   ) {
     executableMatch =

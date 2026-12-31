@@ -267,7 +267,11 @@ export function resolvePosixShellPayload(argv: string[]) {
   if (match.valueTokenIndex === null || match.command === null) {
     return null;
   }
-  return { index: selection.index + match.valueTokenIndex, command: match.command };
+  return {
+    index: selection.index + match.valueTokenIndex,
+    command: match.command,
+    fish: normalizeExecutableToken(selection.shell[0] ?? "") === "fish",
+  };
 }
 
 export function replacePosixShellInlineCommand(params: {

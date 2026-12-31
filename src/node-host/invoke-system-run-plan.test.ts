@@ -630,7 +630,7 @@ describe("hardenApprovedExecutionPaths", () => {
       return;
     }
     const binaryPath = resolveNativeBinaryFixturePath();
-    for (const command of [binaryPath, `! ${binaryPath}`]) {
+    for (const command of [`${binaryPath} /dev/null`, `! ${binaryPath} /dev/null`]) {
       const prepared = await shellPlan(command, process.cwd());
       if (canMutateNativeBinaryFixturePath(binaryPath)) {
         expect(prepared).toEqual(DENIED_RUNTIME_APPROVAL);
@@ -670,7 +670,7 @@ describe("hardenApprovedExecutionPaths", () => {
       return handle;
     });
     try {
-      const prepared = await shellPlan(binaryPath, process.cwd());
+      const prepared = await shellPlan(`${binaryPath} /dev/null`, process.cwd());
 
       expect(shortReadCalls).toBeGreaterThan(1);
       requireSuccess(prepared);
