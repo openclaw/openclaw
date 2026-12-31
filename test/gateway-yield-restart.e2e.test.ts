@@ -82,6 +82,7 @@ it
     let yieldRequester: (() => void) | undefined;
     let yieldedAfterOutage = false;
     let requesterFinished = false;
+    let continuationAsked = false;
     let toolMarker = "";
     const reservation = await reserveTestPortListener({
       offsets: [0],
@@ -195,6 +196,7 @@ it
           if (recoveryInput) {
             rootResumes++;
           }
+          continuationAsked ||= text.includes("CONTINUE_RETAINED_CHILD");
           if (action === "parked-message" && rootResumes === 0) {
             if (text.includes("Waiting for the requester continuation.")) {
               reply("REQUESTER_ACKNOWLEDGED_PAUSED_CHILD");
@@ -692,16 +694,13 @@ it
           expect(retained?.lifecycleRunId).toBe(parked?.lifecycleRunId);
           expect(retained?.activeWriterRunId).toBe(parked?.activeWriterRunId);
           expect(childCalls).toBe(callsBeforeRestart);
-          const requestsBeforeContinuation = rootResumes;
           await client.request("chat.send", {
             sessionKey: rootKey,
             message: "CONTINUE_RETAINED_CHILD",
             idempotencyKey: randomUUID(),
             deliver: false,
           });
-          await vi.waitFor(() => expect(rootResumes).toBe(requestsBeforeContinuation + 1), {
-            timeout: 15_000,
-          });
+          await vi.waitFor(() => expect(continuationAsked).toBe(true), { timeout: 15_000 });
         }
         phase = "requester continues child";
         if (action === "completed-before") {
@@ -732,56 +731,47 @@ it
             );
           }
         }
-        if (action === "policy-unavailable") {
-          await vi.waitFor(
-            () => {
-              const agentDir = instance.state.agentDir("main");
-              const sessionId = readRestartSession(agentDir, rootKey)?.sessionId;
-              assert(typeof sessionId === "string");
-              const statuses = (
-                readTranscriptExportSnapshotReadOnlySync({
-                  agentId: "main",
-                  sessionKey: rootKey,
-                  sessionId,
-                  storePath: path.join(agentDir, "openclaw-agent.sqlite"),
-                })?.events ?? []
-              ).filter(
-                (event) =>
-                  isRecord(event) &&
-                  event.type === "custom_message" &&
-                  event.customType === "subagent-completion",
-              );
-              expect(statuses).toEqual([
-                expect.objectContaining({
-                  display: false,
-                  content: expect.stringMatching(
-                    new RegExp(
-                      `session ${childKey}, run [^)]+\\): completed[\\s\\S]*PARKED_CHILD_COMPLETED`,
-                      "u",
-                    ),
-                  ),
-                }),
-              ]);
-            },
-            { timeout: 30_000 },
-          );
-        } else {
-          await vi.waitFor(
-            async () => {
-              const history = await client!.request<{ messages: unknown[] }>("chat.history", {
-                sessionKey: rootKey,
-              });
-              expect(JSON.stringify(history.messages)).toContain(
-                "REQUESTER_RECEIVED_CHILD_COMPLETION",
-              );
-            },
-            { timeout: 30_000 },
-          );
-        }
+        await vi.waitFor(
+          async () => {
+            const history = await client!.request<{ messages: unknown[] }>("chat.history", {
+              sessionKey: rootKey,
+            });
+            expect(JSON.stringify(history.messages)).toContain(
+              "REQUESTER_RECEIVED_CHILD_COMPLETION",
+            );
+          },
+          { timeout: 30_000 },
+        );
         if (action === "completed-before") {
           expect(childCalls).toBe(callsBeforeRestart);
         }
         if (action === "policy-unavailable") {
+          const agentDir = instance.state.agentDir("main");
+          const sessionId = readRestartSession(agentDir, rootKey)?.sessionId;
+          assert(typeof sessionId === "string");
+          const results = (
+            readTranscriptExportSnapshotReadOnlySync({
+              agentId: "main",
+              sessionKey: rootKey,
+              sessionId,
+              storePath: path.join(agentDir, "openclaw-agent.sqlite"),
+            })?.events ?? []
+          ).filter(
+            (event) =>
+              isRecord(event) &&
+              isRecord(event.message) &&
+              event.message.role === "user" &&
+              JSON.stringify(event.message.content).includes("PARKED_CHILD_COMPLETED"),
+          );
+          expect(results).toEqual([
+            expect.objectContaining({
+              message: expect.objectContaining({
+                idempotencyKey: expect.stringMatching(/^subagent:[^:]+$/u),
+                display: false,
+                content: expect.stringContaining("status: completed"),
+              }),
+            }),
+          ]);
           expect(instance.logs()).toContain("RECOVERY_POLICY_UNAVAILABLE_INJECTED");
           expect(instance.logs()).not.toContain("OperatorRefusalError");
         }
