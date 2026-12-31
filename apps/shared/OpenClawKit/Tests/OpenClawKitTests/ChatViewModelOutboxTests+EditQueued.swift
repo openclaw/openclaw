@@ -172,16 +172,17 @@ enum AutoRestoreBlocker: String, CaseIterable, Sendable {
 }
 
 extension ChatViewModelOutboxTests {
-    @Test @MainActor func `video replay checks exact receipt before sending`() async throws {
+    @Test(arguments: [("video/mp4", "clip.mp4"), ("image/jpeg", "photo.jpg")])
+    @MainActor func `media replay checks exact receipt before sending`(mimeType: String, name: String) async throws {
         let (store, _, directory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: directory) }
         let transport = OutboxTestTransport(healthy: false)
-        let video = OpenClawChatOutboxAttachment(
-            type: "file", mimeType: "video/mp4", fileName: "clip.mp4", data: Data(repeating: 7, count: 12))
+        let media = OpenClawChatOutboxAttachment(
+            type: "file", mimeType: mimeType, fileName: name, data: Data(repeating: 7, count: 12))
         let command = queuedCommand(
             id: "clip",
             text: "original caption",
-            attachments: [video],
+            attachments: [media],
             lastError: OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError)
         try #require(await store.enqueueCommand(command))
         let model = try await loadedModel(store, transport: transport)

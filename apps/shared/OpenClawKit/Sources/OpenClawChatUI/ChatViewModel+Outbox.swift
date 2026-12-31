@@ -4,6 +4,12 @@ import OSLog
 
 private let outboxLogger = Logger(subsystem: "ai.openclaw", category: "OpenClawChatOutbox")
 
+extension OpenClawChatTransportRouteLease {
+    fileprivate func hasTextOrPhotoCustody(for command: OpenClawChatOutboxCommand) -> Bool {
+        self.supportsInputCustody && command.attachments.allSatisfy { $0.mimeType.lowercased().hasPrefix("image/") }
+    }
+}
+
 /// Display state for a transcript row backed by a durable outbox command.
 public enum OpenClawChatOutboxMessageState: Equatable, Sendable {
     case queued
@@ -1679,7 +1685,7 @@ extension OpenClawChatViewModel {
         let attachments: [OpenClawChatAttachmentPayload]
         do {
             if isReplayingUnconfirmedSend,
-               (command.attachments.isEmpty && routeLease.supportsInputCustody) ||
+               routeLease.hasTextOrPhotoCustody(for: command) ||
                command.attachments.contains(where: { $0.mimeType.hasPrefix("video/") })
             {
                 let history = try await routeLease.requestHistory(
@@ -1756,7 +1762,7 @@ extension OpenClawChatViewModel {
         isRecent: Bool,
         isReplayingUnconfirmedSend: Bool) async -> OutboxFlushDisposition
     {
-        let isCustodiedText = routeLease.supportsInputCustody && command.attachments.isEmpty
+        let hasCustody = routeLease.hasTextOrPhotoCustody(for: command)
         do {
             var target = OpenClawChatSendTarget(
                 agentID: command.agentID,
@@ -1790,11 +1796,11 @@ extension OpenClawChatViewModel {
                     command,
                     outbox: outbox,
                     reason: "Run failed to start (\(response.status)).",
-                    retry: !isCustodiedText)
+                    retry: !hasCustody)
             }
             return await self.finishAcceptedOutboxCommand(command, outbox: outbox)
         } catch let error where error is GatewayRequestSocketLost ||
-            (isCustodiedText && (error as NSError).domain == "Gateway" && (error as NSError).code == 5)
+            (hasCustody && (error as NSError).domain == "Gateway" && (error as NSError).code == 5)
         {
             guard routeLease.supportsInputCustody, !isReplayingUnconfirmedSend, isRecent, !Task.isCancelled else {
                 return await self.stopAfterUnconfirmedDelivery(command, outbox: outbox)
@@ -1862,7 +1868,7 @@ extension OpenClawChatViewModel {
                 command,
                 outbox: outbox,
                 reason: error.localizedDescription,
-                retry: !isCustodiedText)
+                retry: !hasCustody)
         } catch {
             // A socket error or timeout is ambiguous: preserve the command for
             // canonical-history reconciliation or explicit user retry.
