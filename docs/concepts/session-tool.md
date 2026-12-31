@@ -384,11 +384,10 @@ Read late replies in `sessions_history`. An unread `steer` returns after 30 seco
 `timeoutSeconds` limits the reply wait. Gateway RPC `sessions.send` limits receiver runtime
 with `timeoutMs`. See [`gateway call --timeout`](/cli/gateway/query#gateway-call-%3Cmethod%3E).
 
-If the active run ends or the Gateway restarts before it reads a steered message, the message
-starts its own turn. If that is not possible, the sending agent gets a note that it was not
-delivered. If the receiver had already taken the message when the Gateway restarted,
-OpenClaw cannot tell whether it arrived. The sending agent then gets a note that it
-may not have been delivered. Check with the recipient before sending it again.
+If the active run ends or the Gateway restarts before reading a steered message, that message
+starts its own turn, or the sending agent is told it was not delivered. If the receiver had
+already taken it, OpenClaw cannot tell whether it arrived and tells the sending agent.
+Check with the recipient before resending.
 
 After restart, the Gateway redelivers unread messages if both sessions exist
 and access permits. `endpoint-replaced` means the target session was replaced.
