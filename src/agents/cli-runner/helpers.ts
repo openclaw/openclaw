@@ -214,8 +214,13 @@ export async function buildCliAgentSystemPrompt(params: {
   });
 }
 
+function ownModelAlias(aliases: Record<string, string> | undefined, key: string) {
+  return aliases && Object.hasOwn(aliases, key) ? aliases[key] : undefined;
+}
+
 export function findCliModelAlias(modelId: string, backend: CliBackendConfig): string | undefined {
-  return backend.modelAliases?.[modelId] || backend.modelAliases?.[modelId.toLowerCase()];
+  const aliases = backend.modelAliases;
+  return ownModelAlias(aliases, modelId) || ownModelAlias(aliases, modelId.toLowerCase());
 }
 
 export function normalizeCliModel(modelId: string, backend: CliBackendConfig): string {
