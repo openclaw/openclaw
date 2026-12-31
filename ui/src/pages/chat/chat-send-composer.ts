@@ -50,11 +50,15 @@ export type ChatComposerRetention =
   | "annotations"
   | "all"
   | "draft"
-  | { sentIds: ReadonlySet<string> };
+  | { sentIds: ReadonlySet<string> }
+  | { pastedText: "keep"; otherAttachments: ChatComposerRetention };
 
-function retainsAttachment(retention: ChatComposerRetention, attachment: ChatAttachment) {
+function retainsAttachment(retention: ChatComposerRetention, attachment: ChatAttachment): boolean {
   if (typeof retention === "object") {
-    return !retention.sentIds.has(attachment.id) && !isPastedTextAttachment(attachment);
+    return "pastedText" in retention
+      ? isPastedTextAttachment(attachment) ||
+          retainsAttachment(retention.otherAttachments, attachment)
+      : !retention.sentIds.has(attachment.id) && !isPastedTextAttachment(attachment);
   }
   if (retention === "draft") {
     return true;
@@ -99,8 +103,10 @@ export function clearSubmittedComposerState(
   if (!previousRecall || sentReplyTarget) {
     host.chatReplyTarget = null;
   }
-  const consumed =
-    retainAttachments === "draft" ? [] : host.chatAttachments.filter(isPastedTextAttachment);
+  const consumed = host.chatAttachments.filter(
+    (attachment) =>
+      isPastedTextAttachment(attachment) && !retainsAttachment(retainAttachments, attachment),
+  );
   host.chatAttachments = host.chatAttachments.filter((attachment) =>
     retainsAttachment(retainAttachments, attachment),
   );

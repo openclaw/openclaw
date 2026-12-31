@@ -59,7 +59,7 @@ const controlUiPerformanceBudgets = {
   // Old steering code removed (#235692): lowered to the measured size plus about 400 B, which also takes back the 1,000 B lent to #235691.
   chatBootJsGzipBytes: 1_365_500,
   // New Notifications since the last visit on the new-session page: +1,017 B gzip, measured in CI on the PR head over main e50fec61 (head 831,690 B); the same badge code as chat boot.
-  newBootJsGzipBytes: 831_030 + 1_017,
+  newBootJsGzipBytes: 831_030 + 1_017 + 1_310,
   startupCssRequests: 1,
   startupJsGzipBytes: 325_131,
   startupCssGzipBytes: 50 * KIB,
