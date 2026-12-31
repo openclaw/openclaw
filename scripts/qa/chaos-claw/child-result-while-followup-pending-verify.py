@@ -9,17 +9,20 @@ import time
 from pathlib import Path
 
 PROFILE = "child-result-while-followup-pending"
-PARENT = "152514b633469257ef49a486894b3bc9da9b5c42"
+PARENT = "dacff68c1c0d0f92e6458ad8cff81a6de2e68349"
 PRODUCT = "3b096816dea3710a11b119de3a96edfe5c407aa0"
 TREE = "ecbca4d8e3c08d0fb305e09e367268f89a513270"
 SUITE = "src/gateway/server.child-result-while-followup-pending.product.test.ts"
 TITLE = "consumes the yielded helper's current result before answering the admitted follow-up"
 PRIOR = {"run":"52905979096","head":"9519c1fa3916219df6ce3f7a153c958a7a61f161","attempt":1,"jobs":["163791775106","163791935363"],
          "artifact":"18305659989","sha256":"4960822b350149112f7a89651b6ad4ae80fb4541436a3ee77d3e731e59014d91"}
-STOP = {"run":"52909640586","head":PARENT,"attempt":1,"failedAuthorization":"163803718022",
+STOP = {"run":"52909640586","head":"152514b633469257ef49a486894b3bc9da9b5c42","attempt":1,"failedAuthorization":"163803718022",
         "skippedTrial":"163806839177","terminalJobs":20,"skippedJobs":19,"artifactCount":0}
-WINDOW = {"witnessRun":"52905979096","witnessJob":"163791775106","cutoffInclusive":"2026-12-31T03:00:00Z",
-          "runs":["52890551071","52894887332","52896783700","52899434068","52900165361"],
+FIRST_TRIAL = {"run":"52914704147","head":PARENT,"attempt":1,"authorization":"163820283798","trial":"163823184084",
+               "artifact":"18308794163","sha256":"01b80b5e04b4f30f72c16d53e16cccfc14026828f24ed0e35862741104ed7624",
+               "receiptSha256":"7df46494bfe9a38da445b89892a6aa5a1f60bc83eead18684f524760fab171b6","outcome":"inconclusive"}
+WINDOW = {"witnessRun":"52905979096","witnessJob":"163791775106","cutoffInclusive":"2026-12-31T01:50:00Z",
+          "runs":["52890551071","52894887332","52896783700","52899434068","52900165361","52882095507","52884131985","52886206569"],
           "anonymousReads":50,"notBefore":"2026-12-31T06:16:14Z"}
 
 def need(ok):
@@ -117,14 +120,32 @@ def grade(o,passed,failed,result):
     if good and passed:result.update(outcome="pass",boundary="complete")
     elif not good and failed:result.update(outcome="fail",boundary="delivery")
 
+def diagnostic(path):
+    # Redacted first observations only. No identifiers, text, exception strings, or grading input.
+    d=parse(raw(path,2048))
+    flags=set("rootSendStarted parentArrived parentModelMatch rootAckSeenAtParentArrival rootPromptMatch spawnIssued spawnPairOrdered spawnReceiptAccepted spawnRegistryMatch spawnContinuationPromptMatch yieldIssued childArrived receiptReadyAtChildArrival childReceiptAvailable childRegistryMatch childBackendMatch childTaskMatch providerArrived beforeCleanup childRegistryFound childRegistryKeyMatch".split())
+    counts=set("rootBuilder childBuilder spawnBuilder followupBuilder resumeBuilder spawnCallMatches spawnOutputMatches".split())
+    enums={
+        "rootAck":"matched mismatch rpc-error","rootAckStatus":"started absent other","firstModel":"parent child other",
+        "parentBackend":"no-operation session-mismatch unattached root followup other","yieldWait":"waiting matched expired",
+        "firstStop":"text-projection builder-not-unique user-provenance current-item runtime-carrier authored-framing inter-session-framing child-binding child-task child-session model-route parent-backend followup-prompt root-prompt spawn-output spawn-continuation resume-binding completion-fields observation-expired parent-identity provider-json provider-observation setup-observation root-rpc-error root-ack-mismatch yield-wait-error yield-wait-expired trial-observation parent-operation root-prompt-probe spawn-tool-issue spawn-receipt-parse spawn-continuation-probe yield-tool-issue child-receipt-wait child-owner-probe child-prompt-probe child-session-probe",
+    }
+    need(set(d)==flags|counts|set(enums))
+    need(all(d[k] is None or type(d[k]) is bool for k in flags))
+    need(all(d[k] is None or d[k] in ("zero","one","many") for k in counts))
+    need(all(d[k] is None or (type(d[k]) is str and d[k] in choices.split()) for k,choices in enums.items()))
+    return d
+
 def main():
     status=int(sys.argv[1]);root=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)/PROFILE
     run=os.environ["GITHUB_RUN_ID"];head=os.environ["GITHUB_SHA"]
     need(hexstr(head,40) and head!=PARENT and re.fullmatch(r"[1-9][0-9]{0,19}",run) and os.environ["GITHUB_RUN_ATTEMPT"]=="1")
     result=dict(profile=PROFILE,parent=PARENT,validation=head,product=PRODUCT,tree=TREE,run=run,attempt=1,
-                prior=PRIOR,authorizationStop=STOP,uniquenessWindow=WINDOW,suite=SUITE,title=TITLE,outcome="inconclusive",boundary="selection")
+                prior=PRIOR,authorizationStop=STOP,firstTrial=FIRST_TRIAL,uniquenessWindow=WINDOW,suite=SUITE,title=TITLE,outcome="inconclusive",boundary="selection")
     try:
         need(raw(root/"out"/"entry",8)==b"1\n")
+        try: result["diagnostic"]=diagnostic(root/"out"/"diagnostic.json")
+        except (OSError,KeyError,TypeError,ValueError,AttributeError,RecursionError):result["diagnostic"]=None
         b=raw(root/"out"/"vitest.json",1_000_000);report=parse(b);suite,=report["testResults"];case,=suite["assertionResults"]
         need(suite["name"]=="/workspace/"+SUITE and case["title"]==case["fullName"]==TITLE and case["ancestorTitles"]==[] and
              same(case.get("retryCount",0),0) and same(report["numTotalTests"],1) and same(report["numTodoTests"],0))
@@ -139,6 +160,9 @@ def main():
     except (OSError,KeyError,TypeError,ValueError,IndexError,AttributeError,RecursionError):pass
     need(int(os.environ["DEADLINE"])-int(time.time())>60)
     b=(json.dumps(result,separators=(",",":"),allow_nan=False)+"\n").encode("ascii")
+    if len(b)>8192 and "diagnostic" in result:
+        result.pop("diagnostic")
+        b=(json.dumps(result,separators=(",",":"),allow_nan=False)+"\n").encode("ascii")
     if len(b)>8192:
         result.pop("observations",None);result.update(outcome="inconclusive",boundary="receipt-bound")
         b=(json.dumps(result,separators=(",",":"))+"\n").encode("ascii")

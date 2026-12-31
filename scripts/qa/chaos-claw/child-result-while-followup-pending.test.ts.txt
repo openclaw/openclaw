@@ -48,16 +48,18 @@ function issue(res: ServerResponse, name: string, call_id: string, args: Row) {
   const item = { type: "function_call", id: `fc_${randomUUID()}`, call_id, name, arguments: JSON.stringify(args), status: "completed" };
   writeToolCallResponse(res, item, `resp_${randomUUID()}`, 10, 2); return undefined;
 }
-function pair(a: Row[], name: string, cid: string) {
+function pair(a: Row[], name: string, cid: string, observe?: (calls: number, outputs: number, ordered: boolean | null) => void) {
   const calls = a.filter(x => x.type === "function_call" && x.name === name && x.call_id === cid);
   const outs = a.filter(x => x.type === "function_call_output" && x.call_id === cid);
+  observe?.(calls.length, outs.length, calls.length === 1 && outs.length === 1 ? a.indexOf(calls[0]!) < a.indexOf(outs[0]!) : null);
   if (calls.length === 1 && outs.length === 1 && a.indexOf(calls[0]!) < a.indexOf(outs[0]!))
     return { output: outs[0]!.output, index: a.indexOf(outs[0]!) };
 }
-function authored(body: Row, start: number, peer?: [string, string]): string[] {
+function authored(body: Row, start: number, peer?: [string, string], observe?: (matches: number) => void): string[] {
   const a: Row[] = body.input, spy = vi.mocked(buildOpenAIResponsesParams).mock;
   const hits = spy.results.flatMap((r, i) => r.type === "return" && r.value.model === body.model &&
     equal(JSON.parse(JSON.stringify(r.value.input)), a) ? [i] : []);
+  observe?.(hits.length);
   known(hits.length === 1, "no unique real builder call for this wire input");
   const c = spy.calls[hits[0]!]![1], typed = c.messages.filter(m => m.role === "user");
   const users = a.filter(x => x.role === "user");
@@ -94,6 +96,48 @@ it("consumes the yielded helper's current result before answering the admitted f
     writeFileSync("/evidence/case.next", json, { flag: "wx", mode: 0o600 });
     renameSync("/evidence/case.next", "/evidence/case.json");
   };
+
+  // Sidecar only: null means unobserved. Neither observations nor the grader depend on these fields.
+  const diagnostic: Row = Object.fromEntries(("rootSendStarted parentArrived parentModelMatch rootAckSeenAtParentArrival rootPromptMatch spawnIssued spawnPairOrdered spawnReceiptAccepted spawnRegistryMatch spawnContinuationPromptMatch yieldIssued childArrived receiptReadyAtChildArrival childReceiptAvailable childRegistryMatch childBackendMatch childTaskMatch providerArrived beforeCleanup childRegistryFound childRegistryKeyMatch " +
+    "rootBuilder childBuilder spawnBuilder followupBuilder resumeBuilder spawnCallMatches spawnOutputMatches rootAck rootAckStatus firstModel parentBackend yieldWait firstStop").split(" ").map(k => [k, null]));
+  let frozen = false;
+  const flush = () => {
+    try {
+      const json = JSON.stringify(diagnostic); if (Buffer.byteLength(json) > 2048) return;
+      writeFileSync("/evidence/diagnostic.next", json, { flag: "wx", mode: 0o600 });
+      renameSync("/evidence/diagnostic.next", "/evidence/diagnostic.json");
+    } catch { /* Keep the last complete snapshot. Diagnostics must not interrupt cleanup or the trial. */ }
+  };
+  const record = (k: string, value: boolean | string) => {
+    if (!frozen && diagnostic[k] === null) { diagnostic[k] = value; flush(); }
+  };
+  const check = (k: string, value: boolean) => { record(k, value); return value; };
+  const count = (k: string) => (n: number) => record(k, n === 0 ? "zero" : n === 1 ? "one" : "many");
+  const reasons = new Map<string, string>([
+    ["unrecognized text projection", "text-projection"],
+    ["no unique real builder call for this wire input", "builder-not-unique"],
+    ["user-item provenance is ambiguous", "user-provenance"],
+    ["unexpected item in current turn", "current-item"],
+    ["unverified runtime carrier", "runtime-carrier"],
+    ["unverified authored framing", "authored-framing"],
+    ["unbound inter-session wrapper", "inter-session-framing"],
+    ["unbound child", "child-binding"],
+    ["unverified complete child task", "child-task"],
+    ["missing child session", "child-session"],
+    ["unknown model request", "model-route"],
+    ["unbound parent backend", "parent-backend"],
+    ["unverified complete follow-up question", "followup-prompt"],
+    ["unverified initial prompt", "root-prompt"],
+    ["unbound spawn output", "spawn-output"],
+    ["unexpected input after spawn", "spawn-continuation"],
+    ["unbound resume", "resume-binding"],
+    ["ambiguous current completion", "completion-fields"],
+    ["observation deadline", "observation-expired"],
+    ["missing parent identity", "parent-identity"],
+  ]);
+  const stopped = (e: unknown, fallback: string) =>
+    record("firstStop", e instanceof Inconclusive ? reasons.get(e.message) ?? fallback : fallback);
+  flush();
   const root = randomUUID(), follow = randomUUID(), spawn = `call_${randomUUID()}`, yid = `call_${randomUUID()}`;
   const ask = "Ask the helper to check the folio.", task = "Check the cobalt folio.", name = "folio_helper";
   const question = "What happens next?", answer = "File the folio.";
@@ -101,16 +145,26 @@ it("consumes the yielded helper's current result before answering the admitted f
   let key = "", sid = "", parentModel = "", childRef = "", spawned = false, held = false, closing = false, consumed = false, early = false;
   let childSid = "", child: SpawnReceipt | undefined, wake: { runId: string; message: string } | undefined, offer: { run: string; current: () => string } | undefined;
   let problem: Error | undefined;
-  const active = (k: string, session?: string) => { const op = getSessionControllerOperation(k);
-    return op && (!session || op.sessionId === session) ? getAttachedBackend(op)?.runId : undefined; };
+  const active = (k: string, session?: string, observeParent = false) => {
+    const op = getSessionControllerOperation(k), sameSession = !session || op?.sessionId === session;
+    const run = op && sameSession ? getAttachedBackend(op)?.runId : undefined;
+    if (observeParent) record("parentBackend", !op ? "no-operation" : !sameSession ? "session-mismatch" : !run ? "unattached" :
+      run === root ? "root" : run === follow ? "followup" : "other");
+    return run;
+  };
+  const childRegistry = (c: SpawnReceipt) => {
+    const row = getSubagentRunByRunId(c.runId); record("childRegistryFound", !!row);
+    if (row) record("childRegistryKeyMatch", row.childSessionKey === c.childSessionKey);
+    return check("childRegistryMatch", row?.requesterSessionKey === key);
+  };
   const capture = () => { const r = child && getSubagentRunByRunId(child.runId), d = r?.delivery?.requesterDelivery, p = r?.requesterSettleWake?.privateInput;
     if (r && r.childSessionKey === child!.childSessionKey && r.requesterSessionKey === key && d?.state === "waiting" && p && id(p.runId) && d.runId === p.runId)
       wake ??= { runId: p.runId, message: p.message }; };
-  async function until<T>(read: () => T | undefined | Promise<T | undefined>): Promise<T> {
+  async function until<T>(read: () => T | undefined | Promise<T | undefined>, onExpiry?: () => void): Promise<T> {
     const end = Date.now() + 25_000;
     do { expect(early, "identified follow-up answered before marker extraction").toBe(false); if (problem) throw problem;
       const x = await read(); if (x !== undefined) return x; await withinTest(delay(40), ctx.signal); } while (Date.now() < end);
-    throw new Inconclusive("observation deadline");
+    onExpiry?.(); throw new Inconclusive("observation deadline");
   }
   try {
     await withOpenClawTestState({ label: "folio-helper-overlap", env: { ...KERNEL_TEST_ENV, VITEST: process.env.VITEST,
@@ -122,46 +176,66 @@ it("consumes the yielded helper's current result before answering the admitted f
             models: { ...cfg.agents?.defaults?.models, [childRef]: { params: { transport: "sse", openaiWsWarmup: false } } } } },
             models: { ...cfg.models, providers: { [m.providerId]: { ...m.config, models: [...m.config.models, { ...m.config.models[0], id: "folio-child", name: "Folio child" }] } } },
             plugins: { slots: { memory: "none" } }, tools: { profile: "coding", toolSearch: false } }; },
-        respond: async (raw, _header, res) => { try {
+        respond: async (raw, _header, res) => { let site = "provider-json"; try {
           if (closing) return "NO_REPLY";
+          record("providerArrived", true);
           const b = JSON.parse(raw), a: Row[] = b.input;
+          site = "provider-observation";
           if (typeof b.instructions === "string" && b.instructions.includes('Label only the text in the "conversationLabelSource" field')) return "Folio";
           if (isCompletionCheckRequest(raw)) return "NO_REPLY";
+          record("firstModel", b.model === "folio-child" ? "child" : b.model === parentModel ? "parent" : "other");
           if (b.model === "folio-child") {
-            const c = await withinTest(receipt.promise, ctx.signal);
-            known(c && !closing && !held && active(c.childSessionKey) === c.runId && getSubagentRunByRunId(c.runId)?.requesterSessionKey === key, "unbound child");
-            const msgs = authored(b, 0, [key, "sessions_spawn"]), sp = vi.mocked(buildSubagentSpawnEnvelope).mock;
+            record("childArrived", true); record("receiptReadyAtChildArrival", !!child);
+            site = "child-receipt-wait";
+            const c = await withinTest(receipt.promise, ctx.signal); record("childReceiptAvailable", c !== null);
+            site = "child-owner-probe";
+            known(c && !closing && !held && check("childBackendMatch", active(c.childSessionKey) === c.runId) &&
+              childRegistry(c), "unbound child");
+            site = "child-prompt-probe";
+            const msgs = authored(b, 0, [key, "sessions_spawn"], count("childBuilder")), sp = vi.mocked(buildSubagentSpawnEnvelope).mock;
             const envelopes = sp.calls.flatMap(([x], i) => x.task === task && x.requesterSessionKey === key && x.childSessionKey === c.childSessionKey &&
               sp.results[i]?.type === "return" ? [sp.results[i]!.value?.message] : []);
-            known(msgs.length === 1 && (msgs[0] === task || (envelopes.length === 1 && msgs[0] === envelopes[0])), "unverified complete child task");
+            known(check("childTaskMatch", msgs.length === 1 && (msgs[0] === task || (envelopes.length === 1 && msgs[0] === envelopes[0]))), "unverified complete child task");
+            site = "child-session-probe";
             childSid = getSessionControllerOperation(c.childSessionKey)?.sessionId ?? "";
             known(id(childSid), "missing child session");
             held = true; note("helper", { parent: tag(key), child: tag(c.childSessionKey), sid: tag(childSid), run: tag(c.runId), spawn: tag(spawn), task: hash(task) });
             return await withinTest(childReply.promise, ctx.signal);
           }
-          known(b.model === parentModel && Array.isArray(a), "unknown model request");
-          const run = active(key, sid); known(run, "unbound parent backend");
+          if (b.model === parentModel) {
+            record("parentArrived", true); record("rootAckSeenAtParentArrival", diagnostic.rootAck === "matched" || diagnostic.rootAck === "mismatch");
+          }
+          known(check("parentModelMatch", b.model === parentModel) && Array.isArray(a), "unknown model request");
+          site = "parent-operation";
+          const run = active(key, sid, true);
+          known(run, "unbound parent backend");
           if (run === follow) {
             const start = a.findLastIndex(x => x.role === "assistant" || x.type === "function_call_output") + 1;
-            known(equal(authored(b, start), [question]), "unverified complete follow-up question");
+            known(equal(authored(b, start, undefined, count("followupBuilder")), [question]), "unverified complete follow-up question");
             early ||= !consumed; note("answer", { parent: tag(key), run: tag(run), prompt: hash(question), sha: hash(answer), early }); return answer;
           }
-          if (run === root && !spawned) { known(equal(authored(b, 0), [ask]), "unverified initial prompt"); spawned = true;
-            return issue(res, "sessions_spawn", spawn, { task, taskName: name, label: name, agentId: "main", model: childRef, context: "isolated", runtime: "subagent", completionTarget: "parent" }); }
-          const sp = pair(a, "sessions_spawn", spawn), c = sp && findSubagentSpawnReceipt(sp.output);
-          known(sp && c && getSubagentRunByRunId(c.runId)?.requesterSessionKey === key, "unbound spawn output");
-          if (run === root && !child) { known(authored(b, sp.index + 1).length === 0, "unexpected input after spawn");
-            child = c; receipt.resolve(c); return issue(res, "sessions_yield", yid, {}); }
-          capture(); const y = pair(a, "sessions_yield", yid);
+          if (run === root && !spawned) { site = "root-prompt-probe"; known(check("rootPromptMatch", equal(authored(b, 0, undefined, count("rootBuilder")), [ask])), "unverified initial prompt"); spawned = true;
+            site = "spawn-tool-issue";
+            const sent = issue(res, "sessions_spawn", spawn, { task, taskName: name, label: name, agentId: "main", model: childRef, context: "isolated", runtime: "subagent", completionTarget: "parent" }); record("spawnIssued", true); return sent; }
+          site = "spawn-receipt-parse";
+          const sp = pair(a, "sessions_spawn", spawn, (calls, outputs, ordered) => {
+            count("spawnCallMatches")(calls); count("spawnOutputMatches")(outputs);
+            if (ordered !== null) record("spawnPairOrdered", ordered);
+          }), c = sp && findSubagentSpawnReceipt(sp.output);
+          if (sp) record("spawnReceiptAccepted", !!c);
+          known(sp && c && check("spawnRegistryMatch", getSubagentRunByRunId(c.runId)?.requesterSessionKey === key), "unbound spawn output");
+          if (run === root && !child) { site = "spawn-continuation-probe"; known(check("spawnContinuationPromptMatch", authored(b, sp.index + 1, undefined, count("spawnBuilder")).length === 0), "unexpected input after spawn");
+            child = c; receipt.resolve(c); site = "yield-tool-issue"; const sent = issue(res, "sessions_yield", yid, {}); record("yieldIssued", true); return sent; }
+          site = "provider-observation"; capture(); const y = pair(a, "sessions_yield", yid);
           known(child && c.runId === child.runId && c.childSessionKey === child.childSessionKey && y && y.index > sp.index && wake?.runId === run && !offer, "unbound resume");
           offer = { run, current: () => {
-            const msgs = authored(b, y.index + 1, [c.childSessionKey, "subagent_settle"]);
+            const msgs = authored(b, y.index + 1, [c.childSessionKey, "subagent_settle"], count("resumeBuilder"));
             known(msgs.length === 1, "ambiguous current completion"); return msgs[0]!;
           } };
           note("wake", { parent: tag(key), sid: tag(sid), child: tag(c.childSessionKey), childRun: tag(c.runId),
             run: tag(run), delivery: tag(wake.runId), spawn: tag(spawn), yield: tag(yid), afterYieldOutput: true });
           return await withinTest(parentReply.promise, ctx.signal);
-        } catch (e) { if (!closing) problem ??= e instanceof Error ? e : new Inconclusive("provider observation"); return "NO_REPLY"; } },
+        } catch (e) { if (!closing && !problem) { problem = e instanceof Error ? e : new Inconclusive("provider observation"); stopped(e, site); } return "NO_REPLY"; } },
       });
       const stop = subscribeSubagentRunChanges("persistence", capture), rpc = (method: string, params: Row) => f.client.request<Row>(method, params);
       const history = async (final = false) => { const h = await rpc("chat.history", { sessionKey: key, inputRunIds: [follow], limit: 80,
@@ -181,9 +255,18 @@ it("consumes the yielded helper's current result before answering the admitted f
         known(id(s.key) && id(s.sessionId), "missing parent identity"); key = s.key; sid = s.sessionId;
         note("scope", { parent: tag(key), sid: tag(sid), root: tag(root), follow: tag(follow), spawn: tag(spawn), yield: tag(yid) });
         const send = (message: string, k: string) => rpc("chat.send", { sessionKey: key, message, idempotencyKey: k, deliver: false, ...(k === follow ? { queueMode: "followup" } : {}) });
-        expect((await send(ask, root)).runId).toBe(root);
+        record("rootSendStarted", true);
+        const ack = await send(ask, root).catch(e => { record("rootAck", "rpc-error"); stopped(e, "root-rpc-error"); throw e; });
+        record("rootAckStatus", ack?.status === "started" ? "started" : ack?.status == null ? "absent" : "other");
+        record("rootAck", ack?.runId === root ? "matched" : "mismatch");
+        if (ack?.runId !== root) record("firstStop", "root-ack-mismatch");
+        expect(ack.runId).toBe(root);
+        const yieldState = (v: string) => { if (!frozen) { diagnostic.yieldWait = v; flush(); } };
+        yieldState("waiting");
         await until(async () => { const r = (await rpc("sessions.list", {})).sessions.find((x: Row) => x.key === key);
-          return held && r?.hasActiveRun === false && equal(r.yieldWaitReasons, ["children"]) ? true : undefined; });
+          return held && r?.hasActiveRun === false && equal(r.yieldWaitReasons, ["children"]) ? true : undefined;
+        }, () => { yieldState("expired"); record("firstStop", "yield-wait-expired"); });
+        yieldState("matched");
         note("yielded", { root: tag(root), inactive: true, reason: "children" });
         expect((await send(question, follow)).runId).toBe(follow);
         const admission = await until(async () => {const h=await history();return pending(h)?h:undefined;});
@@ -273,8 +356,9 @@ it("consumes the yielded helper's current result before answering the admitted f
           expect(reader.userIndex).toBeLessThan(reader.rows[1]!.index);
         }
         if (problem) throw problem;
-      } finally { closing = true; receipt.resolve(null); childReply.resolve("NO_REPLY"); parentReply.resolve("NO_REPLY"); stop(); await f.close(); }
+      } catch (e) { stopped(e, diagnostic.yieldWait === "waiting" ? "yield-wait-error" : "trial-observation"); throw e;
+      } finally { record("beforeCleanup", true); frozen = true; closing = true; receipt.resolve(null); childReply.resolve("NO_REPLY"); parentReply.resolve("NO_REPLY"); stop(); await f.close(); }
     });
-  } catch (e) { expect(early, "early follow-up answer latched at provider").toBe(false); if (!(e instanceof Inconclusive)) throw e; ctx.skip(); }
+  } catch (e) { stopped(e, "setup-observation"); expect(early, "early follow-up answer latched at provider").toBe(false); if (!(e instanceof Inconclusive)) throw e; ctx.skip(); }
   expect(early, "early follow-up answer latched at provider").toBe(false);
 });
