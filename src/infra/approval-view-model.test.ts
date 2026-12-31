@@ -55,6 +55,11 @@ describe("buildPendingApprovalView", () => {
     expect
       .soft(view(LOGIN_APPROVAL_WARNING, undefined, "").actions.map((a) => a.decision))
       .toEqual(["deny"]);
+    for (const cwd of ["/work/report dev", "/work/report  dev", "/work/report dev "]) {
+      const pending = view(LOGIN_APPROVAL_WARNING, undefined, "node-1", cwd);
+      expect(pending).toMatchObject({ cwd });
+      expect(pending.metadata).toContainEqual({ label: "CWD", value: JSON.stringify(cwd) });
+    }
     const [once, always, deny] = view(LOGIN_APPROVAL_WARNING).actions;
     expect(once?.action).toHaveProperty("reviewedOperation", "dynamic-login");
     expect(always?.action).toHaveProperty("reviewedOperation", "dynamic-login");

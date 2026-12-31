@@ -223,6 +223,10 @@ export function hasLoginApprovalWarning(value: string | null | undefined): boole
   );
 }
 
+export function displayLoginDirectory(value: string): string {
+  return value.includes(" ") ? JSON.stringify(value) : value;
+}
+
 export function displayLoginWarning(text: string, offersAlways: boolean): string {
   return !offersAlways && hasLoginApprovalWarning(text)
     ? LOGIN_STARTUP_WARNING + text.slice(LOGIN_APPROVAL_WARNING.length)
@@ -282,12 +286,12 @@ export type ExecApprovalLookup = Pick<
   | "runId"
   | "cwd"
   | "loginOperation"
+  | "scope"
   | "warningText"
   | "commandPreview"
 > & {
   id?: string;
   commandText?: string;
-  scope?: string | null;
   expiresAtMs?: number;
   allowedDecisions?: unknown;
 };

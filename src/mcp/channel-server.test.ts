@@ -448,7 +448,12 @@ describe("openclaw channel mcp server", () => {
       commandText: "/bin/bash -lc 'echo   ok'",
       warningText: LOGIN_APPROVAL_WARNING,
       cwd: "/work",
-      scope: "This job",
+      scope: {
+        kind: "standing-grant",
+        command: "private-value",
+        automation: "Nightly",
+        expiresInDays: 7,
+      },
       allowedDecisions: ["allow-once", "deny"],
       expiresAtMs: Date.now() + 60000,
     };
@@ -475,7 +480,11 @@ describe("openclaw channel mcp server", () => {
         {
           id,
           kind: "exec",
-          request: { ...details, warningText: LOGIN_APPROVAL_WARNING.split("\n\n")[0] },
+          request: {
+            ...details,
+            warningText: LOGIN_APPROVAL_WARNING.split("\n\n")[0],
+            scope: "Job “Nightly” · Standing grant term: 7 days (revocable)",
+          },
         },
       ],
     });

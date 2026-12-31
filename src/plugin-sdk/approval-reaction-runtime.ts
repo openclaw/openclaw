@@ -12,6 +12,7 @@ import {
   type ExecApprovalPendingReplyParams,
   type ExecApprovalReplyDecision,
 } from "../infra/exec-approval-reply.js";
+import { displayLoginDirectory } from "../infra/exec-approvals-core.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { formatFencedCodeBlock, formatInlineCodeSpan } from "../shared/markdown-code.js";
 import type {
@@ -362,7 +363,7 @@ function buildApprovalReactionPromptText(params: {
     );
     const info: string[] = [];
     if (view.cwd) {
-      const cwd = sanitizeForPromptLiteral(view.cwd);
+      const cwd = sanitizeForPromptLiteral(reviewed ? displayLoginDirectory(view.cwd) : view.cwd);
       info.push(
         `**CWD:** ${reviewed ? formatInlineCodeSpan(cwd) : formatApprovalDisplayPath(cwd)}`,
       );

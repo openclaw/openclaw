@@ -41,6 +41,10 @@ public enum ExecLoginReview {
         return result
     }
 
+    public static func displayDirectory(_ value: String) -> String {
+        value.contains(" ") ? value.debugDescription : value
+    }
+
     public static func directory(_ value: String?) -> String? {
         guard let value, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !value.contains("…[truncated]"),

@@ -9,11 +9,7 @@ import {
   validateExecApprovalResolveParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveExecCommandHighlighting } from "../../config/exec-command-highlighting.js";
-import {
-  sanitizeApprovalScope,
-  summarizeApprovalScope,
-  type ApprovalScope,
-} from "../../infra/approval-scope.js";
+import { sanitizeApprovalScope, type ApprovalScope } from "../../infra/approval-scope.js";
 import { resolveCommandAnalysisSummaryForDisplay } from "../../infra/command-analysis/explain.js";
 import { lookupCronRunExecSource } from "../../infra/cron-run-exec-source.js";
 import {
@@ -133,9 +129,7 @@ export function createExecApprovalHandlers(
                 cwd: request.cwd,
                 sessionKey: request.sessionKey,
                 runId: request.runId,
-                scope: request.scope
-                  ? summarizeApprovalScope(request.scope, allowedDecisions.includes("allow-always"))
-                  : null,
+                scope: request.scope ?? null,
               }
             : {}),
           allowedDecisions,

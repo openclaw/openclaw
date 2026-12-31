@@ -203,6 +203,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonPrimitive
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
@@ -3333,7 +3334,8 @@ private fun execApprovalSource(approval: GatewayExecApprovalSummary): String {
       val agentId = displayId(it)
       nativeString("Agent \${agentId}", agentId)
     }
-  return listOfNotNull(target, agent, approval.cwd).joinToString(" · ")
+  val directory = approval.cwd?.let { if (approval.reviewsLogin() && ' ' in it) JsonPrimitive(it).toString() else it }
+  return listOfNotNull(target, agent, directory).joinToString(" · ")
 }
 
 internal fun execApprovalMetadata(

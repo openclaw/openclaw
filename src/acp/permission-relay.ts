@@ -4,7 +4,12 @@ import type {
   RequestPermissionResponse,
 } from "@agentclientprotocol/sdk";
 import { normalizeOptionalString as readNonEmptyString } from "@openclaw/normalization-core/string-coerce";
-import { displayLoginWarning, type ExecApprovalLookup } from "../infra/exec-approvals-core.js";
+import { summarizeApprovalScope } from "../infra/approval-scope.js";
+import {
+  displayLoginDirectory,
+  displayLoginWarning,
+  type ExecApprovalLookup,
+} from "../infra/exec-approvals-core.js";
 import { formatToolTitle } from "./event-mapper.js";
 
 export type GatewayExecApprovalDecision = "allow-once" | "allow-always" | "deny";
@@ -120,19 +125,16 @@ export function buildAcpPermissionRequest(params: {
     ...(host ? { host } : {}),
   };
   const options = buildAcpPermissionOptions(limited ? ["deny"] : params.details?.allowedDecisions);
+  const offersAlways = options.some((option) => option.optionId === "allow-always");
   const description = [
     limited && "Review the full request in OpenClaw to approve.",
-    review?.warningText &&
-      displayLoginWarning(
-        review.warningText,
-        options.some((option) => option.optionId === "allow-always"),
-      ),
+    review?.warningText && displayLoginWarning(review.warningText, offersAlways),
     command && `Command: ${command}`,
     host && `Host: ${host}`,
-    review?.cwd && `CWD: ${review.cwd}`,
+    review?.cwd && `CWD: ${displayLoginDirectory(review.cwd)}`,
     review?.agentId && `Agent: ${review.agentId}`,
     review?.nodeId && `Node: ${review.nodeId}`,
-    review?.scope && `Scope: ${review.scope}`,
+    review?.scope && `Scope: ${summarizeApprovalScope(review.scope, offersAlways)}`,
     review?.expiresAtMs && `Expires: ${new Date(review.expiresAtMs).toISOString()}`,
   ]
     .filter(Boolean)

@@ -24,6 +24,7 @@ import {
   supportsNativeExecApprovalClient,
 } from "./exec-approval-surface.js";
 import {
+  displayLoginDirectory,
   displayLoginWarning,
   hasLoginApprovalWarning,
   LOGIN_STARTUP_WARNING,
@@ -404,7 +405,7 @@ export function buildExecApprovalPendingReplyPayload(
   }
   if (params.cwd) {
     info.push(
-      `CWD: ${review ? formatInlineCodeSpan(params.cwd) : formatApprovalDisplayPath(params.cwd)}`,
+      `CWD: ${review ? formatInlineCodeSpan(displayLoginDirectory(params.cwd)) : formatApprovalDisplayPath(params.cwd)}`,
     );
   }
   if (params.scope) {

@@ -9,6 +9,7 @@ import {
 import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayClient } from "../gateway/client.js";
+import { summarizeApprovalScope } from "../infra/approval-scope.js";
 import type { ChannelApprovalKind } from "../infra/approval-types.js";
 import {
   canReviewLogin,
@@ -341,16 +342,15 @@ export class OpenClawChannelBridge {
       };
     }
     entry.review = { ...details };
+    const offersAlways =
+      Array.isArray(details.allowedDecisions) && details.allowedDecisions.includes("allow-always");
     return {
       ...approval,
       request: {
         ...details,
         command: details.commandText,
-        warningText: displayLoginWarning(
-          details.warningText ?? "",
-          Array.isArray(details.allowedDecisions) &&
-            details.allowedDecisions.includes("allow-always"),
-        ),
+        scope: details.scope ? summarizeApprovalScope(details.scope, offersAlways) : null,
+        warningText: displayLoginWarning(details.warningText ?? "", offersAlways),
         reviewedOperation: "dynamic-login",
       },
     };

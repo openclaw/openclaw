@@ -260,6 +260,7 @@ final class NodeAppModel {
                   detail.expiresAtMs == self.expiresAtMs,
                   detail.commandText.utf8.elementsEqual(self.commandText.utf8),
                   detail.warningText == self.warningText,
+                  detail.scope.map({ ExecApprovalScope($0, execCommand: detail.commandText) }) == self.scope,
                   detail.host == self.host, detail.nodeId == self.nodeId, detail.agentId == self.agentId,
                   let operation = detail.loginOperation, operation.utf8.count == 64,
                   operation.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
@@ -380,6 +381,7 @@ final class NodeAppModel {
     private struct LegacyExecApprovalGetResult: Decodable {
         let cwd: String?
         let loginOperation: String?
+        let scope: ApprovalScope?
         let id: String
         let commandText: String
         let commandPreview: String?
@@ -9365,7 +9367,8 @@ extension NodeAppModel {
             host: result.host,
             nodeId: result.nodeId,
             agentId: result.agentId,
-            expiresAtMs: result.expiresAtMs))
+            expiresAtMs: result.expiresAtMs,
+            scope: result.scope.map { ExecApprovalScope($0, execCommand: result.commandText) }))
     }
 
     private static func makeExecApprovalPrompt(_ input: ExecApprovalPrompt) -> ExecApprovalPrompt? {
@@ -9392,6 +9395,11 @@ extension NodeAppModel {
             \.descriptionText, \.pluginId, \.toolName, \.pluginSeverity,
         ] {
             prompt[keyPath: keyPath] = self.trimmedOrNil(prompt[keyPath: keyPath])
+        }
+        if prompt.requiresLoginReview, case let .standingGrant(automation, _, days) = prompt.scope,
+           self.trimmedOrNil(automation) == nil || !(1...3650).contains(days ?? 1)
+        {
+            return nil
         }
         if !prompt.requiresLoginReview {
             prompt.commandText = normalizedCommandText

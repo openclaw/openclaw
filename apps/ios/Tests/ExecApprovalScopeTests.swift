@@ -41,6 +41,15 @@ struct ExecApprovalScopeTests {
         """#
         #expect(pending.withLoginDirectory(from: Data(live.utf8)).loginCwd == prompt.loginCwd)
         #expect(ApprovalOrigin(prompt: prompt).rows.contains { $0.value == "/work/dev" })
+        for path in ["/work/report dev", "/work/report dev ", "/work/report  dev"] {
+            let detail = live.replacingOccurrences(of: "/work/dev", with: path)
+            let offer = pending.withLoginDirectory(from: Data(detail.utf8))
+            #expect(offer.loginCwd == path)
+            #expect(ApprovalOrigin(prompt: offer).rows.contains { $0.value == "\"\(path)\"" })
+        }
+        let grant = #""scope":{"kind":"standing-grant","automation":"Nightly","command":"echo ok","expiresInDays":7},"#
+        let scoped = live.replacingOccurrences(of: #""cwd":"#, with: grant + #""cwd":"#)
+        #expect(pending.withLoginDirectory(from: Data(scoped.utf8)).reviewDecisions == [.deny])
         #expect(prompt.reviewDecisions == [.deny, .allowAlways, .allowOnce])
         for key in ["scope-approval", "echo ok", "node-lab-east", "main", "/work/dev", "200"] {
             let stale = live.replacingOccurrences(of: key, with: "…[truncated]")

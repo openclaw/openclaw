@@ -225,9 +225,11 @@ internal const val LOGIN_REVIEW_WARNING =
     "$LOGIN_REVIEW_CHOICE lets this agent repeat the exact command on this host without asking again, even " +
     "if what runs at startup changes."
 
+private fun isLoginNotice(text: String?): Boolean =
+  text == LOGIN_REVIEW_WARNING || text?.startsWith("$LOGIN_REVIEW_WARNING\n") == true
+
 internal fun GatewayExecApprovalSummary.hasLoginNotice(): Boolean =
-  kind == GatewayApprovalKind.Exec &&
-    (warningText == LOGIN_REVIEW_WARNING || warningText?.startsWith("$LOGIN_REVIEW_WARNING\n") == true)
+  kind == GatewayApprovalKind.Exec && isLoginNotice(warningText)
 
 internal fun GatewayExecApprovalSummary.reviewsLogin(): Boolean =
   hasLoginNotice() &&
@@ -510,7 +512,7 @@ private fun parseExecApprovalCommand(
     commandText = verbatimText(commandText),
     commandPreview = commandPreview.value?.takeIf { it != commandText },
     warningText = warningText.value,
-    scope = presentation["scope"]?.let { parseGatewayApprovalScope(it, commandText) ?: return null },
+    scope = presentation["scope"]?.let { parseGatewayApprovalScope(it, commandText, isLoginNotice(warningText.value)) ?: return null },
     allowedDecisions = allowedDecisions,
     host = host.value,
     nodeId = nodeId.value,
@@ -523,11 +525,13 @@ private fun parseExecApprovalCommand(
 private fun parseGatewayApprovalScope(
   value: JsonElement,
   execCommand: String? = null,
+  login: Boolean = false,
 ): GatewayApprovalScope? {
   val scope = value as? JsonObject ?: return null
   return when (scope.strictString("kind")) {
     "standing-grant" -> {
       val automation = scope.strictNonEmptyString("automation") ?: return null
+      if (login && automation.isBlank()) return null
       val command = scope.strictNonEmptyString("command") ?: return null
       val days = scope["expiresInDays"]?.let { scope.strictNonNegativeLong("expiresInDays")?.takeIf { it in 1..3650 } ?: return null }
       GatewayApprovalScope(
@@ -540,9 +544,9 @@ private fun parseGatewayApprovalScope(
         command = execCommand ?: command,
         jobSummary =
           if (days == null) {
-            nativeText("Job “${automation}” · Standing grant term: until revoked", automation)
+            nativeText("Job “\${automation}” · Standing grant term: until revoked", automation)
           } else {
-            nativeText("Job “${automation}” · Standing grant term: ${days} days (revocable)", automation, days)
+            nativeText("Job “\${automation}” · Standing grant term: \${days} days (revocable)", automation, days)
           },
       )
     }

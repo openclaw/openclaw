@@ -176,6 +176,16 @@ describe("discordApprovalNativeRuntime", () => {
     expect(ordinary).toContain(cwd);
   });
 
+  it("drops approval controls when the escaped directory overflows the message", async () => {
+    const cwd = ("/" + "_".repeat(200)).repeat(11);
+    const payload = await buildExecApprovalPayloadText("echo ok", {}, undefined, true, cwd);
+    expect(payload).toContain("Review the full request");
+    expect(payload).toContain("action=deny");
+    expect(payload).not.toContain("action=allow-once");
+    expect(payload).not.toContain("loginNonce");
+    expect(payload.length).toBeLessThan(4000);
+  });
+
   it.each([false, true])(
     "bounds long exec warnings and keeps only usable actions (login %s)",
     async (login) => {

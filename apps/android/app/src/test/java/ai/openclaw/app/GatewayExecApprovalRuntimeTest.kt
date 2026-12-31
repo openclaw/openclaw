@@ -4,6 +4,7 @@ import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayErrorDetails
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.gateway.GatewaySession
+import ai.openclaw.app.i18n.resolveNativeText
 import ai.openclaw.app.i18n.verbatimText
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -385,9 +386,11 @@ class GatewayExecApprovalRuntimeTest {
       val gateway = createGateway(legacyMethods)
       val runtime = gateway.runtime
       val warning = JsonPrimitive(LOGIN_REVIEW_WARNING)
+      val automation = "Nightly \$DATE"
+      val scope = """{"kind":"standing-grant","automation":"$automation","command":"echo ok","expiresInDays":7}"""
       val details = legacyGet().replace(
         "\"id\":\"approval-1\",",
-        """"id":"approval-1","warningText":$warning,"loginOperation":"${"a".repeat(64)}","cwd":"/work/dev",""",
+        """"id":"approval-1","warningText":$warning,"loginOperation":"${"a".repeat(64)}","cwd":"/work/report dev ","scope":$scope,""",
       )
       gateway.respond = { request ->
         when (request.method) {
@@ -400,8 +403,13 @@ class GatewayExecApprovalRuntimeTest {
       runtime.refreshExecApprovals()
       waitUntil { runtime.execApprovalInbox.value.approvals.isNotEmpty() }
       val offer = runtime.execApprovalInbox.value.approvals.single()
-      assertEquals("/work/dev", offer.cwd)
-      assertTrue(ai.openclaw.app.ui.execApprovalMetadata(offer).contains("/work/dev"))
+      assertEquals("/work/report dev ", offer.cwd)
+      assertTrue(ai.openclaw.app.ui.execApprovalMetadata(offer).contains("\"/work/report dev \""))
+      assertEquals("Job “$automation” · Standing grant term: 7 days (revocable)", offer.scope?.jobSummary?.resolveNativeText())
+      assertEquals("Always allow runs this exact command for \"$automation\" without asking, for 7 days (revocable)", offer.scope?.summary?.resolveNativeText())
+      assertNull(parseLegacyGatewayExecApprovalGetPayload(details.replace(automation, " "), Json, offer.id, 100))
+      val unlimited = parseLegacyGatewayExecApprovalGetPayload(details.replace(",\"expiresInDays\":7", ""), Json, offer.id, 100)
+      assertEquals("Job “$automation” · Standing grant term: until revoked", unlimited?.summary?.scope?.jobSummary?.resolveNativeText())
       runtime.resolveExecApproval(offer.id, "allow-once", offer)
       waitUntil { runtime.execApprovalInbox.value.approvals.isEmpty() }
       assertEquals(listOf("exec.approval.list", "exec.approval.get", "exec.approval.resolve"), approvalRequests(gateway).map { it.method })

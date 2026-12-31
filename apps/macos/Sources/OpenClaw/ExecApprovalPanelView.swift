@@ -113,7 +113,7 @@ struct ExecApprovalPanelView: View {
         guard let login = self.request.loginDetails else {
             return ExecApprovalsPromptPresenter.sanitizedContextValue(self.request.cwd)
         }
-        return login.directory.map { $0.contains(" ") ? $0.debugDescription : $0 }
+        return login.directory.map(ExecLoginReview.displayDirectory)
     }
 
     private var context: some View {

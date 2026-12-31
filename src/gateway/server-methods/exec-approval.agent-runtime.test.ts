@@ -254,6 +254,12 @@ describe("exec approval signed agent runtime", () => {
           command: "/bin/sh -lc 'echo ok'",
           cwd,
           loginOperation: "a".repeat(64),
+          scope: {
+            kind: "standing-grant",
+            automation: "Nightly",
+            command: "echo ok",
+            expiresInDays: 7,
+          },
           warningText: extra,
           timeoutMs: 60_000,
         });
@@ -303,6 +309,11 @@ describe("exec approval signed agent runtime", () => {
           1: {
             id: record.id,
             loginOperation: record.request.loginOperation,
+            scope: expect.objectContaining({
+              kind: "standing-grant",
+              automation: "Nightly",
+              expiresInDays: 7,
+            }),
             commandText: record.request.command,
             cwd: cwd ?? null,
             warningText: record.request.warningText,

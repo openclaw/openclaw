@@ -16,7 +16,7 @@ import type {
 } from "./approval-view-model.types.js";
 import { resolveExecApprovalCommandDisplay } from "./exec-approval-command-display.js";
 import { buildTypedApprovalActionDescriptors } from "./exec-approval-reply.js";
-import { resolveLoginReview } from "./exec-approvals-core.js";
+import { displayLoginDirectory, resolveLoginReview } from "./exec-approvals-core.js";
 import {
   resolveExecApprovalRequestAllowedDecisions,
   type ExecApprovalRequest,
@@ -34,9 +34,13 @@ function buildMetadata(
 }
 
 function buildExecMetadata(request: ExecApprovalRequest): ApprovalMetadataView[] {
+  const { cwd, loginOperation, systemRunPlan } = request.request;
   const metadata = buildMetadata([
     ["Agent", request.request.agentId],
-    ["CWD", request.request.cwd],
+    [
+      "CWD",
+      cwd && (loginOperation ?? systemRunPlan?.loginOperation) ? displayLoginDirectory(cwd) : cwd,
+    ],
     ["Host", request.request.host],
     ["Node", request.request.host === "node" ? request.request.nodeId : null],
   ]);

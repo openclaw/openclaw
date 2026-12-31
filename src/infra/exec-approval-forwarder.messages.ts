@@ -22,7 +22,11 @@ import { summarizeApprovalScope } from "./approval-scope.js";
 import { resolveExecApprovalCommandDisplay } from "./exec-approval-command-display.js";
 import { formatExecApprovalExpiresIn } from "./exec-approval-reply.js";
 import { sanitizeExecApprovalWarningText } from "./exec-approval-text-sanitize.js";
-import { displayLoginWarning, resolveLoginReview } from "./exec-approvals-core.js";
+import {
+  displayLoginDirectory,
+  displayLoginWarning,
+  resolveLoginReview,
+} from "./exec-approvals-core.js";
 import {
   resolveExecApprovalRequestAllowedDecisions,
   type ExecApprovalRequest,
@@ -87,7 +91,9 @@ function buildForwardedExecApprovalRequest(request: ExecApprovalRequest, nowMs: 
   ) => {
     const value = request.request[field];
     if (value) {
-      lines.push(`${label}: ${reviewed && field === "cwd" ? formatInlineCodeSpan(value) : value}`);
+      lines.push(
+        `${label}: ${reviewed && field === "cwd" ? formatInlineCodeSpan(displayLoginDirectory(value)) : value}`,
+      );
     }
   };
   appendField("cwd", "CWD");

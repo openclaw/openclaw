@@ -159,7 +159,13 @@ it.each([
         warningText:
           choice === "incomplete" ? "partial" : LOGIN_APPROVAL_WARNING + "\nExtra warning",
         loginOperation: "a".repeat(64),
-        cwd: "/work",
+        cwd: "/work/report dev ",
+        scope: {
+          kind: "standing-grant",
+          automation: "Nightly",
+          command: "echo ok",
+          expiresInDays: 7,
+        },
         expiresAtMs: Date.now() + 60_000,
         allowedDecisions: decisions,
       }),
@@ -172,7 +178,9 @@ it.each([
       const notice = choice === "repeat" ? LOGIN_APPROVAL_WARNING : LOGIN_STARTUP_WARNING;
       expect(request.toolCall.content[0].content.text).toContain(notice + "\nExtra warning");
       expect(request.toolCall.content[0].content.text).toContain('/bin/sh -lc "echo  ok"');
-      expect(request.toolCall.content[0].content.text).toContain("/work");
+      expect(request.toolCall.content[0].content.text).toContain('CWD: "/work/report dev "');
+      expect(request.toolCall.content[0].content.text).toContain("Nightly");
+      expect(request.toolCall.content[0].content.text).toContain("7 days (revocable)");
       expect(h.resolutions()[0]?.[1]).toEqual({
         id: "approval-1",
         decision: "allow-once",

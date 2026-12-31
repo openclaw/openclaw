@@ -310,18 +310,34 @@ export const discordApprovalNativeRuntime = createChannelApprovalNativeRuntimeAd
         view.approvalKind === "exec" &&
         view.actions.some(({ action }) => action?.type === "approval" && action.reviewedOperation);
       const incomplete = login && (shortened || (view.warningText?.length ?? 0) > 1000);
-      const loginNonce = login && !incomplete ? discordLoginControls.createToken() : undefined;
-      const container = createApprovalContainer(
-        incomplete
-          ? {
-              ...view,
-              description: "Review the full request in OpenClaw to approve.",
-              actions: view.actions.filter((a) => a.decision === "deny"),
-            }
-          : view,
-        shortened || incomplete ? resolveExecApprovalReviewUrl(cfg, view.approvalId) : undefined,
+      let loginNonce = login && !incomplete ? discordLoginControls.createToken() : undefined;
+      let container = createApprovalContainer(
+        view,
+        shortened ? resolveExecApprovalReviewUrl(cfg, view.approvalId) : undefined,
         loginNonce,
       );
+      if (
+        view.approvalKind === "exec" &&
+        (incomplete ||
+          ((login || loginApprovalDisplay(view)) &&
+            container.components.reduce(
+              (size, part) =>
+                size + (part.type === ComponentType.TextDisplay ? part.content.length : 0),
+              0,
+            ) > 4000))
+      ) {
+        loginNonce = undefined;
+        container = createApprovalContainer(
+          {
+            ...view,
+            description: "Review the full request in OpenClaw to approve.",
+            commandPreview: null,
+            metadata: [],
+            actions: view.actions.filter((a) => a.decision === "deny"),
+          },
+          resolveExecApprovalReviewUrl(cfg, view.approvalId),
+        );
+      }
       return {
         ...(loginNonce ? { loginNonce } : {}),
         body: stripUndefinedFields(serializePayload(buildExecApprovalPayload(container))),

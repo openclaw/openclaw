@@ -102,7 +102,7 @@ struct StatusApprovalCard: View {
 
             if let details = self.request.loginDetails {
                 if let directory = details.directory {
-                    Text(verbatim: directory)
+                    Text(verbatim: ExecLoginReview.displayDirectory(directory))
                         .font(.caption.monospaced())
                         .fixedSize(horizontal: false, vertical: true)
                 }

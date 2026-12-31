@@ -36,6 +36,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { loginApprovalDisplay } from "../infra/exec-approval-reply.js";
 import { escapeApprovalReviewJson } from "../infra/exec-approval-text-sanitize.js";
 import {
+  displayLoginDirectory,
   hasLoginApprovalWarning,
   LOGIN_APPROVAL_WARNING,
   LOGIN_STARTUP_WARNING,
@@ -406,7 +407,9 @@ function readPendingApprovalEntry(value: unknown, kind: ApprovalKind) {
     ...(login?.approvalKind === "exec"
       ? {
           warningText: display?.warningText ?? warningText,
-          metadata: display?.metadata ?? login.metadata,
+          metadata: (display?.metadata ?? login.metadata).map((field) =>
+            field.label === "CWD" && login.cwd ? { label: field.label, value: login.cwd } : field,
+          ),
           reviewedLogin,
         }
       : {}),
@@ -822,7 +825,7 @@ export function registerExecApprovalsCli(program: Command) {
           );
           if (entry.metadata) {
             for (const { label, value } of entry.metadata) {
-              const text = label === "CWD" && value.includes(" ") ? JSON.stringify(value) : value;
+              const text = label === "CWD" ? displayLoginDirectory(value) : value;
               defaultRuntime.log(`${label}: ${escapeApprovalTextForTerminal(text)}`);
             }
             const recovery = "Review the full request in OpenClaw to approve.";
@@ -1444,7 +1447,7 @@ export function registerExecApprovalsCli(program: Command) {
             );
           }
           const summary = [
-            `Allow ${example.split(" ")[0]} on ${nodeId} for agent ${agentKey} in ${prepared.plan.cwd} ${days ? "for " + days + " days" : "until revoked"}.`,
+            `Allow ${example.split(" ")[0]} on ${nodeId} for agent ${agentKey} in ${displayLoginDirectory(prepared.plan.cwd)} ${days ? "for " + days + " days" : "until revoked"}.`,
             `Rule ${pattern} accepts ${entry.argPattern ? "arguments matching " + JSON.stringify(entry.argPattern) : "any arguments"}. Use the same executable spelling and single spaces. Words may contain letters A-Z and a-z, digits and _./@%:,+=- only. Quotes, expansions and command chains need separate review.`,
             `The same login shell can run qualifying commands without asking, including unattended. Explicit overrides must match this setup (${Object.keys(env).join(", ") || "none"}).`,
             "Startup files and helpers the agent can edit may change the directory, environment, code and arguments, including what runs instead.",
