@@ -89,13 +89,18 @@ it.each([false, true])("retains classification and deduplicates commands: %s", a
   }
 });
 
-it.each([false, true])(
-  "records a late-delivered /stop before the next turn's row (active run: %s)",
-  async (active) => {
+it.each([
+  { active: false, scope: "per-sender" },
+  { active: true, scope: "per-sender" },
+  { active: true, scope: "global" },
+] as const)(
+  "records a late-delivered /stop before the next turn's row: %j",
+  async ({ active, scope }) => {
     const state = await createOpenClawTestState({ label: "stop-transcript", applyEnv: false });
     onTestFinished(() => state.cleanup());
     const storePath = state.path("sessions.json");
-    const sessionKey = "agent:main:telegram:direct:1001";
+    const routedKey = scope === "global" ? "agent:main:main" : "agent:main:telegram:direct:1001";
+    const sessionKey = scope === "global" ? "global" : routedKey;
     const target = { agentId: "main", storePath, sessionKey, sessionId: "stop-session" };
     await upsertSessionEntry({ ...target, entry: { sessionId: target.sessionId, updatedAt: 1 } });
     const persisted = createDeferred();
@@ -151,7 +156,7 @@ it.each([false, true])(
       dispatcher,
       run: () =>
         dispatchReplyFromConfig({
-          cfg: { session: { store: storePath } },
+          cfg: { session: { scope, store: storePath } },
           dispatcher,
           ctx: {
             Body: "/stop",
@@ -162,8 +167,8 @@ it.each([false, true])(
             ChatType: "direct",
             From: "telegram:1001",
             To: "telegram:2002",
-            SessionKey: sessionKey,
-            MessageSid: `stop-${String(active)}`,
+            SessionKey: routedKey,
+            MessageSid: `stop-${scope}-${String(active)}`,
           },
         }),
     });

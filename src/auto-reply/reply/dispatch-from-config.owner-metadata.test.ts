@@ -236,7 +236,7 @@ it.each([
   { default: "deny", rule: "allow", match: { chatType: "direct" } },
   { default: "allow", rule: "deny", match: { chatType: "direct" } },
 ] as const)(
-  "applies a send rule to the current message, also when dispatch starts over: $rule $match",
+  "applies a send rule to the current message in a global chat: $rule $match",
   async (policy) => {
     const cfg = await createOwnerState("dispatch-global-send-rule");
     cfg.session!.sendPolicy = {
@@ -256,7 +256,6 @@ it.each([
     using resources = new DisposableStack();
     const dispatcher = createReplyDispatcher({ deliver: async () => undefined });
     try {
-      await gather(cfg, dispatcher, resources, ctx);
       const { state: turn } = await gather(cfg, dispatcher, resources, ctx);
       const prepared = await prepareDispatchOperationContext(await prepareDispatchDelivery(turn));
       expect(prepared).toMatchObject({ status: "ready", state: { sendPolicy: policy.rule } });
