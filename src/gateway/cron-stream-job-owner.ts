@@ -37,7 +37,7 @@ import {
   observeCronStreamRun,
   stopCronStreamRun,
 } from "./cron-stream-stop.js";
-import { isOwnerAccessMissing, readOperatorRefusalCause } from "./operator-refusal.js";
+import { isOwnerAccessMissing, noRefusal, readOperatorRefusalCause } from "./operator-refusal.js";
 
 const STABLE_RUN_MS = 60_000;
 const MAX_CONSECUTIVE_FAILURES = 5;
@@ -366,7 +366,7 @@ export class CronStreamJobOwner {
     };
     const { lastError } = this.params.getJob?.(this.id)?.state ?? {};
     const ownsPersistedJob = await this.persistState({
-      ...(readOperatorRefusalCause(lastError) && { lastError: undefined }),
+      ...(readOperatorRefusalCause(lastError) && noRefusal),
       streamStatus: this.consecutiveFailures > 0 ? "restarting" : "starting",
       streamError: undefined,
       streamConsecutiveFailures: this.consecutiveFailures,

@@ -34,7 +34,7 @@ These flags work with both `openclaw automations add` and `openclaw automations 
 
 **Staggering:** Recurring top-of-hour expressions (minute `0` with a wildcard hour field) are staggered by up to 5 minutes. For cron schedules, use `--exact` (**Exact timing** in the Control UI) for precise timing, or `--stagger 30s` for an explicit window.
 
-**On-exit:** The job runs once, then disables itself; re-enable it to watch again. If you lose permission to run host commands, the watch records an error; recreate it from an authorized account. If the Gateway cannot confirm that the watched processes stopped, it refuses to watch again: stop any remaining processes, then restart the Gateway.
+**On-exit:** The job runs once, then disables itself; re-enable it to watch again. If your access ends before the command starts, the watch waits and starts by itself when you have access again. If the Gateway cannot confirm that the watched processes stopped, it refuses to watch again: stop any remaining processes, then restart the Gateway.
 
 **Control UI hours:** **Hourly → Between hours** includes the last hour: 08:00–22:00 runs at 22:00. **Run now** works outside that range unless you enable **Only run during set hours**, which can use its own time zone.
 

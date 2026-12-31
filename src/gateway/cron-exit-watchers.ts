@@ -14,7 +14,7 @@ import type { ManagedRun, ProcessSupervisor } from "../process/supervisor/index.
 import { createDeferredCore } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { resolveExitWatchShell } from "./cron-exit-watch-shell.js";
-import { isOwnerAccessMissing, readOperatorRefusalCause } from "./operator-refusal.js";
+import { isOwnerAccessMissing, noRefusal, readOperatorRefusalCause } from "./operator-refusal.js";
 
 const ON_EXIT_WATCH_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 const ON_EXIT_WATCH_RETRY_BACKOFF_MS = [1_000, 5_000, 30_000, 5 * 60_000] as const;
@@ -320,7 +320,7 @@ export function createCronExitWatchers(
               }
               armed.resolve();
               if (readOperatorRefusalCause(slot.job.state.lastError)) {
-                await persistWatcherState({ lastError: undefined });
+                await persistWatcherState(noRefusal);
               }
               return await run.wait();
             } finally {

@@ -25,6 +25,15 @@ export async function prepareCronStreamSourceAuthority(params: {
 }): Promise<{ isCurrent: () => boolean; release: () => void } | undefined> {
   const { job } = params;
   if (job.streamSandbox) {
+    const context = params.resolveGatewayContext?.();
+    const { assertCurrent } = params;
+    await admitCronHostRun({ job, context, assertCurrent, sandboxed: true, watcher: true }).catch(
+      (error: unknown) => {
+        if (isOwnerAccessMissing(error)) {
+          throw error;
+        }
+      },
+    );
     return { isCurrent: () => true, release: () => {} };
   }
   await assertCronOccurrenceHumanOwner(job);
