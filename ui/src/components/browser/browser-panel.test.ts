@@ -863,6 +863,50 @@ describe("Browser panel", () => {
       expect(input.value).toBe("");
     });
 
+    it("sends every delete from Android keyboards that skip an empty field", async () => {
+      vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Android");
+      const { input, actions } = await mountForm();
+      const pressDelete = async (characters = 1) => {
+        const caret = input.selectionStart;
+        for (let left = Math.min(characters, caret); left > 0; left -= 1) {
+          sendInput(input, "beforeinput", "deleteContentBackward");
+          input.setRangeText("", input.selectionStart - 1, input.selectionStart, "end");
+          sendInput(input, "input", "deleteContentBackward");
+          await flush();
+        }
+        // Keyboards only hear about a caret that moved, and split the next word if theirs is off.
+        expect(input.selectionStart).not.toBe(caret);
+      };
+      await pressDelete();
+      sendInput(input, "beforeinput", "insertText", "hi", { cancelable: false });
+      input.setRangeText("hi", input.selectionStart, input.selectionEnd, "end");
+      sendInput(input, "input", "insertText");
+      await flush();
+      await pressDelete();
+      // Held down, some keyboards delete two characters at a time.
+      await pressDelete(2);
+      await pressDelete(2);
+      expect(actions()).toMatchObject([
+        { kind: "press", key: "Backspace" },
+        { kind: "insertText", text: "hi" },
+        ...Array.from({ length: 5 }, () => ({ kind: "press", key: "Backspace" })),
+      ]);
+    });
+
+    it("keeps the word an Android keyboard is composing when the panel updates", async () => {
+      vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Android");
+      const { panel, input, actions } = await mountForm();
+      input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      input.setRangeText("hel", input.selectionStart, input.selectionEnd, "end");
+      const composing = input.value;
+      panel.mobilePresentation = true;
+      await flush();
+      expect(input.value).toBe(composing);
+      input.dispatchEvent(new CompositionEvent("compositionend", { data: "help", bubbles: true }));
+      await flush();
+      expect(actions()).toMatchObject([{ kind: "insertText", text: "help" }]);
+    });
+
     it("does not append a local autocorrection to text already sent remotely", async () => {
       const { panel, request, input } = await mountForm();
       sendInput(input, "beforeinput", "insertText", "teh");

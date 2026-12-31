@@ -276,7 +276,10 @@ function ViewportContent(props: ControllerProps & BrowserEmptyProps & { emptyErr
           />
           {props.controller.mode === "interact" ? (
             <textarea
-              ref={(element) => (props.controller.input.elements.input = element)}
+              ref={(element) => {
+                props.controller.input.elements.input = element;
+                element.value = props.controller.input.emptyInputValue;
+              }}
               class="bp-overlay bp-input"
               aria-label={t("browser.inputLabel")}
               autocomplete="off"

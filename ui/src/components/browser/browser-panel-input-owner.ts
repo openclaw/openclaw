@@ -1,5 +1,6 @@
 import { t } from "../../i18n/index.ts";
 import { registerBrowserEnglish } from "../../i18n/locales/en-browser.ts";
+import { isAndroidBrowserPlatform } from "../../lib/browser-platform.ts";
 import type { AnnotationStroke } from "./browser-annotation.ts";
 import type {
   BrowserInspectedNode,
@@ -36,6 +37,7 @@ const INSPECT_THROTTLE_MS = 120;
 const STREAM_WHEEL_INTERVAL_MS = 50;
 const SNAPSHOT_WHEEL_INTERVAL_MS = 150;
 const MAX_INPUT_BURST = 100;
+const ZERO_WIDTH_SPACE = "\u200b";
 
 type QueuedInput = { input: BrowserOperatorInput; targetId: string };
 
@@ -82,6 +84,9 @@ type BrowserPanelDrawingGesture = {
 };
 
 export class BrowserPanelInputOwner {
+  // Some Android keyboards send no Delete from an empty field. Keep enough to delete that a
+  // refill is rare: one that hides the caret's move makes keyboards split the next word.
+  readonly emptyInputValue = isAndroidBrowserPlatform() ? ZERO_WIDTH_SPACE.repeat(100) : "";
   elements: {
     stage?: HTMLElement;
     viewport?: HTMLElement;
@@ -121,7 +126,7 @@ export class BrowserPanelInputOwner {
     this.touchScroll = null;
     const input = this.elements.input;
     if (input) {
-      input.value = "";
+      input.value = this.emptyInputValue;
       input.blur();
     }
     this.clickSequence += 1;
@@ -315,7 +320,7 @@ export class BrowserPanelInputOwner {
       this.queueInput({ kind: "insertText", text: event.data });
     }
     if (event.currentTarget instanceof HTMLTextAreaElement) {
-      event.currentTarget.value = "";
+      event.currentTarget.value = this.emptyInputValue;
     }
   }
 
@@ -323,13 +328,15 @@ export class BrowserPanelInputOwner {
     if (event.isComposing || this.compositionCurrent) {
       return;
     }
-    if (event.type === "beforeinput" && !event.cancelable) {
+    const input = event.currentTarget;
+    const value = input instanceof HTMLTextAreaElement ? input.value : "";
+    const deleting = Boolean(value) && event.inputType.startsWith("delete");
+    if (event.type === "beforeinput" && (!event.cancelable || deleting)) {
       return;
     }
     event.preventDefault();
     event.stopPropagation();
-    const input = event.currentTarget;
-    const text = event.data ?? (input instanceof HTMLTextAreaElement ? input.value : "");
+    const text = event.data ?? value.replaceAll(ZERO_WIDTH_SPACE, "");
     if (event.inputType === "insertReplacementText") {
       this.host.setState("noticeText", t("browser.manualTextCorrection"));
     } else if (["insertText", "insertFromPaste"].includes(event.inputType) && text) {
@@ -347,8 +354,8 @@ export class BrowserPanelInputOwner {
         this.queueInput({ kind: "press", key });
       }
     }
-    if (input instanceof HTMLTextAreaElement) {
-      input.value = "";
+    if (input instanceof HTMLTextAreaElement && !deleting) {
+      input.value = this.emptyInputValue;
     }
   }
 
