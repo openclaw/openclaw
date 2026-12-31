@@ -6,17 +6,16 @@ import {
   createMigrationManualItem,
   hasMigrationConfigPatchConflict,
 } from "openclaw/plugin-sdk/migration";
-import { resolvePlannedMigrationTargets } from "openclaw/plugin-sdk/migration-runtime";
+import {
+  canonicalizeConfiguredMcpServer,
+  resolvePlannedMigrationTargets,
+} from "openclaw/plugin-sdk/migration-runtime";
 import type {
   MigrationItem,
   MigrationPlan,
   MigrationProviderContext,
 } from "openclaw/plugin-sdk/plugin-entry";
-import {
-  asNonArrayRecord,
-  isRecord,
-  normalizeLowercaseStringOrEmpty,
-} from "openclaw/plugin-sdk/string-coerce-runtime";
+import { asNonArrayRecord, isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { readJsonObject, sanitizeName } from "./helpers.js";
 import { buildMemoryItems } from "./memory.js";
 import { buildSkillItems } from "./skills.js";
@@ -28,24 +27,22 @@ type McpDefinition = {
   sourceId: string;
   sourceLabel: string;
   sourcePath: string;
-  settings: McpServer;
+  value: McpServer;
+  unsupported: McpServer;
 };
 
-function normalizeMcpAliases(server: McpServer): McpServer {
-  const next = { ...server };
-  if (typeof next.workingDirectory === "string") {
-    next.cwd ??= next.workingDirectory;
-    delete next.workingDirectory;
-  }
-  const type = normalizeLowercaseStringOrEmpty(next.type);
-  if (type === "http" || type === "sse" || type === "streamable-http") {
-    next.transport ??= type === "http" ? "streamable-http" : type;
-    delete next.type;
-  } else if (type === "stdio") {
-    delete next.type;
-  }
-  return next;
-}
+const mcpFields = new Set([
+  "command",
+  "args",
+  "env",
+  "cwd",
+  "workingDirectory",
+  "url",
+  "type",
+  "transport",
+  "headers",
+  "connectionTimeoutMs",
+]);
 
 function withMcpDefaults(server: McpServer): McpServer {
   if (typeof server.command === "string" && server.url === undefined) {
@@ -54,28 +51,12 @@ function withMcpDefaults(server: McpServer): McpServer {
   return typeof server.url === "string" ? { headers: {}, ...server } : server;
 }
 
-function mapMcpServer(server: McpServer): McpServer {
-  const next: McpServer = {};
-  for (const key of [
-    "command",
-    "args",
-    "env",
-    "cwd",
-    "url",
-    "type",
-    "transport",
-    "headers",
-    "connectionTimeoutMs",
-  ]) {
-    if (server[key] !== undefined) {
-      next[key] = server[key];
-    }
-  }
-  return next;
+function comparableMcpSettings({ value, unsupported }: McpDefinition) {
+  return { settings: withMcpDefaults(value), unsupported };
 }
 
 async function collectMcpSources(source: ClaudeSource) {
-  const sources = new Map<string, [McpDefinition, ...McpDefinition[]]>();
+  const sources = new Map<string, McpDefinition[]>();
   const add = (
     sourceId: string,
     sourceLabel: string,
@@ -89,7 +70,16 @@ async function collectMcpSources(source: ClaudeSource) {
       if (!name.trim() || !isRecord(settings)) {
         continue;
       }
-      const entry = { sourceId, sourceLabel, sourcePath, settings: normalizeMcpAliases(settings) };
+      const fields = Object.entries(settings);
+      const entry = {
+        sourceId,
+        sourceLabel,
+        sourcePath,
+        value: canonicalizeConfiguredMcpServer(
+          Object.fromEntries(fields.filter(([key]) => mcpFields.has(key))),
+        ),
+        unsupported: Object.fromEntries(fields.filter(([key]) => !mcpFields.has(key))),
+      };
       const group = sources.get(name);
       if (group) {
         group.push(entry);
@@ -176,39 +166,42 @@ export async function buildClaudePlan(ctx: MigrationProviderContext): Promise<Mi
     })),
   );
   if (!memoryOnly) {
-    for (const [name, [first, ...others]] of await collectMcpSources(source)) {
-      for (const other of others) {
-        additionalSources.add(other.sourcePath);
+    for (const [name, definitions] of await collectMcpSources(source)) {
+      const [first, ...others] = definitions.filter(({ value }) => Object.keys(value).length > 0);
+      for (const entry of definitions) {
+        if (entry !== first) {
+          additionalSources.add(entry.sourcePath);
+        }
       }
-      const settings = withMcpDefaults(first.settings);
-      if (others.some((other) => !isDeepStrictEqual(withMcpDefaults(other.settings), settings))) {
-        items.push(
-          createMigrationManualItem({
-            id: `manual:mcp-server:${sanitizeName(name)}`,
-            source: first.sourcePath,
-            message: `Claude MCP server "${name}" was not imported because its settings differ between ${[first, ...others].map(({ sourceLabel }) => sourceLabel).join(" and ")}.`,
-            recommendation: `The settings for "${name}" differ. Add the one you want with openclaw mcp set.`,
-          }),
-        );
-        continue;
-      }
-      const value = mapMcpServer(first.settings);
-      const omitted = Object.keys(first.settings).filter((key) => !Object.hasOwn(value, key));
-      if (omitted.length) {
+      const omitted = new Set(definitions.flatMap(({ unsupported }) => Object.keys(unsupported)));
+      if (omitted.size) {
         const labels = ["timeout", "alwaysLoad", "oauth", "headersHelper"].filter((key) =>
-          omitted.includes(key),
+          omitted.has(key),
         );
-        if (labels.length < omitted.length) {
+        if (labels.length < omitted.size) {
           labels.push("other unsupported fields");
         }
         sourceWarnings.push(
           `Review "${name}" in Claude. OpenClaw skips ${labels.join(", ")} for this MCP server.`,
         );
       }
-      if (Object.keys(value).length === 0) {
+      if (!first) {
         continue;
       }
-      const patch = { [name]: value };
+      const settings = comparableMcpSettings(first);
+      if (others.some((other) => !isDeepStrictEqual(comparableMcpSettings(other), settings))) {
+        const recovery = "Add the one you want with openclaw mcp set.";
+        items.push(
+          createMigrationManualItem({
+            id: `manual:mcp-server:${sanitizeName(name)}`,
+            source: first.sourcePath,
+            message: `Claude MCP server "${name}" was not imported because its settings differ between ${[first, ...others].map(({ sourceLabel }) => sourceLabel).join(" and ")}. ${recovery}`,
+            recommendation: `The settings for "${name}" differ. ${recovery}`,
+          }),
+        );
+        continue;
+      }
+      const patch = { [name]: first.value };
       const path = ["mcp", "servers"];
       items.push(
         createMigrationConfigPatchItem({

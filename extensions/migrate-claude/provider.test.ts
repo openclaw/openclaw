@@ -504,7 +504,8 @@ async function sharedMcp(codeServer: object, desktopServer: object) {
   return { context: configContext(source), desktop };
 }
 
-const stdio = { type: "stdio", command: "npx", args: [], env: {} };
+const commandServer = { command: "npx" };
+const stdio = { type: "stdio", ...commandServer, args: [], env: {} };
 const ordered = { command: "npx", args: ["a", "b"], env: { A: "1", B: "2" } };
 const remote = { url: "https://example.com/mcp", type: "HTTP" };
 it.each([
@@ -531,6 +532,32 @@ it.each([
     codeServer: remote,
     desktopServer: { url: remote.url, transport: "streamable-http", headers: {} },
     expected: { url: remote.url, transport: "streamable-http" },
+  },
+  {
+    settings: "empty Code",
+    codeServer: {},
+    desktopServer: commandServer,
+    expected: commandServer,
+    fromDesktop: true,
+  },
+  {
+    settings: "empty Desktop",
+    codeServer: commandServer,
+    desktopServer: {},
+    expected: commandServer,
+  },
+  {
+    settings: "unsupported-only Code",
+    codeServer: { alwaysLoad: false },
+    desktopServer: commandServer,
+    expected: commandServer,
+    fromDesktop: true,
+  },
+  {
+    settings: "unsupported-only Desktop",
+    codeServer: commandServer,
+    desktopServer: { alwaysLoad: false },
+    expected: commandServer,
   },
   { settings: "different command", codeServer: stdio, desktopServer: { command: "bunx" } },
   {
@@ -565,11 +592,13 @@ it.each([
   },
 ])(
   "imports the rest when Claude Code and Claude Desktop share a server name with $settings settings",
-  async ({ codeServer, desktopServer, expected }) => {
+  async ({ codeServer, desktopServer, expected, fromDesktop }) => {
     const { context, desktop } = await sharedMcp(codeServer, desktopServer);
     const plan = await provider.plan(context);
     expect(plan.summary.conflicts).toBe(0);
-    expect(plan.additionalSources).toEqual([desktop]);
+    expect(plan.additionalSources).toEqual([
+      fromDesktop ? path.join(root, ".claude.json") : desktop,
+    ]);
     const result = await provider.apply(context, plan);
 
     expect(result.summary.errors).toBe(0);
@@ -577,9 +606,9 @@ it.each([
       ...(expected ? { filesystem: expected } : {}),
       time: { command: "uvx", args: ["mcp-server-time"] },
     });
-    expect(
-      result.items.filter((item) => item.kind === "manual").map((item) => item.reason),
-    ).toEqual(expected ? [] : [expect.stringContaining("openclaw mcp set")]);
+    const manual = result.items.filter((item) => item.kind === "manual");
+    const recovery = expect.stringContaining("openclaw mcp set");
+    expect(manual).toMatchObject(expected ? [] : [{ reason: recovery, message: recovery }]);
   },
 );
 
@@ -616,6 +645,7 @@ it.each([
     expect(result.summary.errors).toBe(0);
     for (const json of [preview, await readText(reportDir, "report.json")]) {
       expect(json).toContain("mcp.servers.filesystem");
+      expect(json).not.toContain(remote.url);
       expect(json).not.toMatch(/example-argument|example-region|example-client|example-helper/);
     }
   },
