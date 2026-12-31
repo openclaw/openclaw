@@ -26,7 +26,9 @@ In a direct message, `/private on` starts a fresh private session and routes the
 
 ## Before you downgrade
 
-OpenClaw versions without `/private` still leave private transcripts out of the memory index, but they ignore the other limits. In a DM that is still private they can save new messages to memory, and other sessions can read any private session. Before you install an older version, while the Gateway still runs the newer one:
+OpenClaw versions without `/private` leave a private transcript out of the memory index only while its session exists. When they delete or clean up the session, they archive the transcript, and memory can index that archive. They also ignore the other limits: in a DM that is still private they can save new messages to memory, and other sessions can read any private session. If you already downgraded, don't delete private sessions there. Upgrade again first, then follow these steps.
+
+Before you install an older version, while the Gateway still runs the newer one:
 
 1. Send `/private off` in each private DM.
 2. Find every session marked `"privateSession": true`. This includes sub-agents, forks and other sessions started from a private one, whose keys look like any other.
