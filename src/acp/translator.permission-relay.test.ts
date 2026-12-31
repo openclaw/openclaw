@@ -3,7 +3,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, onTestFinished, vi, type Mock } from "vitest";
 import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
 import { GatewayClientRequestError } from "../gateway/client.js";
-import { LOGIN_APPROVAL_WARNING } from "../infra/exec-approvals-core.js";
+import { LOGIN_APPROVAL_WARNING, LOGIN_STARTUP_WARNING } from "../infra/exec-approvals-core.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import type { AcpGatewayAgent } from "./translator.js";
 import { createPromptScenario, expectSingleCall } from "./translator.scenario.test-support.js";
@@ -142,9 +142,13 @@ it.each([
   await h.expectResolution("approval-1", "deny");
 });
 
-it.each([LOGIN_APPROVAL_WARNING, "partial"])(
-  "limits ACP decisions to the disclosed login offer with %s",
-  async (warningText) => {
+it.each([
+  { choice: "once", decisions: ["allow-once", "deny"] },
+  { choice: "repeat", decisions: ["allow-once", "allow-always", "deny"] },
+  { choice: "incomplete", decisions: ["allow-once", "deny"] },
+])(
+  "limits ACP login disclosure and decisions to the $choice offer",
+  async ({ choice, decisions }) => {
     const h = await createHarness({
       lookup: Promise.resolve({
         id: "approval-1",
@@ -152,18 +156,21 @@ it.each([LOGIN_APPROVAL_WARNING, "partial"])(
         host: "gateway",
         agentId: "main",
         commandText: '/bin/sh -lc "echo  ok"',
-        warningText,
+        warningText:
+          choice === "incomplete" ? "partial" : LOGIN_APPROVAL_WARNING + "\nExtra warning",
         loginOperation: "a".repeat(64),
         cwd: "/work",
         expiresAtMs: Date.now() + 60_000,
-        allowedDecisions: ["allow-once", "deny"],
+        allowedDecisions: decisions,
       }),
     });
     await h.send(approval(h.runId));
     await vi.waitFor(() => expect(h.resolutions()).toHaveLength(1));
     const request = h.requestPermission.mock.calls[0]?.[0];
-    if (warningText === LOGIN_APPROVAL_WARNING) {
-      expect(request.toolCall.content[0].content.text).toContain(LOGIN_APPROVAL_WARNING);
+    if (choice !== "incomplete") {
+      expect(request.options).toMatchObject(decisions.map((optionId) => ({ optionId })));
+      const notice = choice === "repeat" ? LOGIN_APPROVAL_WARNING : LOGIN_STARTUP_WARNING;
+      expect(request.toolCall.content[0].content.text).toContain(notice + "\nExtra warning");
       expect(request.toolCall.content[0].content.text).toContain('/bin/sh -lc "echo  ok"');
       expect(request.toolCall.content[0].content.text).toContain("/work");
       expect(h.resolutions()[0]?.[1]).toEqual({

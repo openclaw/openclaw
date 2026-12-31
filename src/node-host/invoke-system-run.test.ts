@@ -1316,6 +1316,26 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   );
 
   it.skipIf(process.platform === "win32")(
+    "reuses a direct login approval only for the reviewed script on a fresh request",
+    async () => {
+      const cwd = fixtureDir("login-script-");
+      const script = path.join(cwd, "report.sh");
+      fs.writeFileSync(script, "echo first\n");
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "on-miss", "deny", { main: { allowlist: [] } }),
+      );
+      const command = ["/bin/sh", "-l", script];
+      const request = { command, cwd, security: "allowlist", ask: "on-miss" } as const;
+      expectOk((await runLocal({ ...request, approvalDecision: "allow-always" })).sendInvokeResult);
+      expect(runArgv((await runLocal(request)).runCommand)).toEqual(request.command);
+      fs.writeFileSync(script, "echo replacement\n");
+      const changed = await runLocal(request);
+      expect(changed.runCommand).not.toHaveBeenCalled();
+      expectError(changed.sendInvokeResult, "login");
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "requires login consent independently of an executable rule and reuses only the reviewed operation",
     async () => {
       const cwd = fixtureDir("login-approval-");

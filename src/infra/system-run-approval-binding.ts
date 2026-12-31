@@ -267,6 +267,8 @@ export async function prepareLoginOperation(params: {
       return undefined;
     }
     payload = { kind: "segments", segments };
+  } else if (!payload && extractShellWrapperInlineCommand(argv) === null) {
+    payload = { kind: "argv", argv };
   }
   const resolution = await resolveCommandResolutionFromArgv(argv, cwd, env, process.platform, {
     useCache: false,
@@ -327,6 +329,10 @@ export async function prepareLoginOperation(params: {
     ok: true as const,
     operation,
     binding: prepared.binding,
+    directOperand:
+      payload?.kind === "argv"
+        ? prepared.binding.operands.find((operand) => !operand.executable)?.snapshot
+        : undefined,
     rule,
     execution: resolution.shellLaunch.launchers[0] ?? resolution.execution,
   };

@@ -4,7 +4,7 @@ import type {
   RequestPermissionResponse,
 } from "@agentclientprotocol/sdk";
 import { normalizeOptionalString as readNonEmptyString } from "@openclaw/normalization-core/string-coerce";
-import type { ExecApprovalLookup } from "../infra/exec-approvals-core.js";
+import { displayLoginWarning, type ExecApprovalLookup } from "../infra/exec-approvals-core.js";
 import { formatToolTitle } from "./event-mapper.js";
 
 export type GatewayExecApprovalDecision = "allow-once" | "allow-always" | "deny";
@@ -119,9 +119,14 @@ export function buildAcpPermissionRequest(params: {
     ...(command ? { command } : {}),
     ...(host ? { host } : {}),
   };
+  const options = buildAcpPermissionOptions(limited ? ["deny"] : params.details?.allowedDecisions);
   const description = [
     limited && "Review the full request in OpenClaw to approve.",
-    review?.warningText,
+    review?.warningText &&
+      displayLoginWarning(
+        review.warningText,
+        options.some((option) => option.optionId === "allow-always"),
+      ),
     command && `Command: ${command}`,
     host && `Host: ${host}`,
     review?.cwd && `CWD: ${review.cwd}`,
@@ -151,7 +156,7 @@ export function buildAcpPermissionRequest(params: {
         approvalId: params.event.approvalId,
       },
     },
-    options: buildAcpPermissionOptions(limited ? ["deny"] : params.details?.allowedDecisions),
+    options,
   };
 }
 

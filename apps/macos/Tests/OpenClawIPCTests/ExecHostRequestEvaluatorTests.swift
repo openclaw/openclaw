@@ -50,8 +50,6 @@ struct ExecHostRequestEvaluatorTests {
                 agentId: "main",
                 nodeId: node)
         }
-        #expect(operation(["/bin/bash", "-l", script]) ==
-            "dca2ce4485eee0803d57cb1b7d5cfa56aab7730613740b67fb19f9077ae29a7e")
         #expect(operation(command) == "b6529905df3e4a968df79a23efc28b29880c87c00c051326889fc0078c4d4d15")
         #expect(operation(["/bin/sh", "-c", "/bin/bash -lc 'echo ok'"]) ==
             "5a940df569b324d926e2dbb8bef19a1eb12473994ded2f3214ea14923aa9aba5")
@@ -132,16 +130,18 @@ struct ExecHostRequestEvaluatorTests {
         }
     }
 
-    @Test func `nested login approval binds the reviewed script until spawn`() throws {
+    @Test(arguments: [false, true])
+    func `login approval binds the reviewed script on fresh requests`(nested: Bool) throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try Data("echo first".utf8).write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
-        let command = ["/bin/sh", "-c", "/bin/bash -l -- '\(file.path)'"]
+        let command = nested ? ["/bin/sh", "-c", "/bin/bash -l -- '\(file.path)'"] : ["/bin/bash", "-l", file.path]
         let launchers = try #require(ExecLoginApproval.launchers(command: command, cwd: "/", env: [:]))
         func operation() -> String? {
             ExecLoginApproval.operation(
                 command: command, launchers: launchers, cwd: "/", env: nil, agentId: "main", nodeId: "node-1")
         }
+        #expect(operation() == nil)
+        try Data("echo first".utf8).write(to: file)
         let reviewed = try #require(operation())
         #expect(operation() == reviewed)
         try Data("echo second".utf8).write(to: file)

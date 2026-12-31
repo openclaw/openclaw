@@ -306,7 +306,7 @@ enum ExecLoginApproval {
             }
             identities.append([path, real, hash])
         }
-        if !self.applies(to: command), let inner = launchers.last?.argv,
+        if let inner = launchers.last?.argv,
            let script = ExecInlineCommandParser.posixLoginStartup(
                inner, flags: ExecShellWrapperParser.posixInlineFlags).script
         {
