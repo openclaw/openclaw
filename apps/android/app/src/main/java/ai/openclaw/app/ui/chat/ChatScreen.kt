@@ -170,7 +170,7 @@ internal fun ChatScreen(
   features: List<DisplayFeature> = emptyList(),
   offlineNotice: ChatOfflineNoticeKind,
 ) {
-  val talkEntry = rememberTalkEntry(viewModel)
+  val talkEntry = rememberTalkEntry(viewModel, onOpenConnection = onOpenGatewaySettings)
   val talkSetupCheck by viewModel.talkSetupCheck.collectAsState()
   val messages by viewModel.chatMessages.collectAsState()
   val sideAnswers by viewModel.chatSideAnswers.collectAsState()

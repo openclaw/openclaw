@@ -4,7 +4,6 @@ import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.ui.chat.ChatOfflineNoticeKind
 import ai.openclaw.app.ui.chat.ChatScreen
 import ai.openclaw.app.ui.chat.LocalChatEndPull
-import ai.openclaw.app.ui.chat.rememberChatRealtimeTalkLauncher
 import ai.openclaw.app.ui.design.ClawScaffold
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets

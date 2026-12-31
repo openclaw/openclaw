@@ -1481,13 +1481,20 @@ class MainViewModel internal constructor(
 
   internal fun prepareLiveCameraSession(target: SelectedTalkTarget): ai.openclaw.app.voice.LiveCameraSession = ensureRuntime().prepareLiveCameraSession(target, ::reportLiveCameraCleanupFailure)
 
+  private val liveCallEndUnconfirmedMutable = MutableStateFlow(false)
+  internal val liveCallEndUnconfirmed: StateFlow<Boolean> = liveCallEndUnconfirmedMutable
+
   private fun reportLiveCameraCleanupFailure() {
-    Toast.makeText(getApplication(), nativeString("Live camera stopped. Gateway cleanup could not be confirmed; reconnect if the call still appears active."), Toast.LENGTH_LONG).show()
+    liveCallEndUnconfirmedMutable.value = true
   }
 
-  internal fun closeLiveCameraSession(session: ai.openclaw.app.voice.LiveCameraSession) {
+  internal fun acknowledgeLiveCallEnd() {
+    liveCallEndUnconfirmedMutable.value = false
+  }
+
+  internal fun closeLiveCameraSession(session: ai.openclaw.app.voice.LiveCameraSession): Job {
     session.stop()
-    viewModelScope.launch {
+    return viewModelScope.launch {
       try {
         session.close()
       } catch (failure: CancellationException) {
