@@ -293,7 +293,8 @@ export async function prepareLocalSandboxWorkspace(params: {
         await reportLocalWorkspaceNote(
           owner,
           `The last file changes are in the sandbox but not in the project folder yet. ` +
-            `They are kept, and the next message tries again. The cause is in the Gateway log.`,
+            `They are kept, and the next message tries again. If this note returns, ask the agent to delete ` +
+            `large or temporary files it made. The cause is in the Gateway log.`,
           randomUUID(),
         ).catch((noteError: unknown) => {
           sandboxLog.warn(

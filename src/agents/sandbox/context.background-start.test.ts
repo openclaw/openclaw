@@ -14,7 +14,7 @@ import { createConfig } from "./context-custody.test-support.js";
 import { resolveSandboxFileMutationQueueKey } from "./file-mutation-identity.js";
 import { createSandboxFsBridge, resolveSandboxReferencePath } from "./fs-bridge.js";
 import { isSandboxProvisioningError } from "./provisioning-error.js";
-import { getSandboxStart } from "./starting-context.js";
+import { createStartingSandboxContext, getSandboxStart } from "./starting-context.js";
 import type { SandboxContext } from "./types.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -130,6 +130,20 @@ it("returns before the container runs, and commands wait for it", async () => {
   await getSandboxStart(backend)!();
   expect(backend.prepareProcessCleanup!({}).env).toEqual({ MARK: "1" });
   expect(() => bridge.resolvePath({ filePath: "masked/a" })).toThrow("container-only");
+});
+
+it("holds project folder readers until the earlier changes are checked", async () => {
+  const { sandbox, backend, bridge } = await open();
+  const checked = createDeferred<boolean>();
+  const starting = createStartingSandboxContext(
+    { ...sandbox, backend, fsBridge: bridge },
+    new Promise(() => {}),
+    () => checked.promise,
+  );
+  const reader = starting.workspaceSync!.settle();
+  expect(await pending(reader)).toBe(true);
+  checked.resolve(true);
+  await reader;
 });
 
 it("checks file operations against the mounts of the started container", async () => {

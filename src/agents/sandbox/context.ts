@@ -548,7 +548,11 @@ async function resolveSandboxContextWithAuthority(
             sandboxLog.warn(`The ${cfg.backend} sandbox failed to start after its turn began.`);
             throw failure;
           });
-          const starting = createStartingSandboxContext(planned, started);
+          const starting = createStartingSandboxContext(
+            planned,
+            started,
+            localWorkspace?.reuseChecked,
+          );
           bindStreamSandboxContext(starting, streamContext);
           ownedByTurn = true;
           returned.resolve(starting);
