@@ -1464,6 +1464,46 @@ class GatewaySwitchFixture(GatewayFixture):
             legacy_package = alternate / launcher.name
             legacy_package.write_bytes(package_bytes)
             system_cache.write_text(f"[MIME Cache]\n{mime}={launcher.name};\n")
+            preferences.write_bytes(single_default)
+            generated.write_text(legacy_entry.replace(str(previous), str(spaced_image)))
+            app = restart_for_registration(inner)
+            expect_handler(generated.name)
+            if self.chrome.command("xdg-mime", "query", "default", mime) != launcher.name:
+                raise RuntimeError("A newly indexed image hid the legacy package")
+            if self.chrome.command("xdg-open", "openclaw://dashboard") != "openclaw://dashboard":
+                raise RuntimeError("The legacy package did not receive the URL")
+            # Withdraw that package without masking the router that
+            # generic openers find by scanning desktop declarations.
+            legacy_package.rename(local_package)
+            system_cache.unlink()
+            system_router.write_text(direct + "InitialPreference=10\n")
+            preferences.write_bytes(only_package)
+            cache.write_text(f"[MIME Cache]\n{mime} ={launcher.name};{generated.name};\n")
+            app = restart_for_registration(inner)
+            expect_handler(generated.name)
+            if cache.read_text() != f"[MIME Cache]\n{mime} ={generated.name};\n":
+                raise RuntimeError("Package removal exposed the hidden image")
+            if self.chrome.command("xdg-open", "openclaw://dashboard") != "router openclaw://dashboard":
+                raise RuntimeError("Package removal masked the unindexed router")
+            # The same router can be specific to XFCE while the shared
+            # scan still selects the package the user removed.
+            local_package.write_bytes(package_bytes + b"\nInitialPreference=20\n")
+            cache.write_text(f"[MIME Cache]\n{mime} ={launcher.name};{generated.name};\n")
+            desktop.write_text(f"[Default Applications]\n{mime}={system_router.name};\n")
+            os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"
+            app = restart_for_registration(inner)
+            expect_handler(system_router.name)
+            del os.environ["XDG_CURRENT_DESKTOP"]
+            if self.chrome.command("xdg-mime", "query", "default", mime) == launcher.name:
+                raise RuntimeError("An XFCE-only choice left the removed package active elsewhere")
+            desktop.unlink()
+            local_package.write_bytes(package_bytes)
+            preferences.unlink()
+            cache.unlink()
+            generated.unlink()
+            local_package.rename(legacy_package)
+            system_router.write_text(direct)
+            system_cache.write_text(f"[MIME Cache]\n{mime}={launcher.name};\n")
             # The package name resolves to a different command for
             # generic XDG. That command consumes the name but no URL.
             nested.mkdir()

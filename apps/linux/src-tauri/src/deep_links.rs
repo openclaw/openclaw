@@ -1869,7 +1869,7 @@ fn saved_registration(
 }
 
 #[cfg(target_os = "linux")]
-fn xdg_default(mime: &str, deadline: Instant) -> Result<String, String> {
+fn xdg_default(mime: &str, deadline: Instant, generic: bool) -> Result<String, String> {
     // Reserve two fifths for GIO and file lookup. The resolver gets
     // two fifths and its process group one fifth to exit. GNU timeout
     // interprets zero as unlimited, so never spawn after expiry.
@@ -1880,7 +1880,11 @@ fn xdg_default(mime: &str, deadline: Instant) -> Result<String, String> {
     if grace == 0.0 {
         return Err("Desktop lookup budget exhausted".into());
     }
-    let output = Command::new("timeout")
+    let mut query = Command::new("timeout");
+    if generic {
+        query.env("XDG_CURRENT_DESKTOP", "X-Generic");
+    }
+    let output = query
         .arg("-k")
         .arg(grace.to_string())
         .arg((2.0 * grace).to_string())
@@ -2058,7 +2062,7 @@ fn register_handler(
     // Tauri sets the default unconditionally. Its is_registered() cannot
     // distinguish an unassigned scheme from another app's selection.
     let mime = format!("x-scheme-handler/{scheme}");
-    let default = xdg_default(&mime, deadline)
+    let default = xdg_default(&mime, deadline, false)
         .inspect_err(|error| eprintln!("Deep-link lookup unavailable: {error}"));
     // Older xdg-utils can miss a valid quoted Exec. GIO can skip a missing
     // AppImage that is still in the xdg-mime cache. Respect both lookups.
@@ -2405,17 +2409,31 @@ fn register_handler(
             },
         }
     };
+    // A desktop-specific preference can hide a package that generic
+    // callers still reach. Ask about the shared scan only on withdrawal.
+    let shared_default = std::cell::LazyCell::new(|| xdg_default(&mime, deadline, true));
     let withdraw = |include_generated| {
         let missing = stale_prefix(include_generated);
         let skip = missing.len();
         if (removed || evict_package) && skip < prior_order.len() {
             let omit = include_generated || removed;
-            // Desktop-specific choices precede the shared cache. Only
-            // a lower index can keep other sessions from falling through
-            // a hidden row to the package just removed.
-            let expose = lower
-                .as_ref()
-                .is_none_or(|id| id.is_empty() || excluded(id, omit));
+            let serves = |id: &str| {
+                !excluded(id, omit) && generic_route(id).is_ok_and(|s| s > UriDelivery::ProgramOnly)
+            };
+            // Without an index, generic XDG scans desktop declarations.
+            // Keep a hidden row hidden if that scan still delivers the URL.
+            let scan = lower.is_none() && !*visible;
+            let queried = if scan && std::env::var_os("XDG_CURRENT_DESKTOP").is_some() {
+                &*shared_default
+            } else {
+                &default
+            }
+            .as_deref()
+            .unwrap_or_default();
+            let expose = match lower.as_deref() {
+                Some(id) => id.is_empty() || excluded(id, omit),
+                None => !scan || queried.is_empty() || !serves(queried),
+            };
             // A hidden row cannot change generic delivery. Keep the
             // working GIO choice when another index serves XDG.
             if !expose && !*visible && gio_position() == Some(skip) {
@@ -2424,20 +2442,25 @@ fn register_handler(
             let retained =
                 gio_position().filter(|&i| expose && i >= skip && !excluded(&prior_order[i], omit));
             if let Some(i) = route(skip, omit).or(retained) {
-                // A partial replacement would break a working opener
-                // on another menu. Preserve visibility in that case.
-                let serves = |id: &str| {
-                    !excluded(id, omit)
-                        && generic_route(id).is_ok_and(|s| s > UriDelivery::ProgramOnly)
+                // On a failed query or another menu, a partial replacement
+                // can mask a working opener. A complete route works for both.
+                let unknown_scan = || {
+                    scan && queried.is_empty()
+                        && backup_conflict(
+                            application_directories(),
+                            &mime,
+                            &[&generated, &launcher],
+                        )
                 };
                 let roots = || application_directories().skip(1);
                 let expose = expose
                     && prior_order.get(i).is_some_and(|id| {
                         generic_route(id).is_ok_and(|s| s >= UriDelivery::BothOpeners)
-                            || (!roots()
-                                .find_map(|dir| menu_leader(&dir, "", &mime))
-                                .as_deref()
-                                .is_some_and(serves)
+                            || (!unknown_scan()
+                                && !roots()
+                                    .find_map(|dir| menu_leader(&dir, "", &mime))
+                                    .as_deref()
+                                    .is_some_and(serves)
                                 && !menu_conflict(roots(), &mime, serves).unwrap_or(true))
                     });
                 return arrange(skip, i, expose);
@@ -2598,7 +2621,7 @@ fn register_handler(
                         return backup_conflict(
                             application_directories(),
                             &mime,
-                            &[&generated, if drops_url { &launcher } else { "" }],
+                            &[&generated, if package_removed { &launcher } else { "" }],
                         );
                     }
                     let id = if id == generated {
@@ -2606,9 +2629,11 @@ fn register_handler(
                     } else {
                         id
                     };
+                    // Bare packages lose URLs in GIO but generic XDG
+                    // appends the URL even without a field code.
                     !id.is_empty()
                         && id != generated
-                        && (id != launcher || !drops_url)
+                        && (id != launcher || !package_removed)
                         && resolved_handler(id)
                 }),
                 _ => false,
