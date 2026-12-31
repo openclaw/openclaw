@@ -1006,12 +1006,24 @@ fn generic_leader(file: &Path, mime: &str) -> Option<String> {
 }
 
 #[cfg(target_os = "linux")]
-fn menu_leader(dir: &Path, prefix: &str, mime: &str) -> Option<String> {
+struct MenuLeader {
+    id: String,
+    explicit: bool,
+}
+
+#[cfg(target_os = "linux")]
+fn menu_leader(dir: &Path, prefix: &str, mime: &str) -> Option<MenuLeader> {
     ["defaults.list", "mimeinfo.cache"]
         .into_iter()
-        .find_map(|name| generic_leader(&dir.join(format!("{prefix}{name}")), mime))
-        .filter(|id| !id.is_empty())
+        .find_map(|name| {
+            generic_leader(&dir.join(format!("{prefix}{name}")), mime).map(|id| MenuLeader {
+                id,
+                explicit: name == "defaults.list",
+            })
+        })
+        .filter(|entry| !entry.id.is_empty())
 }
+
 #[cfg(target_os = "linux")]
 fn indexed_route(dir: &Path, prefix: &str, mime: &str) -> Option<String> {
     // The menu pair and then the plain pair in this directory both
@@ -1020,13 +1032,14 @@ fn indexed_route(dir: &Path, prefix: &str, mime: &str) -> Option<String> {
     menu.into_iter()
         .chain([""])
         .find_map(|prefix| menu_leader(dir, prefix, mime))
+        .map(|entry| entry.id)
 }
 
 #[cfg(target_os = "linux")]
 fn menu_conflict(
     roots: impl Iterator<Item = PathBuf>,
     mime: &str,
-    conflicts: impl Fn(&str) -> bool,
+    conflicts: impl Fn(&MenuLeader) -> bool,
 ) -> std::io::Result<bool> {
     let mut resolved = std::collections::HashSet::new();
     for dir in roots.filter(|dir| dir.is_dir()) {
@@ -1055,8 +1068,8 @@ fn menu_conflict(
             {
                 return Ok(true);
             }
-            if let Some(id) = menu_leader(&dir, prefix, mime) {
-                if conflicts(&id) {
+            if let Some(entry) = menu_leader(&dir, prefix, mime) {
+                if conflicts(&entry) {
                     return Ok(true);
                 }
                 resolved.insert(prefix.to_owned());
@@ -1271,7 +1284,7 @@ fn named_backup(
         // A shared row wins even without the prefix. Keep the plain
         // session's first launcher through an outage, or its directory
         // scan when there is no index to name the recipient.
-        let conflict = match roots.iter().find_map(|dir| menu_leader(dir, "", mime)) {
+        let conflict = match roots.iter().find_map(|dir| indexed_route(dir, "", mime)) {
             Some(other) => {
                 other != id
                     && (roots
@@ -1772,11 +1785,14 @@ fn saved_registration(
     }
     // A saved selection already outranks the cache. Restoring its command
     // must not promote it in other desktops that share the same index.
-    let other = |id: &str| !id.is_empty() && id != generated;
+    let other = |entry: &MenuLeader| entry.id != generated;
     if let Some(mut action) = selected {
         match &mut action {
             Registration::Offer { .. }
-                if !existing_slot && menu_conflict(application_directories(), mime, backup)? =>
+                if !existing_slot
+                    && menu_conflict(application_directories(), mime, |entry| {
+                        backup(&entry.id)
+                    })? =>
             {
                 return resolve(Registration::Keep);
             }
@@ -1815,7 +1831,7 @@ fn saved_registration(
         generated
     };
     if (user_cache.is_empty() || stale_index)
-        && menu_conflict(application_directories(), mime, |id| id != leader)?
+        && menu_conflict(application_directories(), mime, |entry| entry.id != leader)?
     {
         return resolve(Registration::Keep);
     }
@@ -2382,9 +2398,9 @@ fn register_handler(
                 continue;
             };
             let generic = support.min(UriDelivery::BothOpeners);
-            // Removing a later ID must not replace a working generic
-            // leader just because GIO needs an explicit URI field.
-            if i == 0 && *visible && generic == UriDelivery::BothOpeners {
+            // Removing a later ID must not change the leading receiver
+            // even if just one version of xdg-open can reach it.
+            if i == 0 && *visible && generic > UriDelivery::ProgramOnly {
                 return Some(i);
             }
             if accepts_uri(id) == Some(false) {
@@ -2443,15 +2459,20 @@ fn register_handler(
     // Check both directions before changing which openers see the row.
     let roots = || application_directories().skip(1);
     let plain = std::cell::LazyCell::new(|| roots().find_map(|dir| menu_leader(&dir, "", &mime)));
-    let lower_conflict = |conflict: &dyn Fn(&str) -> bool| {
-        plain.as_deref().is_some_and(conflict)
+    let lower_conflict = |conflict: &dyn Fn(&MenuLeader) -> bool| {
+        plain.as_ref().is_some_and(conflict)
             || menu_conflict(roots(), &mime, conflict).unwrap_or(true)
     };
     let serves = |id: &str, omit| {
         !excluded(id, omit) && generic_route(id).is_ok_and(|s| s > UriDelivery::ProgramOnly)
     };
-    let may_expose =
-        |id: &str, omit| *visible || !lower_conflict(&|other| other != id && serves(other, omit));
+    // A removal withdraws an association, not a menu's explicit default.
+    let may_expose = |id: &str, omit| {
+        *visible
+            || !lower_conflict(&|other| {
+                other.id != id && (other.explicit || serves(&other.id, omit))
+            })
+    };
     // When GIO needs this row, leave its receiver first and let generic
     // callers use the lower indexes. Yield a usable local alternative
     // only when both openers can deliver in every menu.
@@ -2459,9 +2480,10 @@ fn register_handler(
         !shared_selection
             && (i == prior_order.len()
                 || plain.is_some()
-                    && !lower_conflict(&|id| {
-                        excluded(id, omit)
-                            || !generic_route(id).is_ok_and(|s| s >= UriDelivery::BothOpeners)
+                    && !lower_conflict(&|entry| {
+                        excluded(&entry.id, omit)
+                            || !generic_route(&entry.id)
+                                .is_ok_and(|s| s >= UriDelivery::BothOpeners)
                     }))
     };
     let expose_repair = || prior_order.is_empty() || may_expose(&generated, false);
@@ -2823,12 +2845,14 @@ fn register_handler(
                     record_only = previous == target && (preserve_discovery || inactive);
                     if keep {
                         let eligible = match registered.as_deref() {
-                            // The fixed package path is the only unrecorded
-                            // native backup whose origin we can establish.
-                            None if backup && appimage.is_none() => {
-                                previous == Path::new(PACKAGED_EXECUTABLE)
+                            // An in-place launch proves the target. Only the
+                            // package path identifies an absent native backup.
+                            None => {
+                                previous == target
+                                    || backup
+                                        && appimage.is_none()
+                                        && previous == Path::new(PACKAGED_EXECUTABLE)
                             }
-                            None => previous == target,
                             Some(saved) if matches_record(command, &previous, saved) => {
                                 // A live backup still needs the version checks below.
                                 previous == target
@@ -3480,13 +3504,16 @@ mod tests {
         let defaults = system.join("defaults.list");
         std::fs::write(&defaults, format!("[{DEFAULTS}]\n{mime} ={nested};\n")).unwrap();
         assert!(!check("xfce-"));
-        assert_eq!(menu_leader(&system, "", mime).as_deref(), Some(backup));
+        let entry = menu_leader(&system, "", mime).unwrap();
+        assert_eq!(entry.id, backup);
+        assert!(!entry.explicit);
         std::fs::write(&defaults, format!("[{DEFAULTS}]\n{mime}={nested};\n")).unwrap();
+        assert!(menu_leader(&system, "", mime).unwrap().explicit);
         assert!(check(""));
         std::fs::remove_file(defaults).unwrap();
         let conflict = || {
-            menu_conflict([user.clone(), system.clone()].into_iter(), mime, |id| {
-                id != backup
+            menu_conflict([user.clone(), system.clone()].into_iter(), mime, |entry| {
+                entry.id != backup
             })
             .unwrap()
         };

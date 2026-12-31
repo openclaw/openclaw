@@ -1667,6 +1667,20 @@ class LinkRegistrationFixture(GatewaySwitchFixture):
                     raise RuntimeError(f"Wrong GIO receiver {phase} package removal")
             if any(p.read_bytes() != data for p, data in unchanged.items()):
                 raise RuntimeError("Package cleanup edited a menu or desktop choice")
+        # An explicit menu default still receives links even when its
+        # association was withdrawn from the shared list.
+        explicit = menu.with_name("xfce-defaults.list")
+        explicit.write_text(f"[Default Applications]\n{mime}={quoted.name};\n")
+        system_index.write_text(f"[MIME Cache]\n{mime}={launcher.name};\n")
+        preferences.write_text(f"[Removed Associations]\n{mime}={launcher.name};{quoted.name};\n")
+        cache.write_text(f"[MIME Cache]\n{mime} ={launcher.name};{remaining.name};\n")
+        os.environ["XDG_MENU_PREFIX"] = ""
+        links.restart_for_registration()
+        os.environ["XDG_MENU_PREFIX"] = "xfce-"
+        if self.chrome.command("xdg-open", "openclaw://dashboard") != "menu openclaw://dashboard":
+            raise RuntimeError("Association cleanup replaced the explicit XFCE default")
+        explicit.unlink()
+        preferences.write_bytes(only_package)
         self.record("restart preserves the other menu and the shared GIO handler")
         if old_prefix is None:
             del os.environ["XDG_MENU_PREFIX"]
@@ -1697,11 +1711,13 @@ class LinkRegistrationFixture(GatewaySwitchFixture):
         system_router.write_bytes(remaining.read_bytes())
         # Keep the existing first choice in both orders. Version 1.1.3
         # still passes the URI to the file handler but stops at the offline copy.
-        for first, last in ((router, files), (files, router)):
+        for first, last in ((router, files), (files, router), (router, remaining), (files, remaining)):
             cache.write_text(f"[MIME Cache]\n{mime}={first.name};{launcher.name};{last.name};\n")
             links.restart_for_registration()
             if cache.read_text() != f"[MIME Cache]\n{mime}={first.name};{last.name};\n":
                 raise RuntimeError("Package cleanup displaced a working generic handler")
+            if self.chrome.command("xdg-mime", "query", "default", mime) != first.name:
+                raise RuntimeError("A later package removal changed the leading desktop ID")
         system_router.unlink()
         # A TryExec check can give GIO and generic XDG different working
         # defaults. Removing a later entry should leave both alone.
@@ -1841,6 +1857,24 @@ class LinkRegistrationFixture(GatewaySwitchFixture):
             inactive = remaining.rename(remaining.with_suffix(".offline"))
             links.expect_current_handler(declaration=mime)
             inactive.rename(remaining)
+        # Running the backup in place also proves an unpackaged target.
+        # After a move, the saved primary must keep its position.
+        shutil.copy2(binary, previous)
+        generated.write_text(legacy_entry)
+        ordered = f"[Default Applications]\n{mime}={remaining.name};{generated.name};\n".encode()
+        preferences.write_bytes(ordered)
+        cache.unlink(missing_ok=True)
+        links.restart_for_registration(previous)
+        if f'X-OpenClaw-Exec="{previous}" %u' not in generated.read_text().splitlines():
+            raise RuntimeError("Startup did not adopt the running native backup")
+        previous.unlink()
+        links.restart_for_registration()
+        links.expect_handler(remaining.name)
+        if cache.exists() or preferences.read_bytes() != ordered:
+            raise RuntimeError("The moved native backup changed a saved route")
+        inactive = remaining.rename(remaining.with_suffix(".offline"))
+        links.expect_current_handler(declaration=mime)
+        inactive.rename(remaining)
         for primary, prefix, cached in ((remaining, "router ", True), (launcher, "", True), (launcher, "", False)):
             launcher.write_bytes(link_package)
             generated.write_text(old_entry)
