@@ -603,7 +603,9 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         systemPrompt,
         tools,
       }).fixedTokens;
-      const knownWindow = checkpointContextWindow(model, requestBudget?.contextWindow);
+      const knownWindow = requestBudget?.replacementOnly
+        ? (checkpointContextWindow(model) ?? requestBudget.contextWindow)
+        : checkpointContextWindow(model, requestBudget?.contextWindow);
       const servingWindow = knownWindow ?? Number.POSITIVE_INFINITY;
       const { messages: sessionMessages } = this.agent.state;
       const { lastUsageIndex, usageTokens } = estimateContextTokens(sessionMessages);

@@ -118,6 +118,54 @@ describe("direct compactor through the context-engine delegate", () => {
     runtime: () => ({ sessions, accessor, workspaceDir, accounting, delegate, requestBudgets }),
   });
 
+  it("summarizes history beyond a native seed budget and retains the admitted user", async () => {
+    const { bindBoundedSeed } = await import("../harness/host-seed.js");
+    const { createUserTurnTranscriptRecorder } =
+      await import("../../sessions/user-turn-transcript.js");
+    const { target, stream } = await createFixture({ liveOutputChars: 12_000 });
+    const recorder = createUserTurnTranscriptRecorder({
+      message: { role: "user", content: "Continue.", timestamp: 2, idempotencyKey: "seed:pending" },
+      target: { ...target, sessionEntry: accessor.loadSessionEntry(target), cwd: workspaceDir },
+    });
+    await recorder.persistApproved();
+    const host = bindBoundedSeed(
+      {
+        sessionTarget: target,
+        workspaceDir,
+        provider: model.provider,
+        modelId: model.id,
+        userTurnTranscriptRecorder: recorder,
+        config: {
+          agents: {
+            defaults: {
+              compaction: {
+                maxActiveTranscriptBytes: "2mb",
+                keepRecentTokens: 1,
+                postIndexSync: "off",
+              },
+            },
+          },
+        },
+      },
+      () => {},
+      async (run) => run(),
+    );
+    const seed = await host?.prepareBoundedSeed?.({ tokenBudget: 2_002, assertCurrent: () => {} });
+    expect(stream).toHaveBeenCalled();
+    expect(JSON.stringify(stream.mock.calls[0]?.[1].messages)).toContain(
+      "Review the deployment checklist.",
+    );
+    expect(Buffer.byteLength(JSON.stringify(seed))).toBeLessThanOrEqual(2_002 * 4);
+    expect(seed).toContainEqual(expect.objectContaining({ role: "compactionSummary" }));
+    const restored = await sessions.SessionManager.openAsync(target, workspaceDir);
+    expect(restored.getBranch()).toContainEqual(
+      expect.objectContaining({
+        id: recorder.getAdmissionReceipt()?.entryId,
+        message: expect.objectContaining({ role: "user", content: "Continue." }),
+      }),
+    );
+  });
+
   it.each([false, true])(
     "runs one queued delegated lifecycle (ownsCompaction=%s)",
     async (ownsCompaction) => {
