@@ -58,11 +58,7 @@ import { buildChannelSourceTurnId, setChannelSourceTurnId } from "./reply/source
 import { withReplySystemEventContext } from "./reply/system-event-session-key.js";
 import type { FinalizedMsgContext } from "./templating.js";
 
-type ParticipantDelivery = {
-  failedBeforeSend?: boolean;
-  failedAfterSend?: boolean;
-  delivered?: boolean;
-};
+type ParticipantDelivery = { failed?: boolean };
 
 function participantDispatcher(
   parent: ReplyDispatcher,
@@ -87,10 +83,8 @@ function participantDispatcher(
     }
     const settle = (result: Awaited<typeof outcome.promise>, tracked = false) => {
       counts[kind][REPLY_DISPATCH_OUTCOME_COUNTS[result]]++;
-      if (delivery) {
-        delivery.delivered ||= result === "delivered";
-        delivery.failedBeforeSend ||= result === "failed-before-deliver";
-        delivery.failedAfterSend ||= result === "failed-deliver";
+      if (delivery && (result === "failed-before-deliver" || result === "failed-deliver")) {
+        delivery.failed = true;
       }
       const delivered = tracked ? (outcome.getDeliveredPayload() ?? payload) : payload;
       if (kind !== "tool" && result === "delivered" && isReplyPayloadTerminalContent(delivered)) {
@@ -332,10 +326,9 @@ export async function dispatchGroupThread(
           () => withReplyDispatcher({ dispatcher: child.dispatcher, run: () => dispatch(child) }),
           sink,
         );
-        if (delivery.failedBeforeSend && !delivery.delivered && !result.observedReplyDelivery) {
+        if (delivery.failed) {
           recordFailure({ outcome: "error", errorType: "CHANNEL_DELIVERY_FAILED" });
         } else if (
-          delivery.failedAfterSend ||
           processedOutcome?.outcome === "error" ||
           readAgentRunTerminalOutcome(result) === "failed"
         ) {
@@ -403,7 +396,7 @@ export async function dispatchGroupThread(
   }
   const processed =
     participantFailure ??
-    interrupted ??
+    (interrupted && lastOutcome?.outcome === "completed" ? lastOutcome : interrupted) ??
     (outcome === "failed" ? { outcome: "error" as const } : lastOutcome);
   if (processed) {
     noteDispatchProcessedOutcome(processed);

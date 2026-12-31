@@ -155,7 +155,10 @@ export async function sendOtelGroupThreadReply(
     | "unsent"
     | "repeat"
     | "reset"
-    | "skip-last",
+    | "skip-last"
+    | "mixed"
+    | "adapter"
+    | "reset-first",
 ) {
   const channel = "telegram";
   const routeSessionKey = "agent:routed:telegram:group:example";
@@ -194,12 +197,18 @@ export async function sendOtelGroupThreadReply(
           },
           dispatcherOptions: {
             beforeDeliver: (payload, info) => {
-              if (failure === "unsent" && info.participant?.agentId === "alice") {
+              if (
+                (failure === "unsent" && info.participant?.agentId === "alice") ||
+                (failure === "mixed" && payload.text === "Second payload")
+              ) {
                 throw new Error("synthetic rejection");
               }
               return payload;
             },
-            deliver: async (payload) => {
+            deliver: async (payload, info) => {
+              if (failure === "adapter" && info.participant?.agentId === "alice") {
+                throw new Error("adapter failed");
+              }
               delivered.push(payload.text ?? "");
               await deliverTestPayload(channel);
             },
@@ -227,14 +236,26 @@ export async function sendOtelGroupThreadReply(
               ctx.AgentId === "alice" &&
               ctx.MessageSid === "group-message"
             ) {
-              if (failure === "reset") {
+              if (failure === "reset" || failure === "reset-first") {
                 const reason = "reply_operation_aborted";
                 lifecycle.markProcessed("skipped", { reason });
                 noteDispatchProcessedOutcome({ outcome: "skipped", reason });
                 throw createAgentRunDirectAbortError("reset");
               }
-              if (failure === "handoff" || failure === "unsent") {
-                queueStatusHandoff(dispatcher);
+              if (
+                failure === "handoff" ||
+                failure === "unsent" ||
+                failure === "mixed" ||
+                failure === "adapter"
+              ) {
+                if (failure === "mixed" || failure === "adapter") {
+                  dispatcher.sendFinalReply({ text: "First payload" });
+                  if (failure === "mixed") {
+                    dispatcher.sendFinalReply({ text: "Second payload" });
+                  }
+                } else {
+                  queueStatusHandoff(dispatcher);
+                }
                 lifecycle.markProcessed("completed");
                 noteDispatchProcessedOutcome({ outcome: "completed" });
                 return { queuedFinal: true, counts: dispatcher.getQueuedCounts() };

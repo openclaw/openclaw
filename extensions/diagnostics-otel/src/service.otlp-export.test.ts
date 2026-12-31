@@ -909,6 +909,9 @@ test.each([
   ["repeat", undefined],
   ["reset", undefined],
   ["skip-last", undefined],
+  ["reset-first", undefined],
+  ["mixed", "CHANNEL_DELIVERY_FAILED"],
+  ["adapter", "CHANNEL_DELIVERY_FAILED"],
   ["unsent", "CHANNEL_DELIVERY_FAILED"],
   ["handoff", "REPLY_SETTLEMENT_FAILED"],
   ["partial", "CHANNEL_PARTIAL_DELIVERY"],
@@ -919,7 +922,7 @@ test.each([
     const delivered: string[] = [];
     const result = await sendOtelGroupThreadReply(delivered, failure);
     expect(result.dispatched).toBe(true);
-    if (failure === "skip-last") {
+    if (failure === "skip-last" || failure === "reset-first") {
       expect(delivered).toEqual(["Synthetic reply"]);
       const turn = sdk.exporter
         .getFinishedSpans()
@@ -943,11 +946,13 @@ test.each([
       return;
     }
     expect(delivered).toEqual(
-      failure === "repeat"
-        ? ["@alice", "Synthetic reply"]
-        : failure === "handoff"
-          ? ["Synthetic continuation status", "Synthetic reply"]
-          : ["Synthetic reply"],
+      failure === "mixed"
+        ? ["First payload", "Synthetic reply"]
+        : failure === "repeat"
+          ? ["@alice", "Synthetic reply"]
+          : failure === "handoff"
+            ? ["Synthetic continuation status", "Synthetic reply"]
+            : ["Synthetic reply"],
     );
     const spans = sdk.exporter.getFinishedSpans();
     const turn = spans.find((span) => span.name === "openclaw.message.processed");
