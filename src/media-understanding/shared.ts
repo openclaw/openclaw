@@ -475,10 +475,10 @@ export async function fetchWithTimeoutGuarded(
     providerHeaderNames?: readonly string[];
     beforeRequest?: () => void;
     ssrfPolicy?: SsrFPolicy;
+    resolveSsrfPolicy?: (url: URL) => SsrFPolicy | undefined;
     lookupFn?: LookupFn;
     pinDns?: boolean;
     dispatcherPolicy?: PinnedDispatcherPolicy;
-    resolveDispatcherPolicy?: (url: URL) => PinnedDispatcherPolicy | undefined;
     auditContext?: string;
     maxRedirects?: number;
     mode?: GuardedFetchMode;
@@ -503,10 +503,10 @@ export async function fetchWithTimeoutGuarded(
     init,
     timeoutMs: resolveGuardedHttpTimeoutMs(timeoutMs),
     policy: options?.ssrfPolicy,
+    resolvePolicy: options?.resolveSsrfPolicy,
     lookupFn: options?.lookupFn,
     pinDns: options?.pinDns,
     dispatcherPolicy: options?.dispatcherPolicy,
-    resolveDispatcherPolicy: options?.resolveDispatcherPolicy,
     auditContext: sanitizeAuditContext(options?.auditContext),
     maxRedirects: options?.maxRedirects,
     ...(resolvedMode ? { mode: resolvedMode } : {}),

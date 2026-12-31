@@ -63,7 +63,9 @@ function expectResultDownloadPolicy(
   options: Record<string, unknown> | undefined,
   origin = "https://api.minimax.io",
 ) {
-  expect(options).toEqual({ ssrfPolicy: { allowedOrigins: [origin] } });
+  const resolvePolicy = options?.resolveSsrfPolicy as (url: URL) => unknown;
+  expect(resolvePolicy(new URL("/result.mp4", origin))).toEqual({ allowPrivateNetwork: true });
+  expect(resolvePolicy(new URL("https://10.0.0.1/result.mp4"))).toBeUndefined();
 }
 
 function generateVideo(overrides: Partial<VideoGenerationRequest> = {}) {

@@ -106,8 +106,11 @@ async function listenRelay(host: string) {
         res.writeHead(302, { location: `${origin}/out/video.mp4` }).end();
         return;
       }
-      if (url.endsWith("public.mp4")) {
-        res.writeHead(302, { location: "http://cdn.example.test/out/video.mp4" }).end();
+      const hops = Number(/(\d)-hops\.mp4$/.exec(url)?.[1] ?? 0);
+      if (hops > 0) {
+        const next = req.headers.host === "cdn.example.test" ? origin : "http://cdn.example.test";
+        const file = hops > 1 ? `${hops - 1}-hops.mp4` : "video.mp4";
+        res.writeHead(302, { location: `${next}/out/${file}` }).end();
         return;
       }
       if (url.endsWith("elsewhere.mp4")) {
@@ -176,21 +179,43 @@ it.each(["video.mp4", "moved.mp4"])(
   },
 );
 
-it("follows a redirect from a loopback relay hostname to a public host", async () => {
-  const local = await listenRelay("relay.example.test");
-  local.result.url = `${local.origin}/out/public.mp4`;
-  const connectActual = net.connect as (options: net.NetConnectOpts) => net.Socket;
-  const hosts: unknown[] = [];
-  vi.spyOn(net, "connect").mockImplementation(((options: net.TcpNetConnectOpts) => {
-    hosts.push(options.host);
-    return connectActual({ host: "127.0.0.1", port: local.port });
-  }) as typeof net.connect);
-  const minimax = { baseUrl: local.origin, models: [], request: { allowPrivateNetwork: true } };
-  await expect(
-    runProvider("video", { models: { providers: { minimax } } } as OpenClawConfig),
-  ).resolves.toMatchObject({ videos: [{ buffer: Buffer.from("media") }] });
-  expect(hosts.at(-1)).toBe("cdn.example.test");
-});
+it.each([
+  { from: "relay", hops: 1 },
+  { from: "relay", hops: 1, noProxy: "relay.example.test" },
+  { from: "public", hops: 1 },
+  { from: "relay", hops: 3 },
+  { from: "relay", hops: 4, error: "Too many redirects (limit: 3)" },
+])(
+  "follows result redirects between a loopback relay hostname and a public host: %j",
+  async (row) => {
+    const local = await listenRelay("relay.example.test");
+    const start = row.from === "relay" ? local.origin : "http://cdn.example.test";
+    local.result.url = `${start}/out/${row.hops}-hops.mp4`;
+    if (row.noProxy) {
+      for (const name of ["HTTP_PROXY", "http_proxy"]) {
+        vi.stubEnv(name, "http://unused-proxy.example.test:3128");
+      }
+      for (const name of ["NO_PROXY", "no_proxy"]) {
+        vi.stubEnv(name, row.noProxy);
+      }
+    }
+    const connectActual = net.connect as (options: net.NetConnectOpts) => net.Socket;
+    const hosts: unknown[] = [];
+    vi.spyOn(net, "connect").mockImplementation(((options: net.TcpNetConnectOpts) => {
+      hosts.push(options.host);
+      return connectActual({ host: "127.0.0.1", port: local.port });
+    }) as typeof net.connect);
+    const minimax = { baseUrl: local.origin, models: [], request: { allowPrivateNetwork: true } };
+    const run = runProvider("video", { models: { providers: { minimax } } } as OpenClawConfig);
+    if (row.error) {
+      await expect(run).rejects.toThrow(row.error);
+    } else {
+      await expect(run).resolves.toMatchObject({ videos: [{ buffer: Buffer.from("media") }] });
+    }
+    expect(hosts).toContain("cdn.example.test");
+    expect(hosts).not.toContain("unused-proxy.example.test");
+  },
+);
 
 it("blocks a redirect from a loopback relay hostname to another origin", async () => {
   const local = await listenRelay("relay.example.test");

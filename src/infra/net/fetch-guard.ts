@@ -77,6 +77,7 @@ export type GuardedFetchOptions = {
   signal?: AbortSignal;
   requireHttps?: boolean;
   policy?: SsrFPolicy;
+  resolvePolicy?: (url: URL) => SsrFPolicy | undefined;
   lookupFn?: LookupFn;
   dispatcherPolicy?: PinnedDispatcherPolicy;
   proxyEnv?: NodeJS.ProcessEnv;
@@ -443,9 +444,10 @@ async function fetchWithSsrFGuardInternal(
     let dispatcherLease: PinnedDispatcherLease | undefined;
     let response: Response | undefined;
     const requestController = new AbortController();
+    const policy = params.resolvePolicy ? params.resolvePolicy(parsedUrl) : params.policy;
     const policyForUrl = resolveConfiguredLocalOriginLinkLocalHopPolicy({
       url: parsedUrl,
-      policy: resolveSsrFPolicyForUrl(parsedUrl, params.policy),
+      policy: resolveSsrFPolicyForUrl(parsedUrl, policy),
       managedProxyBypass: params.managedProxyBypass,
     });
     const dispatcherPolicy = params.resolveDispatcherPolicy?.(parsedUrl) ?? params.dispatcherPolicy;
@@ -467,7 +469,7 @@ async function fetchWithSsrFGuardInternal(
       await assertExplicitProxyAllowed(
         dispatcherPolicy,
         params.lookupFn,
-        params.policy,
+        policy,
         signal,
         usesTrustedExplicitProxyMode,
       );

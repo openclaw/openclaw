@@ -9,7 +9,6 @@ import {
   type ProviderOperationRetryStage,
   type ProviderOperationTimeoutMs,
 } from "openclaw/plugin-sdk/provider-http";
-import { ssrfPolicyFromHttpBaseUrlAllowedOrigin } from "openclaw/plugin-sdk/ssrf-runtime";
 import {
   asOptionalRecord,
   normalizeOptionalString,
@@ -108,29 +107,9 @@ export async function fetchMinimaxResultDownload(
     return await fetchMinimaxResponse(request);
   }
   const endpointOrigin = new URL(params.baseUrl).origin;
-  if (URL.parse(params.url)?.origin === endpointOrigin) {
-    const redirects: string[] = [];
-    try {
-      return await fetchMinimaxGuarded(request, {
-        ...resolveMinimaxGuardedRequestOptions(params.policy),
-        resolveDispatcherPolicy: (target) => {
-          if (target.origin !== endpointOrigin) {
-            redirects.push(target.href);
-            throw new Error("MiniMax result redirects to another origin");
-          }
-          return undefined;
-        },
-      });
-    } catch (error) {
-      const redirect = redirects.at(0);
-      if (!redirect) {
-        throw error;
-      }
-      request.url = redirect;
-    }
-  }
   return await fetchMinimaxGuarded(request, {
-    ssrfPolicy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(params.baseUrl),
+    resolveSsrfPolicy: (target) =>
+      target.origin === endpointOrigin ? { allowPrivateNetwork: true } : undefined,
     ...(dispatcherPolicy
       ? {
           dispatcherPolicy:
