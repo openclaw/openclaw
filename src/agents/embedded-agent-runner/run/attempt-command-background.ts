@@ -52,21 +52,16 @@ export function createCommandBackground(params: {
     available,
     dispose,
     async move(request) {
-      if (!available()) {
+      if (!available() || !yieldTurn?.()) {
         return false;
       }
       const moved = listForegroundCommandsFromRun(runId).filter((session) => {
         session.request = request;
+        session.detachFromRequest?.();
         session.yieldToBackground?.();
-        if (session.backgrounded && !session.exited) {
-          return true;
-        }
-        session.request = undefined;
-        return false;
+        return session.backgrounded && !session.exited;
       });
-      if (moved.length > 0 && yieldTurn?.()) {
-        await awaitExecsForYield(moved, runId);
-      }
+      await awaitExecsForYield(moved, runId);
       return moved.length > 0;
     },
   };

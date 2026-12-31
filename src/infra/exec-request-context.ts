@@ -377,9 +377,9 @@ export function retainExecRequestProcess(
   owners: readonly ExecRequestOwner[] | undefined,
   settlement: Promise<void>,
   restartSettlement = settlement,
-): void {
+): () => void {
   if (!owners?.length) {
-    return;
+    return () => {};
   }
   for (const owner of owners) {
     owner.pendingProcesses.set(settlement, restartSettlement);
@@ -390,6 +390,16 @@ export function retainExecRequestProcess(
     }
   };
   runInDetachedAsyncContext(() => void settlement.then(release, release));
+  return release;
+}
+
+export function forkExecRequestProcess(
+  process: object,
+  owners: readonly ExecRequestOwner[] | undefined,
+): readonly ExecRequestOwner[] | undefined {
+  const forked = forkExecRequestOwners(owners);
+  Object.assign(process, { [EVENT_OWNERS]: forked });
+  return forked;
 }
 
 export async function withExecRequestTurn<T>(

@@ -108,6 +108,7 @@ export interface ProcessSession {
   execDelivery?: ExecExitDelivery;
   request?: BackgroundRequest;
   yieldToBackground?: () => void;
+  detachFromRequest?: () => void;
   // Null means this command already used its one stall notice.
   stallNotice?: SessionEventReceipt | null;
   operatorSource?: QueuedOperatorRecoverySource;
