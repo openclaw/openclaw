@@ -108,12 +108,13 @@ block replies. See [Streaming](/concepts/streaming).
 
 When you use `runAgentLoop` or subscribe to `Agent` from
 `openclaw/plugin-sdk/agent-core`, use `message_start` and `message_update` for
-previews. With [tool-loop recovery](/tools/loop-detection#automatic-recovery)
-on, one model response can produce several `message_end` events. Save each
-fragment once, in order. Don't send each fragment as a reply.
+previews. The SDK emits one assistant `message_end` per model response, with
+its tool calls and text intact. Save each completion once. Tool results can
+arrive first while tools execute; the SDK reorders calls and results for replay.
 
-- `responseContinues: true` marks a prefix, such as the call before its result.
-- `holdForToolSettlement: true` on an update or fragment means not to publish
+- With [tool-loop recovery](/tools/loop-detection#automatic-recovery), an
+  unfinished completion has `endTurn: false`; it is not the final answer.
+- `holdForToolSettlement: true` on an update or completion means not to publish
   that text. A later answer can replace it. Don't flush held text on `turn_end`:
   that event ends one model step, not necessarily the run.
 - Wait for `agent_end` for the run's message list. Check the outcome before

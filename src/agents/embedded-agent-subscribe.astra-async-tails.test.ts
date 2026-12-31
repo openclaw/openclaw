@@ -22,7 +22,6 @@ import { createBlockReplyDeliveryHandler } from "../auto-reply/reply/reply-deliv
 import { createTypingSignaler } from "../auto-reply/reply/typing-mode.js";
 import { createTypingController } from "../auto-reply/reply/typing.js";
 import { applyAssistantDeliveryDirectives } from "../config/sessions/transcript-assistant-delivery.js";
-import { runAgentLoop } from "../plugin-sdk/agent-core.js";
 import { captureBlockedReply } from "../plugin-sdk/test-helpers/split-tool-response.js";
 import { attachSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { isVisibleAssistantResultEventForRun } from "../sessions/transcript-visible-record.js";
@@ -34,6 +33,7 @@ import { resolveSettledTurnFinalizationRequest } from "./embedded-agent-runner/r
 import { prepareEmbeddedRunTerminal } from "./embedded-agent-runner/run/terminal-preparation.js";
 import { createUsageAccumulator } from "./embedded-agent-runner/usage-accumulator.js";
 import { createSubscribedSessionHarness } from "./embedded-agent-subscribe.e2e-harness.js";
+import { runAgentLoop } from "./runtime/index.js";
 import { makeEmbeddedRunnerAttempt } from "./test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 import { extractStoredAssistantText } from "./tools/chat-history-text.js";
@@ -1985,6 +1985,46 @@ it.each<{
       expect.soft(streamed).toEqual([]);
       expect.soft(subscription.assistantTexts).toEqual([]);
     }
+  },
+);
+
+it.each([0, 1].flatMap((attempts) => [false, true].map((enforce) => ({ attempts, enforce }))))(
+  "delivers prose after a malformed trace (recovery=$attempts, tagged=$enforce)",
+  async ({ attempts, enforce }) => {
+    const expected = "The total is 42.\nUse `}` to close the example.";
+    const source = "Tool call: read {\n" + expected;
+    const sent: string[] = [];
+    const { emit, subscription } = createSubscribedSessionHarness({
+      runId: "trace-answer",
+      enforceFinalTag: enforce,
+      blockReplyBreak: "message_end",
+      onBlockReply: async ({ text }) => {
+        if (text) {
+          sent.push(text);
+        }
+      },
+    });
+    onTestFinished(() => subscription.unsubscribe());
+    const { agent, requests } = captureAgent([], {
+      streamFn: () =>
+        completedResponse(
+          makeAssistantMessage([
+            { type: "text", text: enforce ? "<final>" + source + "</final>" : source },
+          ]),
+        ),
+    });
+    setInternalToolRepeatPolicy(agent, {
+      enabled: true,
+      recoveryAttempts: attempts,
+      enforceFinalTag: enforce,
+    });
+    agent.subscribe(async (event) => {
+      emit(event);
+      await subscription.waitForPendingEvents();
+    });
+    await agent.prompt("Calculate.");
+    expect(requests).toHaveLength(1);
+    expect(sent).toEqual([enforce ? expected : source]);
   },
 );
 

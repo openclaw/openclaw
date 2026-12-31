@@ -1,15 +1,22 @@
 import { resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
+import { runAgentLoop as runCoreAgentLoop } from "../../packages/agent-core/src/agent-loop.js";
 import {
   Agent as CoreAgent,
   type AgentOptions as CoreAgentOptions,
 } from "../../packages/agent-core/src/agent.js";
 import type { CompactionSettings } from "../../packages/agent-core/src/index.js";
 import type { AgentCoreRuntimeDeps } from "../../packages/agent-core/src/runtime-deps.js";
-import type { CompleteSimpleFn, StreamFn } from "../../packages/llm-core/src/index.js";
+import type { AgentEvent, AgentMessage } from "../../packages/agent-core/src/types.js";
+import type {
+  CompleteSimpleFn,
+  StreamFn,
+  ImageContent,
+} from "../../packages/llm-core/src/index.js";
 import { isSqliteTranscriptMutationConflict } from "../config/sessions/session-mutation-conflict-error.js";
 import { isLocalStorageOutcomeError } from "../infra/sqlite-error-diagnostics.js";
 import { runPluginStreamConsumer } from "../plugins/plugin-instance-scope.js";
 import { PluginCapabilityRemovedError } from "../plugins/removed-capability-error.js";
+import { createSdkCompletionStream, replaceAssistantFragments } from "./agent-core-completions.js";
 import { completeSimple, streamSimple } from "./llm.js";
 
 export const openClawAgentCoreRuntime = {
@@ -31,12 +38,89 @@ export const openClawAgentCoreRuntime = {
 } satisfies AgentCoreRuntimeDeps;
 
 export class Agent extends CoreAgent {
+  private readonly finishCompletion: () => Promise<void>;
+  private readonly completionListeners = new Set<
+    (event: AgentEvent, signal: AbortSignal) => Promise<void> | void
+  >();
+
   constructor(options: CoreAgentOptions = {}) {
     super({ runtime: openClawAgentCoreRuntime, ...options });
+    let activeSignal: AbortSignal;
+    const stream = createSdkCompletionStream(
+      async (event) => {
+        for (const listener of this.completionListeners) {
+          await listener(event, activeSignal);
+        }
+      },
+      (parts, message) => {
+        this.state.messages = replaceAssistantFragments(this.state.messages, parts, message);
+      },
+    );
+    this.finishCompletion = async () => {
+      await stream.flush();
+    };
+    super.subscribe(async (event, signal) => {
+      activeSignal = signal;
+      await stream.accept(event);
+    });
+  }
+
+  override async prompt(message: AgentMessage | AgentMessage[]): Promise<void>;
+  override async prompt(input: string, images?: ImageContent[]): Promise<void>;
+  override async prompt(
+    input: string | AgentMessage | AgentMessage[],
+    images?: ImageContent[],
+  ): Promise<void> {
+    try {
+      if (typeof input === "string") {
+        await super.prompt(input, images);
+      } else {
+        await super.prompt(input);
+      }
+    } finally {
+      if (!this.state.isStreaming) {
+        await this.finishCompletion();
+      }
+    }
+  }
+  override async continue(): Promise<void> {
+    try {
+      await super.continue();
+    } finally {
+      if (!this.state.isStreaming) {
+        await this.finishCompletion();
+      }
+    }
+  }
+
+  override subscribe(
+    listener: (event: AgentEvent, signal: AbortSignal) => Promise<void> | void,
+  ): () => void {
+    this.completionListeners.add(listener);
+    return () => {
+      this.completionListeners.delete(listener);
+    };
   }
 }
 
-export { runAgentLoop } from "../../packages/agent-core/src/index.js";
+export async function runAgentLoop(...args: Parameters<typeof runCoreAgentLoop>) {
+  const [prompts, context, config, emit, signal, streamFn, runtime] = args;
+  const stream = createSdkCompletionStream(emit);
+  try {
+    await runCoreAgentLoop(
+      prompts,
+      context,
+      config,
+      (event) => stream.accept(event),
+      signal,
+      streamFn,
+      runtime,
+    );
+  } finally {
+    await stream.flush();
+  }
+  return stream.messages;
+}
 export { streamProxy } from "../agents/runtime/proxy.js";
 export type { ProxyAssistantMessageEvent, ProxyStreamOptions } from "../agents/runtime/proxy.js";
 

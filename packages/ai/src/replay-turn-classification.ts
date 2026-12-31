@@ -13,6 +13,24 @@ export function restoreSplitResponses(messages: Context["messages"]): Context["m
   }
   const restored: Context["messages"] = [];
   for (const tail of messages) {
+    if (tail.role === "assistant" && tail.openclawSplitAnswer === true) {
+      const calls = new Set(
+        tail.content.flatMap((block) => (block.type === "toolCall" ? [block.id] : [])),
+      );
+      let index = restored.length;
+      while (index > 0) {
+        const row = restored[index - 1];
+        if (row?.role !== "toolResult" || !calls.has(row.toolCallId)) {
+          break;
+        }
+        index--;
+      }
+      if (index < restored.length) {
+        const results = restored.splice(index);
+        restored.push(tail, ...results);
+        continue;
+      }
+    }
     if (
       tail.role !== "assistant" ||
       tail.openclawSplitAnswer !== true ||
