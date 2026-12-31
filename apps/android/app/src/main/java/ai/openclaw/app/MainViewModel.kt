@@ -5,6 +5,7 @@ import ai.openclaw.app.chat.ChatCommandEntry
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.chat.ChatDeliveryCheck
+import ai.openclaw.app.chat.ChatDisconnectedReply
 import ai.openclaw.app.chat.ChatFollowUpMode
 import ai.openclaw.app.chat.ChatHistoryAccess
 import ai.openclaw.app.chat.ChatHistoryPaging
@@ -758,6 +759,7 @@ class MainViewModel internal constructor(
   val chatCommands: StateFlow<List<ChatCommandEntry>> = runtimeState(initial = emptyList<ChatCommandEntry>()) { it.chat.commands }
   val chatOutboxItems: StateFlow<List<ChatOutboxItem>> = runtimeState(initial = emptyList()) { it.chat.outboxItems }
   val chatOutboxPresentationRestored: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.outboxPresentationRestored }
+  internal val chatDisconnectedReply: StateFlow<ChatDisconnectedReply?> = runtimeState(initial = null) { it.chat.disconnectedReply }
   internal val chatStoppableUploadIds: StateFlow<Set<String>> = runtimeState(initial = emptySet()) { it.chat.stoppableUploadIds }
   internal val chatAdmittingMessageId: StateFlow<String?> = runtimeState(initial = null) { it.chat.admittingMessageId }
   internal val chatMessageSpeech: StateFlow<MessageSpeechState?> =
