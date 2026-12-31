@@ -32,9 +32,16 @@ With SSH and OpenShell, `workspaceAccess` alone does not make files read-only fo
 ## Managed project workspaces
 
 When a sandboxed session uses a managed worktree (`worktree: true`), the agent works in a
-private copy of the repository. After each command, OpenClaw saves the changes to the worktree
-on the host. This works with Docker and Podman; other backends show an error. The private copy
-is writable unless `workspaceAccess` is `ro`.
+private copy of the repository, and OpenClaw saves the changes to the worktree on the host. This
+works with Docker and Podman; other backends show an error. The private copy is writable unless
+`workspaceAccess` is `ro`.
+
+### When changes are saved
+
+- While the agent works, changes are saved half a second after its last command or file change. **Changes** can show them a few seconds later.
+- Tools that run outside the sandbox and replies with an attached file wait until all earlier changes are saved.
+- At the end of the turn, all changes are saved.
+- If a save fails, the changes stay in the private copy. The agent gets the error with its next tool, or you get a note in the chat, and OpenClaw tries again.
 
 ### What enters the sandbox
 

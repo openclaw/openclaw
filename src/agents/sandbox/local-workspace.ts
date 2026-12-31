@@ -317,7 +317,7 @@ function createWorkspaceSync(projection: {
   let deferred = false;
   let changed: Array<() => void> = [];
   let running: Promise<void> | undefined;
-  let failure: { error: unknown } | undefined;
+  let failure: { error: unknown; reported: boolean } | undefined;
   let timer: NodeJS.Timeout | undefined;
   const synchronize = async () => {
     const releases = changed;
@@ -326,7 +326,7 @@ function createWorkspaceSync(projection: {
       await projection.checkpoint();
       failure = undefined;
     } catch (error) {
-      failure = { error };
+      failure = { error, reported: releases.length === 0 && failure?.reported === true };
     } finally {
       for (const release of releases) {
         release();
@@ -347,17 +347,22 @@ function createWorkspaceSync(projection: {
       timer = setTimeout(() => void start(), quietMs);
     }
   };
-  const wait = async (): Promise<void> => {
+  const drain = async (): Promise<void> => {
     if (running || changed.length > 0) {
       await start();
-      await wait();
+      await drain();
     }
   };
+  const wait = async () => {
+    if (failure) {
+      await start();
+    }
+    await drain();
+  };
   const throwFailure = () => {
-    const failed = failure;
-    failure = undefined;
-    if (failed) {
-      throw failed.error;
+    if (failure && !failure.reported) {
+      failure.reported = true;
+      throw failure.error;
     }
   };
   return {

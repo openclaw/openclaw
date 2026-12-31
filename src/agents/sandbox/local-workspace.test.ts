@@ -359,15 +359,22 @@ describe("deferred workspace sync", () => {
     await waiting;
   });
 
-  it("gives a failed copy to the next command once", async () => {
+  it("reports a failed copy to one command and keeps trying for readers", async () => {
     const checkpoint = vi.fn(async () => {});
-    checkpoint.mockRejectedValueOnce(new Error("copy refused"));
+    checkpoint.mockRejectedValue(new Error("copy refused"));
     const { exec, reportSyncFailure, sync } = setup(checkpoint);
     await exec();
     await vi.advanceTimersByTimeAsync(500);
     await expect(exec()).rejects.toThrow("copy refused");
+    await sync.settle();
+    expect(checkpoint).toHaveBeenCalledTimes(2);
     await exec();
+    await expect(sync.settle()).rejects.toThrow("copy refused");
+    checkpoint.mockResolvedValue(undefined);
+    await sync.wait();
+    expect(checkpoint).toHaveBeenCalledTimes(4);
     await sync.finish();
+    expect(checkpoint).toHaveBeenCalledTimes(4);
     expect(reportSyncFailure).not.toHaveBeenCalled();
   });
 

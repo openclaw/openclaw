@@ -1,4 +1,3 @@
-import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
 import {
   bindOwnedSessionTranscriptWrites,
   withOwnedSessionTranscriptWrites,
@@ -22,6 +21,7 @@ import { declarePromptHistoryRewrite } from "../prompt-cache-observability.js";
 import type { EmbeddedAgentQueueHandle } from "../runs.js";
 import { flushPendingToolResultsAfterIdle } from "../wait-for-idle-before-flush.js";
 import { abortable as abortableWithSignal } from "./abortable.js";
+import { orderBlockReplies } from "./attempt-block-reply-order.js";
 import type { EmbeddedAttemptExecutionPhaseInput } from "./attempt-execution-types.js";
 import {
   createEmbeddedAttemptIdleInterruption,
@@ -161,19 +161,9 @@ export async function runEmbeddedAttemptExecutionPhase(
     callback
       ? bindOwnedSessionTranscriptWrites(input.sessionLock.ownedTranscriptWriteContext, callback)
       : undefined;
-  const { onBlockReply: deliverBlockReply } = attempt;
-  const waitForSandboxWorkspace = input.setup.sandbox?.workspaceSync?.wait;
-  const onBlockReply = bindTranscriptCallback(
-    deliverBlockReply && waitForSandboxWorkspace
-      ? async (...args: Parameters<typeof deliverBlockReply>) => {
-          if (resolveSendableOutboundReplyParts(args[0]).hasMedia) {
-            await waitForSandboxWorkspace();
-          }
-          return await deliverBlockReply(...args);
-        }
-      : deliverBlockReply,
-  );
-  const onBlockReplyFlush = bindTranscriptCallback(attempt.onBlockReplyFlush);
+  const blockReplies = orderBlockReplies(attempt, input.setup.sandbox?.workspaceSync?.wait);
+  const onBlockReply = bindTranscriptCallback(blockReplies.onBlockReply);
+  const onBlockReplyFlush = bindTranscriptCallback(blockReplies.onBlockReplyFlush);
   const preparedStream = prepareEmbeddedAttemptStream({
     attempt,
     agentSession: sessionRuntime.agentSession,
