@@ -2,7 +2,7 @@
 import base64,hashlib,json,os,re,stat,sys,time
 from pathlib import Path
 PROFILE="agent-tools-005"
-PARENT="f66e7b21ec6c9dc40271a16d9919daf5b7468652"
+PARENT="b8e14ae5ed81e23d7e460f48753048ff8dffd982"
 PRODUCT="36f53121e85deed3f5cf202bd412896b53af439f"
 TREE="ac0f8523a7a5743d0c11a05db3a7522ebddc4af5"
 SUITE="src/gateway/server.agent-tools-005.product.test.ts"
@@ -11,9 +11,12 @@ NOTE='waitFor: "message" was not applied: this turn yielded for its own pending 
 ACK="Waiting for the leaf check."
 PRIOR={"run":"53016674644","head":"fd8eeacb7230101b7b2b76357fef6c65c3bc35e0","attempt":1,"authorization":"164159460447","trial":"164159557271","totalJobs":32,
        "skippedJobs":30,"artifact":"18351850500","zipSha256":"33f5e21fdfe0f67191138fc2b4a4eda1e3e581e067ec913e95a66dfa78c67a15","outcome":"inconclusive"}
-TRIAL1={"run":"53021298773","head":PARENT,"attempt":1,"authorization":"164174978761","trial":"164175055640","totalJobs":34,"skippedJobs":32,
+TRIAL1={"run":"53021298773","head":"f66e7b21ec6c9dc40271a16d9919daf5b7468652","attempt":1,"authorization":"164174978761","trial":"164175055640","totalJobs":34,"skippedJobs":32,
         "artifact":"18353655624","zipSha256":"37e96403886746c5eda1f5c41dbf778650d40cf88c439a3fc98b4251a866c484",
         "receiptSha256":"49a1a6a4a1c72ff99678b60d8e89b63db41153859937ac60c83c378ed9e32876","outcome":"inconclusive"}
+TRIAL2={"run":"53025924693","head":PARENT,"attempt":1,"authorization":"164190300814","trial":"164190376593","totalJobs":34,"skippedJobs":32,
+        "artifact":"18353948758","zipSha256":"2e391de5df83318ff0eb07983bba5b6699bc44fd2d6cdd1890e22547641d6884",
+        "receiptSha256":"36bc2cdbb6b25eca4a71203874a7e5e34c00f1b1e149615efa3c234cdcc9a1cb","outcome":"inconclusive"}
 def need(ok):
     if not ok:raise ValueError("incomplete evidence")
 def hashed(s):return base64.urlsafe_b64encode(hashlib.sha256(s.encode()).digest()).rstrip(b"=").decode("ascii")
@@ -41,6 +44,9 @@ def grade(e):
     reg=e["registration"];exact(reg,"session reasons active owner cohort leaf state status held")
     need(reg["session"]==m["key"] and reg["reasons"]==["children"] and reg["active"] is False and reg["owner"]==m["run"] and reg["cohort"]==[l["run"]] and
          reg["leaf"]==l["run"] and reg["held"] is True and reg["status"]=="pending" and reg["state"]=="running")
+    root_start,root_result,root_wake=e["rootBarrier"]
+    need(same(root_start,[root,calls["rootYield"],[]]) and same(root_result,[root,calls["rootYield"],"yielded",False]))
+    need(same(root_wake,[root,key,m["key"],m["run"],m["task"],[m["run"]],"pending",True]))
     mid,top=e["middleReceive"],e["rootReceive"]
     fields="model producer sourceKey task owner original run delivery prepared current terminal result call"
     exact(mid,fields+" successor lineage");exact(top,fields)
@@ -56,24 +62,41 @@ def grade(e):
     for k in ("messageWait","pauseRecords","rootNotices"):need(type(f[k]) is int and f[k]==0)
     for k in ("pairs","samples","publications"):need(type(f[k]) is int and 1<=f[k]<=10000)
     need(f["midConsumed"]==mid["run"] and f["rootConsumed"]==top["run"] and f["rootStatus"]=="ok")
-    tm=e["time"];exact(tm,"subscribed send middleArrival middlePublished middleIdentified leafArrival leafPublished leafIdentified middleAccepted leafAccepted middleStart leafHeld yieldIssue nativeStart nativeResult registered release leafAnswer middleReceive rootReceive fence")
+    tm=e["time"];exact(tm,"subscribed send middleArrival middlePublished middleIdentified leafArrival leafPublished leafIdentified middleAccepted leafAccepted middleStart leafHeld yieldIssue nativeStart nativeResult registered release leafAnswer middleReceive rootReceive fence rootStart rootResult rootArmed reportFinish rootHttp")
     need(all(type(x) is int and 0<x<2**53 for x in tm.values()) and len(set(tm.values()))==len(tm))
+    need(tm["middleAccepted"]<tm["rootStart"]<tm["rootResult"]<tm["registered"]<tm["rootArmed"]<tm["release"] and
+         tm["middleReceive"]<tm["reportFinish"]<tm["fence"] and tm["release"]<tm["rootHttp"]<tm["rootReceive"])
     for k in ("middle","leaf"):
         need(all(tm["send"]<tm[k+s]<tm[k+"Identified"] for s in ("Arrival","Published","Accepted")))
     need(tm["middleIdentified"]<tm["middleStart"] and tm["leafIdentified"]<tm["leafHeld"] and tm["leafPublished"]<tm["yieldIssue"])
     need(tm["subscribed"]<tm["send"]<tm["middleAccepted"]<tm["registered"] and tm["send"]<tm["middleStart"]<tm["leafHeld"]<tm["registered"] and
          tm["middleStart"]<tm["leafAccepted"]<tm["yieldIssue"]<tm["nativeStart"]<tm["nativeResult"]<tm["registered"]<
          tm["release"]<tm["leafAnswer"]<tm["middleReceive"]<tm["rootReceive"]<tm["fence"])
-    return {k:e[k] for k in ("session","sid","root","calls","ack","middle","leaf","start","result","registration","leafFinal","middleReceive","report","rootReceive","fence","time")}
+    return {k:e[k] for k in ("session","sid","root","calls","ack","middle","leaf","start","result","registration","rootBarrier","leafFinal","middleReceive","report","rootReceive","fence","time")}
 def raw(p,limit):
     need(p.resolve(strict=True)==p)
     with os.fdopen(os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),"rb") as fd:
         st=os.fstat(fd.fileno());need(stat.S_ISREG(st.st_mode) and 0<st.st_size<=limit)
         b=fd.read(limit+1);need(len(b)==st.st_size);return b
-def obj(p,cap):
+def unpack(x):
+    need(type(x) is list and len(x)==2)
+    table,body=x;need(type(table) is list and 0<len(table)<=40 and all(tag(s) for s in table) and len(set(table))==len(table) and type(body) is dict)
+    used=set()
+    def expand(v):
+        if type(v) is int and v<0:
+            i=-1-v;need(0<=i<len(table))
+            if i not in used:need(i==len(used));used.add(i)
+            return table[i]
+        if type(v) is list:return [expand(a) for a in v]
+        if type(v) is dict:return {k:expand(a) for k,a in v.items()}
+        need(not tag(v));return v
+    e=expand(body);need(len(used)==len(table));return e
+def obj(p,cap,*,packed=False):
     def unique(pairs):
         d=dict(pairs);need(len(d)==len(pairs));return d
-    x=json.loads(raw(p,cap),object_pairs_hook=unique);need(type(x) is dict);return x
+    x=json.loads(raw(p,cap),object_pairs_hook=unique)
+    if packed:return unpack(x)
+    need(type(x) is dict);return x
 def same(a,b):
     return json.dumps(a,sort_keys=True,allow_nan=False)==json.dumps(b,sort_keys=True,allow_nan=False)
 def bound(c,env):
@@ -94,7 +117,7 @@ def main():
     need(env["GITHUB_RUN_ATTEMPT"]=="1" and re.fullmatch("[0-9a-f]{40}",env["GITHUB_SHA"]) and env["GITHUB_SHA"]!=PARENT and
          re.fullmatch("[1-9][0-9]{0,18}",env["GITHUB_RUN_ID"]))
     result=dict(profile=PROFILE,validation=env["GITHUB_SHA"],parent=PARENT,product=PRODUCT,tree=TREE,run=env["GITHUB_RUN_ID"],
-                attempt=1,prior=PRIOR,trial1=TRIAL1,suite=SUITE,title=TITLE,outcome="inconclusive")
+                attempt=1,prior=PRIOR,trial1=TRIAL1,trial2=TRIAL2,suite=SUITE,title=TITLE,outcome="inconclusive")
     stage="selection"
     try:
         p=data/"vitest.json";b=raw(p,1_000_000);rep=json.loads(b);suite,=rep["testResults"];test,=suite["assertionResults"]
@@ -103,7 +126,7 @@ def main():
         result["reportSha256"]=hashlib.sha256(b).hexdigest();stage="trial"
         need(int(sys.argv[1])==0 and rep["success"] is True and test["status"]==suite["status"]=="passed" and
              rep["numPassedTests"]==1 and rep["numFailedTests"]==rep["numFailedTestSuites"]==rep["numPendingTests"]==rep["numTodoTests"]==0 and not test["failureMessages"])
-        e=obj(data/"case.json",6000);need(bound(e,env) and e["product"]==PRODUCT and e["tree"]==TREE and e["attempt"]=="1")
+        e=obj(data/"case.json",6000,packed=True);need(bound(e,env) and e["product"]==PRODUCT and e["tree"]==TREE and e["attempt"]=="1")
         result["witness"]=grade(e);result["outcome"]="pass";stage="complete"
     except (ValueError,KeyError,OSError,TypeError,IndexError,AttributeError,RecursionError):pass
     result["boundary"]=stage
@@ -112,7 +135,9 @@ def main():
         need(bound(d,env) and d["product"]==PRODUCT and d["tree"]==TREE and d["attempt"]=="1" and d["stage"] in ("startup","spawn","wait","completion","complete"))
         for k in ("broken","held","registered","transition","messageWait","pause","notice"):need(type(d[k]) is bool)
         for k in ("nativeStarts","nativeResults","mid","root"):need(type(d[k]) is int and 0<=d[k]<=2)
-        result["diagnostic"]={**{k:d[k] for k in ("stage","broken","held","registered","transition","messageWait","pause","notice","nativeStarts","nativeResults","mid","root")},"opening":opening_diagnostic(d["opening"])}
+        follow=d["follow"];exact(follow,"marker lineage emit wake http start result pair input")
+        need(all(type(x) is int and 0<=x<=(255 if k=="http" else 3) for k,x in follow.items()))
+        result["diagnostic"]={"follow":follow,**{k:d[k] for k in ("stage","broken","held","registered","transition","messageWait","pause","notice","nativeStarts","nativeResults","mid","root")},"opening":opening_diagnostic(d["opening"])}
     except (ValueError,KeyError,OSError,TypeError,RecursionError):pass
     def encode():return (json.dumps(result,separators=(",",":"),allow_nan=False)+"\n").encode("ascii")
     b=encode()

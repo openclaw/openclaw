@@ -5,6 +5,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual as same } from "node:util";
 import { it, vi } from "vitest";
 import * as responses from "../../packages/ai/src/transports/openai-responses-params-internal.js";
+import { OPENAI_RESPONSES_TOOL_CALL_PROVIDERS } from "../../packages/ai/src/transports/openai-responses-contracts.js";
+import { resolveOpenAIResponsesPayloadPolicy } from "../../packages/ai/src/transports/openai-responses-payload-policy.js";
 import { convertResponsesMessages } from "../../packages/ai/src/transports/openai-responses-replay-messages-internal.js";
 import { prepareSystemPrompt } from "../../packages/ai/src/utils/system-prompt-cache-boundary.js";
 import { isRuntimeContextMessage } from "../../packages/llm-core/src/types.js";
@@ -56,21 +58,16 @@ function pair(a:Obj[],s:Tool){
   need(calls.length===1 && outs.length===1 && calls[0]!.name===s.name && same(JSON.parse(String(calls[0]!.arguments)),s.args));
   const index=a.indexOf(outs[0]!);need(index>a.indexOf(calls[0]!));return {index,output:outs[0]!.output};
 }
-function receive(a:Obj[],index:number,w:Wake,title:string){
-  const tail=a.slice(index+1);need(tail.length>0);
-  const edge=tail.findLastIndex(x=>x.role!=="user");
-  const users=tail.slice(edge+1);need(users.length>0);
-  const matches=users.flatMap((x,i)=>{
-    const parts=Array.isArray(x.content)?x.content:[{type:"input_text",text:x.content}];
-    if(parts.length!==1 || parts[0]?.type!=="input_text" || !id(parts[0]?.text))return [];
-    const framed=parts[0].text.replace(/^\[(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) )?\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)? [\w+:/-]+\][ \t]+/u,"");
-    const env=readInterSessionPromptEnvelope(framed);
-    if(env && (env.provenance.sourceTool!=="subagent_settle" || env.provenance.sourceSessionKey!==w.sourceKey))return [];
-    const current=env?framed.slice(env.length):framed;
-    return current===w.body?[{i,current}]:[];
+function packCase(value:unknown){
+  const table:string[]=[];
+  const body=JSON.stringify(value,(_k,x)=>{
+    if(typeof x!=="string" || !/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/u.test(x))return x;
+    let i=table.indexOf(x);if(i<0){need(table.length<40);i=table.push(x)-1;}return -1-i;
   });
-  need(matches.length===1 && matches[0]!.i===users.length-1);
-  const current=matches[0]!.current;
+  return "["+JSON.stringify(table)+","+body+"]";
+}
+
+function receive(current:string,w:Wake,title:string){
   const header="1. Child task:\n<prompt-data>\n"+title+"\n</prompt-data>\nstatus: ok\nChild result:\n<prompt-data>\n";
   const cut=current.split(header),end="\n</prompt-data>";need(cut.length===2 && cut[0]!.includes("Child completion results:\n\n") && cut[1]!.endsWith(end));
   const text=cut[1]!.slice(0,-end.length);need(text===w.final && !text.includes("<prompt-data>") && !current.includes(pauseText));
@@ -89,6 +86,13 @@ it(title,{timeout:150_000,retry:0},async ctx=>{
   let messageWait=0,pauseRecords=0,rootNotices=0,samples=0,publications=0,rootInputs=0,midInputs=0,openings=0,rootYieldCount=0,midYieldCount=0;
   const T:Record<string,number>={},tick=(s:string)=>{need(T[s]===undefined);T[s]=++seq;};
   const e:Record<string,unknown>={...binding,time:T,root:digest(root),expectedNote:digest(note),expectedAck:digest(handoff),calls:{middleSpawn:digest(ms.call),leafSpawn:digest(ls.call),rootYield:digest(ry.call),middleYield:digest(my.call)}};
+  let rootStart:unknown[]|undefined,rootResult:unknown[]|undefined;
+  const originalReply={root:false,middle:false};
+  const progress={marker:0,lineage:0,emit:0,wake:0,http:0,start:0,result:0,pair:0,input:0};
+  const recorded=<V>(k:Exclude<keyof typeof progress,"http">,fn:()=>V):V=>{
+    progress[k]=1;try{const v=fn();progress[k]=2;return v;}catch(err){progress[k]=3;throw err;}
+  };
+  let frozenProgress:typeof progress|undefined;
   const rows:Partial<Record<Kind,SpawnReceipt>>={},receipts:Partial<Record<Kind,boolean>>={};
   const wakes:Partial<Record<Kind,Wake>>={},consumed:Partial<Record<Kind,string>>={};
   const backend=(k:string)=>{const o=getSessionControllerOperation(k);return o && getAttachedBackend(o)?.runId;};
@@ -103,7 +107,7 @@ it(title,{timeout:150_000,retry:0},async ctx=>{
     z.task!=="ok"?"task":z.rowModel!=="ok"?"model":z.pub!=="ok"?"publication":z.wire!=="ok"?"wireTask":z.back!=="ok"?"backend":!z.identified?"identity":k==="leaf"&&!leafHeld?"leafHold":"outsideOpening";};
   const freeze=(role?:Kind|"request",check?:string)=>{
     role??=!D.middle.identified?"middle":!D.leaf.identified || !leafHeld?"leaf":"request";
-    stopInfo??={role,check:check??(role==="request"?"outsideOpening":missing(role)),http,held:leafHeld,middle:{...D.middle},leaf:{...D.leaf}};
+    frozenProgress??={...progress};stopInfo??={role,check:check??(role==="request"?"outsideOpening":missing(role)),http,held:leafHeld,middle:{...D.middle},leaf:{...D.leaf}};
   };
   const reject=(k:Kind|"request",reason:string):never=>{freeze(k,reason);broken=true;stopped.abort();notify();throw Error("Unbound opening");};
   const ownerOf=(k:Kind)=>k==="middle"?key:rows.middle?.childSessionKey;
@@ -210,6 +214,53 @@ it(title,{timeout:150_000,retry:0},async ctx=>{
       D[k].wire="ok";return wire;
     }catch{D[k].wire="bad";return reject(k,"wireTask");}
   }
+  function currentInput(a:Obj[],index:number,y:Tool,rootTurn:boolean,w:Wake|undefined){
+    const calls=requestCalls?.mock,modelId=rootTurn?models.root:models.middle;need(calls);
+    const hits=calls.results.flatMap((r,i)=>r.type==="return" && r.value.model===modelId && same(JSON.parse(JSON.stringify(r.value.input)),a)?[i]:[]);
+    need(hits.length===1);const [model,context,options,,replayMode]=calls.calls[hits[0]!]!;
+    need(model.provider==="synthetic" && model.id===modelId && model.api==="openai-responses");
+    const toolId=(x:unknown)=>x===y.call || x===y.call+"|"+y.item;
+    const starts=context.messages.flatMap((m,i)=>m.role==="assistant"?m.content.flatMap(block=>
+      block.type==="toolCall" && toolId(block.id)?[{i,block}]:[]):[]);
+    const ends=context.messages.flatMap((m,i)=>m.role==="toolResult" && toolId(m.toolCallId)?[{i,m}]:[]);
+    need(starts.length===1 && ends.length===1 && starts[0]!.i<ends[0]!.i && starts[0]!.block.name===y.name && same(starts[0]!.block.arguments,y.args));
+    const end=ends[0]!,tail=context.messages.slice(end.i+1),wire=a.slice(index+1);
+    need(end.m.toolName===y.name && end.m.isError===false && same(result(end.m.content),result(a[index]!.output)));
+    need(tail.length===wire.length);
+    const policy=resolveOpenAIResponsesPayloadPolicy(model,{storeMode:"transport-default"});
+    const convert={includeSystemPrompt:false,sessionId:options?.sessionId,replayMode,
+      replayResponsesItemIds:options?.replayResponsesItemIds??(policy.explicitStore!==false && !policy.shouldStripStore)};
+    const relocation=context.systemPrompt?prepareSystemPrompt(context.systemPrompt,context.preparedSystemPrompt).relocation:undefined;
+    const firstUser=a.findIndex(x=>x.role==="user");
+    let current:string|undefined;
+    for(const [i,m] of tail.entries()){
+      let projected:Obj;
+      if(m.role==="assistant"){
+        const waiting=rootTurn?"Waiting for the middle runner.":"NO_REPLY";
+        need(current===undefined && m.content.length===1 && m.content[0]?.type==="text" &&
+          ((originalReply[rootTurn?"root":"middle"] && m.content[0].text===waiting) || (!rootTurn && m.content[0].text===handoff)));
+        const prefix=convertResponsesMessages(model,{messages:context.messages.slice(0,end.i+2+i)},OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,convert);
+        const out=prefix.flatMap((x,n)=>x.type==="function_call_output" && x.call_id===y.call?[n]:[]);
+        need(out.length===1 && prefix.length===out[0]!+i+2);projected=obj(JSON.parse(JSON.stringify(prefix.at(-1))));
+      }else{
+        need(m.role==="user" && !m.synthetic);
+        const parts=convertResponsesMessages(model,{messages:[m]},OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,convert);
+        need(parts.length===1);projected=obj(JSON.parse(JSON.stringify(parts[0])));
+        if(!m.operatorMessage && !isRuntimeContextMessage(m)){
+          need(w && current===undefined && !m.runtimeContextCarrier && projected.role==="user");
+          const source=Reflect.get(m,"idempotencyKey");need(source===undefined || source===buildRunUserTurnIdempotencyKey(w.run));
+          const content=projected.content;need(Array.isArray(content) && content.length===1 && content[0]?.type==="input_text" && id(content[0].text));
+          const text=content[0].text.replace(/^\[(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) )?\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)? [\w+:/-]+\][ \t]+/u,"");
+          const env=readInterSessionPromptEnvelope(text);
+          if(env)need(env.provenance.sourceTool==="subagent_settle" && env.provenance.sourceSessionKey===w.sourceKey);
+          current=env?text.slice(env.length):text;need(current===w.body);
+        }else need(isRuntimeContextMessage(m) || typeof m.operatorMessage?.turnScoped==="boolean");
+      }
+      if(relocation && firstUser===index+1+i){need(Array.isArray(projected.content));projected.content=[...projected.content,{type:"input_text",text:relocation.relocatable}];}
+      need(same(wire[i],projected));
+    }
+    need(w?current!==undefined:current===undefined);return current;
+  }
   async function identify(k:Kind,a:Obj[],modelId:string,at:number){
     const z=D[k];if(++z.open!==1)reject(k,"duplicate");T[k+"Arrival"]=at;
     if(modelId!==models[k]){z.model="bad";reject(k,"model");}z.model="ok";
@@ -249,13 +300,24 @@ it(title,{timeout:150_000,retry:0},async ctx=>{
     }
     const w=c.requesterSettleWake,d=c.delivery?.requesterDelivery,p=w?.privateInput,previous=wakes[kind];
     if(previous && d?.state==="consumed" && d.runId===previous.run)consumed[kind]=d.runId;
+    if(kind==="middle" && p && !previous)progress.wake=1;
     if(!p || !d || d.state!=="waiting" || d.runId!==p.runId)return;
     need(id(parent) && id(to) && w?.requesterRunId===parent && w.requesterYieldBatch===true && same(w.batchRunIds,[c.runId]) && !w.pauseNotice);
     const final=c.completion?.terminalReply;need(c.execution.outcome?.status==="ok" && final?.disposition==="visible" && id(final.text) && id(p.message));
     const found={run:p.runId,source:c.runId,sourceKey:c.childSessionKey,task:original.runId,to,parent,body:p.message,final:final.text};
     if(previous)need(same(previous,found));else wakes[kind]=found;
+    if(kind==="middle")progress.wake=2;
   }
-  const watch=()=>{if(closing || broken)return;try{for(const c of subagentRuns.values()){inspect("middle",c);inspect("leaf",c);}}catch{freeze("request","outsideOpening");broken=true;stopped.abort();notify();}};
+  const rootGate=()=>{
+    const m=rows.middle,c=m && subagentRuns.get(m.runId),w=c?.requesterSettleWake;
+    if(!rootStart || !rootResult || !m || !c || c.runId!==m.runId || c.childSessionKey!==m.childSessionKey ||
+        c.requesterSessionKey!==key || (c.taskRunId??c.runId)!==m.runId || !c.expectsCompletionMessage || c.collect ||
+        c.waitForMessage || w?.pauseNotice || w?.status!=="pending" || w.requesterYieldBatch!==true ||
+        w.requesterRunId!==root || !same(w.batchRunIds,[m.runId]))return;
+    return [rootStart,rootResult,[digest(w.requesterRunId),digest(c.requesterSessionKey),digest(c.childSessionKey),
+      digest(c.runId),digest(c.taskRunId??c.runId),w.batchRunIds!.map(digest),w.status,w.requesterYieldBatch]];
+  };
+  const watch=()=>{if(closing || broken)return;try{for(const c of subagentRuns.values()){inspect("middle",c);inspect("leaf",c);}}catch{if(progress.wake===1)progress.wake=3;freeze("request","outsideOpening");broken=true;stopped.abort();notify();}};
   const stopPublished=subscribeSubagentRunChanges("persistence",published),stopMetrics=onGatewayWorkMetricsChanged(notify);
   const stop=subscribeSubagentRunChanges("projection",({runIds,sessionKeys})=>{
     const m=rows.middle;
@@ -265,8 +327,23 @@ it(title,{timeout:150_000,retry:0},async ctx=>{
   });
   tick("subscribed");
   const stopNative=onAgentEvent(ev=>{
-    if(closing || ev.stream!=="tool" || ev.data.name!=="sessions_yield" || ev.runId===root || !["start","result"].includes(String(ev.data.phase)))return;
-    try{watch();need(!broken);const m=rows.middle;need(m && ev.runId===m.runId && (!ev.sessionKey || ev.sessionKey===m.childSessionKey));
+    if(closing || ev.stream!=="tool" || ev.data.name!=="sessions_yield" || !["start","result"].includes(String(ev.data.phase)))return;
+    try{watch();need(!broken);
+      if(ev.runId===root){
+        const name=ev.data.phase==="start"?"start":"result";
+        recorded(name,()=>{
+          need(rootYieldCount===1 && (!ev.sessionKey || ev.sessionKey===key));
+          const i=ev.data.toolCallId;need(i===ry.call || i===ry.call+"|"+ry.item);
+          const cid=digest(String(i).split("|",1)[0]!);
+          if(name==="start"){
+            need(!rootStart && !rootResult && same(ev.data.args,{}));rootStart=[digest(ev.runId),cid,Object.keys(obj(ev.data.args))];tick("rootStart");
+          }else{
+            need(rootStart && !rootResult && ev.data.isError===false);const out=result(ev.data.result);need(same(out,{status:"yielded"}));
+            rootResult=[digest(ev.runId),cid,out.status,ev.data.isError];tick("rootResult");
+          }
+        });return;
+      }
+      const m=rows.middle;need(m && ev.runId===m.runId && (!ev.sessionKey || ev.sessionKey===m.childSessionKey));
       const i=ev.data.toolCallId;need(i===my.call || i===my.call+"|"+my.item);
       if(ev.data.phase==="start"){need(++nativeStarts===1 && same(ev.data.args,my.args));tick("nativeStart");
         e.start={run:digest(ev.runId),call:digest(my.call),waitFor:"message",ack:digest(handoff)};return;}
@@ -285,6 +362,7 @@ it(title,{timeout:150_000,retry:0},async ctx=>{
         const raw=await readRequestText(req),b=JSON.parse(raw),a:Obj[]=b.input;
         const reply=(s:string)=>{const k="msg_"+randomUUID();writeOpenAiResponsesText(res,{text:s,messageId:k,responseId:"resp_"+randomUUID()});};
         if(closing){res.destroy();return;}
+        if(T.release && at>T.release && b.model===models.root)progress.http=Math.min(255,progress.http+1);
         if(b.model===models.middle || b.model===models.leaf){role=b.model===models.middle?"middle":"leaf";D[role].http=Math.min(255,D[role].http+1);}
         if(isCompletionCheckRequest(raw) || (typeof b.instructions==="string" && b.instructions.includes('Label only the text in the "conversationLabelSource" field'))){reply("NO_REPLY");return;}
         const routed=req.method==="POST" && req.url?.split("?",1)[0]==="/v1/responses" && b.stream===true && Array.isArray(a);
@@ -295,24 +373,32 @@ it(title,{timeout:150_000,retry:0},async ctx=>{
           need(rootTurn!==midTurn);const incomingModel=b.model;
           need(incomingModel===(rootTurn?models.root:models.middle));
           const kind:Kind=rootTurn?"middle":"leaf",who=rootTurn?key:rows.middle!.childSessionKey,y=rootTurn?ry:my;
-          const p=pair(a,y),out=result(p.output);need(out.status==="yielded");
+          const match=()=>{const p=pair(a,y),out=result(p.output);need(out.status==="yielded");if(rootTurn)need(same(out,{status:"yielded"}));return {p,out};};
+          const {p,out}=rootTurn && T.release?recorded("pair",match):match();
           if(!rootTurn){need(out.note===note && out.acknowledgment===handoff);pairs++;}
           const after=a.slice(p.index+1);if(rootTurn && JSON.stringify(after).includes(pauseText)){rootNotices++;need(false);}
           const active=backend(who),original=rootTurn?root:rows.middle!.runId;
           const w=wakes[kind];
-          if(active===original && (!w || w.run!==active)){need(!after.some(item=>JSON.stringify(item).includes("Child completion results:")));reply(rootTurn?"Waiting for the middle runner.":"NO_REPLY");return;}
+          if(active===original && (!w || w.run!==active)){
+            currentInput(a,p.index,y,rootTurn,undefined);originalReply[rootTurn?"root":"middle"]=true;
+            reply(rootTurn?"Waiting for the middle runner.":"NO_REPLY");return;
+          }
           need(w && active===w.run && who===w.to && T.release && id(leafText));
-          const received=receive(a,p.index,w,"folio_"+kind);
+          const read=()=>{const text=currentInput(a,p.index,y,rootTurn,w);need(text!==undefined);return receive(text,w,"folio_"+kind);};
+          const received=rootTurn?recorded("input",()=>{const v=read();need(report!=="" && v.text===report);return v;}):read();
           const record={model:digest(incomingModel),producer:digest(w.source),sourceKey:digest(w.sourceKey),task:digest(w.task),owner:digest(w.to),original:digest(w.parent),
             run:digest(active),delivery:digest(w.run),prepared:digest(w.body),current:digest(received.current),terminal:digest(w.final),result:digest(received.text),call:digest(y.call)};
           if(!rootTurn){
-            need(++midInputs===1 && received.text===leafText);
-            const successor=subagentRuns.get(active);need(successor && (successor.taskRunId??successor.runId)===rows.middle!.runId &&
-              successor.childSessionKey===who && successor.requesterSessionKey===key);
-            e.middleReceive={...record,successor:digest(successor.runId),lineage:digest(successor.taskRunId??successor.runId)};
-            tick("middleReceive");report="Middle report: "+received.text;e.report=digest(report);reply(report);return;
+            recorded("marker",()=>need(received.text===leafText));
+            const successor=recorded("lineage",()=>{const s=subagentRuns.get(active);need(s && s.runId===active && (s.taskRunId??s.runId)===rows.middle!.runId &&
+              s.childSessionKey===who && s.requesterSessionKey===key);return s;});
+            need(++midInputs===1);e.middleReceive={...record,successor:digest(successor.runId),lineage:digest(successor.taskRunId??successor.runId)};
+            tick("middleReceive");report="Middle report: "+received.text;e.report=digest(report);progress.emit=1;
+            res.once("finish",()=>{if(!closing && !broken){progress.emit=2;tick("reportFinish");}});
+            res.once("close",()=>{if(!closing && !res.writableFinished){progress.emit=3;freeze("request","outsideOpening");broken=true;stopped.abort();notify();}});
+            try{reply(report);}catch(err){progress.emit=3;throw err;}return;
           }
-          need(++rootInputs===1 && report!=="" && received.text===report);e.rootReceive=record;tick("rootReceive");reply("NO_REPLY");return;
+          need(report!=="" && received.text===report && ++rootInputs===1);T.rootHttp=at;e.rootReceive=record;tick("rootReceive");reply("NO_REPLY");return;
         }
         if(called(ms) && called(ls))reject("request","pair");
         if(called(ms)){role="middle";site="model";if(b.model!==models.root)reject(role,site);site="owner";need(backend(key)===root);if(++rootYieldCount!==1)reject(role,"duplicate");site="opening";await accept("middle",a,ms);site="backend";need(backend(key)===root && !closing && !broken);issue(res,ry);return;}
@@ -338,7 +424,7 @@ it(title,{timeout:150_000,retry:0},async ctx=>{
     stage="spawn";tick("send");const ack=await client.request<{runId:string;status:string}>("chat.send",{sessionKey:key,message:"Delegate the folio check.",idempotencyKey:root,deliver:false});
     need(ack.runId===root && ack.status==="started");e.ack=digest(ack.runId);
     stage="wait";await until(async()=>{
-      watch();if(!rows.middle || !rows.leaf || !receipts.middle || !receipts.leaf || !leafHeld || nativeResults!==1)return false;
+      watch();if(!rows.middle || !rows.leaf || !receipts.middle || !receipts.leaf || !leafHeld || nativeResults!==1 || !rootGate())return false;
       const m=rows.middle,l=rows.leaf,desc=await client.request<{session:{key:string;yieldWaitReasons?:string[];hasActiveRun?:boolean}|null}>("sessions.describe",{key:m.childSessionKey});
       const c=subagentRuns.get(l.runId),w=c?.requesterSettleWake;watch();need(!broken);
       if(!desc.session || !same(desc.session.yieldWaitReasons,["children"]) || desc.session.hasActiveRun!==false || !w || w.status!=="pending")return false;
@@ -351,6 +437,7 @@ it(title,{timeout:150_000,retry:0},async ctx=>{
     const held=rows.leaf && subagentRuns.get(rows.leaf.runId),pending=held?.requesterSettleWake;watch();
     need(!broken && leafHeld && !T.leafAnswer && held && held.execution.status==="running" && !held.execution.endedAt && pending?.status==="pending" &&
       pending.requesterRunId===rows.middle!.runId && pending.requesterYieldBatch===true && same(pending.batchRunIds,[held.runId]));
+    const both=rootGate();need(both);e.rootBarrier=both;tick("rootArmed");
     stage="completion";leafText="Leaf result "+randomUUID()+".";e.leafFinal=digest(leafText);tick("release");release.resolve(true);
     await until(()=>rootInputs===1 && !!wakes.middle);
     const rootWake=wakes.middle!;const done=await client.request<{status:string}>("agent.wait",{runId:rootWake.run,timeoutMs:30000},{timeoutMs:35000});need(done.status==="ok");
@@ -360,9 +447,9 @@ it(title,{timeout:150_000,retry:0},async ctx=>{
       !messageWait && !pauseRecords && !rootNotices);tick("fence");
     e.fence={midInputs,rootInputs,openings,rootYieldCount,midYieldCount,nativeStarts,nativeResults,pairs,samples,publications,messageWait,pauseRecords,rootNotices,
       midConsumed:digest(consumed.leaf!),rootConsumed:digest(consumed.middle!),rootStatus:done.status};
-    const payload=JSON.stringify(e);need(Buffer.byteLength(payload)<=6000);writeFileSync("/evidence/case.tmp",payload);renameSync("/evidence/case.tmp","/evidence/case.json");stage="complete";
+    need(T.reportFinish);const payload=packCase(e);need(Buffer.byteLength(payload)<=6000);writeFileSync("/evidence/case.tmp",payload);renameSync("/evidence/case.tmp","/evidence/case.json");stage="complete";
   }finally{freeze(stage==="complete"?"request":undefined,stage==="complete"?"none":undefined);closing=true;
-    try{writeFileSync("/evidence/diagnostic.json",JSON.stringify({...binding,stage,broken,opening:stopInfo,nativeStarts:Math.min(2,nativeStarts),nativeResults:Math.min(2,nativeResults),
+    try{writeFileSync("/evidence/diagnostic.json",JSON.stringify({...binding,stage,broken,opening:stopInfo,follow:frozenProgress,nativeStarts:Math.min(2,nativeStarts),nativeResults:Math.min(2,nativeResults),
       held:leafHeld,registered:!!T.registered,transition:publications>0,messageWait:messageWait>0,pause:pauseRecords>0,notice:rootNotices>0,mid:Math.min(2,midInputs),root:Math.min(2,rootInputs)}));}
     finally{requestCalls?.mockRestore();envelopeCalls?.mockRestore();stopped.abort();notify();stopMetrics();stopPublished();stopNative();stop();release.resolve(false);try{if(gw)await disconnectGatewayClient(gw.client);}finally{try{if(gw)await gw.server.close({reason:"folio fixture complete"});}finally{try{await model?.close();}finally{await state.cleanup();}}}}}
 });
