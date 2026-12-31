@@ -578,7 +578,7 @@ process.kill(process.pid, "SIGKILL");
     const materializerCalls = join(fixture.root, "materializer-calls");
     if (oldHelper) {
       const source = readScript(helper).replace(
-        "    assertDependencyTarget(target, process.argv[3]);\n",
+        "  assertDependencyTargets(targets, process.argv[3]);\n",
         "",
       );
       fixture.write(
@@ -1413,17 +1413,17 @@ EOF_HELD_PROJECTION
     },
   );
 
-  itPosix("publishes one complete dependency installation when creators overlap", async () => {
+  itPosix("runs one frozen dependency install when creators overlap", async () => {
     const fixture = makeFrozenDependencyFixture({ oldHelper: true });
-    const start = (name: string) => {
-      const gate = join(fixture.root, `install-gate-${name}`);
-      expect(runCommand("mkfifo", [gate], fixture.env).status).toBe(0);
+    const gate = join(fixture.root, "install-gate");
+    expect(runCommand("mkfifo", [gate], fixture.env).status).toBe(0);
+    const start = (installer: boolean) => {
       const child = spawn(join(fixture.linked, "scripts/pr"), ["unknown-command"], {
         cwd: fixture.linked,
         env: {
           ...fixture.env,
           OPENCLAW_PR_TOOLING_ROOT: fixture.tooling,
-          PR_TEST_INSTALL_GATE: gate,
+          PR_TEST_INSTALL_GATE: installer ? gate : undefined,
         },
         stdio: "pipe",
       });
@@ -1432,19 +1432,28 @@ EOF_HELD_PROJECTION
         stderr += data;
       });
       const ready = new Promise<void>((accept, reject) => {
-        child.stdout.on("data", (data) => {
-          if (String(data).includes("frozen install ready")) {
+        const output = installer ? child.stdout : child.stderr;
+        output.on("data", (data) => {
+          if (
+            installer
+              ? String(data).includes("frozen install ready")
+              : /Waiting for frozen|Installing frozen/.test(stderr)
+          ) {
             accept();
           }
         });
         child.on("exit", (code) => reject(new Error(`Installer exited ${code}: ${stderr}`)));
       });
-      return { child, gate, ready, result: once(child, "exit"), errors: () => stderr };
+      return { child, ready, result: once(child, "exit"), errors: () => stderr };
     };
-    const creators = [start("first"), start("second")];
+    const first = start(true);
+    const creators = [first];
     try {
-      await Promise.all(creators.map((creator) => creator.ready));
-      await Promise.all(creators.map((creator) => writeFile(creator.gate, "x")));
+      await first.ready;
+      const second = start(false);
+      creators.push(second);
+      await second.ready;
+      await writeFile(gate, "x");
       for (const creator of creators) {
         const code = (await creator.result)[0];
         expect(code, creator.errors()).toBe(2);
@@ -1456,7 +1465,7 @@ EOF_HELD_PROJECTION
       expect(readdirSync(cache).toSorted()).toEqual(
         ["lifetime.sqlite", ...prCacheEntries(cache)].toSorted(),
       );
-      expect(jsonLines(fixture.calls)).toHaveLength(2);
+      expect(jsonLines(fixture.calls)).toHaveLength(1);
       expect(realpathSync(join(cache, prCacheEntries(cache)[0]!, "node_modules/tsx"))).toBe(
         fixture.expected,
       );
@@ -1470,7 +1479,7 @@ EOF_HELD_PROJECTION
       expect(consumer.status, consumer.stdout + consumer.stderr).toBe(2);
       collectFinishedDependencies(fixture);
       expect(consumer.stderr).toContain("running wrapper code materialized from");
-      expect(jsonLines(fixture.calls)).toHaveLength(2);
+      expect(jsonLines(fixture.calls)).toHaveLength(1);
       expect(prCacheEntries(cache)).toHaveLength(1);
       expect(readdirSync(cache).toSorted()).toEqual(
         ["lifetime.sqlite", ...prCacheEntries(cache)].toSorted(),

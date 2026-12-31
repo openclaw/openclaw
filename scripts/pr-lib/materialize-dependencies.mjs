@@ -479,7 +479,7 @@ export function projectDependencyInputs(rows, audit, readBlob) {
 }
 
 async function materializeDependencies() {
-  const { assertDependencyTarget } = await import("./cache-lifetime.mjs");
+  const { assertDependencyTarget, assertDependencyTargets } = await import("./cache-lifetime.mjs");
   const automatic = process.argv[4] === publishedToolingOption;
   const { _findPath: resolveInLookup, _extensions: lookupExtensions } = Module;
   const started = performance.now();
@@ -868,7 +868,7 @@ async function materializeDependencies() {
       ]
     : [];
   // Anchors without a package manifest need only these tooling pins.
-  const dependencies = [
+  const names = [
     "tsx",
     "zod",
     "minimatch",
@@ -905,7 +905,10 @@ async function materializeDependencies() {
           "ws",
         ]
       : []),
-  ].map((dependency) => {
+  ];
+  const sources = [];
+  let missing;
+  for (const dependency of names) {
     const link = join(process.argv[3], dependency);
     // An older parent or the current supervisor may already have pinned this package.
     // Preserve that installation even if canonical aliases change during the run.
@@ -919,24 +922,33 @@ async function materializeDependencies() {
           workspace ? join(dirname(process.argv[2]), workspace, "node_modules") : process.argv[2],
           dependency,
         );
+    const refuse = () => {
+      console.error(
+        `Cannot resolve installed scripts/pr dependency '${dependency}' at ${installedPath}.`,
+      );
+      console.error(
+        "The current trusted wrapper can materialize this anchor’s frozen dependencies; retry from current main or select a matching OPENCLAW_PR_TOOLING_ROOT.",
+      );
+      return process.exit(78);
+    };
+    try {
+      const target = realpathSync(installedPath);
+      sources.push({ dependency, target, present, workspace, refuse });
+    } catch {
+      missing = refuse;
+      break;
+    }
+  }
+  const targets = sources.map(({ target }) => target);
+  assertDependencyTargets(targets, process.argv[3]);
+  const dependencies = sources.map(({ dependency, target, present, workspace, refuse }) => {
     const inspectInstalled = (operation) => {
       try {
         return operation();
       } catch {
-        console.error(
-          `Cannot resolve installed scripts/pr dependency '${dependency}' at ${installedPath}.`,
-        );
-        console.error(
-          "The current trusted wrapper can materialize this anchor’s frozen dependencies; retry from current main or select a matching OPENCLAW_PR_TOOLING_ROOT.",
-        );
-        // Only dependency drift permits the parent to prepare a frozen installation.
-        return process.exit(78);
+        return refuse();
       }
     };
-    const target = inspectInstalled(() => realpathSync(installedPath));
-    // Lifetime rejection is not dependency drift. Stop before reading package
-    // contents, preserving the owner's reason instead of authorizing an install.
-    assertDependencyTarget(target, process.argv[3]);
     if (automatic) {
       const drift = new Error("Published dependency drift");
       try {
@@ -953,9 +965,7 @@ async function materializeDependencies() {
         if (error !== drift) {
           throw error;
         }
-        inspectInstalled(() => {
-          throw error;
-        });
+        return refuse();
       }
     }
     return inspectInstalled(() => {
@@ -980,6 +990,7 @@ async function materializeDependencies() {
       return { dependency, target, present };
     });
   });
+  missing?.();
   assertFresh();
   mkdirSync(process.argv[3], { recursive: !automatic });
   for (const { dependency, target, present } of dependencies) {

@@ -1324,7 +1324,7 @@ function repository(url, root) {
   return `${parsed.hostname.toLowerCase()}/${parsed.pathname.replace(/^\/|\/$/g, "").replace(/\.git$/, "").toLowerCase()}`;
 }
 
-const { claimCreatedAnchor, collectAndHoldDependencyCache, dependencyCacheRoot, holdDependencyCache, publishDependencyCache, stageDependencyCache, sweepDependencyCaches, privateDependencyDonor, withDependencyCacheLock } = await import((await import("node:url")).pathToFileURL(process.argv[6]));
+const { claimCreatedAnchor, collectAndHoldDependencyCache, dependencyCacheRoot, holdDependencyCache, pendingDependencyInstall, publishDependencyCache, stageDependencyCache, sweepDependencyCaches, privateDependencyDonor, withDependencyCacheLock } = await import((await import("node:url")).pathToFileURL(process.argv[6]));
 const handoff = process.argv[2] === "handoff";
 const standalone = process.argv[2] === "collect";
 const control = handoff || standalone;
@@ -1569,15 +1569,19 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
   const held = collectionPending &&
     collectAndHoldDependencyCache(cache, entry, anchor);
   collectionPending = false;
-  const holdOrCheckSpace = (lock, directory) => {
-    if (holdDependencyCache(lock, entry, anchor)) return true;
-    assertDependencyInstallSpace(directory);
-    return false;
-  };
-  const stage = held ? undefined : withDependencyCacheLock(cache, (lock) => {
-    if (holdOrCheckSpace(lock, cache)) return;
-    return stageDependencyCache(lock, entry, anchor);
-  });
+  let stage;
+  while (!held) {
+    const wait = withDependencyCacheLock(cache, (lock) => {
+      if (holdDependencyCache(lock, entry, anchor)) return;
+      const pending = pendingDependencyInstall?.(lock, entry);
+      if (pending) return pending;
+      assertDependencyInstallSpace(cache);
+      stage = stageDependencyCache(lock, entry, anchor);
+    });
+    if (!wait) break;
+    console.error(`Waiting for frozen scripts/pr dependencies for ${revision}.`);
+    wait();
+  }
   if (stage) {
     try {
       execFileSync(process.argv[8], [...process.argv.slice(9),
@@ -1612,7 +1616,11 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
       const { env: installEnv } = bindGitInvocation(bin, gitBinary);
       // Lifecycle Git calls must not inherit a hook's checkout or index ownership.
       for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"]) delete installEnv[name];
-      const reused = withDependencyCacheLock(cache, (lock) => holdOrCheckSpace(lock, stage));
+      const reused = withDependencyCacheLock(cache, (lock) => {
+        if (holdDependencyCache(lock, entry, anchor)) return true;
+        assertDependencyInstallSpace(stage);
+        return false;
+      });
       if (!reused) {
         console.error(`Installing frozen scripts/pr dependencies for ${revision} (key scope: ${identity.scope}${identity.reason ? `, ${identity.reason}` : ""}).`);
         const installed = spawnSync("pnpm", ["-C", stage, "install", "--frozen-lockfile", "--prefer-offline"], {
