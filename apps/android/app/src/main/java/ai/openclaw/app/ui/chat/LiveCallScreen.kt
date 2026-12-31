@@ -266,7 +266,7 @@ internal fun LiveCallEndPage(
     }
 
     LiveCallEnd.StartFailed -> {
-      TalkIssuePage(R.drawable.ic_symbol_videocam_off, nativeString("Couldn’t start the call"), nativeString("Check the Talk provider on \$gatewayName, then try again.", gatewayName), nativeString("Try again"), onNewCall, onClose)
+      TalkIssuePage(R.drawable.ic_symbol_call_end, nativeString("Couldn’t start the call"), nativeString("Check the Talk provider on \$gatewayName, then try again.", gatewayName), nativeString("Try again"), onNewCall, onClose)
     }
 
     LiveCallEnd.WebViewOutdated -> {
