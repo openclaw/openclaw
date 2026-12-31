@@ -385,6 +385,26 @@ describe("approval queue ordering and countdown timer", () => {
   });
 });
 
+it.each([
+  ["approval.get", "decided"],
+  ["approval.get", "gone"],
+  ["approval.get", "toString"],
+  ["approval.get", undefined],
+  ["approval.resolve", "decided"],
+  ["approval.resolve", "pending"],
+])("rejects an answer to %s with the status %s", async (method, status) => {
+  const approval = createExecApproval();
+  const { client } = createPromptState(async () => ({
+    applied: true,
+    approval: { id: approval.id, status, decision: "allow-once" },
+  }));
+  await expect(
+    method === "approval.get"
+      ? readApprovalOutcome(client!, approval.id, 1_000)
+      : resolveApprovalRequest(client!, approval, "allow-once"),
+  ).rejects.toThrow("invalid approval record");
+});
+
 it("does not time an invalid decision answer as a success", async () => {
   const { client } = createPromptState(async () => ({ applied: true }));
   await expect(resolveApprovalRequest(client!, createExecApproval(), "allow-once")).rejects.toThrow(
