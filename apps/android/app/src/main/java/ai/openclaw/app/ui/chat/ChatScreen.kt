@@ -203,6 +203,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -240,6 +241,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -251,10 +253,12 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -658,6 +662,7 @@ internal fun ChatScreen(
   }
   val composerState = remember(viewModel) { viewModel.chatComposerState }
   val inputDrafts = composerState.textDrafts
+  val composerField = remember { mutableStateOf(TextFieldValue()) }
   val imagePickerOwnerCheckpoint =
     rememberSaveable(saver = ChatComposerMediaCheckpoint.Saver) { ChatComposerMediaCheckpoint() }
   val filePickerOwnerCheckpoint =
@@ -1162,6 +1167,7 @@ internal fun ChatScreen(
     },
     onStarterPrompt = { prompt -> if (viewModel.isCurrentChatComposerOwner(composerOwner)) inputDrafts[composerOwner] = prompt },
     onReplyMessage = { value -> viewModel.setChatReplyDraft(value, composerOwner) },
+    onOpenSession = viewModel::openLinkedChatSession,
     sessionActionsEnabled =
       pendingRunCount == 0 &&
         !sessionBranchSwitching &&
@@ -1214,6 +1220,17 @@ internal fun ChatScreen(
       conversationHeader = { dismissDetails -> headerContent(onJumpToLatest, dismissDetails) },
       composerNotices = {
         if (!tabletop) conversationStatus()
+        val draft = inputDrafts[composerOwner]
+        val field = composerField.value.takeIf { it.text == draft } ?: TextFieldValue(draft, TextRange(draft.length))
+        field.sessionReferenceQuery()?.let { query ->
+          SessionReferenceList(viewModel, sessions, sessionKey, query) { title, key ->
+            if (viewModel.isCurrentChatComposerOwner(composerOwner)) {
+              composerField.value = field.withSessionReference(query, sessionReferenceLink(title, key, viewModel.sessionLinkBasePath()))
+              inputDrafts[composerOwner] = composerField.value.text
+              detailsExpanded = false
+            }
+          }
+        }
         renameWarnings.forEach { (id, warning) ->
           ComposerWarning(warning) {
             TextButton(onClick = { if (viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) viewModel.retryChatOutboxCommand(id) }) { Text(nativeString("Retry")) }
@@ -1223,6 +1240,7 @@ internal fun ChatScreen(
       },
       progressCard = progressCard,
       progressCardPaused = progressCard?.let { progressCardIsPaused(it, selectedActiveRun.count, activeSession) } == true,
+      fieldState = composerField,
       readValue = { inputDrafts[composerOwner] },
       onValueChange = {
         if (!viewModel.isCurrentChatComposerOwner(composerOwner)) return@ChatComposer
@@ -1971,6 +1989,7 @@ private fun ChatMessageList(
   onOpenDesktop: (ChatQuestionPrompt) -> Unit,
   onStarterPrompt: (String) -> Unit,
   onReplyMessage: (String) -> Unit,
+  onOpenSession: (String) -> Unit,
   sessionActionsEnabled: Boolean,
   onRewindMessage: (String) -> Unit,
   onForkMessage: (String) -> Unit,
@@ -1994,6 +2013,9 @@ private fun ChatMessageList(
   val readerKey = listOf(fullMessageOwner.gatewayStableId, fullMessageOwner.agentId, sessionKey).joinToString("|")
   val history = remember(messages, sessionKey, mainSessionKey) { prepareChatHistory(messages, sessionKey, mainSessionKey) }
   val anchors = rememberChatReaderAnchors(readerKey)
+  val systemLinks = LocalUriHandler.current
+  val openSession by rememberUpdatedState(onOpenSession)
+  val uriHandler = remember(systemLinks) { sessionLinkUriHandler(systemLinks) { link -> openSession(link) } }
   val reply =
     key(fullMessageOwner, selectionGeneration) {
       anchors.rememberReaderReply(fullMessageOwner, streamingAssistant, history, refreshingReplies)
@@ -2074,9 +2096,9 @@ private fun ChatMessageList(
     modifier = modifier,
     header = { compact, tabletop -> header(onJumpToLatest, compact, tabletop) },
     status = conversationStatus,
-    composer = { compact, tabletop -> composer(onJumpToLatest, compact, tabletop) },
+    composer = { compact, tabletop -> CompositionLocalProvider(LocalUriHandler provides uriHandler) { composer(onJumpToLatest, compact, tabletop) } },
     transcript = {
-      CompositionLocalProvider(LocalChatReaderNavigation provides readerScroll.navigation) {
+      CompositionLocalProvider(LocalChatReaderNavigation provides readerScroll.navigation, LocalUriHandler provides uriHandler) {
         ChatMessageDisclosure(
           messages = messages,
           owner = fullMessageOwner,
@@ -3574,6 +3596,7 @@ private fun ChatComposer(
   composerNotices: @Composable () -> Unit,
   progressCard: ChatProgressCard?,
   progressCardPaused: Boolean,
+  fieldState: MutableState<TextFieldValue>,
   readValue: () -> String,
   onValueChange: (String) -> Unit,
   attachments: List<PendingAttachment>,
@@ -3714,6 +3737,7 @@ private fun ChatComposer(
             value = value,
             onValueChange = onValueChange,
             keyHandler = hardwareEnterHandler,
+            fieldState = fieldState,
           ) { textFieldValue, updateTextFieldValue ->
             val scroll = rememberScrollState()
             var textLayout by remember { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }

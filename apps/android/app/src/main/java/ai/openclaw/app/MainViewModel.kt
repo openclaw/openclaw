@@ -55,6 +55,7 @@ import ai.openclaw.app.ui.chat.ChatComposerStateStore
 import ai.openclaw.app.ui.chat.PendingAttachment
 import ai.openclaw.app.ui.chat.chatComposerTextDraftsFromSnapshot
 import ai.openclaw.app.ui.chat.matchesSession
+import ai.openclaw.app.ui.chat.sessionReferenceKey
 import ai.openclaw.app.ui.chat.shouldMigrateComposerDraft
 import ai.openclaw.app.ui.chat.toOutgoingAttachment
 import ai.openclaw.app.ui.gatewayProxyAccountLockedMessage
@@ -1915,6 +1916,15 @@ class MainViewModel internal constructor(
     sessionKey: String,
     ownerAgentId: String? = null,
   ): Unit = ensureRuntime().switchChatSession(sessionKey, ownerAgentId)
+
+  fun sessionLinkBasePath(): String =
+    gatewaySourcePreviewConfig.value?.basePath
+      ?: pairedGateways.value
+        .firstOrNull { it.stableId == activeGatewayStableId.value }
+        ?.contextPath
+        .orEmpty()
+
+  fun openLinkedChatSession(link: String): Unit = ensureRuntime().openLinkedChatSession(sessionReferenceKey(link, gatewaySourcePreviewConfig.value?.basePath))
 
   fun refreshSessionCatalog(agentId: String?): Unit = ensureRuntime().refreshSessionCatalog(agentId)
 

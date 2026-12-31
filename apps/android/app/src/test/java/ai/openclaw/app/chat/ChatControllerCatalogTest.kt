@@ -11,6 +11,8 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -20,6 +22,32 @@ import org.robolectric.RobolectricTestRunner
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 class ChatControllerCatalogTest {
+  @Test
+  fun aLinkedSessionOpensOnlyWhileItExists() =
+    runTest {
+      val row = """{"key":"agent:main:old"}"""
+      var described = """{"session":$row}"""
+      val controller =
+        createScriptedChatController {
+          respond("sessions.list") { """{"sessions":[$row]}""" }
+          respond("sessions.describe") { described }
+        }
+      controller.refreshSessions(limit = 200)
+      advanceUntilIdle()
+      assertTrue(controller.findLinkedSession("agent:main:old"))
+      assertNull(controller.errorText.value)
+      assertEquals(1, controller.sessions.value.size)
+      described = """{"session":null}"""
+      assertFalse(controller.findLinkedSession("agent:main:old") { false })
+      assertNull(controller.errorText.value)
+      assertFalse(controller.findLinkedSession("agent:main:old"))
+      val deleted = controller.errorText.value
+      assertNotNull(deleted)
+      described = "{}"
+      assertFalse(controller.findLinkedSession("agent:main:old"))
+      assertNotEquals(deleted, controller.errorText.value)
+    }
+
   @Test
   fun healthObservationsDoNotSupersedeInFlightCatalogSuccess() =
     runTest {

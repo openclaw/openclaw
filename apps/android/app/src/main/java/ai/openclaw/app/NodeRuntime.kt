@@ -5943,6 +5943,16 @@ class NodeRuntime internal constructor(
     }
   }
 
+  fun openLinkedChatSession(sessionKey: String?) {
+    val selectionSequence = retirePendingChatSelection(stopSpeech = false)
+    scope.launch {
+      if (!chat.findLinkedSession(sessionKey) { chatSelectionSeq.get() == selectionSequence } || sessionKey == null) return@launch
+      synchronized(gatewayDataScopeLock) {
+        if (chatSelectionSeq.get() == selectionSequence) applyChatSessionSelection(sessionKey, ownerAgentId = null)
+      }
+    }
+  }
+
   private fun applyChatSessionSelection(
     sessionKey: String,
     ownerAgentId: String?,
@@ -6842,7 +6852,7 @@ class NodeRuntime internal constructor(
     }
   }
 
-  private fun retirePendingChatSelection(): Long =
+  private fun retirePendingChatSelection(stopSpeech: Boolean = true): Long =
     synchronized(gatewayDataScopeLock) {
       // Every explicit destination, including New, supersedes pending lookup or Continue work.
       pendingVoiceWakeChat.value = null
@@ -6851,7 +6861,7 @@ class NodeRuntime internal constructor(
         sessionCatalogContinueSeq.incrementAndGet()
         _sessionCatalogState.value = _sessionCatalogState.value.copy(continuingEntryId = null)
       }
-      stopMessageSpeech()
+      if (stopSpeech) stopMessageSpeech()
       selectionSequence
     }
 

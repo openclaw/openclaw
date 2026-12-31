@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui.chat
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -15,6 +16,7 @@ import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 
 @Composable
@@ -22,11 +24,13 @@ internal fun ChatTextFieldValueAdapter(
   value: String,
   onValueChange: (String) -> Unit,
   keyHandler: PhysicalChatSendKeyHandler,
+  fieldState: MutableState<TextFieldValue> = remember { mutableStateOf(TextFieldValue(text = value)) },
   content: @Composable (TextFieldValue, (TextFieldValue) -> Unit) -> Unit,
 ) {
   // Mirrors Compose's String adapter while exposing the IME composition range.
-  var textFieldValueState by remember { mutableStateOf(TextFieldValue(text = value)) }
-  val textFieldValue = textFieldValueState.copy(text = value)
+  var textFieldValueState by fieldState
+  val textFieldValue =
+    if (textFieldValueState.text == value) textFieldValueState else TextFieldValue(value, TextRange(value.length))
   SideEffect {
     if (
       textFieldValue.selection != textFieldValueState.selection ||
