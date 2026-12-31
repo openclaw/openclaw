@@ -1,0 +1,594 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  runBarnacleAutoResponse,
+  managedLabelSpecs,
+} from "../../scripts/github/barnacle-auto-response.mjs";
+import { reader, snapshotOf } from "../../scripts/github/barnacle-state.mjs";
+import { quotaReadiness } from "../../scripts/github/maintainer-handoff.mjs";
+import {
+  evaluateCapacity,
+  labelContributorCapacity,
+  readContributorCapacity,
+} from "../../scripts/github/pr-capacity.mjs";
+
+const NOW = Date.parse("2026-12-30T12:00:00Z");
+const HEAD = "a".repeat(40);
+const repo = { owner: "openclaw", repo: "openclaw" };
+const author = { id: 123, login: "contributor", type: "User" };
+const sweeper = { id: 274271284, type: "Bot" };
+const barnacle = { id: 257215752, type: "Bot" };
+const READY = "status: 👀 ready for maintainer look";
+const PROOF = "proof: sufficient";
+const at = (number) => new Date(Date.parse("2026-12-01T00:00:00Z") + number * 1000).toISOString();
+
+function entry(number, ready = false) {
+  const reviewed = "2026-12-20T00:00:00Z";
+  const snapshot = {
+    pr: {
+      number,
+      node_id: `pr-${number}`,
+      title: "fix: retain a useful contribution",
+      body: "Fixes #1",
+      state: "open",
+      merged: false,
+      locked: false,
+      draft: false,
+      user: author,
+      author_association: "CONTRIBUTOR",
+      assignees: [],
+      head: {
+        sha: HEAD,
+        ref: `feature-${number}`,
+        repo: { id: 55, owner: { login: "contributor" } },
+      },
+      created_at: at(number),
+      updated_at: at(number),
+      labels: [],
+      pull_request: {},
+    },
+    timeline: [],
+    comments: [],
+    reviewComments: [],
+    reviews: [],
+    edits: [],
+    changeRequestedAt: 0,
+    runs: [],
+    workflowRuns: [],
+    statuses: [],
+    checkRollup: "SUCCESS",
+  };
+  if (ready) {
+    snapshot.pr.labels = [READY, PROOF].map((name) => ({ name }));
+    snapshot.timeline = [READY, PROOF].map((name, index) => ({
+      id: number * 10 + index,
+      event: "labeled",
+      label: { name },
+      actor: { ...sweeper },
+      created_at: reviewed,
+    }));
+    snapshot.comments.push({
+      id: number * 100,
+      node_id: `review-${number}`,
+      user: { ...sweeper },
+      performed_via_github_app: { id: 3306130 },
+      created_at: reviewed,
+      updated_at: reviewed,
+      body: [
+        `<!-- clawsweeper-review-state:ready item=${number} sha=${HEAD} v=1 -->`,
+        `<!-- clawsweeper-review-version item=${number} reviewed_at=${reviewed} sha=${HEAD} source_revision=${"b".repeat(64)} lease_owner=fixture lease_comment_id=77 v=1 -->`,
+        `<!-- clawsweeper-review item=${number} -->`,
+      ].join("\n"),
+    });
+    snapshot.runs.push({
+      id: number,
+      name: "openclaw/ci-gate",
+      head_sha: HEAD,
+      app: { slug: "github-actions" },
+      status: "completed",
+      conclusion: "success",
+    });
+  }
+  return snapshot;
+}
+
+function harness(entries, number = entries.at(-1).pr.number, action = "opened") {
+  const state = new Map(entries.map((snapshot) => [snapshot.pr.number, structuredClone(snapshot)]));
+  const payload = { action, pull_request: structuredClone(state.get(number).pr) };
+  const context = { repo, payload };
+  const writes = [];
+  const messages = [];
+  const data = (value) => ({ data: structuredClone(value) });
+  const pick = (params) => state.get(params.pull_number ?? params.issue_number ?? number);
+  const pages = (select) => async (params) =>
+    data(select(pick(params)).slice(((params.page ?? 1) - 1) * 100, (params.page ?? 1) * 100));
+  const github = {
+    rest: {
+      issues: {
+        get: async (params) => data(pick(params).pr),
+        listComments: pages((item) => item.comments),
+        listEventsForTimeline: pages((item) => item.timeline),
+        getComment: async ({ comment_id }) =>
+          data(
+            [...state.values()]
+              .flatMap((item) => item.comments)
+              .find((comment) => comment.id === comment_id),
+          ),
+        createComment: async (params) => {
+          writes.push({ method: "comment", ...params });
+          const comment = {
+            ...params,
+            id: 100000 + writes.length,
+            node_id: `comment-${writes.length}`,
+            user: barnacle,
+            performed_via_github_app: { id: 2729701 },
+            created_at: new Date(NOW).toISOString(),
+            updated_at: new Date(NOW).toISOString(),
+          };
+          pick(params).comments.push(comment);
+          h.onComment?.(params);
+          return data(comment);
+        },
+        update: async (params) => {
+          writes.push({ method: "close", ...params });
+          Object.assign(pick(params).pr, params, { closed_by: barnacle });
+          return data(pick(params).pr);
+        },
+        addLabels: async (params) => {
+          writes.push({ method: "label", ...params });
+          pick(params).pr.labels.push(...params.labels.map((name) => ({ name })));
+          return data(pick(params).pr.labels);
+        },
+        removeLabel: async (params) => {
+          writes.push({ method: "unlabel", ...params });
+          pick(params).pr.labels = pick(params).pr.labels.filter(
+            (label) => label.name !== params.name,
+          );
+          return data({});
+        },
+        getLabel: async ({ name }) =>
+          data(managedLabelSpecs[name] ?? { color: "D93F0B", description: "" }),
+        createLabel: async () => data({}),
+        updateLabel: async () => data({}),
+      },
+      pulls: {
+        get: async (params) => data(pick(params).pr),
+        listReviewComments: pages((item) => item.reviewComments),
+        listFiles: async () => data([]),
+      },
+      checks: {
+        listForRef: async ({ ref }) =>
+          data({ check_runs: entries.find((item) => item.pr.head.sha === ref)?.runs ?? [] }),
+      },
+      actions: { listWorkflowRunsForRepo: async () => data({ workflow_runs: [], total_count: 0 }) },
+      repos: {
+        getCollaboratorPermissionLevel: async () =>
+          data({ permission: "read", role_name: "read", user: author }),
+        listCommitStatusesForRef: async () => data([]),
+      },
+      teams: {
+        getMembershipForUserInOrg: async () => {
+          throw Object.assign(new Error("Not Found"), { status: 404 });
+        },
+      },
+    },
+    paginate: async (method, params) => (await method(params)).data,
+    graphql: async (query, variables) => {
+      const rateLimit = { remaining: 5000, cost: 1 };
+      if (variables.login) {
+        const inventory = [...state.values()]
+          .filter((item) => item.pr.state === "open")
+          .map(({ pr }) => ({
+            number: pr.number,
+            headRefOid: pr.head.sha,
+            updatedAt: pr.updated_at,
+            repository: { nameWithOwner: "openclaw/openclaw" },
+          }));
+        const offset = Number(variables.after ?? 0);
+        return {
+          rateLimit,
+          user: {
+            databaseId: author.id,
+            pullRequests: {
+              totalCount: inventory.length,
+              nodes: inventory.slice(offset, offset + 100),
+              pageInfo: {
+                hasNextPage: offset + 100 < inventory.length,
+                endCursor: String(offset + 100),
+              },
+            },
+          },
+        };
+      }
+      if (variables.ids) {
+        return {
+          rateLimit,
+          nodes: variables.ids.map((id) => ({
+            id,
+            lastEditedAt: null,
+            userContentEdits: {
+              totalCount: 0,
+              nodes: [],
+              pageInfo: { hasNextPage: false, endCursor: null },
+            },
+          })),
+        };
+      }
+      const item = state.get(variables.number);
+      return {
+        rateLimit,
+        repository: {
+          object: { oid: item.pr.head.sha, statusCheckRollup: { state: item.checkRollup } },
+          pullRequest: {
+            id: item.pr.node_id,
+            lastEditedAt: null,
+            reviews: { nodes: item.reviews, pageInfo: { hasNextPage: false, endCursor: null } },
+          },
+        },
+      };
+    },
+  };
+  const core = {
+    info: (message) => messages.push(message),
+    warning: (message) => messages.push(message),
+  };
+  const h = {
+    state,
+    context,
+    github,
+    core,
+    writes,
+    messages,
+    onComment: null,
+    run: () => runBarnacleAutoResponse({ github, context, core, expectedAppId: 2729701 }),
+    label: () => labelContributorCapacity({ github, context, core }),
+    read: () =>
+      readContributorCapacity({ github, context, candidate: state.get(number).pr, now: NOW }),
+  };
+  return h;
+}
+
+const inventory = (open, ready = 0) =>
+  Array.from({ length: open }, (_, index) => entry(index + 1, index < ready));
+const closed = (h) =>
+  h.writes.filter((write) => write.method === "close").map((write) => write.issue_number);
+
+describe("protected contributor capacity", () => {
+  for (const [open, ready, active, available] of [
+    [20, 0, 20, 0],
+    [20, 8, 12, 8],
+    [25, 10, 15, 5],
+    [30, 15, 20, 0],
+  ]) {
+    it(`${open} open / ${ready} ready counts ${active} active and ${available} available`, () => {
+      const decision = evaluateCapacity(inventory(open, ready), open, NOW);
+      assert.equal(decision.active, active);
+      assert.equal(decision.available, available);
+      assert.equal(decision.protected, Math.min(ready, 10));
+    });
+  }
+  it("protects the oldest ready handoffs with a PR-number tie break", () => {
+    const items = inventory(16, 15).toReversed();
+    const earlier = items.find((item) => item.pr.number === 15);
+    earlier.comments[0].body = earlier.comments[0].body.replaceAll("2026-12-20", "2026-12-19");
+    earlier.comments[0].created_at = earlier.comments[0].updated_at = "2026-12-19T00:00:00Z";
+    earlier.timeline.forEach((event) => {
+      event.created_at = "2026-12-19T00:00:00Z";
+    });
+    assert.deepEqual(
+      evaluateCapacity(items, 16, NOW).protectedNumbers,
+      [15, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+    );
+  });
+  /** @type {Array<[string, (snapshot: ReturnType<typeof entry>) => void]>} */
+  const ineligibleCases = [
+    [
+      "draft",
+      (s) => {
+        s.pr.draft = true;
+      },
+    ],
+    [
+      "spoofed bot",
+      (s) => {
+        s.comments[0].user.id = 456;
+      },
+    ],
+    [
+      "wrong app",
+      (s) => {
+        s.comments[0].performed_via_github_app.id = 1;
+      },
+    ],
+    [
+      "bare label",
+      (s) => {
+        s.comments = [];
+      },
+    ],
+    [
+      "new head",
+      (s) => {
+        s.pr.head.sha = "c".repeat(40);
+      },
+    ],
+    [
+      "missing proof",
+      (s) => {
+        s.pr.labels.pop();
+      },
+    ],
+    [
+      "pending CI",
+      (s) => {
+        s.checkRollup = "PENDING";
+      },
+    ],
+    [
+      "wrong-head CI gate",
+      (s) => {
+        s.runs[0].head_sha = "c".repeat(40);
+      },
+    ],
+    [
+      "spoofed CI gate",
+      (s) => {
+        s.runs[0].app.slug = "other";
+      },
+    ],
+    [
+      "changes requested",
+      (s) => {
+        s.changeRequestedAt = NOW - 1000;
+      },
+    ],
+    [
+      "author action",
+      (s) => {
+        s.pr.labels.push({ name: "status: 📣 needs proof" });
+      },
+    ],
+    [
+      "maintainer proof decision",
+      (s) => {
+        s.pr.labels.push({ name: "status: needs maintainer proof decision" });
+      },
+    ],
+    [
+      "foreign edit",
+      (s) => {
+        s.edits.push({ commentId: s.comments[0].id, editor: author });
+      },
+    ],
+  ];
+  for (const [name, change] of ineligibleCases) {
+    it(`does not protect ${name}`, () => {
+      const s = entry(1, true);
+      change(s);
+      assert.equal(quotaReadiness(s, NOW).state, "not-ready");
+    });
+  }
+  it("withholds the entire allowance when evidence is incomplete", () => {
+    const items = inventory(21, 8);
+    items[0].historyProtection = "incomplete";
+    assert.equal(evaluateCapacity(items, 21, NOW).status, "reconcile");
+  });
+  it("uses the same live decision in labeler and Barnacle and closes only the new PR", async () => {
+    const h = harness(inventory(21));
+    await h.label();
+    assert.ok(h.state.get(21).pr.labels.some((label) => label.name === "r: too-many-prs"));
+    await h.run();
+    assert.deepEqual(closed(h), [21]);
+    assert.ok(
+      h.writes
+        .find((write) => write.method === "comment")
+        .body.includes("21/20 active, 0/10 protected"),
+    );
+    assert.equal([...h.state.values()].filter((item) => item.pr.state === "open").length, 20);
+  });
+  it("admits 20 total with eight verified handoffs and records the remaining slots", async () => {
+    const h = harness(inventory(20, 8));
+    const observed = await snapshotOf(
+      h.github,
+      h.github,
+      reader(h.github, h.github, h.context, 4500),
+      1,
+    );
+    assert.equal(
+      quotaReadiness(observed).state,
+      "ready",
+      JSON.stringify({
+        readiness: quotaReadiness(observed),
+        now: new Date().toISOString(),
+        observed,
+      }),
+    );
+    await h.run();
+    assert.deepEqual(closed(h), []);
+    assert.ok(
+      h.writes.some((write) => write.body?.includes("12/20 active, 8/10 protected")),
+      JSON.stringify({ messages: h.messages, writes: h.writes }),
+    );
+  });
+  it("does not trust an old quota label on synchronize or labeled events", async () => {
+    for (const action of ["synchronize", "labeled"]) {
+      const h = harness(inventory(21), 1, action);
+      h.state.get(1).pr.labels.push({ name: "r: too-many-prs" });
+      h.context.payload.label = { name: "r: too-many-prs" };
+      await h.run();
+      assert.deepEqual(closed(h), []);
+    }
+  });
+  it("does not close a previously admitted PR when protection changes and its event replays", async () => {
+    const h = harness(inventory(21, 1));
+    await h.run();
+    assert.deepEqual(closed(h), [], JSON.stringify(h.messages));
+    assert.ok(
+      h.writes.some((write) => write.body?.includes(" admitted -->")),
+      JSON.stringify({ messages: h.messages, writes: h.writes }),
+    );
+    h.state.get(1).pr.labels = [];
+    await h.run();
+    assert.deepEqual(closed(h), []);
+    assert.equal(h.writes.filter((write) => write.method === "comment").length, 1);
+  });
+  it("rechecks all capacity after the closure notice and preserves a newly available slot", async () => {
+    const h = harness(inventory(21));
+    h.onComment = () => {
+      h.state.get(1).pr.state = "closed";
+    };
+    await assert.rejects(h.run(), /capacity changed before closure/);
+    assert.deepEqual(closed(h), []);
+  });
+  it("keeps uncertain inventories open with a visible reconciliation message", async () => {
+    const h = harness(inventory(21));
+    const read = h.github.graphql;
+    h.github.graphql = async (query, vars) => {
+      const result = await read(query, vars);
+      if (vars.login) {
+        result.user.pullRequests.totalCount++;
+      }
+      return result;
+    };
+    await h.run();
+    assert.deepEqual(closed(h), []);
+    assert.ok(h.messages.some((message) => message.includes("reconciliation")));
+  });
+  it("paginates the author inventory without search-index counts", async () => {
+    const h = harness(inventory(101));
+    const decision = await h.read();
+    assert.equal(decision.open, 101);
+    assert.equal(decision.status, "restrict");
+  });
+  it("admits the earlier of simultaneous submissions regardless of event delivery order", async () => {
+    for (const order of [
+      [20, 21],
+      [21, 20],
+    ]) {
+      const h = harness(inventory(21));
+      for (const number of order) {
+        h.context.payload.pull_request = structuredClone(h.state.get(number).pr);
+        await h.run();
+      }
+      assert.deepEqual(closed(h), [21]);
+      assert.equal(h.state.get(20).pr.state, "open");
+    }
+  });
+  it("ignores an old opened event after a reopen and evaluates the actual reopening", async () => {
+    const h = harness(inventory(21), 1);
+    h.state.get(1).timeline.push({
+      id: 500,
+      event: "reopened",
+      created_at: new Date(NOW).toISOString(),
+      actor: author,
+    });
+    h.state.get(1).pr.updated_at = new Date(NOW).toISOString();
+    await h.run();
+    assert.deepEqual(closed(h), []);
+    h.context.payload.action = "reopened";
+    h.context.payload.pull_request = structuredClone(h.state.get(1).pr);
+    await h.run();
+    assert.deepEqual(closed(h), [1]);
+  });
+  for (const label of [
+    "r: too-many-prs-override",
+    "hold",
+    "no-stale",
+    "bad-barnacle",
+    "maintainer",
+  ]) {
+    it(`preserves ${label}`, async () => {
+      const h = harness(inventory(21));
+      h.state.get(21).pr.labels.push({ name: label });
+      await h.run();
+      assert.deepEqual(closed(h), []);
+    });
+  }
+
+  it("does not turn a bare ready label on a draft into a quota exemption", async () => {
+    const h = harness(inventory(21));
+    h.state.get(21).pr.draft = true;
+    h.state.get(21).pr.labels.push({ name: READY });
+    await h.run();
+    assert.deepEqual(closed(h), [21]);
+  });
+  it("admits a genuinely ready candidate without treating its label as an override", async () => {
+    const items = inventory(20);
+    items.push(entry(21, true));
+    const h = harness(items);
+    h.github.rest.checks.listForRef = async () => ({ data: { check_runs: items[20].runs } });
+    await h.run();
+    assert.deepEqual(closed(h), []);
+    assert.ok(h.writes.some((write) => write.body?.includes("20/20 active, 1/10 protected")));
+  });
+  it("does not accept a contributor-authored admission marker", async () => {
+    const h = harness(inventory(21));
+    h.state.get(21).comments.push({
+      id: 998,
+      node_id: "spoof",
+      user: author,
+      performed_via_github_app: { id: 2729701 },
+      created_at: at(30),
+      updated_at: at(30),
+      body: "<!-- barnacle-capacity:v1 item=21 episode=initial admitted -->",
+    });
+    await h.run();
+    assert.deepEqual(closed(h), [21]);
+  });
+  it("does not authenticate a proof label applied by the contributor", () => {
+    const s = entry(1, true);
+    s.timeline[1].actor = author;
+    assert.equal(quotaReadiness(s, NOW).state, "not-ready");
+  });
+  it("treats a missing check rollup as incomplete rather than a zero allowance", () => {
+    const s = entry(1, true);
+    s.checkRollup = null;
+    assert.equal(quotaReadiness(s, NOW).state, "unknown");
+  });
+  it("leaves the candidate open on incomplete review pagination", async () => {
+    const h = harness(inventory(21));
+    const read = h.github.graphql;
+    h.github.graphql = async (query, vars) => {
+      const result = await read(query, vars);
+      if (vars.number) {
+        result.repository.pullRequest.reviews.pageInfo = {};
+      }
+      return result;
+    };
+    await h.run();
+    assert.deepEqual(closed(h), []);
+    assert.ok(h.messages.some((message) => message.includes("Incomplete review history")));
+  });
+  it("orders concurrent decisions by admission time rather than event arrival", async () => {
+    const h = harness(inventory(21));
+    await Promise.all(
+      [21, 20].map((number) =>
+        runBarnacleAutoResponse({
+          github: h.github,
+          context: {
+            repo,
+            payload: { action: "opened", pull_request: structuredClone(h.state.get(number).pr) },
+          },
+          core: h.core,
+          expectedAppId: 2729701,
+        }),
+      ),
+    );
+    assert.deepEqual(closed(h), [21]);
+    assert.equal(h.state.get(20).pr.state, "open");
+  });
+
+  it("accepts proof waived by an authenticated current-head passing verdict", () => {
+    const s = entry(1, true);
+    s.pr.labels = [{ name: READY }];
+    s.timeline = s.timeline.filter((event) => event.label.name !== PROOF);
+    const reviewed = s.comments[0].updated_at;
+    s.comments[0].body = `<!-- clawsweeper-verdict:pass item=1 sha=${HEAD} confidence=high updated_at=${reviewed} reviewed_at=${reviewed} lease_owner=fixture lease_comment_id=77 source_revision=${"b".repeat(64)} -->\n${s.comments[0].body}`;
+    assert.equal(quotaReadiness(s, NOW).state, "ready");
+    s.comments[0].body = s.comments[0].body.replace(
+      "clawsweeper-verdict:pass",
+      "clawsweeper-verdict:needs-changes",
+    );
+    assert.equal(quotaReadiness(s, NOW).state, "not-ready");
+  });
+});

@@ -94,6 +94,9 @@ export function cheapProtection(pr, policy = "response") {
   const stale = policy === "stale";
   if (
     labelsOf(pr).some((label) => {
+      if (policy === "capacity" && label === READY_FOR_MAINTAINER) {
+        return false;
+      }
       if (
         stale &&
         (label === "maintainer" ||
@@ -451,7 +454,11 @@ async function contentEdits(io, contents) {
     const seen = new Set();
     for (let page = 0; page < 100; page++) {
       const history = node?.userContentEdits;
-      if (node?.id !== content.nodeId || !history?.nodes || !history.pageInfo) {
+      if (
+        node?.id !== content.nodeId ||
+        !history?.nodes ||
+        typeof history.pageInfo?.hasNextPage !== "boolean"
+      ) {
         protection = "unknown-edit-history";
         return;
       }
@@ -1026,7 +1033,7 @@ export async function snapshotOf(
       meta = response.repository.pullRequest;
       if (
         !meta?.reviews?.nodes ||
-        !meta.reviews.pageInfo ||
+        typeof meta.reviews.pageInfo?.hasNextPage !== "boolean" ||
         (meta.reviews.pageInfo.hasNextPage && !meta.reviews.pageInfo.endCursor)
       ) {
         throw new Error("Incomplete review history");

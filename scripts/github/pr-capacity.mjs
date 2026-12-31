@@ -1,0 +1,341 @@
+import {
+  admissionKey,
+  cheapProtection,
+  labelsOf,
+  reader,
+  snapshotOf,
+  time,
+  trustedBarnacle,
+} from "./barnacle-state.mjs";
+import { addLabelsWithinCap } from "./labeler-labels.mjs";
+import { quotaReadiness } from "./maintainer-handoff.mjs";
+
+export const ACTIVE_PR_LIMIT = 20;
+export const PROTECTED_PR_LIMIT = 10;
+export const CAPACITY_LABEL = "r: too-many-prs";
+export const CAPACITY_OVERRIDE = "r: too-many-prs-override";
+
+export function capacityEpisode(snapshot) {
+  const events = snapshot.timeline.filter((event) => event.event === "reopened");
+  if (
+    events.some(
+      (event) => !Number.isSafeInteger(event.id) || event.id <= 0 || !time(event.created_at),
+    )
+  ) {
+    return null;
+  }
+  const latest = events
+    .toSorted((a, b) => time(a.created_at) - time(b.created_at) || a.id - b.id)
+    .at(-1);
+  const at = time(latest?.created_at ?? snapshot.pr.created_at);
+  return at ? { key: latest ? `reopen-${latest.id}` : "initial", at } : null;
+}
+
+export function admittedCapacity(snapshot) {
+  const episode = capacityEpisode(snapshot);
+  return Boolean(
+    episode &&
+    snapshot.comments.some(
+      (comment) =>
+        trustedBarnacle(comment) &&
+        comment.created_at === comment.updated_at &&
+        !snapshot.edits.some((edit) => edit.commentId === comment.id) &&
+        time(comment.created_at) >= episode.at &&
+        comment.body
+          .trimEnd()
+          .endsWith(
+            `<!-- barnacle-capacity:v1 item=${snapshot.pr.number} episode=${episode.key} admitted -->`,
+          ),
+    ),
+  );
+}
+
+export function evaluateCapacity(snapshots, candidateNumber, now = Date.now()) {
+  const candidate = snapshots.find((snapshot) => snapshot.pr.number === candidateNumber);
+  if (
+    !candidate ||
+    snapshots.some(
+      (snapshot) =>
+        snapshot.pr.state !== "open" ||
+        snapshot.unstable ||
+        snapshot.historyProtection ||
+        snapshot.activityProtection ||
+        !capacityEpisode(snapshot),
+    )
+  ) {
+    return {
+      status: "reconcile",
+      reason: "Incomplete or changing author inventory; no capacity decision was made.",
+    };
+  }
+  const readiness = snapshots.map((snapshot) => ({
+    snapshot,
+    readiness: quotaReadiness(snapshot, now),
+  }));
+  if (readiness.some((item) => item.readiness.state === "unknown")) {
+    return {
+      status: "reconcile",
+      reason: "Current review evidence is incomplete; no protected allowance was guessed.",
+    };
+  }
+  const ready = readiness
+    .filter((item) => item.readiness.state === "ready")
+    .toSorted(
+      (a, b) =>
+        a.readiness.since - b.readiness.since || a.snapshot.pr.number - b.snapshot.pr.number,
+    );
+  const protectedNumbers = ready
+    .slice(0, PROTECTED_PR_LIMIT)
+    .map((item) => item.snapshot.pr.number);
+  const active = snapshots.length - protectedNumbers.length;
+  const episode = capacityEpisode(candidate);
+  const earlierActive = snapshots.filter((snapshot) => {
+    if (snapshot.pr.number === candidateNumber || protectedNumbers.includes(snapshot.pr.number)) {
+      return false;
+    }
+    const other = capacityEpisode(snapshot);
+    return (
+      admittedCapacity(snapshot) ||
+      other.at < episode.at ||
+      (other.at === episode.at && snapshot.pr.number < candidateNumber)
+    );
+  }).length;
+  return {
+    status:
+      admittedCapacity(candidate) ||
+      protectedNumbers.includes(candidateNumber) ||
+      earlierActive < ACTIVE_PR_LIMIT
+        ? "admit"
+        : "restrict",
+    open: snapshots.length,
+    ready: ready.length,
+    protected: protectedNumbers.length,
+    active,
+    available: Math.max(0, ACTIVE_PR_LIMIT - active),
+    protectedNumbers,
+    episode: episode.key,
+    candidate,
+  };
+}
+
+export async function capacityExemption(github, context, pr) {
+  const login = pr.user?.login;
+  if (!login) {
+    throw new Error("Missing author identity");
+  }
+  if (
+    cheapProtection(pr, "capacity") ||
+    labelsOf(pr).includes(CAPACITY_OVERRIDE) ||
+    pr.user.type === "Bot" ||
+    /\[bot\]$/i.test(login) ||
+    login.startsWith("app/") ||
+    ["clawsweeper/", "clownfish/"].some((prefix) =>
+      (pr.head?.ref ?? pr.headRefName ?? "").startsWith(prefix),
+    )
+  ) {
+    return true;
+  }
+  try {
+    const { data } = await github.rest.teams.getMembershipForUserInOrg({
+      org: context.repo.owner,
+      team_slug: "maintainer",
+      username: login,
+    });
+    if (data.state === "active") {
+      return true;
+    }
+  } catch (error) {
+    if (error.status !== 404) {
+      throw error;
+    }
+  }
+  try {
+    const { data } = await github.rest.repos.getCollaboratorPermissionLevel({
+      ...context.repo,
+      username: login,
+    });
+    return ["admin", "maintain"].includes((data.role_name ?? "").toLowerCase());
+  } catch (error) {
+    if (error.status !== 404) {
+      throw error;
+    }
+    return false;
+  }
+}
+
+async function authorInventory(io, context, author) {
+  const nodes = [];
+  const cursors = new Set();
+  let after = null;
+  let expectedTotal;
+  for (let page = 0; page < 100; page++) {
+    if (cursors.has(after)) {
+      throw new Error("Repeated author inventory cursor");
+    }
+    cursors.add(after);
+    const response = await io.graphql(
+      `query($login:String!,$after:String){rateLimit{remaining resetAt cost} user(login:$login){databaseId pullRequests(states:OPEN,first:100,after:$after){totalCount nodes{number headRefOid updatedAt repository{nameWithOwner}} pageInfo{hasNextPage endCursor}}}}`,
+      { login: author.login, after },
+    );
+    const owner = response.user;
+    const inventory = owner?.pullRequests;
+    if (
+      owner?.databaseId !== author.id ||
+      !Array.isArray(inventory?.nodes) ||
+      !Number.isSafeInteger(inventory.totalCount) ||
+      typeof inventory.pageInfo?.hasNextPage !== "boolean"
+    ) {
+      throw new Error("Incomplete author inventory");
+    }
+    if (
+      inventory.nodes.some(
+        (item) =>
+          !Number.isSafeInteger(item?.number) ||
+          item.number <= 0 ||
+          !item.repository?.nameWithOwner ||
+          !/^[0-9a-f]{40}$/.test(item.headRefOid) ||
+          !time(item.updatedAt),
+      )
+    ) {
+      throw new Error("Incomplete author inventory row");
+    }
+    expectedTotal ??= inventory.totalCount;
+    if (expectedTotal !== inventory.totalCount) {
+      throw new Error("Author inventory changed during pagination");
+    }
+    nodes.push(...inventory.nodes);
+    if (!inventory.pageInfo.hasNextPage) {
+      if (
+        nodes.length !== expectedTotal ||
+        new Set(nodes.map((node) => `${node.repository?.nameWithOwner}#${node.number}`)).size !==
+          nodes.length
+      ) {
+        throw new Error("Incomplete author inventory count");
+      }
+      return nodes
+        .filter(
+          (node) =>
+            node.repository?.nameWithOwner?.toLowerCase() ===
+            `${context.repo.owner}/${context.repo.repo}`.toLowerCase(),
+        )
+        .toSorted((a, b) => a.number - b.number);
+    }
+    after = inventory.pageInfo.endCursor;
+    if (!after) {
+      throw new Error("Missing author inventory cursor");
+    }
+  }
+  throw new Error("Author inventory pagination limit reached");
+}
+
+export async function readContributorCapacity({
+  github,
+  checksGithub = github,
+  context,
+  candidate,
+  now = Date.now(),
+}) {
+  try {
+    if (await capacityExemption(github, context, candidate)) {
+      return { status: "exempt" };
+    }
+    const io = reader(github, checksGithub, context, 4500);
+    const inventory = await authorInventory(io, context, candidate.user);
+    if (!inventory.some((item) => item.number === candidate.number)) {
+      throw new Error("Candidate is missing from the open author inventory");
+    }
+    const snapshots = [];
+    for (const item of inventory) {
+      const snapshot = await snapshotOf(github, checksGithub, io, item.number);
+      if (
+        snapshot.pr.head?.sha !== item.headRefOid ||
+        snapshot.pr.updated_at !== item.updatedAt ||
+        snapshot.pr.user?.id !== candidate.user.id
+      ) {
+        throw new Error("Author inventory changed while reading handoffs");
+      }
+      snapshots.push(snapshot);
+    }
+    const current = snapshots.find((snapshot) => snapshot.pr.number === candidate.number);
+    if (admissionKey(current.pr) !== admissionKey(candidate)) {
+      throw new Error("Candidate changed while reading capacity");
+    }
+    if (
+      JSON.stringify(await authorInventory(io, context, candidate.user)) !==
+      JSON.stringify(inventory)
+    ) {
+      throw new Error("Author inventory changed during capacity evaluation");
+    }
+    return evaluateCapacity(snapshots, candidate.number, now);
+  } catch (error) {
+    return {
+      status: "reconcile",
+      reason: `Capacity reconciliation required: ${error.message}. No PR was closed and no allowance was guessed.`,
+    };
+  }
+}
+
+export function capacityNotice(decision, admitted = false) {
+  const counts = `${decision.open} open PRs: ${decision.active}/${ACTIVE_PR_LIMIT} active, ${decision.protected}/${PROTECTED_PR_LIMIT} protected maintainer-ready, ${decision.available} active slots available.`;
+  const guidance =
+    "Protected slots go to the oldest verified current-commit handoffs with passing checks and accepted proof (or an accepted waiver), with no contributor action outstanding. Drafts and PRs awaiting CI, proof or changes still count as active. Keep finished fixes open while maintainers review them. Resolve outstanding work or ask maintainers in #clawtributors about a coordinated exception.";
+  return `${admitted ? "This submission is admitted under the contributor capacity policy." : "This new or reopened submission exceeds the active PR limit and will be closed only if the final live check still confirms it."}\n\n${counts}\n\n${guidance}\n\n[PR limits](https://github.com/openclaw/openclaw/blob/main/CONTRIBUTING.md#pr-limits)${admitted ? `\n\n<!-- barnacle-capacity:v1 item=${decision.candidate.pr.number} episode=${decision.episode} admitted -->` : ""}\n`;
+}
+
+export async function labelContributorCapacity({ github, checksGithub = github, context, core }) {
+  const number = context.payload.pull_request?.number;
+  if (!number) {
+    return;
+  }
+  const { data: candidate } = await github.rest.pulls.get({ ...context.repo, pull_number: number });
+  const labels = labelsOf(candidate);
+  const decision = ["opened", "reopened"].includes(context.payload.action)
+    ? await readContributorCapacity({ github, checksGithub, context, candidate })
+    : { status: "preserve" };
+  if (decision.status === "reconcile") {
+    core.warning(decision.reason);
+    await core.summary
+      ?.addHeading("Contributor capacity needs reconciliation")
+      .addRaw(decision.reason)
+      .write();
+    return;
+  }
+  if (decision.status !== "restrict") {
+    if (labels.includes(CAPACITY_LABEL)) {
+      try {
+        await github.rest.issues.removeLabel({
+          ...context.repo,
+          issue_number: number,
+          name: CAPACITY_LABEL,
+        });
+      } catch (error) {
+        if (error.status !== 404) {
+          throw error;
+        }
+      }
+    }
+    return;
+  }
+  if (!labels.includes(CAPACITY_LABEL)) {
+    try {
+      await github.rest.issues.getLabel({ ...context.repo, name: CAPACITY_LABEL });
+    } catch (error) {
+      if (error.status !== 404) {
+        throw error;
+      }
+      await github.rest.issues.createLabel({
+        ...context.repo,
+        name: CAPACITY_LABEL,
+        color: "D93F0B",
+        description: "New submission exceeds 20 active PRs after verified handoff protection.",
+      });
+    }
+    await addLabelsWithinCap({
+      github,
+      core,
+      ...context.repo,
+      issueNumber: number,
+      labels: [CAPACITY_LABEL],
+    });
+  }
+}

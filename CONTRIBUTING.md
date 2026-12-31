@@ -58,9 +58,15 @@ Do not guess who to tag. Let issue forms, labels/automation, and `.github/CODEOW
 
 ## PR Limits
 
-We cap at **20 open PRs per author**. If you exceed this, the `r: too-many-prs` label is added and your PR is auto-closed. This is a hard limit.
+Contributors can have **20 active PRs plus up to 10 protected maintainer-ready PRs**. Active means all open PRs minus the protected PRs. For example, 20 open PRs with eight protected handoffs count as 12 active, leaving eight active slots. With 30 open PRs and 15 verified ready handoffs, only ten are protected: 20 count as active, leaving no active slots.
 
-For coordinated change sets that genuinely need more than 20 PRs, join the **#clawtributors** channel in Discord and talk to maintainers first.
+Protection requires an open, non-draft PR with an authenticated review of its latest commit, passing CI and applicable checks, current proof accepted by the review (including an accepted waiver), and no blocking contributor action. A readiness or proof label alone is not enough. The oldest verified handoffs receive protection first, with PR number breaking ties. Drafts, changes requested, pending CI, and maintainer-only CI authorization or proof decisions do not qualify for these ten slots. Inactivity holds and existing exemptions remain separate.
+
+Barnacle checks capacity on new submissions and reopenings. Its notice explains the active, protected and available counts. It rechecks the current author inventory before closing an over-limit submission; stale labels cannot authorize a closure. Missing or changing evidence leaves the PR open and reports that reconciliation is needed in the workflow summary. Duplicate events do not revoke a recorded admission.
+
+Ready work is reassessed from current review, head, proof and check evidence when capacity is calculated. A PR that needs contributor work again counts as active, but existing PRs are never closed merely to rebalance capacity. Keep finished fixes open while maintainers review them. Resolve outstanding contributor work, or join **#clawtributors** in Discord to discuss a coordinated exception with maintainers. Existing overrides and manual holds remain in effect.
+
+The policy applies to qualifying existing handoffs when activated, without a trial or expiry. Rolling it back must preserve already admitted PRs and affect only future admission decisions.
 
 ## Source dependencies
 

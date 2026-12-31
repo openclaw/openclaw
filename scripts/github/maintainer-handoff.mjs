@@ -1,0 +1,311 @@
+import {
+  CLAWSWEEPER,
+  READY_FOR_MAINTAINER,
+  WAITING,
+  DECISION,
+  labelsOf,
+  trustedClawSweeper,
+  time,
+} from "./barnacle-state.mjs";
+
+const REVIEW_STATUS = new Map([
+  ["ready_for_maintainer_look", READY_FOR_MAINTAINER],
+  ["waiting_on_maintainer", WAITING],
+  ["needs_maintainer_proof_decision", DECISION],
+]);
+
+function reviewAssignment(line, version, state, decision) {
+  if (!line?.startsWith("<!-- clawsweeper-verdict:")) {
+    return state !== "blocked" ? {} : decision ? { ownership: "legacy" } : null;
+  }
+  const verdict =
+    /^<!-- clawsweeper-verdict:(?<kind>needs-human|needs-changes|pass|human-review) item=(?<item>[1-9]\d*) sha=(?<head>[0-9a-f]{40}) confidence=\S+ updated_at=\S+ reviewed_at=(?<reviewed>\S+) lease_owner=(?<owner>[\w./:@-]+) lease_comment_id=(?<lease>[1-9]\d*) source_revision=(?<source>\S+)(?: prior_head=(?<priorHead>[0-9a-f]{40}) prior_head_reviewed_at=(?<priorHeadReviewed>\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z)(?: prior_handoff=(?<priorKind>ready_for_maintainer_look|waiting_on_maintainer|needs_maintainer_proof_decision))?)?(?: handback=(?<outgoing>\w+) handoff_reviewed_at=(?<prior>\S+))?(?: handoff=(?<incoming>waiting_on_maintainer|needs_maintainer_proof_decision))?(?: handoff_since=(?<since>\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z))?(?: hold=(?<hold>blocked|proof|maintainer_decision|review_failed|normalization_failed|undecided|security|review_identity) findings=\d+)? -->$/.exec(
+      line,
+    )?.groups;
+  if (
+    !verdict ||
+    verdict.item !== version.item ||
+    verdict.head !== version.head ||
+    verdict.reviewed !== version.reviewed ||
+    verdict.owner !== version.owner ||
+    verdict.lease !== version.lease ||
+    verdict.source !== version.source
+  ) {
+    return null;
+  }
+  const priorHeadAt = time(verdict.priorHeadReviewed);
+  if (
+    verdict.priorHead &&
+    (state !== "needs-changes" ||
+      verdict.priorHead === version.head ||
+      !priorHeadAt ||
+      priorHeadAt >= time(version.reviewed) ||
+      verdict.outgoing)
+  ) {
+    return null;
+  }
+  const assignmentStart = time(verdict.since);
+  if (
+    verdict.since &&
+    ((!verdict.incoming && verdict.kind !== "pass") ||
+      !assignmentStart ||
+      assignmentStart > time(verdict.reviewed))
+  ) {
+    return null;
+  }
+  const transition = {
+    priorHead: verdict.priorHead,
+    priorHeadAt,
+    priorStatus: REVIEW_STATUS.get(verdict.priorKind),
+    assignmentStart,
+  };
+  const handback = REVIEW_STATUS.get(verdict.outgoing);
+  const prior = time(verdict.prior);
+  if (verdict.outgoing && (!handback || !prior || prior > time(verdict.reviewed))) {
+    return null;
+  }
+  if (verdict.kind === "pass" || verdict.kind === "needs-changes") {
+    const expected = state === "ready" ? "pass" : "needs-changes";
+    return state !== "blocked" && verdict.kind === expected && !verdict.incoming && !verdict.hold
+      ? { verdict: verdict.kind, handback, prior, ...transition }
+      : null;
+  }
+  if (
+    state === "ready" ||
+    !verdict.hold ||
+    (verdict.incoming && (state !== "blocked" || verdict.kind !== "needs-human"))
+  ) {
+    return null;
+  }
+  if (verdict.incoming && !["blocked", "proof", "maintainer_decision"].includes(verdict.hold)) {
+    return null;
+  }
+  if (state === "needs-changes") {
+    return { handback, prior, ...transition };
+  }
+  const ownership =
+    REVIEW_STATUS.get(verdict.incoming) ??
+    (decision && verdict.hold === "maintainer_decision" ? "legacy" : "unassigned");
+  return { ownership, handback, prior, assignmentStart };
+}
+
+export function reviewMarker(snapshot) {
+  const latest = snapshot.comments
+    .filter(
+      (comment) =>
+        trustedClawSweeper(comment) && comment.body.includes("<!-- clawsweeper-review-state:"),
+    )
+    .toSorted((a, b) => time(b.updated_at) - time(a.updated_at) || b.id - a.id)[0];
+  if (
+    !latest ||
+    snapshot.edits?.some(
+      (edit) => edit.commentId === latest.id && edit.editor?.id !== latest.user.id,
+    )
+  ) {
+    return null;
+  }
+  const tail = latest.body
+    .trimEnd()
+    .split(/\r?\n/)
+    .filter((line) => line.trim())
+    .slice(-4);
+  const [stateLine, versionLine, itemLine] = tail.slice(-3);
+  if (itemLine !== `<!-- clawsweeper-review item=${snapshot.pr.number} -->`) {
+    return null;
+  }
+  const state =
+    /^<!-- clawsweeper-review-state:(ready|blocked|needs-changes) item=([1-9]\d*) sha=([0-9a-f]{40}) v=1( hold=maintainer_decision)? -->$/.exec(
+      stateLine,
+    );
+  const version =
+    /^<!-- clawsweeper-review-version item=(?<item>[1-9]\d*) reviewed_at=(?<reviewed>\S+) sha=(?<head>[0-9a-f]{40})(?: source_revision=(?<source>\S+))? lease_owner=(?<owner>[\w./:@-]+) lease_comment_id=(?<lease>[1-9]\d*) v=1 -->$/.exec(
+      versionLine,
+    )?.groups;
+  if (
+    !state ||
+    !version ||
+    Number(state[2]) !== snapshot.pr.number ||
+    state[2] !== version.item ||
+    state[3] !== version.head ||
+    !time(version.reviewed) ||
+    version.owner === "unknown" ||
+    !Number.isSafeInteger(Number(version.lease)) ||
+    (state[4] && state[1] !== "blocked")
+  ) {
+    return null;
+  }
+  const assignment = reviewAssignment(tail.at(-4), version, state[1], state[4]);
+  if (!assignment) {
+    return null;
+  }
+  const history = reviewHistory(latest.body, version.head, time(version.reviewed));
+  if (
+    assignment.priorHead &&
+    (assignment.priorHeadAt < time(snapshot.pr.created_at) ||
+      (history.previousHead &&
+        (history.previousHead !== assignment.priorHead ||
+          history.previousHeadAt !== assignment.priorHeadAt)))
+  ) {
+    return null;
+  }
+  return {
+    ...assignment,
+    reviews: history.reviews,
+    previousHeadAt: history.previousHeadAt ?? assignment.priorHeadAt,
+    publishedAt: time(latest.updated_at),
+    original:
+      !(
+        latest.created_at !== latest.updated_at ||
+        snapshot.edits?.some((edit) => edit.commentId === latest.id)
+      ) && !latest.body.includes("<!-- clawsweeper-review-history "),
+    state: state[1],
+    head: state[3],
+    decision: Boolean(state[4]),
+    at: time(version.reviewed),
+  };
+}
+
+function reviewHistory(body, head, reviewedAt) {
+  let before = reviewedAt;
+  const history = body.split("<!-- clawsweeper-review-history v=1 total=").at(1);
+  const entries = history?.split("</details>", 1)[0].trim().split(/\r?\n/).slice(1) ?? [];
+  const reviews = [];
+  for (const line of entries.toReversed()) {
+    const entry = /^- reviewed (\S+) sha ([0-9a-f]{40}) :: (.+?) :: /.exec(line);
+    const at = time(entry?.[1]);
+    if (!entry || !at || at >= before) {
+      break;
+    }
+    if (entry[2] !== head) {
+      return { reviews, previousHead: entry[2], previousHeadAt: at };
+    }
+    reviews.push({
+      at,
+      ready: entry[3] === "passed.",
+      blocked: entry[3] === "blocked before merge.",
+      decision:
+        entry[3] === "needs real behavior proof before merge."
+          ? DECISION
+          : entry[3] === "ready, awaiting a maintainer decision."
+            ? WAITING
+            : undefined,
+      returned: entry[3].startsWith("needs changes"),
+    });
+    before = at;
+  }
+  return { reviews };
+}
+
+export function quotaReadiness(snapshot, now = Date.now()) {
+  const { pr } = snapshot;
+  const no = (reason) => ({ state: "not-ready", reason });
+  if (pr.state !== "open" || pr.merged || pr.draft) {
+    return no("closed-or-draft");
+  }
+  if (snapshot.unstable || snapshot.historyProtection || snapshot.activityProtection) {
+    return { state: "unknown", reason: "incomplete-handoff-evidence" };
+  }
+  const labels = labelsOf(pr);
+  if (!labels.includes(READY_FOR_MAINTAINER)) {
+    return no("not-handed-off");
+  }
+  if (
+    labels.some((name) =>
+      [
+        WAITING,
+        DECISION,
+        "status: ⏳ waiting on author",
+        "status: 🛠️ actively grinding",
+        "status: 📣 needs proof",
+        "status: 🔁 re-review loop",
+      ].includes(name),
+    )
+  ) {
+    return no("outstanding-action");
+  }
+  const marker = reviewMarker(snapshot);
+  if (!marker || marker.state !== "ready" || marker.head !== pr.head.sha) {
+    return no("unverified-current-review");
+  }
+  if (
+    marker.at < time(pr.created_at) ||
+    marker.at > now ||
+    marker.publishedAt < marker.at ||
+    marker.publishedAt > now
+  ) {
+    return no("invalid-review-time");
+  }
+  const assignment = snapshot.timeline
+    .filter(
+      (event) =>
+        ["labeled", "unlabeled"].includes(event.event) &&
+        event.label?.name === READY_FOR_MAINTAINER,
+    )
+    .toSorted((a, b) => time(a.created_at) - time(b.created_at) || a.id - b.id)
+    .at(-1);
+  if (
+    assignment?.event !== "labeled" ||
+    assignment.actor?.id !== CLAWSWEEPER ||
+    !time(assignment.created_at)
+  ) {
+    return no("unverified-handoff");
+  }
+  const proof = snapshot.timeline
+    .filter(
+      (event) =>
+        ["labeled", "unlabeled"].includes(event.event) && event.label?.name === "proof: sufficient",
+    )
+    .toSorted((a, b) => time(a.created_at) - time(b.created_at) || a.id - b.id)
+    .at(-1);
+  if (
+    marker.verdict !== "pass" &&
+    (!labels.includes("proof: sufficient") ||
+      proof?.event !== "labeled" ||
+      proof.actor?.id !== CLAWSWEEPER ||
+      !time(proof.created_at))
+  ) {
+    return no("proof-required");
+  }
+  if (
+    snapshot.changeRequestedAt ||
+    snapshot.reviews.some(
+      (review) =>
+        review.state === "CHANGES_REQUESTED" &&
+        !snapshot.reviews.some(
+          (later) =>
+            (later.author?.id ?? later.user?.id) === (review.author?.id ?? review.user?.id) &&
+            later.state === "APPROVED" &&
+            time(later.submittedAt ?? later.submitted_at) >
+              time(review.submittedAt ?? review.submitted_at),
+        ),
+    )
+  ) {
+    return no("changes-requested");
+  }
+  if (!snapshot.checkRollup) {
+    return { state: "unknown", reason: "missing-check-rollup" };
+  }
+  if (snapshot.checkRollup !== "SUCCESS") {
+    return no("checks-not-passing");
+  }
+  const gate = snapshot.runs
+    .filter(
+      (run) =>
+        run.name === "openclaw/ci-gate" &&
+        run.head_sha === pr.head.sha &&
+        run.app?.slug === "github-actions",
+    )
+    .toSorted((a, b) => b.id - a.id)[0];
+  if (!gate || gate.status !== "completed" || gate.conclusion !== "success") {
+    return no("ci-gate-not-passing");
+  }
+  let since = marker.at;
+  for (const review of marker.reviews) {
+    if (!review.ready) {
+      break;
+    }
+    since = review.at;
+  }
+  since = Math.max(since, time(assignment.created_at));
+  return { state: "ready", since };
+}

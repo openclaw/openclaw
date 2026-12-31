@@ -123,7 +123,7 @@ Barnacle may act when:
   maintainer context;
 - a change looks like it belongs in ClawHub or a plugin instead of core;
 - a branch carries unrelated work;
-- an author has more than 20 open PRs.
+- a new or reopened submission exceeds the [20-active-PR allowance](https://github.com/openclaw/openclaw/blob/main/CONTRIBUTING.md#pr-limits), after up to ten verified maintainer-ready handoffs are protected.
 
 Barnacle runs from trusted repository workflow code. It does not check out or
 run contributor code.

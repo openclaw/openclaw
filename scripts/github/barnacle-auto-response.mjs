@@ -6,6 +6,7 @@ import {
   cheapProtection,
   freshTarget,
   humanActivityAt,
+  time as timeOf,
   ownershipProtection,
   reader,
   securityProtection,
@@ -14,9 +15,14 @@ import {
   trustedBarnacle,
   verifiedComment,
 } from "./barnacle-state.mjs";
+import {
+  admittedCapacity,
+  capacityEpisode,
+  capacityNotice,
+  readContributorCapacity,
+} from "./pr-capacity.mjs";
 
 const PROOF_SUFFICIENT_LABEL = "proof: sufficient";
-const activePrLimit = 20;
 const skillCloseLabel = "r: skill";
 
 const thirdPartyExtensionMessage =
@@ -44,12 +50,6 @@ const rules = [
       "Please don't make PRs for test failures on main.\n\n" +
       "The team is aware of those and will handle them directly on the codebase, not only fixing the tests but also investigating what the root cause is. Having to sift through test-fix-PRs (including some that have been out of date for weeks...) on top of that doesn't help. There are already way too many PRs for humans to manage; please don't make the flood worse.\n\n" +
       "Thank you.",
-  },
-  {
-    label: "r: too-many-prs",
-    message:
-      `Closing this PR because the author has more than ${activePrLimit} active PRs in this repo. ` +
-      "Please reduce the active PR queue and reopen or resubmit once it is back under the limit. You can close your own PRs to get back under the limit.",
   },
   {
     label: "r: testflight",
@@ -165,7 +165,7 @@ export const managedLabelSpecs = {
   },
   "r: too-many-prs": {
     color: "D93F0B",
-    description: "Auto-close: author has more than twenty active PRs.",
+    description: "New submission exceeds 20 active PRs after verified handoff protection.",
   },
   "r: too-many-prs-override": {
     color: "C2E0C6",
@@ -807,7 +807,14 @@ async function applyPullRequestCandidateAction({
   return true;
 }
 
-async function applyResponseRule(github, context, issueNumber, rule) {
+async function applyResponseRule(
+  github,
+  context,
+  issueNumber,
+  rule,
+  beforeClose,
+  protectionPolicy = "response",
+) {
   const target = {
     owner: context.repo.owner,
     repo: context.repo.repo,
@@ -820,7 +827,7 @@ async function applyResponseRule(github, context, issueNumber, rule) {
   const observe = () => snapshotOf(...observation);
   const before = await observe();
   const protection = (snapshot) =>
-    cheapProtection(snapshot.pr) ||
+    cheapProtection(snapshot.pr, protectionPolicy) ||
     snapshot.ownershipProtection ||
     snapshot.activityProtection ||
     snapshot.historyProtection ||
@@ -852,6 +859,9 @@ async function applyResponseRule(github, context, issueNumber, rule) {
     humanActivityAt(before) !== humanActivityAt(final)
   ) {
     throw new Error("Barnacle target changed after notice; closure withheld");
+  }
+  if (beforeClose) {
+    await beforeClose();
   }
   await github.rest.issues.update({
     ...target,
@@ -927,7 +937,13 @@ async function removeLabels(github, context, issueNumber, labels, labelSet) {
   }
 }
 
-export async function runBarnacleAutoResponse({ github, context, core = console, expectedAppId }) {
+export async function runBarnacleAutoResponse({
+  github,
+  checksGithub = github,
+  context,
+  core = console,
+  expectedAppId,
+}) {
   const target = context.payload.issue ?? context.payload.pull_request;
   if (!target) {
     return;
@@ -939,7 +955,11 @@ export async function runBarnacleAutoResponse({ github, context, core = console,
   let expectedTarget;
   const admit = async () => {
     const live = await freshTarget(github, context, target.number);
-    const reason = cheapProtection(live) || (await ownershipProtection(io, live));
+    const capacityEvent =
+      context.payload.pull_request && ["opened", "reopened"].includes(context.payload.action);
+    const reason =
+      cheapProtection(live, capacityEvent ? "capacity" : "response") ||
+      (await ownershipProtection(io, live));
     if (reason) {
       throw Object.assign(new Error(reason), { code: "BARNACLE_PROTECTED" });
     }
@@ -1018,7 +1038,12 @@ export async function runBarnacleAutoResponse({ github, context, core = console,
     }
     await runAdmittedAutoResponse({
       github: guarded,
-      context: Object.assign(Object.create(context), { payload, barnacleAppId: expectedAppId }),
+      checksGithub,
+      context: Object.assign(Object.create(context), {
+        payload,
+        barnacleAppId: expectedAppId,
+        capacityEvent: context.payload.pull_request,
+      }),
       core,
     });
   } catch (error) {
@@ -1036,7 +1061,7 @@ export async function runBarnacleAutoResponse({ github, context, core = console,
  *   core?: Pick<Console, "info">;
  * }} params
  */
-async function runAdmittedAutoResponse({ github, context, core = console }) {
+async function runAdmittedAutoResponse({ github, checksGithub, context, core = console }) {
   const target = context.payload.issue ?? context.payload.pull_request;
   if (!target) {
     return;
@@ -1103,6 +1128,11 @@ async function runAdmittedAutoResponse({ github, context, core = console }) {
     core.info(
       `Skipping Barnacle auto-response checks for #${target.number} because it is maintainer-authored.`,
     );
+    return;
+  }
+
+  if (pullRequest && cheapProtection(pullRequest)) {
+    await applyCapacityAdmission({ github, checksGithub, context, core, pullRequest, labelSet });
     return;
   }
 
@@ -1267,9 +1297,94 @@ async function runAdmittedAutoResponse({ github, context, core = console }) {
   }
 
   const rule = rules.find((item) => labelSet.has(item.label));
-  if (!rule) {
+  if (rule) {
+    await applyResponseRule(github, context, target.number, rule);
     return;
   }
+  await applyCapacityAdmission({ github, checksGithub, context, core, pullRequest, labelSet });
+}
 
-  await applyResponseRule(github, context, target.number, rule);
+async function applyCapacityAdmission({
+  github,
+  checksGithub,
+  context,
+  core,
+  pullRequest,
+  labelSet,
+}) {
+  if (!pullRequest) {
+    return;
+  }
+  if (!["opened", "reopened"].includes(context.payload.action)) {
+    await removeLabels(github, context, pullRequest.number, [activePrLimitLabel], labelSet);
+    return;
+  }
+  const reconcile = async (reason) => {
+    core.info(`Contributor capacity reconciliation for #${pullRequest.number}: ${reason}`);
+    await core.summary
+      ?.addHeading("Contributor capacity needs reconciliation")
+      .addRaw(reason)
+      .write();
+  };
+  const decision = await readContributorCapacity({
+    github,
+    checksGithub,
+    context,
+    candidate: pullRequest,
+  });
+  if (decision.status === "reconcile") {
+    await reconcile(decision.reason);
+    return;
+  }
+  if (decision.status === "exempt") {
+    return;
+  }
+  const episode = capacityEpisode(decision.candidate);
+  const event = context.capacityEvent;
+  if (admittedCapacity(decision.candidate)) {
+    await removeLabels(github, context, pullRequest.number, [activePrLimitLabel], labelSet);
+    return;
+  }
+  if (
+    !event ||
+    event.head?.sha !== pullRequest.head.sha ||
+    (context.payload.action === "opened"
+      ? episode.key !== "initial" || event.created_at !== pullRequest.created_at
+      : timeOf(event.updated_at) !== episode.at)
+  ) {
+    await reconcile("Out-of-order or changed admission event; the existing PR stays open.");
+    return;
+  }
+  if (decision.status === "admit") {
+    await removeLabels(github, context, pullRequest.number, [activePrLimitLabel], labelSet);
+    await github.rest.issues.createComment({
+      ...context.repo,
+      issue_number: pullRequest.number,
+      body: capacityNotice(decision, true),
+    });
+    return;
+  }
+  await applyResponseRule(
+    github,
+    context,
+    pullRequest.number,
+    { message: capacityNotice(decision) },
+    async () => {
+      const candidate = await freshTarget(github, context, pullRequest.number);
+      const final = await readContributorCapacity({ github, checksGithub, context, candidate });
+      if (
+        final.status !== "restrict" ||
+        final.episode !== decision.episode ||
+        final.open !== decision.open ||
+        final.active !== decision.active ||
+        final.protected !== decision.protected
+      ) {
+        await reconcile(
+          "Capacity changed or could not be verified after the notice; closure withheld.",
+        );
+        throw new Error("Contributor capacity changed before closure");
+      }
+    },
+    "capacity",
+  );
 }
