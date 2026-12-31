@@ -217,6 +217,7 @@ it("reads raw page watermarks once without recompiling tiny or empty reads", asy
 
 it("keeps a raw empty frontier distinct from a missing transcript after replacement", async () => {
   const target = await seed("first");
+  await seed("second");
   expect(readTranscriptRawDelta(scope("missing"))).toEqual({ kind: "missing" });
   const populated = rawPage(target);
   await replaceTranscriptEvents(target, []);
