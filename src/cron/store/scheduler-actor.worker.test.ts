@@ -27,6 +27,26 @@ import { saveCronStoreInDatabase } from "./save.kernel.js";
 import type { CronSchedulerOperations, CronSchedulerSnapshot } from "./scheduler-actor.types.js";
 import { runCronSchedulerInWorker, stopCronSchedulerInWorker } from "./scheduler-actor.worker.js";
 
+const maintenanceFailure = vi.hoisted(() => ({ enabled: false }));
+
+vi.mock("../../state/openclaw-state-db.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../state/openclaw-state-db.js")>();
+  const writeTransactionWithMaintenanceFailure: typeof actual.runOpenClawStateWriteTransaction = (
+    operation,
+    options,
+    transactionOptions,
+  ) => {
+    if (
+      maintenanceFailure.enabled &&
+      transactionOptions?.operationLabel === "cron.schedule-unowned"
+    ) {
+      throw new Error("database is locked");
+    }
+    return actual.runOpenClawStateWriteTransaction(operation, options, transactionOptions);
+  };
+  return { ...actual, runOpenClawStateWriteTransaction: writeTransactionWithMaintenanceFailure };
+});
+
 const now = Date.parse("2026-10-11T12:00:00.000Z");
 const minute = 60_000;
 const snapshot: CronSchedulerSnapshot = {
@@ -191,6 +211,53 @@ function storedScheduler(label: string, jobs: CronJob[]) {
 
 const singleJobScheduler = (id: string, dueAtMs: number, overrides: Partial<CronJob> = {}) =>
   storedScheduler(id, [job(id, dueAtMs, overrides)]);
+
+function expire(scheduler: ReturnType<typeof storedScheduler>, id: string) {
+  return withinWorker(() =>
+    mutateCronJobsInWorker(database, {
+      storeKey: scheduler.storeKey,
+      jobMutation: { kind: "remove", ids: [id], retiredThroughMs: now },
+      snapshot: { nowMs: now + minute },
+    }),
+  );
+}
+
+it("wakes for retired jobs without enabled schedules and rechecks recovery before removal", () => {
+  const id = "retired";
+  const scheduler = singleJobScheduler(id, now, {
+    enabled: false,
+    lifetime: "temporary",
+    state: { retiredAtMs: now },
+  });
+  expect(scheduler.start().nextWakeAtMs).toBe(now + 30 * 24 * 60 * minute);
+  const config = { ...snapshot.config, cronConfig: { retiredJobRetention: "1m" } };
+  expect(scheduler.refresh({ snapshot: { config } }).nextWakeAtMs).toBe(now + minute);
+  scheduler.save([{ ...scheduler.job(id), state: {} }]);
+  expire(scheduler, id);
+  expect(scheduler.job(id)).toBeDefined();
+});
+
+it("keeps live receipts safe and preserves completed history when a retired job expires", () => {
+  const id = "retired-with-history";
+  const scheduler = singleJobScheduler(id, now);
+  const launch = scheduler.start().launches[0]!;
+  const retired = {
+    ...launch.job,
+    enabled: false,
+    lifetime: "temporary" as const,
+    state: { retiredAtMs: now },
+  };
+  scheduler.save([retired]);
+  expire(scheduler, id);
+  expect(scheduler.job(id)).toBeDefined();
+  finishRun(scheduler.storeKey, launch, now + 1);
+  scheduler.save([retired]);
+  const history = readCronRunRecordsInDatabase(database.db, id);
+  expect(history).toHaveLength(1);
+  expire(scheduler, id);
+  expect(scheduler.read()).toEqual([]);
+  expect(readCronRunRecordsInDatabase(database.db, id)).toEqual(history);
+});
 
 it("moves only the user-window retry into the newly active minute on timezone refresh", () => {
   const due = now - 2 * minute;
@@ -1000,4 +1067,56 @@ it("backs off one deferred occurrence through restart and runs it once when admi
   expect(scheduler.job("waiting").state.lastRunStatus).toBe("ok");
   expect(scheduler.tick(atMs + 2_000, atMs + 2_000 - now).launches).toEqual([]);
   expect(scheduler.receipts()).toHaveLength(1);
+});
+
+it("keeps committed launches when post-claim timer maintenance fails", () => {
+  const scheduler = storedScheduler("maintenance-failure", [
+    job("due", now),
+    job("repair", now, {
+      schedule: { kind: "cron", expr: "0 7 * * *", tz: "UTC", staggerMs: 0 },
+      state: {},
+    }),
+  ]);
+  maintenanceFailure.enabled = true;
+  let started: ReturnType<typeof scheduler.start>;
+  try {
+    started = scheduler.start(now);
+  } finally {
+    maintenanceFailure.enabled = false;
+  }
+  expect(jobIds(started.launches)).toEqual(["due"]);
+  expect(scheduler.job("due").state.runningAtMs).toBe(now);
+  expect(scheduler.receipts().map((receipt) => receipt.job_id)).toEqual(["due"]);
+  expect(scheduler.job("repair").state.nextRunAtMs).toBeUndefined();
+  expect(started.logs).toContainEqual({
+    level: "warn",
+    fields: { err: "Error: database is locked" },
+    message: "cron timer maintenance failed after claims committed; retrying on a later tick",
+  });
+  const ticked = scheduler.tick(now + minute, minute);
+  expect(jobIds(ticked.launches)).toEqual([]);
+  expect(scheduler.receipts()).toHaveLength(1);
+  expect(scheduler.job("repair").state.nextRunAtMs).toBe(Date.parse("2026-10-12T07:00:00.000Z"));
+});
+
+it("still rejects maintenance failures when no launches were committed", () => {
+  const repair = job("repair", now, {
+    schedule: { kind: "cron", expr: "0 7 * * *", tz: "UTC", staggerMs: 0 },
+    state: {},
+  });
+  const scheduler = storedScheduler("maintenance-only-failure", [repair]);
+  expect(jobIds(scheduler.start(now).launches)).toEqual([]);
+  scheduler.save([repair]);
+  maintenanceFailure.enabled = true;
+  try {
+    expect(() => scheduler.tick(now + minute, minute)).toThrow("database is locked");
+    expect(() => scheduler.refresh()).toThrow("database is locked");
+  } finally {
+    maintenanceFailure.enabled = false;
+  }
+  expect(scheduler.receipts()).toHaveLength(0);
+  expect(scheduler.job("repair").state.nextRunAtMs).toBeUndefined();
+  const recovered = scheduler.tick(now + 2 * minute, 2 * minute);
+  expect(jobIds(recovered.launches)).toEqual([]);
+  expect(scheduler.job("repair").state.nextRunAtMs).toBe(Date.parse("2026-10-12T07:00:00.000Z"));
 });

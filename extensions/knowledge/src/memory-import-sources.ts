@@ -206,9 +206,7 @@ export function dailyNoteClaims(sourcePath: string, learning: MemoryImportLearni
         ) {
           return false;
         }
-        if (!mentionsCalendarDate(relative.quote)) {
-          return true;
-        }
+        return !mentionsCalendarDate(relative.quote);
       }
       if (!value || value.slice(0, 10) !== day) {
         return true;

@@ -90,13 +90,18 @@ function completedStream(
   );
   return stream;
 }
-function wrapTextOutput(
+async function sampleTextBytes(
   payload: object,
   delta: string,
   assistant: ReturnType<typeof makeAssistantMessageFixture>,
   terminal: AssistantMessageEvent,
 ) {
-  return wrap(async (model, _context, options) => {
+  const bytes = {
+    requestPayloadBytes: Buffer.byteLength(JSON.stringify(payload), "utf8"),
+    responseStreamBytes:
+      Buffer.byteLength(delta, "utf8") + Buffer.byteLength(JSON.stringify(terminal), "utf8"),
+  };
+  const wrapped = wrap(async (model, _context, options) => {
     await options?.onPayload?.(payload, model);
     const stream = createAssistantMessageEventStream();
     stream.push({ type: "text_delta", contentIndex: 0, delta, partial: assistant });
@@ -104,7 +109,69 @@ function wrapTextOutput(
     stream.end(assistant);
     return stream;
   });
+  await drainResult(await wrapped({} as never, { messages: [] }));
+  await waitForDiagnosticEventsDrained();
+  return bytes;
 }
+async function observedResponses(
+  output?: Parameters<typeof wrapStreamFnTextTransforms>[0]["output"],
+  legacyProjection?: ReturnType<typeof providerSnapshotText.get>,
+) {
+  const model = responsesModel();
+  const source = createAssistantMessageEventStream();
+  const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
+  let request: Parameters<StreamFn>[2];
+  const produce: StreamFn = (_model, _context, options) => {
+    request = options;
+    return source;
+  };
+  const stream = await wrap(
+    output ? wrapStreamFnTextTransforms({ streamFn: produce, output }) : produce,
+  )(model, { messages: [] });
+  return {
+    stream,
+    async complete(this: void, wire: AsyncIterable<unknown>) {
+      await processResponsesStream(wire, message, source, model, {
+        requestObservation: requireRequestObservation(request),
+        projectSnapshotText: legacyProjection ?? providerSnapshotText.get(request),
+      });
+      source.push({ type: "done", reason: "stop", message });
+      source.end(message);
+    },
+  };
+}
+
+function responseItem(boundary: "added" | "done", item: unknown, output_index = 0) {
+  return { type: "response.output_item." + boundary, output_index, item };
+}
+
+function responseMessage(id: string | undefined, ...parts: string[]) {
+  return {
+    type: "message",
+    id,
+    role: "assistant",
+    content: parts.map((text) => ({ type: "output_text", text, annotations: [] })),
+  };
+}
+
+function completedResponse(output: unknown[]) {
+  return { type: "response.completed", response: { id: "resp", status: "completed", output } };
+}
+
+function expectInternalTiming(event: unknown, first?: number, generation?: number, bound?: number) {
+  for (const [field, value] of [
+    ["timeToFirstTokenMs", first],
+    ["generationDurationMs", generation],
+    ["timeToFirstTokenUpperBoundMs", bound],
+  ] as const) {
+    if (value === undefined) {
+      expect(event).not.toHaveProperty(field);
+    } else {
+      expect(event).toHaveProperty(field, value);
+    }
+  }
+}
+
 function requireRequestObservation(options: Parameters<StreamFn>[2]) {
   const request = providerRequestObservation.get(options);
   if (!request) {
@@ -117,7 +184,11 @@ async function drain(stream: AsyncIterable<unknown>) {
   for await (const _ of stream) {
   }
 }
-async function collect(run: () => Promise<void>) {
+async function drainResult(stream: Awaited<ReturnType<StreamFn>>) {
+  await drain(stream);
+  return stream.result();
+}
+async function collect(run: () => Promise<unknown>) {
   const events: DiagnosticEventPayload[] = [];
   const stop = onInternalDiagnosticEvent((event) => {
     if (event.type.startsWith("model.call.")) {
@@ -132,6 +203,26 @@ async function collect(run: () => Promise<void>) {
     stop();
   }
 }
+function observeSource(source: StreamFn) {
+  return collect(async () => drainResult(await wrap(source)(responsesModel(), { messages: [] })));
+}
+
+function observeQueuedCall(
+  run: (
+    source: ReturnType<typeof createAssistantMessageEventStream>,
+    stream: Awaited<ReturnType<StreamFn>>,
+    advance: (ms: number) => number,
+  ) => Promise<void>,
+) {
+  let now = 1_800_000_000_000;
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+  return collect(async () => {
+    const source = createAssistantMessageEventStream();
+    const stream = await wrap(() => source)(responsesModel(), { messages: [] });
+    await run(source, stream, (ms) => (now += ms));
+  });
+}
+
 async function timeline(run: () => Promise<void>, flag: string | null = "1") {
   const timelinePath = join(tempDirs.make("openclaw-provider-timeline-"), "timeline.jsonl");
   await withEnvAsync(
@@ -144,6 +235,52 @@ async function timeline(run: () => Promise<void>, flag: string | null = "1") {
     .split("\n")
     .map((line: string): Record<string, unknown> => JSON.parse(line));
 }
+function toolPreviewProbe() {
+  const readArgument = vi.fn(() => "ready");
+  const message = makeAssistantMessageFixture({
+    content: [
+      {
+        type: "toolCall",
+        id: "call",
+        name: "read",
+        arguments: {
+          get q() {
+            return readArgument();
+          },
+        },
+      },
+    ],
+  });
+  const readContent = vi.fn(() => message.content);
+  const partial = {
+    ...message,
+    get content() {
+      return readContent();
+    },
+  };
+  const opening = { type: "toolcall_start", contentIndex: 0 } as const;
+  return {
+    opening,
+    push(
+      source: ReturnType<typeof createAssistantMessageEventStream>,
+      deltas: string[],
+      explicit: boolean,
+    ) {
+      source.push({ ...opening, buffered: true, partial });
+      for (const delta of deltas) {
+        source.push(
+          { type: "toolcall_delta", contentIndex: 0, delta, partial },
+          explicit ? { toolAcceptance: { confirmed: true } } : undefined,
+        );
+      }
+    },
+    expectUnread() {
+      expect(readContent).not.toHaveBeenCalled();
+      expect(readArgument).not.toHaveBeenCalled();
+    },
+  };
+}
+
 function hooks() {
   const started = vi.fn();
   const ended = vi.fn();
@@ -329,63 +466,36 @@ describe("model diagnostic lifecycle", () => {
       const onFinished = vi.fn();
       const onTerminal = vi.fn();
       const onSucceeded = vi.fn();
-      const context = { nextCallId: () => "call-1", onFinished, onTerminal, onSucceeded };
-      const source = () => {
-        if (kind === "throw") {
-          throw failure;
-        }
-        if (kind === "promise rejection") {
-          return Promise.reject(failure);
-        }
-        if (kind === "iterator failure") {
-          return {
-            result: async () => makeAssistantMessageFixture(),
-            [Symbol.asyncIterator]() {
-              return {
-                async next() {
-                  throw failure;
-                },
-              };
-            },
-          };
-        }
-        if (kind === "iterator factory failure") {
-          return {
-            result: async () => makeAssistantMessageFixture(),
-            [Symbol.asyncIterator]() {
-              throw failure;
-            },
-          };
-        }
-        if (kind === "result rejection") {
-          return Object.assign((async function* () {})(), {
-            result: async () => {
-              throw failure;
-            },
-          });
-        }
-        if (kind === "resolved stream setup failure") {
-          return Promise.resolve({
-            async *[Symbol.asyncIterator]() {},
-            get result() {
-              throw failure;
-            },
-          });
-        }
-        throw new Error("Unexpected stream fixture");
+      const fail = () => {
+        throw failure;
       };
-      const wrapped = wrap(source as unknown as StreamFn, context);
-      let caught: unknown;
-      try {
+      const result = async () => makeAssistantMessageFixture();
+      const empty = async function* () {};
+      const sources = {
+        throw: fail,
+        "promise rejection": () => Promise.reject(failure),
+        "iterator failure": () => ({
+          result,
+          [Symbol.asyncIterator]: () => ({ next: async () => fail() }),
+        }),
+        "iterator factory failure": () => ({ result, [Symbol.asyncIterator]: fail }),
+        "result rejection": () => Object.assign(empty(), { result: async () => fail() }),
+        "resolved stream setup failure": () =>
+          Promise.resolve({
+            [Symbol.asyncIterator]: empty,
+            get result(): never {
+              return fail();
+            },
+          }),
+      };
+      const wrapped = wrap(sources[kind], { onFinished, onTerminal, onSucceeded });
+      await expect(async () => {
         const response = await wrapped({} as never, { messages: [] });
         await drain(response);
         if (kind === "result rejection") {
           await response.result();
         }
-      } catch (error) {
-        caught = error;
-      }
-      expect(caught).toBe(failure);
+      }).rejects.toBe(failure);
       expect(onFinished).toHaveBeenCalledExactlyOnceWith("call-1");
       expect(onTerminal).not.toHaveBeenCalled();
       expect(onSucceeded).not.toHaveBeenCalled();
@@ -543,11 +653,7 @@ describe("model diagnostic lifecycle", () => {
           },
         };
       };
-      const events = await collect(async () => {
-        const stream = await wrap(source)(responsesModel(), { messages: [] });
-        await drain(stream);
-        await stream.result();
-      });
+      const events = await observeSource(source);
       expect(events[1]).toMatchObject({
         type: "model.call.completed",
         durationMs: terminal ? 150 : 140,
@@ -566,246 +672,169 @@ describe("model diagnostic lifecycle", () => {
     },
   );
 
+  type BackpressureRule = NonNullable<
+    Parameters<typeof wrapStreamFnTextTransforms>[0]["output"]
+  >[number];
+  type BackpressureCase = readonly [
+    transform: string,
+    rules: BackpressureRule[],
+    expected: string,
+    bound?: number,
+    options?: { buffered?: boolean; tailBuffered?: boolean; opencode?: boolean },
+  ];
+  function arrivals(chunks: readonly [string, string, string], cases: BackpressureCase[]) {
+    return cases.map(([transform, rules, expected, bound, options]) => {
+      const buffered = options?.buffered ?? false;
+      return {
+        chunks,
+        transform,
+        rules,
+        expected,
+        bound,
+        buffered,
+        tailBuffered: options?.tailBuffered ?? !buffered,
+        opencode: options?.opencode ?? false,
+      };
+    });
+  }
   it.each([
-    { buffered: true, transform: "none", expected: "firstlast", bound: 30 },
-    { buffered: false, transform: "none", expected: "firstlast" },
-    {
-      buffered: false,
-      transform: "retains suffix at a complete fragment boundary",
-      rewrite: { from: "first", to: "$&!" },
-      remove: "first",
-      expected: "!last",
-    },
-    {
-      buffered: false,
-      transform: "retains literal match across fragments",
-      rewrite: { from: "firstlast", to: "$&!" },
-      expected: "firstlast!",
-    },
-    {
-      buffered: false,
-      transform: "retains regex match across fragments",
-      rewrite: { from: /^firstlast/, to: "$&!" },
-      expected: "firstlast!",
-    },
-    {
-      buffered: false,
-      transform: "replaces entire literal across fragments",
-      rewrite: { from: "firstlast", to: "changed" },
-      expected: "changed",
-      bound: 60,
-    },
-    {
-      buffered: false,
-      transform: "unused later capture",
-      rewrite: { from: /^(first)(last)?/, to: "$1" },
-      expected: "first",
-    },
-    {
-      buffered: false,
-      transform: "unused later named capture",
-      rewrite: { from: /^(?<earlier>first)(?<later>last)?/, to: "$<earlier>" },
-      expected: "first",
-    },
-    {
-      buffered: false,
-      transform: "uses later capture",
-      rewrite: { from: /^(first)(last)?/, to: "$2" },
-      expected: "last",
-      bound: 60,
-    },
-    {
-      buffered: false,
-      transform: "lookahead needs later text",
-      rewrite: { from: /^first(?=last)/, to: "$$" },
-      expected: "$last",
-      bound: 60,
-    },
-    {
-      buffered: false,
-      transform: "plain replacement needs later text",
-      rewrite: { from: /^first(?=last)/, to: "changed" },
-      expected: "changedlast",
-      bound: 60,
-    },
-    {
-      buffered: false,
-      transform: "lookahead satisfied by first fragment",
-      rewrite: { from: /^fir(?=st)/, to: "$$" },
-      expected: "$stlast",
-    },
-    {
-      buffered: false,
-      transform: "replace",
-      rewrite: { from: "first", to: "changed" },
-      expected: "changedlast",
-    },
-    {
-      buffered: false,
-      transform: "remove",
-      rewrite: { from: "first", to: "" },
-      expected: "last",
-      bound: 60,
-    },
-    {
-      buffered: false,
-      transform: "overlap",
-      rewrite: { from: "<tag>", to: "" },
-      first: "first<ta",
-      middle: "g>la",
-      expected: "firstlast",
-    },
-    {
-      buffered: false,
-      transform: "dollar",
-      rewrite: { from: "USD ", to: "$$" },
-      first: "Price: ",
-      middle: "USD ",
-      last: "5",
-      expected: "Price: $5",
-    },
-    {
-      buffered: false,
-      transform: "capture",
-      rewrite: { from: /(la)st/, to: "$1" },
-      expected: "firstla",
-    },
-    {
-      buffered: false,
-      transform: "leading dollar",
-      rewrite: { from: "USD ", to: "$$" },
-      first: "USD 5",
-      expected: "$5last",
-    },
-    {
-      buffered: false,
-      transform: "leading capture",
-      rewrite: { from: /^(fir)st/, to: "$1" },
-      expected: "firlast",
-    },
-    {
-      buffered: false,
-      transform: "repeated word",
-      rewrite: { from: /^(\s*)(\w+)\s+(?=\2\b)/, to: "$1" },
-      first: "the ",
-      middle: "the ",
-      last: "answer",
-      expected: "the answer",
-      bound: 60,
-    },
-    {
-      buffered: false,
-      transform: "repeated global match",
-      rewrite: { from: /(x)?a(?=a)/g, to: "$1" },
-      first: "aa",
-      middle: "a",
-      last: "b",
-      expected: "ab",
-      bound: 60,
-    },
-    {
-      buffered: false,
-      transform: "identical later capture",
-      rewrite: { from: /^\w+(?= (\w+))/, to: "$1" },
-      first: "go",
-      middle: " ",
-      last: "go",
-      expected: "go go",
-      bound: 60,
-    },
-    {
-      buffered: false,
-      transform: "growing capture",
-      rewrite: { from: /^([^\n]*).*$/s, to: "$1" },
-      first: "go",
-      middle: " ",
-      last: "home",
-      expected: "go home",
-    },
-    { buffered: false, transform: "opencode", expected: "firstlast" },
-    { buffered: true, transform: "opencode", expected: "firstlast", bound: 30 },
-    {
-      buffered: false,
-      transform: "later capture before punctuation",
-      rewrite: { from: /^Answer: (.*)$/s, to: "$1." },
-      first: "Answer: ",
-      middle: "ye",
-      last: "s",
-      expected: "yes.",
-      bound: 60,
-    },
-    {
-      buffered: false,
-      transform: "nested substitution with no named group",
-      rewrite: { from: /(a)/, to: "$<$1>" },
-      remove: "$<a>",
-      first: "a",
-      middle: "X",
-      last: "Y",
-      expected: "XY",
-      bound: 60,
-    },
-    {
-      buffered: false,
-      transform: "growing named capture before punctuation",
-      rewrite: { from: /^Answer: (?<body>.*)$/s, to: "$<body>." },
-      first: "Answer: y",
-      middle: "e",
-      last: "s",
-      expected: "yes.",
-    },
+    ...arrivals(
+      ["first", "la", "st"],
+      [
+        ["none", [], "firstlast", 30, { buffered: true }],
+        ["none", [], "firstlast"],
+        [
+          "retains suffix at a complete fragment boundary",
+          [
+            { from: "first", to: "$&!" },
+            { from: "first", to: "" },
+          ],
+          "!last",
+        ],
+        [
+          "retains literal match across fragments",
+          [{ from: "firstlast", to: "$&!" }],
+          "firstlast!",
+        ],
+        ["retains regex match across fragments", [{ from: /^firstlast/, to: "$&!" }], "firstlast!"],
+        [
+          "replaces entire literal across fragments",
+          [{ from: "firstlast", to: "changed" }],
+          "changed",
+          60,
+        ],
+        ["unused later capture", [{ from: /^(first)(last)?/, to: "$1" }], "first"],
+        [
+          "unused later named capture",
+          [{ from: /^(?<earlier>first)(?<later>last)?/, to: "$<earlier>" }],
+          "first",
+        ],
+        ["uses later capture", [{ from: /^(first)(last)?/, to: "$2" }], "last", 60],
+        ["lookahead needs later text", [{ from: /^first(?=last)/, to: "$$" }], "$last", 60],
+        [
+          "plain replacement needs later text",
+          [{ from: /^first(?=last)/, to: "changed" }],
+          "changedlast",
+          60,
+        ],
+        ["lookahead satisfied by first fragment", [{ from: /^fir(?=st)/, to: "$$" }], "$stlast"],
+        ["replace", [{ from: "first", to: "changed" }], "changedlast"],
+        ["remove", [{ from: "first", to: "" }], "last", 60, { tailBuffered: false }],
+        ["capture", [{ from: /(la)st/, to: "$1" }], "firstla"],
+        ["leading capture", [{ from: /^(fir)st/, to: "$1" }], "firlast"],
+        ["opencode", [], "firstlast", undefined, { opencode: true }],
+        ["opencode", [], "firstlast", 30, { buffered: true, opencode: true }],
+      ],
+    ),
+    ...arrivals(
+      ["first<ta", "g>la", "st"],
+      [["overlap", [{ from: "<tag>", to: "" }], "firstlast"]],
+    ),
+    ...arrivals(["Price: ", "USD ", "5"], [["dollar", [{ from: "USD ", to: "$$" }], "Price: $5"]]),
+    ...arrivals(
+      ["USD 5", "la", "st"],
+      [["leading dollar", [{ from: "USD ", to: "$$" }], "$5last"]],
+    ),
+    ...arrivals(
+      ["the ", "the ", "answer"],
+      [["repeated word", [{ from: /^(\s*)(\w+)\s+(?=\2\b)/, to: "$1" }], "the answer", 60]],
+    ),
+    ...arrivals(
+      ["aa", "a", "b"],
+      [["repeated global match", [{ from: /(x)?a(?=a)/g, to: "$1" }], "ab", 60]],
+    ),
+    ...arrivals(
+      ["go", " ", "go"],
+      [["identical later capture", [{ from: /^\w+(?= (\w+))/, to: "$1" }], "go go", 60]],
+    ),
+    ...arrivals(
+      ["go", " ", "home"],
+      [["growing capture", [{ from: /^([^\n]*).*$/s, to: "$1" }], "go home"]],
+    ),
+    ...arrivals(
+      ["Answer: ", "ye", "s"],
+      [["later capture before punctuation", [{ from: /^Answer: (.*)$/s, to: "$1." }], "yes.", 60]],
+    ),
+    ...arrivals(
+      ["a", "X", "Y"],
+      [
+        [
+          "nested substitution with no named group",
+          [
+            { from: /(a)/, to: "$<$1>" },
+            { from: "$<a>", to: "" },
+          ],
+          "XY",
+          60,
+        ],
+      ],
+    ),
+    ...arrivals(
+      ["Answer: y", "e", "s"],
+      [
+        [
+          "growing named capture before punctuation",
+          [{ from: /^Answer: (?<body>.*)$/s, to: "$<body>." }],
+          "yes.",
+        ],
+      ],
+    ),
   ])(
     "times queued output before consumer backpressure (first buffered=$buffered, transform=$transform)",
-    async ({
-      buffered,
-      transform,
-      rewrite,
-      remove,
-      first = "first",
-      middle = "la",
-      last = "st",
-      expected,
-      bound,
-    }) => {
+    async ({ chunks, rules, expected, bound, buffered, tailBuffered, opencode }) => {
       let now = 1_800_000_000_000;
       vi.spyOn(Date, "now").mockImplementation(() => now);
       const partial = makeAssistantMessageFixture({ stopReason: "stop" });
       const producer = createAssistantMessageEventStream();
       const events = await collect(async () => {
-        let source: StreamFn = () => producer;
-        if (rewrite) {
-          source = wrapStreamFnTextTransforms({
-            streamFn: source,
-            output: remove ? [rewrite, { from: remove, to: "" }] : [rewrite],
-          });
-        } else if (transform === "opencode") {
-          source = createOpenCodeResponsesStreamWrapper({
-            provider: "opencode",
-            modelId: "synthetic",
-            streamFn: source,
-          });
-        }
+        const base = () => producer;
+        const source = opencode
+          ? createOpenCodeResponsesStreamWrapper({
+              provider: "opencode",
+              modelId: "synthetic",
+              streamFn: base,
+            })
+          : rules.length
+            ? wrapStreamFnTextTransforms({ streamFn: base, output: rules })
+            : base;
         const stream = await wrap(source)(responsesModel(), { messages: [] });
         const reader = stream[Symbol.asyncIterator]();
         now += 10;
         producer.push({ type: "start", partial });
         await reader.next();
-        now += 20;
-        producer.push({
-          type: "text_delta",
-          contentIndex: 0,
-          delta: first,
-          ...(buffered ? { buffered: true } : {}),
-        });
-        now += 10;
-        producer.push({ type: "text_delta", contentIndex: 0, delta: middle });
-        now += 20;
-        producer.push({
-          type: "text_delta",
-          contentIndex: 0,
-          delta: last,
-          ...(!buffered && transform !== "remove" ? { buffered: true } : {}),
-        });
+        for (const [i, ms, held] of [
+          [0, 20, buffered],
+          [1, 10, false],
+          [2, 20, tailBuffered],
+        ] as const) {
+          now += ms;
+          producer.push({
+            type: "text_delta",
+            contentIndex: 0,
+            delta: chunks[i],
+            ...(held ? { buffered: true } : {}),
+          });
+        }
         now += 10;
         producer.push({ type: "done", reason: "stop", message: partial });
         now += 1000;
@@ -815,12 +844,10 @@ describe("model diagnostic lifecycle", () => {
         await stream.result();
       });
       expect(events[1]).toMatchObject({ durationMs: 2070, timeToFirstByteMs: 10 });
-      if (bound !== undefined) {
-        expect(events[1]).toHaveProperty("timeToFirstTokenUpperBoundMs", bound);
-        expect(events[1]).not.toHaveProperty("timeToFirstTokenMs");
-        expect(events[1]).not.toHaveProperty("generationDurationMs");
+      if (bound === undefined) {
+        expectInternalTiming(events[1], 30, 40);
       } else {
-        expect(events[1]).toMatchObject({ timeToFirstTokenMs: 30, generationDurationMs: 40 });
+        expectInternalTiming(events[1], undefined, undefined, bound);
       }
     },
   );
@@ -828,20 +855,15 @@ describe("model diagnostic lifecycle", () => {
   it.each(["text", "thinking"] as const)(
     "bounds terminal-only %s before a delayed read",
     async (type) => {
-      let now = 1_800_000_000_000;
-      vi.spyOn(Date, "now").mockImplementation(() => now);
       const message = makeAssistantMessageFixture({
         stopReason: "stop",
         content: [type === "text" ? { type, text: "answer" } : { type, thinking: "analysis" }],
       });
-      const events = await collect(async () => {
-        const producer = createAssistantMessageEventStream();
-        const stream = await wrap(() => producer)(responsesModel(), { messages: [] });
-        now += 70;
+      const events = await observeQueuedCall(async (producer, stream, advance) => {
+        advance(70);
         producer.push({ type: "done", reason: "stop", message });
-        now += 1000;
-        await drain(stream);
-        await stream.result();
+        advance(1000);
+        await drainResult(stream);
       });
       expect(events[1]).toMatchObject({ durationMs: 1070, timeToFirstTokenUpperBoundMs: 70 });
       expect(events[1]).not.toHaveProperty("generationDurationMs");
@@ -851,17 +873,13 @@ describe("model diagnostic lifecycle", () => {
   it.each(["live answer", "result only", "redacted delta", "unredacted text"] as const)(
     "times generated output rather than reasoning placeholders: %s",
     async (mode) => {
-      let now = 1_800_000_000_000;
-      vi.spyOn(Date, "now").mockImplementation(() => now);
       const thinking = "[Reasoning redacted]";
       const partial = makeAssistantMessageFixture({
         stopReason: "stop",
         content: [{ type: "thinking", thinking, redacted: mode !== "unredacted text" }],
       });
-      const events = await collect(async () => {
-        const source = createAssistantMessageEventStream();
-        const stream = await wrap(() => source)(responsesModel(), { messages: [] });
-        now += 20;
+      const events = await observeQueuedCall(async (source, stream, advance) => {
+        advance(20);
         if (mode === "result only") {
           source.end(partial);
           await stream.result();
@@ -871,45 +889,35 @@ describe("model diagnostic lifecycle", () => {
           source.push({ type: "thinking_delta", contentIndex: 0, delta: thinking, partial });
         }
         source.push({ type: "thinking_end", contentIndex: 0, content: thinking, partial });
-        now += 40;
+        advance(40);
         if (mode === "live answer") {
           source.push({ type: "text_delta", contentIndex: 1, delta: "answer" });
         }
-        now += 10;
+        advance(10);
         source.push({ type: "done", reason: "stop", message: partial });
-        await drain(stream);
-        await stream.result();
+        await drainResult(stream);
       });
       expect(events[1]?.type).toBe("model.call.completed");
-      if (mode === "live answer") {
-        expect(events[1]).toMatchObject({ timeToFirstTokenMs: 60, generationDurationMs: 10 });
-      } else {
-        expect(events[1]).not.toHaveProperty("timeToFirstTokenMs");
-        expect(events[1]).not.toHaveProperty("generationDurationMs");
-      }
-      if (mode === "unredacted text") {
-        expect(events[1]).toHaveProperty("timeToFirstTokenUpperBoundMs", 20);
-      } else {
-        expect(events[1]).not.toHaveProperty("timeToFirstTokenUpperBoundMs");
-      }
+      expectInternalTiming(
+        events[1],
+        mode === "live answer" ? 60 : undefined,
+        mode === "live answer" ? 10 : undefined,
+        mode === "unredacted text" ? 20 : undefined,
+      );
     },
   );
 
   it.each(["thinking_end", "text_end", "toolcall_end", "toolcall_start"] as const)(
     "bounds a first %s snapshot before live text",
     async (type) => {
-      let now = 1_800_000_000_000;
-      vi.spyOn(Date, "now").mockImplementation(() => now);
       const tool = { type: "toolCall" as const, id: "call", name: "read", arguments: {} };
       const partial = makeAssistantMessageFixture(
         type === "toolcall_start" || type === "toolcall_end"
           ? { stopReason: "toolUse", content: [tool, { type: "text", text: "live" }] }
           : { stopReason: "stop" },
       );
-      const events = await collect(async () => {
-        const source = createAssistantMessageEventStream();
-        const stream = await wrap(() => source)(responsesModel(), { messages: [] });
-        now += 30;
+      const events = await observeQueuedCall(async (source, stream, advance) => {
+        advance(30);
         if (type === "toolcall_start") {
           source.push({ type, contentIndex: 0, partial, buffered: true });
         } else if (type === "toolcall_end") {
@@ -922,15 +930,12 @@ describe("model diagnostic lifecycle", () => {
         } else {
           source.push({ type, contentIndex: 0, content: "summary", partial });
         }
-        now += 40;
+        advance(40);
         source.push({ type: "text_delta", contentIndex: 1, delta: "live" });
         source.end(partial);
-        await drain(stream);
-        await stream.result();
+        await drainResult(stream);
       });
-      expect(events[1]).toHaveProperty("timeToFirstTokenUpperBoundMs", 30);
-      expect(events[1]).not.toHaveProperty("timeToFirstTokenMs");
-      expect(events[1]).not.toHaveProperty("generationDurationMs");
+      expectInternalTiming(events[1], undefined, undefined, 30);
     },
   );
 
@@ -981,26 +986,21 @@ describe("model diagnostic lifecycle", () => {
       now += 25;
       producer.push({ type: "done", reason: "stop", message });
       now += 1000;
-      await drain(stream);
-      await stream.result();
+      await drainResult(stream);
     });
     expect(events[1]).toMatchObject({ timeToFirstTokenMs: 15, generationDurationMs: 25 });
   });
 
   it("does not time reasoning separators as output", async () => {
-    const events = await collect(async () => {
-      const stream = await wrap(() => {
-        const source = createAssistantMessageEventStream();
-        const partial = makeAssistantMessageFixture({
-          stopReason: "stop",
-          content: [{ type: "thinking", thinking: "\n\n" }],
-        });
-        source.push({ type: "thinking_delta", contentIndex: 0, delta: "\n\n", partial });
-        source.end(partial);
-        return source;
-      })(responsesModel(), { messages: [] });
-      await drain(stream);
-      await stream.result();
+    const events = await observeSource(() => {
+      const source = createAssistantMessageEventStream();
+      const partial = makeAssistantMessageFixture({
+        stopReason: "stop",
+        content: [{ type: "thinking", thinking: "\n\n" }],
+      });
+      source.push({ type: "thinking_delta", contentIndex: 0, delta: "\n\n", partial });
+      source.end(partial);
+      return source;
     });
     expect(events[1]?.type).toBe("model.call.completed");
     expect(events[1]).not.toHaveProperty("timeToFirstTokenMs");
@@ -1010,16 +1010,12 @@ describe("model diagnostic lifecycle", () => {
   it.each(["text_delta", "toolcall_delta"] as const)(
     "reports only a bound for a synthetic first %s",
     async (type) => {
-      const events = await collect(async () => {
-        const response = await wrap(() => {
-          const stream = createAssistantMessageEventStream();
-          const partial = makeAssistantMessageFixture({ stopReason: "stop" });
-          stream.push({ type, contentIndex: 0, delta: "{}", partial, buffered: true });
-          stream.end(partial);
-          return stream;
-        })(responsesModel(), { messages: [] });
-        await drain(response);
-        await response.result();
+      const events = await observeSource(() => {
+        const stream = createAssistantMessageEventStream();
+        const partial = makeAssistantMessageFixture({ stopReason: "stop" });
+        stream.push({ type, contentIndex: 0, delta: "{}", partial, buffered: true });
+        stream.end(partial);
+        return stream;
       });
       expect(events[1]).toHaveProperty("timeToFirstTokenUpperBoundMs", expect.any(Number));
       expect(events[1]).not.toHaveProperty("timeToFirstTokenMs");
@@ -1116,17 +1112,9 @@ describe("model diagnostic lifecycle", () => {
         const stream = await wrap(streamFn)(model, { messages: [] });
         const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
         async function* wire() {
-          yield {
-            type: "response.output_item.added",
-            output_index: 0,
-            item: { type: "message", id: "answer", content: [] },
-          };
+          yield responseItem("added", { type: "message", id: "answer", content: [] });
           if (delta === "reasoning") {
-            yield {
-              type: "response.output_item.added",
-              output_index: 1,
-              item: { type: "reasoning", id: "plan", summary: [] },
-            };
+            yield responseItem("added", { type: "reasoning", id: "plan", summary: [] }, 1);
           }
           now += 20;
           if (prefix !== "none") {
@@ -1150,29 +1138,12 @@ describe("model diagnostic lifecycle", () => {
             yield { type: "response.output_text.delta", output_index: 0, delta: " suffix" };
           }
           now += tied ? 60 : 40;
-          yield {
-            type: "response.output_item.done",
-            output_index: 0,
-            item: {
-              type: "message",
-              id: "answer",
-              role: "assistant",
-              content: [
-                {
-                  type: "output_text",
-                  text:
-                    (prefix === "none" ? "" : "prefix") +
-                    "First." +
-                    (delta === "text" ? "live suffix" : ""),
-                  annotations: [],
-                },
-              ],
-            },
-          };
-          yield {
-            type: "response.completed",
-            response: { id: "resp", status: "completed", output: [] },
-          };
+          const text =
+            (prefix === "none" ? "" : "prefix") +
+            "First." +
+            (delta === "text" ? "live suffix" : "");
+          yield responseItem("done", responseMessage("answer", text));
+          yield completedResponse([]);
         }
         const parsing = processResponsesStream(wire(), message, source, model, {
           requestObservation,
@@ -1210,103 +1181,119 @@ describe("model diagnostic lifecycle", () => {
       });
       if (end === "failure") {
         expect(events[1]).toMatchObject({ type: "model.call.error" });
-        expect(events[1]).not.toHaveProperty("timeToFirstTokenUpperBoundMs");
-        expect(events[1]).not.toHaveProperty("timeToFirstTokenMs");
-        expect(events[1]).not.toHaveProperty("generationDurationMs");
+        expectInternalTiming(events[1]);
       } else if (prefix === "keep") {
-        expect(events[1]).toMatchObject({ timeToFirstTokenMs: 20, generationDurationMs: 80 });
-        expect(events[1]).not.toHaveProperty("timeToFirstTokenUpperBoundMs");
+        expectInternalTiming(events[1], 20, 80);
       } else {
-        expect(events[1]).toHaveProperty("timeToFirstTokenUpperBoundMs", tied ? 20 : 30);
-        expect(events[1]).not.toHaveProperty("timeToFirstTokenMs");
-        expect(events[1]).not.toHaveProperty("generationDurationMs");
+        expectInternalTiming(events[1], undefined, undefined, tied ? 20 : 30);
       }
     },
   );
 
-  it.each(
-    (["empty", "early", "live", "interleaved"] as const).flatMap((scenario) =>
-      ["item", "terminal", "omitted"].map((completion) => ({ scenario, completion })),
-    ),
-  )(
-    "settles a Responses seed against its own empty completion ($scenario, $completion)",
-    async ({ scenario, completion }) => {
+  const thought = (text: string) => ({
+    type: "reasoning",
+    id: "thought",
+    summary: text ? [{ type: "summary_text", text }] : [],
+  });
+  const liveThought = [
+    responseItem("added", thought(""), 1),
+    { type: "response.reasoning_text.delta", output_index: 1, delta: "live" },
+  ];
+  const liveText = [
+    responseItem("added", { type: "message", id: "answer", content: [] }, 1),
+    { type: "response.output_text.delta", output_index: 1, delta: "live" },
+  ];
+  const sibling = responseMessage("second", "seed");
+  const empty = responseMessage("seed");
+  const emptyText = { type: "text", text: "" };
+  const thinking = (text: string) => ({ type: "thinking", thinking: text });
+  const emptySeeds = [
+    { scenario: "empty", frames: [], expected: [emptyText] },
+    { scenario: "early", frames: [], early: "text_start", expected: [emptyText] },
+    { scenario: "live", frames: liveThought, expected: [emptyText], first: 60 },
+    {
+      scenario: "interleaved",
+      frames: [responseItem("added", sibling, 1), responseItem("done", sibling, 1)],
+      expected: [emptyText],
+      bound: 60,
+    },
+  ].flatMap(({ scenario, frames, expected, early, first, bound }) =>
+    ["item", "terminal", "omitted"].map((completion) => ({
+      scenario,
+      frames,
+      expected,
+      early,
+      first,
+      bound,
+      completion,
+      seed: responseMessage("seed", "seed"),
+      done: completion === "item" ? [responseItem("done", empty)] : [],
+      terminal: completion === "terminal" ? [empty] : [],
+    })),
+  );
+  const reasoningSeeds = [
+    { scenario: "empty", frames: [], retained: "" },
+    { scenario: "early", frames: [], retained: "", early: "thinking_start" },
+    { scenario: "live", frames: liveText, retained: "", first: 60 },
+    { scenario: "retained", frames: [], retained: "draft", bound: 20 },
+    { scenario: "terminal-only", frames: [], retained: "" },
+    {
+      scenario: "later-summary",
+      frames: [{ type: "response.reasoning_summary_text.done", output_index: 0, text: "kept" }],
+      retained: "kept",
+      bound: 60,
+    },
+  ].map(({ scenario, frames, early, first, bound, retained }) => ({
+    scenario,
+    frames,
+    early,
+    first,
+    bound,
+    completion: "reasoning",
+    seed: thought("draft"),
+    done: scenario === "terminal-only" ? [] : [responseItem("done", thought(retained))],
+    terminal: [thought(retained)],
+    expected: [
+      thinking(retained),
+      ...(scenario === "live" ? [{ type: "text", text: "live" }] : []),
+    ],
+  }));
+  it.each([...emptySeeds, ...reasoningSeeds])(
+    "settles provisional Responses seed: $scenario / $completion",
+    async ({ seed, frames, done, terminal, early, expected, first, bound, completion }) => {
       let now = 1_800_000_000_000;
       vi.spyOn(Date, "now").mockImplementation(() => now);
-      const model = responsesModel();
       const events = await collect(async () => {
-        const source = createAssistantMessageEventStream();
-        let requestObservation: ProviderRequestObservation | undefined;
-        const stream = await wrap((_model, _context, options) => {
-          requestObservation = requireRequestObservation(options);
-          return source;
-        })(model, { messages: [] });
-        const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
-        const item = {
-          type: "message",
-          id: "seed",
-          role: "assistant",
-          content: [{ type: "output_text", text: "seed", annotations: [] }],
-        };
+        const { stream, complete } = await observedResponses();
         async function* wire() {
           now += 20;
-          yield { type: "response.output_item.added", output_index: 0, item };
-          if (scenario === "early") {
+          yield responseItem("added", seed);
+          if (early) {
             const reader = stream[Symbol.asyncIterator]();
             expect((await reader.next()).value).toMatchObject({
-              type: "text_start",
-              partial: { content: [{ type: "text", text: "" }] },
+              type: early,
+              partial: { content: [early === "text_start" ? emptyText : thinking("")] },
             });
             await reader.return?.();
           }
           now += 40;
-          if (scenario === "live") {
-            yield {
-              type: "response.output_item.added",
-              output_index: 1,
-              item: { type: "reasoning", id: "thought", summary: [] },
-            };
-            yield { type: "response.reasoning_text.delta", output_index: 1, delta: "live" };
-          } else if (scenario === "interleaved") {
-            const retained = { ...item, id: "second" };
-            yield { type: "response.output_item.added", output_index: 1, item: retained };
-            yield { type: "response.output_item.done", output_index: 1, item: retained };
-          }
+          yield* frames;
           now += 20;
-          const empty = { ...item, content: [] };
-          if (completion === "item") {
-            yield { type: "response.output_item.done", output_index: 0, item: empty };
-          }
+          yield* done;
           now += 20;
-          yield {
-            type: "response.completed",
-            response: {
-              id: "resp",
-              status: "completed",
-              output: completion === "terminal" ? [empty] : [],
-            },
-          };
+          yield completedResponse(terminal);
         }
-        await processResponsesStream(wire(), message, source, model, { requestObservation });
-        source.push({ type: "done", reason: "stop", message });
-        source.end(message);
-        if (scenario !== "early") {
-          await drain(stream);
-          const result = await stream.result();
-          expect(result.content[0]).toMatchObject({ type: "text", text: "" });
+        await complete(wire());
+        if (!early) {
+          const result = await drainResult(stream);
+          if (completion === "reasoning") {
+            expect(result.content).toMatchObject(expected);
+          } else {
+            expect(result.content[0]).toMatchObject(expected[0]!);
+          }
         }
       });
-      if (scenario === "live") {
-        expect(events[1]).toMatchObject({ timeToFirstTokenMs: 60, generationDurationMs: 40 });
-      } else {
-        expect(events[1]).not.toHaveProperty("timeToFirstTokenMs");
-        expect(events[1]).not.toHaveProperty("generationDurationMs");
-      }
-      if (scenario === "interleaved") {
-        expect(events[1]).toHaveProperty("timeToFirstTokenUpperBoundMs", 60);
-      } else {
-        expect(events[1]).not.toHaveProperty("timeToFirstTokenUpperBoundMs");
-      }
+      expectInternalTiming(events[1], first, first === undefined ? undefined : 40, bound);
     },
   );
 
@@ -1315,7 +1302,6 @@ describe("model diagnostic lifecycle", () => {
     async (completion) => {
       let now = 1_800_000_000_000;
       vi.spyOn(Date, "now").mockImplementation(() => now);
-      const model = responsesModel();
       for (const [original, final, delivered, bound, initial] of [
         ["original", "replacement", "new", 100],
         ["original", "original", "seed", 20],
@@ -1336,157 +1322,31 @@ describe("model diagnostic lifecycle", () => {
         ["m", "m", "plan", 100, ["draft<think>pl", "an</think>answer"]],
       ] as const) {
         const events = await collect(async () => {
-          const source = createAssistantMessageEventStream();
-          let requestObservation: ProviderRequestObservation | undefined;
-          let projectSnapshotText: ReturnType<typeof providerSnapshotText.get>;
-          const produce: StreamFn = (_model, _context, options) => {
-            requestObservation = requireRequestObservation(options);
-            projectSnapshotText =
-              original === "legacy"
-                ? (value) => value.replace("x", "draft")
-                : providerSnapshotText.get(options);
-            return source;
-          };
-          const invoke = initial
-            ? wrapStreamFnTextTransforms({
-                streamFn: produce,
-                output: [{ from: "<think>plan</think>", to: "" }],
-              })
-            : produce;
-          const stream = await wrap(invoke)(model, { messages: [] });
-          const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
-          const item = (id: string | undefined, value: string | readonly string[]) => ({
-            type: "message",
-            id,
-            role: "assistant",
-            content: (typeof value === "string" ? [value] : value).map((text) => ({
-              type: "output_text",
-              text,
-              annotations: [],
-            })),
-          });
+          const { stream, complete } = await observedResponses(
+            initial ? [{ from: "<think>plan</think>", to: "" }] : undefined,
+            original === "legacy" ? (value) => value.replace("x", "draft") : undefined,
+          );
+          const seed = initial ?? (original === "m" ? "draft" : "seed");
+          const settled = responseMessage(final, delivered);
           async function* wire() {
             now += 20;
-            yield {
-              type: "response.output_item.added",
-              output_index: 0,
-              item: item(original, initial ?? (original === "m" ? "draft" : "seed")),
-            };
+            yield responseItem(
+              "added",
+              responseMessage(original, ...(typeof seed === "string" ? [seed] : seed)),
+            );
             now += 80;
             if (completion === "item") {
-              yield {
-                type: "response.output_item.done",
-                output_index: 0,
-                item: item(final, delivered),
-              };
+              yield responseItem("done", settled);
             }
-            yield {
-              type: "response.completed",
-              response: { id: "resp", status: "completed", output: [item(final, delivered)] },
-            };
+            yield completedResponse([settled]);
           }
-          await processResponsesStream(wire(), message, source, model, {
-            requestObservation,
-            projectSnapshotText,
-          });
-          source.push({ type: "done", reason: "stop", message });
-          source.end(message);
-          await drain(stream);
-          expect((await stream.result()).content[0]).toMatchObject({
+          await complete(wire());
+          expect((await drainResult(stream)).content[0]).toMatchObject({
             type: "text",
             text: delivered,
           });
         });
-        expect(events[1]).toHaveProperty("timeToFirstTokenUpperBoundMs", bound);
-        expect(events[1]).not.toHaveProperty("timeToFirstTokenMs");
-        expect(events[1]).not.toHaveProperty("generationDurationMs");
-      }
-    },
-  );
-
-  it.each(["empty", "live", "retained", "early", "terminal-only", "later-summary"] as const)(
-    "only times provisional Responses reasoning retained by the caller (%s)",
-    async (scenario) => {
-      let now = 1_800_000_000_000;
-      vi.spyOn(Date, "now").mockImplementation(() => now);
-      const model = responsesModel();
-      const events = await collect(async () => {
-        const source = createAssistantMessageEventStream();
-        let requestObservation: ProviderRequestObservation | undefined;
-        const stream = await wrap((_model, _context, options) => {
-          requestObservation = requireRequestObservation(options);
-          return source;
-        })(model, { messages: [] });
-        const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
-        const seeded = {
-          type: "reasoning",
-          id: "thought",
-          summary: [{ type: "summary_text", text: "draft" }],
-        };
-        const retainedText =
-          scenario === "retained" ? "draft" : scenario === "later-summary" ? "kept" : "";
-        const finished = {
-          ...seeded,
-          summary: retainedText ? [{ type: "summary_text", text: retainedText }] : [],
-        };
-        async function* wire() {
-          now += 20;
-          yield { type: "response.output_item.added", output_index: 0, item: seeded };
-          if (scenario === "early") {
-            const reader = stream[Symbol.asyncIterator]();
-            expect((await reader.next()).value).toMatchObject({
-              type: "thinking_start",
-              partial: { content: [{ type: "thinking", thinking: "" }] },
-            });
-            await reader.return?.();
-          }
-          now += 40;
-          if (scenario === "later-summary") {
-            yield { type: "response.reasoning_summary_text.done", output_index: 0, text: "kept" };
-          }
-          if (scenario === "live") {
-            yield {
-              type: "response.output_item.added",
-              output_index: 1,
-              item: { type: "message", id: "answer", content: [] },
-            };
-            yield { type: "response.output_text.delta", output_index: 1, delta: "live" };
-          }
-          now += 20;
-          if (scenario !== "terminal-only") {
-            yield { type: "response.output_item.done", output_index: 0, item: finished };
-          }
-          now += 20;
-          yield {
-            type: "response.completed",
-            response: { id: "resp", status: "completed", output: [finished] },
-          };
-        }
-        await processResponsesStream(wire(), message, source, model, { requestObservation });
-        source.push({ type: "done", reason: "stop", message });
-        source.end(message);
-        if (scenario !== "early") {
-          await drain(stream);
-          const result = await stream.result();
-          expect(result.content).toMatchObject([
-            { type: "thinking", thinking: retainedText },
-            ...(scenario === "live" ? [{ type: "text", text: "live" }] : []),
-          ]);
-        }
-      });
-      if (scenario === "live") {
-        expect(events[1]).toMatchObject({ timeToFirstTokenMs: 60, generationDurationMs: 40 });
-      } else {
-        expect(events[1]).not.toHaveProperty("timeToFirstTokenMs");
-        expect(events[1]).not.toHaveProperty("generationDurationMs");
-      }
-      if (scenario === "retained" || scenario === "later-summary") {
-        expect(events[1]).toHaveProperty(
-          "timeToFirstTokenUpperBoundMs",
-          scenario === "later-summary" ? 60 : 20,
-        );
-      } else {
-        expect(events[1]).not.toHaveProperty("timeToFirstTokenUpperBoundMs");
+        expectInternalTiming(events[1], undefined, undefined, bound);
       }
     },
   );
@@ -1494,15 +1354,10 @@ describe("model diagnostic lifecycle", () => {
   it.each(["text", "toolcall_delta", "done", "length"] as const)(
     "only accepts held argument timing after tool validation (read through %s)",
     async (through) => {
-      let now = 1_800_000_000_000;
-      vi.spyOn(Date, "now").mockImplementation(() => now);
-      const events = await collect(async () => {
-        const source = createAssistantMessageEventStream();
-        const stream = await wrap(() => source)(responsesModel(), { messages: [] });
+      const events = await observeQueuedCall(async (source, stream, advance) => {
         const reader = stream[Symbol.asyncIterator]();
-        now += 20;
-        const snapshotAt = now;
-        now += 40;
+        const snapshotAt = advance(20);
+        advance(40);
         source.push(
           { type: "text_delta", contentIndex: 0, delta: "live" },
           { snapshotAt, provisional: true },
@@ -1512,7 +1367,7 @@ describe("model diagnostic lifecycle", () => {
           await reader.return?.();
           return;
         }
-        now += 40;
+        advance(40);
         const reason = through === "length" ? "length" : "toolUse";
         const message = makeAssistantMessageFixture({
           stopReason: reason,
@@ -1549,8 +1404,7 @@ describe("model diagnostic lifecycle", () => {
         }
         source.push({ type: "done", reason, message });
         source.end(message);
-        await drain(stream);
-        await stream.result();
+        await drainResult(stream);
       });
       if (through === "text" || through === "length") {
         expect(events[1]).toHaveProperty("timeToFirstTokenMs", 60);
@@ -1566,16 +1420,12 @@ describe("model diagnostic lifecycle", () => {
   );
 
   it("keeps first output but not generation when the reader closes before completion", async () => {
-    let now = 1_800_000_000_000;
-    vi.spyOn(Date, "now").mockImplementation(() => now);
-    const events = await collect(async () => {
-      const source = createAssistantMessageEventStream();
-      const stream = await wrap(() => source)(responsesModel(), { messages: [] });
+    const events = await observeQueuedCall(async (source, stream, advance) => {
       const reader = stream[Symbol.asyncIterator]();
-      now += 60;
+      advance(60);
       source.push({ type: "text_delta", contentIndex: 0, delta: "a" });
       await reader.next();
-      now += 30;
+      advance(30);
       source.push({ type: "text_delta", contentIndex: 0, delta: "b" });
       await reader.next();
       await reader.return?.();
@@ -1603,38 +1453,26 @@ describe("model diagnostic lifecycle", () => {
         now += 60;
         source.push({ type: "error", reason: "error", error });
         source.end(error);
-        await drain(stream);
-        await stream.result();
+        await drainResult(stream);
       });
       expect(events[1]).toMatchObject({ type: "model.call.error", durationMs: 90 });
-      if (populated) {
-        expect(events[1]).toHaveProperty("timeToFirstTokenUpperBoundMs", 30);
-      } else {
-        expect(events[1]).not.toHaveProperty("timeToFirstTokenUpperBoundMs");
-      }
-      expect(events[1]).not.toHaveProperty("timeToFirstTokenMs");
-      expect(events[1]).not.toHaveProperty("generationDurationMs");
+      expectInternalTiming(events[1], undefined, undefined, populated ? 30 : undefined);
     },
   );
 
   it.each(["error", "aborted"] as const)(
     "retains total and first output but omits generation after a stalled read (%s)",
     async (reason) => {
-      let now = 1_800_000_000_000;
-      vi.spyOn(Date, "now").mockImplementation(() => now);
-      const events = await collect(async () => {
-        const source = createAssistantMessageEventStream();
-        const stream = await wrap(() => source)(responsesModel(), { messages: [] });
-        now += 60;
+      const events = await observeQueuedCall(async (source, stream, advance) => {
+        advance(60);
         source.push({ type: "text_delta", contentIndex: 0, delta: "a" });
-        now += 30;
+        advance(30);
         source.push({ type: "text_delta", contentIndex: 0, delta: "b" });
-        now += 29_910;
+        advance(29_910);
         const error = makeAssistantMessageFixture({ stopReason: reason });
         source.push({ type: "error", reason, error });
         source.end(error);
-        await drain(stream);
-        await stream.result();
+        await drainResult(stream);
       });
       expect(events[1]).toMatchObject({
         type: "model.call.error",
@@ -1646,19 +1484,15 @@ describe("model diagnostic lifecycle", () => {
   );
 
   it("bounds retry observations and retains them on failure without inventing output timing", async () => {
-    const events = await collect(async () => {
-      const stream = await wrap(async (model, _context, options) => {
-        for (let count = 0; count < 20; count++) {
-          await options?.onResponse?.({ status: 503, headers: {} }, model);
-        }
-        const source = createAssistantMessageEventStream();
-        const error = makeAssistantMessageFixture();
-        source.push({ type: "error", reason: "error", error });
-        source.end(error);
-        return source;
-      })(responsesModel(), { messages: [] });
-      await drain(stream);
-      await stream.result();
+    const events = await observeSource(async (model, _context, options) => {
+      for (let count = 0; count < 20; count++) {
+        await options?.onResponse?.({ status: 503, headers: {} }, model);
+      }
+      const source = createAssistantMessageEventStream();
+      const error = makeAssistantMessageFixture();
+      source.push({ type: "error", reason: "error", error });
+      source.end(error);
+      return source;
     });
     expect(events[1]).toMatchObject({
       type: "model.call.error",
@@ -1674,22 +1508,18 @@ describe("model diagnostic lifecycle", () => {
   it("uses decoded live output even if a streaming server sends a JSON header", async () => {
     let now = 1_800_000_000_000;
     vi.spyOn(Date, "now").mockImplementation(() => now);
-    const events = await collect(async () => {
-      const stream = await wrap(async (model, _context, options) => {
-        await options?.onResponse?.(
-          { status: 200, headers: { "content-type": "application/json" } },
-          model,
-        );
-        const source = createAssistantMessageEventStream();
-        now += 40;
-        source.push({ type: "text_delta", contentIndex: 0, delta: "a" });
-        now += 30;
-        source.push({ type: "text_delta", contentIndex: 0, delta: "b" });
-        source.end(makeAssistantMessageFixture({ stopReason: "stop" }));
-        return source;
-      })(responsesModel(), { messages: [] });
-      await drain(stream);
-      await stream.result();
+    const events = await observeSource(async (model, _context, options) => {
+      await options?.onResponse?.(
+        { status: 200, headers: { "content-type": "application/json" } },
+        model,
+      );
+      const source = createAssistantMessageEventStream();
+      now += 40;
+      source.push({ type: "text_delta", contentIndex: 0, delta: "a" });
+      now += 30;
+      source.push({ type: "text_delta", contentIndex: 0, delta: "b" });
+      source.end(makeAssistantMessageFixture({ stopReason: "stop" }));
+      return source;
     });
     expect(events[1]).toMatchObject({ timeToFirstTokenMs: 40, generationDurationMs: 30 });
     expect(events[1]).not.toHaveProperty("timeToFirstTokenUpperBoundMs");
@@ -1717,12 +1547,9 @@ describe("model diagnostic lifecycle", () => {
         now += 30;
         producer.push({ type: "text_delta", contentIndex: 0, delta: " More." });
         producer.push({ type: "done", reason: "stop", message });
-        await drain(stream);
-        expect((await stream.result()).content).toEqual(message.content);
+        expect((await drainResult(stream)).content).toEqual(message.content);
       });
-      expect(events[1]).toHaveProperty("timeToFirstTokenUpperBoundMs", 30);
-      expect(events[1]).not.toHaveProperty("timeToFirstTokenMs");
-      expect(events[1]).not.toHaveProperty("generationDurationMs");
+      expectInternalTiming(events[1], undefined, undefined, 30);
     },
   );
 
@@ -1736,30 +1563,24 @@ describe("model diagnostic lifecycle", () => {
     async (contentType) => {
       let now = 1_800_000_000_000;
       vi.spyOn(Date, "now").mockImplementation(() => now);
-      const events = await collect(async () => {
-        const observed = await wrap(async (model, _context, options) => {
-          await options?.onResponse?.(
-            { status: 200, headers: contentType ? { "content-type": contentType } : {} },
-            model,
-          );
-          const stream = createAssistantMessageEventStream();
-          now += 80;
-          requireRequestObservation(options).snapshot = { kind: "buffered", timestamp: now };
-          stream.push({ type: "text_delta", contentIndex: 0, delta: "answer" });
-          stream.end(
-            makeAssistantMessageFixture({
-              stopReason: "stop",
-              content: [{ type: "text", text: "answer" }],
-            }),
-          );
-          return stream;
-        })(responsesModel(), { messages: [] });
-        await drain(observed);
-        await observed.result();
+      const events = await observeSource(async (model, _context, options) => {
+        await options?.onResponse?.(
+          { status: 200, headers: contentType ? { "content-type": contentType } : {} },
+          model,
+        );
+        const stream = createAssistantMessageEventStream();
+        now += 80;
+        requireRequestObservation(options).snapshot = { kind: "buffered", timestamp: now };
+        stream.push({ type: "text_delta", contentIndex: 0, delta: "answer" });
+        stream.end(
+          makeAssistantMessageFixture({
+            stopReason: "stop",
+            content: [{ type: "text", text: "answer" }],
+          }),
+        );
+        return stream;
       });
-      expect(events[1]).toMatchObject({ timeToFirstTokenUpperBoundMs: 80 });
-      expect(events[1]).not.toHaveProperty("timeToFirstTokenMs");
-      expect(events[1]).not.toHaveProperty("generationDurationMs");
+      expectInternalTiming(events[1], undefined, undefined, 80);
     },
   );
 
@@ -1806,8 +1627,7 @@ describe("model diagnostic lifecycle", () => {
             {} as never,
             { messages: [{ role: "user", content: "private-prompt" }] } as never,
           );
-          await drain(response);
-          await response.result();
+          await drainResult(response);
           await response.result();
         }, null);
       });
@@ -1966,8 +1786,7 @@ describe("model diagnostic lifecycle", () => {
         }),
         { messages: [] },
       );
-      await drain(response);
-      await response.result();
+      await drainResult(response);
     });
     expect(events.map((event) => event.name)).toEqual([
       "provider.request.started",
@@ -2181,28 +2000,7 @@ describe("model diagnostic lifecycle", () => {
       const requestSerialized = vi.fn(() => ({ request: "synthetic" }));
       const chunkSerialized = vi.fn(() => ({ response: "synthetic" }));
       const resultSerialized = vi.fn(() => ({ result: "synthetic" }));
-      const argumentRead = vi.fn(() => "ready");
-      const preview = makeAssistantMessageFixture({
-        content: [
-          {
-            type: "toolCall",
-            name: "read",
-            id: "call",
-            arguments: {
-              get q() {
-                return argumentRead();
-              },
-            },
-          },
-        ],
-      });
-      const previewRead = vi.fn(() => preview.content);
-      const partial = {
-        ...preview,
-        get content() {
-          return previewRead();
-        },
-      };
+      const preview = toolPreviewProbe();
       const assistant = Object.assign(
         makeAssistantMessageFixture({ stopReason: "stop", errorMessage: undefined }),
         { toJSON: resultSerialized },
@@ -2215,23 +2013,7 @@ describe("model diagnostic lifecycle", () => {
           const stream = createAssistantMessageEventStream();
           const start = { type: "start" as const, partial: assistant, toJSON: chunkSerialized };
           stream.push(start);
-          stream.push({
-            type: "toolcall_start",
-            contentIndex: 0,
-            buffered: true,
-            partial,
-          });
-          for (const delta of ['{"q":', '"ready"', "}"]) {
-            stream.push(
-              {
-                type: "toolcall_delta",
-                contentIndex: 0,
-                delta,
-                partial,
-              },
-              explicit ? { toolAcceptance: { confirmed: true } } : undefined,
-            );
-          }
+          preview.push(stream, ['{"q":', '"ready"', "}"], explicit);
           stream.push({ type: "done", reason: "stop", message: assistant });
           stream.end(assistant);
           return stream;
@@ -2240,14 +2022,10 @@ describe("model diagnostic lifecycle", () => {
       );
 
       const stream = await wrapped({} as never, streamContext as never, {});
-      await drain(stream);
-      expect(await stream.result()).toBe(assistant);
+      expect(await drainResult(stream)).toBe(assistant);
 
       expect(promptInspected).toBe(false);
-      expect({
-        partialReads: previewRead.mock.calls.length,
-        argumentReads: argumentRead.mock.calls.length,
-      }).toEqual({ partialReads: 0, argumentReads: 0 });
+      preview.expectUnread();
       expect(requestSerialized).not.toHaveBeenCalled();
       expect(chunkSerialized).not.toHaveBeenCalled();
       expect(resultSerialized).not.toHaveBeenCalled();
@@ -2266,8 +2044,7 @@ describe("model diagnostic lifecycle", () => {
         const stream = await wrap(() => source)(responsesModel(), { messages: [] });
         source.push({ ...start, partial, ...(buffered ? { buffered: true as const } : {}) });
         source.end(partial);
-        await drain(stream);
-        await stream.result();
+        await drainResult(stream);
       });
       expect(events[1]).toMatchObject({
         responseStreamBytes: Buffer.byteLength(JSON.stringify(start), "utf8"),
@@ -2298,12 +2075,9 @@ describe("model diagnostic lifecycle", () => {
           : { type: "error", reason: "error", error: assistant };
       const delta = "é🦞";
       const payload = { request: "synthetic" };
-      const wrapped = wrapTextOutput(payload, delta, assistant, terminal);
+      let bytes;
       try {
-        const stream = await wrapped({} as never, { messages: [] });
-        await drain(stream);
-        await stream.result();
-        await waitForDiagnosticEventsDrained();
+        bytes = await sampleTextBytes(payload, delta, assistant, terminal);
       } finally {
         stop();
       }
@@ -2311,9 +2085,7 @@ describe("model diagnostic lifecycle", () => {
       expect(events).toEqual([
         expect.objectContaining({
           type,
-          requestPayloadBytes: Buffer.byteLength(JSON.stringify(payload), "utf8"),
-          responseStreamBytes:
-            Buffer.byteLength(delta, "utf8") + Buffer.byteLength(JSON.stringify(terminal), "utf8"),
+          ...bytes,
           usage: { ...baseUsage, total: 28, promptTokens: 16, cost: { total: 0 } },
         }),
       ]);
@@ -2331,61 +2103,31 @@ describe("model diagnostic lifecycle", () => {
       resetDiagnosticEventsForTest();
       setDiagnosticsEnabledForProcess(enabled);
       const { ended } = hooks();
-      const read = vi.fn(() => "ready");
-      const partial = makeAssistantMessageFixture({
-        content: [
-          {
-            type: "toolCall",
-            id: "call",
-            name: "read",
-            arguments: {
-              get q() {
-                return read();
-              },
-            },
-          },
-        ],
-      });
-      const inspect = vi.fn(() => partial.content);
-      const preview = {
-        ...partial,
-        get content() {
-          return inspect();
-        },
-      };
+      const preview = toolPreviewProbe();
       const result = makeAssistantMessageFixture({ stopReason: "stop", content: [] });
       const terminal = { type: "done" as const, reason: "stop" as const, message: result };
-      const opening = { type: "toolcall_start" as const, contentIndex: 0 };
       const payload = { request: "test" };
       const delta = '{"q":"ready"}';
       const stream = await wrap(async (model, _context, options) => {
         await options?.onPayload?.(payload, model);
         const source = createAssistantMessageEventStream();
-        source.push({ ...opening, partial: preview, buffered: true });
-        source.push(
-          { type: "toolcall_delta", contentIndex: 0, delta, partial: preview },
-          explicit ? { toolAcceptance: { confirmed: true } } : undefined,
-        );
+        preview.push(source, [delta], explicit);
         source.push(terminal);
         source.end(result);
         return source;
       })(responsesModel(), { messages: [] });
-      await drain(stream);
-      expect(await stream.result()).toBe(result);
+      expect(await drainResult(stream)).toBe(result);
       await waitForDiagnosticEventsDrained();
       expect(ended).toHaveBeenCalledOnce();
       expect(ended.mock.calls[0]?.[0]).toMatchObject({
         requestPayloadBytes: Buffer.byteLength(JSON.stringify(payload)),
         responseStreamBytes:
-          Buffer.byteLength(JSON.stringify(opening)) +
+          Buffer.byteLength(JSON.stringify(preview.opening)) +
           Buffer.byteLength(delta) +
           Buffer.byteLength(JSON.stringify(terminal)),
         timeToFirstByteMs: expect.any(Number),
       });
-      expect({
-        previewReads: inspect.mock.calls.length,
-        argumentReads: read.mock.calls.length,
-      }).toEqual({ previewReads: 0, argumentReads: 0 });
+      preview.expectUnread();
     },
   );
 
@@ -2485,47 +2227,49 @@ describe("model diagnostic lifecycle", () => {
     },
   );
 
+  async function readResponsesWithInterest(
+    mode: string,
+    wire: AsyncIterable<unknown>,
+    stopReason: "stop" | "toolUse",
+  ) {
+    const observation: ProviderRequestObservation | undefined =
+      mode === "standalone"
+        ? undefined
+        : { observeOutputTiming: mode === "timing", onEndpoint: vi.fn() };
+    const source = createAssistantMessageEventStream();
+    const message = makeAssistantMessageFixture({ content: [], stopReason });
+    await processResponsesStream(wire, message, source, responsesModel(), {
+      requestObservation: observation,
+    });
+    source.end(message);
+    return { source, message, observation };
+  }
+
   it.each(["standalone", "endpoint", "timing"])(
     "Responses reasoning timing interest: %s",
     async (mode) => {
       const seed = vi.fn(() => "initial");
-      const observation: ProviderRequestObservation | undefined =
-        mode === "standalone"
-          ? undefined
-          : { observeOutputTiming: mode === "timing", onEndpoint: vi.fn() };
       const final = {
         id: "r",
         type: "reasoning",
         summary: [{ type: "summary_text", text: "initial" }],
       };
       async function* wire() {
-        yield {
-          type: "response.output_item.added",
-          output_index: 0,
-          item: {
-            ...final,
-            summary: [
-              {
-                type: "summary_text",
-                get text() {
-                  return seed();
-                },
+        yield responseItem("added", {
+          ...final,
+          summary: [
+            {
+              type: "summary_text",
+              get text() {
+                return seed();
               },
-            ],
-          },
-        };
-        yield { type: "response.output_item.done", output_index: 0, item: final };
-        yield {
-          type: "response.completed",
-          response: { id: "resp", status: "completed", output: [final] },
-        };
+            },
+          ],
+        });
+        yield responseItem("done", final);
+        yield completedResponse([final]);
       }
-      const source = createAssistantMessageEventStream();
-      const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
-      await processResponsesStream(wire(), message, source, responsesModel(), {
-        requestObservation: observation,
-      });
-      source.end(message);
+      const { message, observation } = await readResponsesWithInterest(mode, wire(), "stop");
       expect(message.content).toMatchObject([{ type: "thinking", thinking: "initial" }]);
       expect({
         inspected: seed.mock.calls.length > 0,
@@ -2537,10 +2281,6 @@ describe("model diagnostic lifecycle", () => {
   it.each(["standalone", "endpoint", "timing"])(
     "Responses argument timing interest: %s",
     async (mode) => {
-      const requestObservation: ProviderRequestObservation | undefined =
-        mode === "standalone"
-          ? undefined
-          : { observeOutputTiming: mode === "timing", onEndpoint: vi.fn() };
       const whitespace = " \t  ";
       const tool = {
         id: "fc",
@@ -2552,11 +2292,7 @@ describe("model diagnostic lifecycle", () => {
       };
       let scans = 0;
       async function* wire() {
-        yield {
-          type: "response.output_item.added",
-          output_index: 0,
-          item: { ...tool, arguments: "", status: "in_progress" },
-        };
+        yield responseItem("added", { ...tool, arguments: "", status: "in_progress" });
         const event = {
           type: "response.function_call_arguments.delta",
           item_id: "fc",
@@ -2571,18 +2307,10 @@ describe("model diagnostic lifecycle", () => {
           trim.mockRestore();
         }
         yield { ...event, delta: "}" };
-        yield { type: "response.output_item.done", output_index: 0, item: tool };
-        yield {
-          type: "response.completed",
-          response: { id: "resp", status: "completed", output: [tool] },
-        };
+        yield responseItem("done", tool);
+        yield completedResponse([tool]);
       }
-      const source = createAssistantMessageEventStream();
-      const message = makeAssistantMessageFixture({ content: [], stopReason: "toolUse" });
-      await processResponsesStream(wire(), message, source, responsesModel(), {
-        requestObservation,
-      });
-      source.end(message);
+      const { source, message } = await readResponsesWithInterest(mode, wire(), "toolUse");
       const args = [];
       for await (const event of source) {
         if (event.type === "toolcall_delta") {
@@ -2628,8 +2356,7 @@ describe("model diagnostic lifecycle", () => {
       reads.mockClear();
       gate.resolve();
       const stream = await pending;
-      await drain(stream);
-      await stream.result();
+      await drainResult(stream);
       await standalone();
       expect(reads).not.toHaveBeenCalled();
     });
@@ -2661,12 +2388,9 @@ describe("model diagnostic lifecycle", () => {
         content: [{ type: "text", text: delta }],
       });
       const terminal = { type: "done" as const, reason: "stop" as const, message: assistant };
-      const wrapped = wrapTextOutput(payload, delta, assistant, terminal);
+      let bytes;
       try {
-        const stream = await wrapped({} as never, { messages: [] });
-        await drain(stream);
-        await stream.result();
-        await waitForDiagnosticEventsDrained();
+        bytes = await sampleTextBytes(payload, delta, assistant, terminal);
       } finally {
         stopTrace?.();
       }
@@ -2674,9 +2398,7 @@ describe("model diagnostic lifecycle", () => {
       const observed = ended ? ended.mock.calls.map(([event]) => event) : traceEvents;
       expect(observed).toEqual([
         expect.objectContaining({
-          requestPayloadBytes: Buffer.byteLength(JSON.stringify(payload), "utf8"),
-          responseStreamBytes:
-            Buffer.byteLength(delta, "utf8") + Buffer.byteLength(JSON.stringify(terminal), "utf8"),
+          ...bytes,
           timeToFirstByteMs: expect.any(Number),
         }),
       ]);
@@ -2717,8 +2439,7 @@ describe("model diagnostic lifecycle", () => {
     );
     const events = await timeline(async () => {
       const response = await wrapped({} as never, { messages: [] });
-      await drain(response);
-      await response.result();
+      await drainResult(response);
     });
     expect(events.map((event) => event.name)).toEqual([
       "provider.request.started",

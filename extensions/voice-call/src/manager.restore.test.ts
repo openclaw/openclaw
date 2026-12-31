@@ -240,6 +240,9 @@ it.each([
     const offline = await findCallInStore(storePath, "refused", undefined, "status");
     expect(offline?.metadata?.rejectionReason).toBe("inbound-capacity");
     expect(await manager.getCallFromMemoryOrStore("refused")).toEqual(offline);
+    const oversizedId = "x".repeat(513);
+    expect(await findCallInStore(storePath, oversizedId, undefined, "status")).toBeUndefined();
+    expect(await manager.getCallFromMemoryOrStore(oversizedId)).toBeUndefined();
     await deliver("retry");
     expect(provider.hangupCalls).toHaveLength(0);
     await deliver("fresh");
@@ -291,6 +294,58 @@ it.each([false, true])(
     await expectExpired(manager, provider, storePath);
   },
 );
+
+it("keeps an overdue capped call in its slot until the carrier confirms hangup", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  const storePath = createTestStorePath();
+  const provider = new FakeProvider();
+  await writeCallsToStore(storePath, [
+    makePersistedCall({
+      callId: "overdue",
+      providerCallId: "overdue-provider",
+      direction: "inbound",
+      state: "ringing",
+      answeredAt: undefined,
+      startedAt: Date.now() - 31_000,
+    }),
+  ]);
+  const hangup = vi
+    .spyOn(provider, "hangupCall")
+    .mockRejectedValueOnce(new Error("temporary"))
+    .mockResolvedValue();
+  const manager = await restoreManager(
+    storePath,
+    {
+      inboundPolicy: "open",
+      maxConcurrentInboundCalls: 1,
+      maxDurationSeconds: 30,
+      staleCallReaperSeconds: 0,
+    },
+    provider,
+  );
+  await vi.advanceTimersByTimeAsync(1);
+  expect(hangup).toHaveBeenCalledTimes(1);
+  expect(requireSingleActiveCall(manager).callId).toBe("overdue");
+  await manager.processEvent({
+    type: "call.ringing",
+    direction: "inbound",
+    callId: "next",
+    providerCallId: "next",
+    id: "next-ringing",
+    timestamp: Date.now(),
+  });
+  expect(requireSingleActiveCall(manager).callId).toBe("overdue");
+  expect(await manager.wasRefusedForCapacity("next")).toBe(true);
+  await vi.advanceTimersByTimeAsync(5000);
+  await manager.stop();
+  expect(
+    hangup.mock.calls
+      .filter(([input]) => input.callId === "overdue")
+      .map(([input]) => input.reason),
+  ).toEqual(["timeout", "timeout"]);
+  expect(manager.getActiveCalls()).toEqual([]);
+  expect((await loadActiveCallsFromStore(storePath)).activeCalls.size).toBe(0);
+});
 
 it.each([
   ["expired brief", 20_000, 19_000, 10, 0, 0],

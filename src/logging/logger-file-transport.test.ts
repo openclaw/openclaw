@@ -228,6 +228,10 @@ it.skipIf(process.platform === "win32" || process.platform === "android")(
       );
       expect(warning).toContain('chmod go-w "$HOME"');
       expect(warning).toContain('chmod +t "$HOME"');
+      expect(warning).toContain("no saved OpenClaw settings or data");
+      expect(warning).toContain(
+        "https://docs.openclaw.ai/help/troubleshooting#first-run-workaround",
+      );
       expect(warning).not.toContain(home);
       expect(warning).not.toContain("writable regular file");
     } finally {

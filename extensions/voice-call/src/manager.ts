@@ -379,14 +379,15 @@ export class CallManager {
           resolveCallMaxDurationSeconds(call, this.config.maxDurationSeconds),
         );
         const expired = now - (call.answeredAt ?? call.startedAt) > maxAgeMs;
-        if (
-          expired ||
-          !isCallAdmitted(this.config, {
-            direction: call.direction,
-            from: call.from,
-            isCallback: typeof call.metadata?.callbackOfCallId === "string",
-          })
-        ) {
+        const admitted = isCallAdmitted(this.config, {
+          direction: call.direction,
+          from: call.from,
+          isCallback: typeof call.metadata?.callbackOfCallId === "string",
+        });
+        // A capped call keeps its slot until its deadline timer confirms the hangup.
+        const timerOwnsExpiry =
+          call.direction === "inbound" && this.config.maxConcurrentInboundCalls !== undefined;
+        if (!admitted || (expired && !timerOwnsExpiry)) {
           const reason = expired ? "timeout" : "hangup-bot";
           if (expired) {
             skippedOlderThanMaxDuration += 1;

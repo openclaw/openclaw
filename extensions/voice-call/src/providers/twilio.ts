@@ -279,6 +279,10 @@ export class TwilioProvider implements VoiceCallProvider {
     }
   }
 
+  releaseUnadmittedCall(providerCallId: string): void {
+    this.releaseCallState(providerCallId);
+  }
+
   private static parseDirection(direction: string | null): "inbound" | "outbound" | undefined {
     if (direction === "inbound") {
       return "inbound";

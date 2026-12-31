@@ -733,22 +733,32 @@ export class VoiceCallWebhookServer {
           }
           return TWILIO_BUSY;
         }
-        if (!isReplay && (await this.processParsedEvents(parsed.events))) {
-          verification.releaseReplay?.();
-        }
-
-        if (
-          this.provider.name === "twilio" &&
-          ctx.query?.type !== "status" &&
-          ctx.query?.type !== "amd"
-        ) {
-          const inbound = parsed.events.find((event) => event.direction === "inbound");
+        const inboundCallId = parsed.events.find(
+          (event) => event.direction === "inbound",
+        )?.providerCallId;
+        try {
+          if (!isReplay && (await this.processParsedEvents(parsed.events))) {
+            verification.releaseReplay?.();
+          }
           if (
-            inbound?.providerCallId &&
-            (await this.manager.wasRefusedForCapacity(inbound.providerCallId))
+            this.provider.name === "twilio" &&
+            ctx.query?.type !== "status" &&
+            ctx.query?.type !== "amd" &&
+            inboundCallId &&
+            (await this.manager.wasRefusedForCapacity(inboundCallId))
           ) {
+            this.provider.releaseUnadmittedCall?.(inboundCallId);
             return TWILIO_BUSY;
           }
+        } catch (error) {
+          if (
+            this.config.maxConcurrentInboundCalls !== undefined &&
+            inboundCallId &&
+            !this.manager.getCallByProviderCallId(inboundCallId)
+          ) {
+            this.provider.releaseUnadmittedCall?.(inboundCallId);
+          }
+          throw error;
         }
         return {
           statusCode: parsed.statusCode ?? 200,

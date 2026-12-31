@@ -590,6 +590,16 @@ describe("Voice-call webhook lifecycle", () => {
           expect(refusal).toContain("<Reject");
           expect(await send("CAtwo", "1")).toBe(refusal);
           expect(hangup).toHaveBeenCalledTimes(1);
+          const streamState = provider as unknown as {
+            callWebhookUrls: Map<string, string>;
+            streamAuthTokens: Map<string, string>;
+          };
+          expect(streamState.callWebhookUrls.has("CAtwo")).toBe(false);
+          expect(streamState.streamAuthTokens.has("CAtwo")).toBe(false);
+          if (!realtime) {
+            expect(streamState.callWebhookUrls.has("CAone")).toBe(true);
+            expect(streamState.streamAuthTokens.has("CAone")).toBe(true);
+          }
           expect(await manager.getCallFromMemoryOrStore("CAtwo")).toMatchObject({
             metadata: { rejectionReason: "inbound-capacity" },
           });
