@@ -16,6 +16,7 @@ import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -359,10 +360,12 @@ private fun GatewaySetupCodeScreen(
     },
   ) {
     ConnectField(label = nativeString("Setup code"), value = code, onValueChange = ::edit, secret = true, filled = true, modifier = Modifier.testTag("setup-code"))
-    if (code.isEmpty()) {
-      ClawTextButton(text = nativeString("Paste"), onClick = { context.clipboardText()?.let(::edit) }, icon = ImageVector.vectorResource(R.drawable.ic_symbol_content_paste))
-    } else {
-      ClawTextButton(text = nativeString("Clear"), onClick = { edit("") }, icon = ImageVector.vectorResource(R.drawable.ic_symbol_close))
+    Row {
+      if (code.isEmpty()) {
+        ClawTextButton(text = nativeString("Paste"), onClick = { context.clipboardText()?.let(::edit) }, icon = ImageVector.vectorResource(R.drawable.ic_symbol_content_paste))
+      } else {
+        ClawTextButton(text = nativeString("Clear"), onClick = { edit("") }, icon = ImageVector.vectorResource(R.drawable.ic_symbol_close))
+      }
     }
     when {
       saved != null -> {
