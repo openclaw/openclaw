@@ -85,6 +85,7 @@ export async function createUtilityCheckpointWriter(params: {
         }
         const result = await runUtilityCompletion({
           ...prepared,
+          useUtilityModel: false,
           purpose: "transcript-summary",
           systemPrompt: SYSTEM_PROMPT,
           prompt: `<conversation>\n${history}\n</conversation>\n\n${instruction}`,

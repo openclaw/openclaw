@@ -888,7 +888,9 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
           fromExtension,
           {
             itemId: options.itemId,
-            ...(preparedIdle && options.tokensBefore === undefined ? { idle: true as const } : {}),
+            ...((preparedIdle && options.tokensBefore === undefined) || options.writer
+              ? { idle: true as const }
+              : {}),
           },
           tokensAfter,
           preparedIdle || options.historyGuard ? options.itemId : undefined,

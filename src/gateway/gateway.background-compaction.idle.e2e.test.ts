@@ -4,7 +4,9 @@ import { promptCacheKeepWarmState } from "../agents/prompt-cache-keep-warm-candi
 import { runPromptCacheKeepWarm, startEarlySummary } from "../agents/prompt-cache-keep-warm.js";
 import * as sessionFork from "../agents/session-fork-run.js";
 import { waitForSessionMaintenance } from "../agents/session-maintenance/coordinator.js";
+import { SessionManager } from "../agents/sessions/session-manager.js";
 import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../config/config.js";
+import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import * as memoryState from "../plugins/memory-state.js";
 import { markGatewayRestartDraining } from "../process/gateway-work-admission.js";
@@ -534,6 +536,8 @@ describe("late return with a utility model (400k)", () => {
     fx.contextWindow = 400_000;
     fx.utility = true;
     await start("memory");
+    await send(key, `Oldest question ${"detail ".repeat(60_000)} end-of-oldest`, 70_000);
+    await send(key, `Older question ${"detail ".repeat(60_000)}`, 130_000);
     await fill(key, 250_000);
     await waitForSessionMaintenance(key);
     await chat.reconnectClient();
@@ -556,7 +560,17 @@ describe("late return with a utility model (400k)", () => {
     expect(summaryBodies[0]).toContain("Second question");
     expect(answers[0]).toContain("carried-by-checkpoint");
     expect(answers[0]).toContain("Asked two hours later");
+    expect(answers[0]).not.toContain("end-of-oldest");
     expect(compactions(key)).toBe(1);
+    const manager = await SessionManager.openAsync({
+      agentId: "main",
+      sessionKey: key,
+      sessionId: stored(key)!.sessionId,
+      storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+    });
+    expect(manager.getEntries().findLast((entry) => entry.type === "compaction")).toMatchObject({
+      __openclaw: { idle: true },
+    });
 
     await until(() => expect(requests).toEqual(["summary", "answer", "notes"]));
     await waitForSessionMaintenance(key);
@@ -575,6 +589,9 @@ describe("late return with a utility model (400k)", () => {
     expect(new Set(summaryModels())).toEqual(new Set([OTHER_MODEL]));
     expect(answers).toHaveLength(1);
     expect(answers[0]).not.toContain("carried-by-checkpoint");
+    expect(answers[0]).toContain("Earlier messages omitted.");
+    expect(answers[0]).not.toContain("end-of-oldest");
+    expect(answers[0]).toContain("Third question");
     expect(answers[0]).toContain("Asked two hours later");
     expect(compactions(key)).toBe(0);
 
@@ -582,5 +599,47 @@ describe("late return with a utility model (400k)", () => {
     requests.length = 0;
     await send(key, "Asked right after", 21_000);
     expect(requests).toEqual(["answer"]);
+  }, 180_000);
+
+  it("answers from an excerpt when keep-warm is off", async () => {
+    const key = "agent:main:late-return-disabled";
+    await leaveForTwoHours(key);
+    fx.summaries = "write";
+    const config = getRuntimeConfig();
+    setRuntimeConfigSnapshot({
+      ...config,
+      agents: {
+        ...config.agents,
+        defaults: { ...config.agents?.defaults, promptCacheKeepWarm: false },
+      },
+    });
+    try {
+      await send(key, "Asked two hours later", 20_000);
+      expect(summaryBodies).toEqual([]);
+      expect(answers[0]).toContain("Earlier messages omitted.");
+      expect(compactions(key)).toBe(0);
+    } finally {
+      setRuntimeConfigSnapshot(config);
+    }
+  }, 180_000);
+
+  it("keeps the history of notes that are still due at a second late return", async () => {
+    const key = "agent:main:late-return-twice";
+    await leaveForTwoHours(key);
+    fx.summaries = "write";
+    fx.notes = "fail";
+    await send(key, "Asked two hours later", 250_000);
+    await until(() => expect(requests).toEqual(["summary", "answer", "notes"]));
+    await waitForSessionMaintenance(key);
+    const owed = stored(key)?.idleSummary?.source.entryId;
+    expect(owed).toBeDefined();
+
+    vi.setSystemTime(Date.now() + 2 * 60 * 60_000);
+    requests.length = 0;
+    await send(key, "Asked the next day", 20_000);
+    await waitForSessionMaintenance(key);
+    expect(requests).not.toContain("summary");
+    expect(stored(key)?.idleSummary?.source.entryId).toBe(owed);
+    expect(compactions(key)).toBe(1);
   }, 180_000);
 });

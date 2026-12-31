@@ -48,7 +48,10 @@ import {
   isIdleSummaryDisabled,
   readsForeignIdleSummary,
 } from "../../prompt-cache-idle-compaction.js";
-import { restoreHeldIdleSummary } from "../../prompt-cache-idle-summary-store.js";
+import {
+  readOwedNotesSource,
+  restoreHeldIdleSummary,
+} from "../../prompt-cache-idle-summary-store.js";
 import {
   promptCacheKeepWarmCandidateKey,
   promptCacheKeepWarmState,
@@ -701,6 +704,8 @@ export async function prepareEmbeddedAttemptHistory(
         view?.opensIdle === true &&
         !cacheReadFork &&
         compactionEnabled &&
+        !isIdleSummaryDisabled(attempt.config) &&
+        readOwedNotesSource(sessionEntry) === undefined &&
         attempt.operation !== "settled-tool-finalization" &&
         attempt.trigger !== "memory" &&
         !activeContextEngine?.info.ownsCompaction &&

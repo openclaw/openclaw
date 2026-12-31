@@ -187,7 +187,14 @@ export function createBackgroundCompactionHarness() {
             ...(fx.fastModeDefault ? { fastModeDefault: fx.fastModeDefault } : {}),
             ...(fx.timeoutSeconds ? { compaction: { timeoutSeconds: fx.timeoutSeconds } } : {}),
             ...(fx.background ? {} : { compaction: { idle: false } }),
-            ...(fx.utility ? { utilityModel: `${model.providerId}/${OTHER_MODEL}` } : {}),
+            ...(fx.utility
+              ? {
+                  utilityModel: {
+                    primary: `${model.providerId}/${OTHER_MODEL}`,
+                    fallbacks: [model.modelRef],
+                  },
+                }
+              : {}),
             ...(fx.usesFallback
               ? {
                   model: {
