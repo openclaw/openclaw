@@ -394,6 +394,13 @@ describe("Codex app-server model catalog", () => {
     { name: "managed OpenAI API key", config: {}, bound: true, expected: true },
     { name: "unbound API key", config: {}, bound: false, expected: false },
     {
+      name: "managed OpenAI API key without tiers",
+      config: {},
+      bound: true,
+      empty: true,
+      expected: false,
+    },
+    {
       name: "pinned catalog",
       config: { model_catalog_json: "/fixture/models.json" },
       bound: true,
@@ -407,7 +414,7 @@ describe("Codex app-server model catalog", () => {
     },
   ])(
     "records native speed tiers only for a bound platform account ($name)",
-    async ({ config, bound, expected }) => {
+    async ({ config, bound, empty, expected }) => {
       if (bound) {
         profiles.store.profiles["openai:work"] = {
           type: "api_key",
@@ -421,11 +428,13 @@ describe("Codex app-server model catalog", () => {
           data: [
             {
               ...createModelFixture("synthetic-sol"),
-              additionalSpeedTiers: ["fast", "ultrafast"],
-              serviceTiers: [
-                { id: "priority", name: "Fast", description: "Fixture" },
-                { id: "ultrafast", name: "Ultrafast", description: "Fixture" },
-              ],
+              additionalSpeedTiers: empty ? [] : ["fast", "ultrafast"],
+              serviceTiers: empty
+                ? []
+                : [
+                    { id: "priority", name: "Fast", description: "Fixture" },
+                    { id: "ultrafast", name: "Ultrafast", description: "Fixture" },
+                  ],
             },
           ],
           nextCursor: null,
@@ -449,6 +458,7 @@ describe("Codex app-server model catalog", () => {
         });
       } else {
         expect(outcome?.status).toBe("ready");
+        expect(outcome?.profileId).toBeUndefined();
         expect(outcome?.modelServiceTiers).toBeUndefined();
       }
     },

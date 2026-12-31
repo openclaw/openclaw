@@ -381,6 +381,21 @@ export function createCodexAppServerModelCatalog(runtime: string) {
         authProfileStore?.profiles[authProfileId]?.type === "api_key"
           ? authProfileId
           : undefined;
+      const platformServiceTiers = platformProfile
+        ? models.flatMap((model) =>
+            model.serviceTiers?.length && model.id === model.model
+              ? [
+                  {
+                    modelId: model.id,
+                    runtimeId: runtime,
+                    api: "openai-responses" as const,
+                    baseUrl: OPENAI_PLATFORM_BASE_URL,
+                    serviceTiers: model.serviceTiers,
+                  },
+                ]
+              : [],
+          )
+        : [];
       return {
         entries: codexAppServerModelsToCatalogEntries(
           models,
@@ -397,23 +412,8 @@ export function createCodexAppServerModelCatalog(runtime: string) {
           {
             provider: "openai",
             status: observation.accountType ? "ready" : "unavailable",
-            ...(platformProfile
-              ? {
-                  profileId: platformProfile,
-                  modelServiceTiers: models.flatMap((model) =>
-                    model.serviceTiers && model.id === model.model
-                      ? [
-                          {
-                            modelId: model.id,
-                            runtimeId: runtime,
-                            api: "openai-responses",
-                            baseUrl: OPENAI_PLATFORM_BASE_URL,
-                            serviceTiers: model.serviceTiers,
-                          },
-                        ]
-                      : [],
-                  ),
-                }
+            ...(platformProfile && platformServiceTiers.length > 0
+              ? { profileId: platformProfile, modelServiceTiers: platformServiceTiers }
               : {}),
             ...(observation.accountType
               ? {
