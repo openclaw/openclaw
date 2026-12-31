@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { BUILTIN_THEME_IDS } from "../packages/gateway-protocol/src/theme-ids.ts";
-import { THEME_TYPEFACES } from "../ui/src/app/theme-typefaces.ts";
+import { THEME_TYPEFACES } from "../ui/src/app/typography.ts";
 import {
   readThemeBlocks,
   resolveColor,
@@ -99,7 +99,7 @@ const typefaces = BUILTIN_THEME_IDS.map((theme) => {
 });
 
 const generated = `// Generated file. Do not edit directly.
-// Source: ui/src/styles/base.css, ui/public/themes/*.css and ui/src/app/theme-typefaces.ts
+// Source: ui/src/styles/base.css, ui/public/themes/*.css and ui/src/app/typography.ts
 // Regenerate: pnpm gen:ios-theme-palettes:swift
 
 extension OpenClawThemePalette {
