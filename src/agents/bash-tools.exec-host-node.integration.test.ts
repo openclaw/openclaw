@@ -20,6 +20,7 @@ import {
   releaseAgentRunDelegatedAuthority,
   validateAgentRunDelegatedAuthority,
 } from "../infra/agent-run-registry.js";
+import { sha256Hex } from "../infra/crypto-digest.js";
 import { applyAllowAlwaysDecision } from "../infra/exec-approvals-allow-always.js";
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
 import { readExecApprovalsSnapshot } from "../infra/exec-approvals.js";
@@ -27,6 +28,7 @@ import type { ExecAllowlistEntry } from "../infra/exec-approvals.types.js";
 import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
 import { buildCwdBoundHashedArgPattern } from "../infra/exec-command-resolution.js";
 import * as execHost from "../infra/exec-host.js";
+import * as jsonlSocket from "../infra/jsonl-socket.js";
 import { buildNodeShellCommand } from "../infra/node-shell.js";
 import { buildSystemRunApprovalBinding } from "../infra/system-run-approval-binding.js";
 import { formatExecCommand } from "../infra/system-run-command.js";
@@ -71,7 +73,10 @@ let printfRealPath: string;
 let invokeCount: number;
 let rawPolicyReadable: boolean;
 let legacyPrepare: boolean;
-let afterPrepare: () => Promise<void>;
+let afterPrepare: (payload: {
+  allowAlwaysCoverage?: { complete: boolean; patterns: ExecAllowlistEntry[] };
+  appSupportsCwdArgvV2?: boolean;
+}) => Promise<void>;
 let request: ExecuteNodeHostCommandParams & { workdir: string };
 let resolveDecision: (result: { decision: string }) => void;
 let decisionEntered: Deferred;
@@ -160,6 +165,7 @@ beforeEach(async ({ onTestFinished }) => {
         nodeId: "node-1",
         command: params.command,
         paramsJSON: JSON.stringify(params.params),
+        timeoutMs: params.timeoutMs,
       },
       {
         async request<T>(name: string, value?: unknown): Promise<T> {
@@ -176,12 +182,12 @@ beforeEach(async ({ onTestFinished }) => {
         details: { nodeError: response?.error },
       });
     }
-    if (params.command === "system.run.prepare") {
-      await afterPrepare();
-    }
     const payload = JSON.parse(response.payloadJSON ?? "{}");
-    if (legacyPrepare && params.command === "system.run.prepare") {
-      delete payload.plan.policySnapshot;
+    if (params.command === "system.run.prepare") {
+      await afterPrepare(payload);
+      if (legacyPrepare) {
+        delete payload.plan.policySnapshot;
+      }
     }
     return { payload };
   });
@@ -998,6 +1004,106 @@ it.each([
   },
 );
 
+it.each([
+  { version: "older app", prepareMs: 15_000, probeMs: 1_000 },
+  { version: "older node", prepareMs: 15_000, probeMs: 1_000 },
+  { version: "updated", prepareMs: 65_000, probeMs: 30_000 },
+  { version: "updated once", prepareMs: 65_000, probeMs: 30_000 },
+  { version: "slow recheck", prepareMs: 15_000, probeMs: 30_000 },
+  { version: "slow untimed recheck", prepareMs: 15_000, probeMs: 30_000 },
+  { version: "updated untimed", prepareMs: 15_000, probeMs: 1_000 },
+  { version: "changed after prepare", prepareMs: 8_000, probeMs: 500 },
+])(
+  "checks the permanent approval writer on a delegated node ($version)",
+  async ({ version, prepareMs, probeMs }) => {
+    if (version === "older node") {
+      vi.stubEnv("OPENCLAW_TIMEOUTS", '{"exec.node-prepare":0,"exec.companion-probe":-1}');
+      onTestCleanup(() => {
+        vi.unstubAllEnvs();
+      });
+    } else if (version !== "older app") {
+      setRuntimeConfigSnapshot({
+        timeouts: { "exec.node-prepare": prepareMs, "exec.companion-probe": probeMs },
+      });
+    }
+    nodeHost.app = true;
+    onTestCleanup(() => {
+      nodeHost.app = false;
+    });
+    saveRules([]);
+    using capability = vi
+      .spyOn(jsonlSocket, "requestJsonlSocket")
+      .mockResolvedValue(version.startsWith("updated") ? true : null);
+    if (version === "changed after prepare") {
+      capability.mockResolvedValueOnce(true);
+    }
+    const slow = version.startsWith("slow");
+    if (slow) {
+      capability
+        .mockResolvedValueOnce(true)
+        .mockImplementationOnce(async ({ timeoutMs }) => (timeoutMs >= 28_000 ? true : null));
+    }
+    if (version === "older node") {
+      afterPrepare = async (payload) => {
+        delete payload.appSupportsCwdArgvV2;
+      };
+    }
+    using companion = vi.spyOn(execHost, "requestExecHostViaSocket").mockResolvedValue({
+      ok: true,
+      payload: { exitCode: 0, success: true, timedOut: false, stdout: "ok", stderr: "" },
+    });
+    const unavailable = version === "older app" || version === "older node";
+    const once = unavailable || version === "updated once";
+    const decision = once ? "allow-once" : "allow-always";
+    resolveDecision({ decision });
+    const { signal } = new AbortController();
+    const untimed = version.includes("untimed");
+    const result = await executeWithApproval({
+      signal,
+      timeoutSec: untimed ? 0 : 60,
+      defaultTimeoutSec: 60,
+    });
+    const prepare = rpc.mock.calls.find((call) => call[2]?.command === "system.run.prepare");
+    expect(prepare?.[1].timeoutMs).toBe(prepareMs);
+    expect(prepare?.[2].timeoutMs).toBe(prepareMs);
+    expect(prepare?.[3].signal).toBe(signal);
+    const checks = capability.mock.calls.map(([probe]) => probe.timeoutMs);
+    if (slow) {
+      expect(checks).toHaveLength(2);
+      expect(checks[0]).toBeLessThanOrEqual(7_500);
+      expect(checks[1]).toBeLessThanOrEqual(15_000);
+    } else {
+      expect(checks).toEqual(once ? [probeMs] : [probeMs, probeMs]);
+    }
+    const approval = rpc.mock.calls.find(([method]) => method === "exec.approval.request")?.[2];
+    if (unavailable) {
+      expect(approval).toMatchObject({
+        unavailableDecisions: ["allow-always"],
+        warningText: expect.stringContaining("macOS companion app"),
+      });
+    } else {
+      expect(approval?.unavailableDecisions).toBeUndefined();
+    }
+    if (version === "changed after prepare" || slow) {
+      expect(result.details).toMatchObject({
+        aggregated: expect.stringContaining("companion app"),
+      });
+      expect(companion).not.toHaveBeenCalled();
+    } else {
+      expect(result.details).toMatchObject({ status: "completed", aggregated: "ok" });
+      expect(companion).toHaveBeenCalledTimes(1);
+      expect(companion.mock.calls[0]?.[0].request).toMatchObject({
+        approvalDecision: decision,
+        timeoutMs: untimed ? 0 : 60_000,
+      });
+      const run = rpc.mock.calls.find((call) => call[2]?.command === "system.run");
+      const deadline = (untimed ? 65_000 : 85_000) + (once ? 0 : prepareMs);
+      expect(run?.[2].timeoutMs).toBe(deadline);
+      expect(run?.[1].timeoutMs).toBe(deadline + 5_000);
+    }
+  },
+);
+
 it("lets a companion finish approval without extending the five-second command", async () => {
   nodeHost.app = true;
   onTestCleanup(() => {
@@ -1461,6 +1567,56 @@ it.each(["exact-command", "patterns"] as const)(
   },
 );
 
+it("offers one-time use and explains how to update a node with older approval coverage", async () => {
+  const rule = {
+    pattern: printfRealPath,
+    argPattern: buildCwdBoundHashedArgPattern(
+      ["/usr/bin/printf", "node-policy-proof"],
+      request.workdir,
+      "darwin",
+    ).replace(":v2:", ":v1:"),
+  };
+  saveRules([{ ...rule, source: "allow-always" }]);
+  afterPrepare = async (payload) => {
+    payload.allowAlwaysCoverage = { complete: true, patterns: [rule] };
+  };
+  resolveDecision({ decision: "allow-once" });
+  expect((await executeWithApproval()).details.status).toBe("completed");
+  const approval = rpc.mock.calls.find(([method]) => method === "exec.approval.request")?.[2];
+  expect(approval).toMatchObject({
+    unavailableDecisions: ["allow-always"],
+    warningText: expect.stringContaining("Update the node and Gateway"),
+  });
+  const repeat = await executeWithApproval({ nonInteractiveApproval: true });
+  expect(repeat.details).toMatchObject({
+    failureKind: "approval_required",
+    aggregated: expect.stringContaining("Update the node and Gateway"),
+  });
+  expect(repeat.details).not.toMatchObject({
+    aggregated: expect.stringContaining("Always allow here"),
+  });
+  expect(invokeCount).toBe(1);
+});
+
+it("explains how to renew a saved node approval before an unattended run", async () => {
+  const argv = ["/usr/bin/printf", "node-policy-proof"];
+  const current = buildCwdBoundHashedArgPattern(argv, request.workdir, "darwin");
+  saveRules([
+    {
+      pattern: printfRealPath,
+      source: "allow-always",
+      argPattern: current.replace(":v2:", ":v1:"),
+    },
+  ]);
+  const result = await executeWithApproval({ nonInteractiveApproval: true });
+  expect(result.details).toMatchObject({
+    failureKind: "approval_required",
+    aggregated: expect.stringContaining("Always allow here"),
+  });
+  expect(invokeCount).toBe(0);
+  expect(calledRpc("exec.approval.request")).toBe(false);
+});
+
 it.each([true, false])("preserves snapshot-absent legacy policy access=%s", async (readable) => {
   legacyPrepare = true;
   rawPolicyReadable = readable;
@@ -1475,6 +1631,112 @@ it.each([true, false])("preserves snapshot-absent legacy policy access=%s", asyn
     expect(invokeCount).toBe(0);
   }
   expect(rpc.mock.calls.some(([method]) => method === "exec.approvals.node.get")).toBe(true);
+});
+
+it("requires both node coverage and the saved Windows script rule for the prepared arguments", async () => {
+  const cwd = "C:\\Reports";
+  const script = cwd + "\\report.ps1";
+  const command = formatExecCommand([
+    "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    "-NoProfile",
+    "-File",
+    script,
+    "two words",
+    "",
+  ]);
+  const rule = {
+    pattern: script,
+    argPattern: buildCwdBoundHashedArgPattern([script, "two words", ""], cwd, "win32"),
+  };
+  const policy = { security: "allowlist", ask: "off" } as const;
+  let complete = true;
+  let saved = true;
+  let windowsScriptBinding: unknown;
+  const dispatched: string[][] = [];
+  rpc.mockImplementation(async (method, _options, params) => {
+    if (method === "node.list") {
+      return {
+        nodes: [
+          {
+            nodeId: "node-1",
+            connected: true,
+            platform: "win32",
+            commands: ["system.run", "system.run.prepare"],
+          },
+        ],
+      };
+    }
+    if (method === "node.invoke" && params.command === "system.run.prepare") {
+      const argv = params.params.command;
+      return {
+        payload: {
+          plan: {
+            argv,
+            commandText: formatExecCommand(argv),
+            cwd,
+            agentId: "main",
+            policySnapshot: {
+              ...policy,
+              askFallback: "deny",
+              autoAllowSkills: false,
+              allowlistRules: saved ? [{ ...rule, source: "allow-always" }] : [],
+            },
+          },
+          execPolicy: policy,
+          allowAlwaysCoverage: { complete, patterns: [rule], windowsScriptBinding },
+        },
+      };
+    }
+    if (method === "node.invoke" && params.command === "system.run") {
+      invokeCount++;
+      dispatched.push(params.params.command);
+      expect(params.params.approved).toBeFalsy();
+      return { payload: { success: true, exitCode: 0, stdout: "report" } };
+    }
+    throw new Error("Unexpected RPC " + method);
+  });
+  const run = (text = command) => execute({ ...policy, command: text, workdir: cwd });
+  expect((await run()).details).toMatchObject({ status: "completed" });
+  const alias = command.replace("report.ps1", "REPORT.ps1");
+  expect((await run(alias)).details).toMatchObject({ status: "completed" });
+  await expect(run(command.replace('"two words"', "'two words'"))).rejects.toThrow(
+    "allowlist miss",
+  );
+  await expect(run(command.replace("-File", "-wd C:\\Other -File"))).rejects.toThrow(
+    "allowlist miss",
+  );
+  await expect(run(command.replace(' ""', ""))).rejects.toThrow("allowlist miss");
+  await expect(run(command.replace("report.ps1", "other.ps1"))).rejects.toThrow("allowlist miss");
+  await expect(run(command.replace("-NoProfile ", ""))).rejects.toThrow("allowlist miss");
+  await expect(run("powershell.exe -Command " + command)).rejects.toThrow("allowlist miss");
+  const junction = command.replace("Reports", "ReportLink");
+  await expect(run(junction)).rejects.toThrow("allowlist miss");
+  windowsScriptBinding = true;
+  await expect(run(junction)).rejects.toThrow("allowlist miss");
+  windowsScriptBinding = sha256Hex(
+    JSON.stringify([buildNodeShellCommand(junction, "win32"), cwd, rule.pattern, rule.argPattern]),
+  );
+  expect((await run(junction)).details).toMatchObject({ status: "completed" });
+  await expect(run(junction.replace("report.ps1", "other.ps1"))).rejects.toThrow("allowlist miss");
+  await expect(run(junction.replace("two words", "different"))).rejects.toThrow("allowlist miss");
+  await expect(run(command)).rejects.toThrow("allowlist miss");
+  rule.pattern = script.replace("report.ps1", "other.ps1");
+  await expect(run(junction)).rejects.toThrow("allowlist miss");
+  rule.pattern = script;
+  saved = false;
+  await expect(run(junction)).rejects.toThrow("allowlist miss");
+  saved = true;
+  complete = false;
+  await expect(run(junction)).rejects.toThrow("allowlist miss");
+  windowsScriptBinding = undefined;
+  await expect(run()).rejects.toThrow("allowlist miss");
+  await expect(run(alias)).rejects.toThrow("allowlist miss");
+  complete = true;
+  saved = false;
+  await expect(run()).rejects.toThrow("allowlist miss");
+  expect(dispatched).toEqual(
+    [command, alias, junction].map((text) => buildNodeShellCommand(text, "win32")),
+  );
 });
 
 it("does not let prepared allowlist facts survive policy revocation", async () => {

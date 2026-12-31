@@ -655,8 +655,15 @@ export async function buildContextReply(params: HandleCommandsParams): Promise<R
     const currentTurnChars = report.currentTurn
       ? report.currentTurn.promptChars + report.currentTurn.runtimeContextChars
       : 0;
+    const toolDescriptionChars = report.tools.entries.reduce(
+      (sum, tool) => sum + (tool.summaryChars ?? 0),
+      0,
+    );
     const trackedPromptChars =
-      report.systemPrompt.chars + report.tools.schemaChars + currentTurnChars;
+      report.systemPrompt.chars +
+      report.tools.schemaChars +
+      toolDescriptionChars +
+      currentTurnChars;
     const trackedPromptLine = `Tracked prompt estimate: ${formatCharsAndTokens(trackedPromptChars)}`;
     const actualContextLine =
       cachedContextUsageTokens != null

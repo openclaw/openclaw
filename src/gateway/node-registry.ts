@@ -1177,7 +1177,11 @@ export class NodeRegistry {
       node.client.socket,
       event,
       () => {
-        const frame = serializeNodeEvent(event, payload);
+        const frame = serializeNodeEvent(
+          event,
+          payload,
+          node.client.connect.nodeInvokeTraceparentMaxBytes,
+        );
         if (launch && log.isEnabled("debug")) {
           log.debug("Worker launch phase", {
             phase: "frame-send",

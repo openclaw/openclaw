@@ -62,7 +62,7 @@ describe("first streamed text", () => {
           steerTargetRunId: runId,
           ...senderProfile("bob"),
         }),
-        nativeUser("later", "Later request", 2_000, { id: "later", ...senderProfile("alice") }),
+        nativeUser("later", "Later request", 2_000, senderProfile("alice")),
       ].map((message) => new Proxy(message, { get: read }));
       const input = createProps({
         messages,

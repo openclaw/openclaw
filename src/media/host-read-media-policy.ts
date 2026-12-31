@@ -6,6 +6,7 @@ import {
   mimeTypeFromFilePath,
   normalizeMimeType,
 } from "@openclaw/media-core/mime";
+import { confirmCadMime, isCadDocumentMime, isCadFileName } from "./cad-media.js";
 import { HostReadMediaTypeError } from "./local-media-access.js";
 import { confirmPatchMime, PATCH_MIME } from "./patch-media.js";
 
@@ -80,7 +81,67 @@ function decodeHostReadText(buffer: Buffer): string | undefined {
   }
 }
 
-function getValidatedHostReadText(buffer?: Buffer): string | undefined {
+function decodeHostReadCsv(buffer: Buffer, filePath?: string): string | undefined {
+  if (getFileExtension(filePath) !== ".csv") {
+    return undefined;
+  }
+  let text: string;
+  try {
+    text = new TextDecoder("shift_jis", { fatal: true }).decode(buffer);
+  } catch {
+    return undefined;
+  }
+  if (textPrintableRatio(text) !== 1) {
+    return undefined;
+  }
+  let state: "start" | "plain" | "quoted" | "closed" = "start";
+  let columns = 1;
+  let width = 0;
+  let rows = 0;
+  for (let index = 0; index <= text.length; index += 1) {
+    const char = text[index];
+    if (state === "quoted") {
+      if (char === undefined) {
+        return undefined;
+      }
+      if (char === '"') {
+        if (text[index + 1] === '"') {
+          index += 1;
+        } else {
+          state = "closed";
+        }
+      }
+      continue;
+    }
+    if (char === undefined || char === "\r" || char === "\n") {
+      if (char === undefined && columns === 1 && state === "start") {
+        break;
+      }
+      width ||= columns;
+      if (columns < 2 || columns !== width) {
+        return undefined;
+      }
+      rows += 1;
+      columns = 1;
+      state = "start";
+      if (char === "\r" && text[index + 1] === "\n") {
+        index += 1;
+      }
+    } else if (char === ",") {
+      columns += 1;
+      state = "start";
+    } else if (char === '"' && state === "start") {
+      state = "quoted";
+    } else if (char === '"' || state === "closed") {
+      return undefined;
+    } else {
+      state = "plain";
+    }
+  }
+  return rows >= 2 ? text : undefined;
+}
+
+function getValidatedHostReadText(buffer?: Buffer, filePath?: string): string | undefined {
   if (!buffer) {
     return undefined;
   }
@@ -88,10 +149,10 @@ function getValidatedHostReadText(buffer?: Buffer): string | undefined {
     return "";
   }
   const text = decodeHostReadText(buffer);
-  if (text === undefined) {
-    return undefined;
+  if (text !== undefined && textPrintableRatio(text) > 0.95) {
+    return text;
   }
-  return textPrintableRatio(text) > 0.95 ? text : undefined;
+  return decodeHostReadCsv(buffer, filePath);
 }
 
 function hasHtmlDocumentShape(text: string): boolean {
@@ -165,7 +226,7 @@ export function assertHostReadMediaAllowed(params: {
       isAllowedHostReadTextAlias(declaredMime, params.filePath) &&
       !params.sniffedContentType &&
       params.buffer &&
-      getValidatedHostReadText(params.buffer) !== undefined
+      getValidatedHostReadText(params.buffer, params.filePath) !== undefined
     ) {
       return;
     }
@@ -176,6 +237,15 @@ export function assertHostReadMediaAllowed(params: {
     !params.sniffedContentType &&
     params.buffer &&
     confirmPatchMime(params.filePath, params.buffer) === PATCH_MIME
+  ) {
+    return;
+  }
+  const normalizedSniffedMime = normalizeMimeType(params.sniffedContentType);
+  if (
+    (isCadDocumentMime(normalizedMime) || isCadFileName(params.filePath)) &&
+    (!normalizedSniffedMime || isCadDocumentMime(normalizedSniffedMime)) &&
+    params.buffer &&
+    confirmCadMime(params.filePath, params.buffer) !== undefined
   ) {
     return;
   }
@@ -202,7 +272,7 @@ export function assertHostReadMediaAllowed(params: {
     normalizedMime &&
     isAllowedHostReadTextAlias(normalizedMime, params.filePath) &&
     params.buffer &&
-    getValidatedHostReadText(params.buffer) !== undefined
+    getValidatedHostReadText(params.buffer, params.filePath) !== undefined
   ) {
     return;
   }

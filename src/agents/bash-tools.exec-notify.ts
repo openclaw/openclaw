@@ -28,6 +28,7 @@ import { isAbortError } from "../infra/abort-signal.js";
 import { cronRunAcceptance } from "../infra/agent-run-registry.automation.js";
 import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { sleepWithAbort } from "../infra/backoff.js";
+import { runWithChildDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveEventSessionKeyForPolicy } from "../infra/event-session-routing.js";
 import {
@@ -79,6 +80,7 @@ import {
   markProcessAwaitedByYield,
   processSessionInstanceId,
   recordNotifyOnExitRemoval,
+  releaseExitWait,
   settleNotifyOnExit,
   tail,
   type ProcessSession,
@@ -137,6 +139,9 @@ export function prepareExecExitNotification(
       }
       bindGatewayContextResolver(target, gatewayContextResolver);
       session.notifySessionTarget = target;
+      if (replyOnExit) {
+        session.replyOnExit = true;
+      }
       session.execDelivery = captureExecExitDelivery(
         target,
         session.notifyDeliveryContext,
@@ -501,7 +506,7 @@ const CRON_RETRY_MS = 1_000;
  * command itself never waits: the receipt is returned after the first attempt. Every attempt checks
  * permission. Either result tries again while that check isn't possible.
  */
-async function deliverOnce({ owed, admit, options }: OwedWake, stored: boolean) {
+async function deliverOnce({ owed, admit, options, diagnosticTrace }: OwedWake, stored: boolean) {
   // Does nothing when the turn read the result or the result was never saved.
   const endUnread = (cause: SessionPendingInputEndCause) =>
     withhold(owed, cause).catch((error: unknown) =>
@@ -518,7 +523,7 @@ async function deliverOnce({ owed, admit, options }: OwedWake, stored: boolean) 
   const stopped = execRequestAbortSignal(readExecRequestOwners(options ?? {}), withdrawn.signal);
   let admissions = openAdmissions();
   /** Returns nothing while permission can't be checked or the chat's queue is full. */
-  const enqueue = async () => {
+  const attempt = async () => {
     admissions.release();
     admissions = openAdmissions();
     try {
@@ -545,6 +550,7 @@ async function deliverOnce({ owed, admit, options }: OwedWake, stored: boolean) 
       return undefined;
     }
   };
+  const enqueue = () => runWithChildDiagnosticTraceContext(diagnosticTrace, attempt);
   let receipt: Awaited<ReturnType<typeof enqueue>>;
   try {
     receipt = await enqueue();
@@ -693,6 +699,7 @@ async function notifyOnExit(
             );
           const wake: OwedWake = {
             owed,
+            diagnosticTrace: session.diagnosticTrace,
             sessionId: target.sessionId,
             requester: JSON.stringify(operatorSource),
             admit: savedSource
@@ -707,6 +714,7 @@ async function notifyOnExit(
                   return { target: renewSessionEventTargetForHost(target, requester.target) };
                 },
             options: eventOptions,
+            onStartFailed: () => releaseExitWait(session),
           };
           const release = holdRequester(authority);
           session.exitNoticeStored = stored;
