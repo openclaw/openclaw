@@ -4,6 +4,12 @@ import OSLog
 
 private let outboxLogger = Logger(subsystem: "ai.openclaw", category: "OpenClawChatOutbox")
 
+extension OpenClawChatTransportRouteLease {
+    fileprivate func hasTextOrPhotoCustody(for command: OpenClawChatOutboxCommand) -> Bool {
+        self.supportsInputCustody && command.attachments.allSatisfy { $0.mimeType.lowercased().hasPrefix("image/") }
+    }
+}
+
 /// Display state for a transcript row backed by a durable outbox command.
 public enum OpenClawChatOutboxMessageState: Equatable, Sendable {
     case queued
@@ -1678,9 +1684,10 @@ extension OpenClawChatViewModel {
            let disposition = await self.applyNewChatSettings(of: command, outbox: outbox) { return disposition }
         let attachments: [OpenClawChatAttachmentPayload]
         do {
-            if isReplayingUnconfirmedSend, command.attachments.contains(where: { $0.mimeType.hasPrefix("video/") }) {
-                // A lost chat.send ACK can outlive the upload reservation. Ask the original
-                // route about this input before reserving or transmitting its bytes again.
+            if isReplayingUnconfirmedSend,
+               routeLease.hasTextOrPhotoCustody(for: command) ||
+               command.attachments.contains(where: { $0.mimeType.hasPrefix("video/") })
+            {
                 let history = try await routeLease.requestHistory(
                     sessionKey: command.deliverySessionKey, agentID: command.agentID, inputRunIDs: [command.id])
                 let rows = await Self.decodeMessages(history.messages ?? [])
@@ -1755,6 +1762,7 @@ extension OpenClawChatViewModel {
         isRecent: Bool,
         isReplayingUnconfirmedSend: Bool) async -> OutboxFlushDisposition
     {
+        let hasCustody = routeLease.hasTextOrPhotoCustody(for: command)
         do {
             var target = OpenClawChatSendTarget(
                 agentID: command.agentID,
@@ -1787,10 +1795,13 @@ extension OpenClawChatViewModel {
                 return await self.outboxRejectionDisposition(
                     command,
                     outbox: outbox,
-                    reason: "Run failed to start (\(response.status)).")
+                    reason: "Run failed to start (\(response.status)).",
+                    retry: !hasCustody)
             }
             return await self.finishAcceptedOutboxCommand(command, outbox: outbox)
-        } catch is GatewayRequestSocketLost {
+        } catch let error where error is GatewayRequestSocketLost ||
+            (hasCustody && (error as NSError).domain == "Gateway" && (error as NSError).code == 5)
+        {
             guard routeLease.supportsInputCustody, !isReplayingUnconfirmedSend, isRecent, !Task.isCancelled else {
                 return await self.stopAfterUnconfirmedDelivery(command, outbox: outbox)
             }
@@ -1853,12 +1864,11 @@ extension OpenClawChatViewModel {
                     command, outbox: outbox, reason: OpenClawChatSQLiteTranscriptCache.outboxSettingsChangedError)
                 return parked ? .continueFlush : .stop
             }
-            // A response error proves the gateway rejected the request; unlike
-            // a socket/timeout failure, replay cannot duplicate an accepted run.
             return await self.outboxRejectionDisposition(
                 command,
                 outbox: outbox,
-                reason: error.localizedDescription)
+                reason: error.localizedDescription,
+                retry: !hasCustody || error.retryable == true)
         } catch {
             // A socket error or timeout is ambiguous: preserve the command for
             // canonical-history reconciliation or explicit user retry.
@@ -1974,15 +1984,14 @@ extension OpenClawChatViewModel {
             reason: reason) != .unavailable
     }
 
-    /// Gateway rejections ("error"/"timeout" send acks) burn a retry attempt
-    /// and become terminally 'failed' after `maxOutboxSendAttempts`.
     private func outboxRejectionDisposition(
         _ command: OpenClawChatOutboxCommand,
         outbox: any OpenClawChatCommandOutbox,
-        reason: String) async -> OutboxFlushDisposition
+        reason: String,
+        retry: Bool = true) async -> OutboxFlushDisposition
     {
         outboxLogger.error("outbox flush send rejected \(reason, privacy: .public)")
-        let attempts = command.retryCount + 1
+        let attempts = retry ? command.retryCount + 1 : Self.maxOutboxSendAttempts
         if attempts >= Self.maxOutboxSendAttempts {
             // Terminal failure needs user action; let younger commands
             // flush instead of blocking behind it forever.
