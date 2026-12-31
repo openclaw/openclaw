@@ -268,7 +268,12 @@ async function run(
   } catch (error) {
     terminalMessage = {
       type: "failed",
-      error: error instanceof Error ? error.message : String(error),
+      error:
+        error instanceof SyntaxError
+          ? "Saved transcript contains invalid JSON"
+          : error instanceof Error
+            ? error.message
+            : String(error),
     };
   }
 

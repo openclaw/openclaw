@@ -94,9 +94,7 @@ it("repairs a late session while every session reader is busy", async () => {
         capacityAvailable: createDeferred().promise,
       }),
     );
-    await fixtures.expectReconciled(
-      reconcileSessionTranscriptIndexes({ ...options, preferredSessionId: scope.sessionId }),
-    );
+    await fixtures.expectReconciled(reconcileSessionTranscriptIndexes(options));
     expect(read).toHaveBeenCalled();
     expect(fixtures.rows(db, "SELECT needs_rebuild FROM session_transcript_index_state")).toEqual([
       { needs_rebuild: 0 },
@@ -395,10 +393,20 @@ it("keeps rebuilding healthy chats when an opened chat cannot be rebuilt", async
     const database = openOpenClawAgentDatabase(options);
     fixtures.markRebuild(database.db);
     database.db
-      .prepare("UPDATE transcript_events SET event_json = '{' WHERE session_id = ? AND seq = 1")
-      .run("broken");
+      .prepare("UPDATE transcript_events SET event_json = ? WHERE session_id = ? AND seq = 1")
+      .run('{"text": private-note}', "broken");
     const held = holdReconcileAck(observer, "plan-start", "a");
     release = held.release;
+    const observeTask = observer.onTask;
+    const failures: string[] = [];
+    observer.onTask = (task) => {
+      observeTask?.(task);
+      task.observeMessage((message) => {
+        if (message.type === "failed") {
+          failures.push(message.error);
+        }
+      });
+    };
     startSessionTranscriptIndexReconcile(options);
     await held.paused;
     startSessionTranscriptIndexReconcile({ ...options, preferredSessionId: "broken" });
@@ -408,6 +416,7 @@ it("keeps rebuilding healthy chats when an opened chat cannot be rebuilt", async
       expect(fixtures.rebuildState(database.db, sessionId)).toEqual({ needs_rebuild: 0 });
     }
     expect(fixtures.rebuildState(database.db, "broken")).toEqual({ needs_rebuild: 1 });
+    expect(failures).toEqual(Array(2).fill("Saved transcript contains invalid JSON"));
     expect(isSessionTranscriptIndexReconcileRunning(options)).toBe(false);
   } finally {
     release?.();
