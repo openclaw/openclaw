@@ -327,14 +327,14 @@ describe.each(["sqlite", ...(connection ? ["postgres"] : [])])(
     });
 
     it.each([
-      { configured: 25, expected: 25 },
-      { configured: 800, expected: 800 },
-      { configured: 7_000, expected: 1_000 },
-      { configured: -1, expected: 500 },
+      { override: 25, expected: 25 },
+      { override: 800, expected: 800 },
+      { override: 7_000, expected: 1_000 },
+      { override: -1, expected: 500 },
     ])(
-      "bounds native policy acquisition for cli-state-read=$configured",
-      async ({ configured, expected }) => {
-        vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "cli-state-read": configured }));
+      "bounds native policy acquisition for cli-state-read=$override",
+      async ({ override, expected }) => {
+        vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "cli-state-read": override }));
         const acquisition = vi
           .spyOn(gatewayLock, "acquireGatewayLock")
           .mockRejectedValue(new Error("owner busy"));
