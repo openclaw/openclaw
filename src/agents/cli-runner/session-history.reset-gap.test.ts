@@ -160,7 +160,7 @@ describe("Claude session gaps after a reset", () => {
     });
     const prompt = input?.openClawHistoryPrompt ?? "";
     expect(prompt.split("PAUSED_FLEET_JOB")).toHaveLength(2);
-    expect(prompt).toMatch(/User: Scheduler notice shown to the user[^\n]*source: cron/);
+    expect(prompt).toMatch(/User: Scheduler notice shown to the user[^\n]*\(shown /);
     expect(prompt).not.toContain("Assistant: PAUSED_FLEET_JOB");
     expect(prompt).not.toMatch(/OLDER_PAUSED_JOB|UNRELATED_PLUGIN_NOTICE/);
 

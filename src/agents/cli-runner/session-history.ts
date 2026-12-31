@@ -814,9 +814,7 @@ function renderCliPreservedTurns(
   return {
     freshForkImageContext: imageMessages.length
       ? renderCliPreservedContext(
-          markInboundContextLabel(
-            "Images from the copied conversation:",
-          ),
+          markInboundContextLabel("Images from the copied conversation:"),
           imageMessages,
           () => true,
         )

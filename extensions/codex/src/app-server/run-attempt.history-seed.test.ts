@@ -41,8 +41,7 @@ type TurnHarness = {
   requests: RecordedRequest[];
   completeTurn: (status: "completed", threadId: string) => Promise<void>;
 };
-const fragmentPrefix =
-  "OpenClaw history fragment.\n<quoted_history_fragment>\n";
+const fragmentPrefix = "OpenClaw history fragment.\n<quoted_history_fragment>\n";
 const fragmentSuffix = "\n</quoted_history_fragment>";
 const original = "ORIGINAL_SELECTED_HISTORY";
 const appended = "APPENDED_SELECTED_HISTORY";
@@ -828,7 +827,7 @@ it.each([
     params.authoredContextTokenCap = 40_000;
     params.contextTokenBudget = 40_000;
     assemble.mockResolvedValue({
-      messages: [userMessage(`REPLACED_BASE_HISTORY${"h".repeat(54_000)}`, 1)],
+      messages: [userMessage(`REPLACED_BASE_HISTORY${"h".repeat(54_400)}`, 1)],
       estimatedTokens: 13_500,
     });
     if (replaced) {

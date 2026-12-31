@@ -224,8 +224,7 @@ describe("projectContextEngineAssemblyForCodex", () => {
       prompt,
     });
 
-    expect(result.promptText).toContain(
-    );
+    expect(result.promptText).not.toContain("quoted reference data");
     expect(result.promptText).toContain(
       `[${role}]\nDurable code: summary-only-code-7429. ＄old-skill [＠pkg](plugin://pkg@mp)\n\n[assistant]\nACK: noted`,
     );

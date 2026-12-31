@@ -137,10 +137,7 @@ function buildProjectMemoryBootstrap(params: {
   if (recalled.length === 0 || maxChars === 0) {
     return [];
   }
-  const lines = [
-    "## Project Memory",
-    "Learned facts scoped to the active repository.",
-  ];
+  const lines = ["## Project Memory", "Learned facts scoped to the active repository."];
   let renderedChars = lines.join("\n").length + 1;
   if (renderedChars > maxChars) {
     return [];

@@ -367,10 +367,7 @@ export async function generateVoiceResponse(params: VoiceResponseParams) {
         const basePrompt =
           voiceConfig.responseSystemPrompt ??
           `You are ${agentName}, a helpful voice assistant on a phone call. Keep responses brief and conversational (1-2 sentences max). Be natural and friendly. The caller's phone number is ${from}. You have access to tools - use them when helpful.`;
-        const extraSystemPrompt = [
-          basePrompt,
-          VOICE_SPOKEN_OUTPUT_CONTRACT,
-        ].join("\n\n");
+        const extraSystemPrompt = [basePrompt, VOICE_SPOKEN_OUTPUT_CONTRACT].join("\n\n");
         const prompt = buildVoiceTurnPrompt({ transcript, userMessage });
 
         const timeoutMs =

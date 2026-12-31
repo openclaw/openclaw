@@ -146,14 +146,12 @@ export type GateResult =
   | { status: "unavailable"; offered: number; stage: "shortlist" | "score"; reason: string };
 
 const GATE_RUBRIC_VERSION = "knowledge-recall-gate-v2";
-const PICK_INSTRUCTIONS =
-  "Which stored memory page would help answer the user message?";
+const PICK_INSTRUCTIONS = "Which stored memory page would help answer the user message?";
 const PICK_NONE = "None of these";
 const PICK_CHUNK = 254;
 const SCORE_TRUE = "Reading this stored page would help answer the user message.";
 const SCORE_FALSE = "This stored page is unrelated to what the user message needs.";
-const EXCERPT_TRUE =
-  "This stored page excerpt would help answer the user message.";
+const EXCERPT_TRUE = "This stored page excerpt would help answer the user message.";
 const EXCERPT_FALSE = "This stored page excerpt is unrelated to what the user message needs.";
 
 function offeredCount(entries: readonly GateEntry[], maxChars: number): number {
