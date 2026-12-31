@@ -17,7 +17,6 @@ import {
   buildChannelAccountSnapshotFromInspection,
   buildChannelAccountSnapshotFromRuntime,
 } from "../../channels/account-summary.js";
-import { parseAccessGroupAllowFromEntry } from "../../channels/allow-from.js";
 import { buildChannelUiCatalog } from "../../channels/plugins/catalog.js";
 import { resolveChannelDefaultAccountId } from "../../channels/plugins/helpers.js";
 import {
@@ -314,16 +313,10 @@ export const channelsHandlers: GatewayRequestHandlers = {
           accountId,
           runtime: runtimeSnapshot,
         });
-        if (snapshot.allowFrom === undefined && hasGatewayAdminScope(client)) {
-          const { allowFrom } = projectSafeChannelAccountSnapshotFields({
+        if (hasGatewayAdminScope(client) && plugin.messaging?.resolveDirectTarget) {
+          snapshot.allowFrom ??= projectSafeChannelAccountSnapshotFields({
             allowFrom: asNullableRecord(asNullableRecord(inspected)?.config)?.allowFrom,
-          });
-          const normalize = plugin.pairing?.normalizeAllowEntry;
-          snapshot.allowFrom = allowFrom?.map((entry) =>
-            normalize && entry !== "*" && !parseAccessGroupAllowFromEntry(entry)
-              ? normalize(entry)
-              : entry,
-          );
+          }).allowFrom;
         }
         return { accountId, snapshot };
       }

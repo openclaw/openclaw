@@ -1,5 +1,4 @@
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
-import { createPairingPrefixStripper } from "../channels/plugins/pairing-adapters.js";
 import type { ChannelAccountSnapshot, ChannelPlugin } from "../channels/plugins/types.public.js";
 import { createChannelTestPluginBase } from "../test-utils/channel-plugins.js";
 import { setRegistry } from "./server.agent.gateway-server-agent.mocks.js";
@@ -18,7 +17,7 @@ const createStubChannelPlugin = (params: {
   id: ChannelPlugin["id"];
   label: string;
   inspection?: Record<string, unknown>;
-  pairing?: ChannelPlugin["pairing"];
+  messaging?: ChannelPlugin["messaging"];
   config?: Partial<ChannelPlugin["config"]>;
 }): ChannelPlugin => ({
   ...createChannelTestPluginBase({
@@ -35,7 +34,7 @@ const createStubChannelPlugin = (params: {
       ...params.config,
     },
   }),
-  pairing: params.pairing,
+  messaging: params.messaging,
   status: {
     defaultRuntime: { accountId: "default", lastProbeAt: null },
   },
@@ -92,6 +91,7 @@ test("channels.status returns snapshot without probe", async () => {
 });
 
 test("channels.status reports the inspected DM allowlist without probe to admins only", async () => {
+  const resolveDirectTarget = vi.fn(() => undefined);
   const resolveAllowFrom = vi.fn(() => ["operational"]);
   setRegistry(
     createRegistry(
@@ -105,11 +105,8 @@ test("channels.status reports the inspected DM allowlist without probe to admins
         createStubChannelPlugin({
           id: "telegram",
           label: "Telegram",
-          inspection: { config: { allowFrom: ["tg:4242", "4242"] } },
-          pairing: {
-            idLabel: "telegramUserId",
-            normalizeAllowEntry: createPairingPrefixStripper(/^(telegram|tg):/i),
-          },
+          inspection: { config: { allowFrom: ["tg:4242", 42] } },
+          messaging: { resolveDirectTarget },
           config: { resolveAllowFrom },
         }),
       ].map((plugin) => ({ pluginId: plugin.id, source: "test", plugin })),
@@ -127,19 +124,17 @@ test("channels.status reports the inspected DM allowlist without probe to admins
       res.payload?.channels?.[channel]?.allowFrom,
     ]);
   };
-  const configured = ["+15550100042", "42"];
+  const configured = ["tg:4242", "42"];
   try {
     expect(await readAllowFrom(ws)).toEqual([
+      [undefined, undefined],
       [configured, configured],
-      [
-        ["4242", "4242"],
-        ["4242", "4242"],
-      ],
     ]);
     expect(await readAllowFrom(reader)).toEqual([
       [undefined, undefined],
       [undefined, undefined],
     ]);
+    expect(resolveDirectTarget).not.toHaveBeenCalled();
     expect(resolveAllowFrom).not.toHaveBeenCalled();
   } finally {
     reader.close();

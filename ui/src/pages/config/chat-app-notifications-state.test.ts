@@ -11,19 +11,20 @@ import {
 
 const CHAT_APP_NOTIFICATIONS_KEY = "notifications.channels.v1";
 
-const status = (allowFrom: string[]) =>
+const status = (allowFrom: string[], channelId = "telegram") =>
   ({
     ts: 1,
-    channelOrder: ["telegram"],
+    channelOrder: [channelId],
     channelLabels: { telegram: "Telegram" },
     channels: {},
-    channelAccounts: { telegram: [{ accountId: "default", allowFrom }] },
+    channelAccounts: { [channelId]: [{ accountId: "default", allowFrom }] },
     channelDefaultAccountId: { telegram: "default" },
   }) as unknown as ChannelsStatusResult;
 
 function harness(params: {
   links: string[];
   allowFrom: string[];
+  channelId?: string;
   admin: boolean;
   scopes?: string[];
   hold?: { method: string; until: Promise<void> };
@@ -36,7 +37,7 @@ function harness(params: {
     }
     switch (method) {
       case "channels.status":
-        return status(params.allowFrom);
+        return status(params.allowFrom, params.channelId);
       case "users.channelIdentity":
         return {
           status: "ready",
@@ -169,20 +170,64 @@ describe("chat app notification settings", () => {
     );
   });
 
-  it("prompts an unlinked admin once and links only on confirmation", async () => {
-    const { state, request } = harness({ links: [], allowFrom: ["42"], admin: true });
-    await vi.waitFor(() => expect(state.prompt?.senderId).toBe("42"));
-    expect(request).not.toHaveBeenCalledWith("users.linkChannelIdentity", expect.anything());
+  it.each([
+    ["discord", "123456789012345678", "123456789012345678"],
+    ["discord", "discord:123456789012345678", "123456789012345678"],
+    ["discord", "user:123456789012345678", "123456789012345678"],
+    ["discord", "<@123456789012345678>", "123456789012345678"],
+    ["discord", "<@!123456789012345678>", "123456789012345678"],
+    ["telegram", "42", "42"],
+    ["telegram", "tg:4242", "4242"],
+    ["telegram", "telegram:4242", "4242"],
+    ["googlechat", "users/1234567890", "users/1234567890"],
+    ["googlechat", "1234567890", "users/1234567890"],
+    ["googlechat", "gchat:users/1234567890", "users/1234567890"],
+    ["googlechat", "google-chat:1234567890", "users/1234567890"],
+    ["googlechat", "googlechat:users/1234567890", "users/1234567890"],
+    ["slack", "U0TEST0001", "U0TEST0001"],
+    ["slack", "user:U0TEST0001", "U0TEST0001"],
+    ["slack", "slack:w0test0001", "W0TEST0001"],
+    ["slack", "<@U0TEST0001>", "U0TEST0001"],
+  ])(
+    "links the native %s sender for %s only after confirmation",
+    async (channelId, entry, senderId) => {
+      const { state, request } = harness({ links: [], channelId, allowFrom: [entry], admin: true });
+      await vi.waitFor(() => expect(state.loading).toBe(false));
+      expect(state.prompt?.senderId).toBe(senderId);
+      expect(request).not.toHaveBeenCalledWith(
+        "users.linkChannelIdentity",
+        expect.anything(),
+        expect.anything(),
+      );
+      await state.linkPrompt();
+      expect(request).toHaveBeenCalledWith(
+        "users.linkChannelIdentity",
+        { profileId: "alice", identity: { channelId, accountId: "default", senderId } },
+        { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
+      );
+    },
+  );
 
+  it.each([
+    ["discord", ["<@&123>", "<@123", "pk:123", "channel:123", "alice", "0123"]],
+    ["telegram", ["-4242", "tg:@alice", "0", "tg:042", "channel:4242"]],
+    ["googlechat", ["users/app", "users/alice@example.test", "spaces/123", "alice@example.test"]],
+    ["slack", ["team:T01234567:user:U0TEST0001", "C0TEST0001", "B0TEST0001", "alice"]],
+    ["msteams", ["29:example", "00000000-0000-0000-0000-000000000001"]],
+    ["matrix", ["@alice:example.test"]],
+    ["other", ["123", "user:123"]],
+  ] as const)("skips unverified %s identities", async (channelId, entries) => {
+    const { state, request } = harness({
+      links: [],
+      channelId,
+      allowFrom: [...entries],
+      admin: true,
+    });
+    await vi.waitFor(() => expect(state.loading).toBe(false));
+    expect(state.prompt).toBeNull();
     await state.linkPrompt();
-
-    expect(request).toHaveBeenCalledWith(
-      "users.linkChannelIdentity",
-      {
-        profileId: "alice",
-        identity: { channelId: "telegram", accountId: "default", senderId: "42" },
-      },
-      { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
+    expect(request.mock.calls.some(([method]) => method === "users.linkChannelIdentity")).toBe(
+      false,
     );
   });
 

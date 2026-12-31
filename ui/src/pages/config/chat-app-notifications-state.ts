@@ -14,7 +14,6 @@ import {
   type UsersPrefsGetResult,
   type UsersPrefsSetResult,
 } from "../../../../packages/gateway-protocol/src/schema/users.ts";
-import { parseAccessGroupAllowFromEntry } from "../../../../src/channels/allow-from.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/context.ts";
 import { hasOperatorAdminAccess, hasOperatorReadAccess } from "../../app/operator-access.ts";
@@ -60,15 +59,37 @@ export function chatAppAccountKey(
   return JSON.stringify([account.channelId, account.accountId, account.senderId]);
 }
 
+function notificationSenderId(channelId: string, entry: string): string | undefined {
+  const value = entry.trim();
+  switch (channelId) {
+    case "discord":
+      return (
+        /^(?:(?:discord|user):)?([1-9]\d*)$/.exec(value)?.[1] ??
+        /^<@!?([1-9]\d*)>$/.exec(value)?.[1]
+      );
+    case "telegram":
+      return /^(?:(?:telegram|tg):)?([1-9]\d*)$/i.exec(value)?.[1];
+    case "googlechat": {
+      const id = /^(?:(?:googlechat|google-chat|gchat):)?(?:users\/)?([1-9]\d*)$/i.exec(value)?.[1];
+      return id ? `users/${id}` : undefined;
+    }
+    case "slack": {
+      const id =
+        /^(?:(?:slack|user):)?([UW][A-Z0-9]{8,})$/i.exec(value)?.[1] ??
+        /^<@([UW][A-Z0-9]{8,})>$/i.exec(value)?.[1];
+      return id?.toUpperCase();
+    }
+    default:
+      return undefined;
+  }
+}
+
 function firstAllowlistEntry(status: ChannelsStatusResult): ChatAppAccount | null {
   for (const channelId of status.channelOrder) {
     for (const account of status.channelAccounts[channelId] ?? []) {
       for (const entry of account.allowFrom ?? []) {
-        const trimmed = entry.trim();
-        const senderId = trimmed.startsWith(`${channelId}:`)
-          ? trimmed.slice(channelId.length + 1)
-          : trimmed;
-        if (senderId && senderId !== "*" && !parseAccessGroupAllowFromEntry(senderId)) {
+        const senderId = notificationSenderId(channelId, entry);
+        if (senderId) {
           return {
             channelId,
             accountId: account.accountId,
