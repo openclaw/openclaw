@@ -211,7 +211,7 @@ A model profile supplies behavior defaults, such as prompt parts and runtime set
 }
 ```
 
-An agent's own `modelProfile` overrides the default, and `"auto"` restores automatic selection for that agent. Your message, session, and parameter settings still win over the profile. An unknown or incompatible profile is an error. Changes apply on the next run.
+An agent's own `modelProfile` overrides the default, and `"auto"` restores automatic selection for that agent. Your message, session, and parameter settings still win over the profile. An unknown or incompatible profile is an error, with one exception: when the default names a profile that the run's runtime doesn't support, such as `openclaw/small` for a Codex subagent, that run uses automatic selection instead. Changes apply on the next run.
 
 With automatic selection, models that report at most 20 billion parameters can get `openclaw/small`, a [shorter prompt](/gateway/local-models#small-model-profile). If your model does not report its size, select that profile yourself.
 
