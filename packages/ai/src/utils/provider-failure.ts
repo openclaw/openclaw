@@ -305,8 +305,8 @@ type ProviderFailureState = {
 const providerFailureStateKey = Symbol.for("openclaw.ai.providerFailureState.v1");
 
 function resolveProviderFailureState(): ProviderFailureState {
-  // The standalone package and the Gateway bundle share the same in-memory
-  // decisions without importing each other or retaining the original error.
+  // SAFETY: The standalone package and Gateway share this versioned slot.
+  // Both write the same WeakMap pair without retaining the original error.
   const scope = globalThis as typeof globalThis & {
     [providerFailureStateKey]?: ProviderFailureState;
   };
