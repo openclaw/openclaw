@@ -126,56 +126,12 @@ internal enum class OnboardingGatewayInputSource(
   Manual(OnboardingStep.Manual),
 }
 
-internal enum class OnboardingErrorCode(
-  val endpointError: GatewayEndpointValidationError? = null,
-  val endpointInputSource: GatewayEndpointInputSource? = null,
-  val message: NativeText? = null,
-) {
-  None,
-  ManualTokenLooksLikeSetupCode(message = nativeText("That looks like a setup code. Go back and choose Enter setup code.")),
-  ManualInsecureRemote(
-    GatewayEndpointValidationError.INSECURE_REMOTE_URL,
-    GatewayEndpointInputSource.MANUAL,
-  ),
-  ManualIpv6ZoneId(
-    GatewayEndpointValidationError.IPV6_ZONE_ID_UNSUPPORTED,
-    GatewayEndpointInputSource.MANUAL,
-  ),
-  ManualInvalidUrl(
-    GatewayEndpointValidationError.INVALID_URL,
-    GatewayEndpointInputSource.MANUAL,
-  ),
-}
-
-internal val OnboardingErrorCodeSaver =
-  Saver<OnboardingErrorCode, String>(
-    save = { code -> code.name },
-    restore = { saved -> OnboardingErrorCode.entries.firstOrNull { it.name == saved } ?: OnboardingErrorCode.None },
-  )
-
-internal fun onboardingErrorCode(
-  error: GatewayEndpointValidationError,
-  source: GatewayEndpointInputSource,
-): OnboardingErrorCode =
-  OnboardingErrorCode.entries.firstOrNull {
-    it.endpointError == error && it.endpointInputSource == source
-  } ?: OnboardingErrorCode.None
-
-internal fun OnboardingErrorCode.nativeTextOrNull(): NativeText? {
-  val error = endpointError
-  val source = endpointInputSource
-  return if (error != null && source != null) gatewayEndpointValidationText(error, source) else message
-}
-
 /** Visible errors outrank step defaults; connected recovery is the only pre-handoff success surface. */
 internal fun onboardingMascotMood(
   step: OnboardingStep,
   recoveryState: GatewayRecoveryUiState? = null,
-  setupErrorCode: OnboardingErrorCode = OnboardingErrorCode.None,
 ): MascotMood {
-  if (setupErrorCode != OnboardingErrorCode.None || recoveryState == GatewayRecoveryUiState.Failed) {
-    return MascotMood.Sad
-  }
+  if (recoveryState == GatewayRecoveryUiState.Failed) return MascotMood.Sad
   return if (step == OnboardingStep.Recovery && recoveryState == GatewayRecoveryUiState.Connected) MascotMood.Celebrating else step.mascotMood
 }
 
@@ -200,9 +156,6 @@ internal val OnboardingActionGap = 10.dp
 
 private val OnboardingBottomInset = 16.dp
 
-private const val OnboardingFormStackBreakpointDp = 340f
-private const val OnboardingLargeFontScale = 1.3f
-
 internal fun onboardingContentPadding() =
   PaddingValues(
     start = OnboardingHorizontalPadding,
@@ -212,11 +165,6 @@ internal fun onboardingContentPadding() =
   )
 
 internal fun Modifier.onboardingActionButton() = fillMaxWidth().height(OnboardingButtonHeight)
-
-internal fun onboardingFormUsesStackedLayout(
-  availableWidthDp: Float,
-  fontScale: Float,
-): Boolean = availableWidthDp < OnboardingFormStackBreakpointDp || fontScale >= OnboardingLargeFontScale
 
 internal fun onboardingStepAfterBack(
   step: OnboardingStep,
@@ -274,12 +222,7 @@ fun OnboardingFlow(
       if (onboardingTarget == null && step == OnboardingStep.Welcome) onboardingTarget = savedActiveTarget
     }
     val setupMethods = rememberSaveable(saver = GatewaySetupMethodsState.Saver) { GatewaySetupMethodsState() }
-    var manualHost by rememberSaveable { mutableStateOf("") }
-    var manualPort by rememberSaveable { mutableStateOf("18789") }
-    var manualTls by rememberSaveable { mutableStateOf(false) }
-    var token by rememberSaveable { mutableStateOf("") }
-    var password by rememberSaveable { mutableStateOf("") }
-    var setupErrorCode by rememberSaveable(stateSaver = OnboardingErrorCodeSaver) { mutableStateOf(OnboardingErrorCode.None) }
+    val manualForm = rememberSaveable(saver = ManualGatewayFormState.Saver) { ManualGatewayFormState() }
     var attemptedGatewayName by rememberSaveable { mutableStateOf<String?>(null) }
     var lastGatewayInputSource by rememberSaveable { mutableStateOf(OnboardingGatewayInputSource.SetupCode) }
     var accessStage by rememberSaveable { mutableStateOf(OnboardingAccessStage.InitialApproval) }
@@ -440,7 +383,6 @@ fun OnboardingFlow(
         onCancel = { pendingProxyReview = null },
         onConnect = { confirmed, browser ->
           pendingProxyReview = null
-          setupErrorCode = OnboardingErrorCode.None
           attemptedGatewayName = pendingProxyName
           lastGatewayInputSource = pendingProxyInputSource
           onboardingTarget = null
@@ -476,15 +418,15 @@ fun OnboardingFlow(
         resolveGatewayConnectPlan(
           useSetupCode = true,
           setupCode = code,
-          savedManualHost = manualHost,
-          savedManualPort = manualPort,
-          savedManualTls = manualTls,
-          manualHostInput = manualHost,
-          manualPortInput = manualPort,
-          manualTlsInput = manualTls,
+          savedManualHost = savedManualHost,
+          savedManualPort = savedManualPort.toString(),
+          savedManualTls = savedManualTls,
+          manualHostInput = "",
+          manualPortInput = "",
+          manualTlsInput = true,
           bootstrapTokenInput = "",
-          tokenInput = token,
-          passwordInput = password,
+          tokenInput = "",
+          passwordInput = "",
         )
       if (plan == null) {
         setupMethods.reject(setupCodeRejection(null, source))
@@ -494,46 +436,28 @@ fun OnboardingFlow(
     }
 
     fun pairFromManualFields() {
-      if (manualTokenLooksLikeSetupCode(token)) {
-        setupErrorCode = OnboardingErrorCode.ManualTokenLooksLikeSetupCode
-        return
-      }
-      val transport =
-        gatewayManualTransportPresentation(
-          hostInput = manualHost,
-          requestedTls = manualTls,
-        )
       val plan =
-        resolveGatewayConnectPlan(
-          useSetupCode = false,
-          setupCode = "",
-          savedManualHost = savedManualHost,
-          savedManualPort = savedManualPort.toString(),
-          savedManualTls = savedManualTls,
-          manualHostInput = manualHost,
-          manualPortInput = manualPort,
-          manualTlsInput = transport.effectiveTls,
-          bootstrapTokenInput = "",
-          tokenInput = token,
-          passwordInput = password,
-        )
-      if (plan == null) {
-        val endpointError =
-          composeGatewayManualUrl(manualHost, manualPort, transport.effectiveTls)
-            ?.let(::parseGatewayEndpointResult)
-            ?.error
-            ?: GatewayEndpointValidationError.INVALID_URL
-        setupErrorCode = onboardingErrorCode(endpointError, GatewayEndpointInputSource.MANUAL)
-        return
-      }
-      connectGateway(plan = plan, inputSource = OnboardingGatewayInputSource.Manual)
+        manualForm.resolve {
+          resolveGatewayConnectPlan(
+            useSetupCode = false,
+            setupCode = "",
+            savedManualHost = savedManualHost,
+            savedManualPort = savedManualPort.toString(),
+            savedManualTls = savedManualTls,
+            manualHostInput = manualForm.address,
+            manualPortInput = "",
+            manualTlsInput = manualForm.secure,
+            bootstrapTokenInput = "",
+            tokenInput = manualForm.token,
+            passwordInput = manualForm.password,
+          )
+        }
+      if (plan != null) connectGateway(plan = plan, inputSource = OnboardingGatewayInputSource.Manual)
     }
 
     pendingTrust?.let { prompt ->
       GatewayTrustDialog(
         prompt = prompt,
-        confirmLabel = nativeString("Trust"),
-        cancelLabel = nativeString("Cancel"),
         onAccept = { viewModel.acceptGatewayTrustPrompt(prompt, it) },
         onUseSystemTrust = { viewModel.useSystemGatewayTrustPrompt(prompt) },
         onDecline = { viewModel.declineGatewayTrustPrompt(prompt) },
@@ -554,14 +478,12 @@ fun OnboardingFlow(
           modifier = modifier,
           onBack = ::goBack,
           onManual = {
-            setupErrorCode = OnboardingErrorCode.None
-            val nearbyGateway = gateways.firstOrNull()
+              val nearbyGateway = gateways.firstOrNull()
             if (nearbyGateway == null) {
               attemptedGatewayName = null
             } else {
-              manualPort = nearbyGatewayManualPort(nearbyGateway)
-              manualTls = nearbyGatewayManualTls(nearbyGateway)
-              manualHost = gatewayManualAddressForEditing(nearbyGateway.host, manualPort, manualTls)
+              val tls = nearbyGatewayManualTls(nearbyGateway)
+              manualForm.prefill(gatewayManualAddressForEditing(nearbyGateway.host, nearbyGatewayManualPort(nearbyGateway), tls), tls)
               attemptedGatewayName = nearbyGateway.name
             }
             step = OnboardingStep.Manual
@@ -572,38 +494,23 @@ fun OnboardingFlow(
       }
 
       OnboardingStep.Manual -> {
-        ManualGatewaySetupScreen(
+        ManualGatewayScreen(
+          form = manualForm,
           modifier = modifier,
-          manualHost = manualHost,
-          manualTls = manualTls,
-          token = token,
-          password = password,
-          error = setupErrorCode.nativeTextOrNull()?.resolveNativeTextResource(),
-          mascotMood = onboardingMascotMood(step = step, setupErrorCode = setupErrorCode),
           onBack = ::goBack,
-          onManualHostChange = {
-            manualHost = it
-            setupErrorCode = OnboardingErrorCode.None
+          onTest = ::pairFromManualFields,
+          onUseSetupCode = {
+            manualForm.clearSecret()
+            setupMethods.restart(SetupMethodPage.Code)
+            step = OnboardingStep.Gateway
           },
-          onManualTlsChange = { manualTls = it },
-          onTokenChange = {
-            token = it
-            setupErrorCode = OnboardingErrorCode.None
-          },
-          onPasswordChange = {
-            password = it
-            setupErrorCode = OnboardingErrorCode.None
-          },
-          onPair = ::pairFromManualFields,
         )
       }
 
       OnboardingStep.Recovery -> {
         fun useNewCode(page: SetupMethodPage) {
           // Never move a credential-bearing LAN code to an unconfirmed proxy destination.
-          token = ""
-          password = ""
-          setupErrorCode = OnboardingErrorCode.None
+          manualForm.clearSecret()
           setupMethods.restart(page)
           step = OnboardingStep.Gateway
         }
@@ -729,17 +636,6 @@ internal fun OnboardingActions(content: @Composable ColumnScope.() -> Unit) {
   Column(modifier = Modifier.fillMaxWidth()) {
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(OnboardingActionGap), content = content)
     Spacer(modifier = Modifier.height(OnboardingBottomInset))
-  }
-}
-
-@Composable
-internal fun InlineError(
-  title: String,
-  body: String,
-) {
-  Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-    Text(text = title, style = ClawTheme.type.section, color = ClawTheme.colors.warning)
-    Text(text = body, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
   }
 }
 

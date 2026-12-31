@@ -293,11 +293,11 @@ class RootScreenFoldTest {
       }
       for (width in listOf(840.dp, 839.dp, 1000.dp)) {
         resize(width)
-        composeRule.onNodeWithText("Trust this gateway?").assertIsDisplayed()
+        composeRule.onNodeWithText("Trust this Gateway?").assertIsDisplayed()
         composeRule.onNodeWithTag("sidebar-permanent").assertDoesNotExist()
       }
       composeRule.runOnIdle { pending.value = null }
-      composeRule.onNodeWithText("Trust this gateway?").assertDoesNotExist()
+      composeRule.onNodeWithText("Trust this Gateway?").assertDoesNotExist()
       composeRule.onNodeWithTag("sidebar-permanent").assertIsDisplayed()
       composeRule.onNodeWithContentDescription("Search settings").performTouchInput { click() }
       composeRule.onNodeWithContentDescription("Close search").assertIsDisplayed()
