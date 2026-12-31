@@ -398,8 +398,9 @@ const isTrace = (line: string) => INTERNAL_TRACE_LINE_RE.test(line.trim());
 function stripStructuredTracePayloads(
   text: string,
   skipped?: (line: number, start: number, end: number) => void,
+  itemBoundary = false,
 ): string {
-  if (!text.includes("{") && !text.includes("[")) {
+  if (!itemBoundary && !text.includes("{") && !text.includes("[")) {
     return text;
   }
   let regions: ReturnType<typeof findCodeRegions> | undefined;
@@ -416,14 +417,17 @@ function stripStructuredTracePayloads(
     }
     const from = match.index + match[0].length - line.length + head[0].length;
     const prefix =
-      /^(?:[ \t]*[\w.-]+)?\s*(?:(?:args|arguments|parameters|input)\s*[:=]\s*)?(?=\{|\[\s*(?:[[{"\d-]|true\b|false\b|null\b))/i.exec(
+      /^(?:[ \t]*[\w.-]+)?\s*(?:(?:args|arguments|parameters|input)\s*[:=]\s*)?(?=$|\{|\[\s*(?:[[{"\d-]|true\b|false\b|null\b))/i.exec(
         text.slice(from),
       );
     if (!prefix) {
       continue;
     }
     const start = from + prefix[0].length;
-    if (isInsideCode(match.index, (regions ??= findCodeRegions(text)))) {
+    if (
+      (!itemBoundary && start === text.length) ||
+      isInsideCode(match.index, (regions ??= findCodeRegions(text)))
+    ) {
       continue;
     }
     const end = consumeJsonish(text, start) ?? text.length;
@@ -456,11 +460,11 @@ export function stripAssistantInternalTraceLines(text: string): string {
     : text;
 }
 
-export function stripTraceLinesBeforeDelivery(input: string): string {
+export function stripTraceLinesBeforeDelivery(input: string, itemBoundary = false): string {
   if (!INTERNAL_TRACE_HEAD_RE.test(input)) {
     return input;
   }
-  const text = stripStructuredTracePayloads(input);
+  const text = stripStructuredTracePayloads(input, undefined, itemBoundary);
   if (!/<\s*\//.test(text)) {
     return stripLinesOutsideCode(text, isTrace);
   }

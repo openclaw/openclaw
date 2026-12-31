@@ -445,7 +445,7 @@ describe("chat.history cursor catch-up", () => {
       })),
     ),
     { text: "<tool_call>", enforce: false, replies: ["Counter B."] },
-    ...["Tool call: lookup", "<tool_call>"].map((header) => {
+    ...["Tool call: lookup", "Tool call: lookup\nArguments:", "<tool_call>"].map((header) => {
       const json = '{"counter":"B"}';
       const progress = "Checking.";
       return {

@@ -1830,6 +1830,7 @@ describe("native OpenAI Responses SSE continuation", () => {
       "append",
       "remove",
       "hook",
+      "hook with prefix removal",
       "lost state",
       "lost with guidance",
       "lost with queued context",
@@ -1879,12 +1880,15 @@ describe("native OpenAI Responses SSE continuation", () => {
               if (!isRecord(payload)) {
                 return payload;
               }
-              if (change === "hook" && Array.isArray(payload.input)) {
+              if (change.startsWith("hook") && Array.isArray(payload.input)) {
                 const callIndex = payload.input.findIndex(
                   (item: unknown) => isRecord(item) && item.type === "function_call",
                 );
                 if (callIndex >= 0) {
                   payload.input.splice(callIndex, 0, wireMessage("msg_inserted", "Extra."));
+                  if (change === "hook with prefix removal") {
+                    payload.input.splice(0, 1);
+                  }
                 }
               }
               return { ...payload, store: true };
@@ -2062,6 +2066,7 @@ describe("native OpenAI Responses SSE continuation", () => {
     "committed",
     "edit previous reply",
     "remove previous reply",
+    "remove previous user",
     "unstored",
     "unmarked",
     "other response",
@@ -2080,8 +2085,8 @@ describe("native OpenAI Responses SSE continuation", () => {
   ])("binds a compacted Persistent tool result to its original response: %s", async (scenario) => {
     const mixed = scenario === "mixed reversed";
     const parallel = mixed || scenario.startsWith("async ");
-    const editHistory = scenario.endsWith("previous reply");
-    let editedPreviousReply = false;
+    const editHistory = scenario.includes("previous ");
+    let editedHistory = false;
     const requestModel = parallel ? astra : { ...astra, id: "gpt-6.3-astra", reasoning: true };
     const state: ProviderPromptState = {};
     const stream = wrapStreamFnWithProviderPromptState({
@@ -2108,12 +2113,15 @@ describe("native OpenAI Responses SSE continuation", () => {
                   (item: unknown) => isRecord(item) && item.role === "assistant",
                 );
                 if (index >= 0) {
-                  if (scenario === "remove previous reply") {
+                  if (scenario === "remove previous user") {
+                    expect(payload.input[index + 1]).toMatchObject({ role: "user" });
+                    payload.input.splice(index + 1, 1);
+                  } else if (scenario === "remove previous reply") {
                     payload.input.splice(index, 1);
                   } else {
                     payload.input[index] = wireMessage("msg_previous", "Normalized.");
                   }
-                  editedPreviousReply = true;
+                  editedHistory = true;
                 }
               }
               return { ...payload, store: scenario !== "unstored" };
@@ -2213,7 +2221,7 @@ describe("native OpenAI Responses SSE continuation", () => {
     }
     const answer = await send(messages, scenario === "different account" ? "different" : undefined);
     if (editHistory) {
-      expect(editedPreviousReply).toBe(true);
+      expect(editedHistory).toBe(true);
     }
     if (scenario === "async reversed" || mixed) {
       expect(messages.slice(-2)).toMatchObject([
@@ -2226,6 +2234,7 @@ describe("native OpenAI Responses SSE continuation", () => {
         "committed",
         "edit previous reply",
         "remove previous reply",
+        "remove previous user",
         "unstored",
         "rate limited",
         "async reversed",

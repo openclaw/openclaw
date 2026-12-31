@@ -1,6 +1,6 @@
 import {
   consumeJsonish,
-  INTERNAL_TRACE_LINE_RE,
+  stripTraceLinesBeforeDelivery,
   toolArgumentsStart,
 } from "./assistant-text-transforms.js";
 import { buildCodeSpanIndex } from "./code-spans.js";
@@ -347,27 +347,39 @@ function preserveItemBoundaries(parts: readonly string[], startsItem?: (index: n
   if (!startsItem || !parts.some((part) => /[:=<]/.test(part))) {
     return parts;
   }
-  let code: ReturnType<typeof buildCodeSpanIndex> | undefined;
   let filtered: string[] | undefined;
+  let first = 0;
   let offset = 0;
-  for (const [index, part] of parts.entries()) {
-    if (startsItem(index + 1)) {
-      const end = part.trimEnd();
-      const start = end.lastIndexOf("\n") + 1;
-      const line = end.slice(start).trimStart();
-      const tag = line.startsWith("<") ? parseToolCallTagAt(line, 0) : null;
-      if (
-        INTERNAL_TRACE_LINE_RE.test(line) ||
-        (tag && !tag.isClose && !tag.isTruncated && tag.end === line.length)
-      ) {
-        code ??= buildCodeSpanIndex(parts.join("\n"));
-        if (!code.isInside(offset + start)) {
-          filtered ??= parts.slice();
-          filtered[index] = part.slice(0, start);
-        }
+  let code: ReturnType<typeof buildCodeSpanIndex> | undefined;
+  for (let end = 1; end <= parts.length; end++) {
+    if (!startsItem(end)) {
+      continue;
+    }
+    const source = parts.slice(first, end).filter(Boolean).join("\n");
+    let visible = stripTraceLinesBeforeDelivery(source, true);
+    const trimmed = visible.trimEnd();
+    const lineStart = trimmed.lastIndexOf("\n") + 1;
+    const line = trimmed.slice(lineStart).trimStart();
+    const tag = line.startsWith("<") ? parseToolCallTagAt(line, 0) : null;
+    if (
+      tag &&
+      !tag.isClose &&
+      !tag.isTruncated &&
+      tag.end === line.length &&
+      !buildCodeSpanIndex(visible).isInside(lineStart)
+    ) {
+      visible = visible.slice(0, lineStart);
+    }
+    if (source !== visible) {
+      code ??= buildCodeSpanIndex(parts.filter(Boolean).join("\n"));
+      if (!code.isInside(offset)) {
+        filtered ??= parts.slice();
+        filtered.fill("", first, end);
+        filtered[first] = visible;
       }
     }
-    offset += part.length + 1;
+    offset += source ? source.length + 1 : 0;
+    first = end;
   }
   return filtered ?? parts;
 }

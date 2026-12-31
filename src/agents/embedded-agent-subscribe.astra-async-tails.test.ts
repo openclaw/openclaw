@@ -1872,6 +1872,7 @@ it.each<{
       trace("[Tool Result for ID lookup]"),
       trace("Tool call: lookup"),
       trace("Tool call: lookup", true),
+      trace("Tool call: lookup\nArguments:", true),
       trace("<tool_call>"),
       trace("<tool_call>", true),
     ];
