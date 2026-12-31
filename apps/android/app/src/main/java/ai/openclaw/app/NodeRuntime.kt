@@ -5942,7 +5942,6 @@ class NodeRuntime internal constructor(
       pendingVoiceWakeChat.value = null
       if (retireRunState) {
         selectedChatAgentId = null
-        prefs.setGatewayAccentArgb(null)
       }
       clearOperatorGatewayState(retirePendingCronRuns = true)
     }
