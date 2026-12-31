@@ -1049,11 +1049,11 @@ it.runIf(process.platform !== "win32")("pins paths during symlink swaps", async 
 });
 
 it.each([
-  ["global", OPENCLAW_STATE_SCHEMA_VERSION, 20],
-  ["agent", OPENCLAW_AGENT_SCHEMA_VERSION, 25],
+  ["global", OPENCLAW_STATE_SCHEMA_VERSION, 20, OPENCLAW_STATE_SCHEMA_VERSION + 2],
+  ["agent", OPENCLAW_AGENT_SCHEMA_VERSION, 25, OPENCLAW_AGENT_SCHEMA_VERSION + 1],
 ] as const)(
   "verifies and restores a previous-schema %s snapshot without migrating its bytes",
-  async (role, currentVersion, previousVersion) => {
+  async (role, currentVersion, previousVersion, newerVersion) => {
     const root = await createTempDir();
     const source = path.join(root, "source.sqlite");
     if (role === "global") {
@@ -1124,7 +1124,7 @@ it.each([
       await writeManifest(true);
     }
 
-    await rewriteVersion(currentVersion + 1);
+    await rewriteVersion(newerVersion);
     await expect(provider.verify(snapshot.ref)).rejects.toThrow(/newer/u);
     const refusedTarget = path.join(root, "refused.sqlite");
     await expect(provider.restoreFresh(snapshot.ref, refusedTarget)).rejects.toThrow(/newer/u);

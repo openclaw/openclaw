@@ -301,9 +301,9 @@ it.each([
   {
     name: "state from a newer build, so no agent was checked",
     state: olderState,
-    stateVersion: OPENCLAW_STATE_SCHEMA_VERSION + 1,
+    stateVersion: OPENCLAW_STATE_SCHEMA_VERSION + 2,
     agent: OPENCLAW_AGENT_SCHEMA_VERSION,
-    needs: `state schema ${OPENCLAW_STATE_SCHEMA_VERSION + 1}.`,
+    needs: `state schema ${OPENCLAW_STATE_SCHEMA_VERSION + 2}.`,
   },
   {
     name: "state readable, but its agent list is not",
