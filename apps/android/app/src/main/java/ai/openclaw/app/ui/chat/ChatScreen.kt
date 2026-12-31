@@ -720,7 +720,7 @@ internal fun ChatScreen(
     val merged =
       mergeChatDraft(draft = claimed, currentInput = inputDrafts[composerOwner], currentOwner = composerOwner) ?: return@LaunchedEffect
     inputDrafts[composerOwner] = merged
-    if (claimed.placement == ChatDraftPlacement.BeforeExisting) focusComposer(ComposerFocus.End)
+    if (claimed.placement != ChatDraftPlacement.Replace) focusComposer(ComposerFocus.End)
   }
 
   LaunchedEffect(composerOwner, pendingSendAdmissionIds) {
@@ -965,6 +965,7 @@ internal fun ChatScreen(
     },
     onStarterPrompt = { prompt -> if (viewModel.isCurrentChatComposerOwner(composerOwner)) inputDrafts[composerOwner] = prompt },
     onReplyMessage = { value -> viewModel.setChatReplyDraft(value, composerOwner) },
+    onQuoteText = { value -> viewModel.quoteInChatDraft(value, composerOwner) },
     sessionActionsEnabled =
       pendingRunCount == 0 &&
         !sessionBranchSwitching &&

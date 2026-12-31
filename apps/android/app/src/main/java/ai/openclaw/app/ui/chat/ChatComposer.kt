@@ -415,6 +415,7 @@ internal fun mergeChatDraft(
   return when (draft.placement) {
     ChatDraftPlacement.Replace -> text
     ChatDraftPlacement.BeforeExisting -> text + currentInput
+    ChatDraftPlacement.AfterExisting -> listOf(currentInput.trimEnd(), text).filter(String::isNotEmpty).joinToString("\n\n")
   }
 }
 
