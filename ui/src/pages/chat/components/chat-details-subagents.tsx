@@ -2,9 +2,11 @@ import { For, Show, createMemo } from "solid-js";
 import { ElapsedTime } from "../../../components/elapsed-time.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { useScrollState } from "../../../components/solid/scroll-state.ts";
+import { ShimmerLight } from "../../../components/solid/shimmer-light.tsx";
 import { registerChatDetailsEnglish } from "../../../i18n/locales/en-chat-details.ts";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import "./chat-details-subagents.css";
 import {
   detailsSubagentCollection,
   isDetailsSubagentWorking as isWorking,
@@ -12,7 +14,6 @@ import {
   type DetailsSubagent as Subagent,
   type DetailsSubagents,
 } from "../chat-details-snapshot.ts";
-import "./chat-details-subagents.css";
 import { SubagentAvatarBadge } from "./chat-subagent-badge.tsx";
 
 registerEnglishCatalog(registerChatSessionEnglish);
@@ -81,6 +82,7 @@ function SubagentRow(props: ChatDetailsSubagentsProps & { row: Subagent }) {
           ref={nameOverflow}
         >
           {props.row.label}
+          <ShimmerLight active={isWorking(props.row)} text={props.row.label} />
         </span>
         <span
           class={[
@@ -187,6 +189,10 @@ export function ChatDetailsSubagents(props: ChatDetailsSubagentsProps) {
                       <span class="chat-details-subagents__count-label">
                         {countLabel(entry().status)}
                       </span>
+                      <ShimmerLight active={entry().status === "running"}>
+                        <span data-text={`${entry().count} `} />
+                        <span data-text={countLabel(entry().status)} />
+                      </ShimmerLight>
                     </span>
                   )}
                 </For>

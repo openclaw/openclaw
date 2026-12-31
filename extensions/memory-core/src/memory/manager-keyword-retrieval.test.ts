@@ -442,6 +442,18 @@ describe("memory index", () => {
     expect(results[0]?.path).toContain("memory/body-match.md");
   });
 
+  it("finds a word that a chunk boundary splits inside one long line", async () => {
+    const manager = await keywordManager();
+    const sentence = "Silverbrook was chosen for the next workshop.";
+    await writeFiles({ "plan.md": `${"note ".repeat(319)}${sentence}\n` });
+    await manager.sync({ reason: "test" });
+
+    const results = await manager.search("Silverbrook", { minScore: 0 });
+
+    expect(results.map((entry) => entry.path)).toContain("memory/plan.md");
+    expect(results.some((entry) => entry.snippet.includes(sentence))).toBe(true);
+  });
+
   it("bounds the relaxed keyword candidate set", async () => {
     const manager = await keywordManager();
     const terms = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"];
@@ -600,6 +612,24 @@ describe("memory index", () => {
       originClass: "untrusted",
       sessionKind: "interactive",
     });
+  });
+
+  it("keeps a short body match ahead of an incidental path substring", async () => {
+    const manager = await keywordManager({ ftsTokenizer: "trigram", minScore: 0.35 });
+    await writeFiles({
+      "decisions.md": "AI budget approved for next quarter.",
+      "daily/note.md": "Lunch is soup.",
+    });
+    await manager.sync({ reason: "test" });
+
+    for (const [query, expected] of [
+      ["AI", "memory/decisions.md"],
+      ["da", "memory/daily/note.md"],
+      ["memory/daily/note.md", "memory/daily/note.md"],
+    ] as const) {
+      const results = await manager.search(query, { maxResults: 1 });
+      expect(results.map((entry) => entry.path)).toEqual([expected]);
+    }
   });
 
   it.each([

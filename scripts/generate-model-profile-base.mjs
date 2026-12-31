@@ -62,6 +62,21 @@ const profileSources = /** @type {const} */ ([
     { selector: { classId: "openclaw:openai" } },
   ],
   [
+    "OPENAI_GPT6_ASTRA",
+    "extensions/openai/model-profiles/gpt-6-astra.yml",
+    { selector: { classId: "openclaw:openai-gpt-6-astra" } },
+  ],
+  [
+    "OPENAI_GPT6_SOL",
+    "extensions/openai/model-profiles/gpt-6-sol.yml",
+    { selector: { classId: "openclaw:openai-gpt-6-sol" } },
+  ],
+  [
+    "OPENAI_GPT56_SOL",
+    "extensions/openai/model-profiles/gpt-5-6-sol.yml",
+    { selector: { classId: "openclaw:openai-gpt-5-6-sol" } },
+  ],
+  [
     "AZURE_SPEECH",
     "extensions/azure-speech/model-profiles/speech.yml",
     {
@@ -327,12 +342,22 @@ const profileSources = /** @type {const} */ ([
   [
     "ANTHROPIC_OPUS_SONNET_56",
     "extensions/anthropic/model-profiles/opus-sonnet-5-6.yml",
-    { selector: { classId: "openclaw:anthropic-opus-sonnet-5-6" } },
+    { selector: { classId: "openclaw:anthropic-opus-sonnet-5-6-default" } },
+  ],
+  [
+    "ANTHROPIC_OPUS_56",
+    "extensions/anthropic/model-profiles/opus-5-6.yml",
+    { selector: { classId: "openclaw:anthropic-opus-5-6" } },
   ],
   [
     "ANTHROPIC_OPUS_SONNET_5",
     "extensions/anthropic/model-profiles/opus-sonnet-5.yml",
-    { selector: { classId: "openclaw:anthropic-opus-sonnet-5" } },
+    { selector: { classId: "openclaw:anthropic-opus-sonnet-5-default" } },
+  ],
+  [
+    "ANTHROPIC_OPUS_5",
+    "extensions/anthropic/model-profiles/opus-5.yml",
+    { selector: { classId: "openclaw:anthropic-opus-5" } },
   ],
   [
     "ANTHROPIC_FABLE_5",
@@ -561,7 +586,18 @@ const profileSources = /** @type {const} */ ([
   [
     "MISTRAL_ZAI_GLM_53",
     "extensions/mistral/model-profiles/zai-glm-5-3.yml",
-    { provider: "mistral", model: ["zai-glm-5-3", "zai-glm-5-3-flash"], scope: "catalog" },
+    {
+      provider: "mistral",
+      model: [
+        "zai-glm-5-3",
+        "zai-glm-5",
+        "zai-glm-latest",
+        "glm-5-latest",
+        "glm-5-latest-short",
+        "zai-glm-5-3-flash",
+      ],
+      scope: "catalog",
+    },
   ],
   [
     "MISTRAL_API_REASONING",
@@ -1232,8 +1268,27 @@ function checkRetiredManifestDefaults(current) {
   }
 }
 
+const inheritedChatParents = new Map([
+  ["OPENAI_GPT6_ASTRA", "openclaw/openai"],
+  ["OPENAI_GPT6_SOL", "openclaw/openai"],
+  ["OPENAI_GPT56_SOL", "openclaw/openai-gpt-5"],
+  ["ANTHROPIC_OPUS_56", "openclaw/anthropic-opus-sonnet-5-6"],
+  ["ANTHROPIC_OPUS_5", "openclaw/anthropic-opus-sonnet-5"],
+]);
+
 /** @param {import("agentprofiles").AgentProfileV2Resource} profile @param {string} exportStem */
 function checkHostChatSource(profile, exportStem) {
+  const inheritedParent = inheritedChatParents.get(exportStem);
+  if (inheritedParent) {
+    if (
+      profile.extends !== inheritedParent ||
+      profile.requiredOwners?.length ||
+      !isDeepStrictEqual(profile.spec, {})
+    ) {
+      throw new Error(`Invalid inheritance-only chat profile: ${profile.metadata.name}`);
+    }
+    return;
+  }
   const behavior = profile.spec.common?.behavior;
   const defaults = behavior?.chat?.defaults;
   const prompt = behavior?.chat?.prompt;

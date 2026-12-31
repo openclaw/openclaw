@@ -177,6 +177,10 @@ export async function runPreparedEmbeddedLoop(
       sessionKey,
       params.pluginRuntimeRefreshUserPrompt ?? params.prompt,
       config?.agents?.defaults?.userTimezone,
+      undefined,
+      typeof params.toolBindings?.knowledge_scribe_started_at === "number"
+        ? params.toolBindings.knowledge_scribe_started_at
+        : undefined,
     );
     work.conversationScribe?.resumeAfterRefresh();
     terminalRetryState.completionCheck.conversationScribe = work.conversationScribe;
@@ -600,6 +604,9 @@ export async function runPreparedEmbeddedLoop(
           return providerReview.finish(supersededContinuation);
         }
         if (recovery.action === "retry") {
+          if (attempt.requestBoundaryCompacted && attempt.answerSegments?.length) {
+            refresh.retainAttempt(attempt);
+          }
           if (recovery.authRetryPending) {
             recordAuthRefresh(lastProfileId);
           }

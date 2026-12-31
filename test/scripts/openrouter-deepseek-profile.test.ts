@@ -467,11 +467,15 @@ it("restricts both automatic and explicit selection to OpenRouter V4 embedded ch
     expect(prepareCandidateModelProfile(input).modelProfile.resolved.profileId).toBe(
       "openclaw/base",
     );
-    expect(() =>
+    const configured = () =>
       prepareCandidateModelProfile({
         ...input,
         config: { agents: { defaults: { modelProfile: profileId } } },
-      }),
-    ).toThrow("Explicit profile does not apply");
+      });
+    if (input.runtime === "native") {
+      expect(configured().modelProfile.resolved.profileId).toBe("openclaw/base");
+    } else {
+      expect(configured).toThrow("Explicit profile does not apply");
+    }
   }
 });

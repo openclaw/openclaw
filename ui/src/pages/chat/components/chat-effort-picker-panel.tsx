@@ -109,6 +109,7 @@ type ChatEffortPickerPanelProps = Pick<
     sliderStops: ChatEffortPickerParams["thinking"]["options"];
     showReasoning: boolean;
     hasThinkingOverride: boolean;
+    adjusted: boolean;
     selectedThinkingValue: string;
     sliderIndex: number;
     sliderUnanchored: boolean;
@@ -314,7 +315,11 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
     input.value = String(index);
     animateChange(previewIndex ?? view().sliderIndex, index);
     resetSliderPreview(input);
-    if (props.thinkingDisabled || !stop || stop.value === view().selectedThinkingValue) {
+    if (
+      props.thinkingDisabled ||
+      !stop ||
+      (!view().adjusted && stop.value === view().selectedThinkingValue)
+    ) {
       return;
     }
     void props.onThinkingSelect(stop.value, props.sessionKey);
@@ -440,7 +445,7 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
                 }}
                 onClick={(event: MouseEvent) => {
                   if (
-                    view().sliderUnanchored &&
+                    (view().sliderUnanchored || view().adjusted) &&
                     !pointerCommitted &&
                     // SAFETY: This click handler belongs to the range input.
                     Number((event.currentTarget as HTMLInputElement).value) === view().sliderIndex
@@ -504,7 +509,7 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
               disabled={props.thinkingDisabled}
               onClick={(event: MouseEvent) => {
                 event.stopPropagation();
-                if (props.thinkingDisabled || view().onlyStopSelected) {
+                if (props.thinkingDisabled || (view().onlyStopSelected && !view().adjusted)) {
                   event.preventDefault();
                   return;
                 }

@@ -1,5 +1,6 @@
 import { Command } from "commander";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { registerNodesCli } from "./nodes-cli.js";
 import { callNodesGatewayCli } from "./nodes-cli/rpc.js";
@@ -166,6 +167,32 @@ describe("nodes-cli coverage", () => {
     expect(runtimeLogs.join("\n")).toContain("Removed paired node ios-node\\nnext");
     expect(runtimeLogs.join("\n")).not.toContain("\u001b[2J");
   });
+
+  it.each([
+    [
+      true,
+      "TIMEOUT",
+      "The device may still complete the command. Trying again could run it twice.",
+    ],
+    [false, "TIMEOUT", "nodes notify failed: TIMEOUT"],
+    [true, "UNAVAILABLE", "nodes notify failed: UNAVAILABLE"],
+  ] as const)(
+    "reports notification dispatch %s with %s",
+    async (nodeCommandDispatched, code, notice) => {
+      callGateway.mockResolvedValueOnce({ nodes: [{ nodeId: "mac-1" }] }).mockRejectedValueOnce(
+        new GatewayClientRequestError({
+          code: "UNAVAILABLE",
+          message: code,
+          details: { nodeCommandDispatched, nodeError: { code } },
+        }),
+      );
+
+      await expectFailure(["nodes", "notify", "--node", "mac-1", "--body", "Ready"]);
+
+      expect(runtimeErrors).toEqual([expect.stringContaining(notice)]);
+      expect(methods()).toEqual(["node.list", "node.invoke"]);
+    },
+  );
 
   it("escapes node mutation failure diagnostics", async () => {
     callGateway

@@ -410,6 +410,7 @@ const messageWithId = (page: HistoryPage, id: string) =>
   page.messages.find((message) => readChatHistoryMessageId(message) === id);
 
 type HistoryPage = {
+  stateRevision?: ChatHistoryParams["knownState"];
   messages: unknown[];
   hasMore?: boolean;
   nextOffset?: number;
@@ -607,6 +608,21 @@ it("makes room for a proven pre-tool prefix on a packed tail without losing back
           expect(page.inFlightRun).toEqual({ runId, text: "", events: [] });
         }
       }
+      context.chatRunState.clearRun(runId);
+      const wake = { phase: "start", continuation: { source: "exec" } };
+      context.chatRunState.recordProgressEvent(runId, {
+        runId,
+        seq: 1,
+        ts: timestamp + 3,
+        stream: "lifecycle",
+        data: wake,
+      });
+      const woken = await read({ maxBytes });
+      expect(pageBytes(woken) + bytes(woken.inFlightRun)).toBeLessThanOrEqual(maxBytes);
+      expect(woken.inFlightRun?.events).toMatchObject([{ data: wake }]);
+      expect(woken.messages.length).toBeGreaterThan(0);
+      expect(woken.messages).toEqual(all.messages.slice(-woken.messages.length));
+      expect(woken.hasMore).toBe(true);
     } finally {
       release();
       registration.cleanup();
@@ -1086,6 +1102,36 @@ it("deduplicates native history independently of log redaction", async () => {
     }
   });
 });
+
+it("sends only the Claude history rows a client does not hold", () =>
+  withCliHistory(async ({ scope, timestamp, native, write }) => {
+    const row = (id: string, second: number, content = id) =>
+      native(id, second % 2 ? "assistant" : "user", content, timestamp + second * 1000);
+    const read = await historyReader(scope.sessionKey);
+    const rows = [row("ask", 0), row("answer", 1, "Red"), row("next", 2)];
+    await write(rows);
+    const first = await read({ knownState: {} });
+    expect(ids(first)).toEqual(["ask", "answer", "next"]);
+    const messages = first.stateRevision?.messages;
+    expect(messages).toHaveLength(3);
+
+    const same = await read({ knownState: { messages } });
+    expect(same.messages).toEqual([0, 1, 2]);
+    expect(same.stateRevision?.messages).toEqual(messages);
+
+    await write([rows[0], row("answer", 1, "Tan"), rows[2], row("reply", 3)]);
+    const changed = await read({ knownState: { messages } });
+    expect(changed.messages).toEqual([
+      0,
+      expect.objectContaining({ content: "Tan" }),
+      2,
+      expect.objectContaining({ content: "reply" }),
+    ]);
+
+    const plain = await read({});
+    expect(plain.stateRevision).toBeUndefined();
+    expect(ids(plain)).toEqual(["ask", "answer", "next", "reply"]);
+  }));
 
 it("invalidates imports on replacement, append, and deletion", async () => {
   await withImportedHistory(

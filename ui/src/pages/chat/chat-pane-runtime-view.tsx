@@ -452,27 +452,88 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
         </Show>
       );
       function MountedPane() {
+        const messageRoute = createMemo(() =>
+          runtime.routeMessageId
+            ? projectOwner(
+                context.router,
+                (router) => router.getState().matches[0]?.location,
+                Object.is,
+              )
+            : undefined,
+        );
+        const selection = createMemo(() => {
+          const location = messageRoute()?.read();
+          if (!location) {
+            return undefined;
+          }
+          const search = new URLSearchParams(location.search);
+          const id = search.get("message");
+          if (!id || id !== runtime.routeMessageId) {
+            return undefined;
+          }
+          const fragment = new URLSearchParams(location.hash.slice(1));
+          return {
+            id,
+            location,
+            transcript: search.get("transcript"),
+            passage: fragment.has("hit") ? fragment.getAll("line").join(",") : undefined,
+          };
+        });
+        let opened: ReturnType<typeof selection>;
+        let revealedRetry: typeof runtime.history.olderError;
         createEffect(
-          () => ({
-            frame: frame(),
-            presented: runtime.presented,
-            messageId:
+          () => {
+            const layout = frame();
+            const presented = runtime.presented;
+            const selected =
               runtime.routeMessageId &&
-              runtime.presented &&
-              (transcriptPosition.read() ||
-                !state?.chatMessages.length ||
-                runtime.replyNavigationId === runtime.routeMessageId) &&
+              presented &&
               state &&
               getChatHistoryLoadState(state).phase === "committed"
-                ? runtime.routeMessageId
-                : undefined,
-          }),
+                ? selection()
+                : undefined;
+            const followingPassage = selected && runtime.replyNavigationId === selected.id;
+            return {
+              frame: layout,
+              presented,
+              selected,
+              followingPassage,
+              ready:
+                selected &&
+                (transcriptPosition.read() || !state?.chatMessages.length || followingPassage),
+            };
+          },
           (next, previous) => {
             if (next.frame !== previous?.frame) {
               commitRender();
             }
-            if (next.messageId && next.messageId !== previous?.messageId) {
-              void runtime.openReplyMessage(next.messageId, new URL(window.location.href));
+            const target = next.selected;
+            if (!target) {
+              opened = undefined;
+            } else if (
+              next.ready &&
+              target.location.pathname === window.location.pathname &&
+              target.location.search === window.location.search
+            ) {
+              const previousTarget = opened;
+              const sameMessage =
+                target.id === previousTarget?.id && target.transcript === previousTarget.transcript;
+              const failure =
+                target.transcript === state?.currentSessionId ? runtime.history.olderError : null;
+              if (sameMessage && failure?.retryMessage) {
+                if (!next.followingPassage && revealedRetry !== failure) {
+                  revealedRetry = failure;
+                  runtime.revealHistoryRetry();
+                }
+              } else if (
+                !sameMessage ||
+                (!next.followingPassage &&
+                  (target.location.pathname !== previousTarget.location.pathname ||
+                    target.passage !== previousTarget.passage))
+              ) {
+                void runtime.openReplyMessage(target.id, new URL(window.location.href));
+              }
+              opened = target;
             }
             if (next.presented) {
               minutePoll.start();

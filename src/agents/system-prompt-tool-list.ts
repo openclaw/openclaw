@@ -58,7 +58,7 @@ export function buildSystemPromptToolLines(params: SystemPromptToolListParams): 
     sessions_spawn: acpSpawnRuntimeEnabled
       ? `Spawn subagent/ACP (ACP ids from acp.allowedAgents${availableTools.has("agents_list") ? ", not agents_list" : ""})`
       : "Spawn subagent",
-    sessions_yield: "End turn; await subagent events",
+    sessions_yield: "End turn; await child/exec wake",
     subagents: "Subagent status/cancel",
     session_status: "Session/model/usage/time/status; model override",
     skill_workshop: "Author reusable skills",
@@ -77,7 +77,7 @@ export function buildSystemPromptToolLines(params: SystemPromptToolListParams): 
   const extraTools = [...visibleTools.keys()].filter((tool) => !toolOrder.includes(tool));
   const enabledTools = toolOrder.filter((tool) => visibleTools.has(tool));
   return [...enabledTools, ...extraTools.toSorted()].map((tool) => {
-    const summary = summaries[tool];
+    const summary = Object.hasOwn(summaries, tool) ? summaries[tool] : undefined;
     const name = visibleTools.get(tool) ?? tool;
     return summary ? `- ${name}: ${summary}` : `- ${name}`;
   });
