@@ -367,7 +367,16 @@ function* openOpenClawAgentDatabaseSteps(
           reclaimFreePages: createSqliteWalReclamationResult,
           close: () => true,
         };
-        setOpenClawAgentDatabaseValidation({ db: selected, path: pathname, agentId });
+        const postgresDatabase = { db: selected, path: pathname, agentId };
+        if (
+          !preparedLease?.validation ||
+          preparedLease.integrityRevoked ||
+          getOpenClawAgentDatabaseValidation(postgresDatabase)?.receiptId !==
+            preparedLease.validation.receiptId ||
+          !adoptOpenClawAgentDatabaseSchema(postgresDatabase)
+        ) {
+          setOpenClawAgentDatabaseValidation(postgresDatabase);
+        }
         isValidatedReopen = true;
         reusedSchema = true;
       } else {
