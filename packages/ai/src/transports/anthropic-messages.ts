@@ -73,6 +73,7 @@ import {
   pendingSearchUses,
   restorePausedSearchReplay,
   restoreSearchReplay,
+  searchReplayStart,
 } from "./anthropic-search-replay.js";
 import { resolveAnthropicMessagesMaxTokens } from "./anthropic-transport-options.js";
 import { resolveProviderEndpoint } from "./host-policy.js";
@@ -219,6 +220,7 @@ export async function buildAnthropicRequest(
   isOAuthToken: boolean,
   serverSideFallback: boolean,
   claudeCodeVersion?: string,
+  discardSearchReplay = false,
 ) {
   const managed = profile === "transport";
   const maxTokens = managed
@@ -286,9 +288,12 @@ export async function buildAnthropicRequest(
   const inHistorySystemUpdates =
     !isOAuthToken && isDirectAnthropicModel(model) && supportsClaudeInHistorySystemMessages(model);
   const imageBudget = createAnthropicInlineImageBudget();
+  const searchStart = discardSearchReplay
+    ? transformed.length
+    : searchReplayStart(transformed, model, options);
   const pausedSearches = new Map<number, NonNullable<ReturnType<typeof restoreSearchReplay>>>();
   if (supportsTools && !replayThinkingEnabled) {
-    for (let i = transformed.length - 1; i >= 0; i--) {
+    for (let i = transformed.length - 1; i >= Math.max(0, searchStart); i--) {
       const paused = restorePausedSearchReplay(transformed[i], model, options);
       if (!paused) {
         break;
@@ -363,7 +368,10 @@ export async function buildAnthropicRequest(
       const blocks: AnthropicReplayBlock[] = [];
       const reasoningContent: string[] = [];
       let omittedThinking = false;
-      const search = pausedSearches.get(i) ?? restoreSearchReplay(msg, model, options);
+      const search =
+        i < searchStart
+          ? undefined
+          : (pausedSearches.get(i) ?? restoreSearchReplay(msg, model, options));
       for (const [index, block] of msg.content.entries()) {
         const before = search?.before.get(index);
         if (before) {
@@ -597,6 +605,7 @@ export async function buildAnthropicRequest(
             model.wireModelId,
             options?.sessionId,
             options?.authProfileId,
+            i < searchStart,
           ])
         : baseKey;
     let projections = reusable ? anthropicMessageProjections.get(msg) : undefined;

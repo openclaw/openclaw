@@ -28,6 +28,7 @@ type SearchBlock = ServerToolUseBlockParam | WebSearchToolResultBlockParam;
 type CitedText = TextBlockParam & { citations: CitationWebSearchResultLocationParam[] };
 type Entry = { index: number; block: SearchBlock | CitedText };
 const replayType = "anthropic-web-search";
+const resetId = "discard-prior-search";
 const errors = new Set<string>([
   "invalid_tool_input",
   "unavailable",
@@ -219,11 +220,13 @@ export function saveSearchReplay(
   entries: Entry[],
   model: Model,
   options?: ReplayOptions,
+  reset = false,
 ) {
-  if (entries.length || output.endTurn === false) {
+  if (reset || entries.length || output.endTurn === false) {
     output.providerReplay = {
       v: 1,
       type: replayType,
+      ...(reset ? { id: resetId } : {}),
       ...scope(model, options),
       data: JSON.stringify(entries),
     };
@@ -260,6 +263,7 @@ export function sanitizeAnthropicSearchReplay(
   return {
     v: 1,
     type: replayType,
+    ...(value.id === resetId ? { id: resetId } : {}),
     data: JSON.stringify(entries),
     provider: value.provider,
     api: ANTHROPIC_MESSAGES_API,
@@ -324,6 +328,19 @@ export function restoreSearchReplay(
     }
   }
   return { before, text };
+}
+
+export function searchReplayStart(
+  messages: Context["messages"],
+  model: Model,
+  options?: ReplayOptions,
+) {
+  return messages.findLastIndex(
+    (msg) =>
+      msg.role === "assistant" &&
+      msg.providerReplay?.id === resetId &&
+      restoreSearchReplay(msg, model, options) !== undefined,
+  );
 }
 
 export function restorePausedSearchReplay(
