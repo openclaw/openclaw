@@ -1716,6 +1716,7 @@ public struct OpenClawChatEventPayload: Codable, Sendable {
     public let agentId: String?
     public let state: String?
     public let message: AnyCodable?
+    public var replace: Bool?
     public let errorMessage: String?
     /// With `state == "status"`: what the run is doing before it produces anything.
     public var phase: String?
