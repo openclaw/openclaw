@@ -940,6 +940,7 @@ class ChatController internal constructor(
 
   // Advances when the visible session changes. Sends use it to detect A -> B -> A switches
   // across durable outbox suspension points; same-owner history reloads keep their projection.
+  private var newChatFocusGeneration: Long? = null
   private val chatSelectionGeneration = MutableStateFlow(0L)
   internal val selectionGeneration: StateFlow<Long> = chatSelectionGeneration.asStateFlow()
 
@@ -2625,6 +2626,13 @@ class ChatController internal constructor(
     }.getOrElse { cachedSessions.takeIf { requestCacheScope == currentCacheScope() } }
   }
 
+  internal fun takeNewChatFocus(generation: Long): Boolean =
+    synchronized(gatewayScopeApplyLock) {
+      if (generation != chatSelectionGeneration.value || generation != newChatFocusGeneration) return@synchronized false
+      newChatFocusGeneration = null
+      true
+    }
+
   /** Starts a fresh chat for the active gateway session key. */
   fun startNewChat(worktree: Boolean = false) {
     scope.launch { startNewChatAwait(worktree = worktree) }
@@ -2703,7 +2711,9 @@ class ChatController internal constructor(
             createdKey,
             ownerAgentId = ownerAgentId,
             rememberSelection = true,
-          )
+          ).also {
+            if (createdKey != parentKey) newChatFocusGeneration = chatSelectionGeneration.value
+          }
         } ?: return false
       bootstrap(sessionKey = createdKey, generation = generation).await()
       true

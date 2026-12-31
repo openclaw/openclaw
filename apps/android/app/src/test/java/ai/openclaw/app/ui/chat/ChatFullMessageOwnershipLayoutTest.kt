@@ -42,6 +42,7 @@ import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasAnyAncestor
@@ -1516,7 +1517,7 @@ class ChatFullMessageOwnershipLayoutTest {
       composeRule.waitUntil(FULL_MESSAGE_READY_TIMEOUT_MS) {
         composeRule.onAllNodes(hasSetTextAction() and hasText(expectedReply)).fetchSemanticsNodes().isNotEmpty()
       }
-      composeRule.onNode(hasSetTextAction() and hasText(expectedReply)).assertExists()
+      composeRule.onNode(hasSetTextAction() and hasText(expectedReply)).assertIsFocused()
     }
 
     assertMediaOrder()

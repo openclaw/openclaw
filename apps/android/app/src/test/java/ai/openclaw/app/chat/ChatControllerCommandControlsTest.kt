@@ -207,6 +207,8 @@ class ChatControllerCommandControlsTest {
       assertFalse(create.second.orEmpty().contains("\"label\""))
       assertEquals("agent:main:dashboard:fresh", controller.sessionKey.value)
       assertEquals("fresh-session", controller.sessionId.value)
+      assertTrue(controller.takeNewChatFocus(controller.selectionGeneration.value))
+      assertFalse(controller.takeNewChatFocus(controller.selectionGeneration.value))
       assertTrue(requests.any { it.first == "chat.history" })
       assertTrue(requests.any { it.first == "sessions.list" })
     }

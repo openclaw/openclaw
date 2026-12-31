@@ -2116,6 +2116,11 @@ class MainViewModel internal constructor(
 
   fun abortChat(): Unit = ensureRuntime().chat.abort()
 
+  internal fun takeNewChatFocus(
+    owner: ChatComposerOwner,
+    generation: Long,
+  ): Boolean = isCurrentChatSelection(owner, generation) && runtimeRef.value?.chat?.takeNewChatFocus(generation) == true
+
   fun startNewChat(worktree: Boolean = false): Unit = ensureRuntime().startNewChat(worktree = worktree)
 
   fun refreshChatCommands(): Unit = ensureRuntime().chat.refreshCommands()
