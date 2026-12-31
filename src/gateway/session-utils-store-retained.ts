@@ -129,6 +129,14 @@ export async function withQualifiedGatewaySessionStoreTarget<T>(params: {
   let changed = false;
   const stop = sessionChanges.subscribeFacts((change) => {
     if (
+      "sessionKey" in change &&
+      change.scope === "transcript" &&
+      change.facts?.kind === "unchanged" &&
+      !change.factsInvalidated
+    ) {
+      return;
+    }
+    if (
       sessionChangeAffectsStoredRow(change, {
         ...publication,
         agentId: params.target.agentId,

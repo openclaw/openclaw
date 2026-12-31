@@ -52,10 +52,11 @@ class SessionsScreenGroupingTest {
         helpers[0],
         helpers[1].copy(archived = true),
         helpers[2].copy(snoozedUntil = nowMs + 1_000),
+        session("agent:main:main").copy(isMain = true, createdActorType = "system", createdVia = "cron"),
         session("agent:main:cron:daily"),
         session("system").copy(createdActorType = "system"),
       )
-    assertEquals(listOf(current, helperKeys.first()), keys(SessionFilter.Recent, rows = searchRows, query = "recall"))
+    assertEquals(listOf(current, helperKeys.first(), "agent:main:main"), keys(SessionFilter.Recent, rows = searchRows, query = "recall"))
     assertEquals(ordinaryKeys.sorted(), sidebarRecentSessions(entries, current, nowMs).map { it.key })
     for (helper in helpers) {
       assertEquals(helper.key, ordinaryKeys + helper.key, keys(SessionFilter.Recent, helper.key))

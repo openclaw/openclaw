@@ -72,6 +72,7 @@ export function createAgentPatchedSessionModelFallback(params: {
     ...(entry.contextWindow ? { prevContextWindow: entry.contextWindow } : {}),
     ...(entry.thinkingLevel ? { prevThinkingLevel: entry.thinkingLevel } : {}),
     prevFastMode: entry.fastMode ?? null,
+    lastValidatedPatchTs: params.ts - 1,
     ts: params.ts,
     source: "agent-patch",
   };

@@ -29,6 +29,7 @@ import type {
 import { resolveModelAsync } from "../model.js";
 import type { PreparedNativeSessionRuntime } from "./model-setup.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
+import type { ProviderRetryState } from "./retry-budget.js";
 
 type ModelResolution = Awaited<ReturnType<typeof resolveModelAsync>>;
 type RuntimeModel = NonNullable<ModelResolution["model"]>;
@@ -149,6 +150,7 @@ export function prepareSharedNativeLoginAuth(params: {
 
 export async function prepareEmbeddedRunAuthPlan(params: {
   assertCurrent: () => void;
+  rateLimitRotation?: ProviderRetryState["rateLimitRotation"];
   runParams: RunEmbeddedAgentParams;
   provider: string;
   modelId: string;
@@ -191,6 +193,24 @@ export async function prepareEmbeddedRunAuthPlan(params: {
     inheritedAuthDir: params.preparedModelRuntime?.inheritedAuthDir,
     pluginHarnessOwnsTransport: params.getAgentHarness().id !== "openclaw",
   });
+  let savedSubscription = runParams.savedSubscription;
+  if (
+    savedSubscription &&
+    !lockedProfileId &&
+    attemptAuthProfileStore.profiles[savedSubscription.profileId]?.type === "token"
+  ) {
+    const { canUseSavedSubscription } = await import("../../auth-profiles/oauth.js");
+    const usable = await canUseSavedSubscription({
+      cfg: runParams.config,
+      agentDir: params.agentDir,
+      store: attemptAuthProfileStore,
+      profileId: savedSubscription.profileId,
+      signal: runParams.abortSignal,
+    });
+    if (!usable) {
+      savedSubscription = undefined;
+    }
+  }
   const createAuthPreparation = (): PreparedAgentRuntimeAuth => {
     const harness = params.getAgentHarness();
     const shared =
@@ -235,6 +255,7 @@ export async function prepareEmbeddedRunAuthPlan(params: {
       metadataSnapshot: params.preparedModelRuntime?.metadataSnapshot,
       authProfileStore: attemptAuthProfileStore,
       sessionAuthProfileId: preferredProfileId,
+      savedSubscription,
       sessionAuthProfileSource: runParams.authProfileIdSource,
       allowAuthProfileFallback: runParams.allowAuthProfileFallback,
       harnessId: harness.id,
@@ -242,6 +263,7 @@ export async function prepareEmbeddedRunAuthPlan(params: {
       harnessAuthBootstrap: harness.authBootstrap,
       allowHarnessAuthProfileForwarding: true,
       allowTransientCooldownProbe: runParams.allowTransientCooldownProbe === true,
+      rateLimitRotation: params.rateLimitRotation,
       resolveProviderPreferredProfileId: (context) =>
         resolveProviderAuthProfileId({
           provider: params.provider,
@@ -339,6 +361,8 @@ export async function prepareEmbeddedRunAuthPlan(params: {
     materializeAuthPlan,
     materializeAuthPlanUncached,
     preparedAuthAttempts: resolvedAuthPreparation.attempts,
+    resumedRotation: resolvedAuthPreparation.resumedRotation !== undefined,
+    priorProfileAttempted: resolvedAuthPreparation.resumedRotation?.priorProfileAttempted === true,
     activePreparedAuthPlan: resolvedAuthPreparation.plan,
   };
 }

@@ -14,7 +14,7 @@ export function installWarmReloadTranscriptProbe(mode: "reader" | "end" = "end")
     const thread = document.querySelector<HTMLElement>(
       ".chat-pane-cache__pane--active .chat-thread",
     );
-    const inner = thread?.querySelector<HTMLElement>(".chat-thread-inner--virtual");
+    const inner = thread?.querySelector<HTMLElement>(".chat-thread-inner");
     if (thread && inner?.checkVisibility({ checkOpacity: true, visibilityProperty: true })) {
       if (!readerReady) {
         if (!readerFrame) {

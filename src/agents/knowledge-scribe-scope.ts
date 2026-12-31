@@ -19,7 +19,7 @@ export const learningProgress = new AsyncContext<LearningProgress>(
 
 export const conversationReadActivity = new WeakMap<
   object,
-  { scan: object; activity: number | null }
+  { scan: object; activity: number | null; bounded?: boolean }
 >();
 
 export function transferConversationReadActivity(source: unknown, target: unknown) {
@@ -115,13 +115,20 @@ export function isKnowledgeScribeScope(
   return value === "conversations" || value === "memory" || isMemoryScribeSelection(value);
 }
 
+export const scheduledScribe = new AsyncContext<boolean>(Symbol.for("openclaw.scheduledScribe"));
+
 export function scheduledKnowledgeScribeBindings(
-  job?: Pick<CronStoredJob, "declarationKey" | "payload">,
+  job?: Pick<CronStoredJob, "declarationKey" | "payload"> & { createdAtMs?: number },
 ) {
   return job?.declarationKey === KNOWLEDGE_CONVERSATION_SCRIBE && job.payload.kind === "agentTurn"
     ? {
         knowledge_scribe: "conversations" as const,
         ...(keepsLearning(job) ? { knowledge_adaptive_read: true } : {}),
+        ...(typeof job.createdAtMs === "number" &&
+        Number.isFinite(job.createdAtMs) &&
+        job.payload.message.includes("from today on (new conversations only)")
+          ? { knowledge_scribe_started_at: job.createdAtMs }
+          : {}),
       }
     : undefined;
 }

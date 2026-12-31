@@ -204,6 +204,12 @@ describe("CI changed Node test plan", () => {
       "test/scripts/check-deadcode-exports.test.ts",
     ],
     ["scripts/e2e/lib/new-helper.sh", "test/scripts/build-and-run-mac.test.ts"],
+    ...[
+      ".github/actions/prepare-posix-git-owner/action.yml",
+      ".github/actions/prepare-posix-git-owner/owner.mts",
+      ".github/actions/prepare-posix-git-owner/stage.sh",
+      "test/scripts/fixtures/posix-git-owner.sh",
+    ].map((input) => [input, "test/scripts/bounded-git-bootstrap.test.ts"]),
   ])("selects the tooling reader when %s changes", (input, reader) => {
     const cwd = createSourceFixture("changed-tooling-reader-", { [input]: "", [reader]: "" });
     expect(resolveChangedNodeTestTargets([input], { cwd, selectionMode: "aggressive" })).toEqual([
@@ -360,7 +366,6 @@ describe("CI changed Node test plan", () => {
         "src/auto-reply/reply/commands-fork.authorization.test.ts",
         "src/auto-reply/reply/commands-plugin.channel-native.test.ts",
         "src/auto-reply/reply/commands-plugin.native-subagents.test.ts",
-        "src/gateway/cron-stream-source-authority.test.ts",
         "src/gateway/operator-run-recovery.channel.test.ts",
         "src/gateway/operator-run-recovery.start-grant.test.ts",
         "src/gateway/operator-run-recovery.test.ts",

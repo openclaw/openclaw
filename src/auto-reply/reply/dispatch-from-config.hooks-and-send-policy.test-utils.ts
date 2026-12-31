@@ -435,8 +435,9 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   it("still calls the replyResolver when sendPolicy is deny", async () => {
     sessionStoreMocks.currentEntry = sendPolicySessionEntry("deny");
     const dispatcher = createDispatcher();
-    const replyResolver = vi.fn(async (_ctx: MsgContext, opts?: GetReplyOptions) => {
+    const replyResolver = vi.fn(async (_ctx: MsgContext, opts?: InternalGetReplyOptions) => {
       expect(opts?.suppressTyping).toBe(true);
+      expect(opts?.questionPromptsHidden).toBe(true);
       return { text: "agent reply" } satisfies ReplyPayload;
     });
     const ctx = buildTestCtx({ SessionKey: "test:session" });

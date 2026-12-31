@@ -6,6 +6,7 @@ import {
   readLiveModelCatalogPositiveSafeIntegerField,
   readLiveModelCatalogStringField,
 } from "./provider-catalog-live-normalize.internal.js";
+import { buildCatalogModel } from "./provider-catalog.test-support.js";
 
 describe("live model catalog primitive fields", () => {
   it("stops reading aliases after the first admitted value, including false", () => {
@@ -49,15 +50,10 @@ describe("live model catalog primitive fields", () => {
       api: "openai-completions" as const,
       baseUrl: "https://api.example.com/v1",
       models: [
-        {
-          id: "seeded-voice",
+        buildCatalogModel("seeded-voice", {
           name: "Seeded Voice",
-          reasoning: false,
-          input: ["text", "image"] as Array<"text" | "image" | "audio">,
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-          contextWindow: 128_000,
-          maxTokens: 8192,
-        },
+          input: ["text", "image"],
+        }),
       ],
     };
     const models = buildOpenAICompatibleLiveModels(
@@ -115,25 +111,15 @@ describe("live model catalog primitive fields", () => {
         api: "openai-completions",
         baseUrl: "https://api.example.com/v1",
         models: [
-          {
-            id: "seeded-audio",
+          buildCatalogModel("seeded-audio", {
             name: "Seeded Audio",
-            reasoning: false,
             input: ["text", "image", "audio"],
-            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-            contextWindow: 128_000,
-            maxTokens: 8192,
-          },
-          {
-            id: "vendor/claude-v1",
+          }),
+          buildCatalogModel("vendor/claude-v1", {
             name: "Vendor Claude",
             api: "anthropic-messages",
-            reasoning: false,
             input: ["text", "image"],
-            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-            contextWindow: 128_000,
-            maxTokens: 8192,
-          },
+          }),
         ],
       },
     );
@@ -157,26 +143,16 @@ describe("live model catalog primitive fields", () => {
         api: "openai-completions",
         baseUrl: "https://api.example.com/v1",
         models: [
-          {
-            id: "vendor/voice-v1",
+          buildCatalogModel("vendor/voice-v1", {
             name: "Vendor Voice Responses",
             api: "openai-responses",
-            reasoning: false,
             input: ["text", "audio"],
-            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-            contextWindow: 128_000,
-            maxTokens: 8192,
-          },
-          {
-            id: "vendor/match-v1",
+          }),
+          buildCatalogModel("vendor/match-v1", {
             name: "Vendor Match Completions",
             api: "openai-completions",
-            reasoning: false,
             input: ["text", "audio"],
-            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-            contextWindow: 128_000,
-            maxTokens: 8192,
-          },
+          }),
         ],
       },
     );
@@ -196,16 +172,11 @@ describe("live model catalog primitive fields", () => {
           api: "openai-completions",
           baseUrl: "https://api.example.com/v1",
           models: [
-            {
-              id: "re-enabled-audio",
+            buildCatalogModel("re-enabled-audio", {
               name: "Re-enabled Audio",
-              reasoning: false,
               input: ["text"],
               inference: { chat: true, audioInput: false },
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-              contextWindow: 128_000,
-              maxTokens: 8192,
-            },
+            }),
           ],
         },
         undefined,
@@ -221,16 +192,11 @@ describe("live model catalog primitive fields", () => {
           api: "openai-completions",
           baseUrl: "https://api.example.com/v1",
           models: [
-            {
-              id: "re-enabled-unlikely",
+            buildCatalogModel("re-enabled-unlikely", {
               name: "Re-enabled Unlikely",
-              reasoning: false,
               input: ["text"],
               inference: { chat: true, chatEvidence: "unlikely", audioInput: false },
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-              contextWindow: 128_000,
-              maxTokens: 8192,
-            },
+            }),
           ],
         },
         undefined,
@@ -246,17 +212,12 @@ describe("live model catalog primitive fields", () => {
           api: "openai-completions",
           baseUrl: "https://a.example/v1",
           models: [
-            {
-              id: "other-route-denied",
+            buildCatalogModel("other-route-denied", {
               name: "Other Route Denied",
               baseUrl: "https://b.example/v1",
-              reasoning: false,
               input: ["text"],
               inference: { chat: true, audioInput: false },
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-              contextWindow: 128_000,
-              maxTokens: 8192,
-            },
+            }),
           ],
         },
         undefined,
@@ -273,15 +234,10 @@ describe("live model catalog primitive fields", () => {
         api: "openai-completions",
         baseUrl: "https://api.example.com/v1",
         models: [
-          {
-            id: "seeded-text-image",
+          buildCatalogModel("seeded-text-image", {
             name: "Seeded Text Image",
-            reasoning: false,
             input: ["text", "image"],
-            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-            contextWindow: 128_000,
-            maxTokens: 8192,
-          },
+          }),
         ],
       },
     );
@@ -294,16 +250,11 @@ describe("live model catalog primitive fields", () => {
         api: "openai-completions",
         baseUrl: "https://a.example/v1",
         models: [
-          {
-            id: "bifrost/audio-model",
+          buildCatalogModel("bifrost/audio-model", {
             name: "Bifrost Audio",
             baseUrl: "https://b.example/v1",
-            reasoning: false,
             input: ["text", "audio"],
-            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-            contextWindow: 128_000,
-            maxTokens: 8192,
-          },
+          }),
         ],
       },
     );
@@ -316,16 +267,11 @@ describe("live model catalog primitive fields", () => {
         api: "openai-completions",
         baseUrl: "https://a.example/v1",
         models: [
-          {
-            id: "account/audio-model",
+          buildCatalogModel("account/audio-model", {
             name: "Account Audio",
             baseUrl: "https://b.example/v1",
-            reasoning: false,
             input: ["text", "audio"],
-            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-            contextWindow: 128_000,
-            maxTokens: 8192,
-          },
+          }),
         ],
       },
       undefined,
@@ -341,16 +287,11 @@ describe("live model catalog primitive fields", () => {
         api: "openai-completions",
         baseUrl: "https://a.example/v1",
         models: [
-          {
-            id: "account/text-model",
+          buildCatalogModel("account/text-model", {
             name: "Account Text",
             baseUrl: "https://b.example/v1",
-            reasoning: false,
             input: ["text"],
-            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-            contextWindow: 128_000,
-            maxTokens: 8192,
-          },
+          }),
         ],
       },
       undefined,
@@ -365,17 +306,12 @@ describe("live model catalog primitive fields", () => {
         api: "azure-openai-responses",
         baseUrl: "https://a.openai.azure.com/openai/v1",
         models: [
-          {
-            id: "azure-audio-model",
+          buildCatalogModel("azure-audio-model", {
             name: "Azure Audio",
             api: "azure-openai-responses",
             baseUrl: "https://b.openai.azure.com/openai/v1",
-            reasoning: false,
             input: ["text", "audio"],
-            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-            contextWindow: 128_000,
-            maxTokens: 8192,
-          },
+          }),
         ],
       },
     );
