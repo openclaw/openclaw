@@ -1,6 +1,6 @@
 import { cleanup, render } from "@solidjs/testing-library";
 import { flush } from "solid-js";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { userEvent } from "vitest/browser";
 import { phase } from "../../test-helpers/solid-menu.tsx";
 import { PhoneSheet } from "./phone-sheet.tsx";
@@ -67,6 +67,22 @@ describe("PhoneSheet", () => {
     await userEvent.click(trigger);
     await phase(surface, "open");
     await userEvent.click(part("close"));
+    await phase(surface, "hidden");
+    expect(handle.overlay.open).toBe(false);
+  });
+
+  it("closes when the browser never reports the end of the slide", async () => {
+    const { view, handle, surface, part } = mountSheet();
+    await userEvent.click(view.getByRole("button", { name: "Filters" }));
+    await phase(surface, "open");
+    const panel = part("panel");
+    const animate = panel.animate.bind(panel);
+    vi.spyOn(panel, "animate").mockImplementation((...args) => {
+      const animation = animate(...args);
+      Object.defineProperty(animation, "finished", { value: new Promise(() => {}) });
+      return animation;
+    });
+    expect(handle.hide()).toBe(true);
     await phase(surface, "hidden");
     expect(handle.overlay.open).toBe(false);
   });
