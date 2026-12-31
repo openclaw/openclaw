@@ -9,6 +9,19 @@ function sameCreatorModel(a: UsageCreatorModel | undefined, b: CreatorModel | un
   return a?.provider === b?.provider && a?.model === b?.model;
 }
 
+function sameCreatorPopulation(previous: SessionsUsageResult, next: SessionsUsageResult) {
+  const before = previous.aggregates.byCreator ?? [];
+  const after = next.aggregates.byCreator ?? [];
+  if (before.length !== after.length || previous.overview?.total !== next.overview?.total) {
+    return false;
+  }
+  const groups = new Map(before.map((group) => [group.key, group]));
+  return after.every(({ key, sessionCount, totals }) => {
+    const group = groups.get(key);
+    return group?.sessionCount === sessionCount && group.totals.totalTokens === totals.totalTokens;
+  });
+}
+
 export function createCreatorModelScope(
   notify: () => void,
   client: () => GatewayBrowserClient | null,
@@ -96,7 +109,11 @@ export function createCreatorModelScope(
         cancel();
       }
     },
-    resume() {
+    resume(previous?: SessionsUsageResult | null, next?: SessionsUsageResult) {
+      if (model && previous && next && !sameCreatorPopulation(previous, next)) {
+        cancel();
+        report = undefined;
+      }
       if (!requested) {
         load();
       }

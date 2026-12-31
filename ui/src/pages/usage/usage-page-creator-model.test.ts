@@ -170,6 +170,41 @@ it("reuses pending and completed comparisons across roster changes but refreshes
   }
 });
 
+it.each([false, true])(
+  "retires a comparison when a roster read loses a session (pending: %s)",
+  async (pending) => {
+    const all = creatorSessions(59);
+    const original = Promise.withResolvers<ReturnType<typeof report>>();
+    const replacement = Promise.withResolvers<ReturnType<typeof report>>();
+    let visible = all;
+    const pair = { model: "shared", provider: "first" };
+    const { page } = await loadUsagePage(async (method: string, params?: Params) => {
+      if (method !== "sessions.usage") {
+        return { providers: [] };
+      }
+      if (params?.creatorModel) {
+        return visible === all ? original.promise : replacement.promise;
+      }
+      return report(params, visible);
+    });
+    await pick(page.element, "shared, first");
+    if (!pending) {
+      original.resolve(report({ creatorModel: pair }, all));
+      await waitForSolid(() => expect(cells(page.element)).toContain("224"));
+    }
+    visible = all.slice(0, -1);
+    page.read().callbacks.display.onPageChange(50);
+    await settleUsagePage(page);
+    expect(page.read().data.sessions).toHaveLength(8);
+    expect(cells(page.element)).toEqual([]);
+    replacement.resolve(report({ creatorModel: pair }, visible));
+    await waitForSolid(() => expect(cells(page.element)).toContain("165"));
+    original.resolve(report({ creatorModel: pair }, all));
+    await page.updateComplete;
+    expect(cells(page.element)).not.toContain("224");
+  },
+);
+
 it.each([
   [false, 0],
   [true, 0],

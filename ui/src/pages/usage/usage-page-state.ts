@@ -172,13 +172,17 @@ export function createUsagePage(context: ApplicationContext) {
       const current = isCurrentQuery(value.query);
       if (current && snapshot.ok) {
         const result = snapshot.value;
-        const refreshSummary = usageSnapshot?.result?.updatedAt !== result.updatedAt;
+        const previous = usageSnapshot;
+        const refreshSummary = previous?.result?.updatedAt !== result.updatedAt;
         usageSnapshot = {
           query: value.query,
           result,
         };
         usageError = null;
-        creatorModels.resume();
+        creatorModels.resume(
+          previous?.query.query === value.query.query ? previous?.result : null,
+          result,
+        );
         const sessionKey =
           usageSelectedSessions.length === 1 ? usageSelectedSessions[0] : undefined;
         if (sessionKey) {
