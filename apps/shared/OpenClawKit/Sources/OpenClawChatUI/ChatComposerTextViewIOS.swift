@@ -38,6 +38,7 @@ struct ChatComposerTextViewIOS: UIViewRepresentable {
     func makeUIView(context: Context) -> ChatComposerUITextView {
         let textView = ChatComposerTextViewIOSFactory.makeConfiguredTextView()
         textView.delegate = context.coordinator
+        context.coordinator.typography = OpenClawAppearanceStore.shared.typography
         textView.applyDraftText(
             self.text,
             picks: self.mentionPicks,
@@ -49,7 +50,15 @@ struct ChatComposerTextViewIOS: UIViewRepresentable {
 
     func updateUIView(_ textView: ChatComposerUITextView, context: Context) {
         let previous = context.coordinator.parent
-        let restyle = !self.mentionPicks.isEmpty && (previous.colorScheme != self.colorScheme ||
+        // A Control UI typeface change reaches a mounted editor here; the draft and selection stay.
+        let typography = OpenClawAppearanceStore.shared.typography
+        let retypeset = context.coordinator.typography != typography
+        if retypeset {
+            context.coordinator.typography = typography
+            textView.font = OpenClawChatTypography.bodyUIFont
+            textView.typingAttributes[.font] = OpenClawChatTypography.bodyUIFont
+        }
+        let restyle = retypeset || !self.mentionPicks.isEmpty && (previous.colorScheme != self.colorScheme ||
             previous.dynamicTypeSize != self.dynamicTypeSize || previous.userAccent != self.userAccent)
         self.panels?.editor = textView
         context.coordinator.parent = self
@@ -100,6 +109,7 @@ struct ChatComposerTextViewIOS: UIViewRepresentable {
         var lastReportedText: String?
         var lastReportedPicks: [ChatMentionPick] = []
         var lastProvisionalText = ""
+        var typography: OpenClawThemeTypography?
         private var interactionUpdateScheduled = false
 
         init(_ parent: ChatComposerTextViewIOS) {

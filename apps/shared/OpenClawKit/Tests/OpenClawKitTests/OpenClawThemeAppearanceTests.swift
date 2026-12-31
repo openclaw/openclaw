@@ -74,6 +74,15 @@ struct OpenClawThemeAppearanceTests {
         #expect(palette.light == palette.dark)
     }
 
+    @Test func `a custom theme with overflowing colors falls back to native`() {
+        let appearance = OpenClawAppearance.resolve(
+            themeID: "user/overflow",
+            definition: ["light": Self.tokens(background: "oklab(1e200 0 0)", card: "#fff", primary: "#000")],
+            fontUI: nil,
+            fontChat: nil)
+        #expect(appearance.palette == .native)
+    }
+
     @Test func `an unreadable custom theme falls back to native`() {
         let appearance = OpenClawAppearance.resolve(
             themeID: "user/ocean",
@@ -113,7 +122,9 @@ struct OpenClawThemeAppearanceTests {
         #expect(try #require(OpenClawCSSColor(css: "transparent")).alpha == 0)
     }
 
-    @Test(arguments: ["", "red", "color(a98-rgb 1 1 1)", "rgb(1 2)", "url(x)", "#12345"])
+    @Test(arguments: [
+        "", "red", "color(a98-rgb 1 1 1)", "rgb(1 2)", "url(x)", "#12345", "oklab(1e200 0 0)", "lab(1e200 0 0)",
+    ])
     func `rejects unsupported colors`(css: String) {
         #expect(OpenClawCSSColor(css: css) == nil)
     }

@@ -265,7 +265,8 @@ struct OpenClawCSSColor: Equatable {
             space = parts.removeFirst()
         }
         guard parts.count == 3,
-              let rgb = Self.srgb(space: space, components: parts)
+              let rgb = Self.srgb(space: space, components: parts),
+              [rgb.0, rgb.1, rgb.2, alpha].allSatisfy(\.isFinite)
         else { return nil }
         self.init(red: rgb.0, green: rgb.1, blue: rgb.2, alpha: min(max(alpha, 0), 1))
     }
