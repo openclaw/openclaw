@@ -89,5 +89,6 @@ class ChatSuggestionsTest {
       assertEquals(ChatDraftAccess.Suggest, row.copy(sharingRole = "viewer", visibility = "suggest").draftAccess())
       assertEquals(ChatDraftAccess.Read, row.copy(sharingRole = "viewer", visibility = "suggest", invitedAccess = "read").draftAccess())
       assertEquals(ChatDraftAccess.Suggest, row.copy(sharingRole = "member", visibility = "shared", invitedAccess = "suggest").draftAccess())
+      assertFalse(row.copy(sharingRole = "member", visibility = "shared").canDecideSuggestions())
     }
 }
