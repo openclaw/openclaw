@@ -65,8 +65,8 @@ internal fun ChatSharingSheet(
   var failed by remember { mutableStateOf(false) }
 
   LaunchedEffect(people.canManageAccess) {
-    // Losing the right to manage access leaves only the list everyone may see.
-    if (!people.canManageAccess && !saving) {
+    // Losing the right to manage access leaves only the list everyone may see, unless a change is still unsettled.
+    if (!people.canManageAccess && !saving && !failed) {
       personId = null
       page = ChatSharingPage.People
     }
