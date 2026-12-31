@@ -367,7 +367,7 @@ function collectExecRequestOwners(
   const residualOwners = [
     ...initialSessions.flatMap((session) => {
       if (
-        session.adopted &&
+        (session.adopted || session.request) &&
         !session.mcpTask &&
         !session.requestCancelled &&
         !options?.includeIndependentServices
