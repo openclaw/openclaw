@@ -181,16 +181,19 @@ export class TranscriptRowWindow {
     let direction: "up" | "down" | null = null;
     if (gap && gap.bottom <= view.top) {
       start = end = tail;
-    } else if (gap && gap.top < view.top - near && gap.bottom > view.bottom + near) {
-      let top = gap.top;
-      let index = end;
-      while (index < tail && top < view.top) {
-        top += this.#size(rows[index++]!);
-      }
-      start = Math.max(0, index - 1);
-      end = index;
     } else if (gap && gap.top < view.bottom + near) {
-      direction = "down";
+      let top = gap.top;
+      if (top < view.top - near) {
+        while (end < tail && top + this.#size(rows[end]!) <= view.top) {
+          top += this.#size(rows[end++]!);
+        }
+        start = end;
+      } else {
+        direction = "down";
+      }
+      while (end < tail && top < view.bottom) {
+        top += this.#size(rows[end++]!);
+      }
     }
     const listTop = content.getBoundingClientRect().top;
     if (!direction && start > 0 && listTop > view.top - near) {

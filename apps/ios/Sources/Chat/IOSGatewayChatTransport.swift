@@ -259,11 +259,11 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
                     ifCurrentRoute: route,
                     distinguishPreDispatchRouteChange: true)
             },
-            requestHistoryWithReceipts: { sessionKey, agentID, runIDs in
+            requestHistoryWithReceipts: { sessionKey, agentID, cursor, runIDs in
                 try await self.outboxHistory(
                     sessionKey: sessionKey,
                     agentID: agentID,
-                    cursor: nil,
+                    cursor: cursor,
                     inputRunIDs: runIDs,
                     route: route)
             },
@@ -1068,22 +1068,46 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
         }
         var params = request.params
         if route == nil { params.removeValue(forKey: "maxBytes") }
+        var known: OpenClawChatKnownHistoryRows?
+        if cursor == nil, let route, await self.subscriptions.acceptsKnownRows(route: route) {
+            known = await self.subscriptions.knownRows(for: target, route: route)
+            params["knownState"] = OpenClawChatKnownHistoryRows.requestState(known)
+        }
         while true {
             do {
-                let payload = try await self.gateway.request(
+                let response = try await self.gateway.request(
                     method: request.method,
                     params: params,
                     timeoutMs: request.timeoutMs,
                     ifCurrentRoute: route,
                     as: OpenClawChatHistoryPayload.self)
+                guard let payload = response.resolvingRows(from: known) else {
+                    guard known != nil else { throw URLError(.cannotParseResponse) }
+                    known = nil
+                    params["knownState"] = OpenClawChatKnownHistoryRows.requestState(nil)
+                    continue
+                }
+                if let route, let rows = payload.knownRows {
+                    await self.subscriptions.keep(rows, for: target, route: route)
+                    known = rows
+                }
                 if cursor == nil, params["maxBytes"] != nil,
                    Self.requiresDefaultOpeningHistoryWindow(payload)
                 {
                     params.removeValue(forKey: "maxBytes")
+                    if params["knownState"] != nil {
+                        params["knownState"] = OpenClawChatKnownHistoryRows.requestState(known)
+                    }
                     continue
                 }
                 return payload
             } catch {
+                if let route, params["knownState"] != nil, Self.isUnsupportedKnownStateError(error) {
+                    await self.subscriptions.refuseKnownRows(route: route)
+                    params.removeValue(forKey: "knownState")
+                    known = nil
+                    continue
+                }
                 // Protocol-4 Gateways before the byte-budget field still support an opening read.
                 guard cursor == nil, params["maxBytes"] != nil,
                       Self.isUnsupportedHistoryMaxBytesError(error) else { throw error }
@@ -1107,7 +1131,13 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
         } == true
     }
 
-    private static func isUnsupportedHistoryMaxBytesError(_ error: any Error) -> Bool {
+    private static func isUnsupportedKnownStateError(_ error: any Error) -> Bool {
+        guard let error = error as? GatewayResponseError,
+              error.method == "chat.history", error.code == "INVALID_REQUEST" else { return false }
+        return error.message.contains("unexpected property 'knownState'")
+    }
+
+    static func isUnsupportedHistoryMaxBytesError(_ error: any Error) -> Bool {
         guard let error = error as? GatewayResponseError,
               error.method == "chat.history", error.code == "INVALID_REQUEST" else { return false }
         return error.message == "invalid chat.history params: at root: unexpected property 'maxBytes'"

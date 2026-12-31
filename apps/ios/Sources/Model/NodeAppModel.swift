@@ -15,7 +15,7 @@ private let clientDatabaseLogger = Logger(
     category: "ClientDatabases")
 
 private struct WatchChatPreview {
-    var items: [OpenClawWatchChatItem]
+    var items: [OpenClawWatchChatItem]?
     var status: OpenClawWatchAppStatus?
     var statusText: String?
 }
@@ -826,6 +826,7 @@ final class NodeAppModel {
     @ObservationIgnored private var pendingForegroundRecovery: ForegroundGatewayRecovery?
     private var backgroundGraceTaskID: UIBackgroundTaskIdentifier = .invalid
     @ObservationIgnored private var backgroundGraceTaskTimer: Task<Void, Never>?
+    @ObservationIgnored private var backgroundChatRead: Task<Void, Never>?
     var backgroundReconnectSuppressed = false
     private var backgroundReconnectLeaseUntil: Date?
     @ObservationIgnored private var foregroundGatewayResumeCheckTask: Task<Void, Never>?
@@ -1980,6 +1981,13 @@ final class NodeAppModel {
             return
         }
         self.backgroundGraceTaskID = taskID
+        let deadline = ContinuousClock.now + .seconds(seconds)
+        self.backgroundChatRead = Task(priority: .background) { [weak self] in
+            guard let self, let drawer = self.confirmedSidebarDrawer,
+                  let read = drawer.recentChatRead(app: self),
+                  !Task.isCancelled, self.backgroundGraceTaskID == taskID else { return }
+            await drawer.prepareRecentChats(read, app: self, wakeDeadline: deadline)
+        }
         self.pushWakeLogger.info("Background grace started seconds=\(seconds, privacy: .public)")
         self.backgroundGraceTaskTimer = Task { [weak self] in
             guard let self else { return }
@@ -1997,6 +2005,8 @@ final class NodeAppModel {
     }
 
     private func endBackgroundConnectionGracePeriod(reason: String) {
+        self.backgroundChatRead?.cancel()
+        self.backgroundChatRead = nil
         self.backgroundGraceTaskTimer?.cancel()
         self.backgroundGraceTaskTimer = nil
         guard self.backgroundGraceTaskID != .invalid else { return }
@@ -5780,6 +5790,7 @@ extension NodeAppModel {
                 OpenClawGatewayClientCapability.approvals,
                 OpenClawGatewayClientCapability.inlineWidgets,
                 OpenClawGatewayClientCapability.modelSelectionPolicy,
+                OpenClawGatewayClientCapability.sessionEventFieldRefs,
                 OpenClawGatewayClientCapability.sessionEditorAttachmentWarnings,
                 GatewayServerCapability.sessionScopedStreamDeltas.rawValue,
                 OpenClawGatewayClientCapability.ultrafast,
@@ -7092,7 +7103,7 @@ extension NodeAppModel {
             } else {
                 guard self.isOperatorGatewayConnected else {
                     return WatchChatPreview(
-                        items: [],
+                        items: nil,
                         status: OpenClawWatchAppStatus(code: .chatConnectIPhone),
                         statusText: "Connect iPhone chat to read messages")
                 }
@@ -7110,7 +7121,7 @@ extension NodeAppModel {
         } catch {
             GatewayDiagnostics.log("watch app snapshot: chat preview failed error=\(error.localizedDescription)")
             return WatchChatPreview(
-                items: [],
+                items: nil,
                 status: OpenClawWatchAppStatus(code: .chatUnavailable),
                 statusText: "Chat unavailable")
         }
@@ -8493,6 +8504,14 @@ extension NodeAppModel {
             wakeId: wakeId,
             trigger: normalizedTrigger)
         let chat = await self.drainChatOutboxForBackgroundWake(wakeId: wakeId, startedAt: wakeStartedAt)
+        if self.isBackgrounded, chat == .idle || chat == .delivered,
+           let drawer = self.confirmedSidebarDrawer, let read = drawer.recentChatRead(app: self)
+        {
+            let remaining = Self.backgroundWakeBudgetMs - Int(Date().timeIntervalSince(wakeStartedAt) * 1000)
+            if remaining > 0 {
+                await drawer.prepareRecentChats(read, app: self, wakeDeadline: .now + .milliseconds(remaining))
+            }
+        }
         let outcomeMessage =
             "Background refresh wake outcome wakeId=\(wakeId) "
                 + "applied=\(result.applied) "
