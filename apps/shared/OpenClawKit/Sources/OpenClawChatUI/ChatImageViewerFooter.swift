@@ -136,12 +136,12 @@ struct ChatImageViewerFooter: View {
                     }
                 } label: {
                     ZStack {
-                        Circle().fill(OpenClawChatTheme.accentFill).frame(width: 32, height: 32)
+                        Circle().fill(OpenClawChatTheme.composerAction).frame(width: 32, height: 32)
                         if self.chrome.submittingComment {
-                            ProgressView().tint(OpenClawChatTheme.accentFillForeground)
+                            ProgressView().tint(.white)
                         } else {
                             Image(systemName: "arrow.up").font(.system(size: 16, weight: .bold))
-                                .foregroundStyle(OpenClawChatTheme.accentFillForeground)
+                                .foregroundStyle(.white)
                         }
                     }
                     .frame(width: 44, height: 44)

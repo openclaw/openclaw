@@ -47,7 +47,7 @@ extension OpenClawChatComposer {
 
     var stopButtonFill: Color {
         #if os(iOS)
-        OpenClawChatTheme.accent
+        OpenClawChatTheme.composerAction
         #else
         OpenClawChatTheme.danger
         #endif
@@ -397,7 +397,8 @@ struct ChatComposerPrimaryButton: View {
     private func fill(for role: ChatComposerPrimaryRole) -> AnyShapeStyle {
         switch role {
         case .talk:
-            AnyShapeStyle(OpenClawChatTheme.accent.opacity(self.talkControl?.isGatewayConnected == true ? 1 : 0.4))
+            AnyShapeStyle(
+                OpenClawChatTheme.composerAction.opacity(self.talkControl?.isGatewayConnected == true ? 1 : 0.4))
         case .send:
             AnyShapeStyle(self.send.isEnabled ? self.send.fill : self.send.disabledFill)
         case .stop:
