@@ -12,6 +12,7 @@ import ai.openclaw.app.R
 import ai.openclaw.app.chat.ChatBrowserTab
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatConnectorCatalog
+import ai.openclaw.app.chat.ChatDraftAccess
 import ai.openclaw.app.chat.ChatFastMode
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageCost
@@ -29,6 +30,7 @@ import ai.openclaw.app.chat.chatOutboxQueueFailureText
 import ai.openclaw.app.chat.chatPlacementBlocksSend
 import ai.openclaw.app.chat.connectorAllowed
 import ai.openclaw.app.chat.desktopHandoffQuestion
+import ai.openclaw.app.chat.draftAccess
 import ai.openclaw.app.chat.isTranscriptOnlyOpenClawAssistant
 import ai.openclaw.app.chat.questionsForSession
 import ai.openclaw.app.chat.queuedRenameTitle
@@ -288,6 +290,8 @@ internal fun ChatScreen(
       sessionKey = sessionKey,
       mainSessionKey = mainSessionKey,
     )
+  val suggestions by viewModel.chatSuggestions.collectAsState()
+  val suggestion = rememberChatSuggestion(viewModel, activeSession, composerOwner, gatewayConnectionDisplay.isConnected, workRunning)
   val currentSessionOutboxItems =
     outboxItemsForSession(
       items = outboxItems,
@@ -1106,6 +1110,23 @@ internal fun ChatScreen(
         },
         onOpenSessions = onOpenSessions,
       )
+    } else if (activeSession?.draftAccess() == ChatDraftAccess.Suggest) {
+      Column {
+        if (!tabletop) conversationStatus()
+        ChatTypingLine(chatPeople.typing)
+        ChatSuggestionComposer(
+          draft = inputDrafts[composerOwner],
+          ownerName = activeSession.ownerName,
+          waiting = suggestions.pending.lastOrNull { it.authorId == reactionViewerId },
+          state = suggestions,
+          connected = gatewayConnectionDisplay.isConnected,
+          onDraftChange = { if (viewModel.isCurrentChatComposerOwner(composerOwner)) inputDrafts[composerOwner] = it },
+          onSuggest = {
+            val text = inputDrafts[composerOwner]
+            scope.launch { if (viewModel.addChatSuggestion(text) && inputDrafts[composerOwner] == text) inputDrafts[composerOwner] = "" }
+          },
+        )
+      }
     } else {
       ChatComposer(
         owner = composerOwner,
@@ -1131,6 +1152,7 @@ internal fun ChatScreen(
           val live = subagents.filter { !it.state.finished }
           val shownPullRequest = pullRequests.firstOrNull { hiddenPullRequestId(composerOwner, it) !in hiddenPullRequests }
           ChatActivityPills(
+            suggestion = suggestion,
             goal = goal,
             progress = taskProgress,
             subagents = live.takeIf { it.isNotEmpty() }?.let { { ChatSubagentsPill(it) { subagentRoute = ChatSubagentRoute(list = true) } } },

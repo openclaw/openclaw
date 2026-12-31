@@ -4611,6 +4611,7 @@ class ChatController internal constructor(
         clearLiveRunUi()
         refreshQuestions()
         refreshProgressCard()
+        showSuggestions()
         refreshHistoryForRecovery()
       }
 
@@ -4686,6 +4687,10 @@ class ChatController internal constructor(
 
           "progressCard.changed" -> {
             handleProgressCardChanged(payloadJson)
+          }
+
+          "session.suggestion" -> {
+            handleSuggestionEvent(payloadJson)
           }
 
           "chat" -> {
@@ -8636,20 +8641,58 @@ class ChatController internal constructor(
     return json.parseToJsonElement(response).jsonObject
   }
 
+  /** Sends only while the chat the person acted in is still the one on screen. */
+  private suspend fun requestSelectedSession(
+    target: ChatSessionTarget,
+    method: String,
+    params: JsonObject,
+  ): JsonObject {
+    val lease = captureRequestLease(target.gatewayScope) ?: throw GatewayRequestNotEnqueued("gateway unavailable")
+    val response =
+      lease.request(method, params.toString()) { enqueue ->
+        synchronized(gatewayScopeApplyLock) {
+          if (selectedSessionTarget() != target) throw GatewayRequestNotEnqueued("chat changed")
+          enqueue()
+        }
+      }
+    return json.parseToJsonElement(response).jsonObject
+  }
+
+  internal val suggestions = ChatSuggestions(scope, ::requestSelectedSession)
+
+  fun showSuggestions() = suggestions.show(selectedSessionTarget()?.takeIf { advertises("session.suggestions.list") })
+
+  private fun handleSuggestionEvent(payloadJson: String) {
+    val payload =
+      runCatching {
+        json
+          .parseToJsonElement(payloadJson)
+          .asObjectOrNull()
+          ?.get("suggestion")
+          .asObjectOrNull()
+      }.getOrNull() ?: return
+    val suggestion = parseChatSuggestion(payload) ?: return
+    val selected = selectedSessionTarget() ?: return
+    if (!sameOutboxSession(payload.nonBlankString("sessionKey") ?: return, selected.sessionKey)) return
+    if (selected.agentId != null && !suggestion.agentId.equals(selected.agentId, ignoreCase = true)) return
+    suggestions.apply(suggestion)
+  }
+
+  fun resolveSuggestion(
+    suggestion: ChatSuggestion,
+    resolution: ChatSuggestionResolution,
+    onAccepted: (ChatSuggestion) -> Unit,
+  ) {
+    selectedSessionTarget()?.let { suggestions.resolve(it, suggestion, resolution, onAccepted) }
+  }
+
+  /** Returns true once the owner can see the suggestion. */
+  suspend fun addSuggestion(text: String): Boolean = selectedSessionTarget()?.let { suggestions.add(it, text) } == true
+
   internal val goalChanges =
     ChatGoalChanges(
       scope = scope,
-      request = { target, method, params ->
-        val lease = captureRequestLease(target.gatewayScope) ?: throw GatewayRequestNotEnqueued("gateway unavailable")
-        val response =
-          lease.request(method, params.toString()) { enqueue ->
-            synchronized(gatewayScopeApplyLock) {
-              if (selectedSessionTarget() != target) throw GatewayRequestNotEnqueued("chat changed")
-              enqueue()
-            }
-          }
-        json.parseToJsonElement(response).jsonObject
-      },
+      request = ::requestSelectedSession,
       readGoal = { target ->
         val lease = captureRequestLease(target.gatewayScope) ?: throw GatewayRequestNotEnqueued("gateway unavailable")
         val session = fetchSessionDescription(target.sessionKey, target.agentId) { method, params -> lease.request(method, params) }
@@ -9695,6 +9738,8 @@ class ChatController internal constructor(
       goal = parseChatGoal(obj["goal"]),
       hasGoalMetadata = "goal" in obj,
       visibility = obj.nonBlankString("visibility"),
+      invitedAccess = obj.nonBlankString("invitedAccess"),
+      ownerName = (obj["owner"].asObjectOrNull()?.get("actor") ?: obj["createdActor"]).asObjectOrNull()?.nonBlankString("label"),
       hasSharingRoleMetadata = "sharingRole" in obj,
       hasVisibilityMetadata = "visibility" in obj,
       unread = obj["unread"].asBooleanOrNull(),
@@ -11192,6 +11237,9 @@ internal fun mergeChatSessionEntry(
     goal = if (next.hasGoalMetadata) next.goal else existing.goal,
     hasGoalMetadata = existing.hasGoalMetadata || next.hasGoalMetadata,
     visibility = if (next.hasVisibilityMetadata) next.visibility else existing.visibility,
+    // The Gateway reports the role and the invitation together and leaves out an invitation that ended.
+    invitedAccess = if (next.hasSharingRoleMetadata) next.invitedAccess else existing.invitedAccess,
+    ownerName = next.ownerName ?: existing.ownerName,
     hasSharingRoleMetadata = existing.hasSharingRoleMetadata || next.hasSharingRoleMetadata,
     hasVisibilityMetadata = existing.hasVisibilityMetadata || next.hasVisibilityMetadata,
     unread = next.unread ?: existing.unread,
