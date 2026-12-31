@@ -1120,6 +1120,9 @@ describe("runSetupWizard", () => {
   );
 
   it("saves each retry credential before verification while failed candidates leave config unchanged", async () => {
+    using _ = vi
+      .spyOn(await import("../gateway/desktop/computer-target.js"), "desktopSetupSupported")
+      .mockResolvedValue(true);
     const stateDir = await makeCaseDir("failed-auth-profile-retry-");
     const agentDir = path.join(stateDir, "agents", "main", "agent");
     await upsertAuthProfileWithLock({ ...openAiAuthProfile("test-original-key"), agentDir });

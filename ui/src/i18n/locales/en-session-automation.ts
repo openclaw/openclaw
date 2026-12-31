@@ -3,6 +3,28 @@ import { en } from "./en.ts";
 
 const enSessionAutomation = {
   sessionsView: {
+    manageAutomations: "Manage automations",
+    deleteChat: "Delete chat",
+    deleteChats: "Delete chats",
+    deleteAutomationStopped: "Deletion stopped",
+    deleteAutomationDenied:
+      "You cannot pause every active job. Review access and current job settings in Automations before deleting.",
+    deleteAutomationTarget: "{name} — Only delivers here.",
+    deleteAutomationUnknown: "{name} — We can’t confirm this chat created it.",
+    deleteAutomationAdmin:
+      "Only an administrator can stop temporary automations when deleting a chat. They may keep running. Review them in Automations or cancel.",
+    deleteAutomationRetired: "{name} — Already stopped. Recovery deadline unchanged.",
+    deleteAutomationRetire: "Stopping ({count})",
+    deleteAutomationRetention:
+      "Recover these temporary jobs in Automations within {period}. After that, they’re deleted.",
+    deleteAutomationPause: "Pausing ({count})",
+    deleteAutomationKeep: "Staying paused ({count})",
+    deleteAutomationUnchanged: "Not changing ({count})",
+    deleteAutomationRunning: "These may keep running. Turn them off in Automations.",
+    deleteAutomationCopies: "Edit or delete automations to remove copied chat text.",
+    deleteAutomationKeepPaused: "Pauses still apply if deletion fails.",
+    deleteAutomationPartial:
+      "Could not confirm the pause for {name}. Confirmed pauses: {count}. No chats were deleted. Check job status in Automations before trying again.",
     archiveAutomationSkipped:
       "Only an administrator can pause these automations. They may still run.",
     archiveAutomationUnknown: "Couldn’t confirm whether automations paused. Check Automations.",

@@ -13,6 +13,7 @@ import {
 import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
+  WITHDRAWN_STATE_SCHEMA_VERSION,
 } from "../state/openclaw-schema-versions.js";
 import { CONTENT_VERSION_KEY } from "../state/openclaw-state-db-schema-version.js";
 import {
@@ -295,15 +296,17 @@ it.each([
 
 const olderState = OPENCLAW_STATE_SCHEMA_VERSION - 1;
 const olderAgent = OPENCLAW_AGENT_SCHEMA_VERSION - 1;
+const futureStateVersion =
+  Math.max(OPENCLAW_STATE_SCHEMA_VERSION, WITHDRAWN_STATE_SCHEMA_VERSION) + 1;
 
 it.each([
   { name: "both readable", state: olderState, agent: olderAgent, needs: undefined },
   {
     name: "state from a newer build, so no agent was checked",
     state: olderState,
-    stateVersion: OPENCLAW_STATE_SCHEMA_VERSION + 1,
+    stateVersion: futureStateVersion,
     agent: OPENCLAW_AGENT_SCHEMA_VERSION,
-    needs: `state schema ${OPENCLAW_STATE_SCHEMA_VERSION + 1}.`,
+    needs: `state schema ${futureStateVersion}.`,
   },
   {
     name: "state readable, but its agent list is not",
