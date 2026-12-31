@@ -86,90 +86,103 @@ function observeTerminalResponse(
   trace.stream = "open";
   const decoder = decodeSseFrames((frame, terminated) => ({ frame, terminated }));
   decoder.next();
+  let firstLine = true;
+  function observeRecord(eventName: string, payload: string) {
+    if (payload === "[DONE]") {
+      trace.done = true;
+      return;
+    }
+    const event = JSON.parse(payload) as ResponseStreamEvent;
+    if (eventName.startsWith("thread.")) {
+      trace.lastEvent = "other";
+      return;
+    }
+    if (
+      eventName === "error" ||
+      (event && typeof event === "object" && "error" in event && event.error)
+    ) {
+      trace.lastEvent = "error";
+      return;
+    }
+    trace.lastEvent = observedEvents.find((type) => type === event?.type) ?? "other";
+    if (
+      event?.type === "response.completed" ||
+      event?.type === "response.incomplete" ||
+      event?.type === "response.failed"
+    ) {
+      if (!event.response || typeof event.response !== "object") {
+        trace.lastEvent = "invalid";
+        return;
+      }
+      trace.outputLimited ||= event.response?.incomplete_details?.reason === "max_output_tokens";
+      const tokens = event.response.usage?.output_tokens;
+      trace.usage =
+        typeof tokens !== "number"
+          ? "missing"
+          : tokens < 256
+            ? "under-256"
+            : tokens <= 288
+              ? "256-288"
+              : "over-288";
+      const output = event.response.output ?? [];
+      trace.message = output.some((item) => item.type === "message");
+      trace.reasoning = output.some((item) => item.type === "reasoning");
+      const call = output.find((item) => item.type === "function_call");
+      if (call) {
+        trace.call =
+          call.status === "incomplete"
+            ? "incomplete"
+            : call.status === "completed"
+              ? "completed"
+              : "other";
+        trace.argumentsSize = !call.arguments
+          ? "empty"
+          : call.arguments.length < 256
+            ? "short"
+            : "long";
+      }
+      trace.terminal = true;
+      onTerminal(event.response);
+    }
+  }
   function observe(input: ReadableStreamReadResult<Uint8Array>) {
     for (
       let next = decoder.next(input);
       !next.done && next.value !== undefined;
       next = decoder.next()
     ) {
-      if (trace.done || trace.lastEvent === "error") {
-        return;
-      }
       const { frame, terminated } = next.value;
       let eventName = "";
       const data: string[] = [];
-      for (const line of frame.split(/\r\n?|\n/)) {
+      const lines = frame.split(/\r\n?|\n/);
+      for (const [index, raw] of lines.entries()) {
+        if (trace.done || trace.lastEvent === "error" || trace.lastEvent === "invalid") {
+          return;
+        }
+        const line = firstLine ? raw : raw.replace(/^\uFEFF/, "");
+        firstLine = false;
         if (line === "event" || line.startsWith("event:")) {
           eventName = line.slice(6).replace(/^ /, "");
         } else if (line === "data" || line.startsWith("data:")) {
           data.push(line.slice(5).replace(/^ /, ""));
         }
-      }
-      if (data.length === 0) {
-        continue;
-      }
-      const payload = data.join("\n");
-      if (payload === "[DONE]") {
-        trace.done = true;
-        return;
-      }
-      let event: ResponseStreamEvent;
-      try {
-        event = JSON.parse(payload) as ResponseStreamEvent;
-      } catch (error) {
-        if (!terminated) {
-          trace.stream = "partial-frame";
-          return;
+        if (line && index + 1 < lines.length) {
+          continue;
         }
-        trace.lastEvent = "invalid";
-        throw error;
-      }
-      if (eventName.startsWith("thread.")) {
-        trace.lastEvent = "other";
-        continue;
-      }
-      if (
-        eventName === "error" ||
-        (event && typeof event === "object" && "error" in event && event.error)
-      ) {
-        trace.lastEvent = "error";
-        return;
-      }
-      trace.lastEvent = observedEvents.find((type) => type === event?.type) ?? "other";
-      if (
-        event?.type === "response.completed" ||
-        event?.type === "response.incomplete" ||
-        event?.type === "response.failed"
-      ) {
-        trace.terminal = true;
-        trace.outputLimited ||= event.response?.incomplete_details?.reason === "max_output_tokens";
-        const tokens = event.response.usage?.output_tokens;
-        trace.usage =
-          typeof tokens !== "number"
-            ? "missing"
-            : tokens < 256
-              ? "under-256"
-              : tokens <= 288
-                ? "256-288"
-                : "over-288";
-        const output = event.response.output ?? [];
-        trace.message = output.some((item) => item.type === "message");
-        trace.reasoning = output.some((item) => item.type === "reasoning");
-        const call = output.find((item) => item.type === "function_call");
-        if (call) {
-          trace.call =
-            call.status === "incomplete"
-              ? "incomplete"
-              : call.status === "completed"
-                ? "completed"
-                : "other";
-          trace.argumentsSize = !call.arguments
-            ? "empty"
-            : call.arguments.length < 256
-              ? "short"
-              : "long";
+        if (eventName || data.length) {
+          try {
+            observeRecord(eventName, data.join("\n"));
+          } catch {
+            if (terminated || index + 1 < lines.length) {
+              trace.lastEvent = "invalid";
+            } else {
+              trace.stream = "partial-frame";
+            }
+            return;
+          }
         }
-        onTerminal(event.response);
+        eventName = "";
+        data.length = 0;
       }
     }
   }
@@ -193,7 +206,7 @@ function observeTerminalResponse(
     .pipeTo(observer.writable, { preventAbort: true })
     .catch(async (error: unknown) => {
       if (trace.stream === "open") {
-        trace.stream = trace.lastEvent === "invalid" ? "invalid-frame" : "body-error";
+        trace.stream = "body-error";
         await observer.writable.abort(error);
       }
     });
