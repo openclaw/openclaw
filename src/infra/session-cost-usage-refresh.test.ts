@@ -1308,16 +1308,24 @@ test.for(["pending", "running"] as const)(
 );
 
 test.for([
-  { writer: "logical", next: "logical" },
-  { writer: "physical", next: "physical" },
-  { writer: "logical", next: "physical" },
-  { writer: "physical", next: "logical" },
+  { writer: "logical", next: "logical", scope: "same" },
+  { writer: "physical", next: "physical", scope: "same" },
+  { writer: "logical", next: "physical", scope: "same" },
+  { writer: "physical", next: "logical", scope: "same" },
+  { writer: "logical", next: "physical", scope: "separate" },
+  { writer: "physical", next: "physical", scope: "separate" },
 ] as const)(
-  "matches SQLite publications across a $writer append then a $next append",
-  async ({ writer, next }, { usage: { agentId, refresh, request, hold, read } }) => {
+  "matches SQLite publications across a $writer append then a $next append ($scope scope)",
+  async (
+    { writer, next, scope },
+    { usage: { agentId, refresh, request, hold, read, newScope } },
+  ) => {
     const markers = usageMarkers(agentId);
-    const append = (source: "physical" | "logical") =>
-      request({ storePath: markers.storePath, sessionFiles: [markers[source]], coalesce: true });
+    const append = (source: "physical" | "logical", owner?: AsyncWorkScope) =>
+      request(
+        { storePath: markers.storePath, sessionFiles: [markers[source]], coalesce: true },
+        owner,
+      );
     const first = hold("refreshed");
     const second = hold("refreshed");
     refresh.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
@@ -1326,12 +1334,12 @@ test.for([
     const settled = vi.fn();
     void reading.then(settled, settled);
     await tick(0, 1);
-    append(next);
+    append(next, scope === "separate" ? newScope() : undefined);
     first.resolve("refreshed");
     await tick(1, 2);
     expect(refresh.mock.calls.map(([p]) => p.sessionFiles)).toEqual([
       [markers[writer]],
-      [markers[writer]],
+      [markers[scope === "separate" ? next : writer]],
     ]);
     expect(settled).not.toHaveBeenCalled();
     second.resolve("refreshed");
