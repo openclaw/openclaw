@@ -34,7 +34,16 @@ export function ResizeEdge(props: { options: () => ComposerWidthOptions }) {
     }
     return parent;
   };
+  const column = (transcript: HTMLElement | null | undefined) => {
+    const content = options().getTranscriptContentElement?.();
+    return transcript?.isConnected && content?.isConnected ? content : null;
+  };
+  const currentWidth = (transcript: HTMLElement | null | undefined) =>
+    column(transcript)?.getBoundingClientRect().width || shell()!.getBoundingClientRect().width;
   const availableWidth = (transcript: HTMLElement | null | undefined) => {
+    if (column(transcript)?.getBoundingClientRect().width) {
+      return Math.max(0, transcriptColumnWidth(transcript!));
+    }
     const parent = region();
     const style = getComputedStyle(parent);
     const shellStyle = getComputedStyle(shell()!);
@@ -73,7 +82,7 @@ export function ResizeEdge(props: { options: () => ComposerWidthOptions }) {
     const shellBox = host.getBoundingClientRect();
     edge.style.top = `${inputBox.top - shellBox.top + 18}px`;
     edge.style.bottom = `${Math.max(0, shellBox.bottom - inputBox.bottom) + 18}px`;
-    const renderedWidth = Math.round(shellBox.width);
+    const renderedWidth = Math.round(currentWidth(transcript));
     if (refreshMinimum && available >= 480) {
       minimumWidth = Math.min(480, renderedWidth);
       refreshMinimum = false;
@@ -98,8 +107,8 @@ export function ResizeEdge(props: { options: () => ComposerWidthOptions }) {
     },
     {
       targets: (next) =>
-        [shell(), input(), shell() && region(), next?.transcript].filter((node): node is Element =>
-          Boolean(node),
+        [shell(), input(), shell() && region(), next?.transcript, column(next?.transcript)].filter(
+          (node): node is Element => Boolean(node),
         ),
       changeTiming: "sync",
     },
@@ -120,7 +129,7 @@ export function ResizeEdge(props: { options: () => ComposerWidthOptions }) {
     void loadDragPreview();
     const host = shell()!;
     const root = host.closest<HTMLElement>(".chat, .new-session-page") ?? host.parentElement!;
-    const start = host.getBoundingClientRect().width;
+    const start = currentWidth(options().getTranscriptElement?.());
     const origin = event.clientX;
     let width = start;
     let moved = false;
@@ -138,7 +147,8 @@ export function ResizeEdge(props: { options: () => ComposerWidthOptions }) {
           return;
         }
         moved = true;
-        width = clampWidth(start - 2 * delta);
+        const target = clampWidth(start - 2 * delta);
+        width = delta < 0 ? Math.max(start, target) : Math.min(start, target);
         previewDrag({ thread: { root, width } });
       },
       end: () => finish(true),
@@ -181,9 +191,10 @@ export function ResizeEdge(props: { options: () => ComposerWidthOptions }) {
           commit(baseline);
         } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
           event.preventDefault();
-          const current = shell()!.getBoundingClientRect().width;
-          const next = clampWidth(current + (event.key === "ArrowLeft" ? 20 : -20));
-          if (Math.abs(next - current) >= 1) {
+          const current = currentWidth(options().getTranscriptElement?.());
+          const step = event.key === "ArrowLeft" ? 20 : -20;
+          const next = clampWidth(current + step);
+          if ((next - current) * Math.sign(step) >= 1) {
             commit(`${next}px`);
           }
         }

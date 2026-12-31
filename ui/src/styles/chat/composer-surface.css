@@ -1102,7 +1102,8 @@
   }
 }
 
-.chat-thread {
+.chat-thread,
+.chat-footer {
   --chat-thread-inline-inset: max(
     var(--chat-thread-annotation-inset, 0px),
     calc(var(--chat-thread-gutter) + var(--chat-thread-side-inset))
@@ -1114,6 +1115,29 @@
   max-width: var(--chat-thread-max-width);
   margin-inline: auto;
   transition-property: none;
+}
+
+@media not ((max-width: 768px) or ((max-width: 932px) and (max-height: 500px) and (orientation: landscape))) {
+  .chat-footer > .agent-chat__composer-shell {
+    --chat-composer-column: var(
+      --chat-footer-column-width,
+      min(
+        var(--chat-thread-max-width, 48rem),
+        100% - 2 * var(--chat-thread-inline-inset) - 2 * var(--scrollbar-size)
+      )
+    );
+
+    max-width: var(--chat-composer-column) !important;
+  }
+
+  .chat-main__conversation:has(.chat-thread:not(.chat-thread--direct))
+    > .chat-footer
+    > .agent-chat__composer-shell {
+    max-width: max(
+      var(--chat-composer-column) - 2 * var(--chat-composer-avatar-gutter, 50px),
+      min(var(--chat-composer-column), 20rem)
+    ) !important;
+  }
 }
 
 @media (max-width: 768px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {

@@ -7,11 +7,11 @@ import { createGroupedMessageHarness } from "./chat-message-native.test-support.
 import baseCss from "../../../styles/base.css?inline";
 import layoutCss from "../../../styles/chat/layout.css?inline";
 import messageCss from "../../../styles/chat/message-layout.css?inline";
+import startupLayoutCss from "../../../styles/chat/startup-layout.css?inline";
 import textCss from "../../../styles/chat/text.css?inline";
 
 const views = new Map<HTMLElement, ReturnType<typeof createGroupedMessageHarness>>();
 const originalThemeMode = document.documentElement.getAttribute("data-theme-mode");
-const originalTextSize = document.documentElement.style.getPropertyValue("--chat-text-size");
 const originalCopy = en.chat.pairingQrExpired;
 const imageUrl =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAHElEQVR4nGP4z8DwnxLMMGrAsDCAQv2jBgwPAwAxtf4Q24P5oAAAAABJRU5ErkJggg==";
@@ -49,7 +49,6 @@ afterEach(() => {
   }
   views.clear();
   vi.unstubAllGlobals();
-  document.documentElement.style.setProperty("--chat-text-size", originalTextSize);
   en.chat.pairingQrExpired = originalCopy;
   if (originalThemeMode === null) {
     document.documentElement.removeAttribute("data-theme-mode");
@@ -62,9 +61,13 @@ function mount(width: number, theme: string) {
   const container = document.body.appendChild(document.createElement("section"));
   container.style.width = `${width}px`;
   const stylesheet = document.createElement("style");
-  stylesheet.textContent = baseCss + layoutCss + messageCss + textCss;
+  stylesheet.textContent = baseCss + startupLayoutCss + layoutCss + messageCss + textCss;
+  const thread = document.createElement("div");
+  thread.className = "chat-thread";
+  thread.style.height = "100vh";
   const group = document.createElement("div");
-  container.append(stylesheet, group);
+  thread.append(group);
+  container.append(stylesheet, thread);
   const view = createGroupedMessageHarness(group);
   views.set(container, view);
   document.documentElement.dataset.themeMode = theme;
@@ -90,7 +93,14 @@ function expectRhythm(container: HTMLElement, count: number) {
   const rendered = blocks(container);
   expect(rendered).toHaveLength(count);
   const paragraph = container.querySelector(".chat-text > p");
-  const expected = Number.parseFloat(getComputedStyle(paragraph ?? rendered[0]!).fontSize);
+  const scope = container.querySelector(".chat-thread")!;
+  const probe = paragraph ? null : scope.appendChild(document.createElement("div"));
+  if (probe) {
+    probe.className = "chat-text";
+    probe.textContent = "x";
+  }
+  const expected = Number.parseFloat(getComputedStyle(paragraph ?? probe!).fontSize);
+  probe?.remove();
   const rects = rendered.map(rect);
   for (let index = 1; index < rects.length; index += 1) {
     expect(rects[index]!.top - rects[index - 1]!.bottom).toBeCloseTo(expected, 1);
@@ -177,8 +187,14 @@ it("reserves the image and both gaps while a streamed image loads", async () => 
 
 it.each(["assistant", "user"])("separates all heading levels in %s messages", (role) => {
   const { container, draw } = mount(390, "light");
+  const transcript = document.createElement("div");
+  transcript.className = "chat-thread";
+  transcript.style.display = "contents";
+  container.replaceWith(transcript);
+  transcript.append(container);
   for (const textSize of [14, 20]) {
-    document.documentElement.style.setProperty("--chat-text-size", `${textSize}px`);
+    transcript.style.setProperty("--chat-reading-size", `${textSize}px`);
+    container.style.setProperty("--chat-reading-size", `${textSize}px`);
     for (const level of [1, 2, 3, 4, 5, 6]) {
       const heading = "#".repeat(level);
       const markdown = `${heading} First\n\nFirst paragraph.\n\nSecond paragraph.\n\n${heading} Section\n\n${heading} Subsection\n\nFollowing paragraph.\n\n- Item\n\n> Quote\n\n\`\`\`text\nCode\n\`\`\``;
@@ -190,7 +206,7 @@ it.each(["assistant", "user"])("separates all heading levels in %s messages", (r
       for (const block of Array.from(root.children).slice(1)) {
         const previous = block.previousElementSibling!;
         const headingTags = "h1, h2, h3, h4, h5, h6";
-        const scale = previous.matches(headingTags) ? 0.4 : block.matches(headingTags) ? 1.5 : 1;
+        const scale = previous.matches(headingTags) ? 0.4 : block.matches(headingTags) ? 1.75 : 1;
         const gap = rect(block).top - rect(previous).bottom;
         expect(Math.abs(gap - textSize * scale)).toBeLessThanOrEqual(0.5);
       }

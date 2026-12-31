@@ -85,14 +85,19 @@ export function installAssistantTranscriptRoleMarkdown(md: MarkdownIt): void {
         : ` <a href="${escapeHtml(src)}">${escapeHtml(t("chat.externalImage.open"))}</a>`;
       return `<span class="markdown-external-image">${label}${action}</span>`;
     }
-    const image = `<img class="markdown-inline-image" src="${escapeHtml(src)}" alt="${escapeHtml(alt)}">`;
+    const diagram = env?.diagramPanning === true && /^data:image\/svg\+xml[;,]/i.test(src);
+    const image = `<img class="markdown-inline-image${diagram ? " markdown-inline-image--diagram" : ""}" src="${escapeHtml(src)}" alt="${escapeHtml(alt)}">`;
     const interactiveImage =
-      linkedImage || env?.interactiveImages !== true
+      linkedImage || diagram || env?.interactiveImages !== true
         ? image
         : `<button class="markdown-inline-image-button" type="button" aria-label="${escapeHtml(t("chat.imageLightbox.open", { title: token.content.trim() ? alt : t("chat.imageLightbox.untitled") }))}">${image}</button>`;
+    const presented =
+      diagram && interactiveImage === image
+        ? `<span class="markdown-diagram-viewport">${image}</span>`
+        : interactiveImage;
     return roleMeta
-      ? `${renderAssistantTranscriptRoleMarker(`${t("sessionsView.assistant")}:`)} ${interactiveImage}`
-      : interactiveImage;
+      ? `${renderAssistantTranscriptRoleMarker(`${t("sessionsView.assistant")}:`)} ${presented}`
+      : presented;
   };
 }
 

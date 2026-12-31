@@ -292,6 +292,7 @@ export function messageMarkdownRenderOptions(
       role === "user" ? opts.skillCommands : undefined,
     ),
     interactiveImages: opts.onOpenImage !== undefined,
+    diagramPanning: true,
     sessionLinks: true,
     tableInteractions: "enabled",
     linkFavicons: opts.linkFavicons ?? Boolean(opts.fetchLinkFavicon),

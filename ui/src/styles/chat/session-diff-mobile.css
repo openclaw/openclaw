@@ -240,7 +240,7 @@ openclaw-session-diff:has(> .session-diff--mobile) {
   border: 0;
   border-radius: 0;
   background: transparent;
-  font-size: 12px;
+  font-size: calc(12px * var(--control-ui-text-scale));
   line-height: 20px;
 }
 

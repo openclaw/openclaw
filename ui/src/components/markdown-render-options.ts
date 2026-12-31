@@ -13,6 +13,7 @@ export type MarkdownRenderOptions = {
   humanMentions?: readonly HumanMention[];
   skillReferences?: readonly (readonly [source: string, label: string])[];
   interactiveImages?: boolean;
+  diagramPanning?: boolean;
   linkFavicons?: boolean;
   progressBars?: boolean;
   relativeLinks?: boolean;
@@ -41,6 +42,7 @@ export function normalizeMarkdownRenderOptions(
     humanMentions: options.humanMentions ?? [],
     skillReferences: options.skillReferences ?? [],
     interactiveImages: options.interactiveImages ?? false,
+    diagramPanning: options.diagramPanning ?? false,
     linkFavicons: options.linkFavicons ?? false,
     progressBars: options.progressBars ?? false,
     relativeLinks: options.relativeLinks ?? true,

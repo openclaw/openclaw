@@ -413,7 +413,7 @@ openclaw-appearance-background .settings-background-preview .session-background_
 .settings-typography-preview__prose {
   min-height: calc(2 * 1.65em);
   margin: var(--space-2) 0;
-  font: 400 var(--chat-text-size) / 1.65 var(--font-chat);
+  font: 400 var(--chat-reading-size) / 1.65 var(--font-chat);
   -webkit-font-smoothing: auto;
   -moz-osx-font-smoothing: auto;
 }

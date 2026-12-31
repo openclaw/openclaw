@@ -254,6 +254,7 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         registerChatDetailsElement(this.detailsElements, "frame", element),
       onFooterElementRef: (element) =>
         registerChatDetailsElement(this.detailsElements, "footer", element),
+      onScrollToLatestBandElementRef: this.registerScrollToLatestBand,
       disabledBanner:
         subagentStopInNotice && chatProps.disabledBanner
           ? { ...chatProps.disabledBanner, stop: subagentStop }

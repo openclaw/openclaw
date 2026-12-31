@@ -68,7 +68,7 @@ suite.define(() => {
         for (let width = 1600; width >= 1100; width -= 50) {
           await resize(page, width);
           await expectSidebar(page, width < COLLAPSE_BELOW ? "collapsed" : "open");
-          await expect.poll(() => composerWidth(page)).toBeGreaterThanOrEqual(560);
+          await expect.poll(() => composerWidth(page)).toBeGreaterThanOrEqual(552);
         }
 
         await resize(page, HYSTERESIS);

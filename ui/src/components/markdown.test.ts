@@ -164,6 +164,46 @@ describe("toSanitizedMarkdownHtml", () => {
     expect(fragment.querySelectorAll("button.markdown-inline-image-button")).toHaveLength(1);
   });
 
+  it("marks SVG images as diagrams apart from photos", () => {
+    const fragment = render(
+      "![Chart](data:image/svg+xml;base64,PHN2Zy8+) ![Photo](data:image/png;base64,Qg==)",
+      { interactiveImages: true, diagramPanning: true },
+    );
+    const diagrams = fragment.querySelectorAll(".markdown-inline-image--diagram");
+
+    expect(diagrams).toHaveLength(1);
+    expect(diagrams[0]?.getAttribute("alt")).toBe("Chart");
+    expect(fragment.querySelectorAll("button.markdown-inline-image-button")).toHaveLength(1);
+    expect(fragment.querySelectorAll(".markdown-diagram-viewport button")).toHaveLength(0);
+  });
+
+  it("wraps a linked SVG diagram for panning without adding its own tab stop", () => {
+    const fragment = render("[![](data:image/svg+xml;base64,PHN2Zy8+)](https://example.com/chart)", {
+      interactiveImages: true,
+      diagramPanning: true,
+    });
+    const wrapper = fragment.querySelector(".markdown-diagram-viewport");
+
+    expect(wrapper?.localName).toBe("span");
+    expect(wrapper?.closest("a")).not.toBeNull();
+    expect(fragment.querySelector("[tabindex]")).toBeNull();
+  });
+
+  it("adds no diagram scroll viewport to Markdown that cannot pan", () => {
+    const source = "![Chart](data:image/svg+xml;base64,PHN2Zy8+)";
+
+    for (const options of [{}, { mode: "document" }] as const) {
+      const fragment = render(source, options);
+      const image = fragment.querySelector("img");
+
+      expect(image?.className).toBe("markdown-inline-image");
+      expect(image?.parentElement?.localName).toBe("p");
+    }
+    expect(
+      render(source, { diagramPanning: true }).querySelector(".markdown-diagram-viewport"),
+    ).not.toBeNull();
+  });
+
   it("labels unlabeled inline data image buttons", () => {
     const fragment = render("![](data:image/png;base64,iVBORw0KGgo=)", {
       interactiveImages: true,

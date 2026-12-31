@@ -894,7 +894,7 @@ button.sidebar-image-view__image {
   border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
   background: color-mix(in srgb, var(--secondary) 45%, transparent);
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: calc(12px * var(--control-ui-text-scale));
   line-height: 1.45;
 
   & > * {

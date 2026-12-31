@@ -862,6 +862,22 @@ openclaw-pending-session-create {
   --chat-scroll-to-bottom-gap: 12px;
 }
 
+.chat-main__conversation--latest .chat-scroll-to-bottom-wrap {
+  flex-basis: calc(
+    var(--chat-scroll-to-bottom-gap) + var(--chat-scroll-to-bottom-size) +
+      max(var(--chat-composer-overlap, 0px), var(--chat-scroll-to-bottom-clearance, 0px)) + 4px
+  );
+  height: auto;
+}
+
+@media (hover: none), (max-width: 768px) {
+  .chat-scroll-to-bottom::after {
+    position: absolute;
+    inset: -5px;
+    content: "";
+  }
+}
+
 .chat-scroll-to-bottom-wrap {
   position: relative;
   align-self: stretch;
