@@ -72,6 +72,7 @@ export function resolveCliAssistantRows(params: {
   text: string;
   nativeIdentity?: Pick<CliNativeReply, "cliSessionId" | "externalId">;
   nativeReplies: (CliNativeReply | CliPreToolText)[];
+  finalReplyKeys?: ReadonlySet<string>;
   sourceReplyCheckpointKey?: string;
 } {
   const { output } = params;
@@ -145,6 +146,15 @@ export function resolveCliAssistantRows(params: {
       ? { nativeIdentity: { cliSessionId: terminal.cliSessionId, externalId: terminal.externalId } }
       : {}),
     ...(terminal && receipt ? { sourceReplyCheckpointKey: receipt.mirrorKey } : {}),
+    ...(terminal &&
+      params.preserveNativeWrites &&
+      output.coveredNativeReplies && {
+        finalReplyKeys: new Set(
+          output.coveredNativeReplies.map(([externalId]) =>
+            cliNativeReplyKey({ cliSessionId: terminal.cliSessionId, externalId }),
+          ),
+        ),
+      }),
     nativeReplies:
       terminal &&
       params.deliveryText &&

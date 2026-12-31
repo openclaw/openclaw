@@ -12,7 +12,7 @@ import {
 } from "../../cron/isolated-agent/run-admission.js";
 import { revokeMessageActionTurnCapability } from "../../gateway/message-action-turn-capability.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
-import { getAgentRunContext } from "../../infra/agent-run-registry.js";
+import { getAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import { scheduledNoticeStarts, withScheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import { RUN_STALE_TAKEOVER_MS } from "../../logging/diagnostic-run-activity.js";
 import { CommandLane } from "../../process/lanes.js";
@@ -95,6 +95,11 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
       ? CommandLane.RestartRecovery
       : (eventExecution?.handoffLane ?? CommandLane.Main);
   const runContext = getAgentRunContext(params.runId);
+  const originalProjection = {
+    isControlUiVisible: runContext?.isControlUiVisible ?? params.shouldSurfaceToControlUi,
+    projectSessionMessages: runContext?.projectSessionMessages ?? true,
+  };
+  let privateCliProjection = false;
   if (runContext) {
     runContext.replyLane = runLane;
   }
@@ -262,6 +267,16 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         params.state.attemptedRuntimeProvider = provider;
         params.state.attemptedRuntimeModel = model;
         const useCliExecution = runOptions.route.kind === "cli";
+        if (eventExecution?.privateExecWake && privateCliProjection !== useCliExecution) {
+          privateCliProjection = useCliExecution;
+          registerAgentRunContext(params.runId, {
+            lifecycleGeneration: params.state.lifecycleGeneration,
+            sessionEventDelivery: false,
+            ...(useCliExecution
+              ? { isControlUiVisible: false, projectSessionMessages: false }
+              : originalProjection),
+          });
+        }
         const candidateRun = resolveFallbackCandidateRun(params.effectiveRun, provider, model);
         bindSourceReplyDeliveryRuntime(candidateRun, sourceReplyDeliveryRuntime);
         const candidateSourceReplyDeliveryMode =

@@ -167,8 +167,7 @@ async function executeAgentTurnInternalLoop(
     params.followupRun.run.messageProvider ??
     params.sessionCtx.Surface ??
     params.sessionCtx.Provider;
-  const privateExecWake = params.followupRun.run.internalEventExecution?.privateExecWake;
-  const shouldSurfaceToControlUi = !privateExecWake && isInternalMessageChannel(messageProvider);
+  const shouldSurfaceToControlUi = isInternalMessageChannel(messageProvider);
   const compactionNotices = { enabled: shouldNotifyUserAboutCompaction(runtimeConfig) };
   const lifecycleGeneration = captureAgentRunLifecycleGeneration(runId);
   if (params.sessionKey) {
@@ -180,7 +179,6 @@ async function executeAgentTurnInternalLoop(
       lifecycleGeneration,
       verboseLevel: params.resolvedVerboseLevel,
       isControlUiVisible: shouldSurfaceToControlUi,
-      ...(privateExecWake && { projectSessionMessages: false }),
       webchatCompactionNotices: shouldSurfaceToControlUi && compactionNotices.enabled,
       ...internalTurnRunProjection(
         params.followupRun.run.inputProvenance,

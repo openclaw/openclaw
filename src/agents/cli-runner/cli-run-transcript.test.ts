@@ -646,6 +646,45 @@ async function persistRewrittenAnswer(replacements: { from: string; to: string }
   return transcriptMessages(target);
 }
 
+it("keeps every native record of a private exec answer hidden with its own identity", async () => {
+  const { runParams, target, persist, updates } = await transcriptFixture("private-parts");
+  const collector = collectCliNativeReplies(runParams, "fixture-model");
+  const parser = createClaudeParser(collector.callbacks);
+  const part = (uuid: string, text: string) => ({
+    type: "assistant",
+    session_id: "native",
+    uuid,
+    message: { id: "response", content: [{ type: "text", text }], stop_reason: null },
+  });
+  parser.push(
+    joinJsonlFrames(part("prefix", "Result:"), part("answer", "Ready."), {
+      type: "result",
+      subtype: "success",
+      result: "Result:Ready.",
+    }),
+  );
+  parser.finish();
+  const output = parser.getOutput()!;
+  expect(output.coveredNativeReplies?.map(([id]) => id)).toEqual(["prefix", "answer"]);
+  await persist({
+    runParams: { ...runParams, privateExecWake: "unmarked" },
+    ...resolveCliAssistantRows({
+      output,
+      finalMessageText: output.text,
+      cliSessionId: "native",
+      nativeReplies: collector.replies.values(),
+      preserveNativeWrites: true,
+      sourceReplyWasDelivered: false,
+    }),
+  });
+  const expected = ["prefix", "answer"].map((externalId) => ({
+    __openclaw: { externalId },
+    display: false,
+  }));
+  expect(await transcriptMessages(target)).toMatchObject(expected);
+  expect(updates.map((update) => update.message)).toMatchObject(expected);
+});
+
 it("keeps a transformed tracking code intact at the terminal checkpoint", async () => {
   const messages = await persistRewrittenAnswer([
     { from: "Original:", to: "Tracking code ABC" },
