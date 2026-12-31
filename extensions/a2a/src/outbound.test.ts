@@ -12,6 +12,7 @@ import {
   currentReceiptGeneration,
   getTaskReceipt,
   issueTaskReadId,
+  registerSendOwner,
   startTaskReceipts,
   stopTaskReceipts,
 } from "./task-receipts.js";
@@ -182,11 +183,10 @@ describe("A2A outbound channel delivery", () => {
       url: "https://hermes.example/a2a/v1",
       outboundToken: undefined,
     });
-    const sessionKey = "agent:main:prior";
     const readId = issueTaskReadId({
       peerScope,
       taskId: "shared",
-      sessionKey,
+      owner: "prior",
       contextId: "ctx",
       generation: currentReceiptGeneration(),
     })!;
@@ -203,7 +203,7 @@ describe("A2A outbound channel delivery", () => {
       cfg: createA2aOutboundConfig(),
       to: "hermes",
       text: "hello",
-      sessionKey,
+      sendId: registerSendOwner("prior"),
     });
     expect(sent.messageId).toBe("shared");
     expect(sent.readId).toBeUndefined();
@@ -227,7 +227,7 @@ describe("A2A outbound channel delivery", () => {
       issueTaskReadId({
         peerScope,
         taskId,
-        sessionKey: "agent:main:prior",
+        owner: "prior",
         contextId: "ctx",
         generation: currentReceiptGeneration(),
       }),
@@ -260,7 +260,6 @@ describe("A2A outbound channel delivery", () => {
       await expect(send()).rejects.toThrow("HTTP 502");
       expect(fetchMock).toHaveBeenCalledOnce();
       expect(completedReleases).toBe(0);
-      // The page keeps the send's own time limit in the background, then the connection closes.
       await vi.advanceTimersByTimeAsync(30_000);
       expect(completedReleases).toBe(1);
     } finally {

@@ -6,6 +6,7 @@ import {
   readProviderTextResponse,
   redactProviderResponseErrorText,
 } from "openclaw/plugin-sdk/provider-http";
+import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
 import {
   fetchWithSsrFGuard,
   ssrfPolicyFromHttpBaseUrlAllowedOrigin,
@@ -20,11 +21,13 @@ import {
   issueTaskReadId,
   revokePeerReceipts,
   revokeTaskReceipts,
+  takeSendOwner,
   trackPeerReport,
 } from "./task-receipts.js";
 
 export const A2A_OUTBOUND_TIMEOUT_MS = 30_000;
 const A2A_TASK_READ_MAX_BYTES = 1024 * 1024;
+const A2A_SEND_RESPONSE_MAX_BYTES = 16 * 1024 * 1024;
 
 const A2aOutboundResponseSchema = z.object({
   id: z.unknown().optional(),
@@ -103,13 +106,10 @@ function reportedResult(body: unknown): unknown {
 }
 
 type RejectedSendReport = {
-  /** The peer answered in full. The answer may still name a task. */
   onRejectedResult: (result: unknown) => void;
-  /** The peer answered, but the body can't be read, so any task may have changed hands. */
   onUnreadResult: () => void;
 };
 
-/** Reads an HTTP error's body for a task it names, after the caller already has the error. */
 async function reconcileHttpError(params: {
   response: Response;
   release: () => Promise<void>;
@@ -136,7 +136,6 @@ export async function requestA2aPeer(params: {
   rpcParams: unknown;
   beforeRequest?: () => void;
   report?: RejectedSendReport;
-  /** Carries the caller's deadline. Without it the request gets its own. */
   signal?: AbortSignal;
   timeoutMs?: number;
 }): Promise<{ result: unknown; correlated: boolean }> {
@@ -189,13 +188,22 @@ export async function requestA2aPeer(params: {
           : new Error(message);
       }
 
-      const body = await readProviderJsonResponse(response, `peer ${peer.name} A2A response`, {
-        requestHeaders: headers,
-        chunkTimeoutMs: timeoutMs,
-        ...(reading ? { maxBytes: A2A_TASK_READ_MAX_BYTES } : {}),
-      }).catch((error: unknown) => {
+      const label = `peer ${peer.name} A2A response`;
+      const bytes = await readResponseWithLimit(
+        response,
+        reading ? A2A_TASK_READ_MAX_BYTES : A2A_SEND_RESPONSE_MAX_BYTES,
+        {
+          chunkTimeoutMs: timeoutMs,
+          onIdleTimeout: () => new Error(`${label}: response body stalled for ${timeoutMs}ms`),
+          onOverflow: ({ maxBytes }) =>
+            new Error(`${label}: JSON response exceeds ${maxBytes} bytes`),
+        },
+      ).catch((error: unknown) => {
         params.report?.onUnreadResult();
         throw error;
+      });
+      const body = await readProviderJsonResponse(new Response(new Uint8Array(bytes)), label, {
+        requestHeaders: headers,
       });
       const parsed = A2aOutboundResponseSchema.safeParse(body);
       if (!parsed.success) {
@@ -247,7 +255,7 @@ export async function sendA2aChannelText(params: {
   to: string;
   text: string;
   assertDirectAdapterHandoff?: () => void;
-  sessionKey?: string;
+  sendId?: unknown;
 }): Promise<{
   to: string;
   messageId: string;
@@ -255,6 +263,7 @@ export async function sendA2aChannelText(params: {
   contextId?: string;
   readId?: string;
 }> {
+  const owner = takeSendOwner(params.sendId);
   const peer = resolveA2aOutboundPeer(params);
   const messageId = randomUUID();
   const sentContextId = `ctx-oc-${peer.name}`;
@@ -297,7 +306,7 @@ export async function sendA2aChannelText(params: {
       peerScope: peer.scope,
       taskId,
       contextId: storableContextId,
-      sessionKey: params.sessionKey,
+      owner,
       generation,
     });
   } else if (taskId) {

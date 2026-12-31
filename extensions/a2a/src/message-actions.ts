@@ -3,6 +3,7 @@ import type {
   ChannelMessageActionDiscoveryContext,
 } from "openclaw/plugin-sdk/channel-contract";
 import { DEFAULT_ACCOUNT_ID, resolveA2aChannelAccount } from "./accounts.js";
+import { registerSendOwner, resolveTaskOwner } from "./task-receipts.js";
 
 export function describeMessageTool({ cfg, accountId }: ChannelMessageActionDiscoveryContext) {
   const account = resolveA2aChannelAccount({ cfg, accountId });
@@ -22,8 +23,14 @@ export const a2aMessageActions: ChannelMessageActionAdapter = {
   readAuthorityActions: ["read"],
   writeAuthorityActions: ["send"],
   resolveExecutionMode: ({ action }) => (action === "read" ? "gateway" : "local"),
-  // Send must use core delivery so message_sending policy gates peer I/O.
   supportsAction: ({ action }) => action === "read",
+  prepareSendPayload: ({ ctx, payload: { text, mediaUrl, mediaUrls } }) => {
+    const sendId =
+      !ctx.dryRun && text && !mediaUrl && !mediaUrls?.length
+        ? registerSendOwner(resolveTaskOwner(ctx))
+        : undefined;
+    return sendId ? { text, channelData: { a2a: { sendId } } } : undefined;
+  },
   handleAction: async (ctx) => {
     if (ctx.action !== "read") {
       throw new Error(`Unsupported A2A action: ${ctx.action}`);

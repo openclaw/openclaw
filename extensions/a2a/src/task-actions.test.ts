@@ -5,31 +5,33 @@ import * as fetchRuntime from "openclaw/plugin-sdk/fetch-runtime";
 import { mockPinnedHostnameResolution } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { a2aChannelPlugin } from "./channel.js";
-import { describeMessageTool } from "./message-actions.js";
+import { a2aMessageActions, describeMessageTool } from "./message-actions.js";
 import { handleA2aTaskAction as handleRead } from "./task-actions.js";
 import { startTaskReceipts, stopTaskReceipts } from "./task-receipts.js";
 import type { A2aCoreConfig } from "./types.js";
 
 const readIds = new Map<string, string>();
 
-// Exercise the actual channel adapter for receipt fixtures; the host suite exercises
-// message-tool delivery and policy hooks before reaching this adapter.
 async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
   if (ctx.action !== "send") {
     return handleRead(ctx);
   }
-  const send = a2aChannelPlugin.message?.send?.text;
-  if (!send) {
-    throw new Error("A2A text adapter unavailable");
+  const send = a2aChannelPlugin.message?.send;
+  if (!send?.text || !send.payload) {
+    throw new Error("A2A send adapters unavailable");
   }
-  const result = await send({
+  const to = readStringParam(ctx.params, "to", { required: true });
+  const text = readStringParam(ctx.params, "message", { required: true, trim: false });
+  const payload = await a2aMessageActions.prepareSendPayload!({ ctx, to, payload: { text } });
+  const request = {
     cfg: ctx.cfg,
     accountId: ctx.accountId,
-    to: readStringParam(ctx.params, "to", { required: true }),
-    text: readStringParam(ctx.params, "message", { required: true, trim: false }),
+    to,
+    text,
     sessionKey: ctx.sessionKey ?? undefined,
     assertDirectAdapterHandoff: ctx.assertDirectAdapterHandoff,
-  });
+  };
+  const result = payload ? await send.payload({ ...request, payload }) : await send.text(request);
   const { meta } = result as { meta?: { taskId?: unknown; readId?: unknown } };
   const taskId = meta?.taskId;
   const readId = meta?.readId;
@@ -316,8 +318,15 @@ describe("A2A task reads", () => {
     expect(first.details).toMatchObject({ taskId: "task-1", text: "task-1" });
   });
 
-  it.each([{ agentId: "tech-docs" }, { params: { to: "beta" } }, { accountId: "other" }])(
-    "denies a read ID to another agent, peer or account: %j",
+  it.each([
+    { agentId: "tech-docs" },
+    { sessionKey: "agent:main:webchat:other", sessionId: "incarnation-2" },
+    { sessionId: "incarnation-after-reset" },
+    { sessionId: undefined },
+    { params: { to: "beta" } },
+    { accountId: "other" },
+  ])(
+    "denies a read ID to another agent, session, incarnation, peer or account: %j",
     async (overrides) => {
       const f = fixture();
       await handleA2aTaskAction(f.context);
@@ -326,6 +335,45 @@ describe("A2A task reads", () => {
       expect(f.fetchMock).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    ["main", "agent:main:main"],
+    ["global", "agent:main:telegram:direct:fixture"],
+    ["agent:main:cron:job", "agent:main:cron:job:run:1"],
+  ])(
+    "reads its own task when the send has session key %s and the read has %s",
+    async (sendKey, readKey) => {
+      const f = fixture();
+      const sent = await handleA2aTaskAction({ ...f.context, sessionKey: sendKey });
+      expect(sent.details).toMatchObject({ ok: true, readAvailable: true });
+      expect((await f.read("task-1", { sessionKey: readKey })).details).toMatchObject({
+        taskId: "task-1",
+      });
+    },
+  );
+
+  it("gives a read ID to one delivery of a prepared send only", async () => {
+    const f = fixture();
+    const text = "Synthetic task";
+    const prepare = (payload: object, ctx = f.context) =>
+      a2aMessageActions.prepareSendPayload!({ ctx, to: "alpha", payload: { text, ...payload } });
+    expect(await prepare({ mediaUrl: "file:///report.pdf" })).toBeUndefined();
+    expect(await prepare({}, { ...f.context, dryRun: true })).toBeUndefined();
+    const prepared = (await prepare({}))!;
+    const deliver = async (payload: object) => {
+      f.tasks.clear();
+      const result = await a2aChannelPlugin.message!.send!.payload!({
+        cfg: f.cfg,
+        to: "alpha",
+        text,
+        payload,
+      });
+      return (result as { meta?: { readId?: string } }).meta?.readId;
+    };
+    expect(await deliver({ text, channelData: { a2a: { sendId: "guessed" } } })).toBeUndefined();
+    expect(await deliver(prepared)).toMatch(/^read-/);
+    expect(await deliver(prepared)).toBeUndefined();
+  });
 
   it("accepts neither a task ID nor caller-authored identity as read authority", async () => {
     const f = fixture();
@@ -514,8 +562,6 @@ describe("A2A task reads", () => {
           task.contextId = "other-context";
         }
         if (kind === "invalid-state") {
-          // A malformed state (not a string) is still rejected; a conforming but
-          // unenumerated state is normalized instead, covered separately.
           (task.status as { state?: unknown }).state = 42;
         }
         return reply(kind === "rpc-id" ? "other-request" : rpc.id, task);
@@ -654,9 +700,6 @@ describe("A2A task reads", () => {
       messageId: "task-1",
       readAvailable: true,
     });
-    // The peer restarts and returns the same task ID for a different originating
-    // session; every send to a peer shares one remote context, so the stale receipt
-    // must not survive the reassignment.
     f.tasks.clear();
     const other = {
       agentId: "yougile",
@@ -741,10 +784,6 @@ describe("A2A task reads", () => {
       messageId: "task-1",
       readAvailable: true,
     });
-    // The peer restarts and reports the same task ID for a send that carries no session
-    // identity at all (a CLI send or the direct channel-adapter surface), so no
-    // replacement receipt can be minted. Every send to a peer shares one remote context,
-    // so the stale receipt must not survive; the read must fail before provider I/O.
     f.tasks.clear();
     const receiptless = { ...f.context } as ChannelMessageActionContext & {
       agentId?: undefined;
@@ -832,13 +871,19 @@ describe("A2A task reads", () => {
     expect(f.fetchMock).not.toHaveBeenCalled();
   });
 
-  it("keeps the read ID when a proxy's complete error page names no task", async () => {
-    const f = fixture();
-    await handleA2aTaskAction(f.context);
-    f.fetchMock.mockResolvedValueOnce(new Response("<html>Bad gateway</html>", { status: 502 }));
-    await expect(handleA2aTaskAction(f.context)).rejects.toThrow("HTTP 502");
-    expect((await f.read()).details).toMatchObject({ taskId: "task-1" });
-  });
+  it.each([
+    [200, "malformed JSON response"],
+    [502, "HTTP 502"],
+  ])(
+    "keeps the read ID when a proxy's complete HTTP %i page names no task",
+    async (status, failure) => {
+      const f = fixture();
+      await handleA2aTaskAction(f.context);
+      f.fetchMock.mockResolvedValueOnce(new Response("<html>Bad gateway</html>", { status }));
+      await expect(handleA2aTaskAction(f.context)).rejects.toThrow(failure);
+      expect((await f.read()).details).toMatchObject({ taskId: "task-1" });
+    },
+  );
 
   it.each([200, 500])(
     "ends the read IDs of a peer whose HTTP %i body breaks off",

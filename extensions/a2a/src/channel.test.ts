@@ -145,7 +145,7 @@ describe("A2A channel message adapter", () => {
       );
 
     const adapter = a2aChannelPlugin.message;
-    expect(adapter?.durableFinal?.capabilities).toEqual({ text: true });
+    expect(adapter?.durableFinal?.capabilities).toEqual({ text: true, payload: true });
     expect(adapter?.send?.media).toBeUndefined();
     const assertDirectAdapterHandoff = vi.fn();
 

@@ -1,19 +1,20 @@
 import { createHash, randomUUID } from "node:crypto";
-import { resolveAgentIdFromSessionKey } from "openclaw/plugin-sdk/routing";
+import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-contract";
+import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 
 type TaskReceipt = {
   peerScope: string;
   taskId: string;
   contextId: string;
-  sessionKey: string;
-  agentId: string;
+  owner: string;
   createdAt: number;
 };
 
 const receipts = new Map<string, TaskReceipt>();
+const sendOwners = new Map<string, string>();
 const pendingReports = new Map<string, Set<Promise<void>>>();
-const MAX_RECEIPTS = 500;
+const MAX_ENTRIES = 500;
 const RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_PEER_ID_BYTES = 512;
 let generation: symbol | undefined;
@@ -45,16 +46,53 @@ export function a2aPeerScope(parts: {
 
 export function startTaskReceipts(): void {
   receipts.clear();
+  sendOwners.clear();
   generation = Symbol("a2a-task-receipts");
 }
 
 export function stopTaskReceipts(): void {
   receipts.clear();
+  sendOwners.clear();
   generation = undefined;
 }
 
 export function currentReceiptGeneration(): symbol | undefined {
   return generation;
+}
+
+function dropOldest(entries: Map<string, unknown>): void {
+  for (const oldest of entries.keys()) {
+    if (entries.size <= MAX_ENTRIES) {
+      break;
+    }
+    entries.delete(oldest);
+  }
+}
+
+export function resolveTaskOwner({
+  agentId,
+  sessionId,
+}: Pick<ChannelMessageActionContext, "agentId" | "sessionId">): string | undefined {
+  return agentId && sessionId ? JSON.stringify([normalizeAgentId(agentId), sessionId]) : undefined;
+}
+
+export function registerSendOwner(owner: string | undefined): string | undefined {
+  if (!generation || !owner) {
+    return undefined;
+  }
+  const sendId = randomUUID();
+  sendOwners.set(sendId, owner);
+  dropOldest(sendOwners);
+  return sendId;
+}
+
+export function takeSendOwner(sendId: unknown): string | undefined {
+  if (typeof sendId !== "string") {
+    return undefined;
+  }
+  const owner = sendOwners.get(sendId);
+  sendOwners.delete(sendId);
+  return owner;
 }
 
 export function getTaskReceipt(readId: string): TaskReceipt | undefined {
@@ -78,7 +116,6 @@ export function revokePeerReceipts(peerScope: string): void {
   }
 }
 
-/** Holds back reads from a peer until its rejected send is checked for a reassigned task. */
 export function trackPeerReport(peerScope: string, report: Promise<void>): void {
   const reports = pendingReports.get(peerScope) ?? new Set();
   pendingReports.set(peerScope, reports.add(report));
@@ -101,10 +138,10 @@ export function issueTaskReadId(input: {
   peerScope: string;
   taskId: string;
   contextId: string;
-  sessionKey: string | undefined;
+  owner: string | undefined;
   generation: symbol | undefined;
 }): string | undefined {
-  const { peerScope, taskId, contextId, sessionKey } = input;
+  const { peerScope, taskId, contextId, owner } = input;
   for (const [readId, receipt] of receipts) {
     if (isExpired(receipt)) {
       receipts.delete(readId);
@@ -113,7 +150,7 @@ export function issueTaskReadId(input: {
   const reported = [...receipts.values()].filter(
     (receipt) => receipt.peerScope === peerScope && receipt.taskId === taskId,
   );
-  if (!sessionKey || reported.some((receipt) => receipt.sessionKey !== sessionKey)) {
+  if (!owner || reported.some((receipt) => receipt.owner !== owner)) {
     revokeTaskReceipts(peerScope, taskId);
     return undefined;
   }
@@ -125,15 +162,9 @@ export function issueTaskReadId(input: {
     peerScope,
     taskId,
     contextId,
-    sessionKey,
-    agentId: resolveAgentIdFromSessionKey(sessionKey),
+    owner,
     createdAt: Date.now(),
   });
-  for (const oldest of receipts.keys()) {
-    if (receipts.size <= MAX_RECEIPTS) {
-      break;
-    }
-    receipts.delete(oldest);
-  }
+  dropOldest(receipts);
   return readId;
 }

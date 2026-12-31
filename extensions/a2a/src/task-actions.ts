@@ -15,7 +15,7 @@ import {
   resolveA2aOutboundPeer,
 } from "./outbound.js";
 import { extractA2aMessageText } from "./protocol.js";
-import { getTaskReceipt, settlePeerReports } from "./task-receipts.js";
+import { getTaskReceipt, resolveTaskOwner, settlePeerReports } from "./task-receipts.js";
 
 const TaskSchema = z.object({
   id: z.string().min(1),
@@ -83,10 +83,10 @@ export async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
   ctx.assertDirectAdapterHandoff?.();
   const issued = getTaskReceipt(messageId);
   const receipt =
-    issued?.peerScope === peer.scope && issued.agentId === ctx.agentId ? issued : undefined;
+    issued?.peerScope === peer.scope && issued.owner === resolveTaskOwner(ctx) ? issued : undefined;
   if (!directOperator && (!assertAuthority || !receipt)) {
     throw new Error(
-      "A2A task read requires the readId from the result of the send. It ends after 24 hours, when the Gateway restarts, when the peer settings change or when an answer from the peer breaks off. Ask an operator to check the task; do not resend it.",
+      "A2A task read requires the readId from a send in this session. It ends after a session reset, after 24 hours, when the Gateway restarts, when the peer settings change or when an answer from the peer breaks off. Ask an operator to check the task; do not resend it.",
     );
   }
   const taskId = receipt?.taskId ?? messageId;
