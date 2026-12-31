@@ -4105,6 +4105,7 @@ describe("prepareCliRunContext", () => {
         },
         finishAttempt: async () => ({ meta: { durationMs: 1 } }),
       });
+      setRawCliBackendForPrepareTest(backend);
       singleUse = true;
       expect((await fixture.prepare(child)).openClawHistoryPrompt).not.toContain(
         "Batch number: 784",
