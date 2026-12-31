@@ -1106,7 +1106,17 @@ const compactExtensionLint =
 const extensionLintRows = compactExtensionLint
   ? [1, 2, 3].map((stripe) => ({ stripe, stripe_count: 3 }))
   : [1, 2, 3, 4, 5, 6].map((stripe) => ({ stripe }));
-const coreTypeRows = (frozenTarget ? [1, 2] : [1, 2, 3, 4, 5]).map((stripe) => ({ stripe }));
+const coreTypeScript = "scripts/run-tsgo-core-test-shards.mts";
+const frozenRunner =
+  frozenTarget &&
+  usesHostedRunnerProfile &&
+  targetWorkflow.includes("hosted-runner-profile-contract-v1") &&
+  existsSync(coreTypeScript)
+    ? readFileSync(coreTypeScript, "utf8")
+    : "";
+const pairCoreTypeStripes =
+  frozenTarget && !(frozenRunner.includes("--stripe") && frozenRunner.includes("--root-stripe"));
+const coreTypeRows = (pairCoreTypeStripes ? [1, 2] : [1, 2, 3, 4, 5]).map((stripe) => ({ stripe }));
 if (proposedCheckScope) {
   for (let index = checksFastCoreTasks.length - 1; index >= 0; index--) {
     if (
@@ -1372,6 +1382,8 @@ const schemaReaderFloorPaths = [
   "src/state/openclaw-agent-db-metadata.ts",
   "src/state/openclaw-agent-db-metadata-write.ts",
   "src/state/openclaw-agent-db-schema-helpers.ts",
+  "src/state/openclaw-agent-transcript-v2-schema.ts",
+  "src/infra/database-engine/postgres-schema-fragment.ts",
   "src/state/openclaw-agent-db-schema.ts",
   "src/state/openclaw-state-schema-publication.ts",
 ];
@@ -1479,8 +1491,22 @@ const targetNodeTestShards = compatibilityTarget
     })
   : rawNodeTestShards;
 const nodeTestGroupsCodecPath = "./scripts/lib/ci-node-test-groups-codec.mts";
+const frozenUiPlanPath = "./scripts/lib/ci-ui-test-plan.mts";
+const frozenRealGatewayPlan =
+  runUiRealGateway &&
+  frozenTarget &&
+  !releaseGate &&
+  !compatibilityTarget &&
+  existsSync("test/vitest/vitest.ui-e2e-prebuilt.config.ts") &&
+  existsSync(nodeTestGroupsCodecPath) &&
+  existsSync(frozenUiPlanPath)
+    ? await import(fromTarget(frozenUiPlanPath))
+    : null;
+const realGatewayGroups =
+  uiTestGroups?.e2e ?? frozenRealGatewayPlan?.createUiTestShardGroups?.().e2e;
 const nodeTestGroupsCodec =
-  (targetNodeTestShards.length > 0 || uiTestGroups !== null) && existsSync(nodeTestGroupsCodecPath)
+  (targetNodeTestShards.length > 0 || uiTestGroups !== null || realGatewayGroups) &&
+  existsSync(nodeTestGroupsCodecPath)
     ? await importTargetPlan(nodeTestGroupsCodecPath)
     : null;
 const encodeNodeTestGroups = (groups) => {
@@ -1498,16 +1524,17 @@ if (
 ) {
   throw new Error("Current PR CI requires target-owned real-Gateway groups");
 }
+const realGatewayPlan = frozenRealGatewayPlan ?? uiTestPlan;
 const plannedUiRealGatewayShards =
   runUiRealGateway &&
-  uiTestGroups &&
-  (!frozenTarget || releaseGate) &&
-  typeof uiTestPlan.createUiRealGatewayTestShards === "function"
-    ? uiTestPlan.createUiRealGatewayTestShards(
-        uiTestGroups.e2e,
+  realGatewayGroups &&
+  typeof realGatewayPlan.createUiRealGatewayTestShards === "function"
+    ? realGatewayPlan.createUiRealGatewayTestShards(
+        realGatewayGroups,
         process.env,
         mainValidation ||
           releaseGate ||
+          frozenTarget ||
           (workflowEventName === "workflow_dispatch" &&
             process.env.OPENCLAW_CI_TARGET_CONTEXT_TARGET === "true")
           ? 3
@@ -2182,6 +2209,7 @@ const manifest = {
     : "",
   check_matrix: createMatrix(runCheck ? checkTasks : []),
   core_type_matrix: createMatrix(coreTypeRows),
+  pair_core_type_stripes: pairCoreTypeStripes,
   lint_core_matrix: createMatrix(coreLintRows),
   lint_extension_matrix: createMatrix(extensionLintRows),
   central_lint_selection_json: "",

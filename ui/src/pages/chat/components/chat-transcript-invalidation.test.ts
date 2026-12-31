@@ -485,15 +485,32 @@ describe("chat transcript invalidation", () => {
         required(container, '[data-entry-id="settled-final"]'),
       );
       const workToggle = expectDefined(
-        finalBubble.closest(".chat-group")?.querySelector(".chat-work-group button"),
+        container.querySelector(".chat-work-group button"),
         "completed work disclosure",
       );
       expect(workToggle.getAttribute("aria-expanded")).toBe("false");
       expect(find(container, ".chat-bubble.streaming")?.textContent).toContain(props.stream);
       expect(prepareFrame.mock.calls.some(([group]) => group.runId === completedRunId)).toBe(true);
       prepareFrame.mockClear();
+      const changes = new MutationObserver(() => {});
+      changes.observe(container, {
+        attributes: true,
+        characterData: true,
+        childList: true,
+        subtree: true,
+      });
       props.stream = "Advanced next reply";
       rerender();
+      const changedRows = new Set(
+        changes.takeRecords().map(({ target }) => {
+          const element = target instanceof Element ? target : target.parentElement;
+          return element?.closest(".chat-virtual-row") ?? element;
+        }),
+      );
+      changes.disconnect();
+      expect([...changedRows]).toEqual([
+        find(container, ".chat-bubble.streaming")?.closest(".chat-virtual-row"),
+      ]);
 
       expect(find(container, ".chat-bubble.streaming")?.textContent).toContain(props.stream);
       expect(find(container, '[data-entry-id="settled-final"]')).toBe(finalBubble);

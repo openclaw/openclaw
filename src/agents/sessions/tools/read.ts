@@ -658,6 +658,13 @@ function createReadToolDefinitionInternal(
                   text: `Read did not return file contents because it detected a binary document [${attachment.mime ?? "unknown"}]. Use an available document parser or converter, or convert the file to text, Markdown, or CSV, then read the converted file.`,
                 },
               ];
+            } else if (attachment?.class === "archive") {
+              content = [
+                {
+                  type: "text",
+                  text: `Skipped binary archive${attachment.mime ? ` [${attachment.mime}]` : ""}. List or extract its files with an archive tool.`,
+                },
+              ];
             } else if (mimeType) {
               const imageBytes = Buffer.from(buffer);
               const processed = await processImage(

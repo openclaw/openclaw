@@ -182,9 +182,15 @@ final class ChatModelSignInModel {
     var onSignedIn: ((String) -> Void)?
     private var closed = false
     private var cancelRequested = false
+    private let retryDelay: Duration
 
-    init(context: OpenClawChatModelSignInContext, onAuthChanged: @escaping @MainActor () async -> Void) {
+    init(
+        context: OpenClawChatModelSignInContext,
+        retryDelay: Duration = .seconds(1),
+        onAuthChanged: @escaping @MainActor () async -> Void)
+    {
         self.context = context
+        self.retryDelay = retryDelay
         self.onAuthChanged = onAuthChanged
     }
 
@@ -255,6 +261,8 @@ final class ChatModelSignInModel {
 
     func answer() async {
         guard let id = self.sessionID, !self.busy, !self.cancelling, !self.closed else { return }
+        self.cancelRequested = false
+        if self.outcome == .cancelUnconfirmed { self.outcome = nil }
         var params = ["sessionId": AnyCodable(id)]
         if let step = self.step, wizardStepExecutor(step) != "gateway" {
             let value: AnyCodable?
@@ -310,17 +318,26 @@ final class ChatModelSignInModel {
         guard let id = self.sessionID, !self.cancelling else { return }
         self.cancelRequested = true
         self.cancelling = true
+        if self.outcome == .cancelUnconfirmed { self.outcome = nil }
         defer { self.cancelling = false }
         do {
             try await self.closeSession(id)
-        } catch where Self.isUnknownSession(error) && !self.busy {
+        } catch where Self.isUnknownSession(error) && (!self.busy || self.step != nil) {
             if await self.retireIfContextLost(id) { return }
-            await self.finish(id, status: nil, error: nil)
+            await self.finish(id, .unconfirmed)
         } catch {
-            if await self.retireIfContextLost(id) { return }
+            if await !self.canCancelLater(), await self.retireIfContextLost(id) { return }
             if self.sessionID == id, !self.closed {
                 self.outcome = .cancelUnconfirmed
             }
+        }
+    }
+
+    private func canCancelLater() async -> Bool {
+        switch await self.context.reconnect() {
+        case .waiting: true
+        case let .ready(context): context.canStartSignIn
+        case .replaced: false
         }
     }
 
@@ -448,7 +465,7 @@ final class ChatModelSignInModel {
         do {
             try await operation()
         } catch {
-            if await self.resume(id, after: error) || self.cancelling { return }
+            if await self.resume(id, after: error) || self.cancelling || self.outcome == .cancelUnconfirmed { return }
             let cancellationAlreadyRequested = self.cancelRequested
             if await self.retireIfContextLost(id) {
                 if !cancellationAlreadyRequested { try? await self.closeSession(id) }
@@ -460,15 +477,24 @@ final class ChatModelSignInModel {
 
     private func resume(_ id: String, after failure: any Error) async -> Bool {
         var failure = failure
+        var wasRefused = false
         while self.sessionID == id, !self.cancelRequested, !self.closed {
             if Self.isUnknownSession(failure) {
                 await self.finish(id, .unconfirmed)
                 return true
             }
-            guard await !(self.context.isCurrent()), await self.reconnect(id) else { return false }
+            if await self.context.isCurrent() {
+                guard failure is GatewayResponseError, !wasRefused else { return false }
+                wasRefused = true
+            } else {
+                guard await self.reconnect(id) else { return false }
+                wasRefused = false
+            }
             do {
                 let data = try await self.request("wizard.next", ["sessionId": AnyCodable(id)])
-                try await self.advance(id, result: JSONDecoder().decode(WizardNextResult.self, from: data))
+                let result = try JSONDecoder().decode(WizardNextResult.self, from: data)
+                if wasRefused, !result.done, result.step?.id == self.step?.id { return false }
+                try await self.advance(id, result: result)
                 return true
             } catch {
                 failure = error
@@ -483,10 +509,13 @@ final class ChatModelSignInModel {
     }
 
     private func reconnect(_ id: String, leaving: Bool = false) async -> Bool {
+        var attempts = 0
         while self.sessionID == id, leaving || !self.cancelRequested && !self.closed, !Task.isCancelled {
             switch await self.context.reconnect() {
             case .waiting:
-                try? await Task.sleep(for: .seconds(1))
+                attempts += 1
+                if leaving, attempts > (self.closed ? 1500 : 10) { return false }
+                try? await Task.sleep(for: self.retryDelay)
             case .replaced:
                 return false
             case let .ready(context):
@@ -548,6 +577,10 @@ final class ChatModelSignInModel {
     }
 
     private func finish(_ id: String, status: String?, error: String?) async {
+        if status == "cancelled", !self.cancelRequested {
+            await self.finish(id, .ended(status: nil, error: nil))
+            return
+        }
         await self.finish(id, error == nil && status == "done" ? .finished : .ended(status: status, error: error))
     }
 
@@ -577,7 +610,7 @@ final class ChatModelSignInModel {
         let status = try JSONDecoder().decode(ChatModelAuthStatus.self, from: data)
         guard status.unavailable == nil else {
             // Status is still being prepared; keep the last usable account data.
-            self.outcome = .statusNotReady
+            if self.outcome != .unconfirmed { self.outcome = .statusNotReady }
             return
         }
         self.authStatus = status

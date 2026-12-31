@@ -208,6 +208,9 @@ export function planCronJobMutation(
   if (mutation.kind === "remove") {
     const ids = new Set(mutation.ids);
     next.jobs = next.jobs.filter((job) => !ids.has(job.id));
+    if (mutation.retiredThroughMs !== undefined) {
+      return plan;
+    }
   } else {
     const options = mutation.options;
     const validation = { ...options, defaultAgentId, cronConfig, configuredChannels };
@@ -454,6 +457,17 @@ export function planCronJobMutation(
         isJobActive: () => previousJob?.state.runningAtMs !== undefined,
         userTimezone,
       });
+      if (options.retireTemporary) {
+        if (
+          previousJob.lifetime !== "temporary" ||
+          patch.enabled !== false ||
+          nextJob.enabled ||
+          nextJob.lifetime !== "temporary"
+        ) {
+          throw new TypeError("Refresh the temporary automation and review it again.");
+        }
+        nextJob.state.retiredAtMs ??= now;
+      }
       if (options.watchedCommandExited) {
         nextJob.state.oneShotEnded = true;
       }

@@ -2607,6 +2607,7 @@ it("preserves the stored account and schedule until a Shared owner offer is acce
     for (const change of [
       { schedule: { kind: "every", everyMs: 60_000 } },
       { state: { nextRunAtMs: 1_893_456_000_000 } },
+      { lifetime: "temporary" },
       { payload: { kind: "agentTurn", message: "Changed" } },
     ] satisfies CronJobPatch[]) {
       expectDenied(await offer(change), "Save execution changes separately");
@@ -2711,6 +2712,7 @@ it.each([
       expect(accepted.ownerProfileId).toBe(destination.ownerProfileId);
       expect(accepted.pendingOwnerProfileId).toBeUndefined();
       expect(accepted.systemEventAccount).toBeUndefined();
+      expect(accepted.useTransferredOwnerAccount).toBe(true);
     });
   },
 );

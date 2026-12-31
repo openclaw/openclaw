@@ -194,6 +194,16 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
         return await self.gateway.supportsServerCapability(.chatInputCustody, ifCurrentRoute: route)
     }
 
+    func supportsLocalOutboxCapture() async -> Bool {
+        guard let outboxGatewayID,
+              let route = await gateway.currentRoute(ifGatewayID: outboxGatewayID),
+              await gateway.supportsServerCapability(.chatInputCustody, ifCurrentRoute: route) == true,
+              await gateway.supportsServerCapability(.chatSendRoutingContract, ifCurrentRoute: route) == true,
+              await gateway.supportsServerCapability(.sessionSettingsCAS, ifCurrentRoute: route) == true
+        else { return false }
+        return true
+    }
+
     func acquireOutboxRouteLease() async -> OpenClawChatTransportRouteLeaseResult {
         guard let outboxGatewayID,
               let route = await gateway.currentRoute(ifGatewayID: outboxGatewayID)
@@ -446,7 +456,12 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
             search: search,
             archived: archived,
             agentID: agentID)
-        let res = try await gateway.request(request)
+        var params = request.params
+        if search == nil { params["ifRowsRevision"] = AnyCodable("") }
+        let res = try await ChatSessionRowsRequest.send(params) { params in
+            try await self.gateway.request(OpenClawChatGatewayRequest(
+                method: request.method, params: params, timeoutMs: request.timeoutMs))
+        }
         return try OpenClawChatGatewayPayloadCodec.decodeSessionsList(res, agentID: agentID)
     }
 

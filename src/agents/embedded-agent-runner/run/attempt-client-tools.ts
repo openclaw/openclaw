@@ -48,6 +48,7 @@ export function prepareEmbeddedAttemptClientTools(params: {
   deferredDirectoryToolsCallable: boolean;
   effectiveTools: AgentTool[];
   mobileUiUnavailable?: boolean;
+  absentPluginNodeOffers?: ReadonlyMap<string, boolean>;
   pinTools?: (tools: AgentTool[]) => AgentTool[];
   readReservedMcpNames?: () => string[];
   replaySafetyOptions: Parameters<typeof isAgentToolReplaySafe>[1];
@@ -147,7 +148,7 @@ export function prepareEmbeddedAttemptClientTools(params: {
         .filter((name) => name.length > 0),
     );
     const clientConflictToolNames = params.deferredDirectoryToolsCallable
-      ? builtinToolNames
+      ? [...builtinToolNames, ...(params.absentPluginNodeOffers?.keys() ?? [])]
       : coreBuiltinToolNames;
     const clientToolNameConflicts = findClientToolNameConflicts({
       tools: params.clientTools ?? [],

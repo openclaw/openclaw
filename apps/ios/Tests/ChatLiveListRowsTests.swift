@@ -20,8 +20,11 @@ final class ChatLiveListRowsTests: XCTestCase {
             OpenClawChatMessage(role: "user", content: [.init(type: "text", text: $0)], timestamp: nil)
         }
         model.replaceMessages([answer] + messages)
-        for message in messages {
-            model.outboxSendContextByMessageID[message.id] = (mode: .followup, waitsForReply: true)
+        model.healthOK = true
+        for (index, message) in messages.enumerated() {
+            model.outboxSendContextByMessageID[message.id] = (
+                mode: index == 0 ? .steer : .followup,
+                waitsForReply: true)
             model.outboxStatesByMessageID[message.id] = .queued
         }
         let window = UIWindow(windowScene: scene)
@@ -55,6 +58,8 @@ final class ChatLiveListRowsTests: XCTestCase {
         model.outboxStatesByMessageID[messages[1].id] = .failed(reason: nil)
         let failedShown = try await waitUntil { hasRow(messages[1].id, in: window) }
         XCTAssertTrue(failedShown)
+        XCTAssertEqual(model.messageQueue.held.map(\.id), [messages[0].id])
+        XCTAssertTrue(model.isSteering(messages[0]))
         XCTAssertFalse(hasRow(messages[0].id, in: window))
     }
 
@@ -175,6 +180,12 @@ final class ChatLiveListRowsTests: XCTestCase {
                     search: search)
                 XCTAssertEqual(cells.last?.id, .live)
                 XCTAssertNil(cells.last?.group.runID)
+                for status in [QuestionStatus.expired, .cancelled] {
+                    let card = OpenClawQuestionCardModel(record: QuestionRecord(
+                        id: "route-choice", questions: [], runid: "route", createdatms: 200, expiresatms: 300,
+                        status: status))
+                    XCTAssertEqual(card.answerAnchor(in: cells), try XCTUnwrap(cells.first?.position))
+                }
             }
             let host = UIHostingController(rootView: OpenClawChatView(
                 viewModel: model, loadsOnAppear: false, showsComposer: false)

@@ -1,5 +1,7 @@
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
+import { isGatewayOperatorAccessRetryable } from "../../packages/gateway-protocol/src/connect-error-details.js";
 import { readMissingScopeError } from "../../packages/gateway-protocol/src/missing-scope-error.js";
+import type { GatewayOperatorAccessDeniedError } from "../infra/operator-authority-error.js";
 import { hasGatewayAdminScope } from "./operator-scopes.js";
 
 export function gatewayInputOriginScopeError(
@@ -285,6 +287,15 @@ export class OperatorRefusalError extends Error {
     super(operatorRefusalText(refusal, options?.action), options);
     this.name = "OperatorRefusalError";
   }
+}
+
+export function refuseGatewayOperatorAccess(
+  cause: GatewayOperatorAccessDeniedError,
+): OperatorRefusalError {
+  return new OperatorRefusalError(
+    isGatewayOperatorAccessRetryable(cause) ? "access-check-unavailable" : "access-ended",
+    { cause },
+  );
 }
 
 export class GatewaySecretChangedRefusal extends OperatorRefusalError {

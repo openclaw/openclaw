@@ -419,7 +419,9 @@ export async function addCronJob(state: CronState): Promise<CronSaveResult> {
       sessionKey,
       ...(editingJob && form.enabled && !hostCommand ? { enabled: true } : {}),
       ...(state.cronCloningJob?.payload.kind === "script" ? { activationPending: true } : {}),
-      ...((form.scheduleKind === "at" || form.scheduleKind === "on-exit") &&
+      ...(state.cronCloningJob?.lifetime ? { lifetime: state.cronCloningJob.lifetime } : {}),
+      ...((!sourceJob?.lifetime || form.deleteAfterRun) &&
+      (form.scheduleKind === "at" || form.scheduleKind === "on-exit") &&
       (!editingJob ||
         form.deleteAfterRun !== (editingJob.deleteAfterRun === true) ||
         form.scheduleKind !== editingJob.schedule.kind)
