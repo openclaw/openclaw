@@ -1774,9 +1774,9 @@ class LinkRegistrationFixture(GatewaySwitchFixture):
                 raise RuntimeError("A sibling displaced the returning menu router")
         # A parent, unlike a sibling, always wins. Its name-only command
         # prevents the nested copy from forwarding a URL on any client.
-        nested = drive / "child"
-        nested.mkdir()
-        remote.rename(nested / quoted.name)
+        menu_child = drive / "child"
+        menu_child.mkdir()
+        remote.rename(menu_child / quoted.name)
         remote.write_text(original.replace("menu %u", "menu %c"))
         cache.write_text(f"[MIME Cache]\n{mime} ={launcher.name};{remaining.name};\n")
         os.environ["XDG_MENU_PREFIX"] = ""
@@ -1789,8 +1789,26 @@ class LinkRegistrationFixture(GatewaySwitchFixture):
             os.environ["XDG_MENU_PREFIX"] = prefix
             if self.chrome.command("xdg-open", "openclaw://dashboard") != "router openclaw://dashboard":
                 raise RuntimeError("An unreachable menu command kept the shared router hidden")
-        (nested / quoted.name).unlink()
-        nested.rmdir()
+        # 1.1.3 stops at the quoted local copy. On 1.2.1 a file-only
+        # sibling cannot bypass the name-only command to reach the system.
+        (menu_child / quoted.name).rename(quoted)
+        menu_child.rmdir()
+        menu_copy = applications / quoted.name
+        menu_copy.write_text(original.replace(menu_command.name, '"/usr/bin/echo"'))
+        file_sibling = applications / "z-files"
+        file_sibling.mkdir()
+        (file_sibling / quoted.name).write_text(original.replace("menu %u", "files %f"))
+        cache.write_text(f"[MIME Cache]\n{mime} ={launcher.name};{remaining.name};\n")
+        os.environ["XDG_MENU_PREFIX"] = ""
+        links.restart_for_registration()
+        for prefix in ("", "xfce-"):
+            os.environ["XDG_MENU_PREFIX"] = prefix
+            if self.chrome.command("xdg-open", "openclaw://dashboard") != "router openclaw://dashboard":
+                raise RuntimeError("A file-only sibling hid the usable router")
+        (file_sibling / quoted.name).unlink()
+        file_sibling.rmdir()
+        menu_copy.unlink()
+        quoted.unlink()
         remote.unlink()
         drive.rmdir()
         self.record("restart preserves the other menu and the shared GIO handler")

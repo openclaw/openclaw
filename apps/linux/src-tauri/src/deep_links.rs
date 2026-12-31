@@ -949,18 +949,27 @@ fn generic_route(
         // A client's shell and locale decide sibling order. A new fallback
         // must work in every order. Keep an existing route if any can work.
         let mut found = None;
+        let mut stops_menu = false;
         if nested_match(std::iter::once(dir), id, |child| {
             if let Some(value) = generic_command(child, id, check)? {
                 let previous = found.unwrap_or(value);
                 found = Some(if check == RouteCheck::Candidate {
                     previous.min(value)
                 } else {
-                    std::cmp::max_by_key(previous, value, |s| (s.can_forward(), *s))
+                    // After a quoted command only 1.2.1 can continue. Keep a
+                    // returning URI command ahead of a file-only sibling.
+                    std::cmp::max_by_key(previous, value, |s| {
+                        let file = matches!(s, UriDelivery::OneOpener | UriDelivery::OfflineFile);
+                        (s.can_forward(), check == RouteCheck::Menu && !file, *s)
+                    })
                 });
-                // The opener always checks this directory before its children.
-                // A name-only command hides descendants, never its siblings.
-                if check == RouteCheck::Menu && value == UriDelivery::ProgramOnly {
-                    return Ok(DirectoryVisit::Skip);
+                if check == RouteCheck::Menu {
+                    // A file field returns from this directory on 1.2.1.
+                    // A name-only command exits the opener before later roots.
+                    stops_menu |= value == UriDelivery::ProgramOnly;
+                    if matches!(value, UriDelivery::ProgramOnly | UriDelivery::OneOpener) {
+                        return Ok(DirectoryVisit::Skip);
+                    }
                 }
             }
             Ok(DirectoryVisit::Descend)
@@ -969,6 +978,9 @@ fn generic_route(
         }
         if let Some(route) = found.and_then(&mut delivery) {
             return Ok(route);
+        }
+        if stops_menu {
+            return Ok(first.unwrap_or(UriDelivery::ProgramOnly));
         }
     }
     Ok(first.unwrap_or(UriDelivery::Missing))
