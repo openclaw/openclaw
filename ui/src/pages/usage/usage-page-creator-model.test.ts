@@ -416,6 +416,32 @@ it("names the recorded counterpart when a comparison selects a missing ID", asyn
   }
 });
 
+it("offers an exact comparison when only archived model usage remains", async () => {
+  const { page } = await loadUsagePage(async (method: string, params?: Params) => {
+    if (method !== "sessions.usage") {
+      return { providers: [] };
+    }
+    const result = report(params, [
+      { ...session("history", [["first", 7]]), creatorKey: '["unknown"]', createdActor: undefined },
+    ]);
+    result.sessions = [];
+    result.aggregates.byCreator = [];
+    result.aggregates.sessionCount = 0;
+    result.overview.total = 0;
+    result.overview.unfilteredSessionCount = 0;
+    result.overview.tableSessionCount = 0;
+    result.overview.selectedRowCount = 0;
+    result.overview.selectedSessionCount = 0;
+    return result;
+  });
+  expect(page.querySelector(selector)).not.toBeNull();
+  await pick(page.element, "shared, first");
+  await waitForSolid(() => expect(cells(page.element)).toEqual(["7"]));
+  expect(page.querySelector(".usage-creators-table tbody")?.textContent).toContain("Not recorded");
+  await pick(page.element, "All models and providers");
+  expect(cells(page.element)).toEqual([]);
+});
+
 it("shows measured history without a selectable session as not recorded", async () => {
   const { page } = await loadUsagePage(async (method: string, params?: Params) => {
     if (method !== "sessions.usage") {

@@ -393,8 +393,7 @@ export function UsageCreators(props: UsageCreatorsProps) {
       </div>
     );
   }
-  const showPicker = () =>
-    Boolean(props.modelScope) || (props.groups.length > 0 && props.models.length > 0);
+  const showPicker = () => Boolean(props.modelScope) || props.models.length > 0;
   return (
     <Show when={showTable() || showPicker()}>
       <SettingsSection
