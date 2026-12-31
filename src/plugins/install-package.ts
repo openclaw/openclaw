@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import type { ExtractedArchiveVerification } from "../infra/install-flow.js";
 import {
@@ -46,15 +47,12 @@ const PLUGIN_ARCHIVE_ROOT_MARKERS = [
 const PLUGIN_ARCHIVE_SUFFIX =
   /\.(?:zip|tgz|tar\.gz|tar|tbz2|tbz|tar\.bz2|tzst|tar\.zst|tar\.zstd)$/iu;
 
-function pluginArchiveExtractDirName(archivePath: string): string {
-  const stem = path.basename(archivePath).replace(PLUGIN_ARCHIVE_SUFFIX, "");
-  return stem && stem !== "." && stem !== ".." ? stem : "extract";
-}
-
-async function resolvePluginArchiveRootDir(
-  runtime: PluginInstallRuntime,
-  extractDir: string,
-): Promise<string> {
+async function resolvePluginArchiveRootDir(params: {
+  runtime: PluginInstallRuntime;
+  archivePath: string;
+  extractDir: string;
+}): Promise<string> {
+  const { runtime, extractDir } = params;
   let packedRootDir: string | undefined;
   let layoutError: unknown;
   try {
@@ -64,11 +62,14 @@ async function resolvePluginArchiveRootDir(
   } catch (err) {
     layoutError = err;
   }
-  if (packedRootDir && (await isPluginArchiveRoot(runtime, packedRootDir))) {
+  if (packedRootDir === extractDir) {
+    return packedRootDir;
+  }
+  if (packedRootDir && (await claimsPluginArchiveRoot(runtime, packedRootDir))) {
     return packedRootDir;
   }
   if (runtime.detectBundleManifestFormat(extractDir) === "claude") {
-    return extractDir;
+    return await stageFlatBundleRootUnderArchiveName(params);
   }
   if (packedRootDir) {
     return packedRootDir;
@@ -76,13 +77,33 @@ async function resolvePluginArchiveRootDir(
   throw layoutError;
 }
 
-async function isPluginArchiveRoot(runtime: PluginInstallRuntime, dir: string): Promise<boolean> {
-  for (const marker of PLUGIN_ARCHIVE_ROOT_MARKERS) {
-    if (await runtime.fileExists(path.join(dir, marker))) {
-      return true;
-    }
+async function claimsPluginArchiveRoot(
+  runtime: PluginInstallRuntime,
+  dir: string,
+): Promise<boolean> {
+  if (await runtime.fileExists(path.join(dir, "openclaw.plugin.json"))) {
+    return true;
+  }
+  const packageManifest = await readOptionalPackageManifest({ runtime, packageDir: dir });
+  if (!packageManifest.ok || packageManifest.manifest?.openclaw) {
+    return true;
   }
   return runtime.detectBundleManifestFormat(dir) !== null;
+}
+
+async function stageFlatBundleRootUnderArchiveName(params: {
+  archivePath: string;
+  extractDir: string;
+}): Promise<string> {
+  const stem = path.basename(params.archivePath).replace(PLUGIN_ARCHIVE_SUFFIX, "");
+  if (!stem || stem === "." || stem === "..") {
+    return params.extractDir;
+  }
+  const namedParentDir = path.join(path.dirname(params.extractDir), "flat-bundle");
+  const namedRootDir = path.join(namedParentDir, stem);
+  await fs.mkdir(namedParentDir);
+  await fs.rename(params.extractDir, namedRootDir);
+  return namedRootDir;
 }
 
 function installPolicyRequestForPath(
@@ -417,12 +438,12 @@ async function processPluginArchive<
   const result = await runtime.withExtractedArchiveRoot({
     archivePath,
     tempDirPrefix: "openclaw-plugin-",
-    extractDirName: pluginArchiveExtractDirName(archivePath),
     timeoutMs,
     workTimeoutMs,
     logger,
     verification: params.verification,
-    resolveRootDir: async (extractDir) => await resolvePluginArchiveRootDir(runtime, extractDir),
+    resolveRootDir: async (extractDir) =>
+      await resolvePluginArchiveRootDir({ runtime, archivePath, extractDir }),
     onExtracted: async (sourceDir) =>
       await installPluginFromSourceDir<TFailure>(
         copyPluginInstallTransactionRequest(params, {

@@ -47,7 +47,6 @@ export async function withExtractedArchiveRoot<
 >(params: {
   archivePath: string;
   tempDirPrefix: string;
-  extractDirName?: string;
   timeoutMs: number;
   workTimeoutMs?: number | null;
   logger?: ArchiveLogger & InstallActivityObserver;
@@ -58,7 +57,7 @@ export async function withExtractedArchiveRoot<
   onExtracted: (rootDir: string) => Promise<TResult>;
 }): Promise<TResult | TFailure | { ok: false; error: string }> {
   return await withInstallWorkspace(params.tempDirPrefix, async (tmpDir) => {
-    const extractDir = path.join(tmpDir, params.extractDirName ?? "extract");
+    const extractDir = path.join(tmpDir, "extract");
     await fs.mkdir(extractDir, { recursive: true });
 
     params.logger?.info?.(terminalText`Extracting ${params.archivePath}…`);

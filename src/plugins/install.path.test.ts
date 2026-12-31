@@ -194,6 +194,10 @@ it("installs agent bundles from an archive path", async () => {
 it.each([
   { layout: "flat", components: ["commands/triage.md", "skills/summarize/SKILL.md"] },
   { layout: "flat skills-only", components: ["skills/summarize/SKILL.md"] },
+  {
+    layout: "flat skills-only with skills/package.json",
+    components: ["skills/package.json", "skills/summarize/SKILL.md"],
+  },
   { layout: "wrapped", components: ["commands/triage.md", "skills/summarize/SKILL.md"] },
 ])(
   "installs a manifestless Claude bundle from a $layout archive",
@@ -202,7 +206,14 @@ it.each([
     const pluginDir = path.join(caseDir, "review-kit");
     writeArtifacts(
       pluginDir,
-      Object.fromEntries(components.map((file) => [file, "---\ndescription: Demo\n---\n"])),
+      Object.fromEntries(
+        components.map((file) => [
+          file,
+          file.endsWith("package.json")
+            ? { name: "skill-tooling", private: true }
+            : "---\ndescription: Demo\n---\n",
+        ]),
+      ),
     );
     const archivePath = await packToArchive({
       pkgDir: pluginDir,
@@ -233,4 +244,42 @@ it("installs a native plugin wrapped in a folder named like a Claude component",
   assert(result.ok, JSON.stringify(result));
   expect(result.pluginId).toBe("symlink-plugin");
   expect(exists(result.targetDir, "dist", "index.js")).toBe(true);
+});
+
+it("keeps the folder-derived id for a flat archive with an unnamed Claude manifest", async () => {
+  const caseDir = suiteTempRootTracker.makeTempDir();
+  const pluginDir = path.join(caseDir, "review-kit");
+  writeArtifacts(pluginDir, {
+    ".claude-plugin/plugin.json": { description: "Review kit" },
+    "skills/summarize/SKILL.md": "---\ndescription: Demo\n---\n",
+  });
+  const archivePath = await packToArchive({
+    pkgDir: pluginDir,
+    outDir: caseDir,
+    outName: "review-kit.tgz",
+    flatRoot: true,
+  });
+
+  const result = await installPluginFromPath({
+    path: archivePath,
+    extensionsDir: path.join(caseDir, "state", "extensions"),
+  });
+
+  assert(result.ok, JSON.stringify(result));
+  expect(result.pluginId).toBe("extract");
+});
+
+it("leaves a hook pack wrapped in a folder named like a Claude component to the hook installer", async () => {
+  const caseDir = suiteTempRootTracker.makeTempDir();
+  const packDir = path.join(caseDir, "agents");
+  writeArtifacts(packDir, {
+    "package.json": { name: "team-hooks", openclaw: { hooks: ["./hooks/one-hook"] } },
+    "hooks/one-hook/HOOK.md": "---\nname: one-hook\n---\n",
+  });
+  const extensionsDir = path.join(caseDir, "state", "extensions");
+
+  const result = await installPluginFromPath({ path: await archive(packDir), extensionsDir });
+
+  expect(result.ok).toBe(false);
+  expect(exists(extensionsDir, "team-hooks")).toBe(false);
 });
