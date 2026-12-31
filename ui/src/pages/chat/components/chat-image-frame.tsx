@@ -37,7 +37,7 @@ export type ImagePresentation = {
   previewUrl?: string;
   previewBlob?: Blob;
   previewSize?: ReturnType<typeof resolveChatImagePreviewSize>;
-  useIntrinsicSize?: boolean;
+  awaitingSize?: boolean;
   state?: "loading" | "unavailable";
   actions?: Pick<AssistantAttachmentStatusCardProps, "path" | "onAllow" | "onRetry" | "onOpen">;
   reason?: string;
@@ -99,9 +99,8 @@ export function ImageFrame(props: {
     <span
       ref={props.presentation.observeFrame}
       class={[
-        "chat-image-frame",
+        "chat-image-frame chat-image-frame--image",
         {
-          "chat-image-frame--image": !props.model.useIntrinsicSize,
           "chat-image-frame--managed": props.model.managed,
           "chat-image-frame--small": smallPreview(),
           "chat-image-frame--small-actions": smallPreview() && hasFileActions(),
@@ -110,6 +109,7 @@ export function ImageFrame(props: {
         },
       ]}
       style={{
+        display: props.model.awaitingSize ? "none" : undefined,
         "--chat-image-width": `${compact() ? Math.max(MIN_CHAT_IMAGE_PREVIEW_WIDTH, dimensions().width) : dimensions().width}px`,
         "--chat-image-ratio": compact() ? "auto" : `${dimensions().width} / ${dimensions().height}`,
       }}

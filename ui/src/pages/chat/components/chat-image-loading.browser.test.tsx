@@ -221,6 +221,8 @@ describe("chat image loading geometry", () => {
         const initialHeight = geometry(container).height;
         const image = await admittedImage(container);
         await image.decode();
+        await new Promise(requestAnimationFrame);
+        const firstPreview = geometry(container);
         if (receipt) {
           draw(true);
         }
@@ -231,6 +233,7 @@ describe("chat image loading geometry", () => {
         expect(frame(container)).toBe(originalFrame);
         const decoded = geometry(container);
         expect(initialHeight).toBeLessThanOrEqual(decoded.height);
+        expect(firstPreview).toEqual(decoded);
         unmountImages(container);
         draw(receipt);
         await (await admittedImage(container)).decode();
