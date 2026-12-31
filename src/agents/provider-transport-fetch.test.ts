@@ -392,6 +392,39 @@ describe("buildGuardedModelFetch", () => {
     }
   });
 
+  it("logs only the request origin and safe reasons for model fetch failures", async () => {
+    const capture = createDiagnosticLogRecordCapture();
+    setLoggerOverride({ level: "warn", consoleLevel: "silent" });
+    try {
+      const socket = Object.assign(new Error("private detail"), { code: "ECONNREFUSED" });
+      const send = buildGuardedModelFetch(model);
+      for (const cause of [
+        new Error("bad port"),
+        new Error("private wrapper", { cause: socket }),
+      ]) {
+        const failure = new TypeError("fetch failed", { cause });
+        fetchWithSsrFGuardMock.mockRejectedValueOnce(failure);
+        await expect(
+          send("https://private-user:private-pass@example.test:8443/private-path?q=private-query"),
+        ).rejects.toBe(failure);
+      }
+      await capture.flush();
+      const warnings = capture.records
+        .map((record) => record.message)
+        .filter((message) => message.includes("[model-fetch] error"));
+      expect(warnings).toHaveLength(2);
+      for (const warning of warnings) {
+        expect(warning).toContain("lastRequestOrigin=https://example.test:8443 ");
+        expect(warning).not.toContain("private");
+      }
+      expect(warnings[0]).toContain("causeCode=blocked_port");
+      expect(warnings[1]).toContain("causeCode=ECONNREFUSED");
+    } finally {
+      capture.cleanup();
+      setLoggerOverride(null);
+    }
+  });
+
   it.each(["guard cleanup", "fetch"])("releases the local lease on %s failure", async (stage) => {
     const release = vi.fn();
     const error = new Error("network down");

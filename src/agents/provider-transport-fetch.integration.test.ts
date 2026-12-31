@@ -10,13 +10,46 @@ import {
   withTargetedRateLimitProbe,
 } from "../llm/provider-rate-limit.js";
 import { createAssistantMessageEventStream } from "../llm/utils/event-stream.js";
+import { setLoggerOverride } from "../logging/logger.js";
 import { redactSensitiveText } from "../logging/redact.js";
 import { resetSecretRedactionRegistryForTest } from "../logging/secret-redaction-registry.test-support.js";
+import { createDiagnosticLogRecordCapture } from "../logging/test-helpers/diagnostic-log-capture.js";
 import { mintSecretSentinel } from "../secrets/sentinel.js";
 import { expectCollected } from "../test-utils/retention.js";
 import { buildGuardedModelFetch } from "./provider-transport-fetch.js";
 import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
+
+it("names the blocked redirect destination in the model fetch warning", async () => {
+  const server = createServer((_request, response) => {
+    response.writeHead(303, { location: "http://127.0.0.1:9/private-path?q=private-query" }).end();
+  });
+  const baseUrl = await httpFixtures.listenLoopback(server);
+  const capture = createDiagnosticLogRecordCapture();
+  setLoggerOverride({ level: "warn", consoleLevel: "silent" });
+  try {
+    const send = buildGuardedModelFetch(
+      makeProviderModelFixture({
+        id: "redirect",
+        provider: "loopback",
+        api: "openai-responses",
+        baseUrl,
+      }),
+    );
+    await expect(send(baseUrl, { method: "POST" })).rejects.toThrow();
+    await capture.flush();
+    const warning = capture.records.find((record) =>
+      record.message.includes("[model-fetch] error"),
+    )?.message;
+    expect(warning).toContain("name=SsrFBlockedError");
+    expect(warning).toContain("lastRequestOrigin=http://127.0.0.1:9 ");
+    expect(warning).not.toContain("private");
+  } finally {
+    capture.cleanup();
+    setLoggerOverride(null);
+    await httpFixtures.closeHttpServer(server);
+  }
+});
 
 it("releases the request context while the provider deadline signal is still live", async () => {
   const server = createServer((_request, response) => response.end("ok"));

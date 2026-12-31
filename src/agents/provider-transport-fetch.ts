@@ -357,6 +357,8 @@ export function buildGuardedModelFetch(
       baseSignal && timeoutSignal
         ? AbortSignal.any([baseSignal, timeoutSignal])
         : (baseSignal ?? timeoutSignal);
+    let initialOrigin: string | undefined;
+    let redirectOrigin: string | undefined;
     const guardedFetchOptions = {
       url,
       init: baseInit,
@@ -368,6 +370,11 @@ export function buildGuardedModelFetch(
         },
       },
       dispatcherPolicy,
+      resolveDispatcherPolicy: (target: URL) => {
+        initialOrigin ??= target.origin;
+        redirectOrigin = target.origin === initialOrigin ? undefined : target.origin;
+        return dispatcherPolicy;
+      },
       ...(proxyEnv ? { proxyEnv } : {}),
       timeoutMs: requestTimeoutMs,
       signal:
@@ -433,10 +440,15 @@ export function buildGuardedModelFetch(
         ),
         { baseUrl: model.baseUrl, providerId: model.provider, url },
       );
+      const lastRequestOrigin = redactProviderResponseErrorText(
+        redirectOrigin ?? URL.parse(rawUrl)?.origin ?? "<invalid-url>",
+        swappedEgress.headers ?? rawHeaders ?? {},
+      );
       emitModelTransportError(
         log,
         "model-fetch",
         `provider=${model.provider} api=${model.api} model=${model.id} ` +
+          `lastRequestOrigin=${lastRequestOrigin} ` +
           `elapsedMs=${Date.now() - fetchStartedAt} ${summarizeProviderTransportError(remediatedError)}${diagnosticContext}`,
         baseSignal,
       );
