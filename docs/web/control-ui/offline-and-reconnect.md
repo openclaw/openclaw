@@ -96,9 +96,9 @@ saved.
   end cached access. A proxy sign-out outside OpenClaw takes effect when the
   Gateway is reachable again.
 - While a chat is open and visible, the Control UI refreshes its saved copies of the
-  five other conversations you opened last in this browser. It skips archived
-  conversations and waits for running ones to finish. Incognito conversations are
-  never cached.
+  five other conversations you opened last in this browser. It skips archived and
+  snoozed conversations and waits for running ones to finish. Incognito
+  conversations are never cached.
 - Anyone with access to the browser profile can read its cached data. Clearing
   site data removes it, including drafts and sign-in state.
 
