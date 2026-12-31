@@ -84,7 +84,7 @@ function buildFileContext(
   const mediaType =
     params.mime ??
     (remoteRef && extensionKind === params.capability ? `${params.capability}/*` : extensionMime) ??
-    (remoteRef ? `${params.capability}/*` : undefined);
+    (remoteRef || !path.extname(params.filePath) ? `${params.capability}/*` : undefined);
   return {
     media: [
       remoteRef
