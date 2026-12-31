@@ -134,7 +134,7 @@ describe("isolated cron child wait and the reply watchdog", () => {
             ? { mode: "announce", channel: "telegram", to: "123" }
             : { mode: "none" },
         }),
-        onExecutionPhase: ({ phase }) => phases.push(phase),
+        onExecutionPhase: ({ phase }: { phase: string }) => phases.push(phase),
       }),
     );
     return {
