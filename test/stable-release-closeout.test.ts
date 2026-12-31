@@ -1,5 +1,8 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   duplicateDockerApproval,
   verifyStablePublishRecovery,
@@ -10,6 +13,7 @@ import {
   parseStableReleaseTag,
   verifyStableMainCloseout,
 } from "../scripts/lib/stable-release-closeout.mjs";
+import { useAutoCleanupTempDirTracker } from "./helpers/temp-dir.js";
 
 const release = {
   tagName: "v2026.6.8",
@@ -181,7 +185,74 @@ const shippedJulyReplayFixture = shippedReplayFixture("2026.7.1", "2026.7.2", tr
 const shippedSeptemberReplayFixture = shippedReplayFixture("2026.9.2", "2026.9.2", false);
 const shippedReplayFixtures = [shippedJulyReplayFixture, shippedSeptemberReplayFixture];
 
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+
 describe("stable release closeout", () => {
+  it("records the closeout merge but verifies late macOS feeds at resumed dispatch", () => {
+    const root = tempDirs.make("resumed-feeds-");
+    const mainSha = "a".repeat(40);
+    const tagSha = "b".repeat(40);
+    for (const [dir, sha] of [
+      ["merge", mainSha],
+      ["tag", tagSha],
+      ["dispatch", "c".repeat(40)],
+    ] as const) {
+      execFileSync("git", ["init", "--quiet", dir], { cwd: root });
+      writeFileSync(path.join(root, dir, ".git/HEAD"), `${sha}\n`);
+      if (dir !== "dispatch") {
+        writeFileSync(
+          path.join(root, dir, "package.json"),
+          JSON.stringify({ version: thinVersion }),
+        );
+        writeFileSync(path.join(root, dir, "CHANGELOG.md"), thinChangelog);
+      }
+    }
+    for (const suffix of ["", "-arm64", "-x86_64"]) {
+      writeFileSync(path.join(root, "merge", `appcast${suffix}.xml`), "stale");
+      writeFileSync(path.join(root, "dispatch", `appcast${suffix}.xml`), thinFeed(suffix));
+    }
+    writeFileSync(path.join(root, "release.json"), JSON.stringify(thinCloseoutParams.release));
+    writeFileSync(
+      path.join(root, "recovery.json"),
+      JSON.stringify({
+        mode: "resumed-activation-v1",
+        releaseTag: thinTag,
+        sourceSha: tagSha,
+        activation: { runId: "16" },
+        fullReleaseValidation: { runId: "11", runAttempt: "2" },
+      }),
+    );
+    const args = {
+      tag: thinTag,
+      "main-dir": "merge",
+      "tag-dir": "tag",
+      "dispatch-dir": "dispatch",
+      "release-json": "release.json",
+      "full-release-validation-run-id": "11",
+      "full-release-validation-run-attempt": "2",
+      "release-publish-run-id": "16",
+      "rollback-drill-id": "fixture",
+      "rollback-drill-date": new Date().toISOString().slice(0, 10),
+      "recover-resumed-activation": "true",
+      "publish-recovery": "recovery.json",
+      output: "out.json",
+    };
+    execFileSync(
+      process.execPath,
+      [
+        path.resolve("scripts/verify-stable-main-closeout.mjs"),
+        ...Object.entries(args).flatMap(([key, value]) => [`--${key}`, value]),
+      ],
+      { cwd: root },
+    );
+    expect(JSON.parse(readFileSync(path.join(root, "out.json"), "utf8"))).toMatchObject({
+      mainSha,
+      releaseTagSha: tagSha,
+      appcast: "verified",
+      appcastSha256: sha256(thinFeed()),
+    });
+  });
+
   it("parses stable and correction tags", () => {
     expect(parseStableReleaseTag("v2026.6.8")).toBe("2026.6.8");
     expect(parseStableReleaseTag("v2026.6.8-2")).toBe("2026.6.8");

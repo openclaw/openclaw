@@ -79,7 +79,7 @@ export async function maybeRepairAllowlistPolicyAllowFrom(cfg: OpenClawConfig): 
       const noun = count === 1 ? "entry" : "entries";
       const telegramNote =
         channelName === "telegram"
-          ? ` Added: ${recovered.join(", ")}. They can now also use native commands in groups, unless your command or group settings block them. To remove someone, delete their ID here, and have the owner send /allowlist remove dm <ID> --store --channel telegram --account ${normalizedAccountId} (needs commands.config: true and configWrites not turned off). Without that command, their saved pairing stays: Doctor can add them again, and private chats with their own dmPolicy "pairing" still let them in.${params.parent ? "" : ' Before you empty this list, restrict accounts with dmPolicy "open" or "*" in their own allowFrom, or they can let everyone in.'}`
+          ? ` Restored senders can now also use native commands in groups, unless your command or group settings block them. To remove someone, delete their ID here, and have the owner send /allowlist remove dm <ID> --store --channel telegram --account ${normalizedAccountId} (needs commands.config: true and configWrites not turned off). Without that command, their saved pairing stays: Doctor can add them again, and private chats with their own dmPolicy "pairing" still let them in.${params.parent ? "" : ' Before you empty this list, restrict accounts with dmPolicy "open" or "*" in their own allowFrom, or they can let everyone in.'}`
           : "";
       setCanonicalDmAllowFrom({
         entry: params.account,

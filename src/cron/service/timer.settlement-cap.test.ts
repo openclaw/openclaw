@@ -362,7 +362,6 @@ it("saves a stopped Run now before shutdown without consuming its scheduled occu
     expect(stored.jobs[0]).toMatchObject({ enabled: true, state: { nextRunAtMs: SCHEDULED_AT } });
     expect(stored.jobs[0]?.state.consecutiveErrors ?? 0).toBe(0);
     expect(f.receipt()).toBeDefined();
-    await vi.advanceTimersByTimeAsync(30_000);
     expect(await completion).toBe(true);
     f.execution.resolve(done);
     await waitForCronJobRun(f.state, f.job.id);
@@ -386,7 +385,6 @@ it("settles Run now when a late write is recorded without releasing the executio
     await vi.advanceTimersByTimeAsync(1_000);
     f.runner.mock.calls[0]![0].onPotentialSideEffects?.();
     await vi.waitFor(() => expect(f.finished()).toHaveLength(1));
-    await vi.advanceTimersByTimeAsync(30_000);
     expect(await completion).toBe(true);
     expect(f.receipt()).toBeDefined();
   } finally {
