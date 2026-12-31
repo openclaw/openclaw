@@ -29,6 +29,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -332,7 +333,7 @@ class ChatCodeBlockLayoutTest {
     val code = "val answer = \"short\"\n  "
     show { ChatCodeBlock(code = code, language = "kotlin") }
 
-    composeRule.onNodeWithText("KOTLIN").assertIsDisplayed()
+    composeRule.onNodeWithText("Kotlin").assertIsDisplayed()
     visibleGlyph("short")
     val (_, layout) = renderedText("short")
     assertEquals(code.trimEnd(), layout.layoutInput.text.text)
@@ -342,22 +343,9 @@ class ChatCodeBlockLayoutTest {
       layout.layoutInput.text.spanStyles
         .isNotEmpty(),
     )
-    // Navigation controls are unnecessary for a single-layout block.
     listOf("Start of code", "End of code").forEach { label ->
       composeRule.onNodeWithText(label).assertDoesNotExist()
     }
-    // But Copy code is still available for short blocks.
-    composeRule.onNodeWithText("Copy code").assertIsDisplayed()
-    assertCopiedSource(code)
-  }
-
-  @Test
-  fun shortFencedBlockCopiesItsFullSource() {
-    val code = "val answer = 42\n"
-    show { ChatCodeBlock(code = code, language = "kotlin") }
-
-    composeRule.onNodeWithText("KOTLIN").assertIsDisplayed()
-    visibleGlyph("42")
     assertCopiedSource(code)
   }
 
@@ -374,7 +362,7 @@ class ChatCodeBlockLayoutTest {
 
   private fun click(label: String) {
     composeRule
-      .onNode(hasText(label) and hasClickAction())
+      .onNode((hasText(label) or hasContentDescription(label)) and hasClickAction())
       .assertIsDisplayed()
       .assertIsEnabled()
       .performClick()
