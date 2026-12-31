@@ -742,6 +742,19 @@ it.each([
   },
 );
 
+it.each([false, true])(
+  "does not extend over-cap provider waits with a longer window (fallback=%s)",
+  async (fallbackConfigured) => {
+    controller = createRetryController({ fallbackConfigured, runParams: { timeoutMs: 600_000 } });
+    controller.observeAttempt({ providerRetryMaxWindowMs: 180_000 });
+    const overload = { reason: "overloaded", retryAfterMs: 120_000 } as const;
+    await checkRetry({ ...overload, maxRetryDelayMs: 60_000 }, false);
+    expectNoRetry();
+    await checkRetry({ ...overload, maxRetryDelayMs: 120_000 });
+    expect(sleep).toHaveBeenCalledExactlyOnceWith(120_000, undefined);
+  },
+);
+
 it("honors consecutive provider-stated overload waits up to the retry budget without exhausting the outage window", async () => {
   const advanceTime = clock();
   sleep.mockImplementation(async (delayMs) => advanceTime(delayMs));

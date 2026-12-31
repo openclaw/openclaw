@@ -632,9 +632,8 @@ export function createEmbeddedRunFailoverRetryController(input: {
       }
       retries.transientRetryResumedAtMs = nowMs;
       const retryWindowStartMs = retries.transientRetryWindowStartMs ?? nowMs;
-      const windowed =
-        retry.retryDelaysMs !== undefined ||
-        !((rateLimit && !retries.sharedTpmFallback) || retry.reason === "output_limit");
+      const transient = !rateLimit && retry.reason !== "output_limit";
+      const windowed = transient || retries.sharedTpmFallback || retry.retryDelaysMs !== undefined;
       const statedWaitWithinCap =
         retry.retryAfterMs !== undefined &&
         Number.isFinite(retry.retryAfterMs) &&
@@ -643,11 +642,20 @@ export function createEmbeddedRunFailoverRetryController(input: {
           (retryDelayCapMs !== undefined && retry.retryAfterMs <= retryDelayCapMs));
       const honorStatedWait =
         retry.retryDelaysMs === undefined && windowed && noFallbackAvailable && statedWaitWithinCap;
+      const exceedsStatedWaitCap =
+        retryDelayCapMs !== undefined &&
+        retry.retryAfterMs !== undefined &&
+        retry.retryAfterMs > retryDelayCapMs;
+      const extensionBlockedByCap =
+        transient &&
+        retry.retryDelaysMs === undefined &&
+        exceedsStatedWaitCap &&
+        transientRetryWindowMs > DEFAULT_TRANSIENT_RETRY_WINDOW_MS;
       const maxWindowMs = retries.sharedTpmFallback
         ? SHARED_TPM_FALLBACK_RETRY_TIME_MS
-        : rateLimit || retry.reason === "output_limit"
-          ? DEFAULT_TRANSIENT_RETRY_WINDOW_MS
-          : transientRetryWindowMs;
+        : transient && !extensionBlockedByCap
+          ? transientRetryWindowMs
+          : DEFAULT_TRANSIENT_RETRY_WINDOW_MS;
       const windowRemainingMs = maxWindowMs - Math.max(0, nowMs - retryWindowStartMs);
       const delayMs = resolveTransientRetryDelayMs({
         retryNumber: retryCount + 1,
@@ -675,11 +683,8 @@ export function createEmbeddedRunFailoverRetryController(input: {
           connectionFailureFallback ? "connection_fallback" : "retry_delay_unavailable",
         );
         const exceedsExplicitCap =
-          noFallbackAvailable &&
-          retryDelayCapMs !== undefined &&
-          retryDelayCapMs > maxWindowMs &&
-          retry.retryAfterMs !== undefined &&
-          retry.retryAfterMs > retryDelayCapMs;
+          extensionBlockedByCap ||
+          (noFallbackAvailable && exceedsStatedWaitCap && retryDelayCapMs > maxWindowMs);
         const cause =
           retry.retryAfterMs === Infinity
             ? "floor exceeds representable time"
