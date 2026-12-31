@@ -514,11 +514,14 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
               target.location.pathname === window.location.pathname &&
               target.location.search === window.location.search
             ) {
+              const waitingForRetry =
+                target.transcript === state?.currentSessionId &&
+                runtime.history.olderError?.retryMessage;
               if (
                 target.id !== opened?.id ||
                 target.transcript !== opened.transcript ||
                 (!next.followingPassage &&
-                  !runtime.history.olderError?.retryMessage &&
+                  !waitingForRetry &&
                   (target.location.pathname !== opened.location.pathname ||
                     target.passage !== opened.passage))
               ) {
