@@ -193,6 +193,7 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
       cfg,
       chatType,
       ctx,
+      dispatchKind: state.dispatchKind,
       entry: sessionStoreEntry.entry,
       sessionAgentId,
       sessionKey: acpDispatchSessionKey,
