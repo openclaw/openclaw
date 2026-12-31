@@ -1111,21 +1111,30 @@ test.each(["resolver", "late"] as const)(
   },
 );
 
-test.each(["generated", "explicit"] as const)(
+test.each(["generated", "explicit", "child", "error-only"] as const)(
   "links standalone and restored sends to their event-only senders: %s",
   async (ids) => {
     await startOtelService({
       traces: true,
       configure(fixture) {
         delete fixture.internalDiagnostics!.registerTracePropagationBridge;
+        if (ids === "error-only") {
+          const subscribe = fixture.internalDiagnostics!.onEvent;
+          fixture.internalDiagnostics!.onEvent = (listener) =>
+            subscribe(listener, {
+              include: ["run.started", "run.completed", "message.delivery.error"],
+            });
+        }
       },
     });
-    await sendOtelBufferedReply("discord", false, {
-      onSettled: async () => {
-        await sendOtelBufferedReply("slack", false);
-        await deliverTestPayload("discord");
-      },
-    });
+    if (ids !== "error-only") {
+      await sendOtelBufferedReply("discord", false, {
+        onSettled: async () => {
+          await sendOtelBufferedReply("slack", false);
+          await deliverTestPayload("discord");
+        },
+      });
+    }
     const run = {
       ...runBase,
       trace: createDiagnosticTraceContext(
@@ -1135,15 +1144,24 @@ test.each(["generated", "explicit"] as const)(
     emit({ type: "run.started", ...run });
     emit({ type: "run.completed", ...run, ...completed });
     await waitForDiagnosticEventsDrained();
-    await runWithDiagnosticTraceContext(createDiagnosticTraceContext(), () =>
-      deliverAnnouncement(run.trace),
+    const sender = ids === "child" ? createChildDiagnosticTraceContext(run.trace) : run.trace;
+    const send = runWithDiagnosticTraceContext(createDiagnosticTraceContext(), () =>
+      deliverAnnouncement(sender, ids === "error-only" ? "failed" : undefined),
     );
+    if (ids === "error-only") {
+      await expect(send).rejects.toThrow("send failed");
+    } else {
+      await send;
+    }
     await waitForDiagnosticEventsDrained();
     const spans = sdk.exporter.getFinishedSpans();
     for (const [channel, origin] of [
       ["discord", "openclaw.message.processed"],
       ["matrix", "openclaw.run"],
     ]) {
+      if (ids === "error-only" && channel === "discord") {
+        continue;
+      }
       const parent = spans.find(
         (s) =>
           s.name === origin &&
@@ -1157,8 +1175,15 @@ test.each(["generated", "explicit"] as const)(
       expect.soft(delivery?.parentSpanContext?.spanId, channel).toBe(parent?.spanContext().spanId);
       expect.soft(delivery?.spanContext().traceId, channel).toBe(parent?.spanContext().traceId);
     }
+    if (ids === "error-only") {
+      return;
+    }
     await deliverAnnouncement(
-      createDiagnosticTraceContext({ traceId: TRACE_ID, spanId: "1111111111111111" }),
+      createDiagnosticTraceContext({
+        traceId: TRACE_ID,
+        spanId: "1111111111111111",
+        parentSpanId: "2222222222222222",
+      }),
     );
     await waitForDiagnosticEventsDrained();
     const missing = sdk.exporter

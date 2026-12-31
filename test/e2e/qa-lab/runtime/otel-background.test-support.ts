@@ -548,8 +548,8 @@ export async function deliverTelegramTestVideo(messageId: string) {
   }
 }
 
-export function deliverAnnouncement(trace: DiagnosticTraceContext) {
-  return runWithExportedDiagnosticTraceContext(trace, () => deliverTestPayload("matrix"));
+export function deliverAnnouncement(trace: DiagnosticTraceContext, outcome?: "failed") {
+  return runWithExportedDiagnosticTraceContext(trace, () => deliverTestPayload("matrix", outcome));
 }
 
 export async function deliverTestPayload(

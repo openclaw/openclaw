@@ -442,10 +442,11 @@ export function runWithExportedDiagnosticTraceContext<T>(
   if (
     !bridge &&
     trace?.spanId &&
-    hasInternalDiagnosticEventInterest("message.delivery.completed")
+    (hasInternalDiagnosticEventInterest("message.delivery.completed") ||
+      hasInternalDiagnosticEventInterest("message.delivery.error"))
   ) {
     const sender = withSpanOrigin(
-      { traceId: trace.traceId, spanId: trace.spanId, traceFlags: trace.traceFlags },
+      { ...trace, parentKind: trace.parentKind ?? (trace.parentSpanId ? "local" : undefined) },
       true,
     );
     return runWithDiagnosticTraceContext(sender, run);
