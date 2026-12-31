@@ -1121,28 +1121,32 @@ test.each(["group", "direct-group", "remote-group"] as const)(
   },
 );
 
-test.each(["direct", "group", "batch"] as const)(
+test.each(["direct", "group", "batch", "nested"] as const)(
   "keeps buffered delivery on the sending turn through settlement: %s",
   async (mode) => {
     await startOtelService({ traces: true });
-    const channels = mode === "batch" ? ["telegram", "slack"] : ["telegram"];
-    await runWithDiagnosticTraceContext(
-      mode === "batch" ? createDiagnosticTraceContext() : undefined,
-      () =>
-        Promise.all(
-          channels.map((channel) =>
-            sendOtelBufferedReply(channel, mode !== "direct", () =>
-              emit({
-                type: "message.delivery.completed",
-                channel,
-                deliveryKind: "text",
-                resultCount: 1,
-                durationMs: 1,
-              }),
+    const channels = mode === "batch" || mode === "nested" ? ["telegram", "slack"] : ["telegram"];
+    if (mode === "nested") {
+      await sendOtelChannelReply("telegram", "nested");
+    } else {
+      await runWithDiagnosticTraceContext(
+        mode === "batch" ? createDiagnosticTraceContext() : undefined,
+        () =>
+          Promise.all(
+            channels.map((channel) =>
+              sendOtelBufferedReply(channel, mode !== "direct", () =>
+                emit({
+                  type: "message.delivery.completed",
+                  channel,
+                  deliveryKind: "text",
+                  resultCount: 1,
+                  durationMs: 1,
+                }),
+              ),
             ),
           ),
-        ),
-    );
+      );
+    }
     await waitForDiagnosticEventsDrained();
     const spans = sdk.exporter.getFinishedSpans();
     for (const channel of channels) {

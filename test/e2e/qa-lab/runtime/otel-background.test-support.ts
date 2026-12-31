@@ -230,6 +230,7 @@ export async function sendOtelChannelReply(
     | "untracked"
     | "group"
     | "direct-group"
+    | "nested"
     | "failed"
     | "unknown"
     | "not-sent"
@@ -259,6 +260,13 @@ export async function sendOtelChannelReply(
           await sendOtelBufferedReply(channel);
           return result;
         }
+        if (phase === "nested") {
+          await sendOtelBufferedReply(channel, false, async () => {
+            await deliverTestPayload(channel);
+            await sendOtelBufferedReply("slack", false);
+          });
+          return result;
+        }
         if (phase === "resolver") {
           logMessageDispatchStarted({ channel, sessionKey, source: "replyResolver" });
         }
@@ -286,7 +294,11 @@ export async function sendOtelChannelReply(
   }
 }
 
-export async function sendOtelBufferedReply(channel: string, group = true, onSettled?: () => void) {
+export async function sendOtelBufferedReply(
+  channel: string,
+  group = true,
+  onSettled?: () => void | Promise<void>,
+) {
   const { dispatchInboundMessageWithBufferedDispatcher } =
     await import("../../../../src/auto-reply/dispatch.js");
   return await dispatchInboundMessageWithBufferedDispatcher({
