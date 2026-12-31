@@ -62,7 +62,15 @@ function usageGateway(request: ReturnType<typeof createGatewayRequestMock>) {
 function mountPage(
   gateway: ContextGateway,
   key = "first",
-  options: { empty?: boolean; compact?: boolean; messages?: readonly unknown[] } = {},
+  options: {
+    empty?: boolean;
+    compact?: boolean;
+    messages?: readonly unknown[];
+    identity?: Pick<
+      GatewaySessionRow,
+      "model" | "modelProvider" | "activeModel" | "activeModelProvider"
+    >;
+  } = {},
 ) {
   return mountSolid(() => (
     <ChatContextPanel
@@ -77,6 +85,7 @@ function mountPage(
           key: `agent:main:${key}`,
           kind: "direct",
           sessionId: key,
+          ...options.identity,
           ...(options.empty
             ? {}
             : { totalTokens: 50000, totalTokensFresh: true, contextTokens: 100000 }),
@@ -526,6 +535,36 @@ it.each([
     view.unmount();
   }
 });
+
+it.each([
+  {
+    model: "accounts/fireworks/routers/example-router",
+    modelProvider: "fireworks",
+    activeModel: "example-router",
+    activeModelProvider: "fireworks",
+  },
+  {
+    model: "example-model",
+    modelProvider: "anthropic",
+    activeModel: "example-model",
+    activeModelProvider: "claude-cli",
+  },
+])("loads a $modelProvider report while the run uses a runtime identity", async (identity) => {
+  const request = createGatewayRequestMock().mockResolvedValue(
+    usage("first", "first", { ...report, provider: identity.modelProvider, model: identity.model }),
+  );
+  const { gateway } = usageGateway(request);
+  const view = mountPage(gateway, "first", { identity });
+  try {
+    await expect.poll(() => categoryButton(view.container, "files")?.disabled).toBe(false);
+    categoryButton(view.container, "files").click();
+    flush();
+    expect(view.container.textContent).toContain("AGENTS.md");
+  } finally {
+    view.unmount();
+  }
+});
+
 
 const promptUsage = (promptTokens: number) => ({
   contextUsage: { state: "available", promptTokens, totalTokens: promptTokens + 10 },
