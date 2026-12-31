@@ -56,7 +56,7 @@ function loadResolveSecureTempRoot(): ResolveSecureTempRoot {
   return resolveSecureTempRootRuntime;
 }
 
-function assertSafeTempAncestors(
+export function assertSafeTempAncestors(
   root: string,
   options: ResolvePreferredOpenClawTmpDirOptions,
   trustedWritableAncestors: readonly string[] | undefined,

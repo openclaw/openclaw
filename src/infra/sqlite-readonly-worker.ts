@@ -654,7 +654,6 @@ export function runSqliteReadOnlyWorkerSync(
     if (mode !== "sync" || !(error instanceof Error)) {
       throw error;
     }
-    // Runtime availability errors can be shared. Keep the inspection phase on this launch only.
     const failure = new Error(error.message, { cause: error });
     if ("code" in error) {
       Object.assign(failure, { code: error.code });

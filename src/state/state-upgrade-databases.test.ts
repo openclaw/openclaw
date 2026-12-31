@@ -341,6 +341,32 @@ function createCustomPreviewStore() {
   return { store, discover, expectUnchanged };
 }
 
+it.skipIf(process.platform === "win32" || process.platform === "android")(
+  "checks the temporary parent before opening either kind of preview snapshot",
+  async () => {
+    const { store, discover, expectUnchanged } = createCustomPreviewStore();
+    const parent = path.join(fs.realpathSync(dirs.make("state-preview-parent-")), "tmp");
+    fs.mkdirSync(parent);
+    fs.chmodSync(parent, 0o770);
+    vi.stubEnv("TMPDIR", path.relative(process.cwd(), parent));
+    const options = { temporary: true, agentDatabases: true } as const;
+    const prepare = () => sqliteSource.prepareArtifactPreservingSqliteRead(store);
+    const refused = /writable by group or others.*set TMPDIR/s;
+    await expect(withArtifactPreservingStateReads(discover, options)).rejects.toThrow(refused);
+    await expect(withArtifactPreservingStateReads(prepare, options)).rejects.toThrow(refused);
+    expect(fs.readdirSync(parent)).toEqual([]);
+
+    fs.chmodSync(parent, 0o1770);
+    await withArtifactPreservingStateReads(async () => {
+      await prepare();
+      const snapshot = sqliteSource.getArtifactPreservingSqliteRead(store);
+      expect(snapshot?.canonicalPath.startsWith(parent + path.sep)).toBe(true);
+    }, options);
+    expect(fs.readdirSync(parent)).toEqual([]);
+    expectUnchanged();
+  },
+);
+
 it("refuses a custom store preview when the staging ownership file cannot fit", async () => {
   const { discover, expectUnchanged } = createCustomPreviewStore();
   const write = fs.writeFileSync;

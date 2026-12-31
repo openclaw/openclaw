@@ -43,6 +43,7 @@ import {
   runSqliteReadOnlyWorkerSync,
   runSqliteReadOnlyWorkerOnce,
 } from "./sqlite-readonly-worker.js";
+import { SQLITE_SNAPSHOT_PREFIX } from "./sqlite-snapshot-retirement.js";
 import {
   bindReusableSqliteSource,
   captureFamily,
@@ -61,6 +62,7 @@ import { captureSqliteSnapshotStagingOwner } from "./sqlite-snapshot-staging-own
 import {
   createSqliteSnapshotStagingDirectory,
   createSqliteSnapshotStagingDirectorySync,
+  sqliteSnapshotStagingError,
 } from "./sqlite-snapshot-staging.js";
 import {
   readDatabasePathIdentitySync,
@@ -68,6 +70,7 @@ import {
   type DatabaseFileIdentity,
   type DatabasePathIdentity,
 } from "./sqlite-worker-identity.js";
+import { assertSafeTempAncestors } from "./tmp-openclaw-dir.js";
 import { isUpdateRehearsalPrivateDatabase } from "./update-rehearsal-paths.js";
 
 type ArtifactReadScope = Exclude<
@@ -75,8 +78,22 @@ type ArtifactReadScope = Exclude<
   false | undefined
 >;
 
-function snapshotParent(): string {
-  return isTemporaryStateRead() ? tmpdir() : resolvePrivateSqliteSnapshotStagingRoot();
+function snapshotParent(temporary = isTemporaryStateRead()): string {
+  if (!temporary) {
+    return resolvePrivateSqliteSnapshotStagingRoot();
+  }
+  const root = tmpdir();
+  try {
+    const parent = path.resolve(root);
+    assertSafeTempAncestors(
+      path.join(parent, SQLITE_SNAPSHOT_PREFIX),
+      { purpose: "worker" },
+      undefined,
+    );
+    return parent;
+  } catch (error) {
+    throw sqliteSnapshotStagingError(root, error, true);
+  }
 }
 
 function findArtifactSnapshot(scope: ArtifactReadScope, sourceIdentity: DatabasePathIdentity) {
@@ -265,7 +282,7 @@ export async function prepareSqliteReadOnlyLocation(
         try {
           flightSignal.throwIfAborted();
           stagingRoot = await createSqliteSnapshotStagingDirectory(
-            temporary ? tmpdir() : undefined,
+            snapshotParent(temporary),
             false,
             flightSignal,
           );

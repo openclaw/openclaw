@@ -225,8 +225,6 @@ export async function discoverDatabases(
         image = inspect(pathname);
       }
     } catch (error) {
-      // A corrupt private read can also leave a snapshot behind. Source repair alone
-      // cannot resolve that cleanup failure.
       if (error instanceof SqliteSnapshotOperationCleanupError) {
         throw error;
       }
