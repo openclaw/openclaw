@@ -467,6 +467,8 @@ class ChatController internal constructor(
   // Roster frames omit custom-role bodies, so the visible chat subscribes exactly.
   private val sessionMessageSubscription =
     ChatSessionMessageSubscription(
+      scope = scope,
+      subscriptionId = "android-chat",
       request = { gatewayId, method, params -> requestGatewayBound(gatewayId, method, params) },
       methodAdvertised = { method -> gatewayAdvertisesMethod(method) },
     )
