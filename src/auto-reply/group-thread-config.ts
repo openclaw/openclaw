@@ -10,9 +10,12 @@ export function resolveGroupThreadConfig(params: {
   peerId: string;
 }): ResolvedGroupThreadConfig | undefined {
   const { cfg, channel, peerId } = params;
-  const qualifiedEntry = cfg.broadcast?.[`${channel}:${peerId}`];
+  const { broadcast } = cfg;
+  const readEntry = (key: string) =>
+    broadcast && Object.hasOwn(broadcast, key) ? broadcast[key] : undefined;
+  const qualifiedEntry = readEntry(`${channel}:${peerId}`);
   const qualified = qualifiedEntry !== undefined;
-  const entry = qualifiedEntry ?? (channel === "whatsapp" ? cfg.broadcast?.[peerId] : undefined);
+  const entry = qualifiedEntry ?? (channel === "whatsapp" ? readEntry(peerId) : undefined);
   if (!entry || typeof entry === "string") {
     return undefined;
   }
@@ -38,7 +41,7 @@ export function resolveGroupThreadConfig(params: {
     mentionGating: qualified && (settings.mentionGating ?? true),
     maxRounds: qualified ? (settings.maxRounds ?? 1) : 1,
     maxTurns: qualified ? (settings.maxTurns ?? participants.length) : agents.length,
-    strategy: cfg.broadcast?.strategy ?? "parallel",
+    strategy: broadcast?.strategy ?? "parallel",
   };
 }
 
