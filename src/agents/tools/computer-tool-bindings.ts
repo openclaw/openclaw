@@ -11,7 +11,11 @@ import {
 import { isEligibleComputerNode } from "../computer-use-node-capabilities.js";
 import { loadGatewayComputerStatus, type GatewayComputerStatus } from "./computer-tool-gateway.js";
 import type { ComputerHost, ComputerToolTransport } from "./computer-tool-shared.js";
-import { COMPUTER_ACT_COMMAND, SCREEN_SNAPSHOT_COMMAND } from "./computer-tool-shared.js";
+import {
+  COMPUTER_ACT_COMMAND,
+  localDesktopGuidance,
+  SCREEN_SNAPSHOT_COMMAND,
+} from "./computer-tool-shared.js";
 import { hasInProcessGatewayToolCaller } from "./gateway-caller-availability.js";
 import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import { callGatewayTool, type GatewayCallOptions } from "./gateway.js";
@@ -36,7 +40,7 @@ const COMPUTER_NODE_MESSAGES: EligibleNodeMessages<NodeListNode> = {
   nameResolveFailed: (reason, eligibleIds) =>
     `${reason} (eligible computer-capable node ids: ${eligibleIds})`,
   noneEligible: () =>
-    `no connected computer-capable node (a node must advertise ${COMPUTER_ACT_COMMAND} and ${SCREEN_SNAPSHOT_COMMAND}; ${NOT_COMPUTER_CAPABLE_HINT})`,
+    `no connected computer-capable node (a node must advertise ${COMPUTER_ACT_COMMAND} and ${SCREEN_SNAPSHOT_COMMAND}; ${NOT_COMPUTER_CAPABLE_HINT})${localDesktopGuidance()}`,
   multipleEligible: (eligible) =>
     `multiple computer-capable nodes connected; pass node explicitly: ${eligible
       .map((node) => node.nodeId)
@@ -202,7 +206,7 @@ export async function resolveComputerBinding(params: {
         gateway.configured
           ? (gateway.error ??
               "Gateway computer is unavailable; enable its computer provider and desktop session")
-          : "Gateway computer is not configured on this host. Omit target, or use target: node, to select a paired computer-capable node.",
+          : `Gateway computer is not configured on this host. Omit target, or use target: node, to select a paired computer-capable node.${localDesktopGuidance()}`,
       );
     }
   }

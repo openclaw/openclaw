@@ -46,6 +46,8 @@ Run setup from the signed-in desktop. Unattended setup leaves control off unless
 
 OpenClaw checks the active local login and screen locker before acting. If it cannot confirm the desktop is unlocked, it refuses the action. Xfce, GNOME, KDE Plasma, Cinnamon and MATE on X11 need a recognized locker in the same login session. Wayland and remote shell setup do not turn this on.
 
+**Wayland:** OpenClaw cannot control a local Wayland desktop, even if XWayland runs individual apps. Use a supported X11 session if your distribution offers one, or pair another computer. Enabling the plugin does not add Wayland support.
+
 To turn off control on this computer without changing paired nodes, cloud desktops or screen sharing, run `openclaw config set desktop.computerControl false` and restart the Gateway.
 
 Upgrades keep your existing settings. To use the plugin directly on an older installation, enable `cua-computer` on the Gateway host and check its files:

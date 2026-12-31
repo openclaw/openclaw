@@ -28,6 +28,19 @@ afterEach(() => {
 });
 
 describe("tool-gated prompt guidance", () => {
+  it("prefers computer for Linux desktop input only when it is callable", () => {
+    registerGuidedTools([]);
+    const prompt = (capabilityToolNames: string[]) =>
+      buildAgentSystemPrompt({
+        workspaceDir: "/isolated/workspace",
+        toolNames: ["exec"],
+        capabilityToolNames,
+      });
+    expect(prompt(["exec"]).includes("For desktop apps")).toBe(false);
+    expect(prompt(["exec", "computer"]).includes("For desktop apps")).toBe(
+      process.platform === "linux",
+    );
+  });
   it("shows a plugin tool's guidance only while that tool is callable", () => {
     registerGuidedTools(["alpha"]);
     const prompt = (params: { toolNames?: string[]; capabilityToolNames?: string[] }) =>

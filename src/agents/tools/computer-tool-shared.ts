@@ -8,6 +8,18 @@ import type { AgentMessage, AgentToolResult } from "../runtime/index.js";
 export const COMPUTER_ACT_COMMAND = "computer.act";
 export const SCREEN_SNAPSHOT_COMMAND = "screen.snapshot";
 
+export function localDesktopGuidance(): string {
+  if (process.platform !== "linux") {
+    return "";
+  }
+  const wayland =
+    process.env.XDG_SESSION_TYPE === "wayland" ||
+    (!process.env.XDG_SESSION_TYPE && process.env.WAYLAND_DISPLAY);
+  return wayland
+    ? " OpenClaw cannot see or control this Wayland desktop. Use a supported X11 session if available, or pair another computer."
+    : " Local Linux control requires a supported X11 login and screen locker. Wayland is not supported. You can also pair another computer.";
+}
+
 export const COMPUTER_REF_WIDTH = 1280;
 export const SCREENSHOT_QUALITY = 0.85;
 export const AFTER_ACTION_SCREENSHOT_DELAY_MS = 500;

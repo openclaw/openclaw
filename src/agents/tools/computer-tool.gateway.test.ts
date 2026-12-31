@@ -513,6 +513,22 @@ describe("computer Gateway and node targets", () => {
     expect(callGatewayToolMock).not.toHaveBeenCalled();
   });
 
+  it("explains an unavailable local Wayland desktop without rerouting the request", async () => {
+    const platform = process.platform;
+    try {
+      Object.defineProperty(process, "platform", { configurable: true, value: "linux" });
+      vi.stubEnv("XDG_SESSION_TYPE", "wayland");
+      gatewayComputerStatusMock.mockResolvedValue({ configured: false, available: false });
+      await expect(
+        createHostedComputerTool().execute("wayland", { action: "screenshot", target: "gateway" }),
+      ).rejects.toThrow(/cannot see or control this Wayland desktop.*X11/);
+      expect(listNodesMock).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+      Object.defineProperty(process, "platform", { configurable: true, value: platform });
+    }
+  });
+
   it("surfaces Gateway cleanup failure without dropping execution cleanup", async () => {
     gatewayComputerStatusMock.mockResolvedValue({
       configured: true,
