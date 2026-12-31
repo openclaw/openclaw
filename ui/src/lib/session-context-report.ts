@@ -62,6 +62,18 @@ const keyFor = (target: SessionContextReportTarget) =>
     target.activeProvider,
   ]);
 
+function isAlternateReportRoute(target: SessionContextReportTarget): boolean {
+  const { activeModel, activeProvider, model, provider } = target;
+  return Boolean(
+    activeModel &&
+    ((provider === "fireworks" &&
+      activeProvider === provider &&
+      !activeModel.includes("/") &&
+      model === `accounts/fireworks/routers/${activeModel}`) ||
+      (provider === "anthropic" && activeProvider === "claude-cli" && model === activeModel)),
+  );
+}
+
 function createSessionContextReports(gateway: ApplicationGateway) {
   const changes = createChangeListeners();
   const entries = new Map<string, Entry>();
@@ -160,7 +172,7 @@ function createSessionContextReports(gateway: ApplicationGateway) {
           (!target.sessionId || !report.sessionId || report.sessionId === target.sessionId) &&
           (target.activeModel && target.activeProvider
             ? (report.model === target.activeModel && report.provider === target.activeProvider) ||
-              (Boolean(target.model && target.provider) &&
+              (isAlternateReportRoute(target) &&
                 report.model === target.model &&
                 report.provider === target.provider)
             : (!report.model || !target.model || report.model === target.model) &&

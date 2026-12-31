@@ -775,16 +775,28 @@ it.each([
 );
 
 it.each([
-  { route: "active", provider: "fallback", accepted: true },
-  { route: "mixed", provider: target.provider, accepted: false },
-  { route: "partial", provider: undefined, accepted: false },
-  { route: "retired", provider: "fallback", sessionId: "older-instance", accepted: false },
+  { route: "active", model: "fallback-model", provider: "fallback", accepted: true },
+  { route: "mixed", model: "fallback-model", provider: target.provider, accepted: false },
+  { route: "partial", model: "fallback-model", provider: undefined, accepted: false },
+  {
+    route: "configured but inactive",
+    model: target.model,
+    provider: target.provider,
+    accepted: false,
+  },
+  {
+    route: "retired",
+    model: "fallback-model",
+    provider: "fallback",
+    sessionId: "older-instance",
+    accepted: false,
+  },
 ])("checks the $route report against live route and incarnation", async (fixture) => {
   const { store, request } = setup();
   const selected = { ...target, activeModel: "fallback-model", activeProvider: "fallback" };
   const value = {
     ...report,
-    model: selected.activeModel,
+    model: fixture.model,
     provider: fixture.provider,
     sessionId: fixture.sessionId ?? report.sessionId,
   };
