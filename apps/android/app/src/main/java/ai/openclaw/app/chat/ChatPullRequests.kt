@@ -46,8 +46,11 @@ internal data class ChatPullRequest(
   val checks: ChatPullRequestChecks? = null,
   val author: ChatPullRequestAuthor? = null,
 ) {
+  val repository: String get() = "$owner/$repo"
+  val numberLabel: String get() = "#$number"
+
   /** Two repositories can use the same number, so it never identifies a pull request alone. */
-  val reference: String get() = "$owner/$repo#$number"
+  val reference: String get() = repository + numberLabel
 }
 
 @Serializable
