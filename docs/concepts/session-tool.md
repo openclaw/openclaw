@@ -45,9 +45,8 @@ Selecting a person does not mean that they asked for or approved the action.
 
 ## Creating an independent session
 
-`sessions_create` starts a normal, visible session that you can return to. Use it when
-someone asks for a new session or task. It does not report back to the session that
-created it.
+`sessions_create` starts a visible session with no parent. It does not report back, and
+stays when its creator is archived or deleted.
 
 | Parameter   | Meaning                                                                   |
 | ----------- | ------------------------------------------------------------------------- |
@@ -60,13 +59,16 @@ created it.
 | `user`      | Person to act for. Ignored for a channel sender without a linked profile. |
 
 The result has `sessionKey`, `sessionId`, and `runStarted`, plus `runId` when a turn
-started. If the session was created but the turn failed to start, `runError` explains
-why and the session remains. Check it before you retry.
+started. If `runError` says the turn failed to start, the session remains. Check it
+before retrying.
 
 The new session inherits the requester's sandbox requirement, permission mode, and tool
 limits. The `subagents` limits on agents, depth, and children apply. To give a different
 agent its own tools, use a
 [native target grant](/tools/subagents/tool-policy#delegate-tools-to-a-coding-agent).
+
+A sandboxed requester, or a non-main one with `tree` [visibility](#visibility), cannot
+reach it later: put everything in `message`.
 
 Related tools:
 
@@ -260,7 +262,7 @@ Who can use the `sessions` tool:
 
 Actions:
 
-- `patch`: change `label`, `icon`, `group`, pin or archive state, model, thinking level, or `snoozedUntil` of the current session or the one in `sessionKey`.
+- `patch`: edit the current session or `sessionKey` (`label`, `icon`, `group`, `sidebarRoot`, pin, archive, model, thinking level, `snoozedUntil`).
 - `reset`: reset another session.
 - `stop`: stop another session without archiving it. Needs `expectedSessionId`. Pass `runId` to stop one run. Queued messages are canceled too, unless `clearQueued: false`. `status: "settling"` means that the stop is still in progress; check the status before you retry.
 - `delete`: archive and then delete another session. The transcript is kept as a deleted archive. With `deleteTranscript: false`, the transcript is left as it is.
@@ -273,8 +275,8 @@ Details for `patch`:
 - `icon` accepts one emoji, a name (`braces`, `book`, `monitor`, `bot`, `kanban`, `coins`), or SVG up to 16 KiB with `xmlns="http://www.w3.org/2000/svg"` and a `viewBox`, without scripts or external references. An empty string clears it.
 - `group` creates a new group when the name is new. `null` or an empty string clears it.
 - `snoozedUntil` is a future Unix time in milliseconds, or `null` to wake the session. A new user message also wakes it. Waking does not start a run.
-- Subagent runs and nested children cannot be pinned. Send `pinned` in its own patch.
-- To archive, restore, snooze, wake, or delete another session, pass its `sessionId` as `expectedSessionId`. With `targets`, every target needs it for these changes. Children that the caller spawned can be deleted by `sessionKey` alone.
+- For nested chats, send `sidebarRoot: true` (promote for everyone), then `pinned: true` separately (personal pin). Neither applies to hidden subagent runs.
+- For `sidebarRoot`, archive, restore, snooze, wake, or delete, pass `expectedSessionId` for other sessions and each batch target. Deleting your own spawned children needs only `sessionKey`.
 - If a model chosen by an agent fails with an authentication, billing, or model-not-found error before its first successful run, OpenClaw reverts it and adds a note.
 
 An agent cannot reset, delete, or stop its own session this way.
@@ -340,7 +342,7 @@ For channel posts, use `message`.
 
 | `mode`     | Behavior                                                                                                               |
 | ---------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `steer`    | Joins the active run when it can. Otherwise starts a turn.                                                             |
+| `steer`    | Joins the active run [after its current step](/concepts/queue-steering#runtime-boundary). Otherwise starts a turn.     |
 | `followup` | Always starts its own turn after active work.                                                                          |
 | `notify`   | Adds context without starting a turn. The target reads it on its next turn. Fails when 20 notices are already waiting. |
 | `resume`   | Continues a paused child task. Sending to your own paused child without `mode` does the same.                          |
@@ -362,14 +364,14 @@ Some targets behave differently:
 
 ### Read the result
 
-Look for `status: "accepted"` and `targetDisposition: "queued"`. Even rejections can have a `runId`.
+Look for `status: "accepted"` and `targetDisposition: "queued"`. Rejections can include `runId`.
 
 | Field                | Meaning                                                                                                            |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------ |
 | `targetDisposition`  | `steered`: joined the active run. `queued`: starts its own turn.                                                   |
 | `delivery.status`    | `pending`: the result comes back later, only for your own child or yourself. `skipped`: nothing more is delivered. |
-| `status: "no_reply"` | The turn ended without text, or the target already answered directly.                                              |
-| `replyTruncated`     | The full reply was not available. Ask the target for the missing part or a file.                                   |
+| `status: "no_reply"` | No text, or the target replied directly.                                                                           |
+| `replyTruncated`     | Incomplete reply. Ask for the rest or a file.                                                                      |
 | `note`               | Sent, not confirmed as read yet. Do not resend during that run.                                                    |
 | `replyWait`          | `{ status: "unavailable", reason }`: your role cannot watch that run. Read the reply later.                        |
 | `sentBeforeError`    | Already sent. Check the run before retrying.                                                                       |
@@ -378,16 +380,17 @@ Look for `status: "accepted"` and `targetDisposition: "queued"`. Even rejections
 Timeouts and errors can follow delivery. Check `sessions_history` before resending.
 </Warning>
 
-A peer's reply comes back only while you wait. After that, read it with
-`sessions_history`. Accepting a message takes at most 30 seconds; `timeoutSeconds` limits
-only the wait for the reply. The Gateway RPC `sessions.send` is different: its `timeoutMs`
-limits how long the receiver runs. See
-[`gateway call --timeout`](/cli/gateway/query#gateway-call-%3Cmethod%3E).
+Read late replies in `sessions_history`. Acceptance takes at most 30 seconds.
+`timeoutSeconds` limits the reply wait. Gateway RPC `sessions.send` limits receiver runtime
+with `timeoutMs`. See [`gateway call --timeout`](/cli/gateway/query#gateway-call-%3Cmethod%3E).
 
 A steered message is withdrawn if the run it joined is canceled, fails, or is cut off by a
-restart. After a restart, the Gateway delivers other unread messages again when both
-sessions still exist and access still allows it. `endpoint-replaced` means that the target
-session was replaced.
+restart. If the receiver had already taken the message when the Gateway restarted,
+OpenClaw cannot tell whether it arrived. The sending agent then gets a note that it
+may not have been delivered. Check with the recipient before sending it again.
+
+After restart, the Gateway redelivers other unread messages if both sessions exist
+and access permits. `endpoint-replaced` means the target session was replaced.
 
 ### Authority
 

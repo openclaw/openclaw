@@ -248,7 +248,10 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
   }
 
   onSettled(() => {
-    const disconnectViewport = connectShellViewport();
+    const disconnectViewport = connectShellViewport(() => {
+      const route = context.router.getState();
+      return (route.pendingMatches[0] ?? route.matches[0])?.routeId === "chat";
+    });
     const disconnectTooltips = installTitleTooltips(host.ownerDocument);
     const embedHost = nativeEmbedHost();
     host.ownerDocument.documentElement.classList.toggle(

@@ -32,6 +32,7 @@ export type StartChatDispatchParams = {
   externalAuthorityAdmission: ChatSendExternalAuthorityAdmission | undefined;
   injection: {
     finishDecision?: () => void;
+    settleGoalRefusal?: () => Promise<string>;
     beginCapturedMessageInjection: () => Promise<ReplyMessageInjectionAttempt | undefined>;
     replyContextFieldsPromise: Promise<ChatSendReplyContextFields> | undefined;
   };

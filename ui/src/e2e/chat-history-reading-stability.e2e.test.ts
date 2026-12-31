@@ -89,7 +89,7 @@ suite.define(() => {
             let inputQueued = false;
             const observer = new MutationObserver(() => {
               const pane = document.querySelector(".chat-pane-cache__pane--active");
-              const transcript = pane?.querySelector<HTMLElement>(".chat-thread-inner--virtual");
+              const transcript = pane?.querySelector<HTMLElement>(".chat-thread-inner");
               const composer = pane?.querySelector<HTMLTextAreaElement>(
                 ".agent-chat__input textarea",
               );
@@ -301,6 +301,49 @@ suite.define(() => {
             }),
         );
         expect((await gateway.getRequests("chat.history")).length).toBe(1);
+        const paintedTops = await thread.evaluateHandle((el) => {
+          const request = window.requestAnimationFrame.bind(window);
+          const cancel = window.cancelAnimationFrame.bind(window);
+          const rows = () => [...el.querySelectorAll<HTMLElement>(".chat-virtual-row")];
+          const question = () => rows().find((row) => row.textContent?.includes("Question 55?"));
+          const awaitingPage = () =>
+            question()?.dataset.index === "0" && rows().some((row) => row.dataset.index === "6");
+          const held = new Map<number, number>();
+          window.requestAnimationFrame = (callback) => {
+            let id = 0;
+            const run = (time: number) => {
+              if (awaitingPage()) {
+                held.set(id, request(run));
+                return;
+              }
+              held.delete(id);
+              callback(time);
+            };
+            id = request(run);
+            return id;
+          };
+          window.cancelAnimationFrame = (id) => {
+            cancel(held.get(id) ?? id);
+            held.delete(id);
+          };
+          const tops: (number | null)[] = [];
+          const afterPaint = new MessageChannel();
+          afterPaint.port1.addEventListener("message", () => {
+            const row = question();
+            if (tops.length || row?.dataset.index === "54") {
+              tops.push(
+                row ? row.getBoundingClientRect().top - el.getBoundingClientRect().top : null,
+              );
+            }
+          });
+          afterPaint.port1.start();
+          const watch = () => {
+            afterPaint.port2.postMessage(null);
+            request(watch);
+          };
+          request(watch);
+          return tops;
+        });
         await page.mouse.wheel(0, -1_000_000);
         const first = thread.getByText("Question 55?", { exact: true });
         await expect
@@ -312,6 +355,11 @@ suite.define(() => {
         const viewport = (await thread.boundingBox())!;
         expect(line.y).toBeGreaterThanOrEqual(viewport.y);
         expect(line.y).toBeLessThan(viewport.y + 200);
+        await expect
+          .poll(() => paintedTops.evaluate((tops) => tops.length))
+          .toBeGreaterThanOrEqual(30);
+        const tops = await paintedTops.jsonValue();
+        expect(tops.filter((top) => top === null || top < 0 || top >= 200)).toEqual([]);
         expect(await gateway.getRequests("chat.history")).toHaveLength(1);
       },
     );
@@ -466,12 +514,8 @@ suite.define(() => {
               clientHeight: element.clientHeight,
               scrollHeight: element.scrollHeight,
               maximumOffset: Math.max(0, element.scrollHeight - element.clientHeight),
-              measuringAttributePresent: inner?.hasAttribute("data-measuring-rows") ?? null,
-              measuringRowCount: numeric(inner?.getAttribute("data-measuring-rows")),
               innerVisible: inner ? getComputedStyle(inner).visibility === "visible" : null,
               inner: layout(inner),
-              sizer: layout(element.querySelector<HTMLElement>(".chat-virtual-sizer")),
-              block: layout(element.querySelector<HTMLElement>(".chat-virtual-block")),
               mountedRows: element.querySelectorAll(".chat-virtual-row").length,
               mountedBubbles: element.querySelectorAll(".chat-bubble[data-message-id]").length,
               fonts: document.fonts.status,
@@ -504,13 +548,10 @@ suite.define(() => {
               const rect = bubble.getBoundingClientRect();
               const row = bubble.closest<HTMLElement>(".chat-virtual-row")!;
               const box = row.getBoundingClientRect();
-              const rowBottom = row.style.clip.startsWith("rect")
-                ? Math.min(box.bottom, box.top + Number(row.dataset.rowSize))
-                : box.bottom;
               const start = Math.max(rect.top, box.top, viewport.top);
               const painted =
                 Math.min(rect.right, viewport.right) > Math.max(rect.left, viewport.left) &&
-                Math.min(rect.bottom, rowBottom, bottom) > start;
+                Math.min(rect.bottom, box.bottom, bottom) > start;
               bubbles.set(bubble.dataset.messageId!, {
                 top: rect.top,
                 paintedFrom: painted ? start : null,

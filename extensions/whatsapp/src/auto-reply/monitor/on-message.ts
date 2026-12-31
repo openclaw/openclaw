@@ -44,7 +44,7 @@ import {
 import { resolveWhatsAppInboundPolicy } from "../../inbound-policy.js";
 import { resolveWhatsAppAdmissionChannelIngress } from "../../inbound/admission.js";
 import { resolveWhatsAppIngressLifecycle } from "../../inbound/ingress-lifecycle.js";
-import { groupText, type AdmittedWebInboundMessage } from "../../inbound/types.js";
+import { groupText, inboundMedia, type AdmittedWebInboundMessage } from "../../inbound/types.js";
 import { normalizeWhatsAppIngressPhone } from "../../phone-identity.js";
 import { cacheInboundMessageEdit } from "../../quoted-message.js";
 import { formatError } from "../../session.js";
@@ -463,6 +463,7 @@ export function createWebOnMessageHandler(params: {
           entry: {
             sender,
             ...(msg.group?.batchedMessages ? { batchedMessages: msg.group.batchedMessages } : {}),
+            ...(msg.forwarded ? { forwarded: true as const } : {}),
             ...groupText(msg.payload, body),
             timestamp: msg.event.timestamp,
             id: msg.event.id,
@@ -470,20 +471,12 @@ export function createWebOnMessageHandler(params: {
             ...(senderIdentity.lid && senderIdentity.e164
               ? { senderE164: senderIdentity.e164 }
               : {}),
-            ...(msg.payload.media
-              ? {
-                  media: [
-                    {
-                      path: msg.payload.media.path,
-                      url: msg.payload.media.url ?? msg.payload.media.path,
-                      contentType: msg.payload.media.type,
-                      kind: msg.payload.media.kind ?? undefined,
-                    },
-                  ],
-                }
-              : {}),
+            media: inboundMedia(msg.payload),
           },
         });
+        if (params.groupHistoryLimit > 0) {
+          resolveWhatsAppIngressLifecycle(msg)?.acceptMedia?.();
+        }
         return { shouldProcess: false } as const;
       }
 
@@ -529,7 +522,7 @@ export function createWebOnMessageHandler(params: {
             commandBody = commandBody.replace(pattern, " ");
           }
         }
-        commandBody = commandBody.replace(/\s+/g, " ").trim();
+        commandBody = msg.forwarded ? "" : commandBody.replace(/\s+/g, " ").trim();
         const activationCommand = parseActivationCommand(commandBody);
         const ownerSender = normalizeWhatsAppIngressPhone(
           getSenderIdentity(msg, account.authDir).e164 ?? "",

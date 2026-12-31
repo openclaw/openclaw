@@ -313,7 +313,7 @@ export function makeChatHost(
     toolStreamSyncTimer: null,
     renderLifecycle,
     querySelector: () => null,
-    chatLastScrollTop: 0,
+    chatLastEndDistance: 0,
     chatLastScrollHeight: 0,
     chatHasAutoScrolled: false,
     chatFollowLocked: false,

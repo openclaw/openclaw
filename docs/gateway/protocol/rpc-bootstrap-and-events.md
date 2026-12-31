@@ -243,7 +243,7 @@ A patch needs the same agent/key and exact held `base` version. If it does not m
 discard the event and reconnect. Both ends keep at most 1,024 rows, least recently used
 first. List and describe replies do not establish baselines.
 
-`session-event-field-refs`, used together with it, replaces duplicate envelope values
+`session-event-field-refs` works with full rows or `session-row-deltas`. It replaces duplicate envelope values
 with `sessionFieldRefs`: zero-based indexes into the decoded `session` row's own field
 names, sorted in JavaScript's default string order. Restore those fields to the envelope.
 An invalid index or a conflict with an explicit field uses the same reconnect recovery.

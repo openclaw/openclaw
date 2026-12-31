@@ -1,6 +1,7 @@
 import { lstat, realpath, rm } from "node:fs/promises";
 import path from "node:path";
 import { listAgentEntries } from "../agents/agent-scope-config.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { ignoreMissingPath } from "../infra/errno.js";
@@ -119,7 +120,9 @@ export const removedWorkspacesStateCheck: HealthCheck = {
         path: target,
         ...(collisions.length > 0
           ? {}
-          : { fixHint: "Run `openclaw doctor --fix` to remove the stale plugin state." }),
+          : {
+              fixHint: `Run \`${formatRecoveryCommand("openclaw doctor --fix", ctx.env)}\` to remove the stale plugin state.`,
+            }),
       },
     ];
   },

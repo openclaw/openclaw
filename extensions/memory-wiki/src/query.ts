@@ -324,7 +324,7 @@ export async function getMemoryWikiPage(
         canReadPage: (candidate) => isWikiPageVisible(candidate, visibility),
       }));
     if (page) {
-      const lines = page.parsed.body.split(/\r?\n/);
+      const lines = page.parsed.body.split(/\r\n|[\r\n]/);
       if (lines.at(-1) === "") {
         lines.pop();
       }

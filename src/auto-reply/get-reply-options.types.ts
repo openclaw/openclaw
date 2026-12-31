@@ -163,6 +163,7 @@ type ProgressCallbackResult = boolean | void;
 
 type GroupHistoryPart = Pick<HistoryEntry, "body" | "structuredContext" | "timestamp"> & {
   id?: string;
+  forwarded?: true;
   omission?: "marked" | "hidden";
 };
 
@@ -396,6 +397,9 @@ export type GetReplyOptions = {
   ) => Promise<void> | void;
   adoptQueuedFollowupProgressDraft?: (
     payload: ReplyPayload,
+    adopt: ProgressContinuationCapability["adopt"],
+  ) => Promise<boolean> | boolean;
+  adoptContinuationProgressDraft?: (
     adopt: ProgressContinuationCapability["adopt"],
   ) => Promise<boolean> | boolean;
   allowProgressCallbacksWhenSourceDeliverySuppressed?: boolean;

@@ -88,6 +88,7 @@ function installRuntime(
           }) as PluginRuntime["state"]["openKeyedStoreV2"],
       openSyncKeyedStore: failStores ? failStore : createIMessagePluginStateSyncStoreForTest,
     },
+    agent: createPluginRuntimeMock().agent,
     channel: createPluginRuntimeMock().channel,
   } as PluginRuntime);
   if (failStores) {

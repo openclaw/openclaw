@@ -9,6 +9,7 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import type { ContextEnginePromptCacheObservationChange as PromptCacheChange } from "../../context-engine/types.js";
 import { createDedupeCache } from "../../infra/dedupe.js";
 import type { Message } from "../../llm/types.js";
+import { readHandoffPrefix, type HandoffPrefix } from "../harness/handoff-prefix.js";
 import type { NormalizedUsage } from "../usage.js";
 import { log } from "./logger.js";
 import {
@@ -61,6 +62,7 @@ type PromptCacheTracker = {
   sessionKey?: string;
   history: PromptHistoryFingerprint[];
   historyBytes: number;
+  handoff?: HandoffPrefix;
   minimumAnchorIndex: number;
   declaredRewrites?: Set<PromptHistoryRewriteReason>;
   snapshot: PromptCacheSnapshot;
@@ -231,10 +233,11 @@ function findHistoryRewrite(
   previous: PromptCacheTracker,
   history: PromptHistoryFingerprint[],
   divergence: number,
+  offset = 0,
 ): PromptCacheChange | undefined {
   for (let index = divergence; index < previous.history.length; index++) {
     const before = previous.history[index]!;
-    const after = history[index];
+    const after = history[index + offset];
     if (!after || !sameHistoryFingerprint(before, after)) {
       return {
         code: "historyRewrite",
@@ -357,25 +360,39 @@ export function beginPromptCacheObservation(
   const divergence = previous
     ? previous.history.findIndex((message, index) => message !== history[index])
     : -1;
-  const violation =
-    previous && divergence >= 0 && !restarted && !declaredRewrite
-      ? findHistoryRewrite(previous, history, divergence)
-      : undefined;
+  const handoff = readHandoffPrefix(params.messages[0]);
+  let violation: PromptCacheChange | undefined;
+  if (previous && divergence >= 0 && !restarted && !declaredRewrite) {
+    const prior = previous.handoff;
+    if (prior && handoff && prior.digest !== handoff.digest && divergence === 0) {
+      changes.push({ code: "pruning", detail: "active goal changed the shortened handoff" });
+      violation = findHistoryRewrite(
+        previous,
+        history,
+        prior.length,
+        handoff.length - prior.length,
+      );
+    } else {
+      violation = findHistoryRewrite(previous, history, divergence);
+    }
+  }
   if (violation) {
     changes.push(violation);
   }
   const pendingChanges = [...new Map(changes.map((change) => [change.code, change])).values()];
-  const prefixUnchanged =
-    previous !== undefined &&
-    divergence < 0 &&
-    immediate.length === 0 &&
-    !previous.declaredRewrites?.has("compaction");
+  const prefixRejections = [
+    ...immediate.map(({ code }) => code),
+    ...(divergence < 0 ? [] : ["history"]),
+    ...(previous?.declaredRewrites?.has("compaction") ? ["compaction"] : []),
+  ];
+  const prefixUnchanged = previous !== undefined && prefixRejections.length === 0;
   const tracker: PromptCacheTracker = {
     sessionId: params.sessionId,
     minimumAnchorIndex: prefixUnchanged ? previous.minimumAnchorIndex : history.length,
     sessionKey: params.sessionKey?.trim(),
     history,
     historyBytes,
+    handoff,
     snapshot,
     lastCacheRead: previous?.lastCacheRead ?? null,
     lastCacheWrite: previous?.lastCacheWrite ?? 0,
@@ -426,6 +443,7 @@ export function beginPromptCacheObservation(
   return {
     snapshot,
     prefixUnchanged,
+    prefixRejections,
     minimumAnchorIndex: tracker.minimumAnchorIndex,
     changes: tracker.pendingChanges,
     previousCacheRead: previous?.lastCacheRead ?? null,
