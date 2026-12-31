@@ -141,7 +141,7 @@ export async function stagePluginSourceSnapshot(params: {
     }
   };
   try {
-    token = acquireSqliteStagingToken(stage, "create");
+    token = acquireSqliteStagingToken(stage, "create", { exclusiveCreate: true });
     const expectedTokenIdentity = tokenIdentity(stage);
     const payload = path.join(stage, PAYLOAD);
     const publishedPayload = path.join(root, PAYLOAD);

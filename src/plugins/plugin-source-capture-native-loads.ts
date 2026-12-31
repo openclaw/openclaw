@@ -16,8 +16,11 @@ import { throwSqliteLifecycleErrors } from "../infra/sqlite-lifecycle-errors.js"
 import {
   acquireSqliteStagingToken,
   SQLITE_STAGING_TOKEN_FILES,
-  SqliteStagingRetiredError,
 } from "../infra/sqlite-staging-token.js";
+
+export function isLegacyPluginCaptureReclaimable(uid: number): boolean {
+  return !process.getuid || uid === process.getuid();
+}
 
 export async function reclaimLegacyPluginCapture(candidate: PluginCaptureReclaimCandidate) {
   const current = fs.lstatSync(candidate.directory);
@@ -26,7 +29,7 @@ export async function reclaimLegacyPluginCapture(candidate: PluginCaptureReclaim
     current.dev === candidate.identity.dev &&
     current.ino === candidate.identity.ino &&
     current.uid === candidate.identity.uid &&
-    (!process.getuid || current.uid === process.getuid())
+    isLegacyPluginCaptureReclaimable(current.uid)
   ) {
     await fsPromises.rm(candidate.directory, { recursive: true, force: true });
   }
@@ -145,13 +148,7 @@ export function createPluginNativeCaptureCustody(ownedRoots: Set<string>) {
       );
     };
     if (nativeMaintenance?.preview) {
-      try {
-        acquireSqliteStagingToken(directory, "read")();
-      } catch (error) {
-        if (!(error instanceof SqliteStagingRetiredError)) {
-          throw error;
-        }
-      }
+      acquireSqliteStagingToken(directory, "inspect")();
       const nativeStat = fs.lstatSync(native, { throwIfNoEntry: false });
       const entries = nativeStat?.isDirectory()
         ? await fsPromises.readdir(native, { withFileTypes: true })

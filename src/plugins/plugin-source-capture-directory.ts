@@ -27,6 +27,7 @@ import {
 } from "./plugin-source-capture-context.js";
 import {
   createPluginNativeCaptureCustody,
+  isLegacyPluginCaptureReclaimable,
   reclaimLegacyPluginCapture,
   type NativeCaptureMaintenance,
 } from "./plugin-source-capture-native-loads.js";
@@ -216,7 +217,9 @@ async function reclaimInstances(
         if (collect) {
           collect(candidate);
         } else if (nativeMaintenance?.preview) {
-          nativeMaintenance.removed.push(canonical);
+          if (isLegacyPluginCaptureReclaimable(stat.uid)) {
+            nativeMaintenance.removed.push(canonical);
+          }
         } else {
           await nativeMaintenance?.assertCurrent();
           await reclaimLegacyPluginCapture(candidate);

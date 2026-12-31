@@ -29,7 +29,7 @@ export class SqliteStagingRetiredError extends Error {
 
 export function acquireSqliteStagingToken(
   directory: string,
-  mode: "create" | "read" | "reclaim",
+  mode: "create" | "read" | "reclaim" | "inspect",
   options: {
     allowMissing?: boolean;
     expectedIdentity?: DatabaseFileIdentity;
@@ -53,7 +53,7 @@ export function acquireSqliteStagingToken(
 
 function acquireStagingToken(
   directory: string,
-  mode: "create" | "read" | "reclaim",
+  mode: "create" | "read" | "reclaim" | "inspect",
   options: {
     allowMissing?: boolean;
     expectedIdentity?: DatabaseFileIdentity;
@@ -107,10 +107,11 @@ function acquireStagingToken(
     }
     assertDatabaseFileIdentity(existingIdentity, options.expectedIdentity);
   }
+  const readOnly = mode === "inspect";
   const db = withSqliteNativeOpen(() =>
     openNodeSqliteDatabase(
-      tokenExists ? resolveExistingSqliteFileUri(location) : location,
-      { timeout: 0 },
+      tokenExists && !readOnly ? resolveExistingSqliteFileUri(location) : location,
+      { timeout: 0, readOnly },
       existingIdentity && readSqliteDatabaseAdmissionIdentity(existingIdentity),
     ),
   );
@@ -179,7 +180,7 @@ function acquireStagingToken(
       }
       const header = read("PRAGMA user_version");
       const version = isRecord(header) ? header.user_version : undefined;
-      if (version !== 0 && (mode !== "reclaim" || version !== 1)) {
+      if (version !== 0 && ((mode !== "reclaim" && !readOnly) || version !== 1)) {
         throw new SqliteStagingRetiredError();
       }
       retired = version === 1;
