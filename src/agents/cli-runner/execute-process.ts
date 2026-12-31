@@ -409,8 +409,6 @@ export async function executeCliProcess(params: {
     if (captured && stdoutCapture.truncatedBytes === 0) {
       appendCapturedOutput(stdoutCapture, captured, CLI_RUNNER_OUTPUT_PARSE_BYTES, "head");
     }
-    // A spent turn budget keeps the CLI running: the parser still watches for
-    // the terminal result, so only a refusal it cannot recover from stops it.
     if (streamingParser?.getUnrecoverableErrorText()) {
       stopForParserRefusal?.();
     }
@@ -575,9 +573,6 @@ export async function executeCliProcess(params: {
             }
           : {}),
       }).catch((error: unknown) => {
-        // A spent cumulative budget stays recoverable until the transport ends.
-        // If it ends without a result, retain the refusal's session/tool facts:
-        // the caller needs them to prevent replay and preserve first-turn custody.
         const budgetError = streamingParser?.getErrorText();
         if (
           budgetError &&

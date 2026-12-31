@@ -1,20 +1,3 @@
-/**
- * The bounded holder for delivery evidence of message sends whose result has
- * not arrived yet.
- *
- * It is the third holder of a tool start's decoded arguments, beside the event
- * consumer's `toolArgsByCallId` and the tracking's `activeCliTools`, and it is
- * the one that outlives both: a pending send keeps its arguments until a result
- * settles the delivery. Bounded in count by `CLI_MESSAGING_EVIDENCE_MAX_CALLS`
- * and in bytes by the run's single retention decision — an entry holds the full
- * arguments only while those same arguments are charged to the consumer's
- * aggregate cap, and is reduced to its routing facts as soon as that cap refuses
- * or evicts them.
- *
- * Lives beside `execute-event-retention.ts` for the same reason its caps do:
- * every holder of one decoded object has to agree about when to let go, or
- * bounding any of them frees nothing.
- */
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import type { MessagingToolSend } from "../embedded-agent-messaging.types.js";
 import { reduceMessagingToolArgs } from "./execute-event-retention.js";
@@ -51,7 +34,6 @@ export function createPendingMessagingCalls() {
     },
     values: (): PendingMessagingCall[] => Array.from(calls.values()),
     release,
-    /** Admits a send, evicting the oldest entry when the count cap is reached. */
     admit(toolCallId: string, call: PendingMessagingCall): { evicted: boolean } {
       let evicted = false;
       if (calls.size >= CLI_MESSAGING_EVIDENCE_MAX_CALLS) {
@@ -64,7 +46,6 @@ export function createPendingMessagingCalls() {
       calls.set(toolCallId, call);
       return { evicted };
     },
-    /** Releases this send's payload, keeping the facts that settle a real send. */
     reduce(toolCallId: string): void {
       const pending = calls.get(toolCallId);
       if (!pending || pending.argsReduced) {
@@ -74,8 +55,6 @@ export function createPendingMessagingCalls() {
       if (!reduction.reduced) {
         return;
       }
-      // Preserve comparison evidence before releasing a pending send's body.
-      // Publish it only if the real result later confirms this route was sent.
       const text = extractCliMessagingContent(pending.args, undefined).text;
       if (pending.target && text && !extractCliMessagingContent(reduction.args, undefined).text) {
         pending.target = { ...pending.target, textComparisonDigest: sha256Hex(text.trim()) };

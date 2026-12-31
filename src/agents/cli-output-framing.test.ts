@@ -201,7 +201,6 @@ describe("createCliJsonlStreamingParser framing", () => {
     {
       name: "line-count",
       overflow: (parser: ReturnType<typeof createCliJsonlStreamingParser>) => {
-        // More than 1 KiB of discarded JSON makes these frames count.
         const ordinaryRecord = JSON.stringify({
           type: "system",
           subtype: "status",
@@ -222,10 +221,7 @@ describe("createCliJsonlStreamingParser framing", () => {
       });
 
       overflow(parser);
-      // The budget really is spent before anything below depends on it: with no
-      // terminal result yet, a spent budget still reads as a hard error.
       expect(parser.getErrorText()).toContain(truncation);
-      // Records other than the terminal result stay unassembled past the budget.
       parser.push(
         `${joinJsonlFrames(
           claudeStreamEvent({

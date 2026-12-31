@@ -1,8 +1,3 @@
-// A spent turn budget no longer stops the parser from delivering tool events, so
-// the run-scoped maps `createCliEventHandlers` keeps are now reached for as long
-// as the CLI process lives. These pin the bounds on them — and the last test is
-// the control: it passes on the unbounded tree too, so the three above it are
-// measuring the newly bounded path rather than one that was already capped.
 import { describe, expect, it } from "vitest";
 import type { AgentEventRuntimePayload } from "../../infra/agent-events.js";
 import { onAgentEvent } from "../../infra/agent-events.js";
@@ -72,9 +67,6 @@ function resultArgsFor(events: AgentEventRuntimePayload[], toolCallId: string): 
 describe("cli event handler retention bounds", () => {
   it("bounds the arguments retained for tool calls whose result never arrives", () => {
     const { handlers, toolTracking, events, dispose } = buildHandlers("retention-args");
-    // 2 MiB of arguments per call, five calls still outstanding: 10 MiB against
-    // an 8 MiB bound, with the count cap far out of reach so it cannot be what
-    // holds.
     const argChars = 2 * 1024 * 1024;
     const calls = 5;
     try {
@@ -82,23 +74,11 @@ describe("cli event handler retention bounds", () => {
         startTool(handlers, `call-${index}`, { command: "x".repeat(argChars) });
       }
       expect(argChars * calls).toBeGreaterThan(MAX_RETAINED_TOOL_ARG_CHARS);
-      // Behavioral first, so an unbounded build fails on an observation rather
-      // than on a missing accessor: the first call still echoes its real
-      // arguments, a call past the bound echoes none.
       finishTool(handlers, "call-0");
       finishTool(handlers, `call-${calls - 1}`);
       expect(resultArgsFor(events, "call-0")).toEqual({ command: "x".repeat(argChars) });
       expect(resultArgsFor(events, `call-${calls - 1}`)).toEqual({});
-      // The other holder of the same decoded object was told to let go as well;
-      // releasing only one of them would free nothing.
       expect(toolTracking.dropRetainedToolArgs).toHaveBeenCalled();
-      // There is deliberately no retained-size accessor to read: the two
-      // assertions above ARE the bound, observed where it is observable. A
-      // summed byte count over emitted events would measure streaming rather
-      // than retention (every tool START legitimately carries its arguments),
-      // so retained BYTES are measured where that is possible at all — the
-      // proof harness's forced-collection heap delta in
-      // `scripts/proof-cli-stream-turn-budget.ts`.
     } finally {
       dispose();
     }
@@ -109,7 +89,6 @@ describe("cli event handler retention bounds", () => {
     const calls = MAX_UNFINISHED_TOOL_CALLS * 2;
     try {
       for (let index = 0; index < calls; index += 1) {
-        // The parsed path, so the diagnostic-side map is exercised too.
         handlers.emitParsedToolUseStart({
           toolCallId: `call-${index}`,
           name: "Bash",
@@ -117,9 +96,6 @@ describe("cli event handler retention bounds", () => {
           args: { command: `run ${index}` },
         });
       }
-      // Behavioral first, for the same reason: the newest call keeps its
-      // correlation, while the oldest was released and its result therefore
-      // carries no argument echo at all.
       finishTool(handlers, "call-0");
       finishTool(handlers, `call-${calls - 1}`);
       expect(resultArgsFor(events, "call-0")).toBeUndefined();
@@ -142,9 +118,6 @@ describe("cli event handler retention bounds", () => {
           result: "ok",
         });
       }
-      // Eviction costs recent-call dedup, never the trace the run reports; the
-      // exact summary below is the only thing the cap is allowed to change, and
-      // it is what the run actually reports.
       expect(handlers.getToolSummary()).toEqual({
         calls,
         tools: ["Bash"],
@@ -156,7 +129,6 @@ describe("cli event handler retention bounds", () => {
   });
 
   it("does not degrade an ordinary turn that stays well inside every bound", () => {
-    // Control: this passes on the unbounded tree too.
     const { handlers, toolTracking, events, dispose } = buildHandlers("retention-control");
     try {
       for (let index = 0; index < 8; index += 1) {

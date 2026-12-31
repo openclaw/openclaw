@@ -115,16 +115,9 @@ export function createCliEventHandlers(params: {
   };
   let commentaryCounter = 0;
   let assistantVisibleText = "";
-  // Bounded; see `execute-event-retention.ts`. The counts a summary reports are
-  // kept as running totals instead of being read off this map's size, so FIFO
-  // eviction costs recent-call dedup rather than corrupting the trace.
   const toolSummaryById = new Map<string, { failed: boolean; terminalObserved?: boolean }>();
   let toolCallCount = 0;
   let toolFailureCount = 0;
-  // CLI results report an outcome without repeating the request, so the terminal
-  // progress event would otherwise describe the output instead of the command.
-  // Bounded twice: by how many calls may be outstanding at once, and by how many
-  // argument characters all of them together may retain.
   const toolArgsByCallId = new Map<
     string,
     {
@@ -145,14 +138,6 @@ export function createCliEventHandlers(params: {
     toolArgsByCallId.delete(toolCallId);
     return retained;
   };
-  /**
-   * Eviction, as opposed to a call finishing. The two holders of a start's
-   * decoded arguments keep different sets under pressure — this map evicts
-   * oldest-first, while the tracking side refuses new entries and keeps its
-   * oldest — so an evicted entry whose arguments the tracking still held would
-   * leave the two retaining DISJOINT sets, i.e. twice the intended bound. The
-   * single retention decision has to follow the arguments here too.
-   */
   const evictStartArgs = (toolCallId: string) => {
     const evicted = releaseStartArgs(toolCallId);
     if (evicted?.tracked && evicted.argChars > 0) {
@@ -220,16 +205,9 @@ export function createCliEventHandlers(params: {
     tools: [...toolSummaryNames],
     failures: toolFailureCount,
   });
-  /** Retains what this call's terminal event will need, within the run's bounds. */
   const rememberStartArgs = (event: CliToolUseStartDelta, tracked: boolean): boolean => {
     releaseStartArgs(event.toolCallId);
-    // Empty arguments are meaningful: progress-card calls use {} to clear the card.
     const argChars = measureToolArgChars(event.args);
-    // Over the aggregate bound the correlation entry still exists — the result
-    // path reads `kind`, `tracked` and `startedAt` from it — but the arguments
-    // it would have retained are not held. The start event below already carried
-    // the real arguments downstream; what degrades is the terminal event's
-    // argument echo, on a stream that is already pathological.
     const retainArgs = retainedToolArgChars + argChars <= MAX_RETAINED_TOOL_ARG_CHARS;
     toolArgsByCallId.set(event.toolCallId, {
       args: retainArgs ? event.args : {},
@@ -265,13 +243,8 @@ export function createCliEventHandlers(params: {
     });
     signalExecutionPhase("tool_execution_started");
     if (tracked) {
-      // Ordered: loopback correlation and messaging-delivery evidence are both
-      // decided inside this call from the real arguments, so the retention drop
-      // has to come after it rather than by handing it emptied arguments.
       params.toolTracking.handleCliToolUseStart(event);
       if (!retainedArgs) {
-        // Both maps hold the SAME decoded object, so releasing only one frees
-        // nothing. One decision, applied to every consumer that would retain it.
         params.toolTracking.dropRetainedToolArgs(event.toolCallId);
       }
     }
@@ -464,12 +437,6 @@ export function createCliEventHandlers(params: {
   };
   const emitParsedToolUseStart = (event: CliToolUseStartDelta) => {
     const startedAt = Date.now();
-    // Refuse-new rather than FIFO: the oldest entry here is the long-running
-    // foreground `Agent` call that `isActiveForegroundAgentTool` needs so its
-    // attributed subagent progress keeps renewing the recovery clock. Evicting
-    // it would re-create the abort this branch exists to prevent. Past the cap a
-    // new tool is simply not tracked; its terminal still fires, through the same
-    // `activeTool === undefined` path a `server_tool_use` result already takes.
     if (
       activeParsedTools.has(event.toolCallId) ||
       activeParsedTools.size < MAX_UNFINISHED_TOOL_CALLS
@@ -770,12 +737,6 @@ export function createCliEventHandlers(params: {
       onCompactionActiveChange = listener;
     },
     activeParsedToolCount: () => activeParsedTools.size,
-    // The retention caps in `execute-event-retention.ts` are deliberately NOT
-    // exported as counters. They are observable from what this consumer emits
-    // and from what the run exports as evidence: a refused tool call echoes no
-    // arguments, a reduced send keeps its routing facts and loses its body.
-    // Tests and the proof harness assert those, plus retained heap, instead of
-    // a production measurement seam.
     isActiveForegroundAgentTool: (toolCallId: string) => {
       const tool = activeParsedTools.get(toolCallId);
       return tool !== undefined && isClaudeForegroundAgentToolName(tool.toolName);

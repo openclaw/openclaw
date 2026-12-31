@@ -1,88 +1,3 @@
-/**
- * Real-behavior proof for the Claude stream-json cumulative turn budget.
- *
- * Real: `createCliJsonlStreamingParser` from `src/agents/cli-output-stream.ts`,
- * driven exactly as `src/agents/cli-runner/execute-process.ts` drives it — raw
- * stdout chunks through `push()`, then `finish()`, then `getErrorText()` /
- * `getOutput()`. Nothing in the parser, its record decoding, its budget
- * accounting or its output assembly is stubbed or mocked.
- *
- * Stubbed: only the process edge. No `claude` subprocess is spawned; the
- * frames below are the stream-json shapes the CLI emits under
- * `--include-partial-messages --verbose` (partial text deltas plus large
- * tool_result payloads), synthesized in-process.
- *
- * Scenarios:
- *  1. recovered-raw   — >8 MiB of stream-json, then a terminal `result`.
- *                       Pins: no error text (so `execute-process.ts` does not
- *                       raise the `format` FailoverError that failed the run),
- *                       the finished answer survives, truncation is reported.
- *  2. unknowable-raw  — the same overflow with NO terminal result. Pins that
- *                       the guard is NOT removed: the turn still fails.
- *  3. recovered-lines — the same recovery for the 20,000-line budget.
- *  4. retention-flat  — 32 MiB pushed AFTER the budget is spent emits zero new
- *                       assistant text and grows the heap by a tiny fraction of
- *                       the bytes streamed. The post-budget traffic is the shape
- *                       that makes tool tracking grow: a distinct, never-repeated
- *                       tool id per iteration plus one tool block whose
- *                       `content_block_stop` never arrives. Pins that the bound
- *                       holds and that it does not cost the progress signal.
- *  5. start-snapshot-bound — 240 tool blocks (under the 256-block cap, so only
- *                       the character bound can hold) each opened past
- *                       exhaustion with a complete 512 KiB `content_block_start`
- *                       input and never stopped. Pins that the decoded start
- *                       snapshots are bounded in aggregate, that the blocks with
- *                       room keep their input, and that a block past the bound
- *                       still reports a tool start.
- *  6. subagent-frame-bound — forwarded subagent traffic (`parent_tool_use_id`
- *                       set), which the parent lane discards, streamed until a
- *                       budget is spent. Pins that it is the FRAME odometer that
- *                       stops it (so a discarded-record flood stays bounded) at
- *                       a point past the character budget (so upstream's fixed
- *                       per-record allowance is in force), that the finished
- *                       turn is still recovered with truncation reported, that
- *                       the parent's own answer survives, and that attributed
- *                       progress keeps flowing on both sides of exhaustion.
- *  7. progress-past-budget — after the budget IS spent by parent traffic, the
- *                       parser still emits tool start, tool result and
- *                       attributed subagent progress. Pins the liveness facts
- *                       the gateway's stall detector reads once a tool is
- *                       active; without them a healthy run is aborted as stuck.
- *  8. consumer-retention-bound — the same post-budget tool events delivered to
- *                       the REAL runner consumer, `createCliEventHandlers` over
- *                       a real `createCliToolTracking`, instead of to this
- *                       harness's own sinks. 48 MiB of decoded tool arguments
- *                       across 3,072 calls whose results never arrive. Pins that
- *                       the consumer's per-call maps stay inside their caps and
- *                       that every start still reaches it.
- *  9. messaging-retention-bound — 48 unresolved visible `message` sends past
- *                       exhaustion, 1 MiB of arguments each, held under the
- *                       64-entry delivery-evidence cap so only a byte bound can
- *                       hold. Pins that the third holder of those arguments is
- *                       bounded too, and — settling one send from each side of
- *                       the bound — that delivery, the source reply and the
- *                       send's target still settle from the facts it keeps.
- * 10. tool-split-reply — "Before." streams, a tool starts, the budget is spent,
- *                       then the final message and a terminal result carrying
- *                       only that message arrive. Pins that the reply keeps the
- *                       pre-tool text exactly as an unbudgeted turn does, and —
- *                       as a control — that a non-tool boundary still drops a
- *                       superseded draft.
- * 11. reduced-final-flag — a `message` send past the retention bound whose
- *                       decoded arguments put 1,000 small provider fields ahead
- *                       of a trailing `final: false`, settled through the real
- *                       consumer pair. Pins that the reduced entry still settles
- *                       as a progress send, not as the final reply.
- *
- * Both overflow helpers drive the parser until IT reports the budget spent and
- * assert that, rather than assuming a byte or line count spends it: partial
- * text deltas are exempt from the line odometer and charged below their raw
- * size, so a fixed count can silently leave the budget unspent.
- *
- * Run: pnpm tsx scripts/proof-cli-stream-turn-budget.ts
- */
-// MUST stay first: it isolates the state directory before `src/config/paths.ts`
-// resolves it. See `scripts/proof-isolated-state.ts`.
 import "./proof-isolated-state.js";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
@@ -105,19 +20,10 @@ import type { PreparedCliRunContext } from "../src/agents/cli-runner/types.js";
 const SESSION_ID = "proof-budget-session";
 const FINAL_ANSWER = "Report written to ~/reports/theseus-research/context-epidemiology.md";
 
-/**
- * Collects garbage without requiring `--expose-gc` on the run command, so the
- * retention assertion below measures RETAINED bytes. Post-budget lines are now
- * decoded to recover progress events, and the transient parse garbage that
- * produces would otherwise read as retention.
- */
 function forceGarbageCollection(): void {
   setFlagsFromString("--expose-gc");
   try {
     const gc = runInNewContext("gc") as () => void;
-    // Twice: one pass can leave a large transient graph uncollected, which
-    // inflates a baseline sample and then hides real retention as a negative
-    // delta. A silently non-discriminating retention gate is worse than none.
     gc();
     gc();
   } finally {
@@ -125,13 +31,6 @@ function forceGarbageCollection(): void {
   }
 }
 
-/**
- * Module-level keep-alive. A parser held only in a function local is dead once
- * the loop that feeds it ends, and V8 will collect it — together with the tool
- * tracker whose retention the measurement below is trying to observe. Without
- * this, `retention-flat` reports a flat heap even against a build with no bound
- * at all, which is a green assertion that cannot fail.
- */
 const retainedForMeasurement: unknown[] = [];
 
 function assert(condition: unknown, message: string): asserts condition {
@@ -169,13 +68,6 @@ function toolResultFrame(index: number, payloadChars: number): string {
   });
 }
 
-/**
- * A full assistant record: the ordinary shape charged in full against the
- * raw-character budget. Partial deltas carry a fixed envelope charge and
- * tool-result payloads are discounted outright by
- * `measureClaudeToolResultMessage`, so neither can spend an 8 MiB character
- * budget at any wire volume a real turn reaches.
- */
 function assistantMessageFrame(index: number, textChars: number): string {
   return JSON.stringify({
     type: "assistant",
@@ -209,10 +101,6 @@ function createParser(assistantDeltas: string[]) {
 
 type Parser = ReturnType<typeof createParser>;
 
-/**
- * Proves the budget is spent before a scenario depends on it. With no terminal
- * result yet, a spent budget still reads as the hard limit error.
- */
 function assertBudgetSpent(parser: Parser, measure: string, streamed: number): void {
   const errorText = parser.getErrorText();
   assert(
@@ -221,15 +109,8 @@ function assertBudgetSpent(parser: Parser, measure: string, streamed: number): v
   );
 }
 
-/** Streams realistic frames until the parser reports the character budget spent. */
 function overflowRawCharBudget(parser: Parser): number {
   let streamed = 0;
-  // Chargeable ordinary records are what spends this budget: 64 KiB of
-  // assistant text per frame reaches the 8 MiB character limit in about 128
-  // frames, far below the 20,000-line odometer, so the character limit is what
-  // every scenario below is standing on. Raw bytes streamed is not the stop
-  // condition; the parser's own verdict is, and the cap keeps a parser that
-  // never charges from looping forever.
   const cap = 4 * CLI_STREAM_JSON_OUTPUT_LIMITS.maxTurnRawChars;
   for (let index = 0; parser.getErrorText() === null && streamed <= cap; index += 1) {
     const frames = [
@@ -249,10 +130,6 @@ function overflowRawCharBudget(parser: Parser): number {
   return streamed;
 }
 
-/**
- * Streams ordinary records until the line budget is spent. Partial-message
- * text deltas are exempt from the line odometer, so they cannot spend it.
- */
 function overflowLineBudget(parser: Parser): number {
   const lines = CLI_STREAM_JSON_OUTPUT_LIMITS.maxTurnLines + 1;
   const ordinaryRecord = JSON.stringify({
@@ -332,7 +209,6 @@ function scenarioUnknowable(): void {
   console.log(`[unknowable-raw] still fails as designed: ${errorText}`);
 }
 
-/** A tool call with an id no other frame reuses: the unbounded-ids case. */
 function uniqueToolUseFrame(index: number): string {
   return JSON.stringify({
     type: "assistant",
@@ -363,7 +239,6 @@ function uniqueToolResultFrame(index: number): string {
   });
 }
 
-/** Argument fragments for a tool block whose `content_block_stop` never arrives. */
 function unfinishedToolInputFrame(chars: number): string {
   return JSON.stringify({
     type: "stream_event",
@@ -390,13 +265,6 @@ function unfinishedToolStartFrame(): string {
   });
 }
 
-/**
- * One `content_block_start` carrying the COMPLETE tool input, as the backends
- * documented on `PendingToolUse.blockInput` send it — no `input_json_delta`
- * follows and no `content_block_stop` ever arrives, so the decoded snapshot is
- * retained for the life of the turn. Each block's payload is distinct, so the
- * measurement below observes real retention rather than one shared string.
- */
 function largeStartSnapshotFrame(index: number, inputChars: number): string {
   return JSON.stringify({
     type: "stream_event",
@@ -437,9 +305,6 @@ function scenarioStartSnapshotBound(): void {
   forceGarbageCollection();
   const heapAtOverflow = process.memoryUsage().heapUsed;
 
-  // Deliberately under the 256-block cap, so the block COUNT cannot be what
-  // bounds this: only the aggregate character bound on retained start snapshots
-  // can, which is the path the review flagged.
   const blocks = 240;
   const snapshotChars = 512 * 1024;
   let streamedAfter = 0;
@@ -465,9 +330,6 @@ function scenarioStartSnapshotBound(): void {
     `start-snapshot-bound: heap grew ${heapGrowth} bytes while streaming ${snapshotCharsStreamed} chars of start-snapshot input across ${blocks} never-stopping tool blocks past exhaustion; the snapshots are not bounded`,
   );
 
-  // The bound costs the arguments of the blocks that overran it, never the
-  // progress signal: both the first block (snapshot kept) and the last (snapshot
-  // refused) still settle into a tool start when their stop finally arrives.
   parser.push(`${blockStopFrame(0)}\n${blockStopFrame(blocks - 1)}\n`);
   const firstStart = starts.find((tool) => tool.toolCallId === "toolu_proof_snapshot_0");
   const lastStart = starts.find((tool) => tool.toolCallId === `toolu_proof_snapshot_${blocks - 1}`);
@@ -489,8 +351,6 @@ function scenarioRetentionFlat(): void {
   let assistantDeltaCount = 0;
   let toolStartCount = 0;
   let toolResultCount = 0;
-  // Counted, never retained: holding the delivered payloads here would measure
-  // this harness's own arrays instead of the parser's retention.
   const parser = createCliJsonlStreamingParser({
     backend: { command: "claude", output: "jsonl", jsonlDialect: "claude-stream-json" },
     providerId: "claude-cli",
@@ -507,8 +367,6 @@ function scenarioRetentionFlat(): void {
   retainedForMeasurement.push(parser);
   overflowRawCharBudget(parser);
   const deltasAtOverflow = assistantDeltaCount;
-  // A tool block that opens before exhaustion and never stops, so nothing but
-  // the tracker's own bound limits its argument fragments.
   parser.push(`${unfinishedToolStartFrame()}\n`);
   forceGarbageCollection();
   const heapAtOverflow = process.memoryUsage().heapUsed;
@@ -519,9 +377,6 @@ function scenarioRetentionFlat(): void {
   const argumentFragmentChars = 1024;
   const unfinishedArgumentLine = unfinishedToolInputFrame(argumentFragmentChars);
   for (let index = 0; streamedAfter < 32 * 1024 * 1024; index += 1) {
-    // Every post-budget iteration adds a tool id the tracker has never seen and
-    // another slab of arguments to a block that will never be closed — the two
-    // shapes that make post-budget tool tracking grow without limit.
     const chunk =
       `${textDeltaFrame(`late ${index} `)}\n` +
       `${uniqueToolUseFrame(index)}\n` +
@@ -539,7 +394,6 @@ function scenarioRetentionFlat(): void {
     assistantDeltaCount === deltasAtOverflow,
     `retention-flat: ${assistantDeltaCount - deltasAtOverflow} assistant delta(s) assembled after the budget was spent`,
   );
-  // Both bounds must actually engage, or the measurement proves nothing.
   assert(
     uniqueToolCalls > 4096,
     `retention-flat: only ${uniqueToolCalls} unique tool ids streamed; the tracked-id bound never engaged`,
@@ -563,7 +417,6 @@ function scenarioRetentionFlat(): void {
 
 const PARENT_AGENT_TOOL_CALL_ID = "toolu_proof_parent_agent";
 
-/** One forwarded subagent record, exactly as Claude Code writes it on the parent's stdout. */
 function subagentFrame(index: number, payloadChars: number): string {
   return JSON.stringify({
     type: "assistant",
@@ -624,13 +477,8 @@ function scenarioSubagentFrameBound(): void {
   };
   const parser = createLivenessParser(sinks);
 
-  // The parent streams its answer BEFORE the flood, so no assertion below can
-  // be satisfied by a reply the flood itself produced.
   parser.push(`${textDeltaFrame(FINAL_ANSWER)}\n`);
 
-  // Forwarded child records, charged like every other frame. Streamed until the
-  // parser itself reports a budget spent rather than to a fixed count; capped so
-  // a build that charges nothing cannot loop forever.
   let streamed = 0;
   let lines = 0;
   const cap = 4 * CLI_STREAM_JSON_OUTPUT_LIMITS.maxTurnLines;
@@ -649,16 +497,11 @@ function scenarioSubagentFrameBound(): void {
       ?.includes(`exceeded ${CLI_STREAM_JSON_OUTPUT_LIMITS.maxTurnLines} lines`) === true,
     `subagent-frame-bound: ${lines} forwarded records / ${streamed} chars did not spend the frame budget (error text ${JSON.stringify(parser.getErrorText())}); a discarded-record flood must still be bounded by frames`,
   );
-  // Upstream's fixed per-record allowance (#184352) is what makes FRAMES the
-  // binding odometer: at its raw size this stream would have spent the 8 MiB
-  // character budget thousands of frames earlier.
   assert(
     streamed > CLI_STREAM_JSON_OUTPUT_LIMITS.maxTurnRawChars,
     `subagent-frame-bound: the frame budget was spent after only ${streamed} chars, under the ${CLI_STREAM_JSON_OUTPUT_LIMITS.maxTurnRawChars}-char budget; the per-record allowance is not in force`,
   );
 
-  // Keep flooding past exhaustion: the frame cap stops assembly, and must not
-  // stop the progress the gateway's stall detector reads.
   const postBudgetRecords = 512;
   for (let index = 0; index < postBudgetRecords; index += 1) {
     const chunk = `${subagentFrame(lines + index, 480)}\n`;
@@ -688,8 +531,6 @@ function scenarioSubagentFrameBound(): void {
       sinks.assistantDeltas.length === deltasAtExhaustion,
     "subagent-frame-bound: the parent's own streamed text was lost, or child text was assembled",
   );
-  // Liveness is what the frame cap must not cost: every forwarded record still
-  // reports attributed progress, on both sides of exhaustion.
   assert(
     progressAtExhaustion === lines && sinks.attributedProgress.length === lines + postBudgetRecords,
     `subagent-frame-bound: expected ${lines} attributed progress signals up to exhaustion and ${lines + postBudgetRecords} in total, saw ${progressAtExhaustion} and ${sinks.attributedProgress.length}`,
@@ -708,7 +549,6 @@ function scenarioProgressPastBudget(): void {
   };
   const parser = createLivenessParser(sinks);
 
-  // Parent traffic alone spends the budget, exactly as the incident turn did.
   overflowRawCharBudget(parser);
   const deltasAtOverflow = sinks.assistantDeltas.length;
 
@@ -748,11 +588,6 @@ function scenarioProgressPastBudget(): void {
   );
 }
 
-/**
- * A tool call carrying a large decoded `input`, with an id nothing reuses and a
- * result that never arrives — the shape that reaches the runner's per-call maps
- * and stays there.
- */
 function largeArgToolUseFrame(index: number, argChars: number): string {
   return JSON.stringify({
     type: "assistant",
@@ -765,8 +600,6 @@ function largeArgToolUseFrame(index: number, argChars: number): string {
           type: "tool_use",
           id: `toolu_consumer_${index}`,
           name: "Bash",
-          // Distinct per call, so the measurement observes real retention
-          // rather than one shared string.
           input: { command: `${index}:${"c".repeat(argChars)}` },
         },
       ],
@@ -774,17 +607,6 @@ function largeArgToolUseFrame(index: number, argChars: number): string {
   });
 }
 
-/**
- * The production CLI event consumer, wired to the real parser as
- * `execute-process.ts` wires it — `createCliEventHandlers` over a real
- * `createCliToolTracking`, not a substitute sink. The earlier scenarios prove
- * the PARSER stays bounded past exhaustion; this one proves the runner state
- * those preserved events now reach stays bounded too, and that bounding it does
- * not cost the tool starts the gateway's stall detector reads.
- *
- * The run context is a literal (no gateway, no session file, no channel).
- * Everything between the parser and the retained maps is the production path.
- */
 function buildProofRunContext(runId: string, sessionKey: string): PreparedCliRunContext {
   const backend = { command: "claude", args: [], output: "jsonl" as const, serialize: true };
   return {
@@ -834,8 +656,6 @@ function scenarioConsumerRetentionBound(): void {
     onDisplayToolUseStart: handlers.emitCliDisplayToolUseStart,
     onDisplayToolResult: handlers.emitCliDisplayToolResult,
   });
-  // Keep-alive: the maps under measurement die with these otherwise, and the
-  // scenario would report a flat heap against a build with no bound at all.
   retainedForMeasurement.push(parser, handlers, toolTracking);
 
   overflowRawCharBudget(parser);
@@ -860,7 +680,6 @@ function scenarioConsumerRetentionBound(): void {
   const heapGrowth = process.memoryUsage().heapUsed - heapAtOverflow;
   const retainedBound = 2 * MAX_RETAINED_TOOL_ARG_CHARS;
 
-  // Both bounds have to engage, or the measurement proves nothing.
   assert(
     uniqueToolCalls > MAX_UNFINISHED_TOOL_CALLS,
     `consumer-retention-bound: only ${uniqueToolCalls} unfinished calls; the count bound never engaged`,
@@ -869,14 +688,10 @@ function scenarioConsumerRetentionBound(): void {
     argCharsStreamed > MAX_RETAINED_TOOL_ARG_CHARS * 4,
     `consumer-retention-bound: only ${argCharsStreamed} argument chars streamed; the character bound never engaged`,
   );
-  // Retained HEAP, not a production counter: the consumer exposes no
-  // measurement interface, so what is checked here is the bytes the real
-  // object graph still holds after a forced collection.
   assert(
     heapGrowth < retainedBound,
     `consumer-retention-bound: heap grew ${heapGrowth} bytes while the runner's event consumer took ${uniqueToolCalls} post-budget tool starts carrying ${argCharsStreamed} argument chars; retained runner state is not bounded (bound ${retainedBound})`,
   );
-  // Bounding retention must not cost the liveness this branch restores.
   const postBudgetCalls = handlers.getToolSummary().calls - callsAtOverflow;
   assert(
     postBudgetCalls === uniqueToolCalls,
@@ -893,7 +708,6 @@ function scenarioConsumerRetentionBound(): void {
   );
 }
 
-/** An unresolved visible `message` send carrying a large decoded payload. */
 function messageSendToolUseFrame(index: number, contentChars: number): string {
   return JSON.stringify({
     type: "assistant",
@@ -918,7 +732,6 @@ function messageSendToolUseFrame(index: number, contentChars: number): string {
   });
 }
 
-/** The settled delivery the MCP message tool returns for a real send. */
 function messageSendResultFrame(index: number): string {
   return JSON.stringify({
     type: "user",
@@ -944,19 +757,6 @@ function messageSendResultFrame(index: number): string {
   });
 }
 
-/**
- * The third holder of a post-budget tool start's decoded arguments:
- * `pendingMessagingCalls` inside `createCliToolTracking`, which keeps the
- * arguments of a visible message send until its result settles the delivery.
- * The consumer scenario above bounds the two runner maps; this one drives
- * unresolved SENDS instead of ordinary tool calls, which is the traffic that
- * reaches this holder at all.
- *
- * Entirely production path: the frames are the stream-json shapes the CLI emits
- * for an MCP message call and its `tool_result`, and the settlement below is
- * whatever the real `handleCliToolResult` and `withExecutionEvidence` produce
- * from them. Nothing about delivery is asserted by construction.
- */
 function scenarioMessagingRetentionBound(): void {
   const context = buildProofRunContext("proof-messaging-retention", "agent:proof:messaging");
   const toolTracking = createCliToolTracking(context);
@@ -977,11 +777,6 @@ function scenarioMessagingRetentionBound(): void {
   });
   retainedForMeasurement.push(parser, handlers, toolTracking);
 
-  // Warm the production delivery path on a throwaway tracking before the
-  // baseline. Classifying a send resolves channel plugins through the plugin
-  // metadata snapshot, whose module graph is a ~200 MB one-time process cost —
-  // charged inside the window it would read as per-send retention and the
-  // measurement would be meaningless in both directions.
   createCliToolTracking(context).handleCliToolUseStart({
     toolCallId: "toolu_send_warmup",
     name: "mcp__openclaw__message",
@@ -993,8 +788,6 @@ function scenarioMessagingRetentionBound(): void {
   forceGarbageCollection();
   const heapAtOverflow = process.memoryUsage().heapUsed;
 
-  // Deliberately under the 64-entry holder cap, so only a byte bound can hold:
-  // 48 sends of 1 MiB is 48 MiB against the runner's 8 MiB retention budget.
   const contentChars = 1024 * 1024;
   const sends = 48;
   let streamedAfter = 0;
@@ -1020,9 +813,6 @@ function scenarioMessagingRetentionBound(): void {
     `messaging-retention-bound: heap grew ${heapGrowth} bytes while ${sends} unresolved message sends carrying ${contentChars * sends} argument chars reached the real tracking; delivery evidence is not bounded (bound ${retainedBound})`,
   );
 
-  // Bounding the holder must not cost what it exists for. Settle one send whose
-  // arguments were released and one whose arguments were kept, and read the
-  // production evidence.
   parser.push(`${messageSendResultFrame(sends - 1)}\n`);
   parser.push(`${messageSendResultFrame(0)}\n`);
   parser.push(`${terminalResultFrame()}\n`);
@@ -1068,13 +858,6 @@ function parentStreamEventFrame(event: Record<string, unknown>): string {
   });
 }
 
-/**
- * The tool-split reply contract across a spent budget. Unbudgeted, a turn that
- * says "Before.", runs a tool and then answers in a new message yields
- * "Before.\n\n<answer>" even though the terminal result carries only the
- * answer. The budget is spent between the tool and the final message, so the
- * final message's text reaches the parser only as dropped post-budget traffic.
- */
 function scenarioToolSplitReply(): void {
   const preToolText = "Here is what the subagents found.";
   const run = (name: string, toolSplit: boolean): string | undefined => {
@@ -1142,12 +925,6 @@ function scenarioToolSplitReply(): void {
   );
 }
 
-/**
- * A reduced send's `final: false` survives regardless of where it sits. The
- * send is past the runner's retention bound, so its delivery evidence is cut to
- * the 8 KiB reduced allowance — and 1,000 one-character provider fields ahead of
- * the flag are enough to spend that allowance to within a few bytes.
- */
 function scenarioReducedFinalFlag(): void {
   const context = buildProofRunContext("proof-reduced-final", "agent:proof:reduced-final");
   const toolTracking = createCliToolTracking(context);
@@ -1168,8 +945,6 @@ function scenarioReducedFinalFlag(): void {
   });
   overflowRawCharBudget(parser);
 
-  // Fill the runner's retention budget with unresolved sends first, so the send
-  // under test is the one whose arguments are refused and reduced.
   const contentChars = 1024 * 1024;
   const fillers = Math.ceil(MAX_RETAINED_TOOL_ARG_CHARS / contentChars) + 1;
   for (let index = 0; index < fillers; index += 1) {
@@ -1247,8 +1022,6 @@ function scenarioReducedFinalFlag(): void {
     payloads[0]?.sourceReplyFinal === false,
     `reduced-final-flag: a progress send settled as sourceReplyFinal=${String(payloads[0]?.sourceReplyFinal)}; the turn's real reply would be suppressed`,
   );
-  // The send really was reduced, read from exported evidence rather than a
-  // production counter: its body is gone while its routing facts survived.
   const reducedTarget = evidence.messagingToolSentTargets?.[0];
   assert(
     reducedTarget?.text === undefined && reducedTarget?.provider === "slack",
@@ -1260,9 +1033,6 @@ function scenarioReducedFinalFlag(): void {
   );
 }
 
-// The retention scenarios run first: a heap baseline taken after the other
-// scenarios carries their transient graphs and can mask the growth these
-// measure.
 scenarioRetentionFlat();
 scenarioStartSnapshotBound();
 scenarioConsumerRetentionBound();

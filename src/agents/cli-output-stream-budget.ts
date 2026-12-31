@@ -1,19 +1,5 @@
-// Cumulative per-turn budgets for the CLI streaming parser, kept beside
-// `cli-output-stream.ts` so the parser stays within the file-size budget.
 //
-// `maxTurnRawChars` and `maxTurnLines` are odometers over a stream whose
-// partial-message deltas and tool results are discarded as soon as they are
-// assembled; neither bounds a single allocation. Abandoning the turn when one
-// is spent destroys a run that actually finished, because the terminal `result`
-// record arrives last. Exhausting a budget therefore marks the turn truncated,
-// and the parser keeps watching for that record while assembling nothing more.
-// The per-line `maxPendingLineChars` bound is unaffected and stays fatal.
 //
-// What each line costs is not this module's decision: `chargeClaudeStreamJsonLine`
-// in `cli-output-stream-limits.ts` owns every discount, including the fixed
-// allowance forwarded subagent message records are charged. Forwarded traffic is
-// charged here exactly as any other line is, so a flood of discarded child
-// records remains bounded by the character or discarded-JSON frame odometer.
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { CliBackendConfig } from "../plugins/cli-backend.types.js";
 import type { CliToolResultDelta, CliToolUseStartDelta } from "./cli-output-contracts.js";
@@ -32,9 +18,6 @@ function streamJsonOutputTruncationText(kind: "raw" | "lines", limit: number): s
   return `CLI JSONL output exceeded ${measure}; stopped assembling output and kept watching for the terminal result.`;
 }
 
-// The two cumulative odometers this module owns. `CLI_STREAM_JSON_OUTPUT_LIMITS`
-// satisfies it structurally; the per-line bound it also carries is enforced by
-// the framer and stays fatal, so it is deliberately not part of this shape.
 type CliStreamJsonTurnLimits = {
   maxTurnRawChars: number;
   maxTurnLines: number;
@@ -46,7 +29,6 @@ export function createCliStreamJsonTurnBudget(limits: CliStreamJsonTurnLimits) {
   let chargedLines = 0;
   let observedLines = 0;
   return {
-    /** False once the cumulative character budget is spent. */
     chargeChars(chars: number): boolean {
       chargedChars += chars;
       if (chargedChars <= limits.maxTurnRawChars) {
@@ -55,17 +37,6 @@ export function createCliStreamJsonTurnBudget(limits: CliStreamJsonTurnLimits) {
       spent ??= { kind: "raw", limit: limits.maxTurnRawChars };
       return false;
     },
-    /**
-     * Records that a line was seen, so a turn is never mistaken for a stream
-     * that produced nothing, and charges the line budget for the dialects whose
-     * classification is already known.
-     *
-     * Non-Claude lines count toward the line budget immediately. Claude lines
-     * are NOT counted here: only frames leaving more than 1 KiB of raw JSON
-     * uncharged count toward that odometer. The decoded record is needed to
-     * classify that discount. Call `chargeLine()` only when the accounting
-     * owner returns `countsFrame`; full-price records spend characters only.
-     */
     observeLine(claudeStreamJson: boolean): boolean {
       observedLines += 1;
       if (claudeStreamJson) {
@@ -78,11 +49,6 @@ export function createCliStreamJsonTurnBudget(limits: CliStreamJsonTurnLimits) {
       spent ??= { kind: "lines", limit: limits.maxTurnLines };
       return false;
     },
-    /**
-     * Charges one line toward the cumulative line budget. Used only for a
-     * Claude line once its discarded-JSON charge is known (see `observeLine`);
-     * non-Claude lines never call this.
-     */
     chargeLine(): boolean {
       chargedLines += 1;
       if (chargedLines <= limits.maxTurnLines) {
@@ -97,7 +63,6 @@ export function createCliStreamJsonTurnBudget(limits: CliStreamJsonTurnLimits) {
     get lines(): number {
       return observedLines;
     },
-    /** A spent budget is only fatal while the turn's outcome stays unknowable. */
     errorText(terminalResultRecovered: boolean): string {
       return spent && !terminalResultRecovered
         ? streamJsonOutputLimitErrorText(spent.kind, spent.limit)
@@ -129,7 +94,6 @@ function observePostBudgetReplyBoundaries(
   boundaries: ClaudePostBudgetReplyBoundaries,
   record: Record<string, unknown>,
 ): void {
-  // Forwarded child traffic never shapes the parent's reply.
   if (isClaudeSubagentRecord(record)) {
     return;
   }
@@ -174,8 +138,6 @@ export function createClaudePostBudgetWatcher(params: {
     if (boundaries) {
       observePostBudgetReplyBoundaries(boundaries, record);
     }
-    // As before the budget: a tool started by an assistant snapshot splits the
-    // message it belongs to. The tracker reports each start once.
     const onToolUseStart =
       boundaries && record.type === "assistant"
         ? (tool: CliToolUseStartDelta) => {

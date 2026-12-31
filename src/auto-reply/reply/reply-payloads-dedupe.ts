@@ -305,9 +305,6 @@ export function resolveMessagingToolPayloadDedupe(
   const routeSentMediaUrls = matchingTargets.flatMap(
     (target) => target.mediaUrls?.filter((url) => url.trim()) ?? [],
   );
-  // A producer that had to drop a sent body to stay inside a retention budget
-  // exports its comparison digest in place of the text, so this route can still
-  // recognize an exact repeat of content it already delivered.
   const routeSentTextDigests = matchingTargets.flatMap((target) =>
     currentMessagingToolText(target) === undefined && target.textComparisonDigest?.trim()
       ? [target.textComparisonDigest]
@@ -359,14 +356,11 @@ function isMessagingToolReplyDuplicate(
       Boolean(matchingRoute && text && matchesSentTextDigest(text, sentTextDigests))
     );
   }
-  // A repeated answer alone cannot prove that a different side question was delivered.
   const renderedText = formatBtwTextForExternalDelivery(payload) ?? "";
   const rendered = normalizeTextForComparison(renderedText);
   return (
     Boolean(rendered) &&
     (sentTexts.some((text) => normalizeTextForComparison(text) === rendered) ||
-      // A dropped body's digest proves only an exact rendered repeat, never
-      // the wider normalization available while the original text is retained.
       (matchingRoute && matchesSentTextDigest(renderedText, sentTextDigests)))
   );
 }

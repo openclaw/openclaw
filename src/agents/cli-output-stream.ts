@@ -187,8 +187,6 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     currentTaggedReasoningText = "";
     markClaudeMessageBoundary(messageId);
   };
-  // A stream delta can precede the first identified snapshot for the same
-  // message, so the first id names the open message; a later new id begins one.
   const observeClaudeMessageId = (messageId: unknown, begin: (id: string) => void) => {
     if (typeof messageId !== "string" || !messageId || messageId === currentClaudeMessageId) {
       return;
@@ -695,13 +693,11 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         settleNativeBoundary(stopHook);
       }
     },
-    // Nothing is assembled past the budget, so no tagged reasoning is flushed.
     boundaries: {
       onMessageStart: markClaudeMessageBoundary,
       onAssistantMessageId: (id) => observeClaudeMessageId(id, markClaudeMessageBoundary),
       onToolUse: beginToolSegment,
       onText: (record) => {
-        // Diffed against the text assembled before the budget, which never grows.
         const delta = parseClaudeCliStreamingDelta({
           backend: params.backend,
           providerId: params.providerId,
@@ -709,7 +705,6 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
           previousText: currentClaudeMessageText,
         });
         if (delta) {
-          // With a commentary consumer pre-tool text is commentary, never reply.
           replyBoundary.dropText(assistantText, delta, !classifyClaudeCommentary);
         }
       },

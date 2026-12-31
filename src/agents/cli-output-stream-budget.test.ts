@@ -28,7 +28,6 @@ function createRecordingParser() {
   return { parser, assistantDeltas, toolStarts, toolResults, attributedProgress };
 }
 
-/** One forwarded subagent record, as Claude Code writes it on the parent's stdout. */
 function subagentLine(text: string) {
   return JSON.stringify({
     type: "assistant",
@@ -37,7 +36,6 @@ function subagentLine(text: string) {
   });
 }
 
-/** A forwarded subagent partial-message delta, the other shape child text arrives in. */
 function subagentStreamTextLine(text: string) {
   return JSON.stringify({
     type: "stream_event",
@@ -84,10 +82,6 @@ function terminalResultLine(result: string) {
   });
 }
 
-/**
- * A parent status envelope with more than 1 KiB of discarded JSON. Main's
- * accounting charges it a fixed allowance and counts it toward the frame cap.
- */
 function parentStatusLine() {
   return JSON.stringify({
     type: "system",
@@ -98,11 +92,6 @@ function parentStatusLine() {
   });
 }
 
-/**
- * Spends the line budget with ordinary parent records and proves it is
- * spent before the caller tests anything that depends on it: with no terminal
- * result yet, a spent budget is still a hard error.
- */
 function exhaustLineBudget(parser: ReturnType<typeof createCliJsonlStreamingParser>) {
   parser.push(`${parentStatusLine()}\n`.repeat(CLI_STREAM_JSON_OUTPUT_LIMITS.maxTurnLines + 1));
   expect(parser.getErrorText()).toContain("JSONL output exceeded 20000 lines");
@@ -123,21 +112,14 @@ const parentToolBlockStartLine = parentStreamEventLine({
 
 describe("CLI stream-json turn budget and forwarded subagent traffic", () => {
   it("charges forwarded subagent traffic against the parent line budget", () => {
-    // A discarded record still costs the parent a parse, and that is what the
-    // frame odometer bounds, so a child flood spends it exactly as parent
-    // traffic would. The same volume is pinned on the parent side by
-    // `cli-output-subagent-budget.test.ts`.
     const { parser, assistantDeltas } = createRecordingParser();
 
     parser.push(
       `${subagentLine("s".repeat(2048))}\n`.repeat(CLI_STREAM_JSON_OUTPUT_LIMITS.maxTurnLines + 1),
     );
     expect(parser.getErrorText()).toContain("JSONL output exceeded 20000 lines");
-    // None of it was ever parent reply text.
     expect(assistantDeltas).toEqual([]);
 
-    // Charging the flood does not resurrect the discarded-turn defect: the
-    // finished turn is still recovered, with the flood reported as truncation.
     parser.push(`${terminalResultLine("parent answer")}\n`);
     parser.finish();
 
@@ -147,9 +129,6 @@ describe("CLI stream-json turn budget and forwarded subagent traffic", () => {
   });
 
   it("charges forwarded subagent message records a fixed allowance, not their wire length", () => {
-    // Upstream #184352's `measureClaudeSubagentRecord`, unchanged here: 8 MiB of
-    // forwarded child text costs the parent two parent-progress ids, so the
-    // character odometer is not what a long Agent call spends.
     const { parser, assistantDeltas } = createRecordingParser();
 
     const halfBudgetText = "s".repeat(Math.ceil(CLI_STREAM_JSON_OUTPUT_LIMITS.maxTurnRawChars / 2));
@@ -167,8 +146,6 @@ describe("CLI stream-json turn budget and forwarded subagent traffic", () => {
   it("reports a spent line budget as truncation once the terminal result arrives", () => {
     const { parser } = createRecordingParser();
 
-    // `exhaustLineBudget` streams `parent_tool_use_id: null` records and
-    // asserts the budget is spent by them.
     exhaustLineBudget(parser);
     parser.push(`${terminalResultLine("recovered")}\n`);
     parser.finish();
@@ -177,8 +154,6 @@ describe("CLI stream-json turn budget and forwarded subagent traffic", () => {
   });
 
   it("does not charge partial-message text deltas against the line budget", () => {
-    // Control for the fixture above: these are exempt, so they cannot be what
-    // spends a line budget in any test.
     const { parser, assistantDeltas } = createRecordingParser();
 
     parser.push(
@@ -213,7 +188,6 @@ describe("CLI stream-json turn budget and forwarded subagent traffic", () => {
       ["toolu_bash_after_budget", "Bash"],
     ]);
     expect(toolResults.map((result) => result.toolCallId)).toEqual(["toolu_bash_after_budget"]);
-    // The finished turn is still recovered, exactly as before this change.
     expect(parser.getErrorText()).toBeNull();
     expect(parser.getOutput()).toMatchObject({ text: "finished answer" });
   });
@@ -239,11 +213,6 @@ describe("CLI stream-json turn budget and forwarded subagent traffic", () => {
   });
 
   it("charges but does not retain forwarded subagent partial-message deltas", () => {
-    // A child-attributed stream event can carry text, so upstream charges it in
-    // full rather than discounting it: these two records carry 8.6 MiB past an
-    // 8 MiB budget and spend it. What this branch changes is only the leak —
-    // none of that child text reaches the parent's reply. The same charge is
-    // pinned on the parent side by `cli-output-subagent-budget.test.ts`.
     const { parser, assistantDeltas } = createRecordingParser();
     const childChunk = "c".repeat(4_300_000);
 
@@ -253,7 +222,6 @@ describe("CLI stream-json turn budget and forwarded subagent traffic", () => {
     expect(parser.getErrorText()).toContain("JSONL output exceeded 8388608 characters");
     expect(assistantDeltas).toEqual([]);
 
-    // Nothing is assembled past exhaustion, but the finished turn is recovered.
     parser.push(`${parentAssistantTextLine("dropped")}\n`);
     parser.push(`${terminalResultLine("parent answer")}\n`);
     parser.finish();
@@ -292,7 +260,6 @@ describe("CLI stream-json turn budget and forwarded subagent traffic", () => {
   });
 
   it("charges blank Claude frames only against the character budget", () => {
-    // Blank frames leave no discarded JSON outside their character charge.
     const { parser } = createRecordingParser();
 
     parser.push("\n".repeat(CLI_STREAM_JSON_OUTPUT_LIMITS.maxTurnLines + 1));
@@ -310,7 +277,6 @@ describe("terminal selection past a spent budget keeps the tool-split reply", ()
     exhaustLineBudget(parser);
     parser.push(frames.afterBudget.map((line) => `${line}\n`).join(""));
     parser.finish();
-    // Nothing past the budget is assembled, whatever the selection keeps.
     expect(assistantDeltas).toHaveLength(deltasAtExhaustion);
     expect(parser.getErrorText()).toBeNull();
     expect(parser.getOutputTruncationText()).toContain("kept watching for the terminal result");
@@ -318,8 +284,6 @@ describe("terminal selection past a spent budget keeps the tool-split reply", ()
   }
 
   it("keeps the pre-tool text when the final message arrives after exhaustion", () => {
-    // The existing tool-split contract ("Before.\n\nDONE" from a result of
-    // "DONE"), with the budget spent between the tool and the final message.
     expect(
       selectReply({
         beforeBudget: [
@@ -371,7 +335,6 @@ describe("terminal selection past a spent budget keeps the tool-split reply", ()
   });
 
   it("still drops a superseded draft across a non-tool boundary", () => {
-    // Control: only tool splits connect earlier text to the result.
     expect(
       selectReply({
         beforeBudget: [
@@ -408,12 +371,6 @@ describe("terminal selection past a spent budget keeps the tool-split reply", ()
   });
 });
 
-/**
- * Native compaction phases past a spent budget. Claude Code goes silent while it
- * compacts, so these two records are the only evidence the no-output watchdog
- * ever gets that the turn is busy rather than hung. Shaped exactly like the
- * Anthropic extension's registered `parseClaudeCliJsonlLifecycleEvent` input.
- */
 const compactionStartLine = JSON.stringify({
   type: "system",
   subtype: "status",
@@ -422,7 +379,6 @@ const compactionStartLine = JSON.stringify({
 });
 const compactionEndLine = JSON.stringify({ compact_result: "success" });
 
-/** The same recognition the registered Anthropic lifecycle parser performs. */
 const parseJsonlLifecycleEvent: CliBackendParseJsonlLifecycleEvent = (line) => {
   if (!line.includes("compacting") && !line.includes("compact_result")) {
     return null;
@@ -458,7 +414,6 @@ describe("native compaction lifecycle past a spent budget", () => {
 
     parser.push(`${compactionStartLine}\n`);
 
-    // The watchdog grants outstanding-work grace only on this fact.
     expect(compactions).toEqual([{ phase: "start" }]);
 
     parser.push(`${compactionEndLine}\n`);
@@ -466,15 +421,12 @@ describe("native compaction lifecycle past a spent budget", () => {
     parser.finish();
 
     expect(compactions).toEqual([{ phase: "start" }, { phase: "end", completed: true }]);
-    // Assembly stays stopped: the phases are projected, not re-assembled.
     expect(assistantDeltas).toEqual([]);
     expect(parser.getErrorText()).toBeNull();
     expect(parser.getOutput()).toMatchObject({ text: "compaction survived" });
   });
 
   it("reports the end of a compaction that started before exhaustion", () => {
-    // The stuck-flag direction: a start seen while the budget was live must be
-    // cleared by an end seen after it, or the turn keeps a grace it no longer has.
     const { parser, compactions } = createCompactionParser();
 
     parser.push(`${compactionStartLine}\n`);
@@ -487,8 +439,6 @@ describe("native compaction lifecycle past a spent budget", () => {
   });
 
   it("reports a compaction carried by the record that spends the budget", () => {
-    // The budget is live until this very line, so it takes the pre-budget path
-    // and is charged there; the charge failing must not discard the phase.
     const { parser, compactions } = createCompactionParser();
 
     parser.push(`${" ".repeat(CLI_STREAM_JSON_OUTPUT_LIMITS.maxTurnRawChars - 1)}\n`);
@@ -501,7 +451,6 @@ describe("native compaction lifecycle past a spent budget", () => {
   });
 
   it("does not invent a compaction from an unrecognized post-budget record", () => {
-    // Control: only what the backend's lifecycle parser claims is a phase.
     const { parser, compactions } = createCompactionParser();
 
     exhaustLineBudget(parser);
@@ -513,7 +462,6 @@ describe("native compaction lifecycle past a spent budget", () => {
   });
 });
 
-/** A parent tool result carrying Claude's echoed binary payload. */
 function parentImageToolResultLine(toolCallId: string, data: string) {
   return JSON.stringify({
     type: "user",
@@ -531,7 +479,7 @@ function parentImageToolResultLine(toolCallId: string, data: string) {
 }
 
 describe("echoed binary normalization past a spent budget", () => {
-  const ECHOED = "Qk0".repeat(1_433_333); // 4,299,999 base64 characters
+  const ECHOED = "Qk0".repeat(1_433_333);
 
   it("omits an echoed image payload in a tool result that settles after exhaustion", () => {
     const { parser, toolResults } = createRecordingParser();
@@ -547,9 +495,6 @@ describe("echoed binary normalization past a spent budget", () => {
   });
 
   it("omits an echoed image payload in the tool result that spends the budget", () => {
-    // This record takes the pre-budget path, fails the line charge, and is then
-    // handed to the watcher as a raw line — so it is decoded a second time and
-    // must be normalized a second time.
     const { parser, toolResults } = createRecordingParser();
 
     parser.push(`${parentToolUseLine("toolu_image_spender", "Read")}\n`);
@@ -566,7 +511,6 @@ describe("echoed binary normalization past a spent budget", () => {
   });
 });
 
-/** A genuine parent record whose nested payload also carries the field. */
 function parentTextLineWithNestedSubagentId(text: string) {
   return JSON.stringify({
     type: "stream_event",
@@ -581,10 +525,6 @@ describe("child attribution is read from the top level, not from the raw line", 
     const { parser, assistantDeltas } = createRecordingParser();
 
     parser.push(`${parentTextLineWithNestedSubagentId("assembled")}\n`);
-    // `"parent_tool_use_id":` appears in the line, but only inside a payload, so
-    // the record is the parent's own and the parent lane assembles it. Any
-    // substring-level shortcut in the charge or attribution path would drop this
-    // text from the reply and under-charge the line that produced it.
     expect(assistantDeltas.join("")).toBe("assembled");
 
     const line = `${parentTextLineWithNestedSubagentId("x")}\n`;
@@ -651,10 +591,8 @@ describe("tool use tracker retention bounds", () => {
       );
     }
 
-    // Progress reporting is preserved: every call still produced both events.
     expect(starts).toHaveLength(total);
     expect(results).toHaveLength(total);
-    // Retention is not: the tracker holds a bounded window, not the whole turn.
     expect(tracker.startedTools.size).toBeLessThanOrEqual(4096);
     expect(tracker.resultDeliveredIds.size).toBeLessThanOrEqual(4096);
     expect(tracker.startedTools.has(`toolu_repeat_${total - 1}`)).toBe(true);
@@ -664,7 +602,7 @@ describe("tool use tracker retention bounds", () => {
     const tracker = createToolUseTracker();
     const starts: CliToolUseStartDelta[] = [];
     const chunk = "a".repeat(512 * 1024);
-    const chunks = 24; // 12 MiB streamed against an 8 MiB bound.
+    const chunks = 24;
 
     dispatchToTracker(tracker, {
       type: "stream_event",
@@ -699,8 +637,6 @@ describe("tool use tracker retention bounds", () => {
     expect(buffered).toBeLessThan(chunk.length * chunks);
     expect(tracker.pendingInputChars).toBeLessThanOrEqual(8 * 1024 * 1024);
 
-    // The bound costs the streamed arguments, never the progress signal: the
-    // block still settles into a start event when its stop finally arrives.
     dispatchToTracker(
       tracker,
       { type: "stream_event", event: { type: "content_block_stop", index: 0 } },
@@ -716,7 +652,7 @@ describe("tool use tracker retention bounds", () => {
   it("bounds start snapshots retained by pending tool blocks", () => {
     const tracker = createToolUseTracker();
     const starts: CliToolUseStartDelta[] = [];
-    const blocks = 16; // ~16 MiB of decoded start input against an 8 MiB bound.
+    const blocks = 16;
 
     for (let index = 0; index < blocks; index += 1) {
       dispatchToTracker(tracker, {
@@ -728,7 +664,6 @@ describe("tool use tracker retention bounds", () => {
             type: "tool_use",
             id: `toolu_snapshot_${index}`,
             name: "Write",
-            // Distinct per block, so retention is real rather than a shared ref.
             input: { content: `${index}`.padEnd(1024 * 1024, "a") },
           },
         },
@@ -741,13 +676,9 @@ describe("tool use tracker retention bounds", () => {
     );
     expect(retainedSnapshotChars).toBeLessThanOrEqual(8 * 1024 * 1024);
     expect(retainedSnapshotChars).toBeLessThan(blocks * 1024 * 1024);
-    // The aggregate counter measures the snapshots, so the two agree exactly.
     expect(tracker.pendingInputChars).toBe(retainedSnapshotChars);
-    // Only the oversized input was dropped; every block is still tracked.
     expect(tracker.pendingByIndex.size).toBe(blocks);
 
-    // The bound costs the arguments, never the progress signal: a block whose
-    // snapshot was refused still settles into a start when its stop arrives.
     dispatchToTracker(
       tracker,
       { type: "stream_event", event: { type: "content_block_stop", index: blocks - 1 } },
@@ -761,8 +692,6 @@ describe("tool use tracker retention bounds", () => {
 
   it("drops a start snapshot nested too deeply to measure instead of failing the turn", () => {
     const { parser, toolStarts } = createRecordingParser();
-    // Deep enough that `JSON.stringify` overflows the stack on an input `JSON.parse` accepted:
-    // Node 24 gives out near 5,000 levels and the Bun test runtime between 20,000 and 100,000.
     const depth = 200_000;
     const input = `${'{"a":'.repeat(depth)}1${"}".repeat(depth)}`;
 
@@ -809,9 +738,9 @@ describe("tool use tracker retention bounds", () => {
         event: { type: "content_block_stop", index },
       });
 
-    begin(0, { command: "echo one" }); // start snapshot only
-    begin(1); // neither snapshot nor fragments
-    begin(2, { command: "echo three" }); // snapshot superseded by fragments
+    begin(0, { command: "echo one" });
+    begin(1);
+    begin(2, { command: "echo three" });
     appendInput(2, '{"command":');
     appendInput(2, '"echo three"}');
     appendInput(1, '{"command":"echo two"}');
@@ -826,15 +755,12 @@ describe("tool use tracker retention bounds", () => {
     expect(retainedChars).toBeGreaterThan(0);
     expect(tracker.pendingInputChars).toBe(retainedChars);
 
-    // Releasing every block returns the counter to zero: no leak, no over-refund.
     stop(0);
     stop(1);
     stop(2);
     expect(tracker.pendingByIndex.size).toBe(0);
     expect(tracker.pendingInputChars).toBe(0);
 
-    // Re-beginning an index releases the previous entry's charge first, so a
-    // backend that restarts a block cannot accumulate a phantom balance.
     begin(3, { command: "echo again" });
     const chargedOnce = tracker.pendingInputChars;
     expect(chargedOnce).toBeGreaterThan(0);

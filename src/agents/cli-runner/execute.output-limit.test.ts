@@ -212,7 +212,6 @@ describe("CLI stream-json output limit", () => {
     for (let sent = 0; sent * paddingLine.length <= maxTurnRawChars; sent += 1) {
       spawnInput?.onStdout?.(paddingLine);
     }
-    // The budget is spent, but the turn can still finish: the CLI is not killed.
     expect(managedRun.cancel).not.toHaveBeenCalled();
     spawnInput?.onStdout?.(
       `${JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "done" })}\n`,
@@ -245,7 +244,6 @@ describe("CLI stream-json output limit", () => {
         });
         try {
           yield { type: "system", subtype: "init", session_id: "native-first-turn" };
-          // Twelve records cross the 8 MiB budget; the CLI is still working past it.
           while (yielded < 12) {
             yielded += 1;
             yield record;
@@ -262,10 +260,8 @@ describe("CLI stream-json output limit", () => {
 
     const run = runPreparedCliAgent(context);
     if (finishes) {
-      // Assembly stopped at the budget, yet the terminal result still lands.
       await expect(run).resolves.toMatchObject({ payloads: [{ text: "done" }] });
     } else {
-      // Without a terminal result the outcome is unknowable, so the turn fails.
       const failure = await run.catch((error: unknown) => error);
       expect(hasModelFallbackStop(failure)).toBe(false);
       expect(failure).toMatchObject({
@@ -277,7 +273,6 @@ describe("CLI stream-json output limit", () => {
         expect.objectContaining({ sessionId: "native-first-turn" }),
       );
     }
-    // The budget is spent well before the last record, and none of them is cut off.
     expect(Math.floor(maxTurnRawChars / recordChars) + 1).toBeLessThan(yielded);
     expect(yielded).toBe(12);
     expect(abortedWhileStreaming).toBe(false);

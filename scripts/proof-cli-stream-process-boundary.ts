@@ -1,63 +1,3 @@
-/**
- * Real-behavior proof across the `claude` CLI **process boundary**, and against
- * the Gateway's own recovery clock.
- *
- * The sibling harness `proof-cli-stream-turn-budget.ts` drives the parser with
- * synthesized frames. This one does not synthesize anything: it spawns the real
- * `claude` binary, reads its genuine `--output-format stream-json` stdout over a
- * real pipe, and feeds those bytes to the same production code
- * `src/agents/cli-runner/execute-process.ts` feeds them to.
- *
- * Real (nothing here is mocked or stubbed):
- *  - the `claude` process itself, spawned with `node:child_process.spawn`, and
- *    its stdout chunking — chunk boundaries fall wherever the pipe puts them,
- *    which is the framing case a synthesized stream never exercises;
- *  - `createCliJsonlStreamingParser` (`src/agents/cli-output-stream.ts`), wired
- *    with exactly the callbacks `execute-process.ts` wires;
- *  - the Gateway recovery clock: `startDiagnosticRunActivityTracking`,
- *    `createDiagnosticEmbeddedRunOwner`, `markDiagnosticEmbeddedRunStarted`,
- *    `beginDiagnosticBackendActivity` and `getDiagnosticSessionActivitySnapshot`
- *    from `src/logging/diagnostic-run-activity.ts`. The deadline read in the
- *    assertions is the same `activeBackendLivenessDeadlineAtMs` the stuck-session
- *    recovery path reads when it decides a run is blocked.
- *  - the tool-activity registry, populated by a real `tool.execution.started`
- *    diagnostic event through `emitTrustedDiagnosticEvent`.
- *
- * Not real: no Gateway process is running and no session is aborted. This proves
- * that the clock keeps being renewed; it does not re-run the production incident,
- * which would require inducing a stuck-session abort on a live Gateway.
- *
- * Scenarios:
- *  1. live-process     — one genuine `claude` turn that spawns an Agent
- *                        subagent. Pins: the parent answer assembles across real
- *                        pipe chunk boundaries; forwarded subagent text is
- *                        discarded; the Agent tool start/result reach the
- *                        gateway; the recovery deadline advances.
- *  2. past-budget      — the captured stdout replayed by a second real child
- *                        process until both turn budgets are spent, then the
- *                        terminal `result`. Pins the incident directly: past
- *                        exhaustion the recovery deadline still advances and
- *                        `lastProgressReason` still reports subagent progress,
- *                        so a healthy run is no longer indistinguishable from a
- *                        blocked one — while assembly stays stopped.
- *  3. bounded-state    — the same post-budget replay, measured: retained heap
- *                        after a forced collection stays a small fraction of the
- *                        bytes streamed, including for repeated tool calls and a
- *                        tool block whose stop never arrives.
- *
- * Captures: the raw stdout this harness records is genuine, unredacted model
- * output — session ids, tool arguments, tool results, file contents. It is
- * written under a private temporary directory only so a second real child
- * process can replay it over a real pipe, and that directory is removed on
- * EVERY exit below (success, failed assertion, or spawn error), with the removal
- * verified rather than assumed.
- *
- * Requires a working `claude` CLI on PATH (this is a maintainer-run harness, not
- * a CI lane). Set `OPENCLAW_PROOF_CLAUDE_STREAM` to a previously captured stdout
- * file to replay instead of spawning a live turn.
- *
- * Run: pnpm tsx scripts/proof-cli-stream-process-boundary.ts
- */
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -91,13 +31,10 @@ function assert(condition: unknown, message: string): asserts condition {
   }
 }
 
-/** Collects garbage without requiring `--expose-gc` on the run command. */
 function forceGarbageCollection(): void {
   setFlagsFromString("--expose-gc");
   try {
     const gc = runInNewContext("gc") as () => void;
-    // Twice: one pass can leave a large transient graph uncollected, which
-    // inflates a baseline sample and hides real retention as a negative delta.
     gc();
     gc();
   } finally {
@@ -105,12 +42,6 @@ function forceGarbageCollection(): void {
   }
 }
 
-/**
- * Module-level keep-alive. A parser held only in a function local is dead once
- * the loop that feeds it ends, and V8 collects it together with the tool tracker
- * whose retention is being measured — producing a flat reading even against a
- * build with no bound at all.
- */
 const retainedForMeasurement: unknown[] = [];
 
 type RecoveryClock = {
@@ -120,10 +51,6 @@ type RecoveryClock = {
   lastProgressReason: () => string | undefined;
 };
 
-/**
- * Stands up the real Gateway recovery clock for one attempt, with one active
- * foreground Agent tool — the state the incident had when the abort fired.
- */
 function startRecoveryClock(label: string, agentToolCallId: string): RecoveryClock {
   const ref = {
     sessionId: `proof-${label}`,
@@ -162,11 +89,6 @@ type ParserSinks = {
   attributedProgress: string[];
 };
 
-/**
- * Wires the parser the way `execute-process.ts` wires it, including the
- * `activeParsedToolCount() === 0` gate on raw-stdout progress: while a tool is
- * active, only parsed semantic records may move the recovery clock.
- */
 function createProcessParser(clock: RecoveryClock, activeAgentToolCallId: string) {
   const sinks: ParserSinks = {
     assistantText: "",
@@ -199,8 +121,6 @@ function createProcessParser(clock: RecoveryClock, activeAgentToolCallId: string
   });
   const consumeStdout = (chunk: string) => {
     if (chunk.length > 0) {
-      // Raw stdout stays transport-only once a tool is active; this is the
-      // branch that made the healthy run look blocked.
       clock.activity.observeOutput(activeParsedTools.size === 0);
     }
     parser.push(chunk);
@@ -249,7 +169,6 @@ function readAgentToolCallId(stream: string): string {
 const workDir = mkdtempSync(path.join(tmpdir(), "openclaw-proof-cli-"));
 const capturePath = path.join(workDir, "claude-stdout.jsonl");
 
-/** Removes the raw captures and reports whether the directory is actually gone. */
 function removeCaptures(): boolean {
   try {
     rmSync(workDir, { recursive: true, force: true });
@@ -307,8 +226,6 @@ async function scenarioLiveProcess(stream: string): Promise<{
   const deadlineBefore = clock.deadlineAtMs();
   const { parser, sinks, consumeStdout } = createProcessParser(clock, agentToolCallId);
 
-  // Re-spawn a real child process that emits the captured bytes, so the parser
-  // is fed over a real pipe with real chunk boundaries rather than one string.
   writeFileSync(capturePath, stream);
   const { code } = await spawnStdout(
     process.execPath,
@@ -355,17 +272,11 @@ async function scenarioLiveProcess(stream: string): Promise<{
   return { agentToolCallId, subagentRecords };
 }
 
-/**
- * Replays the captured stdout until both turn budgets are spent, then continues
- * well past exhaustion, then sends the terminal result. Everything crossing the
- * parser is bytes the real CLI produced.
- */
 async function scenarioPastBudget(stream: string, agentToolCallId: string): Promise<void> {
   const lines = stream.split("\n").filter((line) => line.trim() !== "");
   const terminalResultLine = lines.find((line) => line.includes('"type":"result"'));
   assert(terminalResultLine !== undefined, "past-budget: the capture carried no terminal result");
   const body = lines.filter((line) => line !== terminalResultLine);
-  // A tool block whose stop never arrives: the unbounded-argument case.
   const unfinishedStart = JSON.stringify({
     type: "stream_event",
     parent_tool_use_id: null,
@@ -411,15 +322,11 @@ async function scenarioPastBudget(stream: string, agentToolCallId: string): Prom
     (chunk) => {
       consumeStdout(chunk);
       streamedChars += chunk.length;
-      // Before the terminal result arrives a spent budget reports as an error;
-      // it becomes a truncation only once the turn is recovered.
       if (exhaustedAtChars === 0 && parser.getErrorText() !== null) {
         exhaustedAtChars = streamedChars;
         deadlineAtExhaustion = clock.deadlineAtMs();
         progressAtExhaustion = sinks.attributedProgress.length;
         textAtExhaustion = sinks.assistantText;
-        // Baseline taken AT exhaustion, so the measurement covers only what the
-        // post-budget path retains — not the live turn's leftover garbage.
         forceGarbageCollection();
         heapAtExhaustion = process.memoryUsage().heapUsed;
       }
@@ -445,7 +352,6 @@ async function scenarioPastBudget(stream: string, agentToolCallId: string): Prom
     parser.getErrorText() === null && parser.hasTerminalResult(),
     "past-budget: the finished turn was not recovered",
   );
-  // The incident, inverted: past exhaustion the gateway still sees progress.
   assert(
     sinks.attributedProgress.length > progressAtExhaustion,
     "past-budget: attributed subagent progress stopped at exhaustion; the recovery clock would freeze and abort a healthy run",
@@ -461,7 +367,6 @@ async function scenarioPastBudget(stream: string, agentToolCallId: string): Prom
     clock.lastProgressReason() === "tool:Agent:subagent_progress",
     `past-budget: the gateway's last progress reason was ${JSON.stringify(clock.lastProgressReason())}, not subagent progress`,
   );
-  // Assembly stays stopped: liveness was restored without restoring retention.
   assert(
     sinks.assistantText === textAtExhaustion,
     "past-budget: assistant text kept accumulating past exhaustion",
@@ -494,8 +399,6 @@ async function main(): Promise<void> {
   await scenarioPastBudget(stream, agentToolCallId);
 }
 
-// Cleanup runs on every exit, and a failure is reported only after it, so the
-// original error is never masked by the removal.
 let failure: unknown;
 let removed: boolean | undefined;
 try {

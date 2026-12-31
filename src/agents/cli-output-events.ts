@@ -272,9 +272,6 @@ export function dispatchClaudeCliStreamingToolEvent(params: {
       isRecord(event.content_block)
     ) {
       const block = event.content_block;
-      // Released rather than deleted: a superseded block's buffered input is
-      // charged to the tracker's aggregate bound and has to be refunded, or the
-      // cap drifts down by every block a restart replaces.
       const previous = releasePendingToolUse(tracker, event.index);
       const nextToolCallId = typeof block.id === "string" ? block.id.trim() : "";
       if (previous && previous.toolCallId !== nextToolCallId) {

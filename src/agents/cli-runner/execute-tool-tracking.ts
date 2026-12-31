@@ -471,31 +471,18 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
       },
     });
   };
-  // The event consumer decides once, for every holder that would retain the same
-  // decoded arguments, whether they fit the run's retention budget. Releasing
-  // only one of them frees nothing, because they hold the same object.
   const dropRetainedToolArgs = (toolCallId: string) => {
-    // The delivery-evidence copy is reduced rather than emptied: the settle path
-    // still has to know which action ran and where it was routed, and those are
-    // short scalars. What is released is the payload.
     pendingMessagingCalls.reduce(toolCallId);
     const activeTool = activeCliTools.get(toolCallId);
     if (!activeTool) {
       return;
     }
     activeTool.args = {};
-    // Fail closed: correlation that would have matched on the dropped arguments
-    // must not silently match on `{}` instead.
     activeTool.loopbackAmbiguous = true;
   };
   const handleCliToolUseStart = (event: CliToolUseStartDelta) => {
     terminalSourceReply = undefined;
     latestStartedTool = event.toolCallId;
-    // Refuse-new past the cap instead of evicting, for the same reason
-    // `activeParsedTools` does: the oldest entry is the longest-running tool,
-    // and dropping it would retire a loopback correlation and an ask-user
-    // deadline that are still live. A tool refused here takes the same
-    // uncorrelated path a `server_tool_use` start already takes.
     const trackable =
       activeCliTools.has(event.toolCallId) || activeCliTools.size < MAX_UNFINISHED_TOOL_CALLS;
     if (event.kind !== "server_tool_use" && trackable) {
@@ -542,8 +529,6 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
       target: extractCliMessagingTarget(context, toolName, event.args),
     });
     if (admitted.evicted) {
-      // Once an unresolved send is evicted, its later result cannot be correlated.
-      // Fail closed so a failed turn cannot duplicate it.
       didSendViaMessagingTool = true;
     }
   };
@@ -598,10 +583,6 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         const calls = pendingMessagingCalls.values();
         const internalStates = await Promise.all(
           calls.map((call) =>
-            // A reduced entry cannot prove it had no explicit route, and the
-            // internal-sink answer is exactly that proof. Fail closed, the same
-            // way an evicted pending send does: count it as a visible send so a
-            // failed turn cannot deliver it a second time.
             call.argsReduced
               ? Promise.resolve(false)
               : isPreparedCliInternalSourceReply(context, call),

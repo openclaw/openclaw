@@ -1,15 +1,4 @@
-// The boundary the bounded settled-evidence holder has to keep working: the
-// real delivery consumer. `filterMessagingToolReplyPayload` decides whether a
-// reply the host is about to deliver was already sent by a `message` tool call,
-// and it decides that by comparing the *exported* text of each settled send.
-// So dropping a body for want of retention budget costs that route its
-// duplicate suppression unless the holder exports comparison evidence in the
-// body's place — the scenario is sequential 2 MiB sends to one Slack route
-// followed by a repeat of the last body, which the run must not send twice.
 //
-// Real on both sides: the production consumer pair (`createCliEventHandlers`
-// over `createCliToolTracking`) produces the evidence, and the production
-// `filterMessagingToolReplyPayload` consumes the projection the Gateway gets.
 import { describe, expect, it } from "vitest";
 import { filterMessagingToolReplyPayload } from "../../auto-reply/reply/reply-payloads-dedupe.js";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
@@ -22,7 +11,6 @@ const SEND_CHARS = 2 * 1024 * 1024;
 const SENDS = 5;
 const sendBody = (index: number): string => `${index}:${"x".repeat(SEND_CHARS)}`;
 
-/** Sequentially settled sends to one route, exactly as the CLI emits them. */
 function settleSequentialSends(lastBody?: string, settleTogether = false) {
   const context = buildPreparedCliRunContext({
     runId: "settled-evidence-dedupe",
@@ -80,8 +68,6 @@ describe("settled CLI delivery evidence at the reply-dedupe boundary", () => {
     expect(SEND_CHARS * SENDS).toBeGreaterThan(MAX_SETTLED_MESSAGING_EVIDENCE_CHARS);
     const evidence = settleSequentialSends(undefined, settleTogether);
     const repeated = sendBody(SENDS - 1);
-    // Precondition: this body is gone from both exported text collections, so
-    // only route-scoped comparison evidence can recognize it.
     expect(evidence.messagingToolSentTexts).not.toContain(repeated);
     const targets = evidence.messagingToolSentTargets ?? [];
     expect(targets.filter((target) => target.text === repeated)).toHaveLength(0);
@@ -96,8 +82,6 @@ describe("settled CLI delivery evidence at the reply-dedupe boundary", () => {
       });
 
     expect(filter(targets).length).toBe(0);
-    // Control: without the exported digest the consumer cannot see the repeat,
-    // which is the duplicate delivery this evidence exists to prevent.
     const withoutDigests = targets.map(({ textComparisonDigest: _dropped, ...rest }) => rest);
     expect(filter(withoutDigests)).toHaveLength(1);
   });

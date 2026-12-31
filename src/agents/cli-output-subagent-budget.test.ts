@@ -43,8 +43,6 @@ function runTurn(parentToolUseId: string | null, records: number, chars: number)
     type: "assistant",
     message: { id: "final-message", content: [{ type: "text", text: "completed" }] },
   });
-  // A spent budget is fatal only while the turn's outcome is unknown, so the
-  // bound is observable here, before the terminal result recovers the turn.
   const errorBeforeResult = parser.getErrorText();
   push({ type: "result", subtype: "success", result: "completed" });
   parser.finish();
@@ -65,7 +63,6 @@ describe("Claude subagent output budget", () => {
   it("still bounds the same volume in the parent conversation", () => {
     const { parser, errorBeforeResult } = runTurn(null, 300, 40 * 1024);
     expect(errorBeforeResult).toMatch(/exceeded 8388608 characters/);
-    // The finished turn is kept and the spent bound is reported as truncation.
     expect(parser.getErrorText()).toBeNull();
     expect(parser.getOutputTruncationText()).toMatch(/exceeded 8388608 characters/);
     expect(parser.getOutput()?.text).toBe("completed");
