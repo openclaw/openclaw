@@ -1,5 +1,6 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { readBackgroundResultPlacement } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
+import { readImageOmissions } from "../../../packages/agent-core/src/harness/session/image-omission.js";
 import type {
   TranscriptRewriteReplacement,
   TranscriptRewriteResult,
@@ -95,6 +96,7 @@ async function appendBranchEntry(params: {
       return sessionManager.appendModelChange(entry.provider, entry.modelId);
     case "custom": {
       const placement = readBackgroundResultPlacement(entry);
+      const omissions = readImageOmissions(entry);
       return sessionManager.appendCustomEntryAsync(
         entry.customType,
         placement
@@ -102,7 +104,15 @@ async function appendBranchEntry(params: {
               afterEntryId: remapEntryId(placement.afterEntryId, rewrittenEntryIds),
               resultEntryIds: placement.resultEntryIds.map((id) => rewrittenEntryIds.get(id) ?? id),
             }
-          : entry.data,
+          : omissions.length
+            ? {
+                omissions: omissions.map((omission) =>
+                  Object.assign(omission, {
+                    id: rewrittenEntryIds.get(omission.id) ?? omission.id,
+                  }),
+                ),
+              }
+            : entry.data,
       );
     }
     case "custom_message":
