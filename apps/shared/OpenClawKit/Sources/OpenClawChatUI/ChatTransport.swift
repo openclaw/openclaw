@@ -327,6 +327,7 @@ public struct OpenClawChatTransportRouteLease: Sendable {
     public typealias RequestHistoryWithReceipts = @Sendable (
         _ sessionKey: String,
         _ agentID: String?,
+        _ cursor: String?,
         _ inputRunIDs: [String]) async throws -> OpenClawChatHistoryPayload
 
     public typealias PrepareVideo = @Sendable (
@@ -437,9 +438,10 @@ public struct OpenClawChatTransportRouteLease: Sendable {
     public func requestHistory(
         sessionKey: String,
         agentID: String? = nil,
+        cursor: String? = nil,
         inputRunIDs: [String] = []) async throws -> OpenClawChatHistoryPayload
     {
-        try await self.requestTargetedHistoryImpl(sessionKey, agentID, inputRunIDs)
+        try await self.requestTargetedHistoryImpl(sessionKey, agentID, cursor, inputRunIDs)
     }
 }
 
@@ -1075,6 +1077,7 @@ public protocol OpenClawChatTransport: Sendable {
     func loadSourceContext() async -> OpenClawChatSourceContext?
     func loadEmbedScriptsPermission() async -> Bool
     func loadSourceFavicon(host: String) async -> CGImage?
+    func loadProfileAvatar(id: String, revision: String) async -> CGImage?
     #if os(iOS)
     func loadMCPPluginIcons(serverNames: [String]) async -> [String: Data]
     #endif
@@ -1114,6 +1117,10 @@ extension OpenClawChatTransport {
 
     public func loadEmbedScriptsPermission() async -> Bool {
         false
+    }
+
+    public func loadProfileAvatar(id _: String, revision _: String) async -> CGImage? {
+        nil
     }
 
     public func loadSourceFavicon(host _: String) async -> CGImage? {
@@ -1258,8 +1265,8 @@ extension OpenClawChatTransport {
                     idempotencyKey: idempotencyKey,
                     attachments: attachments)
             },
-            requestHistoryWithReceipts: { sessionKey, _, runIDs in
-                try await self.requestHistory(sessionKey: sessionKey, cursor: nil, inputRunIDs: runIDs)
+            requestHistoryWithReceipts: { sessionKey, _, cursor, runIDs in
+                try await self.requestHistory(sessionKey: sessionKey, cursor: cursor, inputRunIDs: runIDs)
             }))
     }
 

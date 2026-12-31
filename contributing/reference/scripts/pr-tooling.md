@@ -443,6 +443,22 @@ review round. Note that `pnpm tsgo` (`tsgo:core`) and plain `pnpm check` skip
 or `pnpm check:changed` is used; `scripts/pr prepare-gates` automatically adds
 `--include-test-types` when the PR changes test or test-helper files.
 
+To diagnose slow review setup, set `OPENCLAW_PR_PHASE_TIMINGS=1` for the
+command, for example `OPENCLAW_PR_PHASE_TIMINGS=1 scripts/pr review-init <PR>`.
+Look for `openclaw-pr-timing` lines on stderr. They report elapsed seconds for
+workflow selection, wrapper bootstrap, inventory verification, export,
+dependency setup, PR locking, GitHub authentication, workflow qualification,
+and review steps that ran. The nested `git-fetch`, `git-restore`, and
+`git-checkout` timings distinguish Git operations. The
+`dependency-cache-metadata-wait` timing isolates lock acquisition.
+`review-artifact-stamp-check` measures the check for a reusable artifact.
+`review-artifact-template` measures fresh template generation.
+
+Enclosing phases include their nested timings. A phase can repeat across
+wrapper reentry. Records can be absent when a retained workflow lacks timing
+support, timing output is unavailable, or the shell exits during a phase. Use
+the command exit status to determine the result.
+
 Before the first `review-init`, run:
 
 ```bash

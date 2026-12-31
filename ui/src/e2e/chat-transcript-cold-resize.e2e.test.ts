@@ -120,7 +120,7 @@ suite.define(() => {
         });
         try {
           const initial = await probe.evaluate((value) => value.initial);
-          await page.setViewportSize({ width: 1200, height: 1000 });
+          await page.setViewportSize({ width: 1200, height: 2200 });
           const frames = await probe.evaluate((value) => value.finished);
           const inputs = await probe.evaluate((value) => value.inputs);
           const resized = frames.filter((frame) => frame.viewportHeight > initial.viewportHeight);

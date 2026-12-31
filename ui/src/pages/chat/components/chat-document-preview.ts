@@ -1,8 +1,7 @@
-import { DOCUMENT_PREVIEW_MAX_BYTES } from "./chat-file-preview-match.ts";
 import { readResponseBytesWithinLimit } from "./chat-response-bytes.ts";
 import type { FilePreviewSource } from "./chat-sidebar-content-types.ts";
 
-export { DOCUMENT_PREVIEW_MAX_BYTES };
+export const DOCUMENT_PREVIEW_MAX_BYTES = 16 * 1024 * 1024;
 export const DOCUMENT_PREVIEW_TIMEOUT_MS = 10_000;
 
 export async function readDocumentPreviewBytes(

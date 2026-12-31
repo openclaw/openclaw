@@ -467,6 +467,40 @@ it("reaches the first message with Home and the last with End", async () => {
   await expect.poll(distance).toBe(0);
 });
 
+it("turns around at once when Latest is chosen on the way to an earlier message", async () => {
+  const { host, thread, distance } = await mount();
+  thread.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
+  for (let step = 0; step < 120 && thread.scrollTop >= thread.clientHeight; step++) {
+    await frame();
+  }
+  expect(thread.scrollTop).toBeGreaterThan(0);
+  const before = distance();
+  host.transcript.scrollToEnd({ behavior: "smooth" });
+  let furthest = 0;
+  for (let step = 0; step < 40; step++) {
+    await frame();
+    furthest = Math.max(furthest, distance());
+  }
+  expect(furthest).toBeLessThanOrEqual(before + 1);
+  expect(distance()).toBe(0);
+});
+
+it.each([
+  ["right after scrolling", 0],
+  ["after a pause", 15],
+])("keeps following paused when a taller window shows the whole chat %s", async (_when, wait) => {
+  const { host, thread, distance, wheel, largestMove } = await mount(undefined, 5);
+  await wheel(-32);
+  await frames(wait);
+  expect(distance()).toBeCloseTo(32, 0);
+  expect(host.policy.chatFollowLocked).toBe(true);
+  host.resize(700);
+  await frames(15);
+  expect(thread.scrollHeight).toBe(thread.clientHeight);
+  expect(host.policy.chatFollowLocked).toBe(true);
+  expect(await largestMove("row-2", () => host.add(["newest"], 900))).toBeLessThan(1);
+});
+
 it("lands on the first message when a row grows on the way up", async () => {
   const { host, thread, top } = await mount();
   thread.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
@@ -632,6 +666,77 @@ it("keeps an app running above the screen when a message arrives", async () => {
   expect(app.isConnected).toBe(true);
   release();
 });
+
+it("lets go of the messages left behind during a fast scroll and refills once it stops", async () => {
+  const { host, thread, wheel } = await mount(undefined, 600);
+  const turns = 24;
+  const passedPerTurn = 12;
+  let mostMounted = 0;
+  for (let turn = 0; turn < turns; turn++) {
+    await wheel(-100 * passedPerTurn);
+    const rows = [...host.rows.values()].filter((row) => row.isConnected);
+    mostMounted = Math.max(mostMounted, rows.length);
+    expect(
+      rows.some((row) => {
+        const { top, bottom } = row.getBoundingClientRect();
+        const view = thread.getBoundingClientRect().top;
+        return top <= view && bottom > view;
+      }),
+    ).toBe(true);
+  }
+  expect(mostMounted).toBeLessThan((turns * passedPerTurn) / 2);
+  const readyAbove = () => {
+    const first = [...host.rows.values()].find((row) => row.isConnected);
+    return (
+      thread.getBoundingClientRect().top -
+      expectDefined(first, "mounted row").getBoundingClientRect().top
+    );
+  };
+  await expect.poll(readyAbove).toBeGreaterThan(4000);
+});
+
+it.each([2400, 3000, 3600, 4200, 4800, 5400])(
+  "fills the screen in every frame when the reader turns around and jumps %i px down",
+  async (jump) => {
+    const { host, thread, wheel } = await mount(undefined, 600);
+    for (let turn = 0; turn < 12; turn++) {
+      await wheel(-1200);
+    }
+    await frames(20);
+    const readingAt = () => {
+      const view = thread.getBoundingClientRect().top;
+      const [key, row] = expectDefined(
+        [...host.rows].find(
+          ([, candidate]) =>
+            candidate.isConnected && candidate.getBoundingClientRect().bottom > view,
+        ),
+        "first visible row",
+      );
+      return Number(key.replace("row-", "")) * 100 + view - row.getBoundingClientRect().top;
+    };
+    const before = readingAt();
+    thread.dispatchEvent(
+      new WheelEvent("wheel", { deltaY: jump, bubbles: true, cancelable: true }),
+    );
+    thread.scrollBy(0, jump);
+    const empty: string[] = [];
+    for (let index = 0; index < 6; index++) {
+      await painted();
+      const view = thread.getBoundingClientRect();
+      const rows = [...host.rows.values()]
+        .filter((row) => row.isConnected)
+        .map((row) => row.getBoundingClientRect());
+      for (let y = view.top + 10; y < view.bottom; y += 20) {
+        if (!rows.some((row) => row.top <= y && row.bottom > y)) {
+          empty.push(`frame ${index}: nothing from ${Math.round(y - view.top)} px`);
+          break;
+        }
+      }
+    }
+    expect(empty).toEqual([]);
+    expect(Math.abs(readingAt() - before - jump)).toBeLessThanOrEqual(1);
+  },
+);
 
 it("keeps a focused row mounted while the reader scrolls away", async () => {
   const { host, thread, wheel } = await mount();
