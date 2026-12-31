@@ -4329,7 +4329,8 @@ class ChatController internal constructor(
       if (other.id == row.id) break
       if (other.outboxScope() != row.outboxScope() || !outboxRowUnresolved(other)) continue
       // Input for the running reply passes what waits for that reply, and the message that started it.
-      val startedReply = other.status == ChatOutboxStatus.Accepted && locallyOwnedOutboxRow(other.id)
+      // A message the Gateway may not have started no reply yet, so it keeps its place.
+      val startedReply = other.status == ChatOutboxStatus.Accepted && locallyOwnedOutboxRow(other.id) && other.id !in unknownOutcomeRunIds
       if (replyAhead && !waitsForReply(row) && (startedReply || (other.status == ChatOutboxStatus.Queued && waitsForReply(other)))) continue
       return true
     }

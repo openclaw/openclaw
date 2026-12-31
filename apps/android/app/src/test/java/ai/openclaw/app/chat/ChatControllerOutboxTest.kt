@@ -1344,6 +1344,24 @@ class ChatControllerOutboxTest {
     }
 
   @Test
+  fun laterMessageWaitsForOneTheGatewayMayNotHave() =
+    outboxTest {
+      gateway.inputCustody = true
+      gateway.online = true
+      val chat = controller()
+      chat.load("main")
+      advanceUntilIdle()
+      gateway.sendFailureAfterDispatch = GatewayRequestOutcomeUnknown("ack lost")
+      assertTrue(chat.send("first"))
+      runCurrent()
+      gateway.sendFailureAfterDispatch = null
+      assertTrue(chat.send("second"))
+      advanceUntilIdle()
+      assertEquals(listOf("first", "first", "second"), gateway.sentMessages)
+      assertTrue(outbox.rows().isEmpty())
+    }
+
+  @Test
   fun lostMessageIsSentAgainWhileAnotherChatIsOpen() =
     outboxTest {
       val (chat, id) = loseAckOfQueuedSend("send once", openedChat = "agent:other:main")
@@ -1484,8 +1502,13 @@ class ChatControllerOutboxTest {
       gateway.offPageQueued = false
       gateway.sendFailureAfterDispatch = null
       chat.handleGatewayEvent("health", null)
-      advanceUntilIdle()
+      advanceTimeBy(60_000)
+      runCurrent()
       assertEquals(listOf(id), gateway.sentIdempotencyKeys)
+      gateway.offPageRunId = null
+      gateway.consumedRunId = id
+      advanceUntilIdle()
+      assertTrue(outbox.rows().isEmpty())
     }
 
   @Test
