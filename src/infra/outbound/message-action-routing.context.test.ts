@@ -12,6 +12,8 @@ import {
   runDrySend,
   workspaceConfig,
 } from "./message-action-runner.test-support.js";
+import { resolveAndApplyOutboundThreadId } from "./message-action-threading.js";
+import { enforceCrossContextPolicy } from "./outbound-policy.js";
 
 const contextFixture = createMessageActionContextFixture();
 const { handleWorkspaceAction } = contextFixture;
@@ -303,6 +305,10 @@ describe("runMessageAction context isolation", () => {
           { target: `${chat}:topic:5` },
           { target: chat, threadId: "5" },
           { target: `${chat}:topic:7`, threadId: "5" },
+          { target: `${chat}:topic:7`, threadId: 5 },
+          { target: `${chat}:topic:7`, messageThreadId: 5 },
+          { target: `${chat}:topic:7`, threadId: "7", messageThreadId: 5 },
+          { target: chat, topLevel: true, messageThreadId: 5 },
         ]) {
           await expect(run(params, source), JSON.stringify(params)).resolves.toMatchObject({
             channel: "telegram",
@@ -317,6 +323,53 @@ describe("runMessageAction context isolation", () => {
       );
     },
   );
+
+  it.each([
+    { to: "-1001111111111:topic:7", threadId: 5 },
+    { to: "-1001111111111:topic:7", messageThreadId: 5 },
+    { to: "-1001111111111:topic:7", threadId: "7", messageThreadId: 5 },
+    { to: "-1001111111111:topic:7", threadId: null, messageThreadId: 5 },
+    { to: "-1001111111111", threadId: "5.0" },
+    { to: "-1001111111111", topLevel: true, messageThreadId: 5 },
+  ])("delivers an allowed Telegram send through core to the checked topic: %j", async (input) => {
+    const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+      pluginId: "telegram",
+      artifactBasename: "api.ts",
+    });
+    setActivePluginRegistry(
+      createTestRegistry([{ pluginId: "telegram", plugin: telegramPlugin, source: "test" }]),
+    );
+    const cfg = {
+      channels: { telegram: { botToken: "123:abc" } },
+      tools: { message: { crossContext: { allowWithinProvider: false } } },
+    } as OpenClawConfig;
+    const toolContext = {
+      currentChannelId: "telegram:-1001111111111:topic:5",
+      currentChannelProvider: "telegram" as const,
+      currentThreadTs: "5",
+    };
+    const args: Record<string, unknown> = { ...input };
+    enforceCrossContextPolicy({ channel: "telegram", action: "send", args, toolContext, cfg });
+    const threadId = resolveAndApplyOutboundThreadId(args, {
+      cfg,
+      to: input.to,
+      toolContext,
+      resolveAutoThreadId: telegramPlugin.threading?.resolveAutoThreadId,
+    });
+    const send = vi.fn().mockResolvedValue({ messageId: "1", chatId: "-1001111111111" });
+    await telegramPlugin.outbound!.sendText!({
+      cfg,
+      to: input.to,
+      text: "hello",
+      threadId,
+      deps: { telegram: send },
+    });
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      input.to,
+      "hello",
+      expect.objectContaining({ messageThreadId: 5 }),
+    );
+  });
 
   it("retains direct-operator cross-provider reads", async () => {
     await expect(

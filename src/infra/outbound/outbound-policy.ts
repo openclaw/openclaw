@@ -73,33 +73,28 @@ function isCrossContextTarget(params: {
   );
 }
 
-/**
- * Name the conversation a delivery lands in and the ones the run is bound to, both as the
- * channel's sender places them. An address alone cannot answer this: a thread parameter
- * overrides the topic in it, and a bare chat inherits the source thread.
- */
 function resolveDeliveryConversations(params: {
   plugin: ReturnType<typeof getChannelPlugin>;
   to: string;
   args: Record<string, unknown>;
   toolContext?: ChannelThreadingToolContext;
-}): { destination: string; sources: string[] } | undefined {
+}): { destination: string; sources: string[]; threadId: unknown } | undefined {
   const { plugin, toolContext } = params;
   const resolve = (to: string, args: Record<string, unknown>) =>
     plugin?.messaging?.prepareOutboundConversationPermissionKeys?.({
       to,
-      // The hook records the thread it selects on its params.
-      params: { ...args },
+      params: args,
       toolContext,
     })[0];
-  const destination = resolve(params.to, params.args);
+  const selected = { ...params.args };
+  const destination = resolve(params.to, selected);
   if (destination === undefined) {
     return undefined;
   }
   const sources = [toolContext?.currentMessagingTarget, toolContext?.currentChannelId].flatMap(
     (source) => (source?.trim() && resolve(source, {})) || [],
   );
-  return { destination, sources };
+  return { destination, sources, threadId: selected.threadId };
 }
 
 function mergeMessagePolicy<T extends object>(global: T | undefined, agent: T | undefined) {
@@ -265,6 +260,12 @@ export function enforceCrossContextPolicy(params: {
           }),
       );
   if (!deniedTarget) {
+    if (typeof conversations?.threadId === "string") {
+      if (params.args.threadId === null) {
+        params.args.topLevel = true;
+      }
+      params.args.threadId = conversations.threadId;
+    }
     return;
   }
 
