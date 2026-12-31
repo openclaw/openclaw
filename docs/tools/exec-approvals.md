@@ -354,7 +354,7 @@ Verify jobs before resuming.
 
 In allowlist mode:
 
-- All chained commands (`&&`, `||`, `;`) must match.
+- Each command in `&&`, `||`, `;` chains must match.
 - Redirections and command substitution (`$()`, backticks) fail. Single-quote literal text.
 - Assignments (`NAME=value cmd`, `NAME=value; cmd`) need approval even for single-quoted literals.
 - Arithmetic loops (`for ((…))`) fail analysis. Unbindable commands fail before prompting.
@@ -377,8 +377,11 @@ Shell `nice` or `env` may offer only **Allow once** and **Deny**.
 After `-` or `--`, only the selected script counts.
 `sh - -x report` or blank arguments may require one-time approval.
 
-Approve private shells separately. Include flags, arguments and directory.
-Prepare again after launcher or directory changes.
+Approve private shells separately, including flags, arguments and directory.
+Prepare again after launcher or directory changes. Whole-shell approval allows
+startup to change directories. If a child command or relative input needs the
+approved directory, run directly, use verified Bash or a compatible wrapper,
+or specify an equivalent absolute path.
 
 PowerShell script rules require verified installations, `-NoProfile` and the approved
 directory. Older direct node `-File` approvals on macOS/Linux may omit arguments.
@@ -401,8 +404,8 @@ For allowlisted interpreters like `python3` or `node`, set `tools.exec.strictInl
 
 ## Safe bins (stdin-only)
 
-`tools.exec.safeBins` permits stdin filters **without allowlist entries**.
-OpenClaw rejects file and path-like arguments.
+In allowlist mode, `tools.exec.safeBins` filters need **no allowlist entry**.
+They read stdin only and reject files and path-like arguments.
 
 <Warning>
 Keep interpreters and runtimes (`python3`, `node`, `ruby`, `bash`, `sh`, `zsh`)
@@ -418,14 +421,13 @@ Default safe bins:
 
 [//]: # "SAFE_BIN_DEFAULTS:END"
 
-`grep` and `sort` are opt-in; keep allowlist entries for their non-stdin uses.
-Safe-bin `grep` needs the pattern via `-e`/`--regexp`; positional patterns are
-rejected.
+Opt in to `grep` and `sort`. Allowlist non-stdin uses separately.
+Safe-bin `grep` requires `-e`/`--regexp` for patterns.
 
 ### Argv validation and denied flags
 
-Options that read or write files are denied. Unknown or shortened long options are denied too. Common flags such as `wc -l`,
-`tr -d`, and `uniq -c` work. A rejected command goes to the normal approval policy.
+Unknown, abbreviated long and file-access options trigger normal approval checks.
+`wc -l`, `tr -d` and `uniq -c` work.
 
 Denied flags by safe-bin profile:
 
@@ -439,8 +441,8 @@ Denied flags by safe-bin profile:
 
 [//]: # "SAFE_BIN_DENIED_FLAGS:END"
 
-Arguments are used literally: `*` and `$HOME` are not expanded. `awk`, `sed`, and `jq` are always denied as safe bins. Use the
-allowlist for them.
+Arguments like `*` and `$HOME` stay literal. Use the allowlist for `awk`, `sed` and `jq`.
+They cannot be safe bins.
 
 ### Trusted binary directories
 

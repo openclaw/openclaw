@@ -978,6 +978,62 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   );
 
   it.skipIf(process.platform === "win32")(
+    "keeps directory-bound child inputs distinct from permission to run the whole shell",
+    async () => {
+      const cwd = fixtureDir("shell-directory-");
+      const shell = executable(cwd, "bash");
+      const text = "/bin/cat note.txt";
+      const command: [string, ...string[]] = [shell, "-c", text];
+      const grant = (argv: [string, ...string[]]) => ({
+        pattern: fs.realpathSync(argv[0]),
+        argPattern: commandResolution.buildCwdBoundHashedArgPattern(argv, cwd),
+        source: "allow-always" as const,
+      });
+      const child = grant(["/bin/cat", "note.txt"]);
+      const receiver = grant(command);
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "off", "deny", { main: { allowlist: [child, receiver] } }),
+      );
+      expect(await prepareCwd(command, cwd)).toMatchObject({
+        ok: false,
+        message: expect.stringContaining("approved directory"),
+      });
+      const invoke = (argv: string[]) =>
+        runLocal({ command: argv, rawCommand: argv[2], cwd, security: "allowlist" });
+      const denied = await invoke(command);
+      expect(denied.runCommand).not.toHaveBeenCalled();
+      expectError(denied.sendInvokeResult, "approved directory");
+      const whole = ["/bin/sh", "-c", `${shell} -c "${text}"`];
+      expect(runArgv((await invoke(whole)).runCommand)).toEqual(whole);
+      expect(loadExecApprovals().agents?.main?.allowlist?.map((rule) => rule.lastUsedAt)).toEqual([
+        undefined,
+        expect.any(Number),
+      ]);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "applies a saved child directory at dispatch without changing the prepared Bash plan",
+    async () => {
+      const cwd = fixtureDir("shell-saved-");
+      const child = "/bin/ls";
+      const command = ["/bin/bash", "-c", child];
+      const prepared = await prepareCwd(command, cwd);
+      requireApprovalPlan(prepared);
+      const rule = {
+        pattern: fs.realpathSync(child),
+        argPattern: commandResolution.buildCwdBoundHashedArgPattern([child], cwd),
+        source: "allow-always" as const,
+      };
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "off", "deny", { main: { allowlist: [rule] } }),
+      );
+      const result = await runLocal({ preparedPlan: prepared.plan, security: "allowlist" });
+      expect(runArgv(result.runCommand)).toEqual(command);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "checks the original directory after review even when all program bytes are unchanged",
     async () => {
       const root = fixtureDir("directory-review-");
@@ -988,7 +1044,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       fs.writeFileSync(script, "/bin/cat note.txt\n");
       for (const command of [
         ["/bin/sh", "-c", "/bin/cat note.txt"],
-        [executable(root, "bash"), "-c", "/bin/cat note.txt"],
+        [executable(root, "bash"), "-c", `/bin/cat ${script}`],
         ["/bin/sh", script],
       ]) {
         const prepared = await prepareCwd(command, cwd);
