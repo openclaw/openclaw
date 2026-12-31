@@ -2,13 +2,16 @@
 import hashlib,json,os,re,stat,sys,time
 from pathlib import Path
 PROFILE="agent-tools-004"
-PARENT="18ff074435694c202a16d39b8b557b102c72b4a1"
+PARENT="876b4522fe28ed2bb2e3d452763c7487c5dddddb"
 PRODUCT="7e0abb30e02045424ff7743fe956a0bd7d0aa5cc"
 TREE="ee589efcd10d7158f831a5952ffe2787b751ef18"
 SUITE="src/gateway/server.agent-tools-004.product.test.ts"
 TITLE="asks once before yielding an unanswered WebChat steer and delivers only the public waiting reply"
-PRIOR={"run":"53001377439","head":PARENT,"attempt":1,"authorization":"164108197652","trial":"164108274696","totalJobs":30,
+PRIOR={"run":"53001377439","head":"18ff074435694c202a16d39b8b557b102c72b4a1","attempt":1,"authorization":"164108197652","trial":"164108274696","totalJobs":30,
        "skippedJobs":28,"artifact":"18345211125","zipSha256":"df0ad6b347ce94c86990773bc9725ef686bd80b5b497383a7ef6c1ca40147113","outcome":"inconclusive"}
+TRIAL1={"run":"53009506059","head":PARENT,"attempt":1,"authorization":"164135498799","trial":"164135553446","totalJobs":32,
+        "skippedJobs":30,"artifact":"18348542505","zipSha256":"1a7e0442933160bd340072cec2841eae76831c9180d72ec06cc0c3104cd0c469",
+        "receiptSha256":"7578ef24e12b26216c4364f7668ca837a58024473196f801551b6f4485e91aea","outcome":"inconclusive"}
 def need(ok):
     if not ok:raise ValueError("incomplete evidence")
 def safe(x):return type(x) is int and 0<x<2**53
@@ -35,14 +38,20 @@ def grade(e):
     tagged(k,sid,sender,recipient,root,steer,pub,priv,spawn,first,second,child,childKey,e["steerText"])
     need(len(set([k,sid,sender,recipient,root,steer,pub,priv,spawn,first,second,child,childKey]))==13 and (k,root)==(owner,parent))
     need(e["rootAck"]==root and e["steerAck"]==steer)
-    a=e["accepted"];exact(a,"source row target text operationSource operationRow session unanswered")
+    step=e["step"];exact(step,"name call root child session output nativeResult")
+    need(step["name"]=="session_status" and tag(step["call"]) and step["call"] not in (spawn,first,second) and
+        step["root"]==root and step["child"]==child and step["session"]==k and step["output"] is True)
+    native_step=step["nativeResult"];exact(native_step,"call root session ok at")
+    need(native_step["call"]==step["call"] and native_step["root"]==root and native_step["session"]==k and native_step["ok"] is True and safe(native_step["at"]))
+    a=e["accepted"];exact(a,"source row entry target text operationSource operationRow operationText session sid sameBackend unanswered carriers")
+    need(tag(a["entry"]) and a["sid"]==sid and a["sameBackend"] is True and type(a["carriers"]) is int and 0<=a["carriers"]<=16)
     need(a["source"]==a["operationSource"]==steer and tag(a["row"]) and a["row"]==a["operationRow"] and a["target"]==root and
-        a["text"]==e["steerText"] and a["session"]==k and a["unanswered"] is True)
+        a["operationText"]==a["text"]==e["steerText"] and a["session"]==k and a["unanswered"] is True)
     nxt=e["next"];need(nxt=={"run":root,"call":first,"result":"acknowledgment_required"})
     barrier=e["barrier"];exact(barrier,"run child state wake hasActive early receipts")
     need(barrier["run"]==root and barrier["child"]==child and barrier["state"]=="running" and barrier["wake"] is True and
         barrier["hasActive"] is True and same([barrier["early"],barrier["receipts"]],[0,0]))
-    begin1,begin2=e["starts"];one,two=e["tools"];tm=e["time"];names="subscribed spawn spawnReceipt childHeld steerSent accepted firstIssue armedChild afterGateStep noHandoff secondIssue release childResponse settled historyStart historyRead fence".split()
+    begin1,begin2=e["starts"];one,two=e["tools"];tm=e["time"];names="subscribed spawn spawnReceipt childHeld steerSent ack admitted boundaryIssue boundaryReturn accepted firstIssue armedChild afterGateStep noHandoff secondIssue release childResponse settled historyStart historyRead fence".split()
     need(set(tm)==set(names) and all(safe(tm[x]) for x in names))
     for obj,call,status,ack in [(one,first,"acknowledgment_required",None),(two,second,"yielded",pub)]:
         exact(obj,"id run status ack at");need(obj["id"]==call and obj["run"]==root and obj["status"]==status and obj["ack"]==ack and safe(obj["at"]))
@@ -50,7 +59,7 @@ def grade(e):
         exact(record,"id run at keys ack private")
         need(record["id"]==call and record["run"]==root and safe(record["at"]) and record["keys"]==keys and record["ack"]==ack and record["private"]==note)
     need(tm["firstIssue"]<begin1["at"]<one["at"] and tm["secondIssue"]<begin2["at"]<two["at"])
-    need(tm["subscribed"]<tm["spawn"]<tm["spawnReceipt"]<tm["childHeld"]<tm["steerSent"]<tm["accepted"]<tm["firstIssue"] and
+    need(tm["subscribed"]<tm["spawn"]<tm["spawnReceipt"]<tm["childHeld"]<tm["steerSent"]<tm["ack"]<tm["admitted"]<tm["boundaryIssue"]<native_step["at"]<tm["boundaryReturn"]<tm["accepted"]<tm["firstIssue"] and
         tm["firstIssue"]<one["at"]<tm["noHandoff"] and tm["firstIssue"]<tm["afterGateStep"]<tm["noHandoff"] and
         tm["spawnReceipt"]<=tm["armedChild"]<=one["at"] and tm["noHandoff"]<tm["secondIssue"]<two["at"]<tm["release"] and
         tm["release"]<tm["childResponse"]<tm["settled"]<tm["historyStart"]<tm["historyRead"]<tm["fence"])
@@ -71,14 +80,25 @@ def grade(e):
     frames=e["frames"];exact(frames,"early earlyRootTerminal private chat messages agent closes")
     need(all(type(n) is int and 0<=n<=10000 for n in frames.values()) and frames["early"]==frames["earlyRootTerminal"]==frames["private"]==frames["closes"]==0 and
         frames["chat"]+frames["messages"]>=len(live))
-    return {x:e[x] for x in ("scope","root","steer","rootAck","steerAck","steerText","child","calls","accepted","next","barrier","starts","tools",
+    return {x:e[x] for x in ("scope","root","steer","rootAck","steerAck","steerText","child","calls","step","accepted","next","barrier","starts","tools",
         "publicHash","privateHash","recipient","settlement","historyPrivacy","frames","time")}
+def steer_diagnostic(z):
+    order="baseline rpc status source acceptance boundaryIssue boundaryReturn committedRow text target operation backend operationRow context unanswered quiet firstRelease firstIssue".split()
+    need(type(z) is dict and set(z)==set("firstUnmet states rpc status rowCount operationCount elapsedMs".split()))
+    states=z["states"];need(type(states) is dict and set(states)==set(order) and
+        all(x in ("unobserved","match","mismatch") for x in states.values()))
+    need(z["firstUnmet"]==next((k for k in order if states[k]!="match"),"none") and
+        z["rpc"] in ("unobserved","pending","returned","rejected") and z["status"] in ("unobserved","started","other"))
+    for k in ("rowCount","operationCount"):
+        need(z[k] is None or (type(z[k]) is int and 0<=z[k]<=2))
+    need(z["elapsedMs"] is None or (type(z["elapsedMs"]) is int and 0<=z["elapsedMs"]<=150000))
+    return z
 def main():
     env=os.environ;root=Path(env["RUNNER_TEMP"]).resolve(strict=True)/PROFILE;data=root/"out"
     need(env["GITHUB_RUN_ATTEMPT"]=="1" and re.fullmatch("[0-9a-f]{40}",env["GITHUB_SHA"]) and env["GITHUB_SHA"]!=PARENT and
          re.fullmatch("[1-9][0-9]{0,18}",env["GITHUB_RUN_ID"]))
     result=dict(profile=PROFILE,validation=env["GITHUB_SHA"],parent=PARENT,product=PRODUCT,tree=TREE,run=env["GITHUB_RUN_ID"],
-                attempt=1,prior=PRIOR,suite=SUITE,title=TITLE,outcome="inconclusive")
+                attempt=1,prior=PRIOR,trial1=TRIAL1,suite=SUITE,title=TITLE,outcome="inconclusive")
     stage="selection"
     try:
         p=data/"vitest.json";b=raw(p,1_000_000);rep=json.loads(b);suite,=rep["testResults"];test,=suite["assertionResults"]
@@ -92,11 +112,11 @@ def main():
     except (ValueError,KeyError,OSError,TypeError,IndexError,AttributeError,RecursionError):pass
     result["boundary"]=stage
     try:
-        d=obj(data/"diagnostic.json",512)
-        if (bound(d,env) and d.get("stage") in ("setup","opening","steer","first-yield","second-yield","release","fence","complete") and
+        d=obj(data/"diagnostic.json",2048)
+        if (bound(d,env) and d.get("product")==PRODUCT and d.get("tree")==TREE and d.get("attempt")=="1" and d.get("stage") in ("setup","opening","steer","first-yield","second-yield","release","fence","complete") and
             type(d.get("broken")) is bool and type(d.get("native")) is int and 0<=d["native"]<=3 and
             type(d.get("live")) is int and 0<=d["live"]<=5):
-            result["diagnostic"]={k:d[k] for k in ("stage","broken","native","live")}
+            result["diagnostic"]={**{k:d[k] for k in ("stage","broken","native","live")},"steer":steer_diagnostic(d["steer"])}
     except (ValueError,KeyError,OSError,TypeError,RecursionError):pass
     def encode():return (json.dumps(result,separators=(",",":"),allow_nan=False)+"\n").encode("ascii")
     b=encode()

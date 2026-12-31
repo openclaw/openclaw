@@ -10,7 +10,8 @@ import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { subscribeSubagentRunChanges } from "../agents/subagents/registry/subagent-registry-publication.js";
 import { listUnsettledRequesterChildren } from "../agents/subagents/registry/subagent-registry.js";
-import { readSessionSubmittedInput } from "../config/sessions/session-accessor.js";
+import { loadTranscriptEvents, readSessionSubmittedInput } from "../config/sessions/session-accessor.js";
+import { readSessionTranscriptReplayGroupsCore } from "../config/sessions/session-transcript-replay.kernel.js";
 import { onAgentEvent } from "../infra/agent-events.js";
 import { hasUnansweredSteeredUserInput, readCommittedSteeredInputs } from "../sessions/reply-operation-steered-input.js";
 import { getAttachedBackend, getSessionControllerOperation } from "../sessions/session-controller.state.js";
@@ -29,6 +30,12 @@ function need(x:unknown):asserts x {if(!x)throw Error("incomplete steered-yield 
 const nonempty=(s:unknown):s is string=>typeof s==="string" && s.length>0;
 const msgText=(m:Row)=>typeof m.content==="string"?m.content:(Array.isArray(m.content)?
   m.content.filter((x:Row)=>x.type==="text" && typeof x.text==="string").map((x:Row)=>x.text).join(""):"");
+function authoredUserText(m:Row|undefined):string|undefined {
+  if(m?.role!=="user")return undefined;
+  const body=m.content;
+  if(typeof body==="string")return body;
+  return Array.isArray(body) && body.length===1 && body[0]?.type==="text" && typeof body[0].text==="string"?body[0].text:undefined;
+}
 function value(r:unknown):Row {
   if(typeof r==="string")return value(JSON.parse(r));
   if(Array.isArray(r)){need(r.length===1 && r[0]?.type==="text");return value(r[0].text);}
@@ -52,6 +59,7 @@ it(TITLE,{timeout:150_000,retry:0},async ctx=>{
   const root=randomUUID(),steer=randomUUID(),task="Check folio "+randomUUID()+".",ask="Ask the helper to check this folio.",
     input="Please acknowledge this correction "+randomUUID()+".",pub="I will wait for the folio "+randomUUID()+".",
     priv="Continue privately with folio "+randomUUID()+".",childText="The folio is ready "+randomUUID()+".";
+  const boundary=spec("session_status",{});
   const one=spec("sessions_yield",{}),two=spec("sessions_yield",{acknowledgment:pub,message:priv});
   let spawn:Spec,seq=0,armed=false,closing=false,broken=false,stage="setup",senderId="",recipientId="",key="",sid="",model="";
   let entry:SpawnReceipt|undefined, rootOp:ReturnType<typeof getSessionControllerOperation>, childHeld=false, spawnSent=false;
@@ -59,7 +67,16 @@ it(TITLE,{timeout:150_000,retry:0},async ctx=>{
   const stamp=()=>++seq,T:Row={},native:Row[]=[],starts:Row[]=[],live:Row[]=[],frames={early:0,earlyRootTerminal:0,private:0,chat:0,messages:0,agent:0,closes:0};
   const binding={validation:process.env.CASE_HEAD,product:process.env.CASE_PRODUCT,tree:process.env.CASE_TREE,run:process.env.CASE_RUN,attempt:process.env.CASE_ATTEMPT};
   const e:Row={...binding,time:T,root:tag(root),steer:tag(steer),publicHash:tag(pub),privateHash:tag(priv),steerText:tag(input)};
-  const diag=()=>{try{writeFileSync("/evidence/diagnostic.tmp",JSON.stringify({...binding,stage,native:Math.min(native.length,3),live:Math.min(live.length,5),broken}));
+  const checks=["baseline","rpc","status","source","acceptance","boundaryIssue","boundaryReturn","committedRow","text","target","operation","backend","operationRow","context","unanswered","quiet","firstRelease","firstIssue"] as const;
+  type Check=typeof checks[number];
+  const states=Object.fromEntries(checks.map(k=>[k,"unobserved"])) as Record<Check,"unobserved"|"match"|"mismatch">;
+  const observed=(name:Check,match:boolean)=>{states[name]=match?"match":"mismatch";return match;};
+  let rpc="unobserved",status="unobserved",rowCount:number|null=null,operationCount:number|null=null;
+  let steerSince:number|undefined,frozen:Row|undefined;
+  const steerDiag=()=>({firstUnmet:checks.find(k=>states[k]!=="match")??"none",states:{...states},rpc,status,rowCount,operationCount,
+    elapsedMs:steerSince===undefined?null:Math.min(150000,Math.max(0,Math.floor(performance.now()-steerSince)))});
+  const diag=()=>{try{writeFileSync("/evidence/diagnostic.tmp",JSON.stringify({...binding,stage,native:Math.min(native.length,3),live:Math.min(live.length,5),broken,
+      steer:frozen??steerDiag()}));
     renameSync("/evidence/diagnostic.tmp","/evidence/diagnostic.json");}catch{/* not a verdict */}};
   const mark=(s:string)=>{stage=s;diag();};const op=()=>getSessionControllerOperation(key);
   const backend=(k:string)=>{const o=getSessionControllerOperation(k);return o&&getAttachedBackend(o)?.runId;};
@@ -67,7 +84,9 @@ it(TITLE,{timeout:150_000,retry:0},async ctx=>{
   const until=async(fn:()=>boolean|Promise<boolean>)=>{const end=performance.now()+30_000;
     do{signal.throwIfAborted();need(!broken);if(await fn())return;await sleep(30,undefined,{signal});}while(performance.now()<end);
     throw Error("unobserved steered-yield boundary");};
-  const allowFirst=createDeferred<boolean>(),allowSecond=createDeferred<boolean>(),releaseChild=createDeferred<boolean>();
+  let rootBackend:ReturnType<typeof getAttachedBackend>;
+  const unchanged=()=>!!rootOp && !!rootBackend && rootOp===op() && getAttachedBackend(rootOp)===rootBackend && rootBackend.runId===root && rootOp.sessionId===sid;
+  const allowBoundary=createDeferred<boolean>(),allowFirst=createDeferred<boolean>(),allowSecond=createDeferred<boolean>(),releaseChild=createDeferred<boolean>();
   const gate=(g:typeof releaseChild)=>withinTest(g.promise,signal);
   const watchChild=()=>{if(!entry||closing)return;const c=subagentRuns.get(entry.runId);
     if(!c || c.childSessionKey!==entry.childSessionKey || c.requesterSessionKey!==key)return;
@@ -106,7 +125,19 @@ it(TITLE,{timeout:150_000,retry:0},async ctx=>{
     need(ev.event==="session.message" || p.state==="final" || p.state==="delta");
     need(!!T.secondIssue && live.length<5);live.push({kind:ev.event,at:stamp(),source:tag(source),session:tag(p.sessionKey),recipient:tag(recipientId),text:tag(texts[0]!)});
   }catch{broken=true;}};
-  const onNative=onAgentEvent(evt=>{if(!armed||closing||evt.runId!==root||evt.stream!=="tool"||!(evt.data?.phase==="start"||evt.data?.phase==="result")||evt.data.name!=="sessions_yield")return;
+  let nativeStatus:{call:string;root:string;session:string;ok:true;at:number}|undefined;
+  const onNative=onAgentEvent(evt=>{if(!armed||closing||evt.runId!==root||evt.stream!=="tool"||!(evt.data?.phase==="start"||evt.data?.phase==="result"))return;
+    if(evt.data.name===boundary.name){
+      if(evt.data.phase!=="result")return;
+      try{
+        const id=evt.data.toolCallId,details=(evt.data.result as {details?:{ok?:unknown;sessionKey?:unknown}}|undefined)?.details;
+        need(T.boundaryIssue && !nativeStatus && nonempty(id) && (id===boundary.call || id===boundary.call+"|"+boundary.item));
+        need((!evt.sessionKey||evt.sessionKey===key) && evt.data.isError===false && details?.ok===true && details.sessionKey===key);
+        nativeStatus={call:tag(id.split("|",1)[0]!),root:tag(evt.runId),session:tag(details.sessionKey),ok:details.ok,at:stamp()};
+      }catch{observed("boundaryReturn",false);broken=true;}
+      return;
+    }
+    if(evt.data.name!=="sessions_yield")return;
     try{need(!evt.sessionKey||evt.sessionKey===key);need(evt.data.isError!==true);const id=evt.data.toolCallId;
       const s=[one,two].find(s=>id===s.call||id===s.call+"|"+s.item);need(s && !native.some(r=>r.id===tag(s.call)));
       if(evt.data.phase==="start"){
@@ -147,16 +178,35 @@ it(TITLE,{timeout:150_000,retry:0},async ctx=>{
             watchChild();need(active && active===wakeRun && !resumed);resumed=active;return "The folio check is finished.";
           }
           need(active===root && op()?.sessionId===sid);
-          if(!spawnSent){need(!a.some(x=>x.type==="function_call"));rootOp=op();need(rootOp);
+          if(!spawnSent){need(!a.some(x=>x.type==="function_call"));rootOp=op();need(rootOp);rootBackend=getAttachedBackend(rootOp);need(unchanged());
             const original=await readSessionSubmittedInput({agentId:"main",sessionKey:key,sessionId:sid},root+":user");
             need(original?.idempotencyKey===root+":user" && msgText(original)===ask && op()===rootOp && backend(key)===root);
             spawnSent=true;T.spawn=stamp();emit(res,spawn);return;}
           need(op()===rootOp);const c=findSubagentSpawnReceipt(pair(a,spawn));need(c && nonempty(c.runId) && nonempty(c.childSessionKey));
           if(!afterSpawn){
-            afterSpawn=true;entry=c;T.spawnReceipt=stamp();if(!await gate(allowFirst)||closing){res.destroy();return;}
-            need(backend(key)===root && rootOp===op() && childHeld && !childFinished);T.firstIssue=stamp();emit(res,one);return;
+            afterSpawn=true;entry=c;T.spawnReceipt=stamp();if(!await gate(allowBoundary)||closing){res.destroy();return;}
+            need(backend(key)===root && rootOp===op() && childHeld && !childFinished && T.admitted);
+            need(observed("boundaryIssue",Array.isArray(b.tools) && b.tools.some((tool:Row)=>tool.type==="function" && tool.name===boundary.name)));
+            T.boundaryIssue=stamp();emit(res,boundary);return;
           }
-          need(entry && c.runId===entry.runId && c.childSessionKey===entry.childSessionKey && !next && T.firstIssue);
+          need(entry && c.runId===entry.runId && c.childSessionKey===entry.childSessionKey);
+          if(!T.boundaryReturn){
+            need(T.boundaryIssue && !T.firstIssue && childHeld && !childFinished);
+            // A second real provider request, with the exact intervening call and its paired tool output.
+            // No synthesized result, assistant text, public acknowledgment, or yield at this boundary.
+            try{const output=pair(a,boundary);need(nonempty(output)||(Array.isArray(output)&&output.length>0));}
+            catch(err){observed("boundaryReturn",false);throw err;}
+            await until(()=>nativeStatus!==undefined);
+            need(nativeStatus && nativeStatus.call===tag(boundary.call) && nativeStatus.root===tag(active!) && nativeStatus.session===tag(key));
+            T.boundaryReturn=stamp();observed("boundaryReturn",true);
+            e.step={name:boundary.name,call:tag(boundary.call),root:tag(active!),child:tag(c.runId),session:tag(key),output:true,nativeResult:nativeStatus};
+            if(!await gate(allowFirst)||closing){res.destroy();return;}
+            need(T.accepted && !broken && observed("operation",rootOp===op() && op()?.sessionId===sid) &&
+              observed("backend",unchanged()) && observed("unanswered",hasUnansweredSteeredUserInput(rootOp)) &&
+              observed("quiet",!frames.early && !frames.earlyRootTerminal && !live.length && childHeld && !childFinished));
+            T.firstIssue=stamp();observed("firstIssue",true);emit(res,one);return;
+          }
+          need(!next && T.firstIssue);
           const ret=value(pair(a,one));need(ret.status==="acknowledgment_required" && !a.some(x=>x.type==="function_call" && x.call_id===two.call));
           next=true;T.afterGateStep=stamp();e.next={run:tag(active),call:tag(one.call),result:ret.status};
           if(!await gate(allowSecond)||closing){res.destroy();return;}need(op()===rootOp && backend(key)===root && childHeld && !childFinished);
@@ -176,17 +226,49 @@ it(TITLE,{timeout:150_000,retry:0},async ctx=>{
         const first=await sender.request<Row>("chat.send",{sessionKey:key,message:ask,idempotencyKey:root});
         need(first.runId===root && first.status==="started");e.rootAck=tag(first.runId);
         await until(()=>afterSpawn&&childHeld);need(entry && rootOp===op() && backend(key)===root);
-        const ch=entry;mark("steer");
-        T.steerSent=stamp();const steerAck=await sender.request<Row>("chat.send",{sessionKey:key,message:input,queueMode:"steer",idempotencyKey:steer});
-        need(steerAck.runId===steer && steerAck.status==="started");e.steerAck=tag(steerAck.runId);
-        const accepted=()=>readCommittedSteeredInputs(rootOp).filter(m=>m.idempotencyKey===steer+":user" && msgText(m)===input && m.__openclaw?.steerTargetRunId===root);
-        await until(()=>accepted().length===1 && hasUnansweredSteeredUserInput(rootOp));
-        const saved=await readSessionSubmittedInput({agentId:"main",sessionKey:key,sessionId:sid},steer+":user");
-        need(saved && saved.idempotencyKey===steer+":user" && msgText(saved)===input && saved.__openclaw?.steerTargetRunId===root);
-        need(backend(key)===root && op()===rootOp && frames.early===0 && !childFinished);
-        const opKey=accepted()[0]!.idempotencyKey!;e.accepted={source:tag(saved.idempotencyKey.slice(0,-5)),row:tag(saved.idempotencyKey),target:tag(saved.__openclaw.steerTargetRunId),text:tag(msgText(saved)),
-          operationSource:tag(opKey.slice(0,-5)),operationRow:tag(opKey),session:tag(key),unanswered:true};
-        T.accepted=stamp();mark("first-yield");allowFirst.resolve(true);
+        const ch=entry;steerSince=performance.now();mark("steer");
+        need(observed("baseline",!!rootOp && unchanged() && !hasUnansweredSteeredUserInput(rootOp)));
+        T.steerSent=stamp();rpc="pending";
+        const steerAck=await withinTest(sender.request<Row>("chat.send",{sessionKey:key,message:input,queueMode:"steer",idempotencyKey:steer}).then(
+          result=>{rpc="returned";observed("rpc",true);return result;},err=>{rpc="rejected";observed("rpc",false);throw err;}),signal);
+        status=steerAck.status==="started"?"started":"other";observed("status",status==="started");observed("source",steerAck.runId===steer);
+        need(steerAck.status==="started" && steerAck.runId===steer);T.ack=stamp();e.steerAck=tag(steerAck.runId);
+        // Native onQueueAccepted promotes this interactive operation BEFORE queue settlement or target stamping.
+        // The source ACK by itself never releases the first yield, and no committed row is required to advance the step.
+        await until(()=>observed("acceptance",unchanged() && hasUnansweredSteeredUserInput(rootOp)));
+        T.admitted=stamp();allowBoundary.resolve(true);
+        await until(()=>!!T.boundaryReturn);
+        const scope={agentId:"main",sessionKey:key,sessionId:sid},sourceKey=steer+":user";
+        await until(async()=>{
+          const rows=(await loadTranscriptEvents(scope) as Row[]).filter(x=>x.type==="message" &&
+            x.message?.role==="user" && x.message.idempotencyKey===sourceKey);
+          rowCount=Math.min(rows.length,2);
+          const counted=readCommittedSteeredInputs(rootOp).filter(m=>m.idempotencyKey===sourceKey);
+          operationCount=Math.min(counted.length,2);
+          const sameOp=observed("operation",!!rootOp && op()===rootOp && rootOp.sessionId===sid);
+          const sameBackend=observed("backend",!!rootBackend && getAttachedBackend(rootOp!)===rootBackend && backend(key)===root);
+          const unanswered=observed("unanswered",hasUnansweredSteeredUserInput(rootOp));
+          const quiet=observed("quiet",frames.early===0 && frames.earlyRootTerminal===0 && !live.length && childHeld && !childFinished);
+          if(!observed("committedRow",rows.length===1 && nonempty(rows[0]?.id)))return false;
+          const saved=rows[0]!.message,rowId=rows[0]!.id as string;
+          // Only canonical user content, never concatenated context or substring/stripped model input.
+          const authored=authoredUserText(saved),recordedText=counted.length===1?authoredUserText(counted[0]):undefined;
+          const textOk=observed("text",authored===input);
+          const targetOk=observed("target",saved.__openclaw?.steerTargetRunId===root);
+          const recorderOk=observed("operationRow",counted.length===1 && recordedText===input && counted[0]!.__openclaw?.steerTargetRunId===root);
+          const groups=readSessionTranscriptReplayGroupsCore(scope,{entryIds:[rowId],maxBytes:262144}),group=groups[0];
+          // Read the separate stock-typed carriers at this specific entry; never treat them as authored text.
+          const contextOk=observed("context",groups.length===1 && group?.entryId===rowId && group.message.role==="user" &&
+            group.carriers.length<=16 && group.carriers.every(c=>c.role==="custom" &&
+              (c.customType==="openclaw.runtime-context" || c.customType==="openclaw.system-update")));
+          if(!(textOk && targetOk && sameOp && sameBackend && recorderOk && contextOk && unanswered && quiet))return false;
+          need(nonempty(authored) && nonempty(recordedText));
+          const opKey=counted[0]!.idempotencyKey!;
+          e.accepted={source:tag(saved.idempotencyKey.slice(0,-5)),row:tag(saved.idempotencyKey),entry:tag(rowId),target:tag(saved.__openclaw.steerTargetRunId),text:tag(authored),
+            operationSource:tag(opKey.slice(0,-5)),operationRow:tag(opKey),operationText:tag(recordedText),session:tag(key),sid:tag(sid),sameBackend:true,unanswered:true,carriers:group!.carriers.length};
+          return true;
+        });
+        T.accepted=stamp();mark("first-yield");allowFirst.resolve(true);observed("firstRelease",true);
         await until(()=>next && native.length===1);const pending=await listUnsettledRequesterChildren({requesterSessionKey:key,requesterAgentId:"main"});
         const child=pending.find(x=>x.runId===ch.runId);watchChild();need(pending.length===1 && child?.childSessionKey===ch.childSessionKey &&
           child.wakeArmed===true && child.state==="running" && T.armedChild && childHeld && !childFinished);
@@ -238,7 +320,7 @@ it(TITLE,{timeout:150_000,retry:0},async ctx=>{
         need(childFinished && !broken && !frames.private && !frames.early && !frames.earlyRootTerminal && !frames.closes && native.length===2 && live.length>0 && live[0]!.at<T.release);
         Object.assign(e,{starts,tools:native,recipient:live,frames:{...frames},calls:[tag(spawn.call),tag(one.call),tag(two.call)]});
         const payload=JSON.stringify(e);need(Buffer.byteLength(payload)<=6500);writeFileSync("/evidence/case.tmp",payload);renameSync("/evidence/case.tmp","/evidence/case.json");mark("complete");
-      }finally{closing=true;armed=false;allowFirst.resolve(false);allowSecond.resolve(false);releaseChild.resolve(false);
+      }finally{frozen=steerDiag();diag();closing=true;armed=false;allowBoundary.resolve(false);allowFirst.resolve(false);allowSecond.resolve(false);releaseChild.resolve(false);
         try{if(viewer)await disconnectGatewayClient(viewer);if(sender)await disconnectGatewayClient(sender);}finally{await f.close();diag();}}
     });
   }finally{stopChild();onNative();diag();}
