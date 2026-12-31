@@ -30,7 +30,6 @@ import {
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
-import * as gatewayWork from "../process/gateway-work-admission.js";
 import { createReplyTurnParticipants } from "../sessions/session-controller.tool-authority.js";
 import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import * as gatewayDispatch from "./server-plugin-in-process-dispatch.js";
@@ -44,7 +43,11 @@ import {
 import { loadSessionEntryAsync } from "./session-entry-load.test-support.js";
 import { getSessionRowProjection } from "./session-row-projection-access.js";
 import { withPreparedSessionResolve } from "./sessions-resolve.js";
-import { agentCommandMock, prepareGatewayReplyRuntimeForTest } from "./test-helpers.js";
+import {
+  agentCommandMock,
+  gatewayReplyMock,
+  prepareGatewayReplyRuntimeForTest,
+} from "./test-helpers.js";
 
 describe("spawn input ownership transfer", () => {
   const getContext = installAuthorityProofGateway();
@@ -197,26 +200,16 @@ describe("spawn input ownership transfer", () => {
       const childEntered = createDeferred();
       const releaseDispatch = createDeferred();
       const releaseChild = createDeferred();
-      const replyFinished = createDeferred();
+      const parentRead = createDeferred();
       const executions: Promise<void>[] = [];
       const parentMessages: string[] = [];
-      let replyError: unknown;
-      const continueWork = gatewayWork.runWithGatewayDetachedWorkContinuation;
-      const replyObserver = vi
-        .spyOn(gatewayWork, "runWithGatewayDetachedWorkContinuation")
-        .mockImplementation((work, holder) => {
-          const pending = continueWork(work, holder);
-          if (holder === "session:a2a-send") {
-            void pending.then(
-              () => replyFinished.resolve(),
-              (error: unknown) => {
-                replyError = error;
-                replyFinished.resolve();
-              },
-            );
-          }
-          return pending;
-        });
+      gatewayReplyMock.mockImplementation(async (ctx, options) => {
+        await options?.userTurnTranscriptRecorder?.persistApproved();
+        expect(ctx.SessionKey).toBe(parentKey);
+        parentMessages.push(ctx.Body ?? "");
+        parentRead.resolve();
+        return undefined;
+      });
       const executionModule = await import("./agent-turn/agent-run-execution-phase.js");
       const execute = executionModule.startAgentRunExecution;
       const executionSpy = vi
@@ -237,14 +230,10 @@ describe("spawn input ownership transfer", () => {
       agentCommandMock.mockImplementation(async (input) => {
         const opts = input as AgentCommandGatewayIngressOpts;
         await opts.userTurnTranscriptRecorder?.persistApproved();
-        if (opts.sessionKey === childKey) {
-          childEntered.resolve();
-          await releaseChild.promise;
-        } else {
-          parentMessages.push(opts.message ?? "");
-        }
-        const text =
-          opts.sessionKey === childKey ? "delayed child result" : "received child result";
+        expect(opts.sessionKey).toBe(childKey);
+        childEntered.resolve();
+        await releaseChild.promise;
+        const text = "delayed child result";
         const { terminalReply } = prepareAgentRunTerminalReply({ rawText: text });
         const loaded = await loadSessionEntryAsync(opts.sessionKey!, { agentId: "main" });
         await sessionAccessor.persistSessionTranscriptTurn(
@@ -289,6 +278,7 @@ describe("spawn input ownership transfer", () => {
         const result = await send(
           () => ({
             ...caller(admitted, parentKey),
+            gatewayContextResolver: getContext,
             agentId: "main",
             sessionKey: parentKey,
             personalToolParticipants: participants,
@@ -318,8 +308,7 @@ describe("spawn input ownership transfer", () => {
         operator.release();
         expect(() => participants.resolve()).toThrow("This turn has ended");
         unblock();
-        await withinTest(replyFinished.promise, signal);
-        expect(replyError).toBeUndefined();
+        await withinTest(parentRead.promise, signal);
         expect(parentMessages).toHaveLength(1);
         expect(parentMessages[0]).toContain("delayed child result");
       } finally {
@@ -328,7 +317,7 @@ describe("spawn input ownership transfer", () => {
         participants.close();
         admission.close();
         operator.release();
-        replyObserver.mockRestore();
+        gatewayReplyMock.mockReset();
         executionSpy.mockRestore();
         signal.removeEventListener("abort", unblock);
       }
