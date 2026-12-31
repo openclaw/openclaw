@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import * as globals from "../globals.js";
+import { resolveStorePath, upsertSessionEntry } from "../plugin-sdk/session-store-runtime.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 const getCurrentPluginConversationBinding = vi.hoisted(() => vi.fn(async () => null));
 vi.mock("./conversation-binding.js", () => ({
   getCurrentPluginConversationBinding,
@@ -104,6 +106,60 @@ afterEach(() => {
 });
 
 describe("plugin command runtime", () => {
+  it.each(["telegram", "discord"])(
+    "lets an authorized native %s owner operate on the idle chat",
+    async (channel) => {
+      await withOpenClawTestState({ label: "plugin-command-idle" }, async () => {
+        const { registry } = createCleanupRegistry("demo");
+        const run = vi.fn(async (assertCurrent: () => void) => {
+          assertCurrent();
+          return "owner admitted";
+        });
+        expect(
+          registerPluginCommandInRegistry(registry, "demo", {
+            name: "demo",
+            description: "Operate on the current chat",
+            requireAuth: true,
+            requiredScopes: ["operator.admin"],
+            handler: async ({ runtimeContext }) => {
+              const text = await runtimeContext?.withIdleSession?.(run);
+              return { text: text ?? "no session authority" };
+            },
+          }),
+        ).toEqual({ ok: true });
+        setActivePluginRegistry(registry);
+        const dispatch = requirePluginDispatch(
+          createPluginCommandRuntime().listNativeCandidates(channel)[0]!,
+        );
+        const context = {
+          ...executionContext,
+          channel,
+          agentId: "main",
+          sessionKey: "agent:main:direct:demo",
+          sessionId: "physical-chat",
+        };
+        await upsertSessionEntry({
+          agentId: context.agentId,
+          sessionKey: context.sessionKey,
+          storePath: resolveStorePath(undefined, { agentId: context.agentId }),
+          entry: { sessionId: context.sessionId, updatedAt: 1 },
+        });
+        await expect(dispatch.execute({ ...context, senderIsOwner: true })).resolves.toEqual({
+          text: "owner admitted",
+        });
+        await expect(dispatch.execute({ ...context, senderIsOwner: false })).resolves.toMatchObject(
+          {
+            text: expect.stringContaining("operator.admin"),
+          },
+        );
+        await expect(
+          dispatch.execute({ ...context, senderIsOwner: true, sessionId: "different-chat" }),
+        ).resolves.toMatchObject({ text: expect.stringContaining("Command failed") });
+        expect(run).toHaveBeenCalledOnce();
+      });
+    },
+  );
+
   it("keeps unrelated subcommands ordered when an active-run policy selects one control", () => {
     const registry = createEmptyPluginRegistry();
     registerCommand(registry, {

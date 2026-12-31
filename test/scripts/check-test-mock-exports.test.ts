@@ -123,6 +123,10 @@ describe("first-party mock export ratchet", () => {
 
     write(file, original.replace("read: vi.fn()", "\n  read: /* formatting */ vi.fn()\n"));
     expect(main(root, ["--base", "HEAD"])).toBe(0);
+    vi.stubEnv("GITHUB_ACTIONS", "true");
+    vi.stubEnv("GITHUB_EVENT_NAME", "pull_request");
+    vi.stubEnv("GITHUB_BASE_REF", "main");
+    vi.stubEnv("GITHUB_STEP_SUMMARY", undefined);
     write(file, original + original);
     expect(main(root, ["--base", "HEAD"])).toBe(1);
     expect(main(root, ["--base", "HEAD", "--prune"])).toBe(1);
@@ -155,8 +159,9 @@ describe("first-party mock export ratchet", () => {
       entry.replace('"test/example.test.ts"', '"test/new.test.ts"') + "\n",
     );
     errors.length = 0;
-    expect(main(root, ["--base", "HEAD", "--prune"])).toBe(1);
+    expect(main(root, ["--base", "HEAD"])).toBe(1);
     expect(errors.join("\n")).toContain("baseline may only shrink");
+    expect(main(root, ["--base", "HEAD", "--prune"])).toBe(1);
     expect(main(root, ["--base", "before-baseline"])).toBe(1);
 
     fs.rmSync(other);
@@ -171,6 +176,22 @@ describe("first-party mock export ratchet", () => {
       file,
       'vi.mock("example/value", async () => ({...await vi.importActual("../src/value.js")}));',
     );
+    expect(main(root, ["--base", "HEAD"])).toBe(0);
+
+    const spyOnly = path.join(root, "test/spy-only.test.ts");
+    write(spyOnly, "const fn = vi.fn(); expect(fn.mock.calls).toEqual([]);\n");
+    expect(main(root, ["--base", "HEAD"])).toBe(0);
+
+    for (const variant of [
+      'vi\n  .mock("example/value", () => ({ read: vi.fn() }));\n',
+      'vi./* keep */mock("example/value", () => ({ read: vi.fn() }));\n',
+      'vi.mock<Record<string, unknown>>("example/value", () => ({ read: vi.fn() }));\n',
+      'vi.doMock("example/value", () => ({ read: vi.fn() }));\n',
+    ]) {
+      write(spyOnly, variant);
+      expect(main(root, ["--base", "HEAD"])).toBe(1);
+    }
+    fs.rmSync(spyOnly);
     expect(main(root, ["--base", "HEAD"])).toBe(0);
   });
 });

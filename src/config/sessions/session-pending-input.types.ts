@@ -38,6 +38,7 @@ export type SessionPendingInputWorkerFacts = {
   idempotencyKey: string;
   lifecycleGeneration: string;
   messageJson: string;
+  redeliveredMedia?: readonly ({ path: string; url?: string; workspaceDir?: string } | undefined)[];
   mentionInvitation?: SessionMentionInvitation;
   preparedAuthority?: true;
   sources?: readonly SessionPendingInputWorkerFacts[];
@@ -52,9 +53,10 @@ export type SessionPendingInputAppend = {
   inputId: string;
   message: PersistedUserTurnMessage;
   alreadyPromoted: boolean;
-  requesterSettleRecovery?: {
+  requesterRecovery?: {
     runId: string;
     originSourceJson: string;
+    sourcePolicy: unknown;
   };
   mentionInvitations?: readonly SessionMentionInvitation[];
   sourceInputIds?: readonly string[];

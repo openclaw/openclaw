@@ -90,6 +90,43 @@ const button = (page: HTMLElement, name: string, pressed?: boolean) =>
   queryByRole<HTMLButtonElement>(page, "button", { name, pressed });
 const title = (page: HTMLElement) => text(page, ".sw-detail h1");
 const summary = (page: HTMLElement) => text(page, ".plugin-catalog-detail__summary");
+it.each(["guide", "J\u030C", " Cafe\u0301 ", "ｶﾞｲﾄ"])(
+  "keeps the learned skill count and rows together for %s",
+  async (term) => {
+    const skills = [
+      { ...skill, description: "Café guide ǰ ｶﾞｲﾄﾞ" },
+      { ...skill, name: "other", description: "Schedule" },
+    ];
+    const past = [archived("old-guide", VERSION, false), archived("retired", VERSION, false)];
+    const page = await mount(gateway({ list: { ...list, skills, archived: past } }));
+    const learned = await waitForSolid(() => {
+      const tab = queryByRole<HTMLButtonElement>(page, "button", { name: /^Learned skills/ });
+      expect(tab).not.toBeNull();
+      return tab!;
+    });
+    learned.click();
+    await waitForSolid(() => expect(page.querySelectorAll(".sw-row__name")).toHaveLength(2));
+    const search = page.querySelector<HTMLInputElement>("input[name=skill-workshop-search]")!;
+    for (const query of ["e", term, ""]) {
+      search.value = query;
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+      await waitForSolid(() => {
+        const names = Array.from(
+          page.querySelectorAll(".sw-row__name"),
+          (node) => node.textContent,
+        );
+        expect(names).toEqual(query === term ? [SKILL] : [SKILL, "other"]);
+        expect(text(page, ".sw-library__filters .settings-count")).toBe(String(names.length));
+      });
+      if (query === "guide") {
+        await click(page, "Archived 1");
+        await waitForSolid(() => expect(text(page, ".sw-row__name")).toBe("old-guide"));
+        await click(page, "Active 1");
+      }
+    }
+  },
+);
+
 async function openSkill(page: HTMLElement, name: string) {
   const view = await waitForSolid(() => {
     const match = queryByRole<HTMLButtonElement>(page, "button", { name: /^Learned skills/ });

@@ -1,11 +1,8 @@
 import { createServer } from "node:http";
 import path from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { waitForGate, createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { expectPartialCall } from "../test-utils/expect-partial-call.js";
 import type { OpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -273,10 +270,7 @@ describe("update-startup", () => {
     const second = getUpdateEffectiveChannel();
     const channels = Promise.all([first, second]);
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(entered.promise, channels, "install discovery did not start"),
-        signal,
-      );
+      await waitForGate(entered.promise, channels, "install discovery did not start", signal);
       expect(checkUpdateStatus).toHaveBeenCalledTimes(1);
       probe.resolve(status);
 
@@ -517,7 +511,7 @@ describe("update-startup", () => {
   }) => {
     vi.useRealTimers();
     mockPackageInstallStatus();
-    const selectorSeen = createDeferred();
+    const selectorSeen = createTestCheckpoint();
     const selectorClosed = createDeferred<boolean>();
     const requests: string[] = [];
     const server = createServer((request, response) => {
@@ -546,10 +540,7 @@ describe("update-startup", () => {
         cfg: { update: { channel: "extended-stable" } },
         signal: controller.signal,
       });
-      await withinTest(
-        awaitGateBeforeSettlement(selectorSeen.promise, checking, "selector request did not start"),
-        signal,
-      );
+      await selectorSeen.waitBefore(checking, "selector request did not start", signal);
       controller.abort();
       await expect(withinTest(checking, signal)).rejects.toMatchObject({ name: "AbortError" });
       expect(await withinTest(selectorClosed.promise, signal)).toBe(false);
@@ -1384,4 +1375,25 @@ describe("update-startup", () => {
       await stop();
     },
   );
+
+  it("tells you to restart the Gateway when the catalog download fails", async () => {
+    refreshCatalog.mockResolvedValueOnce({
+      status: "error",
+      error: "TypeError: fetch failed",
+      providers: 0,
+      models: 0,
+    });
+    const info = vi.fn();
+    const stop = scheduleGatewayUpdateCheck({
+      cfg: { update: { channel: "extended-stable", checkOnStart: false } },
+      log: { info },
+    });
+
+    await clock.advanceBy(0);
+    expect(info).toHaveBeenCalledWith(
+      "remote model catalog refresh failed; next check in 6 hours, or restart the Gateway after the problem is fixed (interrupts running agents)",
+      { error: "TypeError: fetch failed" },
+    );
+    await stop();
+  });
 });

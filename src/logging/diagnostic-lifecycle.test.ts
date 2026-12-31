@@ -2,15 +2,21 @@ import { channel } from "node:diagnostics_channel";
 import { totalmem } from "node:os";
 import { afterEach, expect, it, vi } from "vitest";
 import { recordCommandPoll } from "../agents/command-poll-backoff.js";
+import { createAgentEventAuditRecorder } from "../audit/agent-event-audit.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/config.js";
 import {
   onDiagnosticEvent,
   onInternalDiagnosticEvent,
   onTrustedInternalDiagnosticEvent,
+  registerDiagnosticExporterListener,
   setDiagnosticsEnabledForProcess,
   waitForDiagnosticEventsDrained,
   type DiagnosticEventPayload,
 } from "../infra/diagnostic-events.js";
+import {
+  createDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "../infra/diagnostic-trace-context.js";
 import * as workerCpu from "../infra/worker-cpu.js";
 import * as workerMessages from "../infra/worker-message-metrics.js";
 import * as spawnDiagnostics from "../process/spawn-diagnostics.js";
@@ -84,6 +90,74 @@ it("coalesces diagnostic heartbeats after sleep", async () => {
   await clock.advanceBy(120_000);
   await waitForDiagnosticEventsDrained();
   expect(heartbeats()).toHaveLength(2);
+});
+
+it("samples quiet audit buffers on heartbeat without public events or early persistence", async () => {
+  const { clock, scheduler, events: publicEvents } = heartbeatFixture();
+  const events: DiagnosticEventPayload[] = [];
+  cleanups.push(
+    registerDiagnosticExporterListener(
+      () => {},
+      { include: [] },
+      { includePrivateData: false, onAuditHealth: (event) => events.push(event) },
+    ),
+  );
+  let monotonic = 100;
+  vi.spyOn(performance, "now").mockImplementation(() => monotonic);
+  const record = vi.fn(() => true);
+  const recorder = createAgentEventAuditRecorder({
+    getConfig: () => ({}),
+    writer: {
+      ready: Promise.resolve(),
+      record,
+      recordRun: record,
+      recordExecutionIdentity: () => true,
+      recordExecutionDecision: () => true,
+      recordExecutionDecisionWork: () => true,
+      stop: async () => {},
+    },
+  });
+  cleanups.push(() => recorder.stop());
+  startGatewayDiagnosticHeartbeat(scheduler, {}, heartbeatOptions());
+  await Promise.resolve();
+  await waitForDiagnosticEventsDrained();
+  const registrationSamples = events.filter((event) => event.type === "audit.health").length;
+  runWithDiagnosticTraceContext(createDiagnosticTraceContext(), () =>
+    recorder.record({
+      runId: "private-buffered-run",
+      seq: 1,
+      stream: "lifecycle",
+      ts: Date.now(),
+      data: { phase: "start" },
+    }),
+  );
+  expect(events.filter((event) => event.type === "audit.health")).toHaveLength(registrationSamples);
+  await Promise.resolve();
+  await waitForDiagnosticEventsDrained();
+  const audit = () => events.filter((event) => event.type === "audit.health");
+  expect(audit()).toHaveLength(registrationSamples + 1);
+  expect(audit().at(-1)?.bufferedRunStarts).toBe(1);
+  expect(audit().at(-1)?.trace).toBeUndefined();
+  const firstCount = audit().length;
+  monotonic = 350;
+  await clock.advanceBy(30_000);
+  await waitForDiagnosticEventsDrained();
+  expect(audit()).toHaveLength(firstCount + 1);
+  expect(audit().at(-1)?.oldestBufferedStartMs).toBe(250);
+  expect(record).not.toHaveBeenCalled();
+  expect(JSON.stringify(audit())).not.toContain("private-buffered-run");
+  expect(publicEvents.filter((event) => event.type === "audit.health")).toEqual([]);
+
+  setDiagnosticsEnabledForProcess(false);
+  await clock.advanceBy(30_000);
+  await waitForDiagnosticEventsDrained();
+  expect(audit()).toHaveLength(firstCount + 1);
+  setDiagnosticsEnabledForProcess(true);
+  monotonic = 450;
+  await clock.advanceBy(30_000);
+  await waitForDiagnosticEventsDrained();
+  expect(audit().at(-1)?.oldestBufferedStartMs).toBe(350);
+  expect(record).not.toHaveBeenCalled();
 });
 
 const MAX_DIAGNOSTIC_CONTENT_CHARS = 128 * 1024;

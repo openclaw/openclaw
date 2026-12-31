@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { flushDiagnosticsTimeline } from "../infra/diagnostics-timeline.js";
 import { expectPartialCall } from "../test-utils/expect-partial-call.js";
+import { expectText } from "../test-utils/text-assertions.js";
 import { ExpectedCliError, formatCliJsonFailure } from "./failure-output.js";
 import { registerPluginsCli } from "./plugins-cli.js";
 import {
@@ -217,6 +218,29 @@ describe("plugins marketplace entries", () => {
 
 describe("plugins marketplace refresh", () => {
   const checksum = "ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789";
+  it.each(["", "   "])(
+    "rejects blank --expected-sha256 %j before loading the feed",
+    async (expectedSha256) => {
+      const program = new Command().exitOverride();
+      registerPluginsCli(program);
+      await expect(
+        program.parseAsync(
+          ["plugins", "marketplace", "refresh", "--expected-sha256", expectedSha256, "--json"],
+          { from: "user" },
+        ),
+      ).rejects.toMatchObject({ code: "commander.invalidArgument", exitCode: 1 });
+      expect(loadFeed).not.toHaveBeenCalled();
+      expect(runtime.writeJson).not.toHaveBeenCalled();
+      expect(runtime.exit).not.toHaveBeenCalled();
+    },
+  );
+  it("still forwards non-blank --expected-sha256 to the feed loader", async () => {
+    loadFeed.mockResolvedValue(feed({ entries: [calendar], includeTrust: false }));
+    await refresh({ expectedSha256: checksum });
+    expect(loadFeed).toHaveBeenCalledWith(
+      expect.objectContaining({ expectedSha256: `sha256:${checksum.toLowerCase()}` }),
+    );
+  });
   it.each([checksum, `sha256:${checksum}`])(
     "normalizes pin %s and keeps next-start notices off JSON stdout",
     async (expectedSha256) => {
@@ -402,12 +426,8 @@ describe("plugins marketplace list", () => {
     }));
     await list(source, { json: false });
     const human = runtime.log.mock.calls.map(([line]) => String(line)).join("\n");
-    expect(human).not.toContain("\u001b");
-    expect(human).not.toContain("\u0007");
-    expect(human).toContain("Marketplace");
-    expect(human).toContain("red-plugin");
-    expect(human).toContain("v1.2.3");
-    expect(human).toContain("drops \\r\\nbell and  clear");
+    expectText(human, [], ["\u001b", "\u0007"]);
+    expectText(human, ["Marketplace", "red-plugin", "v1.2.3", "drops \\r\\nbell and  clear"]);
   });
 
   it("hands quiet failures to the canonical JSON error renderer", async () => {

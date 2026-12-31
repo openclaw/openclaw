@@ -2,6 +2,7 @@ import { once } from "node:events";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { startFixtureAttempt } from "./attempt-startup-retry.test-support.js";
 import { CodexAppServerClient } from "./client.js";
@@ -161,13 +162,17 @@ describe("Codex app-server startup retry", () => {
   });
 
   afterEach(async () => {
-    vi.restoreAllMocks();
-    for (const cleanup of cleanups.splice(0)) {
-      await cleanup();
+    try {
+      vi.restoreAllMocks();
+      for (const cleanup of cleanups.splice(0)) {
+        await cleanup();
+      }
+      await clearSharedCodexAppServerClientAndWait();
+      await closeOpenClawStateDatabaseAsync();
+      defaultCodexPluginMetadataCache.clear();
+    } finally {
+      vi.unstubAllEnvs();
     }
-    await clearSharedCodexAppServerClientAndWait();
-    defaultCodexPluginMetadataCache.clear();
-    vi.unstubAllEnvs();
     for (const root of tempRoots) {
       await fs.rm(root, { recursive: true, force: true });
     }

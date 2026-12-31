@@ -33,7 +33,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createCopilotAgentHarness } from "../harness.js";
 import { registerCopilotCleanupTests } from "./attempt-cleanup.test-support.js";
 import { registerCopilotPromptTests } from "./attempt-prompt.test-support.js";
@@ -240,6 +240,15 @@ const transcriptRuntimeMock = vi.hoisted(() => ({
     return result ? { kind: "result" as const, result } : { kind: "suppressed" as const };
   }),
   readVisible: vi.fn(async () => []),
+  withWrite: vi.fn(async (_target: unknown, run: (context: never) => unknown) =>
+    run({
+      readMessageFacts: async () => ({
+        anchorsByIdempotencyKey: new Map(),
+        existingIdempotencyKeys: new Set<string>(),
+        messagesByIdempotencyKey: new Map(),
+      }),
+    } as never),
+  ),
 }));
 vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal) => {
   const actual =
@@ -251,6 +260,7 @@ vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal)
     appendSessionTranscriptMessagesByIdentity: transcriptRuntimeMock.appendBatch,
     publishSessionTranscriptUpdateByIdentity: transcriptRuntimeMock.publish,
     readVisibleSessionTranscriptMessageEntries: transcriptRuntimeMock.readVisible,
+    withSessionTranscriptWrite: transcriptRuntimeMock.withWrite,
   };
 });
 
@@ -1257,11 +1267,20 @@ describe("runCopilotAttempt", () => {
       return makeAssistantMessageEvent("done");
     });
 
-    const result = await run({});
+    const storeDir = await fsp.mkdtemp(path.join(tmpdir(), "copilot-attempt-store-"));
+    onTestFinished(() => fsp.rm(storeDir, { recursive: true, force: true }));
+    const result = await run({
+      sessionTarget: {
+        sessionId: "session-1",
+        sessionKey: "agent:agent-1:session-1",
+        storePath: path.join(storeDir, "openclaw-agent.sqlite"),
+      },
+    });
 
     expect(result.terminal).toEqual({ kind: "ok" });
     expect(result.toolMetas).toEqual([{ meta: "wrote file", toolName: "write", isError: false }]);
     expect(result.replayMetadata).toEqual({ hadPotentialSideEffects: true, replaySafe: false });
+    expect(await fsp.readdir(storeDir)).toEqual([]);
   });
 
   it.each(["unsupported model", "request proxy override"] as const)(
@@ -1685,7 +1704,12 @@ describe("runCopilotAttempt", () => {
     async ({ toolsAllow }) => {
       const { sdk, run } = makeAttempt();
       const llmInput = vi.fn();
-      installHooks({ before_prompt_build: () => ({ toolsAllow }), llm_input: llmInput });
+      const agentEnd = vi.fn();
+      installHooks({
+        before_prompt_build: () => ({ toolsAllow }),
+        llm_input: llmInput,
+        agent_end: agentEnd,
+      });
       const makeTool = (name: string): AnyAgentTool => ({
         name,
         label: name,
@@ -1717,10 +1741,13 @@ describe("runCopilotAttempt", () => {
       );
       if (toolsAllow?.length === 0) {
         expect(submitted).toEqual([]);
+        expect(agentEnd.mock.calls.at(-1)?.[1]?.toolNames).toEqual([]);
         expect(content).not.toContain("Deferred tools:");
         expect(content).not.toContain("fixture_allowed");
       } else {
         expect(content).toContain("Deferred tools: fixture_allowed");
+        expect(agentEnd.mock.calls.at(-1)?.[1]?.toolNames).toContain("fixture_allowed");
+        expect(agentEnd.mock.calls.at(-1)?.[1]?.toolNames).not.toContain("fixture_denied");
         expect(content).not.toContain("Allowed catalog capability.");
         expect(submitted?.map((tool) => tool.name)).not.toContain("fixture_allowed");
         expect(content).toContain("Call dispatch_action");
@@ -1868,6 +1895,34 @@ describe("runCopilotAttempt", () => {
         }
       },
     );
+
+    it("hides a private completion and keeps only its final reply out of later context", async () => {
+      const { messagesSnapshot } = await makeAttempt((session) => {
+        session.sendAndWait.mockImplementationOnce(async () => {
+          session.emit("assistant.message", {
+            content: "checking",
+            messageId: "tools",
+            toolRequests: [{ name: "read", toolCallId: "call-1" }],
+          });
+          emitToolResult(session, "call-1", "done");
+          const final = makeAssistantMessageEvent("1. Retry 2. Cancel");
+          session.emit("assistant.message", { __eventId: "assistant-final", ...final.data });
+          return final;
+        });
+      }).run({ privateCompletion: true });
+      expect(
+        messagesSnapshot.map((message) => [
+          message.role,
+          Reflect.get(message, "display"),
+          Reflect.get(message, "excludeFromContext"),
+        ]),
+      ).toEqual([
+        ["user", false, undefined],
+        ["assistant", false, undefined],
+        ["toolResult", false, undefined],
+        ["assistant", false, true],
+      ]);
+    });
 
     it.each(["legacy key", "current key", "text blocks", "earlier key"] as const)(
       "reconciles the current user snapshot with %s",

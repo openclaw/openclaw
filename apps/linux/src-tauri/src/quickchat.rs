@@ -1,6 +1,7 @@
 use crate::gateway_ws::{
     routing_target, side_reply, AgentsListResult, ChatHistoryPage, ChatRoutingTarget,
-    ChatSendResult, ConfirmedTerminalReply, GatewayClient, GatewayGeneration, GatewayWsConfig,
+    ChatSendResult, ConfirmedTerminalReply, GatewayClient, GatewayGeneration, GatewayIdentity,
+    GatewayWsConfig,
 };
 use crate::quickchat_widgets::QuickChatWidgetState;
 use crate::DesktopState;
@@ -59,6 +60,11 @@ struct ActiveShortcut {
     registered: bool,
 }
 
+struct AgentSelection {
+    gateway: GatewayIdentity,
+    agent_id: String,
+}
+
 #[derive(Clone)]
 struct QuickChatRetryIdentity {
     message: String,
@@ -98,7 +104,7 @@ pub(crate) struct QuickChatShortcutPreference {
 
 #[derive(Clone)]
 pub struct QuickChatState {
-    selected_agent_id: Arc<Mutex<Option<String>>>,
+    selected_agent: Arc<Mutex<Option<AgentSelection>>>,
     active_shortcut: Arc<Mutex<ActiveShortcut>>,
     shortcuts_supported: bool,
     hide_requested: Arc<AtomicBool>,
@@ -112,7 +118,7 @@ impl QuickChatState {
         let shortcut = parse_shortcut(QUICKCHAT_SHORTCUT)
             .expect("the built-in Quick Chat shortcut must be valid");
         Self {
-            selected_agent_id: Arc::new(Mutex::new(None)),
+            selected_agent: Arc::new(Mutex::new(None)),
             active_shortcut: Arc::new(Mutex::new(ActiveShortcut {
                 accelerator: QUICKCHAT_SHORTCUT.to_string(),
                 shortcut,
@@ -352,6 +358,29 @@ impl QuickChatState {
                 "openclawAbort": {"aborted": true, "runId": run_id},
             })]
         };
+        let source_reply_with_outcome = |mut recovered: Vec<Value>, receipt: Option<&Value>| {
+            if let Some(receipt) = receipt.filter(|receipt| receipt["status"] == "error") {
+                if ConfirmedTerminalReply::from_receipt(receipt)
+                    == Some(ConfirmedTerminalReply::Stopped)
+                {
+                    if let Some(last) = recovered.last_mut() {
+                        last["openclawAbort"] =
+                            serde_json::json!({"aborted": true, "runId": run_id});
+                    }
+                    return recovered;
+                }
+                recovered.push(serde_json::json!({
+                    "role": "assistant",
+                    "content": [],
+                    "openclawRunError": {
+                        "runId": run_id,
+                        "summary": receipt["error"].as_str().unwrap_or("The task failed."),
+                    },
+                }));
+            }
+            recovered
+        };
+        let mut run_receipt = None;
         if result.side_question || !result.completed_run() {
             if let Ok(receipt) = tokio::time::timeout_at(
                 deadline.into(),
@@ -371,6 +400,7 @@ impl QuickChatState {
                 {
                     return Ok(stopped_reply());
                 }
+                run_receipt = Some(receipt);
             }
         }
         let mut offset = None;
@@ -409,7 +439,7 @@ impl QuickChatState {
                 return Err("Gateway history exceeded the Quick Chat recovery limit.".to_string());
             }
             let bounds = recovery_page_bounds(&page, offset)?;
-            let current_snapshot = (page.session_id, bounds.source, bounds.total);
+            let current_snapshot = (page.session_id.clone(), bounds.source, bounds.total);
             if snapshot
                 .as_ref()
                 .is_some_and(|previous| previous != &current_snapshot)
@@ -422,15 +452,65 @@ impl QuickChatState {
             let mut older = page.messages;
             older.append(&mut messages);
             messages = older;
+            let run_active = || {
+                !result.completed_run()
+                    && page
+                        .session_info
+                        .as_ref()
+                        .and_then(|row| row.active_run_ids.as_ref())
+                        .is_some_and(|ids| ids.iter().any(|id| id == run_id))
+            };
             match reply_recovery_candidate(&messages, run_id)? {
                 Some(HistoryRecovery::Complete(recovered)) => return Ok(recovered),
+                Some(HistoryRecovery::SourceReply(recovered)) => {
+                    let history_confirms_delivery = recovered.last().is_some_and(|message| {
+                        message["openclawDeliveryMirror"]["final"] == true
+                            && message["openclawDeliveryMirror"]["sourceTurnId"] == run_id
+                    });
+                    let receipt = match run_receipt.take() {
+                        Some(receipt)
+                            if matches!(receipt["status"].as_str(), Some("ok" | "error")) =>
+                        {
+                            receipt
+                        }
+                        _ if history_confirms_delivery
+                            && result.completed_run()
+                            && !result.aborted_run() =>
+                        {
+                            return Ok(recovered);
+                        }
+                        _ => {
+                            if run_active() {
+                                break;
+                            }
+                            tokio::time::timeout_at(
+                                deadline.into(),
+                                gateway.chat_run_result(
+                                    run_id.to_owned(),
+                                    result.gateway_generation,
+                                    0,
+                                ),
+                            )
+                            .await
+                            .map_err(|_| "Reply recovery timed out.")??
+                        }
+                    };
+                    let terminal = &receipt["terminalReceipt"];
+                    if !matches!(receipt["status"].as_str(), Some("ok" | "error"))
+                        || (result.aborted_run() && receipt["status"] != "error")
+                        || (!history_confirms_delivery
+                            && (terminal["runId"] != run_id
+                                || terminal["sessionId"] != page.session_id
+                                || terminal["sourceReplyDelivered"] != true))
+                    {
+                        break;
+                    }
+                    return Ok(source_reply_with_outcome(recovered, Some(&receipt)));
+                }
                 Some(HistoryRecovery::CheckTerminalReceipt) => {
                     // Other runs can be active in the same session. Only this run's
                     // presence in the history snapshot should defer its receipt check.
-                    let active_ids = page.session_info.and_then(|row| row.active_run_ids);
-                    if !result.completed_run()
-                        && active_ids.is_some_and(|ids| ids.iter().any(|id| id == run_id))
-                    {
+                    if run_active() {
                         break;
                     }
                     match tokio::time::timeout_at(
@@ -469,22 +549,26 @@ impl QuickChatState {
         refresh: bool,
     ) -> Result<(AgentsListResult, Vec<QuickChatAgent>), String> {
         let generation = gateway.generation();
+        let identity = gateway.configuration(generation)?.identity();
         let catalog = gateway.agents_list(refresh).await?;
         let agents = build_agents(&catalog)?;
         gateway.with_generation(generation, || {
-            let mut selection = self
-                .selected_agent_id
-                .lock()
-                .map_err(|_| "Quick Chat agent selection is unavailable.".to_string())?;
-            if selection
-                .as_ref()
-                .is_some_and(|selected| !agents.iter().any(|agent| agent.id == selected.as_str()))
-            {
+            let mut selection = self.agent_selection()?;
+            if selection.as_ref().is_some_and(|selected| {
+                selected.gateway != identity
+                    || !agents.iter().any(|agent| agent.id == selected.agent_id)
+            }) {
                 *selection = None;
             }
             Ok(())
         })?;
         Ok((catalog, agents))
+    }
+
+    fn agent_selection(&self) -> Result<std::sync::MutexGuard<'_, Option<AgentSelection>>, String> {
+        self.selected_agent
+            .lock()
+            .map_err(|_| "Quick Chat agent selection is unavailable.".to_string())
     }
 
     async fn selected_agent(
@@ -496,13 +580,18 @@ impl QuickChatState {
         // Snapshot the pin before refreshing the catalog: a refresh clears a
         // stale pin, and the send path must see that the pin existed so it can fail
         // instead of silently rerouting the message to the default agent.
+        let generation = gateway.generation();
+        let identity = gateway.configuration(generation)?.identity();
         let pinned = self
-            .selected_agent_id
-            .lock()
-            .map_err(|_| "Quick Chat agent selection is unavailable.".to_string())?
-            .clone();
+            .agent_selection()?
+            .as_ref()
+            .filter(|selected| selected.gateway == identity)
+            .map(|selected| selected.agent_id.clone());
         let (catalog, agents) = self.agent_catalog(gateway, refresh).await?;
-        resolve_selected_agent(pinned.as_deref(), &agents, on_missing).map(|agent| (agent, catalog))
+        gateway.with_generation(generation, || {
+            resolve_selected_agent(pinned.as_deref(), &agents, on_missing)
+                .map(|agent| (agent, catalog))
+        })
     }
 
     async fn select_agent(
@@ -512,6 +601,7 @@ impl QuickChatState {
     ) -> Result<QuickChatAgent, String> {
         let agent_id = agent_id.trim();
         let generation = gateway.generation();
+        let identity = gateway.configuration(generation)?.identity();
         let (_, agents) = self.agent_catalog(gateway, false).await?;
         let selected = agents
             .iter()
@@ -519,10 +609,7 @@ impl QuickChatState {
             .cloned()
             .ok_or_else(|| format!("Unknown Quick Chat agent \"{agent_id}\"."))?;
         gateway.with_generation(generation, || {
-            let mut selection = self
-                .selected_agent_id
-                .lock()
-                .map_err(|_| "Quick Chat agent selection is unavailable.".to_string())?;
+            let mut selection = self.agent_selection()?;
             let mut retry = self
                 .retry_identity
                 .lock()
@@ -535,11 +622,10 @@ impl QuickChatState {
             {
                 *retry = None;
             }
-            *selection = if selected.is_default {
-                None
-            } else {
-                Some(selected.id.clone())
-            };
+            *selection = (!selected.is_default).then(|| AgentSelection {
+                gateway: identity,
+                agent_id: selected.id.clone(),
+            });
             Ok(())
         })?;
         Ok(selected)
@@ -804,6 +890,19 @@ fn history_reply_keys(message: &Value) -> [Option<&Value>; 3] {
     ]
 }
 
+fn is_source_reply_history_message(message: &Value, key: &str) -> bool {
+    message["provider"] == "openclaw"
+        && message["api"] == "openclaw-transcript"
+        && message["model"] == "delivery-mirror"
+        && message["__openclaw"]["runId"] == key
+        && message.get("openclawDeliveryMirror").is_none_or(|mirror| {
+            mirror["kind"] == "message-tool-source-reply"
+                && mirror
+                    .get("sourceTurnId")
+                    .is_none_or(|source| source == key)
+        })
+}
+
 fn is_assistant_history_output(message: &Value) -> bool {
     if message["role"] != "assistant" {
         return false;
@@ -916,6 +1015,7 @@ fn allows_terminal_receipt_check(message: &Value, key: &str) -> bool {
 #[derive(Debug)]
 enum HistoryRecovery {
     Complete(Vec<Value>),
+    SourceReply(Vec<Value>),
     CheckTerminalReceipt,
 }
 
@@ -978,8 +1078,13 @@ fn reply_recovery_candidate(
             if abort["runId"] != key || !same_write || !is_completed_history_reply(message) {
                 return Err("Gateway history could not confirm the stopped reply.".into());
             }
-        } else if message["__openclaw"].get("mirrorOrigin").is_some() {
-            // Mirrored rows have their own write key; only the run ID identifies the turn.
+        } else if is_source_reply_history_message(message, key)
+            || message["__openclaw"].get("mirrorOrigin").is_some()
+            || keys[1]
+                .or(keys[2])
+                .and_then(Value::as_str)
+                .is_some_and(|key| key.starts_with("cli-assistant:"))
+        {
             let [run, metadata_key, write_key] = keys;
             if run.and_then(Value::as_str) != Some(key) {
                 continue;
@@ -1015,13 +1120,28 @@ fn reply_recovery_candidate(
         let content = history_reply_content(message);
         if failed || content != HistoryReplyContent::None {
             has_displayable |= content == HistoryReplyContent::Displayable;
-            recovered.push((*message).clone());
+            let mut recovered_message = (*message).clone();
+            if is_source_reply_history_message(message, key) {
+                recovered_message["quickChatSourceReply"] = Value::Bool(true);
+            } else if let Some(row) = recovered_message.as_object_mut() {
+                row.remove("quickChatSourceReply");
+            }
+            recovered.push(recovered_message);
         }
     }
     if recovered.last().is_some_and(|message| {
         is_completed_history_reply(message) || is_history_failure_notice(message)
     }) {
         return Ok(Some(HistoryRecovery::Complete(recovered)));
+    }
+    if recovered.last().is_some_and(|message| {
+        is_source_reply_history_message(message, key)
+            && message["openclawDeliveryMirror"]["final"] != false
+            && message["stopReason"] == "stop"
+            && message.get("openclawStreamFallback").is_none()
+            && history_reply_content(message) == HistoryReplyContent::Displayable
+    }) {
+        return Ok(Some(HistoryRecovery::SourceReply(recovered)));
     }
     if has_displayable {
         return Ok(None);
@@ -1257,12 +1377,31 @@ fn ensure_quickchat_window(app: &AppHandle) -> Result<Window, String> {
     .transparent(true)
     .always_on_top(true)
     .skip_taskbar(true)
-    .resizable(false)
+    .resizable(cfg!(target_os = "linux"))
     .visible(false)
     .build()
     .map_err(|error| format!("Could not create Quick Chat window: {error}"))?;
+    #[cfg(target_os = "linux")]
+    crate::quickchat_widgets::install_widget_escape_handler(&window)?;
     app.state::<GatewayClient>().activate(app.clone());
     Ok(window.as_ref().window())
+}
+
+pub(crate) fn set_quickchat_size(window: &Window, height: f64) -> tauri::Result<()> {
+    // Tao applies GTK's non-resizable flag after the compositor's first configure.
+    // Pin both bounds before showing and on each resize so it can't freeze a tile size.
+    #[cfg(target_os = "linux")]
+    {
+        let width = Some(tauri::LogicalUnit::new(QUICKCHAT_WIDTH).into());
+        let height = Some(tauri::LogicalUnit::new(height).into());
+        window.set_size_constraints(tauri::WindowSizeConstraints {
+            min_width: width,
+            max_width: width,
+            min_height: height,
+            max_height: height,
+        })?;
+    }
+    window.set_size(LogicalSize::new(QUICKCHAT_WIDTH, height))
 }
 
 /// Re-express a window's physical size in a target monitor's physical pixels.
@@ -1338,11 +1477,7 @@ pub fn toggle_quickchat(app: &AppHandle) {
 fn show_quickchat(app: &AppHandle) -> Result<(), String> {
     let window = ensure_quickchat_window(app)?;
     app.state::<GatewayClient>().resume_paused_reconnect();
-    window
-        .set_size(LogicalSize::new(
-            QUICKCHAT_WIDTH,
-            QUICKCHAT_COMPACT_WINDOW_HEIGHT,
-        ))
+    set_quickchat_size(&window, QUICKCHAT_COMPACT_WINDOW_HEIGHT)
         .map_err(|error| format!("Could not reset Quick Chat size: {error}"))?;
     position_quickchat(app, &window)?;
     app.state::<QuickChatState>()
@@ -1554,8 +1689,7 @@ pub fn quickchat_set_expanded(webview: Webview, expanded: bool) -> Result<(), St
     } else {
         QUICKCHAT_COMPACT_WINDOW_HEIGHT
     };
-    window
-        .set_size(LogicalSize::new(QUICKCHAT_WIDTH, height))
+    set_quickchat_size(&window, height)
         .map_err(|error| format!("Could not resize Quick Chat: {error}"))?;
     position_quickchat(window.app_handle(), &window)
 }
@@ -1627,12 +1761,25 @@ pub async fn quickchat_ready(
 }
 
 #[tauri::command]
-pub async fn quickchat_show_dashboard(webview: Webview, app: AppHandle) -> Result<(), String> {
+pub async fn quickchat_show_dashboard(
+    webview: Webview,
+    app: AppHandle,
+    state: State<'_, QuickChatState>,
+    run_id: Option<String>,
+) -> Result<(), String> {
     require_quickchat_webview(&webview)?;
+    let keep_reply = cfg!(target_os = "linux")
+        && run_id.is_some()
+        && state
+            .acknowledged_reply
+            .lock()
+            .map_err(|_| "Quick Chat reply is unavailable.")?
+            .as_ref()
+            .is_some_and(|run| run.side_question && run.run_id() == run_id.as_deref());
     let handle = app.clone();
     let (reply, result) = tokio::sync::oneshot::channel();
     app.run_on_main_thread(move || {
-        let _ = reply.send(crate::gateway_windows::show_primary(&handle));
+        let _ = reply.send(crate::gateway_windows::show_primary(&handle, !keep_reply));
     })
     .map_err(|error| error.to_string())?;
     result
@@ -2575,6 +2722,69 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn agent_choice_stays_with_the_gateway_it_was_made_on() {
+        let catalog = json!({
+            "defaultId": "ops", "selectionRequired": true, "mainKey": "main",
+            "scope": "per-sender", "agents": [{"id": "ops"}, {"id": "research"}],
+        });
+        let mut fixture = RpcFixture::new().await;
+        let state = QuickChatState::new(true);
+        let selecting = {
+            let state = state.clone();
+            let gateway = fixture.client.clone();
+            tokio::spawn(async move { state.select_agent(&gateway, "research").await })
+        };
+        let (_, reply) = fixture.request("agents.list").await;
+        reply.send(Ok(catalog.clone())).unwrap();
+        assert_eq!(selecting.await.unwrap().unwrap().id, "research");
+
+        fixture.restart().await;
+        let sending = start_send_to(&state, &fixture, "same Gateway", "research");
+        let (_, reply) = fixture.request("agents.list").await;
+        reply.send(Ok(catalog.clone())).unwrap();
+        let (request, reply) = fixture.request("chat.send").await;
+        assert_eq!(request["params"]["sessionKey"], "agent:research:main");
+        let key = request["params"]["idempotencyKey"].clone();
+        reply
+            .send(Ok(json!({"runId": key, "status": "started"})))
+            .unwrap();
+        sending.await.unwrap().unwrap();
+
+        fixture.reconfigure("", Some("renewed-token")).await;
+        let sending = start_send_to(&state, &fixture, "renewed token", "research");
+        let (_, reply) = fixture.request("agents.list").await;
+        reply.send(Ok(catalog.clone())).unwrap();
+        let (request, reply) = fixture.request("chat.send").await;
+        assert_eq!(request["params"]["sessionKey"], "agent:research:main");
+        let key = request["params"]["idempotencyKey"].clone();
+        reply
+            .send(Ok(json!({"runId": key, "status": "started"})))
+            .unwrap();
+        sending.await.unwrap().unwrap();
+
+        fixture.reconfigure("/other", None).await;
+        let identity = {
+            let state = state.clone();
+            let gateway = fixture.client.clone();
+            tokio::spawn(async move {
+                state
+                    .selected_agent(&gateway, MissingSelection::FallBackToDefault, false)
+                    .await
+                    .map(|(agent, _)| agent.map(|agent| agent.id))
+            })
+        };
+        let (_, reply) = fixture.request("agents.list").await;
+        reply.send(Ok(catalog)).unwrap();
+        assert_eq!(identity.await.unwrap().unwrap(), None);
+        let sending = start_send_to(&state, &fixture, "draft from the old Gateway", "research");
+        assert_eq!(
+            sending.await.unwrap().err().as_deref(),
+            Some("Choose an agent before sending.")
+        );
+        fixture.no_request().await;
+    }
+
+    #[tokio::test]
     async fn explicit_agent_selection_owns_retry_invalidation() {
         #[derive(Clone, Copy, Debug)]
         enum Selection {
@@ -3018,6 +3228,12 @@ mod tests {
     }
 
     async fn assert_anchor_recovery_case(case: &str) {
+        let source_reply = case.starts_with("message-tool");
+        let answer = if source_reply {
+            "Full answer. ".repeat(400)
+        } else {
+            "Saved answer".to_string()
+        };
         let mut fixture = RpcFixture::new().await;
         let state = QuickChatState::new(true);
         let mut send = start_send(&state, &fixture, "hello");
@@ -3032,7 +3248,7 @@ mod tests {
             .unwrap();
         let (_, reply) = fixture.request("chat.history").await;
         let anchor = history_anchor(&key, 995);
-        let mut final_message = history_reply(&key, 997, "Saved answer");
+        let mut final_message = history_reply(&key, 997, &answer);
         if case.starts_with("injected") || case.starts_with("stopped") {
             final_message = history_record(
                 json!({
@@ -3057,7 +3273,36 @@ mod tests {
             "two-page" | "source-drift" | "total-drift" | "offset-drift"
         );
         let mut messages = vec![anchor.clone(), commentary.clone(), final_message.clone()];
+        if source_reply {
+            messages[2]["api"] = json!("openclaw-transcript");
+            messages[2]["provider"] = json!("openclaw");
+            messages[2]["model"] = json!("delivery-mirror");
+            messages[2]["idempotencyKey"] = json!("delivered-reply-write");
+            messages[2]["__openclaw"]["idempotencyKey"] = json!("delivered-reply-write");
+        }
         match case {
+            "message-tool-cached" => {
+                messages[2]["openclawDeliveryMirror"] = json!({
+                    "kind": "message-tool-source-reply", "final": true, "sourceTurnId": key,
+                });
+            }
+            "cli" | "cli-conflicting-write" | "cli-wrong-run" | "cli-commentary-only" => {
+                messages[1]["__openclaw"]["idempotencyKey"] =
+                    json!(format!("cli-assistant:{key}:narration:0"));
+                let write = json!(format!("cli-assistant:{key}"));
+                messages[2]["api"] = json!("cli");
+                messages[2]["idempotencyKey"] = write.clone();
+                messages[2]["__openclaw"]["idempotencyKey"] = write;
+                if case == "cli-conflicting-write" {
+                    messages[2]["idempotencyKey"] = json!("cli-assistant:other");
+                }
+                if case == "cli-wrong-run" {
+                    messages[2]["__openclaw"]["runId"] = json!("other");
+                }
+                if case == "cli-commentary-only" {
+                    messages.pop();
+                }
+            }
             "length" => messages[2]["stopReason"] = json!("length"),
             "missing-anchor" => {
                 messages[0]["idempotencyKey"] = json!("unrelated:user");
@@ -3150,7 +3395,17 @@ mod tests {
         }
         let success = matches!(
             case,
-            "recent" | "length" | "two-page" | "injected" | "stopped" | "anchor-display-clipped"
+            "recent"
+                | "cli"
+                | "message-tool"
+                | "message-tool-cached"
+                | "message-tool-error"
+                | "message-tool-stop"
+                | "length"
+                | "two-page"
+                | "injected"
+                | "stopped"
+                | "anchor-display-clipped"
         );
         let mut page = history_page(
             json!(messages),
@@ -3171,6 +3426,21 @@ mod tests {
             page["nextOffset"] = json!(3);
         }
         reply.send(Ok(page)).unwrap();
+        if source_reply && case != "message-tool-cached" {
+            let (request, reply) = tokio::select! {
+                request = fixture.request("agent.wait") => request,
+                result = &mut send => panic!("{case}: recovery ended before confirming delivery: {result:?}"),
+            };
+            assert_eq!(request["params"]["runId"], key);
+            reply.send(Ok(json!({
+                "runId": key,
+                "status": if case == "message-tool" { "ok" } else { "error" },
+                "stopReason": (case == "message-tool-stop").then_some("rpc"),
+                "error": "The provider connection closed.",
+                "terminalReply": {"disposition": "visible", "text": "Short receipt summary"},
+                "terminalReceipt": {"runId": key, "sessionId": "physical", "sourceReplyDelivered": true},
+            }))).unwrap();
+        }
         if joined {
             let (request, reply) = fixture.request("chat.history").await;
             assert_eq!(request["params"]["offset"], 4, "{case}");
@@ -3202,16 +3472,28 @@ mod tests {
             }
         };
         if success {
-            let recovered = result
+            let mut recovered = result
                 .unwrap_or_else(|error| panic!("{case}: {error}"))
                 .recovered_messages
                 .unwrap();
+            if case == "message-tool-error" {
+                assert_eq!(
+                    recovered.pop().unwrap()["openclawRunError"]["summary"],
+                    "The provider connection closed."
+                );
+            }
             assert_eq!(recovered.len(), 2, "{case}");
             assert_eq!(recovered[0]["content"], "Commentary", "{case}");
+            if source_reply {
+                assert_eq!(recovered[1]["quickChatSourceReply"], true);
+            }
+            if case == "message-tool-stop" {
+                assert_eq!(recovered[1]["openclawAbort"]["aborted"], true);
+            }
             let content = &recovered[1]["content"];
             assert_eq!(
                 content.as_str().or_else(|| content[0]["text"].as_str()),
-                Some("Saved answer"),
+                Some(answer.as_str()),
                 "{case}"
             );
         } else {
@@ -3241,6 +3523,11 @@ mod tests {
     async fn anchored_history_recovers_recent_turns_without_exhausting_the_session() {
         for case in [
             "recent",
+            "cli",
+            "message-tool",
+            "message-tool-cached",
+            "message-tool-error",
+            "message-tool-stop",
             "length",
             "two-page",
             "injected",
@@ -3255,6 +3542,9 @@ mod tests {
     async fn anchored_history_rejects_incomplete_windows_without_resending() {
         for case in [
             "missing-anchor",
+            "cli-conflicting-write",
+            "cli-wrong-run",
+            "cli-commentary-only",
             "late-media",
             "user-run-id",
             "anchor-conflict",

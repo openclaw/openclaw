@@ -1,5 +1,5 @@
 ---
-summary: "A checklist for when active memory does not run, and the common recall failures with their causes."
+summary: "What to check when active memory does not run, or recall is slow, empty, or blocked."
 read_when:
   - Active memory is not showing up where you expect
   - Recall is slow, empty, inconsistent, or policy-disabled
@@ -8,112 +8,87 @@ title: "Troubleshooting active memory"
 
 ## Debugging
 
-If active memory is not showing up where you expect:
+If active memory does not run where you expect:
 
-1. Confirm the plugin is enabled under `plugins.entries.active-memory.enabled`.
-2. For Remember across conversations, confirm the agent's effective
-   `memory.search.rememberAcrossConversations` setting is enabled, run
-   `openclaw doctor` to verify the current memory provider supports protected
-   transcript recall, and confirm `config.toolsAllow` includes `memory_search`
-   when explicitly configured. For advanced Active Memory, confirm the agent ID
-   is listed in `config.agents`.
-3. Confirm you are testing through an eligible interactive persistent conversation.
-4. Remember that groups and channels never use cross-conversation transcript recall.
-5. Turn on `config.logging: true` and watch the gateway logs.
-6. Verify memory search itself works with `openclaw status --deep`.
+1. Send `/active-memory status`. It shows the session toggle and both
+   configuration settings.
+2. Confirm that `plugins.entries.active-memory.enabled` is on.
+3. For Remember across conversations, confirm that
+   `memory.search.rememberAcrossConversations` is on for the agent. If you set
+   `config.toolsAllow`, it must include `memory_search`. Run `openclaw doctor` to
+   check that your memory provider supports it.
+4. For advanced Active Memory, confirm that the agent ID is in `config.agents`.
+5. Test in an [eligible conversation](/concepts/active-memory/how-it-works#when-it-runs).
+   Groups and channels never use recall across conversations.
+6. Set `config.logging: true` and watch the Gateway logs.
+7. Run `openclaw status --deep` to check that memory search works.
 
-Trigger recall and Remember across conversations are separate paths. Run
-`/active-memory status` to inspect the session toggle and both configuration
-settings. Remember across conversations can be on even when the agent is absent
-from `plugins.entries.active-memory.config.agents`. A session pause does not
-change those configuration settings; destination and tool policies still apply.
+With logging on, a skipped recall writes `lane-1 skipped reason=...`:
 
-When trigger recall cannot run, debug logs include `lane-1 skipped reason=...`.
-With `config.logging: true`, the same diagnostic appears at info level. The first
-failed condition identifies the next thing to check:
+| Reason                                  | Check                                                |
+| --------------------------------------- | ---------------------------------------------------- |
+| `missing-agent`, `agent-not-configured` | The agent ID, and `config.agents`                    |
+| `missing-session-key`                   | The conversation is not a persistent session         |
+| `no-recall-tools`                       | The memory provider declares no trigger recall tools |
+| `recall-tool-not-allowed`               | The agent's tool policy, and `config.toolsAllow`     |
+| `not-private-destination`               | Use a direct or explicit private conversation        |
+| `chat-id-not-allowed`                   | `config.allowedChatIds` and `config.deniedChatIds`   |
 
-- `missing-agent` or `agent-not-configured agent=<id>`: check the turn's agent
-  identity and `config.agents`.
-- `missing-session-key`: native recall needs a persistent session.
-- `no-recall-tools`: the memory provider has not declared its trigger recall tools.
-- `recall-tool-not-allowed`: check the parent agent's tool policy and, for legacy
-  recall, `config.toolsAllow`.
-- `not-private-destination`: use a direct or explicit private conversation.
-- `chat-id-not-allowed`: check `config.allowedChatIds` and `config.deniedChatIds`.
-
-If memory hits are noisy, tighten `maxSummaryChars`. If active memory is too
-slow, lower `queryMode`, lower `timeoutMs`, or reduce recent turn counts and
-per-turn char caps.
+If recalled memories are noisy, lower `maxSummaryChars` or use a stricter
+[prompt style](/concepts/active-memory/tuning#prompt-styles). If recall is too
+slow, use a smaller query mode, lower `timeoutMs`, or lower the recent-turn
+limits.
 
 ## Common issues
 
-Advanced Active Memory rides on the configured memory plugin's recall
-pipeline, so most recall surprises are embedding-provider problems, not
-active-memory bugs. The default `memory-core` path uses `memory_search` and
-`memory_get`; the `memory-lancedb` slot uses `memory_recall`. If you use another
-memory plugin, confirm `config.toolsAllow` names the tools that plugin actually
-registers. Remember across conversations is narrower: the current memory
-provider must support OpenClaw's protected same-agent/private-session recall
-path.
+Most recall problems come from the embedding provider behind memory search, not
+from active memory.
 
 <AccordionGroup>
   <Accordion title="Registered recall tools return `status=policy-disabled`">
-    This status means none of the configured recall tools remain in the parent
-    agent's authorized tool surface. Active Memory skips the blocking sub-agent
-    and the main reply continues without recalled context.
+    The parent agent is not allowed to use any of the configured recall tools, so
+    recall is skipped.
 
-    - Check the selected agent's profile and explicit `tools.alsoAllow` grants.
-      Under a restrictive profile, listing plugin tools in `config.toolsAllow`
-      alone does not authorize them. Use the scoped [Lossless Claw example](/concepts/active-memory/memory-tools#lossless-claw).
-    - Check explicit denies and provider, agent, and sandbox tool policies.
-      `alsoAllow` extends the profile; it does not override those restrictions.
-      Provider-specific profiles have their own `alsoAllow` configuration.
-    - Confirm that `config.toolsAllow` contains the intended concrete recall
-      names. Active Memory can use only the intersection of this list and the
-      parent agent's effective tools. Keep `memory_search` when using Remember
-      across conversations.
-    - Use `openclaw plugins inspect lossless-claw --runtime --json` to check
-      registration. A tool listed there is registered, but that output does not
-      prove the parent agent or Active Memory is authorized to call it.
+    - Check the agent's profile and `tools.alsoAllow`. Listing a plugin tool in
+      `config.toolsAllow` does not authorize it. See the
+      [Lossless Claw example](/concepts/active-memory/memory-tools#lossless-claw).
+    - Check explicit denies, and provider, agent, and sandbox tool policies.
+      `alsoAllow` does not override them. Provider-specific profiles have their
+      own `alsoAllow`.
+    - Check that `config.toolsAllow` uses the exact tool names. Keep
+      `memory_search` for Remember across conversations.
+    - Run `openclaw plugins inspect lossless-claw --runtime --json` to confirm the
+      plugin registers its tools. This does not show whether the agent may call
+      them.
 
   </Accordion>
 
   <Accordion title="Embedding provider switched or stopped working">
-    If `memory.search.provider` is unset, OpenClaw uses OpenAI embeddings. Set
-    `memory.search.provider` explicitly for Bedrock, DeepInfra, Gemini, GitHub
-    Copilot, LM Studio, local, Mistral, Ollama, Voyage, or OpenAI-compatible
-    embeddings. If the configured provider cannot run, `memory_search` may
-    degrade to lexical-only retrieval; runtime failures after a provider is
-    already selected do not fall back automatically.
+    If `memory.search.provider` is unset, OpenClaw uses OpenAI embeddings. Set it
+    explicitly for Bedrock, DeepInfra, Gemini, GitHub Copilot, LM Studio, local,
+    Mistral, Ollama, Voyage, or OpenAI-compatible embeddings.
 
-    Set an optional `memory.search.fallback` only when you want a deliberate
-    single fallback. See [Memory Search](/concepts/memory-search) for the full
-    list of providers and examples.
+    If the provider cannot run, `memory_search` may fall back to keyword matching.
+    It does not switch to another provider unless you set
+    `memory.search.fallback`. See [Memory Search](/concepts/memory-search).
 
   </Accordion>
 
   <Accordion title="Recall feels slow, empty, or inconsistent">
-    - Turn on `/trace on` to surface the plugin-owned Active Memory debug
-      summary in the session.
-    - Turn on `/verbose on` to also see the `🧩 Active Memory: ...` status line
-      after each reply.
-    - Watch gateway logs for `active-memory: ... start|done`,
+    - Send `/verbose on` and `/trace on` to see the status and summary after each
+      reply.
+    - Look in the Gateway logs for `active-memory: ... start|done`,
       `memory sync failed (search-bootstrap)`, or provider embedding errors.
-    - Run `openclaw status --deep` to inspect the memory-search backend and
-      index health.
-    - If you use `ollama`, confirm the embedding model is installed
-      (`ollama list`).
+    - Run `openclaw status --deep` to check the memory backend and index.
+    - If you use `ollama`, run `ollama list` to confirm the embedding model is
+      installed.
+
   </Accordion>
 
   <Accordion title="First recall after gateway restart returns `status=timeout`">
-    On v2026.5.2 and later, if cold-start setup (model warm-up + embedding
-    index load) has not finished by the time the first recall fires, the run
-    can hit the configured `timeoutMs` budget and return `status=timeout`
-    with empty output. Gateway logs show `active-memory timeout after Nms`
-    around the first eligible reply after a restart.
-
-    See [Cold-start grace](/concepts/active-memory/recommended-setup#cold-start-grace) under Recommended setup for the
-    recommended `setupGraceTimeoutMs` value.
+    The model or memory index was still loading when `timeoutMs` ran out. The logs
+    show `active-memory timeout after Nms`. Set `setupGraceTimeoutMs` as described
+    in [Cold-start grace](/concepts/active-memory/recommended-setup#cold-start-grace).
 
   </Accordion>
 </AccordionGroup>

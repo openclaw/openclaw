@@ -2,6 +2,7 @@ import { JSDOM } from "jsdom";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { applyLoggingConfig, resetLogger } from "../logging/logger.js";
 import { createNestedToolActivity } from "../sessions/nested-tool-activity.js";
+import { expectText } from "../test-utils/text-assertions.js";
 import { computeInlineScriptHashes } from "./control-ui-csp.js";
 import {
   PUBLIC_SESSION_CONTENT_SECURITY_POLICY,
@@ -328,8 +329,7 @@ describe("public session document", () => {
     expect(html).not.toMatch(
       /private|Private|OPENCLAW_INTERNAL_CONTEXT|hidden user input|internal handoff|unknown source|NO_REPLY|HEARTBEAT_OK|heartbeat poll/,
     );
-    expect(html).toContain("Visible user request");
-    expect(html).toContain("Visible response");
+    expectText(html, ["Visible user request", "Visible response"]);
     expect(html).toContain(token);
     expect(html).toContain(operatorSecret);
     expect(html).toContain(`<title>Shared ${token} ${operatorSecret} · OpenClaw</title>`);
@@ -354,12 +354,9 @@ describe("public session document", () => {
       message("assistant", "The cause is clear.", { phase: "commentary" }),
       message("assistant", "Fixed the issue.", { phase: "final_answer" }),
     ]);
-    expect(html).toContain("Checking the files.");
-    expect(html).toContain("The cause is clear.");
-    expect(html).toContain("Fixed the issue.");
+    expectText(html, ["Checking the files.", "The cause is clear.", "Fixed the issue."]);
     expect(html.match(/<details class="tools" data-public-item=/g)).toHaveLength(1);
-    expect(html).toContain("Ran 2 tools");
-    expect(html).toContain("src/example.ts");
+    expectText(html, ["Ran 2 tools", "src/example.ts"]);
     expect(html).not.toMatch(/RESULT_BODY_MUST_STAY_PRIVATE|THOUGHT_MUST_STAY_PRIVATE|TAIL_MARKER/);
     expect(html).toContain(secret);
     expect(html).not.toContain('<details class="tools" open');
@@ -442,8 +439,7 @@ describe("public session document", () => {
         "```text\nMEDIA:./example.png\n```",
       ].join("\n"),
     );
-    expect(html).toContain("Visible response");
-    expect(html).toContain("MEDIA:./example.png");
+    expectText(html, ["Visible response", "MEDIA:./example.png"]);
     expect(html).not.toContain(relativePath);
     expect(html).not.toContain(signedUrl);
   });
@@ -494,9 +490,7 @@ describe("public session document", () => {
     });
     const html = render(messages);
     expect(html).not.toContain("Message number 0.");
-    expect(html).toContain("Message number 104.");
-    expect(html).toContain("Long message");
-    expect(html).not.toContain("private-overflow-marker");
+    expectText(html, ["Message number 104.", "Long message"], ["private-overflow-marker"]);
     expect(html).toContain("Some messages or long text are omitted");
     expect(html).toContain("Message shortened for this public view");
     expect(html.indexOf("Message number 104.")).toBeLessThan(html.indexOf("Long message"));

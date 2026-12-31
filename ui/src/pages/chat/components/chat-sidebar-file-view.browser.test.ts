@@ -1,9 +1,10 @@
 import { EditorView } from "@codemirror/view";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import { canReloadControlUiDocument } from "../../../app/document-reload-guard.ts";
+import { loadCodeLanguage } from "../../../components/code-language.ts";
 import { readFileDraft, setFileDraft } from "./chat-file-drafts.ts";
 import type { FileReaderDraftState, FileSidebarContent } from "./chat-sidebar-content-types.ts";
 import { createChatSidebarContainer } from "./chat-sidebar.test-support.ts";
@@ -119,6 +120,11 @@ const shortcut = (key: string) =>
   userEvent.keyboard(
     navigator.platform === "MacIntel" ? `{Meta>}${key}{/Meta}` : `{Control>}${key}{/Control}`,
   );
+
+beforeAll(async () => {
+  await import("./file-editor-view.ts");
+  await Promise.all([loadCodeLanguage("diagram.svg"), loadCodeLanguage("large.md")]);
+});
 
 afterEach(() => {
   for (const panel of mounted.splice(0)) {

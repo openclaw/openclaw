@@ -52,40 +52,27 @@ openclaw config set models.providers.tencent-tokenhub.baseUrl "https://your-endp
 | `tencent-tokenplan/hy4-flash`   | hy4 flash (TokenPlan)   | text, image | 1,048,576 | 65,536     | reasoning-enabled; vision; fast tier |
 | `tencent-tokenplan/hy3`         | hy3 (TokenPlan)         | text        | 256,000   | 128,000    | reasoning-enabled; previous GA       |
 
-- `hy4-preview` is Tencent Hunyuan's large MoE model for reasoning,
-  long-context instruction following, code, and agent workflows. It supports
-  standard chat-completions tool calling and `reasoning_effort`.
-- `hy4` is the first Hy model that accepts image input (JPEG, PNG, WebP, GIF;
-  text output), with a 960,000-token input ceiling.
-- `hy4-flash` is the speed- and cost-optimized tier for high-throughput agent
-  and tool-use loops. It takes the same image formats as `hy4`, with a
-  983,040-token input ceiling.
-- For `hy4-preview`, `hy4`, and `hy4-flash`, OpenClaw sends `reasoning_effort`
-  as `none` or `high`; other thinking levels map to `high`. `high` is also the
-  default thinking level for `hy4` and `hy4-flash`.
+- `hy4` accepts JPEG, PNG, WebP, and GIF images, with a 960,000-token input
+  limit.
+- `hy4-flash` is the faster, cheaper tier. It takes the same image formats, with
+  a 983,040-token input limit.
+- For `hy4-preview`, `hy4`, and `hy4-flash`, thinking is either off or `high`;
+  every other level maps to `high`. `high` is the default for `hy4` and
+  `hy4-flash`.
 
-Tencent's model list includes speech models and does not mark which models
-chat. A listed model that OpenClaw's catalog does not describe yet stays out of
-the default model picker; `openclaw models list --provider <id>` and
-`openclaw models list --all` list it, and a typed or configured reference to it
-still runs.
-
-Onboarding preserves your model entries and leaves generated catalog rows to
-discovery. With `models.mode: "replace"`, it also writes the built-in catalog
-because that mode skips discovery.
+Tencent's model list does not mark which models chat. Models OpenClaw does not
+recognize stay out of the default model picker. Find them with
+`openclaw models list --provider <id>`; you can still use them by typing the
+model ref.
 
 ## Existing TokenHub configurations
 
-Fresh onboarding selects `hy4-preview` on both endpoints. When a TokenHub model
-allowlist is configured, `openclaw doctor --fix` changes a deprecated
-`tencent-tokenhub/hy3-preview` primary to `tencent-tokenhub/hy3`, not Hy4. This
-applies to string and object primary settings and preserves fallbacks, custom
-aliases, and unrelated settings. Explicit `hy3` and `hy4-preview` primaries
-stay unchanged.
+`hy3-preview` is deprecated. When a TokenHub model allowlist is configured,
+`openclaw doctor --fix` changes a `tencent-tokenhub/hy3-preview` primary model to
+`tencent-tokenhub/hy3`. Your fallbacks and aliases stay unchanged.
 
-The catalog recommendation for `hy3-preview` remains `hy4-preview`, but moving
-to Hy4 is an explicit choice: review its different pricing and verify model
-access for the selected endpoint.
+To move to `hy4-preview`, set it yourself. Check its pricing and your access
+first.
 
 See [Tencent TokenHub](https://cloud.tencent.com/product/tokenhub) and the
 [Hy3 preview model card](https://huggingface.co/tencent/Hy3-preview).

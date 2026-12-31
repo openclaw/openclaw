@@ -40,7 +40,12 @@ export function resolveReplyBackendQueueMessageMismatch(
     | "runId"
   >,
   options?: ReplyMessageInjectionOptions,
-  authority?: { toolAuthorityFingerprint?: string; directTurn?: boolean },
+  authority?: {
+    toolAuthorityFingerprint?: string;
+    directTurn?: boolean;
+    offeringReminders?: boolean;
+    fromChatWindow?: true;
+  },
 ): ReplyBackendQueueMessageMismatch | "guarded_injection_unsupported" | undefined {
   if (options?.currentInboundContext?.consumeForSubmission && !backend.messageInjectionV2) {
     return "guarded_injection_unsupported";
@@ -91,6 +96,13 @@ export function resolveReplyBackendQueueMessageMismatch(
     options?.taskSuggestionDeliveryMode !== backend.taskSuggestionDeliveryMode
   ) {
     return "task_suggestion_delivery_mode_mismatch";
+  }
+  if (
+    authority?.offeringReminders === true &&
+    options?.isInboundUserMessage === true &&
+    authority.fromChatWindow !== true
+  ) {
+    return "typed_input_mismatch";
   }
   return undefined;
 }

@@ -25,7 +25,6 @@ export const prefetchSnapshotHost = {
 
 export type SessionPrefetchUpdate = {
   client: GatewayBrowserClient | null;
-  listRevision: number;
   openSessionKeys: readonly string[];
   loadingSessionKeys?: readonly string[];
   hiddenConversationSessionKeys?: readonly string[];
@@ -38,7 +37,6 @@ export const prefetchState = (
   overrides: Partial<SessionPrefetchUpdate> = {},
 ): SessionPrefetchUpdate => ({
   client: createTestGatewayClient(request),
-  listRevision: 1,
   openSessionKeys: ["agent:main:foreground"],
   rows,
   ...overrides,
@@ -50,7 +48,7 @@ export function prefetchHistoryRequest() {
   );
 }
 
-export async function advanceSessionPrefetch(milliseconds = 300) {
+export async function advanceSessionPrefetch(milliseconds = 1_000) {
   await vi.advanceTimersByTimeAsync(milliseconds);
   await vi.dynamicImportSettled();
   await settleSessionPrefetch();
@@ -101,7 +99,6 @@ export function createSessionPrefetchFixture() {
   observeChatCache(cache, store);
   let current: SessionPrefetchUpdate = {
     client: null,
-    listRevision: 0,
     openSessionKeys: [],
     rows: null,
   };
@@ -119,9 +116,6 @@ export function createSessionPrefetchFixture() {
       captureConnectionScope: connection.capture,
       isConnectionScopeCurrent: connection.isCurrent,
       subscribe: () => () => undefined,
-      get canonicalListRevision() {
-        return current.listRevision;
-      },
       get state() {
         return { result: current.rows ? { sessions: current.rows } : null };
       },
@@ -136,7 +130,7 @@ export function createSessionPrefetchFixture() {
   let unmountPrefetch: () => void;
   function mountPrefetch(): void {
     unmountPrefetch = createRoot((dispose) => {
-      syncPrefetch = createSessionPrefetch(host, cache, store, () => context);
+      syncPrefetch = createSessionPrefetch(host, cache, store, () => context).sync;
       return dispose;
     });
   }
@@ -169,13 +163,6 @@ export function createSessionPrefetchFixture() {
     host,
     shell,
     updatePrefetch,
-    intend: (sessionKey: string, parent: Element = shell, eventType = "pointerover") => {
-      const target = document.createElement("a");
-      target.dataset.sessionKey = sessionKey;
-      parent.append(target);
-      target.dispatchEvent(new Event(eventType, { bubbles: true }));
-      return target;
-    },
     setVisibility: (value: DocumentVisibilityState) => {
       visibility = value;
     },

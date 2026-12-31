@@ -18,6 +18,7 @@ import {
 } from "./ingress.test-support.js";
 import * as dedupe from "./message-dispatch-dedupe.js";
 import { buildSlackDebounceKey } from "./message-handler/debounce-key.js";
+import { resolveSlackMessageContent } from "./message-handler/prepare-content.js";
 import { createInboundSlackTestContext } from "./message-handler/prepare.test-helpers.js";
 import type { PreparedSlackMessage } from "./message-handler/types.js";
 import * as sessionRuns from "./session-run-targets.js";
@@ -764,10 +765,19 @@ describe("createSlackMessageHandler", () => {
 
       await runOnFlush();
 
-      expectPrepared(
-        { text: "first message\nsecond message", attachments: [forward] },
-        { senderAuthentication: authentication },
+      expectPrepared(undefined, { senderAuthentication: authentication });
+      const content = await resolveSlackMessageContent({
+        message: prepareMock.mock.calls[0]![0]!.message,
+        isThreadReply: false,
+        threadStarter: null,
+        isBotMessage: false,
+        botToken: "token",
+        mediaLimit: createInboundSlackTestContext({ cfg: {} }).mediaLimit,
+      });
+      expect(content?.rawBody).toBe(
+        "first message\n[Forwarded message from Ada]\nReview the release notes\nsecond message",
       );
+      expect(content?.commandSourceText).toBe("first message\nsecond message");
       expect(dispatchMock).toHaveBeenCalledOnce();
       expect(dispatchMock.mock.calls[0]![0].ctxPayload).toMatchObject({
         MessageSids: [messages[0].ts, messages[1].ts],

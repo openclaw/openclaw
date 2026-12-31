@@ -11,9 +11,9 @@ sidebarTitle: "Node-local inference"
 ## Node-local inference
 
 Agents can delegate a short task to an Ollama model on a paired desktop or
-server node. The prompt and response cross the existing authenticated
-Gateway/node connection; the request runs on the node's own loopback Ollama
-endpoint (`http://127.0.0.1:11434`).
+server node. The request runs on the node's own Ollama server
+(`http://127.0.0.1:11434`), not on your configured
+`models.providers.ollama.baseUrl`. It works on macOS, Linux, and Windows nodes.
 
 <Steps>
   <Step title="Start Ollama on the node">
@@ -40,27 +40,19 @@ endpoint (`http://127.0.0.1:11434`).
     openclaw nodes status --connected
     ```
 
-    A first connection, or an upgrade that adds Ollama commands, can trigger
-    node-command approval. If the node connects without advertising
-    `ollama.models` and `ollama.chat`, check `openclaw nodes pending` again.
+    If the node does not list `ollama.models` and `ollama.chat`, check
+    `openclaw nodes pending` again.
 
   </Step>
   <Step title="Use it from an agent">
-    The bundled Ollama plugin exposes the `node_inference` tool. Agents call
-    `action: "discover"` first, then `action: "run"` with a node and model from
-    that result (`run` can omit the node when exactly one capable node is
-    connected). For example: "Discover the Ollama models on my nodes, then use
-    the fastest loaded model to summarize this text."
+    Agents use the `node_inference` tool. For example: "Discover the Ollama models
+    on my nodes, then use the fastest loaded model to summarize this text."
   </Step>
 </Steps>
 
-Discovery reads `/api/tags`, checks `/api/show` capabilities, and uses
-`/api/ps` when available to rank already-loaded models first. It returns only
-local models Ollama reports as chat-capable (`completion` capability) —
-Ollama Cloud rows and embedding-only models are excluded. Each run disables
-model thinking and defaults output to 512 tokens (hard cap 8192) unless the
-tool call requests a different `maxTokens`; some models (for example GPT-OSS)
-do not support disabling thinking and may still emit reasoning tokens.
+Only local chat models are available, not Ollama Cloud or embedding models. Output
+is limited to 512 tokens by default; the agent can request up to 8192. Thinking is
+off, but some models, such as GPT-OSS, still produce reasoning tokens.
 
 To keep Ollama running on a node without exposing it to agents:
 
@@ -68,11 +60,9 @@ To keep Ollama running on a node without exposing it to agents:
 openclaw config set plugins.entries.ollama.config.nodeInference.enabled false
 ```
 
-Restart the node (`openclaw node restart`, or stop/rerun `openclaw node run`
-for a foreground session). The node stops advertising `ollama.models` and
-`ollama.chat`; Ollama itself and the Gateway's Ollama provider are unaffected.
-Set the value back to `true` and restart to re-enable; a changed command
-surface may need `openclaw nodes pending` approval again after reconnect.
+Restart the node with `openclaw node restart`, or rerun `openclaw node run`. Set the
+value to `true` and restart to turn it on again. You may need to approve the node
+commands again.
 
 Verify the node commands directly, without an agent turn:
 
@@ -92,10 +82,5 @@ openclaw nodes invoke \
   --timeout 140000
 ```
 
-`--invoke-timeout` bounds how long the node has to run the command;
-`--timeout` bounds the overall Gateway call and should be larger.
-
-Node-local inference always uses the node's own loopback endpoint — it does
-not reuse a configured remote/cloud `models.providers.ollama.baseUrl`. The
-node commands are available by default on macOS, Linux, and Windows node
-hosts and remain subject to normal node pairing/command policy.
+`--invoke-timeout` limits how long the node can run the command. `--timeout` limits
+the whole Gateway call and should be larger.

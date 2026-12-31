@@ -57,6 +57,7 @@ export function captureSkillLibraryAccess(
   };
   return {
     options: pinned,
+    admission: context.admission,
     assertCurrent,
     async read<K extends keyof SkillLibraryReadQueries>(
       kind: K,
@@ -92,8 +93,8 @@ export function captureSkillLibraryAccess(
           throw new SkillLibraryError("NOT_FOUND", "Skill library is unavailable.");
         }
         // SAFETY: A missing store has no default selections; this branch has the seed query kind.
-        const value = [] as SkillLibraryReadQueries[K]["output"];
-        return { value, assertCurrent: assertSource };
+        const value = { selections: [], revisions: [] } as SkillLibraryReadQueries[K]["output"];
+        return { value, assertCurrent: assertSource, isCatalogCurrent: library.isCurrent };
       }
       if (!reply.ok || reply.type !== "skillLibrary.read" || reply.kind !== kind) {
         throw new Error("Unexpected skill library read result");
@@ -104,7 +105,7 @@ export function captureSkillLibraryAccess(
       }
       // SAFETY: The typed read registry binds output to kind, checked against K above.
       const value = reply.value as SkillLibraryReadQueries[K]["output"];
-      return { value, assertCurrent: assertSource };
+      return { value, assertCurrent: assertSource, isCatalogCurrent: library.isCurrent };
     },
     async write<K extends keyof SkillLibraryWorkerOperations>(
       type: K,

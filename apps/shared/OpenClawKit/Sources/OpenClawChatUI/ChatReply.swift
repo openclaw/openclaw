@@ -1,10 +1,35 @@
 import Foundation
 
+enum ChatReplyAvatarSource: Equatable, Sendable {
+    case assistant
+    case profile(id: String, revision: String)
+
+    init?(_ message: OpenClawChatMessage) {
+        if message.role.lowercased() == "assistant" {
+            guard message.senderSession == nil, !message.isForwardedTurnBoundary,
+                  message.provenance?.sourceSessionKey == nil else { return nil }
+            self = .assistant
+            return
+        }
+        guard message.role.lowercased() == "user",
+              let identity = message.sourceMetadata?.senderIdentity?.dictionaryValue,
+              identity["type"]?.stringValue == "profile",
+              let id = ChatPayloadDecoding.trimmedNonEmptyString(identity["id"]?.stringValue),
+              let source = message.sourceMetadata?.senderProfileAvatarUrl,
+              let url = URLComponents(string: source), url.scheme == nil, url.host == nil,
+              url.path.hasSuffix("/api/users/\(id)/avatar"),
+              let revision = url.queryItems?.first(where: { $0.name == "v" })?.value, !revision.isEmpty
+        else { return nil }
+        self = .profile(id: id, revision: revision)
+    }
+}
+
 public struct OpenClawChatReplyTarget: Equatable, Sendable {
     public let selectionID: UUID
     public let messageID: UUID
     public let text: String
     public let senderLabel: String
+    var avatar: ChatReplyAvatarSource?
     private(set) var isExcerpt = false
     /// The original's transcript ID. With it the reply is sent linked to the original
     /// (`chat.send` `replyToId`); without it the reply quotes the original's text.
@@ -99,7 +124,8 @@ extension OpenClawChatViewModel {
             messageID: message.id,
             text: ChatMessageVisibleText.visibleText(in: message),
             senderLabel: self.replySenderLabel(for: message, assistantName: assistantName),
-            sourceMessageID: message.transcriptMessageID)
+            sourceMessageID: message.transcriptMessageID,
+            avatar: ChatReplyAvatarSource(message))
     }
 
     func replySenderLabel(for message: OpenClawChatMessage, assistantName: String?) -> String {
@@ -116,14 +142,22 @@ extension OpenClawChatViewModel {
         return sender?.name ?? fallbackLabel
     }
 
-    func setReplyTarget(messageID: UUID, text: String, senderLabel: String, sourceMessageID: String? = nil) {
+    func setReplyTarget(
+        messageID: UUID,
+        text: String,
+        senderLabel: String,
+        sourceMessageID: String? = nil,
+        avatar: ChatReplyAvatarSource? = nil)
+    {
         let text = ChatReplyQuote.targetText(text)
         guard !text.isEmpty else { return }
-        self.replyTarget = OpenClawChatReplyTarget(
+        var target = OpenClawChatReplyTarget(
             messageID: messageID,
             text: text,
             senderLabel: senderLabel.trimmingCharacters(in: .whitespacesAndNewlines),
             sourceMessageID: sourceMessageID)
+        target.avatar = avatar
+        self.replyTarget = target
     }
 
     /// Accepted sends consume the chip even if newer text was typed meanwhile:

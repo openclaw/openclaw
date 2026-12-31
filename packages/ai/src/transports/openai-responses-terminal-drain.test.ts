@@ -3,8 +3,13 @@ import OpenAI from "openai";
 import { Stream } from "openai/core/streaming";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { mapCodexEvents } from "../providers/openai-chatgpt-responses-events.js";
 import { makeProviderModel } from "../providers/provider-model.test-support.js";
 import { cleanupSessionResources } from "../session-resources.js";
+import {
+  OpenAIResponsesWebSocketPostDispatchError,
+  parseOpenAIResponsesWebSocketServerError,
+} from "./openai-responses-contracts.js";
 import {
   createResponsesStreamWithRecovery,
   isInvalidEncryptedContentError,
@@ -12,7 +17,7 @@ import {
 import { createOpenAIResponsesAssistantOutput } from "./openai-responses-replay-messages-internal.js";
 import { isResponsesServiceTierRejection } from "./openai-responses-service-tier.js";
 import { processResponsesStream } from "./openai-responses-stream-internal.js";
-import { completedResponse } from "./openai-stream-cases.test-support.js";
+import { completedResponse, outputItem } from "./openai-stream-cases.test-support.js";
 
 const model: Model<"openai-responses"> = makeProviderModel(
   "openai-responses",
@@ -75,7 +80,101 @@ async function openFixtureStream(chunks: readonly Uint8Array[], failure?: Error,
   });
 }
 
+function completedTool(call_id: string) {
+  return outputItem("done", {
+    type: "function_call",
+    name: "read",
+    arguments: "{}",
+    id: "t",
+    call_id,
+    status: "completed",
+  });
+}
+
+function readToolStream(events: Parameters<typeof processResponsesStream>[0]) {
+  const requestObservation: { requireToolAdmission?: boolean } = {};
+  const output = createOpenAIResponsesAssistantOutput(model);
+  const seen: string[] = [];
+  const read = processResponsesStream(
+    events,
+    output,
+    { push: (event) => seen.push(event.type) },
+    model,
+    {
+      requestObservation,
+    },
+  );
+  function expectAdmission(required: boolean) {
+    expect(seen).toContain("toolcall_end");
+    expect(output.content).toMatchObject([{ type: "toolCall", name: "read" }]);
+    expect(requestObservation.requireToolAdmission).toBe(required ? true : undefined);
+  }
+  return { read, expectAdmission };
+}
+
 describe("Responses SSE decoding", () => {
+  it.each(["mapped", "socket server", "socket close", "sdk connection", "sdk abort"])(
+    "retains the provider versus transport distinction for %s",
+    async (kind) => {
+      const rejection = { type: "error", code: "server_error", message: "provider rejected" };
+      const failure =
+        kind === "socket server" || kind === "socket close"
+          ? new OpenAIResponsesWebSocketPostDispatchError(
+              kind === "socket server"
+                ? parseOpenAIResponsesWebSocketServerError(rejection)
+                : new Error("closed"),
+            )
+          : kind === "sdk connection"
+            ? new OpenAI.APIConnectionError({})
+            : new OpenAI.APIUserAbortError();
+      async function* events() {
+        yield completedTool("c");
+        if (kind === "mapped") {
+          yield rejection;
+          return;
+        }
+        throw failure;
+      }
+      const { read, expectAdmission } = readToolStream(
+        kind === "mapped" ? mapCodexEvents(events()) : events(),
+      );
+      if (kind === "mapped") {
+        await expect(read).rejects.toThrow("provider rejected");
+      } else {
+        await expect(read).rejects.toBe(failure);
+      }
+      expectAdmission(kind === "mapped" || kind === "socket server");
+    },
+  );
+
+  it.each(["named", "envelope", "connection loss", "eof"])(
+    "distinguishes an explicit tool rejection from interruption: %s",
+    async (ending) => {
+      const frames = [
+        "data: " + JSON.stringify(completedTool("call")),
+        ...(ending === "named"
+          ? ['event: error\ndata: {"message":"access rejected"}']
+          : ending === "envelope"
+            ? ['data: {"error":{"message":"access rejected"}}']
+            : []),
+      ];
+      const { stream } = await openFixtureStream(
+        frames.map((frame) => new TextEncoder().encode(frame + "\n\n")),
+        ending === "connection loss" ? new Error("socket lost") : undefined,
+      );
+      const { read, expectAdmission } = readToolStream(stream);
+      if (ending === "named" || ending === "envelope") {
+        await expect(read).rejects.toBeInstanceOf(OpenAI.APIError);
+        await expect(read).rejects.toThrow("access rejected");
+      } else {
+        await expect(read).rejects.toThrow(
+          ending === "eof" ? "before a terminal response event" : "socket lost",
+        );
+      }
+      expectAdmission(ending === "named" || ending === "envelope");
+    },
+  );
+
   it("coalesces adjacent text for the same item and part within each body read", async () => {
     const text = (delta: string, fields: Record<string, unknown> = {}) => ({
       type: "response.output_text.delta",

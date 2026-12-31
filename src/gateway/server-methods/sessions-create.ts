@@ -57,7 +57,11 @@ import {
 } from "../session-worktree-preparation.js";
 import { prepareSkillLibrarySessionCreation } from "../skill-library-session.js";
 import { gatewayClientUploadPolicyError } from "../upload-policy.js";
-import { INCOMPLETE_RECORDING_MESSAGE, recordingAdmissionError } from "./attachment-normalize.js";
+import {
+  INCOMPLETE_RECORDING_MESSAGE,
+  initialAudioInspection,
+  recordingAdmissionError,
+} from "./attachment-normalize.js";
 import {
   holdCreatedDashboardSessionTitle,
   scheduleCreatedDashboardSessionTitle,
@@ -171,6 +175,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       );
       return;
     }
+    diagnostics?.mark("skillLibrary");
     const preparedCreation = await prepareSkillLibrarySessionCreation(
       client,
       context.getRuntimeConfig,
@@ -192,6 +197,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       return respond(false, undefined, spawnError);
     }
     const requestedModel = normalizeOptionalString(p.model);
+    diagnostics?.mark("modelAccountAccess");
     let personalAccounts: Awaited<ReturnType<typeof prepareSessionModelAccountAccess>>;
     try {
       personalAccounts = await prepareSessionModelAccountAccess(options, requestedModel);
@@ -201,6 +207,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       }
       return respond(false, undefined, errorShape(ErrorCodes.FORBIDDEN, error.message));
     }
+    diagnostics?.mark("preflight");
     const { personalModelSelection, personalAccountDefaults } = personalAccounts;
     const cfg = getCurrentConfig();
     const sessionCreation = attributeAgentToolSessionCreation(preparedCreation, toolRequester);
@@ -289,13 +296,12 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       respondError(respond, ErrorCodes.INVALID_REQUEST, recordingError);
       return;
     }
-    if (hasRecording && attachments) {
+    const attachmentMaxBytes = resolveChatAttachmentMaxBytes(cfg);
+    const inspectAudio = attachments && initialAudioInspection(attachments, attachmentMaxBytes);
+    if (inspectAudio?.length) {
+      diagnostics?.mark("recordingInspection");
       const { initialRecordingError } = await import("../chat-attachments.js");
-      const error = await initialRecordingError(
-        attachments,
-        resolveChatAttachmentMaxBytes(cfg),
-        signal,
-      );
+      const error = await initialRecordingError(inspectAudio, attachmentMaxBytes, signal);
       commitGuard();
       if (error) {
         respondError(respond, ErrorCodes.INVALID_REQUEST, error);
@@ -314,6 +320,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
     let sessionKey = explicitlyRequestedKey;
     const initialRunId = randomUUID();
     if (p.mentions?.length) {
+      diagnostics?.mark("mentions");
       if (catalogId || p.incognito) {
         respondError(
           respond,
@@ -336,6 +343,9 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       if (mentionError) {
         return respond(false, undefined, mentionError);
       }
+    }
+    if (p.deviceFolder) {
+      diagnostics?.mark("deviceFolder");
     }
     const preparedFolder = p.deviceFolder
       ? await prepareSessionDeviceFolder({
@@ -364,6 +374,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
     if (projectPreparationError) {
       return respond(false, undefined, projectPreparationError);
     }
+    diagnostics?.mark("projectResolve");
     const projectRequester = projectRequesterForClient(client, cfg);
     if (requestedProjectGitUrl && !hasFullProjectAccess(projectRequester)) {
       const project = await resolveRequesterProjectByGitUrl(
@@ -436,18 +447,21 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
     const sessionExecCwd = requestedExecNode ? requestedCwd : undefined;
     let sessionCwd = requestedExecNode ? undefined : (projectRoot ?? requestedCwd);
     let prepareLifecycle: Parameters<typeof createGatewaySession>[0]["prepareLifecycle"];
-    const preparedRoot =
-      repository || emptyWorkspace || deviceFolder || p.worktree === true
-        ? undefined
-        : await prepareSessionCreateFilesystemRoot({
-            cfg,
-            enforceSandboxContainment: Boolean(sessionCwd && !requestedExecNode),
-            requestedExecNode,
-            requestedProjectId,
-            sessionCwd,
-            sessionKey,
-            targetAgentId: sessionAgentId,
-          });
+    const skipFilesystemRoot = repository || emptyWorkspace || deviceFolder || p.worktree === true;
+    if (!skipFilesystemRoot) {
+      diagnostics?.mark("filesystemRoot");
+    }
+    const preparedRoot = skipFilesystemRoot
+      ? undefined
+      : await prepareSessionCreateFilesystemRoot({
+          cfg,
+          enforceSandboxContainment: Boolean(sessionCwd && !requestedExecNode),
+          requestedExecNode,
+          requestedProjectId,
+          sessionCwd,
+          sessionKey,
+          targetAgentId: sessionAgentId,
+        });
     try {
       commitGuard();
     } catch (error) {
@@ -497,6 +511,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
             commitGuard();
             spawn?.signal?.throwIfAborted();
           },
+          markEffects: options.markSessionCreateEffects,
         })(target);
       };
     }
@@ -566,6 +581,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
           },
           signal,
           commitGuard,
+          markEffects: options.markSessionCreateEffects,
           onTitleError: (error) =>
             sessionLog.warn(`worktree title failed: ${formatErrorMessage(error)}`),
           onTitleStateChanged: () =>
@@ -640,6 +656,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       ...(p.toolOverrides !== undefined ? { toolOverrides: p.toolOverrides } : {}),
       ...(p.communication !== undefined ? { communication: p.communication } : {}),
       prepareLifecycle,
+      markEffects: options.markSessionCreateEffects,
       onLifecycleCleanupError: (error) =>
         sessionLog.warn(
           `failed to finalize session worktree lifecycle: ${formatErrorMessage(error)}`,
@@ -662,6 +679,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
         emitCommandHooks: p.emitCommandHooks,
       }),
       succeedsParent: p.succeedsParent,
+      sidebarRoot: p.sidebarRoot,
       emitCommandHooks: p.emitCommandHooks,
       resetMainWhenUnspecified: !hasInitialTurn,
       commandSource: "webchat",
@@ -766,6 +784,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
           }),
           session,
           initialTurn,
+          resolvedWorktreeBase: preparedWorktree?.pendingWorktree?.baseCommit,
           request: p,
           runId: initialRunId,
           assertCurrent: assertSessionCreateCurrent,

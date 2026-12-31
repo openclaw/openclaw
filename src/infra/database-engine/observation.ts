@@ -91,11 +91,13 @@ export function attributesSqliteStatements(operationLabel: string): boolean {
     operationLabel.startsWith("trajectory.") ||
     operationLabel.startsWith("audit.writer.") ||
     operationLabel.startsWith("knowledge.") ||
+    operationLabel === "session.actor.appendTranscriptEvent" ||
     operationLabel === "session.archive.materialize" ||
     operationLabel === "session.lifecycle.delete" ||
     operationLabel === "cold transcript selection" ||
     operationLabel === "cold transcript snapshot" ||
     operationLabel === "session transcript search" ||
+    operationLabel === "sessions.history.read" ||
     operationLabel === "session context snapshot read"
   );
 }

@@ -26,7 +26,7 @@ import type {
   SessionMutationAuthorization,
 } from "./server-methods/types.js";
 import {
-  isAgentRunStartMethod,
+  resolveSessionRunAccess,
   isSessionArchiveMutation,
   isSessionProfileDependentMethod,
   isRequiredSessionTargetMethod,
@@ -150,13 +150,13 @@ export function prepareSessionMutationAuthorizationRequest(
       ),
     };
   }
-  const authorizesAgentRun = isAgentRunStartMethod(params.method, params.requestParams);
+  const runAccess = resolveSessionRunAccess(params.method, params.requestParams);
   const bindsProgressLifecycle =
     params.method === "progressCard.put" || params.method === "progressCard.refresh";
   const bindsTalkTarget =
     resolveTalkSessionTargetInput(params.method, params.requestParams, params.client?.connId) !==
     undefined;
-  const adminBypass = isGatewayAdmin(params.client) && !authorizesAgentRun;
+  const adminBypass = isGatewayAdmin(params.client) && !runAccess;
   if (
     !adminBypass &&
     isGatewayClientProfilePending(params.client) &&
@@ -167,7 +167,7 @@ export function prepareSessionMutationAuthorizationRequest(
   return {
     ok: true as const,
     params,
-    authorizesAgentRun,
+    authorizesAgentRun: runAccess === "start",
     bindsProgressLifecycle,
     adminBypass,
     requiresSessionFacts:
@@ -253,7 +253,11 @@ export function sessionMutationTargetChanged(method: string, sessionKey: string)
 
 export function expectedSessionMutationTargetError(
   expected: ExpectedSessionMutationTarget | undefined,
-  target: SessionSharingTarget | null,
+  target:
+    | (Pick<SessionSharingTarget, "agentId" | "canonicalKey" | "storePath" | "readSource"> & {
+        entry: Pick<SessionEntry, "sessionId">;
+      })
+    | null,
   method: string,
 ): ErrorShape | null {
   return expected &&

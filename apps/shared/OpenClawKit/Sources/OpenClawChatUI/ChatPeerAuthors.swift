@@ -77,10 +77,16 @@ struct ChatRowSpacing {
     private static let runFrameInset: CGFloat = 4
     private let cells: [ChatAssistantListCell]
     private let peers: [UUID: ChatPeerPlacement]
+    private let forwarded: [UUID: ChatForwardedPlacement]
 
-    init(_ cells: [ChatAssistantListCell], peers: [UUID: ChatPeerPlacement]) {
+    init(
+        _ cells: [ChatAssistantListCell],
+        peers: [UUID: ChatPeerPlacement],
+        forwarded: [UUID: ChatForwardedPlacement] = [:])
+    {
         self.cells = cells
         self.peers = peers
+        self.forwarded = forwarded
     }
 
     private func author(_ cell: ChatAssistantListCell) -> String? {
@@ -101,12 +107,18 @@ struct ChatRowSpacing {
         }
     }
 
+    private func forwarded(_ cell: ChatAssistantListCell) -> ChatForwardedPlacement? {
+        guard case let .row(.message(message))? = cell.part else { return nil }
+        return self.forwarded[message.presentationID]
+    }
+
     func top(_ cell: ChatAssistantListCell) -> CGFloat {
         if cell.joinsAbove { return 0 }
+        if self.forwarded(cell)?.showsSource == false { return Self.half }
         if cell.group.runID == nil, case let .row(.message(message))? = cell.part,
            message.role == "assistant", message.isForwardedTurnBoundary
         {
-            return 0
+            return cell.position > 0 ? OpenClawChatView.Layout.messageSpacing : 0
         }
         guard cell.position > 0 else { return Self.firstTop }
         let previous = self.cells[cell.position - 1]
@@ -114,12 +126,17 @@ struct ChatRowSpacing {
         if before == after, before != "unattributed" { return before == "agent" ? Self.half : 3 }
         let frames = (previous.group.runID != nil ? Self.runFrameInset : 0) +
             (cell.group.runID != nil ? Self.runFrameInset : 0)
-        return 18 - Self.half - frames
+        return 24 - Self.half - frames
     }
 
     func bottom(_ cell: ChatAssistantListCell) -> CGFloat {
         if case .row(.pluginViews)? = cell.part { return OpenClawChatView.Layout.messageSpacing + Self.half }
         if cell.joinsBelow { return 0 }
+        if self.forwarded(cell) != nil {
+            let next = cell.position + 1 < self.cells.count ? self.forwarded(self.cells[cell.position + 1]) : nil
+            // Plain replies pad their text; a bubble's own edge needs that room below it instead.
+            return next?.showsSource == false ? Self.half : Self.half + 5
+        }
         guard cell.position + 1 < self.cells.count,
               let before = self.author(cell), before != "agent", before != "unattributed",
               self.author(self.cells[cell.position + 1]) == before else { return Self.half }

@@ -12,6 +12,8 @@ import {
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import { sqlPublicationAnchor } from "../../infra/sql-connection.js";
 import { stageSqliteTransactionState } from "../../infra/sqlite-post-commit.js";
+import { SESSION_CREATE_SOURCE_TOOL } from "../../sessions/input-provenance.js";
+import { captureSourcePolicy } from "../../sessions/source-policy.js";
 import { AsyncContext } from "../../shared/async-context.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
@@ -140,7 +142,11 @@ registerAgentEventLifecycleRotationHandler("session-pending-inputs", () => {
   const failures: unknown[] = [];
   for (const owner of owners.live.values()) {
     try {
-      owner.finish("cancelled", "reset");
+      if (owner.preserveQueuedForRestart) {
+        owner.relinquish();
+      } else {
+        owner.finish("cancelled", "reset");
+      }
     } catch (error) {
       failures.push(error);
     }
@@ -163,6 +169,7 @@ export function releaseSessionPendingInputOwner(owner: SessionPendingInputOwner)
   }
   owner.assertCurrent = assertPendingInputOwnerActive.bind(undefined, owner);
   owner.assertReadCurrent = owner.assertCurrent;
+  owner.preparePendingClaim = undefined;
   owner.assertMentionInvitationCurrent = undefined;
   owner.finish = () => {};
   owner.release = () => {};
@@ -287,6 +294,24 @@ export function hasRegisteredSessionPendingInputOwner(
       owner.lifecycleGeneration === row.lifecycle_generation) &&
     (owner.settling || isAgentEventLifecycleGenerationCurrent(owner.lifecycleGeneration))
   );
+}
+
+export function projectLivePendingInputMedia(
+  databasePath: string,
+  row: SessionPendingInputRow,
+): SessionPendingInputRow {
+  const owner = owners.live.get(row.input_id);
+  if (
+    row.state !== "queued" ||
+    !owner?.redeliveredMedia ||
+    owner.consumed ||
+    owner.messageJson !== row.message_json ||
+    !hasRegisteredSessionPendingInputOwner(databasePath, row)
+  ) {
+    return row;
+  }
+  const message = parseSessionPendingInputMessage(row.message_json, owner.redeliveredMedia);
+  return { ...row, message_json: JSON.stringify(message) };
 }
 
 export function listLiveSessionPendingInputs(
@@ -731,20 +756,30 @@ export function resolveSessionPendingInputAppend(
   if (row) {
     assertPendingInputOwnerCurrent(owner);
   }
-  const input = parseSessionPendingInputMessage(row?.message_json ?? owner.messageJson);
-  const requesterSettleRecovery =
+  const input = parseSessionPendingInputMessage(
+    row?.message_json ?? owner.messageJson,
+    owner.redeliveredMedia,
+  );
+  delete asOptionalRecord(asOptionalRecord(input)?.originFacts)?.sourcePolicy;
+  const sourceTool =
+    input.provenance?.kind === "inter_session" ? input.provenance.sourceTool : undefined;
+  const requesterRecovery =
     row?.origin_source_json &&
-    row.run_id.startsWith("announce:requester-settle:") &&
     idempotencyKey === `${row.run_id}:user` &&
-    input.provenance?.kind === "inter_session" &&
-    input.provenance.sourceTool === "subagent_settle"
-      ? { runId: row.run_id, originSourceJson: row.origin_source_json }
+    (sourceTool === "subagent_settle"
+      ? row.run_id.startsWith("announce:requester-settle:")
+      : sourceTool === "sessions_send" || sourceTool === SESSION_CREATE_SOURCE_TOOL)
+      ? {
+          runId: row.run_id,
+          originSourceJson: row.origin_source_json,
+          sourcePolicy: captureSourcePolicy({}, input["__openclaw"]?.requesterOrigin),
+        }
       : undefined;
   return {
     inputId: transcriptInputId,
     message: input,
     alreadyPromoted: !row,
-    requesterSettleRecovery,
+    requesterRecovery,
     ...(row && owner.mentionInvitation ? { mentionInvitations: [owner.mentionInvitation] } : {}),
     ...(!row && stageRelocation ? { stageRelocation } : {}),
   };

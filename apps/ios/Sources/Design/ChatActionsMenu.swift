@@ -25,7 +25,7 @@ struct ChatActionsMenu: View {
         isSaved: Bool,
         hasInfoPage: Bool,
         hasContextUsage: Bool,
-        canArchive: Bool,
+        offersArchive: Bool,
         canShare: Bool = false,
         canSideChat: Bool = false) -> [[Item]]
     {
@@ -34,10 +34,24 @@ struct ChatActionsMenu: View {
                 (isSaved && canShare ? [.share] : []),
             isSaved ? [.pin] + (isMainChat || !hasInfoPage ? [.rename] : []) + [.moveToGroup, .hiddenPullRequests] : [],
             !hasInfoPage && hasContextUsage ? [.contextUsage] : [],
-            isSaved && canArchive ? [.archive] : [],
+            isSaved && offersArchive ? [.archive] : [],
         ]
         return sections.filter { !$0.isEmpty }
     }
+
+    /// The side rail shows Side Chat and Share as buttons while they fit, above a menu with everything else.
+    /// New Chat has its own button there.
+    nonisolated static func railLayout(
+        _ sections: [[Item]],
+        foldsActions: Bool) -> (buttons: [Item], menu: [[Item]])
+    {
+        let buttons = foldsActions ? [] : sections.joined().filter { $0 == .sideChat || $0 == .share }
+        let menu = sections.map { $0.filter { $0 != .newChat && !buttons.contains($0) } }
+        return (buttons, menu.filter { !$0.isEmpty })
+    }
+
+    private static let sideChatSymbol = "bubble.left.and.text.bubble.right"
+    private static let shareSymbol = "person.badge.plus"
 
     private enum Editor {
         case rename
@@ -49,10 +63,13 @@ struct ChatActionsMenu: View {
     let isMainChat: Bool
     let hasInfoPage: Bool
     let isDisabled: Bool
+    let canStartNewChat: Bool
     let newChat: () -> Void
     /// Opens the chat's Share sheet; nil where the chat can't be shared.
     var share: (() -> Void)?
     var sideChat: (() -> Void)?
+    /// Set while the actions sit in the side rail.
+    var sideRail: RootSidebarPresentation?
 
     @State private var editor: Editor?
     @State private var draftText = ""
@@ -64,6 +81,11 @@ struct ChatActionsMenu: View {
         return self.appModel.displayedSidebarPins?.project(row) ?? row
     }
 
+    private var canArchive: Bool {
+        guard let session else { return false }
+        return ChatSessionSidebarModel.canArchiveSession(session, mainSessionKey: self.appModel.mainSessionKey)
+    }
+
     private var sections: [[Item]] {
         let mainKey = self.appModel.mainSessionKey
         let session = self.session
@@ -72,35 +94,22 @@ struct ChatActionsMenu: View {
             isSaved: session != nil,
             hasInfoPage: self.hasInfoPage,
             hasContextUsage: self.viewModel?.contextUsage != nil,
-            canArchive: session.map { ChatSessionSidebarModel.canArchiveSession($0, mainSessionKey: mainKey) }
+            offersArchive: session.map { ChatSessionSidebarModel.offersArchive($0, mainSessionKey: mainKey) }
                 ?? false,
             canShare: self.share != nil,
             canSideChat: self.sideChat != nil)
     }
 
     var body: some View {
-        Menu {
-            ForEach(Array(self.sections.enumerated()), id: \.offset) { _, section in
-                Section {
-                    ForEach(section, id: \.self) { item in
-                        self.view(for: item)
-                    }
-                }
+        Group {
+            if let sideRail {
+                self.railGroup(foldsActions: RootSideRail.room(
+                    in: sideRail,
+                    offersShare: self.share != nil).foldsActions)
+            } else {
+                self.menu(self.sections).glassEffect(.regular.interactive(), in: Circle())
             }
-        } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(.primary)
-                .openClawToolbarGlyphScale()
-                .frame(width: OpenClawProMetric.compactControlSize, height: OpenClawProMetric.compactControlSize)
-                .openClawToolbarHitTarget()
-                .contentShape(Rectangle())
         }
-        .menuIndicator(.hidden)
-        .buttonStyle(.plain)
-        .tint(.primary)
-        .accessibilityLabel("Chat actions")
-        .glassEffect(.regular.interactive(), in: Circle())
         .alert(self.editorTitle, isPresented: self.editorBinding) {
             TextField(self.editorPlaceholder, text: self.$draftText)
             Button(self.editor == .rename ? String(localized: "Save") : String(localized: "Create")) {
@@ -117,21 +126,79 @@ struct ChatActionsMenu: View {
     }
 
     @ViewBuilder
+    private func railGroup(foldsActions: Bool) -> some View {
+        let layout = Self.railLayout(self.sections, foldsActions: foldsActions)
+        if !layout.buttons.isEmpty || !layout.menu.isEmpty {
+            VStack(spacing: 0) {
+                if layout.buttons.contains(.sideChat) {
+                    self.railButton("Side Chat", systemImage: Self.sideChatSymbol) { self.sideChat?() }
+                }
+                if layout.buttons.contains(.share) {
+                    self.railButton("Share…", systemImage: Self.shareSymbol) { self.share?() }
+                }
+                if !layout.menu.isEmpty { self.menu(layout.menu) }
+            }
+            .glassEffect(.regular.interactive(), in: Capsule())
+            .background(SideRailItemSizeAnchor())
+        }
+    }
+
+    private func railButton(
+        _ label: LocalizedStringKey,
+        systemImage: String,
+        action: @escaping () -> Void) -> some View
+    {
+        Button(action: action) {
+            RootSidebarIcon(systemName: systemImage)
+                .frame(width: RootSideRail.controlWidth, height: RootSideRail.controlWidth)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.primary)
+        .disabled(self.isDisabled)
+        .accessibilityLabel(label)
+    }
+
+    private func menu(_ sections: [[Item]]) -> some View {
+        Menu {
+            ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
+                Section {
+                    ForEach(section, id: \.self) { item in
+                        self.view(for: item)
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(.primary)
+                .frame(width: OpenClawProMetric.compactControlSize, height: OpenClawProMetric.compactControlSize)
+                .openClawToolbarHitTarget()
+                .contentShape(Rectangle())
+        }
+        .menuIndicator(.hidden)
+        .buttonStyle(.plain)
+        .tint(.primary)
+        .openClawToolbarHitTarget()
+        .accessibilityLabel("Chat actions")
+    }
+
+    @ViewBuilder
     private func view(for item: Item) -> some View {
         switch item {
         case .newChat:
             Button(action: self.newChat) {
                 Label("New Chat", systemImage: "plus.bubble")
             }
-            .disabled(self.isDisabled)
+            .disabled(!self.canStartNewChat)
         case .share:
             Button { self.share?() } label: {
-                Label("Share…", systemImage: "person.badge.plus")
+                Label("Share…", systemImage: Self.shareSymbol)
             }
             .disabled(self.isDisabled)
         case .sideChat:
             Button { self.sideChat?() } label: {
-                Label("Side Chat", systemImage: "bubble.left.and.bubble.right")
+                Label("Side Chat", systemImage: Self.sideChatSymbol)
             }
             .disabled(self.isDisabled)
         case .pin:
@@ -167,7 +234,7 @@ struct ChatActionsMenu: View {
                 Menu {
                     OpenClawChatContextUsageMenuItems(
                         usage: usage,
-                        canCompact: viewModel.canRequestSessionCompact,
+                        canCompact: !self.isDisabled && viewModel.canRequestSessionCompact,
                         onCompact: viewModel.requestSessionCompact)
                 } label: {
                     Label("Context usage", systemImage: "gauge.with.dots.needle.33percent")
@@ -182,7 +249,7 @@ struct ChatActionsMenu: View {
             } label: {
                 Label("Archive", systemImage: "archivebox")
             }
-            .disabled(self.isDisabled)
+            .disabled(self.isDisabled || !self.canArchive)
         }
     }
 

@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { runNodeScript } from "../../../test/helpers/run-node-script.js";
 import {
@@ -22,6 +22,7 @@ import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
 } from "../../state/openclaw-state-db.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import * as allocation from "./allocation.js";
 import {
   createWorktreeCapacityStatfs,
@@ -47,6 +48,10 @@ import {
   removeForExpiry,
   useManagedWorktreeTestRepository,
 } from "./service.test-support.js";
+import {
+  CALM_IO_PRELOAD_URL,
+  createSharedWorktreeStateFixture,
+} from "./shared-state.test-support.js";
 import {
   collectRetiredWorktreeTemplates,
   prepareWorktreeTemplate,
@@ -78,12 +83,17 @@ async function initializeNestedRepository(root: string, name: string): Promise<s
 
 describe("ManagedWorktreeService garbage collection", () => {
   const initializeRepository = useManagedWorktreeTestRepository();
+  const sharedState = createSharedWorktreeStateFixture("gc-state-");
   let root: string;
   let repo: string;
   let stateDir: string;
   let env: NodeJS.ProcessEnv;
   let now: number;
   let service: ManagedWorktreeService;
+  const useFreshStateDir = () => {
+    env = { ...process.env, OPENCLAW_STATE_DIR: (stateDir = sharedState.useFresh(root)) };
+    service = new ManagedWorktreeService({ env });
+  };
 
   async function materializeDownstreamFixture(
     name: string,
@@ -179,19 +189,19 @@ describe("ManagedWorktreeService garbage collection", () => {
   beforeEach(async () => {
     root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), "openclaw-worktree-gc-"));
     repo = await initializeRepository(root);
-    stateDir = path.join(root, "state");
+    stateDir = await sharedState.beforeEach(root);
     env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
     now = Date.now();
     setRuntimeConfigSnapshot({});
     service = new ManagedWorktreeService({ env });
   });
 
-  afterEach(async () => {
-    await closeOpenClawStateDatabaseAsync();
-    closeOpenClawStateDatabaseForTest();
+  afterEach(async (ctx) => {
     clearRuntimeConfigSnapshot();
+    await sharedState.afterEach(env, ctx.task.result?.state === "fail");
     await fs.rm(root, { recursive: true, force: true });
   });
+  afterAll(() => sharedState.close(true));
 
   it("skips allocation leases for registered artifacts and discovers a later orphan", async () => {
     const registered = await materializeDownstreamFixture("retained");
@@ -345,15 +355,11 @@ describe("ManagedWorktreeService garbage collection", () => {
     const ordinary = await materializeRunOwnedFixture("ordinary-backlog", "workboard");
     await git(repo, "worktree", "lock", "--reason", "openclaw pid=999999", ordinary.path);
     await ageForCollection(ordinary.id);
-    const waiting = createDeferred();
-    const resume = createDeferred();
+    const waitingGate = createEnteredGate();
     const beforeTemplateRemoval = vi.fn(async () => {});
     const logical = service.gc({
       deferArtifacts: true,
-      beforeRemoval: async () => {
-        waiting.resolve();
-        await resume.promise;
-      },
+      beforeRemoval: waitingGate.wait,
       beforeTemplateRemoval,
     });
     const events: string[] = [];
@@ -384,7 +390,7 @@ describe("ManagedWorktreeService garbage collection", () => {
       return await deleteRow(...args);
     });
     try {
-      await waiting.promise;
+      await waitingGate.entered;
       const admitOrphanRemoval = vi.fn(() => true);
 
       const result = await service.collectArtifacts({ admitOrphanRemoval });
@@ -410,7 +416,7 @@ describe("ManagedWorktreeService garbage collection", () => {
       expect(await registrations()).not.toContain(idle.path);
     } finally {
       vi.restoreAllMocks();
-      resume.resolve();
+      waitingGate.release();
       await logical;
       await reader!.release();
     }
@@ -476,7 +482,7 @@ describe("ManagedWorktreeService garbage collection", () => {
       expect(probed).not.toEqual(expect.arrayContaining([retired[1]!.path]));
       expect(await listTemplatesAsync(env)).toHaveLength(3);
     } finally {
-      vi.restoreAllMocks();
+      probe.mockRestore();
     }
     await service.collectArtifacts({ admitOrphanRemoval: () => true });
     expect(await templateIds()).toEqual([generations[2]!.id]);
@@ -885,6 +891,7 @@ describe("ManagedWorktreeService garbage collection", () => {
   });
 
   it("drains retired siblings after restart despite activity and a new checkout claim", async () => {
+    useFreshStateDir();
     const live = await materializeRegisteredFixture("active");
     const removed = await materializeRegisteredFixture("removed");
     await fs.writeFile(path.join(removed.path, "unsaved.txt"), "recover me");
@@ -1086,6 +1093,7 @@ describe("ManagedWorktreeService garbage collection", () => {
   });
 
   it("keeps the recovery link across interrupted expiry under a symlinked default root", async () => {
+    useFreshStateDir();
     const physical = path.join(root, "physical-worktrees");
     await fs.mkdir(physical);
     await fs.mkdir(stateDir, { recursive: true });
@@ -1279,6 +1287,7 @@ describe("ManagedWorktreeService garbage collection", () => {
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     "removes read-only orphan dependencies without changing symlink targets or hardlinked files",
     async () => {
+      useFreshStateDir();
       const orphan = path.join(stateDir, "worktrees", "fingerprint", ".openclaw-removing-fixture");
       const dependency = path.join(orphan, "node_modules", ".pnpm", "package", "nested");
       const outside = path.join(root, "outside");
@@ -1397,6 +1406,7 @@ describe("ManagedWorktreeService garbage collection", () => {
     layouts.push("unavailable");
   }
   it.each(layouts)("resumes retired checkouts with %s root", async (layout) => {
+    useFreshStateDir();
     const ancestor = path.join(root, "custom");
     let worktreeRoot: string | undefined;
     if (layout !== "symlink") {
@@ -2030,6 +2040,7 @@ describe("ManagedWorktreeService garbage collection", () => {
   });
 
   it("garbage collects a large Git index and restores local edits and deletions", async () => {
+    useFreshStateDir();
     const created = await materializeRunOwnedFixture("large-index", "workboard");
     const blob = await git(created.path, "rev-parse", "HEAD:README.md");
     const entries = Array.from(
@@ -2046,7 +2057,12 @@ describe("ManagedWorktreeService garbage collection", () => {
 
     const collected = await runNodeScript(
       (workerArgv) => workerArgv(resolveRuntimeWorkerUrl(managedWorktreeGcEntrypoint)),
-      env,
+      {
+        ...env,
+        NODE_OPTIONS: [env.NODE_OPTIONS, `--import=${CALM_IO_PRELOAD_URL.href}`]
+          .filter(Boolean)
+          .join(" "),
+      },
       60_000,
       { requireProcessTreeExit: true },
     );
@@ -2305,6 +2321,7 @@ describe("ManagedWorktreeService garbage collection", () => {
   it.each(["empty", "files", "symlink"] as const)(
     "finishes empty retired checkouts and remembers %s retention holds across restart",
     async (leftover) => {
+      useFreshStateDir();
       const created = await materializeRegisteredFixture("retention-leftover");
       const removed = await removeForExpiry(service, created);
       await git(repo, "update-ref", `refs/heads/${created.branch}`, "HEAD");

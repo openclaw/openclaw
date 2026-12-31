@@ -9,9 +9,15 @@ import {
 import { respondError } from "./response.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
+export type ChatSendStorage = {
+  release(): void;
+  retain(): void;
+  trackTitle: (work: Promise<unknown>) => void;
+};
+
 export async function runChatSendWithStorage(
   handlerOptions: GatewayRequestHandlerOptions,
-  run: (storage?: { release(): void; retain(): void }) => Promise<void>,
+  run: (storage?: ChatSendStorage) => Promise<void>,
 ): Promise<void> {
   const rawKey = handlerOptions.params.sessionKey;
   if (typeof rawKey !== "string" || !isIncognitoSessionKey(rawKey)) {
@@ -29,6 +35,7 @@ export async function runChatSendWithStorage(
   }
   let active = true;
   let retained = false;
+  let title: Promise<unknown> | undefined;
   const assertCurrent = () => {
     if (!active) {
       throw new Error("Chat session storage admission ended");
@@ -52,7 +59,7 @@ export async function runChatSendWithStorage(
     );
     return;
   }
-  const release = () => {
+  const close = () => {
     if (!active) {
       return;
     }
@@ -63,12 +70,22 @@ export async function runChatSendWithStorage(
       );
     });
   };
+  const release = () => {
+    if (title) {
+      void title.then(close, close);
+    } else {
+      close();
+    }
+  };
   try {
     await runWithSessionActorStorage(binding, () =>
       run({
         release,
         retain() {
           retained = true;
+        },
+        trackTitle(work) {
+          title = work;
         },
       }),
     );

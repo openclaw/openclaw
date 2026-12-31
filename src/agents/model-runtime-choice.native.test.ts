@@ -289,6 +289,81 @@ it("validates a saved OpenClaw runtime against a model whose config declares ano
   });
 });
 
+it.each([
+  { source: undefined, expectedStatus: "ready" as const },
+  { source: "user" as const, expectedStatus: "rejected" as const },
+])(
+  "handles same-provider model switch with inferred vs user-pinned runtime (source=$source)",
+  async ({ source, expectedStatus }) => {
+    const cfg = {
+      agents: {
+        defaults: {
+          models: {
+            "openai/gpt-5.4": { agentRuntime: { id: "codex" } },
+            "openai/gpt-4o": { agentRuntime: { id: "openclaw" } },
+          },
+        },
+      },
+    } as OpenClawConfig;
+    const modelA: ModelCatalogEntry = {
+      provider: "openai",
+      id: "gpt-5.4",
+      name: "GPT-5.4",
+      nativeRuntime: "codex",
+    };
+    const modelB: ModelCatalogEntry = {
+      provider: "openai",
+      id: "gpt-4o",
+      name: "GPT-4o",
+    };
+    const owner = createModelRuntimeChoiceOwnerFixture(cfg, () => true, {
+      pluginRegistry: harnessRegistry("codex", {
+        authBootstrap: "harness",
+        supports: ({ modelId }) =>
+          modelId === "gpt-4o"
+            ? { supported: false, reason: "GPT-4o is OpenClaw-only." }
+            : { supported: true },
+        readModelCatalogReadiness: () => ({ accountType: "oauth", authMode: "oauth" }),
+      }),
+      modelCatalog: { entries: [modelA, modelB], routeVariants: [modelA, modelB] },
+    });
+    bindPreparedModelRuntimeAuth(owner, {
+      store: {
+        version: 1,
+        profiles: {
+          "openai:default": { type: "api_key", provider: "openai", key: "synthetic-key" },
+        },
+      },
+    });
+    published.owner = owner;
+    const selection = await prepareModelSelectionRuntime({
+      ...request,
+      cfg,
+      provider: "openai",
+      previousProvider: "openai",
+      model: "gpt-4o",
+      previousModel: "gpt-5.4",
+      catalog: [modelA, modelB],
+      sessionEntry: {
+        providerOverride: "openai",
+        agentRuntimeOverride: "codex",
+        ...(source ? { agentRuntimeOverrideSource: source } : {}),
+      },
+      hydrateThinkingCatalog: false,
+      thinkingPolicyRequired: false,
+    });
+    if (expectedStatus === "ready") {
+      expect(selection).toMatchObject({ status: "ready", runtime: { kind: "clear" } });
+    } else {
+      expect(selection).toMatchObject({
+        status: "rejected",
+        reason: "invalid-runtime",
+        message: expect.stringContaining('Runtime "codex" is not available for openai/gpt-4o'),
+      });
+    }
+  },
+);
+
 it("reports missing sign-in instead of a catalog refresh", async () => {
   const owner = createModelRuntimeChoiceOwnerFixture(custom);
   bindPreparedModelRuntimeAuth(owner, { store: { version: 1, profiles: {} } });

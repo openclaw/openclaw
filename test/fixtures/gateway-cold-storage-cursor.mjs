@@ -38,6 +38,7 @@ if (fixture) {
     }
     if (
       process.env.GATEWAY_COLD_STORAGE_FIXTURE_SELECTION === "1" &&
+      process.argv[2] === "--openclaw-sqlite-cold-preparation" &&
       /^select "window"\."session_id", "window"\."session_key" from "session_windows" as "window" /i.test(
         sql,
       ) &&
