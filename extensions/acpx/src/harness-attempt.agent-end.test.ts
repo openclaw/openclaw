@@ -4047,7 +4047,7 @@ describe("runAcpHarnessAttempt Antigravity individual quota", () => {
           kind: "failed",
           source: "prompt",
           error: {
-            message: "429 Antigravity individual quota reached. Resets in 2h5m40s.",
+            message: "429 Antigravity individual subscription quota reached. Resets in 2h5m40s.",
             status: 429,
             code: "RESOURCE_EXHAUSTED",
             headers: { "retry-after": "7540" },
@@ -4104,7 +4104,7 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     {
       scenario: "quota",
       error: {
-        message: "429 Antigravity individual quota reached. Resets in 53m20s.",
+        message: "429 Antigravity individual subscription quota reached. Resets in 53m20s.",
         status: 429,
         code: "RESOURCE_EXHAUSTED",
         headers: { "retry-after": "3200" },
@@ -4123,7 +4123,8 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
       if (scenario === "failed") {
         expect(shown).toContain("Partial answer.");
       } else {
-        expect(result.lastAssistant?.retryAfterMs).toBe(3_200_000);
+        expect(result.currentAttemptCompletedAssistant).toBe(result.lastAssistant);
+        expect(result.currentAttemptCompletedAssistant?.retryAfterMs).toBe(3_200_000);
         expect(shown).toEqual([]);
       }
       expect(shown.every((text) => !text.includes("⚠") && !text.includes("Output retries"))).toBe(

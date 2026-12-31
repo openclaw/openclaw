@@ -2081,7 +2081,7 @@ export async function runAcpHarnessAttempt(params: {
           retryAfterMs: retryAfterSeconds * 1000,
           error: Object.assign(
             new Error(
-              `429 Antigravity individual quota reached.${countdown ? ` Resets in ${countdown}.` : ""}`,
+              `429 Antigravity individual subscription quota reached.${countdown ? ` Resets in ${countdown}.` : ""}`,
             ),
             {
               status: 429,
@@ -2450,6 +2450,7 @@ export async function runAcpHarnessAttempt(params: {
     assistantTexts: text ? [text] : [],
     lastAssistant: assistant,
     currentAttemptAssistant: assistant,
+    ...(assistant?.stopReason === "error" ? { currentAttemptCompletedAssistant: assistant } : {}),
     ...(attemptUsage ? { attemptUsage } : {}),
     ...(assistantIdempotencyKey
       ? {
