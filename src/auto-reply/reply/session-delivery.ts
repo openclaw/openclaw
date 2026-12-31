@@ -4,7 +4,7 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import type { SessionEntry } from "../../config/sessions.js";
-import type { SessionOrigin } from "../../config/sessions/types.js";
+import type { SessionDeliveryState } from "../../config/sessions/types.js";
 import { buildAgentMainSessionKey, classifySessionKeyShape } from "../../routing/session-key.js";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
@@ -115,8 +115,6 @@ export function resolveSessionDeliveryRoute(params: {
     establishedExternalChannel &&
     (params.isInterSession || !isExternalRoutingChannel(originatingChannel)),
   );
-  // An internal or inter-session turn's `to` addresses its own route (for WebChat, the session
-  // key), so it must never be paired with the preserved external channel.
   const turnOwnsTarget =
     !preserveExternalRoute ||
     !(params.isInterSession || originatingChannel === INTERNAL_MESSAGE_CHANNEL);
@@ -129,14 +127,9 @@ export function resolveSessionDeliveryRoute(params: {
     (preserveExternalRoute && params.persistedLastTo) ||
     (turnOwnsTarget ? params.originatingToRaw || params.toRaw : undefined) ||
     params.persistedLastTo;
-  return { channel, to: isSessionKeyExternalTarget(channel, to) ? undefined : to };
+  return { channel, to };
 }
 
-/**
- * A session key is never an external chat target. Routes stored before this guard can hold one
- * next to an external channel, in the context and in the origin, so both drop it and the
- * session's next turn writes the route back without it.
- */
 function isSessionKeyExternalTarget(channel?: string, to?: string): boolean {
   return (
     isExternalRoutingChannel(normalizeMessageChannel(channel)) &&
@@ -144,12 +137,22 @@ function isSessionKeyExternalTarget(channel?: string, to?: string): boolean {
   );
 }
 
-export function dropSessionKeyOriginTarget(origin?: SessionOrigin): SessionOrigin | undefined {
-  if (!origin || !isSessionKeyExternalTarget(origin.provider, origin.to)) {
-    return origin;
+export function dropSessionKeyDeliveryTarget(
+  delivery?: SessionDeliveryState,
+): SessionDeliveryState | undefined {
+  if (delivery?.kind !== "external") {
+    return delivery;
   }
-  const { to: _to, ...rest } = origin;
-  return rest;
+  const { context, origin } = delivery;
+  const badContext = isSessionKeyExternalTarget(context.channel, context.to);
+  const badOrigin = isSessionKeyExternalTarget(origin.provider, origin.to);
+  return badContext || badOrigin
+    ? normalizeSessionDeliveryState({
+        route: badContext ? undefined : delivery.route,
+        context: badContext ? { ...context, to: undefined, threadId: undefined } : context,
+        origin: badOrigin ? { ...origin, to: undefined, threadId: undefined } : origin,
+      })
+    : delivery;
 }
 
 export function resolveSessionInputDeliveryKey(ctx: MsgContext): string | undefined {

@@ -105,7 +105,7 @@ import {
   resolveBoundAcpSessionForCommandReset,
 } from "./session-conversation-binding.js";
 import {
-  dropSessionKeyOriginTarget,
+  dropSessionKeyDeliveryTarget,
   maybeRetireLegacyMainDeliveryRoute,
   resolveSessionDeliveryRoute,
 } from "./session-delivery.js";
@@ -580,7 +580,7 @@ async function initSessionStateAttemptLocked(
   const keepDeliveryRoute = isSystemEvent || pinnedMainDmRoute;
   const deliverySource = pinnedMainDmRoute ? (baseEntry ?? entry) : baseEntry;
   let deliveryContext = deliveryContextFromSession(deliverySource);
-  let baseDeliveryOrigin = sessionDeliveryOrigin(deliverySource);
+  const baseDeliveryOrigin = sessionDeliveryOrigin(deliverySource);
   if (!keepDeliveryRoute) {
     const { channel, to } = resolveSessionDeliveryRoute({
       originatingChannelRaw,
@@ -591,7 +591,6 @@ async function initSessionStateAttemptLocked(
       sessionKey,
       isInterSession,
     });
-    baseDeliveryOrigin = dropSessionKeyOriginTarget(baseDeliveryOrigin);
     const preservePersistedThread = isThread || isInternalMessageChannel(originatingChannelRaw);
     deliveryContext = {
       channel,
@@ -669,6 +668,9 @@ async function initSessionStateAttemptLocked(
   });
   if (metaPatch) {
     sessionEntry = { ...sessionEntry, ...metaPatch };
+  }
+  if (!keepDeliveryRoute) {
+    sessionEntry.delivery = dropSessionKeyDeliveryTarget(sessionEntry.delivery);
   }
   sessionEntry.chatType ||= "direct";
   const threadLabel = normalizeOptionalString(ctx.ThreadLabel);

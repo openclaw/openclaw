@@ -1,5 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { resolveCompletionDeliveryOrigins } from "./subagent-announce-origin.js";
+import { normalizeSessionDeliveryState } from "../../../utils/delivery-context.shared.js";
+import {
+  resolveAnnounceOrigin,
+  resolveCompletionDeliveryOrigins,
+} from "./subagent-announce-origin.js";
+
+it("uses the session's stored chat when the requester origin holds a session key (#203484)", () => {
+  const chat = { channel: "telegram", to: "telegram:12345" };
+  const entry = { delivery: normalizeSessionDeliveryState({ context: chat }) };
+  expect(resolveAnnounceOrigin(entry, { channel: "telegram", to: "agent:main:build" })).toEqual(
+    chat,
+  );
+});
 
 describe("resolveCompletionDeliveryOrigins", () => {
   it("drops a session key stored as the external target", () => {
@@ -24,15 +36,5 @@ describe("resolveCompletionDeliveryOrigins", () => {
     });
     expect(origins.directOrigin).toEqual(origin);
     expect(origins.requesterSessionOrigin).toEqual(origin);
-  });
-
-  it("keeps a real chat target", () => {
-    const origin = { channel: "telegram", to: "telegram:12345" };
-    const origins = resolveCompletionDeliveryOrigins({
-      expectsCompletionMessage: true,
-      directOrigin: origin,
-      requesterSessionOrigin: origin,
-    });
-    expect(origins.effectiveDirectOrigin).toEqual(origin);
   });
 });

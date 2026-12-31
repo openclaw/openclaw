@@ -66,8 +66,6 @@ describe("internal turns on a channel-only external route (#203484)", () => {
   it.each([false, true])(
     "keeps the session key out of the Telegram target (inter-session: %s)",
     (isInterSession) => {
-      // A route stored with a channel but no target must not adopt the WebChat turn's
-      // session-key address; that pair makes every later completion fail at Telegram.
       expect(
         resolveSessionDeliveryRoute({
           originatingChannelRaw: "webchat",
