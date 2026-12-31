@@ -339,6 +339,7 @@ export function materializeSessionRow(
   },
 ) {
   const { cfg, key, entry } = input;
+  const { thinkingLevel, effectiveThinkingLevel } = input.thinkingProjection;
   const observerDigest =
     entry?.observerDigest &&
     (entry.startedAt === undefined || entry.observerDigest.updatedAt > entry.startedAt)
@@ -464,7 +465,10 @@ export function materializeSessionRow(
     ...definedSessionRowField("lifecycleRevision", entry?.lifecycleRevision),
     ...definedSessionRowField("systemSent", entry?.systemSent),
     ...definedSessionRowField("abortedLastRun", entry?.abortedLastRun),
-    ...definedSessionRowField("thinkingLevel", input.thinkingProjection.thinkingLevel),
+    ...definedSessionRowField("thinkingLevel", thinkingLevel),
+    ...(thinkingLevel && effectiveThinkingLevel !== thinkingLevel
+      ? { effectiveThinkingLevel }
+      : {}),
     ...definedSessionRowField("contextWindow", input.contextWindowProfile.contextWindow),
     ...definedSessionRowField("contextWindows", input.contextWindowProfile.contextWindows),
     ...definedSessionRowField(

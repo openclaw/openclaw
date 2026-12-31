@@ -9,6 +9,7 @@ import type {
   SidebarSessionMutationScope,
   SidebarSessionPatch,
 } from "./app-sidebar-session-types.ts";
+import { notifyArchiveOutcome } from "./session-automation-outcome.ts";
 import { requireSessionMutationAccess } from "./session-organizer-batch-mutations.ts";
 import type { SessionActionHost, SessionActionRow } from "./session-organizer-batch-mutations.ts";
 import { withSessionWorkspaceRecovery } from "./session-workspace-recovery.runtime.ts";
@@ -80,7 +81,8 @@ export async function patchSession(
         ...(queuedArchive || refresh.onConfirmed
           ? {
               onConfirmed: (result) => {
-                if (queuedArchive) {
+                if (queuedArchive && host.sessionData.isSessionMutationScopeCurrent(scope)) {
+                  notifyArchiveOutcome(result.automationPause, session.hasAutomation);
                   host.pruneSidebarSessionEntry(session.key);
                 }
                 refresh.onConfirmed?.(result);
@@ -110,6 +112,9 @@ export async function patchSession(
     }
     if ("queued" in patched) {
       return "completed";
+    }
+    if (!queuedArchive && patch.archived) {
+      notifyArchiveOutcome(patched.automationPause, session.hasAutomation);
     }
     if (patch.pinned === false || patch.archived === true) {
       host.pruneSidebarSessionEntry(session.key);
