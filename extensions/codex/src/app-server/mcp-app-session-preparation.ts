@@ -16,6 +16,7 @@ import { readCodexPluginConfig } from "./config-parsing.js";
 import { readCodexRequirementsToml } from "./config-requirements.js";
 import { jsonObjectSchema } from "./json-schema.js";
 import { isCodexAppServerProxyLaunch } from "./launch-args.js";
+import { prepareNativeCodexMcpOAuthProjection } from "./mcp-oauth-projection.js";
 import { readCodexNotificationThreadId } from "./notification-correlation.js";
 import {
   buildCodexPluginAppCacheKey,
@@ -174,8 +175,10 @@ export async function prepareCodexMcpAppSession(params: {
         assertCurrent,
         timeoutMs: appServer.requestTimeoutMs,
       });
+      let mcpOAuthProjection: Awaited<ReturnType<typeof prepareNativeCodexMcpOAuthProjection>>;
       try {
         assertCurrent();
+        mcpOAuthProjection = await prepareNativeCodexMcpOAuthProjection(client, input.sessionId);
         ensureCodexAppServerClientRuntime(client, {
           agentDir: input.agentDir,
           authProfileId,
@@ -207,7 +210,7 @@ export async function prepareCodexMcpAppSession(params: {
           allowLiteralOAuthProjection: appServer.connectionClass !== "remote",
           localCodex:
             appServer.connectionClass === "local-loopback"
-              ? { signal: client.disconnectSignal, sessionId: input.sessionId }
+              ? mcpOAuthProjection?.connection
               : undefined,
           signal: input.abortSignal,
           onServerUnavailable: (serverName: string, error: unknown) =>
@@ -262,6 +265,7 @@ export async function prepareCodexMcpAppSession(params: {
           webSearchAllowed: false,
           persistentWebSearchAllowed: false,
           userMcpServersEnabled: false,
+          mcpOAuthProjection,
           nativeModelAdmission,
           pluginThreadConfig,
           appServerRuntimeFingerprint: buildCodexAppServerRuntimeFingerprint({
@@ -312,6 +316,7 @@ export async function prepareCodexMcpAppSession(params: {
           }
         }
       } finally {
+        mcpOAuthProjection?.dispose();
         releaseLeasedSharedCodexAppServerClient(client);
       }
     };

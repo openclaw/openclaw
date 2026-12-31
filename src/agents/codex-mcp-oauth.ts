@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import http from "node:http";
 import { pipeline } from "node:stream/promises";
@@ -10,6 +10,7 @@ import { registerSecretValueForRedaction } from "../logging/secret-redaction-reg
 import { safeEqualSecret } from "../security/secret-equal.js";
 import { decodeHeaderEnvPlaceholder } from "./bundle-mcp-adapter.js";
 import type { LocalCodexMcpConnection } from "./codex-mcp-config.types.js";
+import { createCodexMcpOAuthConnector } from "./codex-mcp-oauth-connector.js";
 import {
   buildMcpOAuthAuthorizationFetch,
   buildMcpOAuthHttpFetch,
@@ -21,6 +22,12 @@ import { resolveMcpOAuthAccessToken } from "./mcp-oauth.js";
 import type { ResolvedHttpMcpTransportConfig } from "./mcp-transport-config.js";
 
 type Binding = {
+  upstreamUrl?: string;
+  path: string;
+  url: string;
+  threadId?: string;
+  preparing: Set<Projection>;
+  dispose: () => void;
   sessionId: string;
   identity: McpOAuthIdentity;
   config: ResolvedHttpMcpTransportConfig;
@@ -29,7 +36,198 @@ type Binding = {
   token: string;
 };
 
-const clients = new WeakMap<AbortSignal, ReturnType<typeof listen>>();
+type Client = {
+  routes: Map<string, Binding>;
+  started?: ReturnType<typeof listen>;
+  environment?: Promise<string>;
+};
+type Projection = {
+  client: Client;
+  threadId?: string;
+  bindings: Set<Binding>;
+  created: Set<Binding>;
+  selected?: Set<Binding>;
+  resuming: boolean;
+  closed: boolean;
+};
+const clients = new WeakMap<AbortSignal, Client>();
+const projections = new WeakMap<object, Projection>();
+
+function clientFor(signal: AbortSignal) {
+  signal.throwIfAborted();
+  let client = clients.get(signal);
+  if (!client) {
+    client = { routes: new Map() };
+    clients.set(signal, client);
+  }
+  return client;
+}
+
+function selectProjectionBindings(scope: Projection, config: unknown) {
+  const servers = isRecord(config) && isRecord(config.mcp_servers) ? config.mcp_servers : {};
+  return new Set(
+    [...scope.bindings].filter((binding) => {
+      const server = servers[binding.identity.serverName];
+      return (
+        isRecord(server) &&
+        typeof server.url === "string" &&
+        server.url === binding.url &&
+        server.enabled !== false &&
+        isRecord(server.http_headers) &&
+        server.http_headers.Authorization === "Bearer " + binding.token
+      );
+    }),
+  );
+}
+
+export function prepareCodexMcpOAuthProjection(
+  params: LocalCodexMcpConnection & { threadId?: string },
+) {
+  const scope: Projection = {
+    client: clientFor(params.signal),
+    threadId: params.threadId,
+    bindings: new Set(),
+    created: new Set(),
+    resuming: false,
+    closed: false,
+  };
+  const key = {};
+  let environmentId: string | undefined;
+  const connection: LocalCodexMcpConnection = {
+    signal: params.signal,
+    sessionId: params.sessionId,
+    projection: key,
+  };
+  projections.set(key, scope);
+  const finish = () => {
+    scope.closed = true;
+    for (const binding of scope.bindings) {
+      binding.preparing.delete(scope);
+      if (!binding.threadId && !binding.preparing.size) {
+        binding.dispose();
+      }
+    }
+  };
+  return {
+    connection,
+    get hasRoutes() {
+      return scope.bindings.size > 0;
+    },
+    async register(
+      register: (params: {
+        environmentId: string;
+        execServerUrl: string;
+        authBearerToken: string;
+      }) => Promise<void>,
+    ) {
+      const owner = scope.client;
+      if (!scope.bindings.size || !owner.started) {
+        return;
+      }
+      const { server, origin, routes } = await owner.started;
+      if (!owner.environment) {
+        const connector = createCodexMcpOAuthConnector({
+          server,
+          origin,
+          signal: params.signal,
+          authorize(url, headers) {
+            const route = routes.get(new URL(url).pathname);
+            return route &&
+              route.url === url &&
+              safeEqualSecret(headers.get("authorization"), "Bearer " + route.token)
+              ? { requestTimeoutMs: route.config.requestTimeoutMs }
+              : false;
+          },
+        });
+        const id = "openclaw-mcp-" + randomUUID();
+        owner.environment = Promise.resolve()
+          .then(() => register({ ...connector.registration, environmentId: id }))
+          .then(() => id)
+          .catch((error: unknown) => {
+            connector.dispose();
+            delete owner.environment;
+            throw error;
+          });
+      }
+      environmentId = await owner.environment;
+      params.signal.throwIfAborted();
+    },
+    select(config: unknown) {
+      scope.selected = selectProjectionBindings(scope, config);
+      if (environmentId && isRecord(config) && isRecord(config.mcp_servers)) {
+        for (const binding of scope.selected) {
+          const target = config.mcp_servers[binding.identity.serverName];
+          if (isRecord(target)) {
+            target.environment_id = environmentId;
+          }
+        }
+      }
+    },
+    identity(config: unknown) {
+      if (!isRecord(config) || !isRecord(config.mcp_servers)) {
+        return config;
+      }
+      const selected = selectProjectionBindings(scope, config);
+      if (!selected.size) {
+        return config;
+      }
+      const servers = { ...config.mcp_servers };
+      for (const binding of selected) {
+        const server = servers[binding.identity.serverName];
+        if (isRecord(server)) {
+          servers[binding.identity.serverName] = {
+            ...server,
+            url: "openclaw-mcp-oauth:" + binding.fingerprint,
+            http_headers: { Authorization: "managed-grant" },
+            environment_id: "openclaw-mcp-oauth",
+          };
+        }
+      }
+      return { ...config, mcp_servers: servers };
+    },
+    preserveForResume(threadId: string) {
+      scope.resuming = scope.threadId === threadId;
+    },
+    commit(threadId: string) {
+      if (scope.closed) {
+        throw new Error("MCP OAuth preparation has ended");
+      }
+      const selected = scope.selected ?? scope.bindings;
+      for (const binding of selected) {
+        binding.grant.assertCurrent();
+      }
+      for (const binding of scope.client.routes.values()) {
+        if (binding.threadId === threadId && !selected.has(binding)) {
+          binding.dispose();
+        }
+      }
+      for (const binding of selected) {
+        binding.threadId = threadId;
+      }
+      finish();
+    },
+    threadClosed(threadId: string) {
+      for (const binding of scope.client.routes.values()) {
+        if (binding.threadId !== threadId) {
+          continue;
+        }
+        delete binding.threadId;
+        if (![...binding.preparing].some((preparing) => preparing.resuming)) {
+          binding.dispose();
+        }
+      }
+    },
+    dispose() {
+      if (scope.closed) {
+        return;
+      }
+      for (const binding of scope.created) {
+        binding.dispose();
+      }
+      finish();
+    },
+  };
+}
 
 async function forward(
   req: http.IncomingMessage,
@@ -42,6 +240,7 @@ async function forward(
   res.once("close", () => closed.abort());
   const signal = AbortSignal.any([closed.signal, client, grant.retirementSignal]);
   let body: string | undefined;
+  let initializing = false;
   if (req.method === "POST") {
     if (req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
       res.writeHead(415).end();
@@ -52,10 +251,12 @@ async function forward(
       destroyOnLimit: false,
       timeoutMs: config.requestTimeoutMs,
     });
-    if (!JSONRPCMessageSchema.safeParse(JSON.parse(body)).success) {
+    const parsed = JSONRPCMessageSchema.safeParse(JSON.parse(body));
+    if (!parsed.success) {
       res.writeHead(400).end();
       return;
     }
+    initializing = "method" in parsed.data && parsed.data.method === "initialize";
   } else if (req.method !== "GET" && req.method !== "DELETE") {
     res.writeHead(405).end();
     return;
@@ -81,7 +282,6 @@ async function forward(
       headers.set(name, resolved);
     }
   }
-  grant.assertCurrent();
   const token = await resolveMcpOAuthAccessToken({
     identity,
     config: config.oauth,
@@ -96,11 +296,22 @@ async function forward(
     clientCert: config.clientCert,
     clientKey: config.clientKey,
     requestTimeoutMs: config.requestTimeoutMs,
-    maxRedirects: 0,
+    maxRedirects: initializing ? 10 : 0,
+    onFinalUrl: initializing
+      ? (url) => {
+          binding.upstreamUrl = url;
+        }
+      : undefined,
     preserveHostHeader: true,
     beforeRequest: grant.assertCurrent,
   });
-  const response = await send(config.url, { method: req.method, body, headers, signal });
+  const response = await send(initializing ? config.url : (binding.upstreamUrl ?? config.url), {
+    method: req.method,
+    body,
+    headers,
+    signal,
+    mode: "same-origin",
+  });
   for (const name of ["content-type", "mcp-session-id", "mcp-protocol-version", "retry-after"]) {
     const value = response.headers.get(name);
     if (value) {
@@ -122,10 +333,8 @@ async function* authorizedBody(body: ReadableStream<Uint8Array>, grant: Binding[
   }
 }
 
-async function listen(signal: AbortSignal) {
+async function listen(signal: AbortSignal, routes: Map<string, Binding>) {
   signal.throwIfAborted();
-  const routes = new Map<string, Binding>();
-  const key = randomBytes(32);
   const server = http.createServer((req, res) => {
     const route = routes.get(req.url ?? "");
     if (
@@ -140,6 +349,13 @@ async function listen(signal: AbortSignal) {
     void forward(req, res, route, signal).catch((error: unknown) => {
       if (res.headersSent) {
         res.destroy();
+      } else if (
+        route.grant.retirementSignal.aborted ||
+        (isRecord(error) && error.code === "MCP_AUTHORIZATION_RETIRED")
+      ) {
+        res
+          .writeHead(401, { "content-type": "text/plain; charset=utf-8" })
+          .end("This MCP sign-in has ended. Reconnect the server in MCP settings.");
       } else {
         res.writeHead(isRequestBodyLimitError(error) ? error.statusCode : 502).end();
       }
@@ -162,13 +378,13 @@ async function listen(signal: AbortSignal) {
       server.close();
       server.closeAllConnections();
       for (const binding of routes.values()) {
-        binding.grant.dispose();
+        binding.dispose();
       }
       routes.clear();
     },
     { once: true },
   );
-  return { routes, key, origin: "http://127.0.0.1:" + address.port };
+  return { server, routes, origin: "http://127.0.0.1:" + address.port };
 }
 
 export async function bindCodexMcpOAuth(
@@ -178,6 +394,10 @@ export async function bindCodexMcpOAuth(
   signal?: AbortSignal,
 ) {
   const client = connection.signal;
+  const scope = connection.projection ? projections.get(connection.projection) : undefined;
+  if (scope?.closed) {
+    throw new Error("MCP OAuth preparation has ended");
+  }
   const grant = await captureMcpOAuthAuthorization({
     identity,
     assertCurrent: () => client.throwIfAborted(),
@@ -191,38 +411,57 @@ export async function bindCodexMcpOAuth(
       fetchFn: buildMcpOAuthAuthorizationFetch(config),
       signal,
     });
-    let pending = clients.get(client);
-    if (!pending) {
-      pending = listen(client);
-      clients.set(client, pending);
-      void pending.catch(() => clients.delete(client));
-    }
-    const { routes, key, origin } = await pending;
+    const owner = clientFor(client);
+    const { routes, origin } = await (owner.started ??= listen(client, owner.routes));
     signal?.throwIfAborted();
+    if (scope?.closed) {
+      throw new Error("MCP OAuth preparation has ended");
+    }
     grant.assertCurrent();
-    const path =
-      "/mcp/" +
-      createHmac("sha256", key)
-        .update(JSON.stringify([connection.sessionId, identity.serverName]))
-        .digest("hex");
     const fingerprint = createHash("sha256")
       .update(JSON.stringify([config, grant.authorizationId]))
       .digest("hex");
-    const previous = routes.get(path);
-    if (previous?.fingerprint === fingerprint && !previous.grant.retirementSignal.aborted) {
-      return { url: origin + path, token: previous.token };
+    const previous = [...routes.values()].find(
+      (binding) =>
+        binding.sessionId === connection.sessionId &&
+        binding.identity.serverName === identity.serverName &&
+        binding.fingerprint === fingerprint &&
+        !binding.grant.retirementSignal.aborted &&
+        (scope
+          ? binding.preparing.has(scope) ||
+            (scope.threadId !== undefined && binding.threadId === scope.threadId)
+          : binding.threadId === undefined),
+    );
+    if (previous) {
+      if (scope) {
+        scope.bindings.add(previous);
+        previous.preparing.add(scope);
+      }
+      return { url: origin + previous.path, token: previous.token };
     }
+    const path = "/mcp/" + randomUUID();
     const token = randomBytes(32).toString("base64url");
     registerSecretValueForRedaction(token);
-    previous?.grant.dispose();
-    routes.set(path, {
+    const binding: Binding = {
+      path,
+      url: origin + path,
+      preparing: new Set(scope ? [scope] : []),
+      dispose() {
+        routes.delete(path);
+        grant.dispose();
+      },
       sessionId: connection.sessionId,
       identity,
       config,
       grant,
       token,
       fingerprint,
-    });
+    };
+    routes.set(path, binding);
+    if (scope) {
+      scope.bindings.add(binding);
+      scope.created.add(binding);
+    }
     retained = true;
     return { url: origin + path, token };
   } finally {
@@ -236,14 +475,19 @@ export async function reconcileCodexMcpOAuthProjection(
   connection: LocalCodexMcpConnection,
   config: unknown,
 ) {
-  const pending = clients.get(connection.signal);
+  const scope = connection.projection ? projections.get(connection.projection) : undefined;
+  if (scope) {
+    scope.selected = selectProjectionBindings(scope, config);
+    return;
+  }
+  const pending = clients.get(connection.signal)?.started;
   if (!pending) {
     return;
   }
   const { routes, origin } = await pending;
   const servers = isRecord(config) && isRecord(config.mcp_servers) ? config.mcp_servers : {};
   for (const [path, binding] of routes) {
-    if (binding.sessionId !== connection.sessionId) {
+    if (binding.sessionId !== connection.sessionId || binding.threadId !== undefined) {
       continue;
     }
     const server = servers[binding.identity.serverName];
@@ -255,7 +499,6 @@ export async function reconcileCodexMcpOAuthProjection(
     ) {
       continue;
     }
-    routes.delete(path);
-    binding.grant.dispose();
+    binding.dispose();
   }
 }

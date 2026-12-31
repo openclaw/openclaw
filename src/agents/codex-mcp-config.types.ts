@@ -5,7 +5,11 @@ import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 
 export type CodexMcpServersConfig = Record<string, Record<string, unknown>>;
 
-export type LocalCodexMcpConnection = { signal: AbortSignal; sessionId: string };
+export type LocalCodexMcpConnection = {
+  signal: AbortSignal;
+  sessionId: string;
+  projection?: object;
+};
 
 export type CodexBundleMcpThreadConfig = {
   configPatch?: {

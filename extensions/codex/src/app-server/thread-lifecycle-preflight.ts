@@ -6,10 +6,7 @@ import {
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { resolveAgentDir } from "openclaw/plugin-sdk/agent-runtime";
 import { resolveSessionAgentIdsStrict } from "openclaw/plugin-sdk/agent-scope-runtime";
-import {
-  buildCodexUserMcpServersThreadConfigPatchForRun,
-  reconcileCodexMcpOAuthProjection,
-} from "openclaw/plugin-sdk/codex-mcp-projection";
+import { buildCodexUserMcpServersThreadConfigPatchForRun } from "openclaw/plugin-sdk/codex-mcp-projection";
 import { resolveModelServiceTierContextTokens } from "openclaw/plugin-sdk/provider-model-metadata";
 import {
   collectCodexSafeDenyRequiredDisabledFeatures,
@@ -401,6 +398,7 @@ export async function publishCodexThreadInferenceBinding(
         params.inferenceProviderRoutes,
       );
     }
+    params.mcpOAuthProjection?.commit(binding.threadId);
     return {
       ...binding,
       preparedServiceTier: params.appServer.serviceTier,
@@ -454,6 +452,7 @@ export function buildCodexThreadBindingPolicy(
     dynamicToolsContainDeferred: preflight.dynamicToolsContainDeferred,
     nativeSkillIsolationFingerprint: preflight.nativeSkillIsolationFingerprint,
     userMcpServersFingerprint: preflight.userMcpServersFingerprint,
+    mcpOAuthIdentityVersion: params.mcpOAuthProjection?.hasRoutes ? 1 : undefined,
     configuredMcpOwnershipVersion: params.configuredMcpOwnershipVersion,
     networkProxyProfileName: params.appServer.networkProxy?.profileName,
     networkProxyConfigFingerprint: preflight.networkProxyConfigFingerprint,
@@ -484,7 +483,7 @@ export function buildCodexThreadRequestConfig(
   pluginConfigPatch: JsonObject | undefined,
   finalConfigPatch: JsonObject | undefined,
 ): JsonObject | undefined {
-  return applyCodexNativeSkillIsolation(
+  const config = applyCodexNativeSkillIsolation(
     mergeCodexThreadConfigs(
       params.config,
       context.userMcpServersConfigPatch,
@@ -493,6 +492,8 @@ export function buildCodexThreadRequestConfig(
     ),
     context.nativeSkillIsolation,
   );
+  params.mcpOAuthProjection?.select(config);
+  return config;
 }
 
 export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrResumeThreadParams) {
@@ -562,7 +563,7 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
           allowLiteralOAuthProjection: params.appServer.connectionClass !== "remote",
           localCodex:
             params.appServer.connectionClass === "local-loopback"
-              ? { signal: params.client.disconnectSignal, sessionId: params.params.sessionId }
+              ? params.mcpOAuthProjection?.connection
               : undefined,
           warn: (message) => embeddedAgentLog.warn(message),
           onServerUnavailable: (serverName, error) =>
@@ -571,6 +572,14 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
               error: formatErrorMessage(error),
             }),
         });
+  if (params.mcpOAuthProjection?.hasRoutes) {
+    await params.mcpOAuthProjection.register(async (registration) => {
+      await params.client.request("environment/add", registration, {
+        signal: params.signal,
+        timeoutMs: params.appServer.requestTimeoutMs,
+      });
+    });
+  }
   const nativeSkillIsolation = await lifecycleTiming.measure("native-skill-isolation", () =>
     resolveCodexNativeSkillIsolation({
       client: params.client,
@@ -589,7 +598,10 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
     : undefined;
   const legacyUserMcpServersFingerprint =
     legacyFingerprintUserMcpServersConfigPatch(userMcpServersConfigPatch);
-  const userMcpServersFingerprint = fingerprintUserMcpServersConfigPatch(userMcpServersConfigPatch);
+  const identityPatch = params.mcpOAuthProjection?.identity(userMcpServersConfigPatch);
+  const userMcpServersFingerprint = fingerprintUserMcpServersConfigPatch(
+    isJsonObject(identityPatch) ? identityPatch : userMcpServersConfigPatch,
+  );
   const environmentSelectionFingerprint = fingerprintEnvironmentSelection(
     params.environmentSelection,
   );
@@ -716,14 +728,6 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
       })
     : undefined;
   const ringZeroClientInstanceId = ringZeroActive ? params.client.getInstanceId() : undefined;
-  if (params.appServer.connectionClass === "local-loopback") {
-    await reconcileCodexMcpOAuthProjection(
-      { signal: params.client.disconnectSignal, sessionId: params.params.sessionId },
-      restrictedToolSurface
-        ? undefined
-        : mergeCodexThreadConfigs(params.config, userMcpServersConfigPatch),
-    );
-  }
   return {
     nativeModelInputTools:
       nativeHooksRequired || modelAdmissionAvailable

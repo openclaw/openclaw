@@ -9,6 +9,7 @@ import {
 } from "./client-runtime.js";
 import { injectCodexHistoryDelta } from "./context-engine-history.js";
 import { joinPresentSections } from "./developer-instruction-sections.js";
+import { prepareNativeCodexMcpOAuthProjection } from "./mcp-oauth-projection.js";
 import { hasCodexNativeToolCatalog, loadCodexNativeToolCatalog } from "./native-tool-catalog.js";
 import { buildCodexAppServerConnectionFingerprint } from "./plugin-app-cache-key.js";
 import {
@@ -115,7 +116,23 @@ export async function startOrResumeThread(
         );
       }
     }
+    if (
+      params.userMcpServersEnabled !== false &&
+      !(incognito && binding && binding.mcpOAuthIdentityVersion !== 1)
+    ) {
+      params.mcpOAuthProjection ??= await prepareNativeCodexMcpOAuthProjection(
+        params.client,
+        params.params.sessionId,
+        binding?.threadId,
+      );
+    }
+    using _ = { [Symbol.dispose]: () => params.mcpOAuthProjection?.dispose() };
     const preflight = await prepareCodexThreadLifecyclePreflight(params);
+    const migratingMcpOAuth =
+      !incognito &&
+      Boolean(
+        binding && params.mcpOAuthProjection?.hasRoutes && binding.mcpOAuthIdentityVersion !== 1,
+      );
     const callerConfig = params.config;
     const {
       contextEngineBinding,
@@ -185,6 +202,9 @@ export async function startOrResumeThread(
           ? params.onPrewriteHandoffWait
           : undefined;
       wait?.(true);
+      if (phase === "resume") {
+        params.mcpOAuthProjection?.preserveForResume(threadId);
+      }
       const released = await releaseCodexBoundLiveThread({
         client: params.client,
         clientId,
@@ -545,6 +565,7 @@ export async function startOrResumeThread(
           binding.connectionScope === "supervision" &&
           binding.userMcpServersFingerprint === undefined
         ) &&
+        !migratingMcpOAuth &&
         !areUserMcpServersFingerprintsCompatible({
           previous: binding.userMcpServersFingerprint,
           next: userMcpServersFingerprint,
@@ -632,14 +653,16 @@ export async function startOrResumeThread(
         }
       } else {
         const requestContext = await prepareRequestContext();
-        const warmReuse = await tryReuseCodexLiveThread({
-          ...requestContext,
-          params,
-          binding,
-          clientId,
-          requireRestrictedThreadConfigFingerprint: restrictedResumeCandidate,
-          buildLoadedPluginThreadConfig,
-        });
+        const warmReuse: Awaited<ReturnType<typeof tryReuseCodexLiveThread>> = migratingMcpOAuth
+          ? { kind: "resume" as const }
+          : await tryReuseCodexLiveThread({
+              ...requestContext,
+              params,
+              binding,
+              clientId,
+              requireRestrictedThreadConfigFingerprint: restrictedResumeCandidate,
+              buildLoadedPluginThreadConfig,
+            });
         if (warmReuse.kind === "ready") {
           cleanupWarmBinding = warmReuse.cleanupOnFailure;
           await injectCodexHistoryDelta(params, {

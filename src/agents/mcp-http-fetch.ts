@@ -16,6 +16,7 @@ import { fetchWithProviderHttpGuard } from "./provider-transport-dispatcher-pool
 const MCP_HTTP_MAX_REDIRECTS = 20;
 
 type McpHttpFetchParams = {
+  onFinalUrl?: (url: string) => void;
   preserveHostHeader?: boolean;
   maxRedirects?: number;
   sslVerify?: boolean;
@@ -181,7 +182,8 @@ function buildMcpHttpFetchWithRedirectPolicy(
       ...(policy ? { policy } : {}),
       ...(needsCustomDispatcher ? { resolveDispatcherPolicy: resolveCustomDispatcherPolicy } : {}),
     };
-    const { response, release, refreshTimeout } = await guardedFetch(guardedFetchOptions);
+    const { response, release, refreshTimeout, finalUrl } = await guardedFetch(guardedFetchOptions);
+    params.onFinalUrl?.(finalUrl);
     if (!response.body) {
       void release();
     }
