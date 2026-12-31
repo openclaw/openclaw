@@ -194,7 +194,7 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
         return await self.gateway.supportsServerCapability(.chatInputCustody, ifCurrentRoute: route)
     }
 
-    func supportsDurableTextSend() async -> Bool {
+    func supportsLocalOutboxCapture() async -> Bool {
         guard let outboxGatewayID,
               let route = await gateway.currentRoute(ifGatewayID: outboxGatewayID),
               await gateway.supportsServerCapability(.chatInputCustody, ifCurrentRoute: route) == true,

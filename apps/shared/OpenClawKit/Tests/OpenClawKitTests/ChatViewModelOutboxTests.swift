@@ -572,7 +572,7 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
         await self.state.supportsInputCustody
     }
 
-    func supportsDurableTextSend() async -> Bool {
+    func supportsLocalOutboxCapture() async -> Bool {
         await self.state.supportsInputCustody
     }
 
@@ -1359,7 +1359,16 @@ struct ChatViewModelBusySendTests {
             preview: nil)]
         #expect(vm.canSend)
         #expect(vm.canChooseSendMode)
+        let route = OutboxTestGate()
+        await transport.state.update {
+            $0.supportsInputCustody = true
+            $0.routeLeaseGate = route
+        }
         let send = try #require(vm.send(queueMode: mode))
+        await route.waitUntilStarted()
+        let saved = await store.loadCommands()
+        await route.release()
+        #expect(saved.first?.attachments.first?.data == Data([1, 2, 3]))
         await send.value
         #expect(vm.input.isEmpty)
         #expect(vm.attachments.isEmpty)
