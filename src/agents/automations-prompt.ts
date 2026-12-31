@@ -9,7 +9,6 @@ import { truncateUtf16WithEllipsis } from "../shared/text-truncate.js";
 import { listCanonicalUserChannelIdentities } from "../state/user-channel-identity-operations.js";
 import { readUserProfileIdentity } from "../state/user-profile-list.js";
 import { UserProfileNotFoundError } from "../state/user-profiles-schema.js";
-import type { UserChannelIdentityLink } from "../state/user-profiles.types.js";
 import { sanitizeForPromptLiteral, wrapPromptDataBlock } from "./sanitize-for-prompt.js";
 import { AUTOMATION_END_GUIDANCE } from "./tools/cron-tool-description.js";
 import { getInProcessGatewayToolContext } from "./tools/in-process-gateway.js";
@@ -21,6 +20,17 @@ const log = createSubsystemLogger("agents/automations-prompt");
 const preview = (text: string, maxChars: number) =>
   truncateUtf16WithEllipsis(sanitizeForPromptLiteral(text.replace(/\s+/gu, " ")).trim(), maxChars);
 const canonicalProfileId = (id: string) => readUserProfileIdentity(id)?.profileId ?? id;
+
+async function participantLinks(profileId: string) {
+  try {
+    return await listCanonicalUserChannelIdentities(profileId);
+  } catch (error) {
+    if (error instanceof UserProfileNotFoundError) {
+      return undefined;
+    }
+    throw error;
+  }
+}
 
 export async function preparePrivateChatAudience(params: {
   chatType?: string;
@@ -57,19 +67,11 @@ export async function preparePrivateChatAudience(params: {
           identities.some((other) => other !== identity && other.id === identity.id))
       ),
   );
-  let links: UserChannelIdentityLink[] = [];
-  if (senders.length) {
-    try {
-      links = (
-        await Promise.all([...named].map((id) => listCanonicalUserChannelIdentities(id)))
-      ).flat();
-    } catch (error) {
-      if (error instanceof UserProfileNotFoundError) {
-        return new Set();
-      }
-      throw error;
-    }
+  const groups = senders.length ? await Promise.all([...named].map(participantLinks)) : [];
+  if (!groups.every((group) => group !== undefined)) {
+    return new Set();
   }
+  const links = groups.flat();
   const ownerProfileIds = new Set<string>([GATEWAY_OWNER_PROFILE_ID]);
   const ownerSenders = new Map<string | null | undefined, string>();
   const strangers = new Set<string>();

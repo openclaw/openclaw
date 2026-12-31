@@ -12,6 +12,9 @@ vi.mock("../state/user-channel-identity-operations.js", async (importOriginal) =
     if (profileId === "deleted") {
       throw new UserProfileNotFoundError(profileId);
     }
+    if (profileId === "unavailable") {
+      throw new Error("Identity store unavailable");
+    }
     return profileId === "ana"
       ? [{ profileId, identity: { channelId: "synology-chat", accountId: "home", senderId: "5" } }]
       : [];
@@ -147,6 +150,11 @@ it.each([
     expect((await listed(jobs, chat))?.split("\n").slice(2)).toEqual(expected);
   },
 );
+
+it("propagates a lookup failure even when another participant was deleted", async () => {
+  const participants = [profile("deleted"), profile("unavailable"), telegram("1")];
+  await expect(listed(jobs, { participants })).rejects.toThrow("Identity store unavailable");
+});
 
 it("marks the chat shared when a cron actor encounters a deleted participant", async () => {
   const audience = await preparePrivateChatAudience({
