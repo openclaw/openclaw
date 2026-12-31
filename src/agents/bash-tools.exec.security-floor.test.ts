@@ -266,7 +266,9 @@ it("copies sandbox changes before a command that runs on the host", async () => 
   expect(settleWorkspace).toHaveBeenCalledOnce();
 
   const created = path.join(tempRoot, "created");
-  settleWorkspace.mockImplementation(async () => fs.mkdirSync(created, { recursive: true }));
+  settleWorkspace.mockImplementation(async () => {
+    fs.mkdirSync(created, { recursive: true });
+  });
   const tool = createExecTool(options);
   const prepared = await tool.prepareBeforeToolCallParams!(
     { command: "pwd", workdir: created, elevated: true },
