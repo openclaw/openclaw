@@ -1310,7 +1310,7 @@ describe("tui session actions", () => {
       expect(history.mock.calls[0]?.[0].recovery).toBeUndefined();
       expect(addSystem).toHaveBeenCalledWith(expect.stringContaining("retrying automatically"));
 
-      for (const [index, delay] of [2_000, 6_000, 8_000, 16_000, 30_000, 30_000].entries()) {
+      for (const [index, delay] of [2_000, 6_000, 8_000, 16_000, 120_000, 30_000].entries()) {
         await vi.advanceTimersByTimeAsync(delay - 1);
         expect(history).toHaveBeenCalledTimes(index + 1);
         expect(state.historyLoaded).toBe(false);

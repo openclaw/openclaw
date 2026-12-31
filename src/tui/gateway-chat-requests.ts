@@ -38,12 +38,6 @@ export function historyRetryAfterMs(err: unknown): number | undefined {
   return isRetryableStartupUnavailable(err) ? (err.retryAfterMs ?? 0) : undefined;
 }
 
-function resolveStartupRetryDelayMs(err: GatewayClientRequestError): number {
-  const retryAfterMs =
-    typeof err.retryAfterMs === "number" ? err.retryAfterMs : STARTUP_CHAT_HISTORY_DEFAULT_RETRY_MS;
-  return Math.min(Math.max(retryAfterMs, 100), STARTUP_CHAT_HISTORY_MAX_RETRY_MS);
-}
-
 export function isLegacyParameterError(err: unknown, method: string, parameter: string): boolean {
   if (!(err instanceof GatewayClientRequestError) || err.gatewayCode !== "INVALID_REQUEST") {
     return false;
@@ -191,10 +185,16 @@ export class GatewayChatRequests {
       try {
         return await this.client.request("chat.history", opts, { signal });
       } catch (err) {
-        if (recovery || performance.now() >= deadline || !isRetryableStartupUnavailable(err)) {
+        if (recovery || !isRetryableStartupUnavailable(err)) {
           throw err;
         }
-        await sleep(resolveStartupRetryDelayMs(err), signal);
+        // Longer Gateway delays belong to session recovery. Shortening them here
+        // would poll early, while sleeping past startup would block the TUI.
+        const delay = Math.max(err.retryAfterMs ?? STARTUP_CHAT_HISTORY_DEFAULT_RETRY_MS, 100);
+        if (delay > STARTUP_CHAT_HISTORY_MAX_RETRY_MS || performance.now() + delay > deadline) {
+          throw err;
+        }
+        await sleep(delay, signal);
       }
     }
   }

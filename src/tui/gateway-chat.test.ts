@@ -78,13 +78,13 @@ function legacyParameterError(method: string, parameter: string) {
   });
 }
 
-function startupError(message: string, details: Record<string, string>) {
+function startupError(message: string, details: Record<string, string>, retryAfterMs = 250) {
   return new GatewayClientRequestError({
     code: "UNAVAILABLE",
     message,
     details,
     retryable: true,
-    retryAfterMs: 250,
+    retryAfterMs,
   });
 }
 
@@ -407,24 +407,30 @@ describe("GatewayChatClient", () => {
     }
   });
 
-  it("attempts a scheduled history read once without sending recovery controls to the Gateway", async () => {
-    const { request, client } = mockClient();
-    const error = startupError("history unavailable", { method: "chat.history" });
-    request.mockRejectedValueOnce(error);
-    const controller = new AbortController();
-    await expect(
-      client.loadHistory({ sessionKey: "main", signal: controller.signal, recovery: true }),
-    ).rejects.toBe(error);
-    expectRequests(request, [
-      "chat.history",
-      { sessionKey: "main" },
-      { signal: expect.any(AbortSignal) },
-    ]);
-    const signal = request.mock.calls[0]?.[2]?.signal;
-    expect(signal?.aborted).toBe(false);
-    controller.abort();
-    expect(signal?.aborted).toBe(true);
-  });
+  it.each([
+    { recovery: true, retryAfterMs: 250 },
+    { recovery: false, retryAfterMs: 120_000 },
+  ])(
+    "tries history once for recovery=$recovery and retryAfterMs=$retryAfterMs without sending local controls",
+    async ({ recovery, retryAfterMs }) => {
+      const { request, client } = mockClient();
+      const error = startupError("history unavailable", { method: "chat.history" }, retryAfterMs);
+      request.mockRejectedValueOnce(error);
+      const controller = new AbortController();
+      await expect(
+        client.loadHistory({ sessionKey: "main", signal: controller.signal, recovery }),
+      ).rejects.toBe(error);
+      expectRequests(request, [
+        "chat.history",
+        { sessionKey: "main" },
+        { signal: expect.any(AbortSignal) },
+      ]);
+      const signal = request.mock.calls[0]?.[2]?.signal;
+      expect(signal?.aborted).toBe(false);
+      controller.abort();
+      expect(signal?.aborted).toBe(true);
+    },
+  );
 
   it("stops startup polling when a selected history read is superseded", async () => {
     vi.useFakeTimers();

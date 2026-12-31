@@ -13,6 +13,7 @@ import {
   parseAgentSessionKey,
 } from "../routing/session-key.js";
 import { readPrivateCommandDisplay } from "../shared/private-command-display.js";
+import { resolveSafeTimeoutDelayMs } from "../utils/timer-delay.js";
 import { createTuiRefreshCoalescer } from "./coalesced-refresh.js";
 import type { ChatLog } from "./components/chat-log.js";
 import { historyRetryAfterMs } from "./gateway-chat-requests.js";
@@ -480,7 +481,8 @@ export function createSessionActions(context: SessionActionContext) {
       ownsSelection() && (state.sessionGeneration ?? 0) === sessionGeneration;
     const canRecover = () => !context.localMode && !state.historyLoaded && ownsSelection();
     const scheduleRecovery = (retryAfterMs: number) => {
-      const delayMs = Math.max(historyRetryDelayMs, Math.min(retryAfterMs, maxHistoryRetryMs));
+      // Only the local backoff is capped at 30 s. The Gateway can ask us to wait longer.
+      const delayMs = resolveSafeTimeoutDelayMs(retryAfterMs, { minMs: historyRetryDelayMs });
       historyRetryDelayMs = Math.min(historyRetryDelayMs * 2, maxHistoryRetryMs);
       historyRetryTimer = setTimeout(() => {
         if (canRecover()) {
