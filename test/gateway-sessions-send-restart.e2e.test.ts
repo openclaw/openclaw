@@ -239,14 +239,31 @@ it
         const shown = async () => {
           const { messages = [] } = await client!.request<{ messages?: unknown[] }>(
             "chat.history",
-            {
-              sessionKey: chat("sender"),
-            },
+            { sessionKey: chat("sender") },
           );
-          const card = messages
+          const cards = messages
             .flatMap((message) => extractToolCardsCached(message))
-            .find((entry) => entry.outputText && JSON.stringify(entry).includes(WAITING));
-          const runId = card?.outputText && JSON.parse(card.outputText).runId;
+            .map((card) => card.outputText)
+            .filter((text) => text !== undefined);
+          const database = openNodeSqliteDatabase(
+            path.join(
+              instance.stateDir,
+              "agents",
+              recipientAgentId,
+              "agent",
+              "openclaw-agent.sqlite",
+            ),
+          );
+          let runId: string;
+          try {
+            runId = (
+              database
+                .prepare("SELECT run_id FROM session_pending_inputs WHERE message_json LIKE ?")
+                .get(`%${WAITING}%`) as { run_id: string }
+            ).run_id;
+          } finally {
+            database.close();
+          }
           const receiver = await client!.request("sessions.get", {
             key: chat("busy"),
             inputRunIds: [runId],
@@ -261,7 +278,8 @@ it
           return {
             row: inputs().filter((input) => input.kind === "waited"),
             receipts: (receiver as { inputReceipts?: unknown }).inputReceipts,
-            receiverKeys: Object.keys(receiver as object),
+            runId,
+            cards,
             notices: (saved?.events ?? []).map((event) => JSON.stringify(event)).filter(isNotice),
             deliveries: deliveries(before).length,
           };
