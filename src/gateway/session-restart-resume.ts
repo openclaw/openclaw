@@ -49,10 +49,7 @@ import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
-import {
-  getAgentRunContext,
-  hasAgentRunContextExecutionOwner,
-} from "../infra/agent-run-registry.js";
+import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import type { RestartResumeNotice } from "../infra/agent-run-registry.types.js";
 import { sleepWithAbort } from "../infra/backoff.js";
 import { throwIfSettledRejected } from "../infra/error-graph-internal.js";
@@ -110,7 +107,6 @@ import {
 } from "./session-restart-resume-selection.js";
 import { settleRestartStoreMetadata } from "./session-restart-resume-settlement.js";
 import { pauseInterruptedShellTurn } from "./session-restart-shell.js";
-import { settleInterruptedSends } from "./session-restart-sends.js";
 import { prepareSessionSystemTurnAuthority } from "./session-sharing-authorization-async.js";
 
 type RestartCompletionCustody = Awaited<ReturnType<typeof prepareRestartCompletionCustody>>;
@@ -699,22 +695,6 @@ async function resumeRestartStore(
           signal,
           owner: context.agentDatabaseStartup,
         });
-        const interruptedRunId =
-          snapshotEntry.resumeAfterRestart?.sourceRunId ?? snapshotEntry.lifecycleRunId;
-        if (interruptedRunId && !hasAgentRunContextExecutionOwner(interruptedRunId)) {
-          await settleInterruptedSends({
-            cfg: context.getRuntimeConfig(),
-            env: target.env,
-            scope: {
-              agentId,
-              sessionKey,
-              sessionId: snapshotEntry.sessionId,
-              storePath: target.storePath,
-            },
-            runId: interruptedRunId,
-            assertCurrent: assertRecoveryCurrent,
-          });
-        }
         const resumed = await applySessionEntryReplacements<
           | {
               entry: InternalSessionEntry;
