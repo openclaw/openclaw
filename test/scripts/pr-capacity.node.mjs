@@ -53,6 +53,7 @@ function entry(number, ready = false) {
     reviewComments: [],
     reviews: [],
     edits: [],
+    bodyEditedAt: null,
     changeRequestedAt: 0,
     runs: [],
     workflowRuns: [],
@@ -282,6 +283,12 @@ function harness(entries, number = entries.at(-1).pr.number, action = "opened") 
     paginate: async (method, params) => (await method(params)).data,
     graphql: async (query, variables) => {
       const rateLimit = { remaining: 5000, cost: 1 };
+      if (variables.branch) {
+        assert.ok(query.includes("branchProtectionRule"));
+        assert.ok(query.includes("requiredStatusChecks"));
+        assert.ok(variables.branch.startsWith("refs/heads/"));
+        return { rateLimit, repository: { ref: { branchProtectionRule: null } } };
+      }
       if (variables.login) {
         const inventory = [...state.values()]
           .filter((item) => item.pr.state === "open")
@@ -310,15 +317,21 @@ function harness(entries, number = entries.at(-1).pr.number, action = "opened") 
       if (variables.ids) {
         return {
           rateLimit,
-          nodes: variables.ids.map((id) => ({
-            id,
-            lastEditedAt: null,
-            userContentEdits: {
-              totalCount: 0,
-              nodes: [],
-              pageInfo: { hasNextPage: false, endCursor: null },
-            },
-          })),
+          nodes: variables.ids.map((id) => {
+            const body = [...state.values()].find((item) => item.pr.node_id === id);
+            const edits = body?.bodyEditedAt
+              ? [{ id: `edit-${id}`, editedAt: body.bodyEditedAt, editor: author }]
+              : [];
+            return {
+              id,
+              lastEditedAt: body?.bodyEditedAt ?? null,
+              userContentEdits: {
+                totalCount: edits.length,
+                nodes: edits,
+                pageInfo: { hasNextPage: false, endCursor: null },
+              },
+            };
+          }),
         };
       }
       const item = state.get(variables.number);
@@ -328,7 +341,7 @@ function harness(entries, number = entries.at(-1).pr.number, action = "opened") 
           object: { oid: item.pr.head.sha, statusCheckRollup: { state: item.checkRollup } },
           pullRequest: {
             id: item.pr.node_id,
-            lastEditedAt: null,
+            lastEditedAt: item.bodyEditedAt,
             reviews: { nodes: item.reviews, pageInfo: { hasNextPage: false, endCursor: null } },
           },
         },
@@ -734,6 +747,45 @@ describe("protected contributor capacity", () => {
     assert.equal(h.state.get(20).pr.state, "open");
   });
 
+  it("reconciles edited proof without requiring an artifact for an accepted waiver", async () => {
+    const h = harness(inventory(21, 1));
+    const s = h.state.get(1);
+    s.pr.body = "Proof is covered by the accepted waiver.";
+    s.pr.labels = [{ name: READY }];
+    s.bodyEditedAt = "2026-12-19T00:00:00Z";
+    assert.equal((await h.read()).status, "admit");
+    s.pr.body = "Proof has changed.";
+    s.bodyEditedAt = "2026-12-21T00:00:00Z";
+    assert.equal((await h.read()).status, "reconcile");
+    await h.run();
+    assert.deepEqual(closed(h), []);
+    assert.ok(h.messages.some((message) => message.includes("proof-edited-after-review")));
+    s.comments[0].updated_at = "2026-12-22T00:00:00Z";
+    s.comments[0].body = s.comments[0].body.replaceAll("2026-12-20", "2026-12-22");
+    assert.equal((await h.read()).status, "admit");
+  });
+
+  it("reconciles edits to previously reviewed comment evidence but permits new discussion", async () => {
+    for (const comments of ["comments", "reviewComments"]) {
+      const h = harness(inventory(21, 1));
+      const s = h.state.get(1);
+      const comment = {
+        id: 901,
+        node_id: "proof-comment",
+        body: "Proof: https://example.test/evidence",
+        user: author,
+        created_at: "2026-12-21T00:00:00Z",
+        updated_at: "2026-12-22T00:00:00Z",
+      };
+      s[comments].push(comment);
+      assert.equal((await h.read()).status, "admit");
+      comment.created_at = "2026-12-19T00:00:00Z";
+      assert.equal((await h.read()).status, "reconcile");
+      await h.run();
+      assert.deepEqual(closed(h), []);
+    }
+  });
+
   it("accepts proof waived by an authenticated current-head passing verdict", () => {
     const s = entry(1, true);
     s.pr.labels = [{ name: READY }];
@@ -1114,6 +1166,115 @@ describe("protected contributor capacity", () => {
     own.conclusion = "failure";
     assert.equal((await h.read()).status, "restrict");
   });
+  it("reconciles an additional unbound status even alongside an applicable passing check", async () => {
+    const h = harness(inventory(21, 1));
+    const s = h.state.get(1);
+    h.github.request = async () => ({
+      data: [
+        {
+          type: "required_status_checks",
+          parameters: { required_status_checks: [{ context: "extra", integration_id: null }] },
+        },
+      ],
+    });
+    s.timeline.push({
+      id: 902,
+      event: "base_ref_changed",
+      actor: author,
+      created_at: "2026-12-19T00:00:00Z",
+    });
+    s.runs.push({ ...s.runs[0], id: 903, name: "extra" });
+    assert.equal((await h.read()).status, "admit");
+    for (const state of ["failure", "pending", "success"]) {
+      s.statuses.push({
+        id: 904 + s.statuses.length,
+        context: "extra",
+        state,
+        created_at: "2026-12-18T00:00:00Z",
+      });
+      assert.equal((await h.read()).status, "reconcile");
+      await h.run();
+      assert.deepEqual(closed(h), []);
+    }
+  });
+
+  it("includes classic branch requirements and rechecks them before admission", async () => {
+    const h = harness(inventory(21, 1));
+    const read = h.github.graphql;
+    let rule = {
+      requiresStatusChecks: true,
+      requiredStatusChecks: [{ context: "classic-check", app: { databaseId: 15368 } }],
+    };
+    h.github.graphql = async (query, vars) =>
+      vars.branch
+        ? {
+            rateLimit: { remaining: 5000, cost: 1 },
+            repository: { ref: { branchProtectionRule: rule } },
+          }
+        : read(query, vars);
+    assert.equal((await h.read()).status, "reconcile");
+    const check = {
+      ...h.state.get(1).runs[0],
+      id: 905,
+      name: "classic-check",
+      conclusion: "failure",
+    };
+    h.state.get(1).runs.push(check);
+    assert.equal((await h.read()).status, "restrict");
+    check.conclusion = "success";
+    assert.equal((await h.read()).status, "admit");
+    h.state.get(1).runs[0].conclusion = "failure";
+    assert.equal((await h.read()).status, "restrict");
+    h.state.get(1).runs[0].conclusion = "success";
+    const classicRule = rule;
+    rule = { requiresStatusChecks: false, requiredStatusChecks: null };
+    assert.equal((await h.read()).status, "admit");
+    rule = classicRule;
+    let reads = 0;
+    h.github.graphql = async (query, vars) => {
+      if (vars.branch && ++reads === 2) {
+        rule = {
+          ...rule,
+          requiredStatusChecks: [
+            ...rule.requiredStatusChecks,
+            { context: "new-classic", app: null },
+          ],
+        };
+      }
+      return vars.branch
+        ? {
+            rateLimit: { remaining: 5000, cost: 1 },
+            repository: { ref: { branchProtectionRule: rule } },
+          }
+        : read(query, vars);
+    };
+    assert.equal((await h.read()).status, "reconcile");
+  });
+
+  for (const incomplete of [
+    null,
+    {},
+    { branchProtectionRule: {} },
+    {
+      branchProtectionRule: {
+        requiresStatusChecks: true,
+        requiredStatusChecks: [{ context: "extra" }],
+      },
+    },
+  ]) {
+    it(`reconciles incomplete classic branch evidence: ${JSON.stringify(incomplete)}`, async () => {
+      const h = harness(inventory(21, 1));
+      const read = h.github.graphql;
+      h.github.graphql = async (query, vars) =>
+        vars.branch
+          ? { rateLimit: { remaining: 5000, cost: 1 }, repository: { ref: incomplete } }
+          : read(query, vars);
+      assert.equal((await h.read()).status, "reconcile");
+      await h.run();
+      assert.deepEqual(closed(h), []);
+    });
+  }
+
   it("reconciles an additional status without PR and base attribution", async () => {
     const h = harness(inventory(21, 1));
     h.github.request = async () => ({

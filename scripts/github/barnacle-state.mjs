@@ -1103,6 +1103,7 @@ export async function snapshotOf(
   return {
     pr,
     kind,
+    bodyEditedAt: meta.lastEditedAt,
     comments,
     reviewComments,
     reviews,

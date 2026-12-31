@@ -255,6 +255,19 @@ export function quotaReadiness(snapshot, now = Date.now()) {
   if (marker.verdict !== "pass") {
     return { state: "unknown", reason: "unverified-current-proof" };
   }
+  if (
+    (snapshot.bodyEditedAt != null &&
+      (!time(snapshot.bodyEditedAt) || time(snapshot.bodyEditedAt) > marker.at)) ||
+    [...snapshot.comments, ...snapshot.reviewComments].some(
+      (comment) =>
+        !trustedClawSweeper(comment) &&
+        time(comment.created_at) <= marker.at &&
+        time(comment.updated_at) > marker.at &&
+        comment.created_at !== comment.updated_at,
+    )
+  ) {
+    return { state: "unknown", reason: "proof-edited-after-review" };
+  }
   if (snapshot.changeRequestedAt) {
     return no("changes-requested");
   }
@@ -409,20 +422,18 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt) {
       )
       .toSorted((a, b) => b.id - a.id)[0];
     const status = latestStatus(requirement.context);
+    if (status && requirement.context !== gate.name) {
+      return unknown(`unverified-required-status:${requirement.context}`);
+    }
     if (!check) {
       return unknown(`missing-required-check:${requirement.context}`);
     }
-    if (
-      !check.status ||
-      (check.status === "completed" && !check.conclusion) ||
-      (status && !["success", "pending", "failure", "error"].includes(status.state))
-    ) {
+    if (!check.status || (check.status === "completed" && !check.conclusion)) {
       return unknown(`incomplete-required-check:${requirement.context}`);
     }
     if (
       check.status !== "completed" ||
-      !["success", "neutral", "skipped"].includes(check.conclusion) ||
-      (status && status.state !== "success")
+      !["success", "neutral", "skipped"].includes(check.conclusion)
     ) {
       return pending(`required-check-not-passing:${requirement.context}`);
     }

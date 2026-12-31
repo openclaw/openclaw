@@ -286,10 +286,43 @@ async function requiredCapacityChecks(io, github, branch) {
       checks.push({ context: check.context, integration_id: check.integration_id ?? null });
     }
   }
-  return checks.toSorted(
-    (a, b) =>
-      a.context.localeCompare(b.context) || (a.integration_id ?? 0) - (b.integration_id ?? 0),
+  const response = await io.graphql(
+    `query($owner:String!,$repo:String!,$branch:String!){rateLimit{remaining resetAt cost} repository(owner:$owner,name:$repo){ref(qualifiedName:$branch){branchProtectionRule{requiresStatusChecks requiredStatusChecks{context app{databaseId}}}}}}`,
+    { branch: `refs/heads/${branch}` },
   );
+  const classic = response.repository?.ref?.branchProtectionRule;
+  if (
+    classic !== null &&
+    (typeof classic?.requiresStatusChecks !== "boolean" ||
+      (classic.requiresStatusChecks && !Array.isArray(classic.requiredStatusChecks)))
+  ) {
+    throw new Error("Incomplete classic branch protection");
+  }
+  if (classic?.requiresStatusChecks) {
+    for (const check of classic.requiredStatusChecks) {
+      if (
+        !check?.context ||
+        check.app === undefined ||
+        (check.app !== null &&
+          (!Number.isSafeInteger(check.app.databaseId) || check.app.databaseId <= 0))
+      ) {
+        throw new Error("Invalid classic required-check identity");
+      }
+      checks.push({ context: check.context, integration_id: check.app?.databaseId ?? null });
+    }
+  }
+  return checks
+    .filter(
+      (check, index) =>
+        checks.findIndex(
+          (other) =>
+            other.context === check.context && other.integration_id === check.integration_id,
+        ) === index,
+    )
+    .toSorted(
+      (a, b) =>
+        a.context.localeCompare(b.context) || (a.integration_id ?? 0) - (b.integration_id ?? 0),
+    );
 }
 
 async function completeCapacityGates(snapshot, io, checksGithub) {
