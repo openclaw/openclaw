@@ -88,6 +88,12 @@ describe("detached skill-creator CLI", () => {
 
   const cases: [string, boolean, string][] = [
     [
+      "name: valid\ndescription: useful\nmetadata: {<<: {[a]: b, =: c}}",
+      false,
+      "Unhashable mapping key",
+    ],
+    ["name: valid\ndescription: useful\nmetadata: !!pairs [{? [a]: b}]", true, "valid"],
+    [
       "%TAG !t! tag:example.com,%ZZ\n--- {<<: !t!map {name: sample, description: Useful}}",
       false,
       "Invalid YAML",

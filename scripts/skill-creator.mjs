@@ -330,6 +330,9 @@ function constructedNodes(doc, targets, projected) {
     }
     if (isMap(coll)) {
       for (const entry of mappingEntries(coll)) {
+        // Merged entries become dictionary keys in this receiving map.
+        // Tuple entries in pairs and omap need no hashable key.
+        live.add(entry);
         construct(entry.key);
         construct(entry.value);
       }
@@ -434,7 +437,7 @@ function constructFields(doc, source) {
       if (
         position === "key" &&
         isMap(parents.at(-2)) &&
-        (!live || live.has(parents.at(-2))) &&
+        (!live || live.has(parents.at(-1))) &&
         isCollection(target) &&
         !projected.has(target)
       ) {
