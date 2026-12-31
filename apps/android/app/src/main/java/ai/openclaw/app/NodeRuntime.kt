@@ -5,6 +5,7 @@ import ai.openclaw.app.chat.ChatAgentSessionSelectionOwner
 import ai.openclaw.app.chat.ChatCacheScope
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatController
+import ai.openclaw.app.chat.ChatHumanMention
 import ai.openclaw.app.chat.ChatReactionAccess
 import ai.openclaw.app.chat.ChatSessionDeletion
 import ai.openclaw.app.chat.ChatSessionEntry
@@ -6112,6 +6113,7 @@ class NodeRuntime internal constructor(
     thinking: String,
     attachments: List<OutgoingAttachment>,
     idempotencyKey: String,
+    mentions: List<ChatHumanMention> = emptyList(),
     canAdmit: () -> Boolean = { true },
   ): Boolean =
     chat.sendMessageAwaitAcceptance(
@@ -6120,6 +6122,7 @@ class NodeRuntime internal constructor(
       attachments = attachments,
       expectedOwner = owner,
       idempotencyKey = idempotencyKey,
+      mentions = mentions,
       canAdmit = canAdmit,
     )
 

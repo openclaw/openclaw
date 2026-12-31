@@ -5,6 +5,7 @@ import ai.openclaw.app.GatewayModelUnavailableReason
 import ai.openclaw.app.R
 import ai.openclaw.app.chat.ChatCommandEntry
 import ai.openclaw.app.chat.ChatComposerOwner
+import ai.openclaw.app.chat.ChatMentionCandidate
 import ai.openclaw.app.chat.ChatPermissionMode
 import ai.openclaw.app.chat.ChatProgressCard
 import ai.openclaw.app.chat.ChatThinkingLevelOption
@@ -246,6 +247,8 @@ internal fun ChatComposer(
   modelUnavailableMessage: NativeText?,
   onDismissShareImportNotice: () -> Unit,
   commands: List<ChatCommandEntry>,
+  people: List<ChatMentionCandidate>,
+  onMention: (ChatMentionCandidate) -> Unit,
   onOpenModelPicker: () -> Unit,
   onOpenPermissions: () -> Unit,
   onOpenAttachments: () -> Unit,
@@ -322,11 +325,12 @@ internal fun ChatComposer(
       suggestions =
         slashCommands.map { command ->
           ChatComposerSuggestion(slashCommandText(command), R.drawable.ic_symbol_code, slashCommandText(command), command.description.ifBlank { command.category.orEmpty() })
-        },
+        } + people.map { ChatComposerSuggestion(it.profileId, R.drawable.ic_symbol_person, "@${it.name}") },
       paneWidth = paneWidth,
       availableHeight = availableHeight,
       onSelect = { suggestion ->
         slashCommands.firstOrNull { slashCommandText(it) == suggestion.key }?.let { onValueChange(slashCommandCompletion(it)) }
+        people.firstOrNull { it.profileId == suggestion.key }?.let(onMention)
         onFocusEnd()
       },
     )

@@ -8,6 +8,8 @@ import ai.openclaw.app.SharedAttachmentKind
 import ai.openclaw.app.UnsupportedSharedAttachmentException
 import ai.openclaw.app.chat.CHAT_COMPOSER_MAX_IMAGE_DECODED_BYTES
 import ai.openclaw.app.chat.ChatComposerOwner
+import ai.openclaw.app.chat.ChatHumanMention
+import ai.openclaw.app.chat.ChatMentionCandidate
 import ai.openclaw.app.chat.GatewayDefaultAgentOwner
 import ai.openclaw.app.chat.SessionEditorAttachment
 import ai.openclaw.app.chat.VoiceNoteRecorderState
@@ -104,6 +106,27 @@ class ChatComposerDraftTest {
     state.completeSend(request, accepted = false)
     assertEquals("  edited text  ", state.textDrafts[owner])
     assertEquals(listOf(retained), state.attachments.value[owner])
+  }
+
+  @Test
+  fun mentionKeepsTheChosenPersonThroughRestoreSendAndRefusal() {
+    val owner = ChatComposerOwner("gateway", "main", "main")
+    var saved = arrayListOf<String>()
+    val state = ChatComposerStateStore(onDraftSnapshotChanged = { saved = it })
+    state.textDrafts[owner] = "  Ask @Sa"
+    state.textDrafts.mention(owner, ChatMentionCandidate("sam-2", "Sam"))
+    assertEquals("  Ask @Sam ", state.textDrafts[owner])
+
+    val restored = ChatComposerStateStore(chatComposerTextDraftsFromSnapshot(saved)) { saved = it }
+    val request = requireNotNull(restored.beginSend(owner).request)
+    assertEquals("Ask @Sam", request.message)
+    assertEquals(listOf(ChatHumanMention("sam-2", 4, 8)), request.mentions)
+
+    val interrupted = ChatComposerStateStore(chatComposerTextDraftsFromSnapshot(saved))
+    interrupted.resolveRecoveredSend(request.commandId, owner, admitted = false)
+    for (refused in listOf(restored.also { it.completeSend(request, accepted = false) }, interrupted)) {
+      assertEquals(listOf(ChatHumanMention("sam-2", 6, 10)), refused.textDrafts.mentions(owner))
+    }
   }
 
   @Test
