@@ -20,6 +20,7 @@ import {
   createAgentRunRestartAbortError,
   createCausedAbortError,
 } from "../../agents/run-termination.js";
+import { SessionFollowupCompletion } from "../../agents/subagents/completion/session-followup-completion.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import * as loadedChannels from "../../channels/plugins/registry-loaded.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -244,6 +245,38 @@ describe("session event target custody", () => {
       dispatch.mockResolvedValueOnce(dispatchResult);
       const receipt = enqueueCompletion(target);
       await expectStopped(receipt, "failed", `Final reply dispatch was ${refusal}`);
+    },
+  );
+
+  it.for(["allowed", "denied"] as const)(
+    "gives a waiting request only an answer that the resumed turn may send (%s)",
+    async (policy, { receiptState: { env, storePath } }) => {
+      const answerCommand = vi.fn<SessionFollowupCompletion["answerCommand"]>(async () => true);
+      using _waiting = vi.spyOn(SessionFollowupCompletion, "waitingForCommand").mockReturnValue({
+        answerCommand,
+        request: { getSourceReplyDeliveryMode: () => "automatic" },
+      } as never);
+      const target = await captureTarget("main", sessionKey, { env });
+      dispatch.mockImplementationOnce(async ({ replyOptions }) => {
+        expect(replyOptions?.sourceReplyDeliveryMode).toBe("automatic");
+        if (policy === "denied") {
+          const entry = loadSessionEntry({ ...eventScope, storePath })!;
+          await replaceSessionEntry({ ...eventScope, storePath }, { ...entry, sendPolicy: "deny" });
+        }
+        await replyOptions!.internalEventExecution!.onTerminal("resumed", "completed", {
+          payloads: [{ text: "answer" }],
+        });
+        throw new Error("stop after the terminal hook");
+      });
+      await enqueueCompletion(target, { resumesRunId: "waiting" }).settled;
+      expect(answerCommand).toHaveBeenCalledExactlyOnceWith(
+        "resumed",
+        expect.objectContaining({
+          preparedReply: expect.objectContaining({
+            payloads: policy === "allowed" ? [{ text: "answer" }] : [],
+          }),
+        }),
+      );
     },
   );
 

@@ -344,9 +344,12 @@ function collectReplyDisposition(
   if (terminalRecipients.length === 0) {
     return primary;
   }
-  const deliver = primary?.kind === "deliver" ? primary.deliver : undefined;
+  const answerer = primary?.kind === "deliver" ? primary : undefined;
+  const deliver = answerer?.deliver;
+  const answers = new WeakSet<QueuedFollowupReplyBatch>();
   return {
     kind: "deliver",
+    tookAnswer: (batch) => answers.has(batch) || answerer?.tookAnswer?.(batch) === true,
     deliver: Object.assign(
       async (batch: QueuedFollowupReplyBatch) => {
         if (batch.completion.kind === "progress") {
@@ -355,7 +358,12 @@ function collectReplyDisposition(
         }
         const results = await Promise.allSettled([
           ...terminalRecipients.map(async (recipient) => recipient({ ...batch, payloads: [] })),
-          Promise.resolve().then(() => deliver?.(batch)),
+          (async () => {
+            if (deliver) {
+              await deliver(batch);
+              answers.add(batch);
+            }
+          })(),
         ]);
         const failure = results.find((result) => result.status === "rejected");
         if (failure) {

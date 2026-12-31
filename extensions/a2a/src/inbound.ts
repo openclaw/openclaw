@@ -124,7 +124,11 @@ export async function dispatchA2aInbound(params: {
       .filter(Boolean)
       .join("\n\n");
     const task = await params.store.complete(params.taskId, text);
-    if (completionRetained && text && task?.status.state === "TASK_STATE_FAILED") {
+    if (
+      completionRetained &&
+      payloads.length > 0 &&
+      (!text.trim() || task?.status.state !== "TASK_STATE_COMPLETED")
+    ) {
       throw new Error("The A2A task did not store the answer.");
     }
   };
@@ -144,7 +148,12 @@ export async function dispatchA2aInbound(params: {
       try {
         await settle(batch.payloads, batch.completion);
       } finally {
-        await finishRun(batch.completion);
+        await finishRun(batch.completion).catch((error: unknown) => {
+          if (!completionRetained) {
+            throw error;
+          }
+          reportPersistenceError(error);
+        });
       }
     }
   };

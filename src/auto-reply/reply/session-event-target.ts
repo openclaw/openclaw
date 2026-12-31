@@ -254,6 +254,27 @@ export async function allowsExecReport(
   return (configuredVisibleReplies ?? harnessDefaultVisibleReplies) !== "message_tool";
 }
 
+export async function allowsSessionEventReply(
+  target: SessionEventTarget,
+  channel: string | undefined,
+  assertCurrent: () => void,
+) {
+  const { agentId, sessionKey, storePath } = target;
+  if (target.deliver === false || !agentId || !sessionKey || !storePath) {
+    return false;
+  }
+  const [{ resolveSendPolicy }, { readSessionEntryReadOnlyInWorker }] = await Promise.all([
+    import("../../sessions/send-policy.js"),
+    import("../../config/sessions/session-entry-read-runtime.js"),
+  ]);
+  const entry = await readSessionEntryReadOnlyInWorker(
+    { agentId, sessionKey, storePath, env: readSessionEventTargetEnvironment(target) },
+    assertCurrent,
+  );
+  const cfg = getSessionEventRuntimeConfig();
+  return resolveSendPolicy({ cfg, entry, sessionKey, channel }) === "allow";
+}
+
 export async function captureSessionEventTargetForHost(
   requestedAgentId: string,
   requestedSessionKey: string,

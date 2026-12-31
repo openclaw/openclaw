@@ -109,7 +109,7 @@ it.each(sourceCases)("settles collected source replies across yield (%s)", async
     requesterSessionKey: key,
     requesterSettleWake: { status: "pending", attemptCount: 0, rearmGeneration: 1 },
   });
-  const older = vi.fn<(batch: QueuedFollowupReplyBatch) => void>();
+  const older = vi.fn<(batch: QueuedFollowupReplyBatch) => void | Promise<void>>();
   const pending = createDeferred();
   const primary = Object.assign(vi.fn<(batch: QueuedFollowupReplyBatch) => void>(), {
     ownsCompletion: () => true,
@@ -210,7 +210,9 @@ it.each(sourceCases)("settles collected source replies across yield (%s)", async
     expect(primary).not.toHaveBeenCalled();
     return;
   }
+  const confirmAnswer = vi.spyOn(owner, "confirmAnswerStored");
   if (mode === "later denial") {
+    older.mockRejectedValueOnce(new Error("older request was not stored"));
     replaceSessionEntrySync(chat, { ...entry, sendPolicy: "deny" });
   }
   const adopt = async (childRun: typeof child, id: string) => {
@@ -265,6 +267,9 @@ it.each(sourceCases)("settles collected source replies across yield (%s)", async
       expect.objectContaining({ completion: expectedCompletion, payloads: [] }),
     );
   }
+  await vi.waitFor(() =>
+    expect(confirmAnswer).toHaveBeenCalledExactlyOnceWith(mode === "later denial"),
+  );
 });
 
 it("acquires fresh required placement for a queued successor after its predecessor releases", async () => {

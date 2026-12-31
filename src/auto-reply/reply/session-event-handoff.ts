@@ -105,6 +105,7 @@ import { createSessionEventReplyDelivery } from "./session-event-delivery.js";
 import { attachSessionEventReplyMedia } from "./session-event-media.js";
 import { narrowSessionEventSettings } from "./session-event-policy-inheritance.js";
 import {
+  allowsSessionEventReply,
   assertSessionEventTargetCurrent,
   assertSessionEventSettingsCurrent,
   captureSessionEventTargetForHost,
@@ -760,6 +761,13 @@ export function enqueueSessionEventForHost(
           isQueueClearedWithoutStop((operation?.abortSignal ?? signal).reason));
       const request = retried ? undefined : waitingRequest();
       const binding = preparedBinding ?? target;
+      const allowed =
+        outcome === "completed" &&
+        request !== undefined &&
+        target !== undefined &&
+        options.deliver !== false &&
+        options.execDelivery === undefined &&
+        (await allowsSessionEventReply(target, route?.channel, assertCurrent));
       answeredRequest =
         request !== undefined &&
         binding !== undefined &&
@@ -772,7 +780,7 @@ export function enqueueSessionEventForHost(
                   chat: chatRef({ agentId, storePath, sessionKey }),
                   sessionId: binding.sessionId,
                   lifecycleRevision: binding.lifecycleRevision,
-                  payloads: evidence?.payloads ?? [],
+                  payloads: allowed ? (evidence?.payloads ?? []) : [],
                 },
               }
             : { status: "error", stopReason: terminalOutcome?.stopReason },
@@ -1025,6 +1033,9 @@ export function enqueueSessionEventForHost(
           },
         ),
         ...resolveSessionEventReplyOptions(options),
+        ...(waitingRequest() && {
+          sourceReplyDeliveryMode: waitingRequest()?.request.getSourceReplyDeliveryMode?.(),
+        }),
         disableBlockStreaming: exec.marked ? true : undefined,
         operatorAuthority,
         admittedSessionSettings: settings,

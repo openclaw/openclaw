@@ -101,14 +101,21 @@ export function prepareSourceReplyContinuation(
       outcome = { kind: "failed", error: formatErrorMessage(error) };
     }
     if (!signal.aborted) {
-      await source.deliver({
+      const batch: QueuedFollowupReplyBatch = {
         kind: "queued-followup",
         runId: completion.runId,
         originatingChannel: channel,
         payloads,
         completion: outcome,
-      });
-      completion.confirmAnswerStored(outcome.kind === "completed");
+      };
+      const answered = outcome.kind === "completed" && payloads.length > 0;
+      try {
+        await source.deliver(batch);
+        completion.confirmAnswerStored(answered);
+      } catch (error) {
+        completion.confirmAnswerStored(answered && source.tookAnswer?.(batch) === true);
+        throw error;
+      }
     }
   };
   completion.markAccepted(runId);
