@@ -5,12 +5,12 @@ import {
   formatModelTransportDebugUrl,
 } from "@openclaw/ai/diagnostics";
 import { parseRetryAfterHeadersSeconds as parseRetryAfterSeconds } from "@openclaw/ai/internal/retry-after";
+import { recordProviderResponseOrigin } from "@openclaw/ai/internal/shared";
 import {
   asFiniteNumberInRange,
   clampPositiveTimerTimeoutMs,
   parseStrictFiniteNumber,
 } from "@openclaw/normalization-core/number-coercion";
-import { recordProviderResponseOrigin } from "../../packages/ai/src/utils/provider-failure.js";
 import {
   isManagedProxyActive,
   withTrustedEnvProxyGuardedFetchMode,

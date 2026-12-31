@@ -1,6 +1,3 @@
-import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
   apiErrorInfo,
   extractLeadingHttpStatus,
@@ -11,7 +8,10 @@ import {
   parseApiErrorInfo,
   stripRetryTiming,
   type ErrorPayload,
-} from "../../packages/ai/src/utils/provider-failure.js";
+} from "@openclaw/ai/internal/shared";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { inspectTlsCertificateError } from "../infra/tls-certificate-errors.js";
 import { extractHttpResponseBody } from "./http-error-response.js";
 import { CLAUDE_FIVE_HOUR_LIMIT_CODE } from "./provider-run-failure-shape.js";
@@ -21,7 +21,7 @@ export {
   isNonValidationStatus,
   extractProviderWrappedHttpStatus,
   parseApiErrorPayload,
-} from "../../packages/ai/src/utils/provider-failure.js";
+} from "@openclaw/ai/internal/shared";
 export { extractLeadingHttpStatus, extractErrorHttpStatus, parseApiErrorInfo, stripRetryTiming };
 
 const HTML_ERROR_PREFIX_RE = /^\s*(?:<!doctype\s+html\b|<html\b)/i;

@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
+import fs from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { parse } from "acorn";
 import { APIError } from "openai";
 import type { Model } from "openclaw/plugin-sdk/llm";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -15,6 +20,7 @@ import {
   linkProviderFailure,
   providerFailureUsesSelectedCredential,
 } from "../../packages/ai/src/utils/provider-failure.js";
+import { verifyBuiltGatewayHead } from "../../test/helpers/gateway-built-fixture.js";
 import * as httpFixtures from "../../test/helpers/gateway-integration-fixtures.js";
 import { withModelTransportContext } from "../llm/model-transport-context.js";
 import { admitProviderRateLimitStream } from "../llm/provider-rate-limit-stream.js";
@@ -26,12 +32,97 @@ import { createAssistantMessageEventStream } from "../llm/utils/event-stream.js"
 import { redactSensitiveText } from "../logging/redact.js";
 import { resetSecretRedactionRegistryForTest } from "../logging/secret-redaction-registry.test-support.js";
 import { mintSecretSentinel } from "../secrets/sentinel.js";
+import { spawnNodeEvalSync } from "../test-utils/node-process.js";
 import { expectCollected } from "../test-utils/retention.js";
 import { snapshotAssistantMessage } from "./embedded-agent-subscribe.assistant-snapshot.js";
 import { attachModelProviderRequestTransport } from "./provider-request-config.js";
 import { buildGuardedModelFetch } from "./provider-transport-fetch.js";
 import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
+
+it.runIf(process.env.OPENCLAW_E2E_USE_PREBUILT_DIST === "1")(
+  "uses one packaged failure owner for the Gateway prompt rejection",
+  async ({ signal }) => {
+    const repoRoot = process.cwd();
+    await verifyBuiltGatewayHead(repoRoot, signal);
+    const dist = path.join(repoRoot, "dist");
+    const chunks = await fs.readdir(dist);
+    const candidates = [];
+    for (const chunk of chunks) {
+      if (chunk.startsWith("embedded-agent-") && chunk.endsWith(".mjs")) {
+        const entry = path.join(dist, chunk);
+        const source = await fs.readFile(entry, "utf8");
+        if (source.includes("prompt profile failure mark failed:")) {
+          candidates.push({ entry, source });
+        }
+      }
+    }
+    expect(candidates).toHaveLength(1);
+    const { entry, source } = candidates[0];
+    const resolve = createRequire(entry).resolve;
+    const program = parse(source, { ecmaVersion: "latest", sourceType: "module" });
+    const bindings = ["projectProviderError", "captureApiRejection"].map((local) => {
+      for (const statement of program.body) {
+        if (statement.type !== "ImportDeclaration" || typeof statement.source.value !== "string") {
+          continue;
+        }
+        const imported = statement.specifiers.find(
+          (specifier) => specifier.type === "ImportSpecifier" && specifier.local.name === local,
+        );
+        if (imported?.type === "ImportSpecifier") {
+          return {
+            package: statement.source.value,
+            url: pathToFileURL(resolve(statement.source.value)).href,
+            name:
+              imported.imported.type === "Identifier"
+                ? imported.imported.name
+                : imported.imported.value,
+          };
+        }
+      }
+      throw new Error("Missing Gateway import: " + local);
+    });
+    const subprocess = spawnNodeEvalSync(
+      `
+        import assert from "node:assert/strict";
+        import { APIError } from "openai";
+        import { rejectedModelRequestError } from "@openclaw/ai/internal/model-request-body";
+
+        const [projectionBinding, captureBinding] = ${JSON.stringify(bindings)};
+        const project = (await import(projectionBinding.url))[projectionBinding.name];
+        const capture = (await import(captureBinding.url))[captureBinding.name];
+        const selected = Symbol.for("openclaw.ai.selectedProviderFailure");
+        const receipt = Symbol.for("openclaw.ai.selectedProviderRequestCredential");
+
+        for (const status of [400, undefined]) {
+          const message = "Fixture reasoning effort rejected.";
+          const body = status ? { message, param: "reasoning_effort" } : message;
+          const headers = new Headers();
+          Reflect.set(headers, receipt, true);
+          const raw = new APIError(status, body, undefined, headers);
+          const projected = project(raw);
+          assert.equal(projected[selected]?.[receipt], true, "package projection");
+          const result = capture(raw.message, raw, projected);
+          const shape = status ? "HTTP 400" : "text-only SSE";
+          assert.equal(result[receipt], true, shape + " Gateway capture");
+          assert.equal(result[selected], projected[selected], shape + " selected failure");
+          assert.equal(result.status, status, shape + " status");
+          const unrelated = new APIError(status, body, undefined, new Headers());
+          assert.equal(capture(unrelated.message, unrelated, projected)[receipt], undefined);
+          const replay = rejectedModelRequestError(projected.errorMessage, projected);
+          assert.equal(capture(replay.message, replay, project(replay))[receipt], true, shape + " replay");
+        }
+      `,
+      { cwd: repoRoot, timeout: 20_000 },
+    );
+    expect(subprocess.error).toBeUndefined();
+    expect(subprocess.status, subprocess.stderr).toBe(0);
+    expect(bindings.map(({ package: specifier }) => specifier)).toEqual([
+      "@openclaw/ai/internal/shared",
+      "@openclaw/ai/internal/shared",
+    ]);
+  },
+);
 
 it("preserves only the managed sender's credential evidence through Responses failures", async () => {
   const cases = [

@@ -1,7 +1,6 @@
+import { copyProviderFailure, projectProviderError } from "@openclaw/ai/internal/shared";
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord, readStringField } from "@openclaw/normalization-core/record-coerce";
-import { projectProviderError } from "../../../packages/ai/src/utils/provider-error.js";
-import { copyProviderFailure } from "../../../packages/ai/src/utils/provider-failure.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import {
