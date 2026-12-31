@@ -1,11 +1,11 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import * as execHandoff from "../../agents/bash-tools.exec-approval-followup-state.js";
-import { resolveRequesterConversationToolPolicy } from "../../agents/requester-tool-policy.js";
 import {
   createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
 } from "../../agents/run-termination.js";
+import { resolveSenderToolPolicy } from "../../agents/sender-tool-policy.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import type { stageSessionPendingInput } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
@@ -401,9 +401,9 @@ it.each([
     } as TurnParams["client"],
   });
   expect(
-    resolveRequesterConversationToolPolicy({
+    resolveSenderToolPolicy({
       config: { tools: { toolsBySender: { [selector]: { deny: ["exec"] } } } },
-      requesterOrigin,
+      ...requesterOrigin,
     })?.deny,
   ).toEqual(denied);
 });
