@@ -112,7 +112,7 @@ class ChatComposerDraftTest {
     state.textDrafts.mention(owner, ChatMentionCandidate("sam-2", "Sam"))
     assertEquals("  Ask @Sam ", state.textDrafts[owner])
 
-    val restored = ChatComposerStateStore(chatComposerTextDraftsFromSnapshot(saved)) { saved = it }
+    val restored = ChatComposerStateStore(chatComposerTextDraftsFromSnapshot(saved), onDraftSnapshotChanged = { saved = it })
     val request = requireNotNull(restored.beginSend(owner).request)
     assertEquals("Ask @Sam", request.message)
     assertEquals(listOf(ChatHumanMention("sam-2", 4, 8)), request.mentions)
