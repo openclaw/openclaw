@@ -18,15 +18,18 @@ export type PreparedRunExecPolicy = {
   ask: ExecAsk;
 };
 
+export type NodeAllowAlwaysCoverage = {
+  complete: boolean;
+  patterns: AllowAlwaysPattern[];
+  windowsScriptBinding?: string;
+};
+
 type PreparedRunPayload = {
   plan: SystemRunApprovalPlan;
   execHost?: "app";
   appSupportsCwdArgvV2?: boolean;
   execPolicy?: PreparedRunExecPolicy;
-  allowAlwaysCoverage?: {
-    complete: boolean;
-    patterns: AllowAlwaysPattern[];
-  };
+  allowAlwaysCoverage?: NodeAllowAlwaysCoverage;
 };
 
 type SystemRunApprovalRuntimeContext =
@@ -63,6 +66,10 @@ function normalizeAllowAlwaysCoverage(raw: unknown): PreparedRunPayload["allowAl
   if (!isRecord(raw) || !Array.isArray(raw.patterns)) {
     return undefined;
   }
+  const { windowsScriptBinding } = raw;
+  if (windowsScriptBinding !== undefined && typeof windowsScriptBinding !== "string") {
+    return { complete: false, patterns: [] };
+  }
   const patterns = raw.patterns.flatMap((entry): AllowAlwaysPattern[] => {
     if (!isRecord(entry)) {
       return [];
@@ -77,6 +84,7 @@ function normalizeAllowAlwaysCoverage(raw: unknown): PreparedRunPayload["allowAl
   return {
     complete: raw.complete === true,
     patterns,
+    ...(windowsScriptBinding !== undefined ? { windowsScriptBinding } : {}),
   };
 }
 

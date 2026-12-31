@@ -667,12 +667,12 @@ export type CronUpdateOptions = Pick<
   | "streamSandbox"
   | "sessionEntryCurrent"
 > & {
-  offerOwnerProfileId?: string | null;
   expectedOfferedOwner?: string;
   reauthorizeOpenClawId?: true;
   editorProfileId?: string;
   adoptPersonalOwner?: CronStoredJob["owner"];
   watchedCommandExited?: true;
+  retireTemporary?: true;
   bindSourceConversation?: NonNullable<CronStoredJob["sourceConversation"]>;
   scheduledToolPolicy?: CronScheduledToolPolicy | null;
 };

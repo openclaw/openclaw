@@ -20,7 +20,7 @@ import {
 
 const { createSessionStoreDir } = setupGatewaySessionsHandlerTestHarness();
 
-test("deleting a conversation does not disable its linked command automation", async () => {
+test("deletion retires temporary creators but leaves an unmarked command running", async () => {
   const { dir } = await createSessionStoreDir();
   const key = "agent:main:dashboard:command-owner";
   const sessionId = "command-owner";
@@ -41,21 +41,31 @@ test("deleting a conversation does not disable its linked command automation", a
   });
   const source = createSessionAutomationSource(cron, true);
   try {
-    const job = await cron.add(
-      {
-        name: "Nightly backup",
-        enabled: true,
-        schedule: { kind: "every", everyMs: 60_000 },
-        sessionTarget: "isolated",
-        wakeMode: "now",
-        payload: { kind: "command", argv: ["echo", "synthetic backup"] },
-      },
-      { sourceConversation: { sessionKey: key, sessionId } },
+    const commandJob = {
+      schedule: { kind: "every" as const, everyMs: 60_000 },
+      sessionTarget: "isolated" as const,
+      wakeMode: "now" as const,
+      payload: { kind: "command" as const, argv: ["echo", "synthetic"] },
+    };
+    const owner = { sourceConversation: { sessionKey: key, sessionId } };
+    const job = await cron.add({ ...commandJob, name: "Nightly backup", enabled: true }, owner);
+    const check = await cron.add(
+      { ...commandJob, name: "Paused check", enabled: false, lifetime: "temporary" },
+      owner,
     );
     registerSessionAutomationSource(source);
     expect(sessionHasAutomation(key, cfg, "main")).toBe(true);
     const deleted = await directSessionReq("sessions.delete", { key }, { context: { cron } });
     expect(deleted).toMatchObject({ ok: true, payload: { deleted: true } });
+    expect(deleted.payload).toHaveProperty("automationPause", {
+      status: "completed",
+      paused: 0,
+      retired: 1,
+    });
+    expect(cron.getJob(check.id)).toMatchObject({
+      enabled: false,
+      state: { retiredAtMs: expect.any(Number) },
+    });
     expect((await loadSessionEntryAsync(key)).entry).toBeUndefined();
     expect(cron.getJob(job.id)?.enabled).toBe(true);
 

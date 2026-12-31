@@ -25,7 +25,8 @@ import { resolveGroupSessionKey } from "../../config/sessions/group.js";
 import { resolveSessionLimitSource } from "../../config/sessions/session-entry-provenance.js";
 import { getGatewayLocalUserIngress } from "../../gateway/local-user-ingress.js";
 import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime.js";
-import { isSubagentSessionKey } from "../../routing/session-key.js";
+import { normalizeConversationPeerId } from "../../routing/conversation-ref.js";
+import { isSubagentSessionKey, normalizeAccountId } from "../../routing/session-key.js";
 import { readDirectChannelInputProvenance } from "../../sessions/channel-input-origin.js";
 import {
   isSessionPersonalBootstrapTurn,
@@ -372,6 +373,7 @@ export async function executePreparedReplyRun(
     ...(transportReplyToId ? { replyToId: transportReplyToId } : {}),
     ...(transportThreadId ? { threadId: transportThreadId } : {}),
   };
+  const turnSender = opts?.internalEventExecution?.turnSender;
   const requesterOrigin =
     readUserTurnRequesterOrigin(opts?.userTurnTranscriptRecorder) ??
     captureRequesterOrigin({
@@ -607,7 +609,26 @@ export async function executePreparedReplyRun(
       chatType: replyRoute.chatType,
       agentAccountId: replyRoute.accountId,
       conversationRoutePeerId: sessionCtx.ConversationRoutePeerId,
-      requesterOrigin,
+      requesterOrigin: requesterOrigin && {
+        ...requesterOrigin,
+        ...(turnSender?.messageProvider && {
+          ...(turnSender.messageProvider === replyRoute.channel &&
+            normalizeAccountId(turnSender.accountId) ===
+              normalizeAccountId(replyRoute.accountId) && {
+              senderId: turnSender.senderId,
+              senderAliases: turnSender.senderAliases,
+              senderName: turnSender.senderName,
+              senderUsername: turnSender.senderUsername,
+              senderE164: turnSender.senderE164,
+            }),
+          conversationId:
+            requesterOrigin.conversationId ??
+            (replyRoute.channel &&
+              replyRoute.to &&
+              normalizeConversationPeerId(replyRoute.channel, replyRoute.to)),
+          asker: { ...turnSender, sessionKey: requesterOrigin.sessionKey },
+        }),
+      },
       conversationToolPolicy: sessionCtx.ConversationToolPolicy,
       conversationId: sessionCtx.ChatId,
       messageThreadId: sessionCtx.MessageThreadId,

@@ -10,6 +10,8 @@ import {
   hasLongWindowRateLimitEvidence,
   resolveRetryAfterMs,
 } from "../agents/failover/retry-evidence.js";
+import { getPublishedPreparedModelCatalogOwnerSnapshot } from "../agents/prepared-model-catalog.js";
+import type { PreparedModelRuntimeSnapshot } from "../agents/prepared-model-runtime.types.js";
 import { readUtilityModelSetting } from "../agents/utility-model-setting.js";
 import {
   ACTIVITY_SUMMARY_FORMAT_REVISION,
@@ -60,6 +62,7 @@ import {
   activitySummaryScope,
   createActivitySummaryStorePaths,
   prepareSessionActivitySummaryView,
+  projectSessionActivitySummary,
   resolveActivitySummaryEventTarget,
   sessionActivitySummaryOwnerIsCurrent,
   setSessionActivitySummaryState,
@@ -138,6 +141,16 @@ export function createSessionActivitySummaries(deps: {
   onChanged: (target: ActivitySummaryTarget & { storePath: string }) => void;
 }): SessionActivitySummaryService {
   const states = new Map<string, Tracked>();
+  const stopDiscovery = new AbortController();
+  const pendingRoutes = new Map<
+    string,
+    {
+      runEnded: boolean;
+      load: NonNullable<PreparedModelRuntimeSnapshot["loadNativeModelCatalog"]>;
+      target: ActivitySummaryTarget;
+      storePath: string;
+    }
+  >();
   const queue: Tracked[] = [];
   const running = new Set<Promise<void>>();
   const admissions = new Set<Promise<unknown>>();
@@ -199,29 +212,51 @@ export function createSessionActivitySummaries(deps: {
     }
     setSessionActivitySummaryState(state, owner);
   };
+  const reserveSlot = (ready: boolean) => {
+    if (states.size + pendingRoutes.size < MAX_TRACKED) {
+      return true;
+    }
+    const evictable = [...states.values()].find(
+      (candidate) => !candidate.inFlight && !queue.includes(candidate),
+    );
+    if (evictable) {
+      drop(evictable);
+      return true;
+    }
+    const oldest = pendingRoutes.entries().next().value;
+    if (!ready || !oldest) {
+      return false;
+    }
+    const [key, { target, storePath }] = oldest;
+    pendingRoutes.delete(key);
+    deps.onChanged({ ...target, storePath });
+    return true;
+  };
   const canTrack = (target: ActivitySummaryTarget) =>
     !disposed &&
     !isCronSessionKey(target.key) &&
     !isSubagentSessionKey(target.key) &&
     !isIncognitoSessionKey(target.key) &&
     readUtilityModelSetting(deps.getConfig(), target.agentId).kind !== "disabled";
+  const eligible = (target: ActivitySummaryTarget, entry?: SessionEntry): entry is SessionEntry =>
+    Boolean(
+      entry?.sessionId &&
+      canTrack(target) &&
+      !entry.initializationPending &&
+      !entry.incognito &&
+      !entry.heartbeatIsolatedBaseSessionKey &&
+      !readSessionListSelectionFacts(target.key, entry).isSubagent,
+    );
   const admit = (
     target: ActivitySummaryTarget,
     entry: SessionEntry | undefined,
     storePath = scope(target).storePath,
   ): Tracked | undefined => {
-    if (
-      !entry?.sessionId ||
-      !canTrack(target) ||
-      entry.initializationPending ||
-      entry.incognito ||
-      entry.heartbeatIsolatedBaseSessionKey ||
-      readSessionListSelectionFacts(target.key, entry).isSubagent ||
-      !prepareRoute(target.agentId, entry).ref
-    ) {
+    if (!eligible(target, entry) || !prepareRoute(target.agentId, entry).ref) {
       return undefined;
     }
     const key = activitySummaryScope(target);
+    pendingRoutes.delete(key);
     let state = states.get(key);
     if (
       state &&
@@ -235,14 +270,8 @@ export function createSessionActivitySummaries(deps: {
     if (state) {
       return state;
     }
-    if (states.size >= MAX_TRACKED) {
-      const evictable = [...states.values()].find(
-        (candidate) => !candidate.inFlight && !queue.includes(candidate),
-      );
-      if (!evictable) {
-        return undefined;
-      }
-      drop(evictable);
+    if (!reserveSlot(true)) {
+      return undefined;
     }
     state = {
       ...target,
@@ -648,19 +677,104 @@ export function createSessionActivitySummaries(deps: {
     resolveActivitySummaryEventTarget(deps.getConfig(), key, agentId);
   const unsubscribeIdentity = onSessionIdentityMutation((mutation) => {
     for (const key of mutation.previous.sessionKeys) {
-      const state = states.get(activitySummaryScope({ key, agentId: mutation.agentId }));
+      const id = activitySummaryScope({ key, agentId: mutation.agentId });
+      pendingRoutes.delete(id);
+      const state = states.get(id);
       if (state) {
         drop(state);
       }
     }
   });
   const unsubscribeFacts = subscribeActivitySummaryEntryReceipts(states, drop);
-  const ensure = async (requested: ActivitySummaryTarget, entry: SessionEntry | undefined) => {
+  const trackAdmission = <T>(work: Promise<T>): Promise<T> => {
+    admissions.add(work);
+    void work.finally(() => admissions.delete(work)).catch(() => {});
+    return work;
+  };
+  const logAdmissionFailure = (error: unknown) => {
+    if (!disposed) {
+      log.debug("Activity recap admission failed", { error: formatErrorMessage(error) });
+    }
+  };
+  const ensure = async (
+    requested: ActivitySummaryTarget,
+    entry: SessionEntry | undefined,
+    runEnded = false,
+  ) => {
     const target = eventTarget(requested.key, requested.agentId)!;
     if (isCronSessionKey(target.key)) {
       return { state: "unavailable" as const };
     }
     const state = admit(target, entry);
+    if (!state && eligible(target, entry)) {
+      const runtime = inPublishedSessionUtilityScope(() =>
+        getPublishedPreparedModelCatalogOwnerSnapshot({
+          config: deps.getConfig(),
+          agentId: target.agentId,
+        }),
+      );
+      const catalog = runtime?.readFullModelCatalog?.();
+      if (
+        catalog?.authoritative === false &&
+        !catalog.refreshFailed &&
+        runtime?.loadNativeModelCatalog
+      ) {
+        const storePath = scope(target).storePath;
+        const key = activitySummaryScope(target);
+        const view = projectSessionActivitySummary({
+          ...target,
+          cfg: deps.getConfig(),
+          entry,
+          enabled: false,
+        });
+        const pending = pendingRoutes.get(key);
+        if (!pending && !reserveSlot(false)) {
+          return { ...view, state: "unavailable" as const };
+        }
+        const load = runtime.loadNativeModelCatalog;
+        const loading = [...pendingRoutes.values()].some((item) => item.load === load);
+        pendingRoutes.set(key, {
+          target,
+          storePath,
+          load,
+          runEnded: runEnded || (pending?.storePath === storePath && pending.runEnded),
+        });
+        if (!loading) {
+          const resume = async () => {
+            let ready = false;
+            try {
+              const listed = await racePromiseWithAbortSignal(
+                () => load(undefined, { wait: true }),
+                stopDiscovery.signal,
+              );
+              ready = listed.authoritative !== false;
+            } finally {
+              for (const [id, request] of pendingRoutes) {
+                if (request.load !== load) {
+                  continue;
+                }
+                pendingRoutes.delete(id);
+                if (disposed || storePathFor(request.target.agentId) !== request.storePath) {
+                  continue;
+                }
+                if (ready) {
+                  requestInBackground(request.target, request.runEnded);
+                }
+                deps.onChanged({ ...request.target, storePath: request.storePath });
+              }
+            }
+          };
+          void trackAdmission(runInDetachedAsyncContext(resume)).catch(logAdmissionFailure);
+        }
+        return { ...view, state: "updating" as const };
+      }
+    }
+    if (runEnded) {
+      if (state) {
+        schedule(state);
+      }
+      return { state: state ? "updating" : "unavailable" } as const;
+    }
     const readView = await prepareSessionActivitySummaryView({
       ...target,
       cfg: deps.getConfig(),
@@ -675,26 +789,18 @@ export function createSessionActivitySummaries(deps: {
     const view = readView();
     return canSchedule && view.state === "stale" ? { ...view, state: "updating" as const } : view;
   };
-  const trackAdmission = <T>(work: Promise<T>): Promise<T> => {
-    admissions.add(work);
-    void work.finally(() => admissions.delete(work)).catch(() => {});
-    return work;
-  };
-  const logAdmissionFailure = (error: unknown) =>
-    log.debug("Activity recap admission failed", { error: formatErrorMessage(error) });
   const requestInBackground = (target: ActivitySummaryTarget | undefined, runEnded = false) => {
     if (!target || !canTrack(target)) {
       return;
     }
     const storePath = scope(target).storePath;
     const consume = (entry: SessionEntry | undefined) => {
-      if (!runEnded) {
-        return trackAsyncWork(() => trackAdmission(ensure(target, entry))).catch(
-          logAdmissionFailure,
-        );
+      if (storePath !== storePathFor(target.agentId)) {
+        return undefined;
       }
-      const state = admit(target, entry, storePath);
-      return state ? schedule(state) : undefined;
+      return trackAsyncWork(() => trackAdmission(ensure(target, entry, runEnded))).catch(
+        logAdmissionFailure,
+      );
     };
     const projection = deps.getSessionRowProjection?.();
     if (projection?.sharingRevision) {
@@ -754,6 +860,7 @@ export function createSessionActivitySummaries(deps: {
     },
     async dispose() {
       disposed = true;
+      stopDiscovery.abort();
       pumpJob?.cancel();
       pumpJob = undefined;
       modelBackoffs.clear();

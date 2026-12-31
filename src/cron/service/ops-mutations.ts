@@ -447,7 +447,7 @@ async function prepareUpdate(params: {
       toolsAllowExecTarget: opts?.toolsAllowExecTarget,
       bindSourceConversation: opts?.bindSourceConversation,
       watchedCommandExited: opts?.watchedCommandExited,
-      offerOwnerProfileId: opts?.offerOwnerProfileId,
+      retireTemporary: opts?.retireTemporary,
       expectedOfferedOwner: opts?.expectedOfferedOwner,
       reauthorizeOpenClawId: opts?.reauthorizeOpenClawId,
       adoptPersonalOwner: opts?.adoptPersonalOwner,
