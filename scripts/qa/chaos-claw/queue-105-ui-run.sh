@@ -2,8 +2,8 @@
 set -euo pipefail
 umask 077
 export LC_ALL=C
-source_sha=e3e3448b41cb37f3276c3c12ae83ae0d5aa19543
-tree=b3d759eab16f29a4698c2098b3cac7931df2dba4
+source_sha=7808d4e5a1b5f158fd25c47f1f180d9e5078bc14
+tree=f6c04aa0004e68fcb8882119a07141dd41ef94b6
 node_image=docker.io/library/node@sha256:a9ccfa0a937cdfbe4d6ffe4ed62802b88bdb2fcaf3d4ab7ac300e6d3f006c70d
 pw_image=mcr.microsoft.com/playwright@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe
 stock="$GITHUB_WORKSPACE/source"
@@ -123,12 +123,12 @@ if [[ "$1" == trial ]]; then
   failure=trial-preflight
   read -r _ pw_id _ < "$root/pw.image"
   [[ -s "$root/build-receipt.json" ]]
-  suite=ui/src/e2e/queue-105-ui.real-gateway.e2e.test.ts
+  suite=ui/src/e2e/queue-105-ui-recovery.real-gateway.e2e.test.ts
   config=test/vitest/vitest.ui-e2e.config.ts
   cd "$root/app"
   [[ ! -e "$suite" && ! -L "$suite" ]]
   mkdir -m 700 "$root/trial"
-  printf '%s  %s\n' 528ad3508d720bad1b85177163b917bd5a7d1a072f2021e77ef940d904e4fb83 "$assets/queue-105-ui.test.ts.txt" | sha256sum -c --status
+  printf '%s  %s\n' 937716caaed0c8571d319319979ce742ceeb20f2c56f7ccd664e484073491957 "$assets/queue-105-ui.test.ts.txt" | sha256sum -c --status
   install -m 0444 "$assets/queue-105-ui.test.ts.txt" "$suite"
   cmp -s "$assets/queue-105-ui.test.ts.txt" "$suite"
   # Register just this private Gateway suite in the stock isolated Chromium project.
@@ -158,9 +158,9 @@ SELECT
     export PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH="$(node -p 'require("playwright").chromium.executablePath()')"
     test -x "$PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"
     exec node scripts/run-vitest.mjs run --config test/vitest/vitest.ui-e2e.config.ts --configLoader runner \
-      --project ui-e2e-serial-standalone ui/src/e2e/queue-105-ui.real-gateway.e2e.test.ts \
+      --project ui-e2e-serial-standalone ui/src/e2e/queue-105-ui-recovery.real-gateway.e2e.test.ts \
       --maxWorkers=1 --no-file-parallelism --retry=0 --passWithNoTests=false \
-      -t '^shows one Gateway-queued followup answer without refreshing the recipient\.$' --reporter=json --outputFile.json=/trial/vitest.json
+      -t '^recovers one Gateway-queued answer from saved history in a fresh recipient tab\.$' --reporter=json --outputFile.json=/trial/vitest.json
 TRIAL
   python3 -I -S -B "$assets/queue-105-ui-verify.py" "$status" 3>&-
   exit 0
@@ -289,7 +289,7 @@ timeout -k 2 "$seconds" "${pod[@]}" run "${flags[@]}" --timeout="$seconds" --net
     test "$(pnpm --version)" = 12.15.0
     phase=72
     test "$(git rev-parse HEAD)" = "$GIT_COMMIT"
-    test "$(git rev-parse 'HEAD^{tree}')" = b3d759eab16f29a4698c2098b3cac7931df2dba4
+    test "$(git rev-parse 'HEAD^{tree}')" = f6c04aa0004e68fcb8882119a07141dd41ef94b6
     git diff --quiet HEAD --
     test ! -e dist
     test ! -L dist

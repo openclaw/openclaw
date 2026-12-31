@@ -1,6 +1,6 @@
 import { chromium, type Page } from "playwright";
 import { inject, it } from "vitest";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { text as bodyText } from "node:stream/consumers";
 import { setTimeout as delay } from "node:timers/promises";
@@ -15,7 +15,7 @@ import { listenChatProvider, startChatGatewayServer } from "./chat-gateway-serve
 import { pairFixture, assertServedUi, chatControls } from "./chat-lifecycle.test-support.ts";
 import { createChatGatewayInstance } from "./chat-real-gateway.test-support.ts";
 
-const key = "agent:main:queue-105-ui";
+const key = "agent:main:queue-105-ui-recovery";
 const prompts = ["Read the amber card.", "Read the blue card."];
 const answers = ["Amber card read.", "Blue card read."];
 function need(x: unknown, label: string): asserts x { if (!x) throw new Error(label); }
@@ -160,44 +160,16 @@ async function until<T>(read: () => Promise<T | undefined>, ms = 20_000) {
   throw new Error("observation-timeout");
 }
 
-it("shows one Gateway-queued followup answer without refreshing the recipient.", { timeout: 240_000, retry: 0 }, async () => {
-  await writeFile("/trial/entry", "1\n", { flag: "wx" });
-  const blueTerminal = Promise.withResolvers<void>();
-  const blue = randomUUID(), releases = prompts.map(() => Promise.withResolvers<void>());
-  const calls: number[] = [], finishes = [0, 0];
-  let tick = 0, releaseAmber = 0, releaseBlue = 0, releaseMs = 0, badWire = false, observed = false, admitted = false;
-  let phase = "fixture", failure = "", outcome = "inconclusive";
-  let continuity: (() => Promise<Record<string,unknown>>) | undefined;
-  const e: Record<string, unknown> = {};
-  const terminals: Array<{ at: number; source: string; key: string; state: string; body: string }> = [];
-  type Bit = boolean|null;
-  type ReadStatus = "not-started"|"pending"|"ok"|"error";
-  const diag = {
-    stage:"entry", blueFollowup:null as Bit, blueRequestMatch:null as Bit, blueSubmittedMatch:null as Bit,
-    blueAcceptedMatch:null as Bit, blueSessionMatch:null as Bit, historySessionMatch:null as Bit,
-    pendingReceipt:null as Bit, queuedUserRow:null as Bit, admissionProviderCount:null as number|null,
-    admissionTerminalCount:null as number|null, admissionAmberHeld:null as Bit,
-    providerRequests:null as number|null, bluePromptMatch:null as Bit, providerError:null as Bit,
-    providerWait:"not-started", heldHistory:"not-started" as ReadStatus, heldStorage:"not-started" as ReadStatus,
-    senderReplaced:null as Bit, viewerReplaced:null as Bit, senderClosed:null as Bit, viewerClosed:null as Bit,
-    senderDecodeError:null as Bit, viewerDecodeError:null as Bit, viewerNavigated:null as Bit,
-  };
-  const kinds:Array<ProviderKind|"pending">=[];
-  const httpShapes:ReturnType<typeof providerHttp>[]=[];
-  const senderSocket={preArm:{opened:0,replaced:0,closed:0,decodeErrors:0},postArm:{opened:0,replaced:0,closed:0,decodeErrors:0}};
-  let armedOnce=false, providerMismatch=false, cleaning=false, amberHeader:string|undefined, sameProviderSession:Bit=null;
-  const cleanupProvider=Promise.withResolvers<void>();
-  let blueWireId:string|undefined;
-  let readSender:(()=>Promise<boolean|null>)|undefined, readViewer:(()=>Promise<boolean|null>)|undefined;
-  let readDocument:(()=>Promise<Record<string,unknown>>)|undefined;
-  async function bounded<T>(get:(()=>Promise<T>)|undefined):Promise<T|null>{
-    if(!get)return null;
-    let timer:ReturnType<typeof setTimeout>|undefined;
-    try{return await Promise.race([get(),new Promise<null>(resolve=>{timer=setTimeout(()=>resolve(null),500);})]);}
-    catch{return null;} finally {if(timer)clearTimeout(timer);}
-  }
-  let browser: Awaited<ReturnType<typeof chromium.connect>> | undefined;
-  let closeServer:(()=>Promise<unknown>)|undefined;
+it("recovers one Gateway-queued answer from saved history in a fresh recipient tab.", { timeout: 240_000, retry: 0 }, async () => {
+  await writeFile("/trial/entry","1\n",{flag:"wx",mode:0o600});
+  const blue=randomUUID(), releases=prompts.map(()=>Promise.withResolvers<void>()), cleanupProvider=Promise.withResolvers<void>();
+  const calls:number[]=[], finishes=[0,0], kinds:Array<ProviderKind|"pending">=[], httpShapes:ReturnType<typeof providerHttp>[]=[];
+  let tick=0,releaseAmber=0,releaseBlue=0,admitted=false,badWire=false,providerMismatch=false,cleaning=false;
+  let amberHeader:string|undefined,sameProviderSession:boolean|null=null;
+  let browser:Awaited<ReturnType<typeof chromium.connect>>|undefined,closeServer:(()=>Promise<unknown>)|undefined;
+  const diag={stage:"setup",providerRequests:null as number|null,providerError:null as boolean|null,bluePromptMatch:null as boolean|null};
+  const proof:Record<string,unknown>={key,blue};
+  let complete=false;
   try {
     const provider = await listenChatProvider((req, res) => {
       if(cleaning){res.end();return;}
@@ -269,317 +241,257 @@ it("shows one Gateway-queued followup answer without refreshing the recipient.",
     browser = await chromium.connect(cfg.wsEndpoint);
     diag.stage="browser-connected";
     const ctx = await browser.newContext({ viewport: { width: 1280, height: 960 } });
-    const sender = await ctx.newPage(), viewer = await ctx.newPage();
-    const watch = (p: Page, recipient: boolean) => {
-      const accepted: Array<{ requestId: string; source: string; submitted: string; prompt: number; at: number }> = [];
-      const pending = new Map<string, {source: string; prompt: number}>();
-      const replacement=recipient?"viewerReplaced":"senderReplaced", closed=recipient?"viewerClosed":"senderClosed";
-      const decodeError=recipient?"viewerDecodeError":"senderDecodeError";
-      const socketEvent=(k:keyof typeof senderSocket.preArm)=>{
-        if(recipient || (armedOnce && !observed))return;
-        const period=observed?senderSocket.postArm:senderSocket.preArm;
-        period[k]=Math.min(8,period[k]+1);
-      };
-      const decode=<T,>(f:()=>T)=>{try{return f();}catch(err){socketEvent("decodeErrors");diag[decodeError]=true;throw err;}};
-      let sockets = 0;
-      p.on("websocket", ws => {
-        const frames = new ControlUiWebSocketFrames();
-        diag[replacement]??=false;diag[closed]??=false;diag[decodeError]??=false;
-        socketEvent("opened");if (++sockets > 1) {socketEvent("replaced");diag[replacement]=true;if(observed)badWire=true;}
-        ws.on("close", () => { frames.dispose(); socketEvent("closed");diag[closed]=true;if(observed)badWire=true; });
-        ws.on("framesent", ({payload}) => {
-          try {
-            decode(()=>frames.sent(payload));
-            const f = decode(()=>JSON.parse(String(payload))), q = f.params;
-            if(!recipient && blueWireId===undefined && f.type==="req" && f.method==="chat.send" && (q?.idempotencyKey===blue || q?.message===prompts[1])){
-              blueWireId=typeof f.id==="string"?f.id:undefined;
-              diag.blueFollowup=q?.queueMode==="followup"; diag.blueSessionMatch=q?.sessionKey===key;
-              diag.blueSubmittedMatch=q?.idempotencyKey===blue;
-            }
-            if (f.type === "req" && f.method === "connect" && q?.client?.mode !== "webchat") badWire = true;
-            if (f.type === "req" && f.method === "chat.send" && q?.sessionKey === key)
-              pending.set(id(f.id), { source: id(q.idempotencyKey), prompt: prompts.indexOf(q.message) });
-          } catch { badWire = true; }
-        });
-        ws.on("framereceived", ({payload}) => {
-          try {
-            const decoded = decode(()=>frames.received(payload));
-            if (!decoded?.complete) return;
-            const f = decode(()=>JSON.parse(decoded.text)), q = f.payload;
-            if(!recipient && diag.blueRequestMatch===null && blueWireId!==undefined && f.type==="res" && f.id===blueWireId){
-              diag.blueRequestMatch=true;
-              diag.blueAcceptedMatch=f.ok===true && q?.status==="started" && q.runId===blue;
-            }
-            if (f.type === "res" && pending.has(f.id)) {
-              const req = pending.get(f.id)!; pending.delete(f.id);
-              need(f.ok === true && q?.status === "started", "send-not-accepted");
-              accepted.push({ requestId: id(f.id), source: id(q.runId), submitted: req.source, prompt: req.prompt, at: ++tick });
-            }
-            if (recipient && observed && f.type === "event" && f.event === "chat" &&
-                (q?.sessionKey === key || q?.runId === blue) && ["final","error","aborted"].includes(q.state)) {
-              const m = rec(q.message), t = visible(m);
-              terminals.push({ at: ++tick, source: id(q.runId), key: q.sessionKey === key ? key : "wrong",
-                state: q.state, body: !Object.hasOwn(q,"message") ? "lifecycle-only" :
-                  m?.role === "assistant" && (m.text === undefined || m.text === t) && answers.includes(t ?? "") ? t! : "wrong" });
-              if (q.runId === blue) blueTerminal.resolve();
-              need(terminals.length <= 8, "terminal-overflow");
-            }
-          } catch { badWire = true; }
-        });
-      });
-      return accepted;
+
+    const sender=await ctx.newPage();
+    await pairFixture(sender,server.instance);
+    const rpc=<T,>(method:string,params:Record<string,unknown>)=>evaluateControlUiContext(sender,
+      (app,arg)=>app.gateway.snapshot.client!.request<T>(arg.method,arg.params),{method,params});
+    const created=await rpc<{key:string;sessionId:string}>("sessions.create",{key,agentId:"main",label:"Card reading"});
+    need(created.key===key,"session");const sid=id(created.sessionId);
+    const url=controlUiSessionUrl(server.baseUrl,key);
+    const identity=async(p:Page)=>evaluateControlUiContext(p,app=>({
+      conn:app.gateway.snapshot.hello?.server.connId,
+      user:app.gateway.snapshot.selfUser?.id ?? app.gateway.snapshot.hello?.auth?.profileActivityViewerId,
+    }));
+    const who=(p:Page)=>until(async()=>{const u=await identity(p);return u.user && u.conn?{conn:id(u.conn),user:id(u.user)}:undefined;});
+    type Side="sender"|"original"|"fresh";
+    type Message=Record<string,unknown>;
+    type History={sessionKey:string;sessionId:string;messages:Message[];inputReceipts?:Message[];
+      pendingInputs?:{items:Message[]};inFlightRun?:unknown;sessionInfo?:{hasActiveRun?:boolean}};
+    const joins=(rows:Array<{id:unknown;m:Message}>)=>{
+      const u=rows.filter(x=>x.m.role==="user" && visible(x.m)===prompts[1]);
+      const a=rows.filter(x=>x.m.role==="assistant" && visible(x.m)===answers[1]);
+      const owned=rows.filter(x=>x.m.role==="assistant" && x.m.display!==false && rec(x.m.__openclaw)?.runId===blue);
+      if(u.length!==1 || a.length!==1 || owned.length!==1 || a[0]!==owned[0] || rows.indexOf(u[0]!)>=rows.indexOf(a[0]!) ||
+        (u[0]!.m.idempotencyKey ?? rec(u[0]!.m.__openclaw)?.idempotencyKey)!==blue+":user")return undefined;
+      return {user:id(u[0]!.id),answer:id(a[0]!.id),source:id(rec(a[0]!.m.__openclaw)?.runId)};
     };
-    const sendWire = watch(sender, false), viewWire = watch(viewer, true);
-    await pairFixture(sender, server.instance);
-    diag.stage="sender-paired";
-    const rpc = <T,>(method: string, params: Record<string,unknown>) =>
-      evaluateControlUiContext(sender, (app, arg) => app.gateway.snapshot.client!.request<T>(arg.method,arg.params), { method, params });
-    const session = await rpc<{key:string; sessionId:string}>("sessions.create",{key,agentId:"main",label:"Card reading"});
-    need(session.key === key, "session-scope"); const sid = id(session.sessionId);
-    diag.stage="session-created";
-    await viewer.goto(controlUiSessionUrl(server.baseUrl,key)); // Initial recipient document, before either send.
-    await waitForControlUiGatewayReady(viewer);
-    await assertServedUi(viewer,server.baseUrl);
-    diag.stage="served-ui-verified";
-    const conn = (p: Page) => evaluateControlUiContext(p, app => app.gateway.snapshot.hello?.server?.connId);
-    const writer = id(await conn(sender)), reader = id(await conn(viewer)); need(writer !== reader, "independent-connections");
-    readSender=async()=>{const now=await conn(sender);return now==null?null:now===writer;};
-    readViewer=async()=>{const now=await conn(viewer);return now==null?null:now===reader;};
-    Object.assign(e,{key,sid,writer,reader,blue});
-    const controls = chatControls(viewer);
-    await controls.composer.waitFor(); await viewer.bringToFront();
-    const dom = await viewer.evaluateHandle(({prompt,answer}) => {
-      const original = document;
-      let released=false, lost=false, frame=0, samples=0, early=0, peak=0, drops=0, beforeUser=0, stableFrames=0;
-      let firstAmberFrame=0, firstBlueFrame=0, tieAmberIndex=0, tieBlueIndex=0, firstSeenMs=0;
-      let last=0, users=0, userId:string|undefined, answerId:string|undefined;
-      let blueFrames=0, orderUnknown=0, orderUserId:string|undefined;
-      let reversedFrame=0, reversedUserPos=0, reversedAnswerPos=0;
-      let mutationBatches=0, mutationPeak=0, mutationGaps=0, lastFrame=performance.now();
-      let everHidden=false,pageHidden=false,paneMissing=false,maxGap=0,diagnosticEnd:number|undefined;
-      const hidden=()=>{if(document.visibilityState!=="visible"){everHidden=true;lost=true;}};
-      document.addEventListener("visibilitychange",hidden);
-      window.addEventListener("pagehide",()=>{pageHidden=true;lost=true;},{once:true});
-      const active=()=>document.querySelector(".chat-pane-cache__pane--active");
-      const inspect=()=>{
-        const bubbles=[...(active()?.querySelectorAll<HTMLElement>(".chat-thread .chat-bubble") ?? [])];
-        const matches=(b:HTMLElement,role:string,text:string)=>b.closest(".chat-group."+role) &&
-          [...b.querySelectorAll<HTMLElement>(".chat-text")].map(t=>(role==="user" ? t.textContent??"" : t.innerText).trim()).join("")===text;
-        const visibleAssistant=(text:string)=>bubbles.filter(b=>{
-          const r=b.getBoundingClientRect();
-          return r.width>0 && r.height>0 && r.bottom>0 && r.top<innerHeight &&
-            b.checkVisibility({opacityProperty:true,visibilityProperty:true}) && matches(b,"assistant",text);
-        });
-        return {bubbles,u:bubbles.filter(b=>matches(b,"user",prompt)),a:visibleAssistant(answer),amber:visibleAssistant("Amber card read.")};
-      };
+    const historyPair=(h:History)=>joins(h.messages.map(m=>({id:rec(m.__openclaw)?.id,m})));
+    const history=async()=>{
+      const h=await rpc<History>("chat.history",{sessionKey:key,inputRunIds:[blue],limit:20});
+      need(h.sessionKey===key && h.sessionId===sid && Array.isArray(h.messages),"history-scope");return h;
+    };
+    const storage=async()=> (await loadTranscriptEvents({agentId:"main",sessionKey:key,sessionId:sid,env:server.instance.env}))
+      .flatMap(x=>{const e=rec(x), m=rec(e?.message);return e?.type==="message" && m?[{id:e.id,m}]:[];});
+    const accepted:Array<{requestId:string;source:string;submitted:string;turn:number;at:number}>=[];
+    const terminals:Array<{source:string;at:number;state:string;body:string;session:boolean}>=[];
+    const sends={sender:0,original:0,fresh:0};
+    let expectedClose=false, observedClose=0, liveBlueOnFresh=0, initialReadAt=0;
+    let natural:{method:string;requestId:string;sessionKey:string;sessionId:string;user:string;answer:string;source:string;at:number;observedMs:number}|undefined;
+    const watch=(p:Page,side:Side,committedAnswerId?:string)=>{
+      let sockets=0;
+      p.on("websocket",ws=>{
+        if(++sockets!==1)badWire=true;
+        const frames=new ControlUiWebSocketFrames();
+        const pending=new Map<string,{method:string;source?:string;turn?:number}>();
+        ws.on("close",()=>{frames.dispose();if(side==="original" && expectedClose)observedClose++;else if(!cleaning)badWire=true;});
+        ws.on("framesent",({payload})=>{try{
+          frames.sent(payload);const f=JSON.parse(String(payload)),q=f.params;
+          if(f.type!=="req")return;
+          if(f.method==="chat.send"){
+            sends[side]++;
+            if(side!=="sender" || q?.sessionKey!==key || sends.sender>2){badWire=true;return;}
+            const turn=prompts.indexOf(q.message);
+            if(turn!==sends.sender-1 || (turn===1 && (q.queueMode!=="followup" || q.idempotencyKey!==blue)))badWire=true;
+            pending.set(id(f.id),{method:f.method,source:id(q.idempotencyKey),turn});
+          }else if(side!=="sender" && (f.method==="chat.startup" || f.method==="chat.history" ||
+            (f.method==="sessions.messages.subscribe" && q?.key===key && q.initialHistory))){
+            if(q?.sessionKey!==undefined && q.sessionKey!==key)return;
+            pending.set(id(f.id),{method:f.method});
+          }
+        }catch{badWire=true;}});
+        ws.on("framereceived",({payload})=>{try{
+          const packet=frames.received(payload);if(!packet?.complete)return;
+          const f=JSON.parse(packet.text),q=f.payload;
+          if(f.type==="res" && pending.has(f.id)){
+            const req=pending.get(f.id)!;pending.delete(f.id);
+            if(req.method==="chat.send"){
+              need(f.ok===true && q?.status==="started" && q.runId===req.source,"send-ack");
+              accepted.push({requestId:id(f.id),source:id(q.runId),submitted:id(req.source),turn:req.turn!,at:++tick});
+            }else if(f.ok===true && !natural){
+              const h=req.method==="sessions.messages.subscribe"?(q?.initialHistory?.ok===true?q.initialHistory.payload:undefined):q;
+              if(h?.sessionKey!==key || h.sessionId!==sid || !Array.isArray(h.messages))return;
+              if(side==="original"){initialReadAt ||= ++tick;return;}
+              const joined=historyPair(h);
+              if(joined)natural={method:req.method,requestId:id(f.id),sessionKey:h.sessionKey,sessionId:h.sessionId,...joined,at:++tick,observedMs:Date.now()};
+            }
+          }else if(side==="fresh" && f.type==="event" && q?.sessionKey===key &&
+              ((f.event==="chat" && q.runId===blue) || (f.event==="session.message" &&
+                (q.runId===blue || rec(rec(q.message)?.__openclaw)?.runId===blue ||
+                 (committedAnswerId!==undefined && q.messageId===committedAnswerId))))){
+            liveBlueOnFresh++;
+          }else if(side==="sender" && f.type==="event" && f.event==="chat" && (q?.sessionKey===key || q?.runId===blue) &&
+            ["final","aborted","error"].includes(q.state)){
+            const m=rec(q.message),text=visible(m);need(terminals.length<8,"terminal-count");
+            terminals.push({source:id(q.runId),at:++tick,state:q.state,session:q.sessionKey===key,
+              body:!Object.hasOwn(q,"message")?"lifecycle-only":m?.role==="assistant" && (m.text===undefined || m.text===text) &&
+                text===answers[q.runId===blue?1:0]?"inline-answer":"wrong"});
+          }
+        }catch{badWire=true;}});
+      });
+    };
+    watch(sender,"sender");
+    await sender.goto(url);await waitForControlUiGatewayReady(sender);await assertServedUi(sender,server.baseUrl);
+    const owner=await who(sender);
+    const accountTag=(user:string)=>createHash("sha256").update(sid+"\0"+user).digest("hex");
+    const old=await ctx.newPage();watch(old,"original");
+    await old.goto(url);await waitForControlUiGatewayReady(old);await assertServedUi(old,server.baseUrl);
+    await chatControls(old).composer.waitFor();
+    const oldId=await who(old);
+    need(oldId.user===owner.user && oldId.conn!==owner.conn && ctx.pages().length===2,"original-reader");
+    await until(async()=>initialReadAt || undefined);
+    Object.assign(proof,{sid,sender:owner.conn,original:oldId.conn,originalAccount:accountTag(oldId.user),senderAccount:accountTag(owner.user),initialReadAt});
+    const controls=chatControls(sender);await controls.composer.fill(prompts[0]!);await controls.send.click();
+    const amber=await until(async()=>accepted[0] && calls.length===1?accepted[0]:undefined);
+    need(amber.turn===0 && calls[0]===0 && !badWire,"amber-control");
+    const ack=await rpc<{runId:string;status:string}>("chat.send",{sessionKey:key,message:prompts[1],queueMode:"followup",deliver:false,idempotencyKey:blue});
+    const second=await until(async()=>accepted[1]);need(second.turn===1 && second.source===blue && ack.runId===blue && ack.status==="started","blue-control");
+    const admission=await until(async()=>{
+      const h=await history(), c=h.inputReceipts, rows=h.pendingInputs?.items, v=rows?.[0];
+      if(c?.length!==1 || c[0]?.runId!==blue || c[0].state!=="pending" || c[0].queued!==true || c[0].cancelled ||
+         rows?.length!==1 || !v || v.runId!==blue || v.state!=="queued" || v.queued!==true ||
+         rec(v.message)?.role!=="user" || visible(v.message)!==prompts[1])return undefined;
+      return {at:++tick,receipt:{source:id(c[0].runId),state:c[0].state,queued:c[0].queued},
+        row:{id:id(v.id),source:id(v.runId),state:v.state,queued:v.queued,promptMatch:true}};
+    });
+    need(kinds.length===1 && kinds[0]==="amber" && !finishes[0] && !terminals.length && !badWire,"held-amber");
+    admitted=true;Object.assign(proof,{amber,second,admission});diag.stage="admitted";
+    expectedClose=true;
+    const closedEvent=old.waitForEvent("close",{timeout:5000});await old.close();await closedEvent;
+    const senderAlone=()=>old.isClosed() && ctx.pages().length===1 && ctx.pages()[0]===sender && !sender.isClosed();
+    need(senderAlone() && !finishes[0] && !terminals.length,"recipient-not-closed");
+    const closedAt=++tick;proof.closedAt=closedAt;proof.closedEvidence={pageClosed:old.isClosed(),closeEvent:true,senderAlone:senderAlone()};
+    let unexpectedlyOpened=false; const unexpectedPage=()=>{unexpectedlyOpened=true;};ctx.on("page",unexpectedPage);
+    diag.stage="recipient-closed";
+    releaseAmber=++tick;releases[0]!.resolve();
+    await until(async()=>{need(!providerMismatch && !badWire,"provider-control");return calls.length===2?true:undefined;});
+    const before=await history(),beforeStore=await storage();
+    const heldHistoryAnswers=before.messages.filter(x=>visible(x)===answers[1]).length;
+    const heldStoreAnswers=beforeStore.filter(x=>visible(x.m)===answers[1]).length;
+    need(!heldHistoryAnswers && !heldStoreAnswers &&
+      !terminals.some(x=>x.source===blue) && !finishes[1] && senderAlone() && !providerMismatch && !badWire &&
+      kinds[0]==="amber" && kinds[1]==="blue" && finishes[0]>0,"held-blue");
+    releaseBlue=++tick;releases[1]!.resolve();
+    const blueFinal=await until(async()=>terminals.find(x=>x.source===blue));
+    need(blueFinal.state==="final" && blueFinal.session && blueFinal.body!=="wrong" && finishes[1]>releaseBlue &&
+      blueFinal.at>finishes[1] && senderAlone(),"blue-final");
+    const wait=await rpc<{status:string}>("agent.wait",{runId:blue,timeoutMs:40_000});
+    need(wait.status==="ok","settlement");
+    const saved=await until(async()=>{const h=await history();return !h.inFlightRun && h.sessionInfo?.hasActiveRun!==true &&
+      h.pendingInputs?.items.length===0?h:undefined;});
+    const wirePair=historyPair(saved), diskPair=joins(await storage()), c=saved.inputReceipts;
+    need(wirePair && diskPair && wirePair.user===diskPair.user && wirePair.answer===diskPair.answer &&
+      wirePair.user!==wirePair.answer && c?.length===1 && c[0]?.runId===blue && c[0].state==="consumed" &&
+      c[0].consumedByEventId===diskPair.user,"independent-commit");
+    const finalsOk=()=>terminals.length===2 && [amber.source,blue].every((src,i)=>{
+      const hits=terminals.filter(x=>x.source===src);
+      return hits.length===1 && hits[0]!.state==="final" && hits[0]!.session && hits[0]!.body!=="wrong" && hits[0]!.at>finishes[i]!;
+    });
+    need(finalsOk() && senderAlone() && sends.sender===2 && sends.original===0 && !badWire,"pre-reopen-fence");
+    const checkedAt=++tick;
+    need(!unexpectedlyOpened,"recipient-absence");
+    Object.assign(proof,{wirePair,diskPair,consumed:{source:blue,user:id(c[0].consumedByEventId)},checkedAt,
+      senderOnlyWhileAbsent:senderAlone() && !unexpectedlyOpened,heldHistoryAnswers,heldStoreAnswers,settledStatus:wait.status});
+    diag.stage="committed-before-reopen";
+    ctx.off("page",unexpectedPage);
+    const fresh=await ctx.newPage();const openedAt=++tick;
+    need(fresh!==old && fresh!==sender && old.isClosed(),"not-new-tab");watch(fresh,"fresh",diskPair.answer);
+    let navigations=0;fresh.on("framenavigated",f=>{if(f===fresh.mainFrame())navigations++;});
+    // Install before the one natural navigation. Count rendered frames, not mutation batches.
+    const docTag=randomUUID();
+    await fresh.addInitScript(({tag,uid,aid,up,bp,aa,ba})=>{
+      if(window!==window.top)return;
+      const state={tag,frames:0,peak:0,last:0,drops:0,duplicates:0,reversed:0,stable:0,everMatched:false,firstBlueMs:0,domBlueCount:0,wrongOrder:[] as number[],
+        userId:"",answerId:"",unknownOrder:0,lost:false};
+      Object.defineProperty(window,"__queueRecoverySample",{value:state});
+      const hidden=()=>{if(document.visibilityState!=="visible")state.lost=true;};
+      document.addEventListener("visibilitychange",hidden);window.addEventListener("pagehide",()=>{state.lost=true;});
+      let prev=performance.now();
       const sample=()=>{
-        hidden();const missing=!active(),gap=performance.now()-lastFrame;
-        paneMissing ||= missing; if(diagnosticEnd===undefined)maxGap=Math.max(maxGap,gap);
-        if(document!==original || missing || gap>2000)lost=true;
-        return {samples,early,peak,drops,beforeUser,lost,last,users,stableFrames,firstSeenMs,
-          firstAmberFrame,firstBlueFrame,tieAmberIndex,tieBlueIndex,userId,answerId,blueFrames,orderUnknown,orderUserId,
-          reversedFrame,reversedUserPos,reversedAnswerPos,mutationBatches,mutationPeak,mutationGaps};
-      };
-      const raf=()=>{
-        sample(); lastFrame=performance.now();
-        const {bubbles,u,a,amber}=inspect(); samples++;
-        if(!firstAmberFrame && amber.length)firstAmberFrame=samples;
-        if(!firstBlueFrame && a.length){
-          firstBlueFrame=samples; firstSeenMs=Date.now();
-          if(firstAmberFrame===samples){tieAmberIndex=1+bubbles.indexOf(amber[0]!);tieBlueIndex=1+bubbles.indexOf(a[0]!);}
-        }
-        if(!released)early=Math.max(early,a.length);
-        peak=Math.max(peak,a.length);
-        if(last && !a.length)drops++;
-        last=a.length;users=u.length;userId=users===1 ? u[0]!.dataset.entryId : undefined;answerId=a[0]?.dataset.entryId;
-        if(last){
-          blueFrames++;
-          if(!userId || (orderUserId!==undefined && userId!==orderUserId))orderUnknown++;
-          else {
-            orderUserId=userId;
-            const userPos=1+bubbles.indexOf(u[0]!), answerPos=1+bubbles.indexOf(a[0]!);
-            if(answerPos<userPos){
-              beforeUser++;
-              if(!reversedFrame){reversedFrame=samples;reversedUserPos=userPos;reversedAnswerPos=answerPos;}
+        const now=performance.now();if(state.frames && now-prev>2000)state.lost=true;prev=now;hidden();
+        const pane=document.querySelector(".chat-pane-cache__pane--active");
+        const nodes=[...(pane?.querySelectorAll<HTMLElement>(".chat-thread .chat-bubble")??[])];
+        const text=(b:HTMLElement)=>[...b.querySelectorAll<HTMLElement>(".chat-text")].map(t=>(t.textContent??"").trim()).join("");
+        const match=(r:string,t:string)=>nodes.filter(b=>b.closest(".chat-group."+r) && text(b)===t);
+        const users=match("user",bp),amberUsers=match("user",up),amberAnswers=match("assistant",aa);
+        const blueBubbles=match("assistant",ba);state.domBlueCount=blueBubbles.length;
+        // User-row ordering is a DOM join. For the blue answer, inspect the rendered text runs,
+        // not the enclosing bubble: an empty visible shell is not a visible answer.
+        const answers=blueBubbles.filter(b=>{
+          const parts=[...b.querySelectorAll<HTMLElement>(".chat-text")];
+          if(parts.map(p=>p.innerText.trim()).join("")!==ba)return false;
+          let runs=0;
+          for(const part of parts){
+            const walker=document.createTreeWalker(part,NodeFilter.SHOW_TEXT);
+            for(let n=walker.nextNode();n;n=walker.nextNode()){
+              if(!n.textContent?.trim())continue;
+              const parent=n.parentElement;
+              if(!parent?.checkVisibility({opacityProperty:true,visibilityProperty:true,contentVisibilityAuto:true}))return false;
+              const range=document.createRange();range.selectNodeContents(n);
+              const rects=[...range.getClientRects()];
+              if(!rects.length || !rects.every(r=>r.width>0 && r.height>0 && r.left>=0 && r.right<=innerWidth &&
+                r.top>=0 && r.bottom<=innerHeight && [0.01,0.5,0.99].every(fraction=>
+                  parent.contains(document.elementFromPoint(r.left+r.width*fraction,r.top+r.height/2)))))return false;
+              runs++;
             }
           }
+          return runs>0;
+        });
+        state.frames++;if(answers.length && !state.firstBlueMs)state.firstBlueMs=Date.now();state.peak=Math.max(state.peak,answers.length);if(answers.length>1)state.duplicates++;
+        if(state.last && !answers.length)state.drops++;state.last=answers.length;
+        state.userId=users.length===1 && users[0]!.dataset.entryId===uid?uid:"";
+        state.answerId=answers.length===1 && answers[0]!.dataset.entryId===aid?aid:"";
+        let ordered=false;
+        if(answers.length){
+          if(!state.userId || !state.answerId || amberUsers.length!==1 || amberAnswers.length!==1)state.unknownOrder++;
+          else{
+            const order=[amberUsers[0]!,amberAnswers[0]!,users[0]!,answers[0]!].map(n=>nodes.indexOf(n));
+            // The queued user may be shown before amber finishes. Both user turns precede their
+            // own answer; amber's user precedes blue's user, and amber's answer precedes blue's.
+            ordered=order[0]!<order[1]! && order[0]!<order[2]! && order[1]!<order[3]! && order[2]!<order[3]!;
+            if(!ordered){state.reversed++;if(!state.wrongOrder.length)state.wrongOrder=order;}
+          }
         }
-        stableFrames=last===1 ? stableFrames+1 : 0;
-        frame=requestAnimationFrame(raf);
+        state.everMatched ||= ordered;state.stable=ordered?state.stable+1:0;
+        requestAnimationFrame(sample);
       };
-      const mo=new MutationObserver(()=>{
-        const n=inspect().a.length;mutationBatches++;mutationPeak=Math.max(mutationPeak,n);
-        if(firstBlueFrame && !n)mutationGaps++;
-      });
-      mo.observe(document.documentElement,{subtree:true,childList:true,characterData:true,attributes:true});
-      frame=requestAnimationFrame(raf);
-      const diagnostics=()=>({visible:document.visibilityState==="visible",everHidden,pageHidden,
-        panePresent:!!active(),paneMissing,frames:Math.min(samples,1_000_000),
-        maxGapMs:Math.min(1_000_000,Math.ceil(Math.max(maxGap,(diagnosticEnd??performance.now())-lastFrame)))});
-      return {sample,diagnostics,release:()=>{const s=sample();released=true;return s;},
-        end:()=>{const s=sample();diagnosticEnd=performance.now();mo.disconnect();cancelAnimationFrame(frame);document.removeEventListener("visibilitychange",hidden);return s;}};
-    }, { prompt:prompts[1]!, answer:answers[1]! });
-    readDocument=()=>dom.evaluate(d=>d.diagnostics());
-    diag.viewerNavigated=false;
-    viewer.on("framenavigated", f=>{if(observed && f===viewer.mainFrame()){diag.viewerNavigated=true;badWire=true;}});
-    continuity=async()=>{
-      const writerNow=id(await conn(sender)),readerNow=id(await conn(viewer)),s=await dom.evaluate(d=>d.sample());
-      return {writerNow,readerNow,wireIntact:!badWire,documentIntact:!s.lost,frames:s.samples};
-    };
-    observed = true;armedOnce=true;diag.stage="observers-ready";
-    phase = "admission";
-    await controls.composer.fill(prompts[0]!); await controls.send.click();diag.stage="amber-submitted";
-    const amber=await until(async()=>viewWire[0] && calls.length===1 ? viewWire[0] : undefined);
-    need(amber.prompt===0 && amber.source===amber.submitted && calls[0]===0,"amber-control");diag.stage="amber-control";
-    const ack=await rpc<{runId:string;status:string}>("chat.send",{sessionKey:key,message:prompts[1],queueMode:"followup",deliver:false,idempotencyKey:blue});
-    const second=await until(async()=>sendWire[0]);
-    need(second.prompt===1 && second.submitted===blue && second.source===blue && ack.runId===blue && ack.status==="started","blue-control");diag.stage="blue-accepted";
-    type Msg=Record<string,unknown>;
-    type History={sessionKey:string;sessionId:string;messages:Msg[];inputReceipts:Msg[];pendingInputs:{items:Msg[]};inFlightRun?:unknown;sessionInfo?:{hasActiveRun?:boolean}};
-    const history=async()=>{const h=await rpc<History>("chat.history",{sessionKey:key,inputRunIds:[blue],limit:20});
-      if(!admitted)diag.historySessionMatch=h.sessionKey===key && h.sessionId===sid;
-      need(h.sessionKey===key && h.sessionId===sid,"history-scope");return h;};
-    const admission=await until(async()=>{
-      const h=await history(), a=h.inputReceipts,b=h.pendingInputs.items;
-      diag.pendingReceipt=a?.length===1 && a[0]?.runId===blue && a[0].state==="pending" && a[0].queued===true && !a[0].cancelled;
-      diag.queuedUserRow=b?.length===1 && b[0]?.runId===blue && b[0].state==="queued" && b[0].queued===true &&
-        rec(b[0].message)?.role==="user" && visible(b[0].message)===prompts[1];
-      if(a?.length!==1 || a[0]?.runId!==blue || a[0].state!=="pending" || a[0].queued!==true || a[0].cancelled ||
-        b.length!==1 || b[0]?.runId!==blue || b[0].state!=="queued" || b[0].queued!==true ||
-        rec(b[0].message)?.role!=="user" || visible(b[0].message)!==prompts[1]) return undefined;
-      return {source:a[0].runId,state:a[0].state,queued:a[0].queued,row:id(b[0].id),rowSource:b[0].runId,
-        rowState:b[0].state,rowQueued:b[0].queued,prompt:visible(b[0].message),at:++tick};
-    });
-    diag.stage="public-admission-read";diag.admissionProviderCount=Math.min(3,calls.length);
-    diag.admissionTerminalCount=Math.min(9,terminals.length);diag.admissionAmberHeld=releaseAmber===0 && finishes[0]===0;
-    need(calls.length===1 && !finishes[0] && !badWire,"queue-control");
-    admitted=true; Object.assign(e,{amber,second,admission});diag.stage="admission-verified";
-    const wrong=(reason:string,facts:Record<string,unknown>={}):never=>{
-      failure=reason;
-      e.witness={at:++tick,releaseAmber,releaseBlue,releaseMs,calls:[...calls],finishes:[...finishes],terminals:terminals.slice(0,8),...facts};
-      throw new Error(reason);
-    };
-    if(terminals.length)wrong("early-terminal");
-    releaseAmber=++tick; releases[0]!.resolve();diag.stage="amber-released";
-    diag.providerWait="pending";
-    try {
-      await until(async()=>{need(!providerMismatch,"unclassified-provider");if(terminals.some(t=>t.source===blue))wrong("early-terminal");return calls.length===2 ? true:undefined;});
-      diag.providerWait="ok";diag.stage="second-provider-count";
-    } catch(err) {
-      diag.providerWait=err instanceof Error && err.message==="observation-timeout"?"timeout":"error";
-      throw err;
-    }
-    need(calls[1]===1 && !badWire,"blue-provider-control");diag.stage="blue-provider-control";
-    const store=async()=> (await loadTranscriptEvents({agentId:"main",sessionKey:key,sessionId:sid,env:server.instance.env})).flatMap(e=>{
-      const event=rec(e), m=rec(event?.message);return event?.type==="message" && m ? [{id:event.id,m}] : [];
-    });
-    const heldRead=async<T,>(k:"heldHistory"|"heldStorage",read:()=>Promise<T>)=>{
-      diag[k]="pending";
-      try{const value=await read();diag[k]="ok";diag.stage=k==="heldHistory"?"held-history-read":"held-storage-read";return value;}
-      catch(err){diag[k]="error";throw err;}
-    };
-    const heldHistory=await heldRead("heldHistory",history), heldStore=await heldRead("heldStorage",store);
-    const matchesBlue=(m:unknown)=>rec(m)?.role==="assistant" && visible(m)===answers[1];
-    const earlyH=heldHistory.messages.filter(matchesBlue), earlyS=heldStore.map(r=>r.m).filter(matchesBlue);
-    if(earlyH.length || earlyS.length)wrong("early-answer",{historyCount:earlyH.length,storageCount:earlyS.length,
-      historyBlue:earlyH.filter(m=>rec(m.__openclaw)?.runId===blue).length,
-      storageBlue:earlyS.filter(m=>rec(m.__openclaw)?.runId===blue).length});
-    const held=await dom.evaluate(d=>d.release());
-    need(!held.lost && !badWire,"recipient-continuity");
-    need(held.samples>0,"no-held-frame"); e.held=held;diag.stage="held-frame";
-    if(held.early || held.peak)wrong("early-bubble");
-    need(!providerMismatch && kinds.length===2 && kinds[0]==="amber" && kinds[1]==="blue","card-identity");
-    releaseBlue=++tick; releaseMs=Date.now(); releases[1]!.resolve();diag.stage="blue-released";
-    phase="settlement";
-    const postFinal=blueTerminal.promise.then(async()=>({h:await history(),s:await store()}));
-    void postFinal.catch(()=>{});
-    const waited=await rpc<{status:string}>("agent.wait",{runId:blue,timeoutMs:40_000});
-    if (terminals.some(t=>t.source===blue && t.state!=="final")) wrong("provider-terminal");
-    need(waited.status==="ok","source-not-settled");
-    const settled=await until(async()=>{const h=await history();return !h.inFlightRun && h.sessionInfo?.hasActiveRun!==true && h.pendingInputs.items.length===0 ? h:undefined;});
-    e.wait=waited.status; e.settledAt=++tick;diag.stage="settled";
-    const join=(rows:Array<{id:unknown;m:Msg}>, read:string)=>{
-      const users=rows.filter(({m})=>m.role==="user" && visible(m)===prompts[1]);
-      const owned=rows.filter(({m})=>m.role==="assistant" && m.display!==false && rec(m.__openclaw)?.runId===blue);
-      const byText=rows.filter(({m})=>m.role==="assistant" && visible(m)===answers[1]);
-      if(users.length!==1 || owned.length!==1 || byText.length!==1 || owned[0]!==byText[0] ||
-        rows.indexOf(users[0]!)>=rows.indexOf(owned[0]!) ||
-        (users[0]!.m.idempotencyKey ?? rec(users[0]!.m.__openclaw)?.idempotencyKey)!==blue+":user")wrong("committed-row-mismatch",{read,users:users.length,owned:owned.length,text:byText.length,rowCount:rows.length,
-          userAt:users.length?rows.indexOf(users[0]!):-1,ownedAt:owned.length?rows.indexOf(owned[0]!):-1,
-          textAt:byText.length?rows.indexOf(byText[0]!):-1,
-          inputKey:users.length===1?id(users[0]!.m.idempotencyKey ?? rec(users[0]!.m.__openclaw)?.idempotencyKey):null});
-      return {user:id(users[0]!.id),answer:id(owned[0]!.id),source:id(rec(owned[0]!.m.__openclaw)?.runId)};
-    };
-    const histJoin=(h:History,read:string)=>{
-      const j=join(h.messages.map(m=>({id:rec(m.__openclaw)?.id,m})),read); const c=h.inputReceipts;
-      if(c?.length!==1 || c[0]?.runId!==blue || c[0].state!=="consumed" || c[0].consumedByEventId!==j.user)wrong("consumption-mismatch",{read,user:j.user,receipts:c?.length,
-          ...(c?.length===1?{receiptSource:id(c[0]?.runId),receiptState:c[0]?.state==="consumed"?"consumed":"other",
-            consumedId:c[0]?.state==="consumed"?id(c[0]?.consumedByEventId):null}:{})});
-      return j;
-    };
-    const hj=histJoin(settled,"settled-history"), sj=join(await store(),"settled-storage");
-    if(hj.user!==sj.user || hj.answer!==sj.answer)wrong("storage-join",{hj,sj});diag.stage="storage-joined";
-    phase="reconciliation";
-    // No RPC, re-navigation or refresh on the recipient. A committed DOM identity is the positive fence.
-    // Give normal rendering up to 15 s after storage/settlement, with continuous paint/mutation sampling.
-    const deadline=performance.now()+15_000;
-    let state=await dom.evaluate(d=>d.sample());
-    while(performance.now()<deadline && !(state.answerId===sj.answer && state.userId===sj.user && state.stableFrames>=3)){
-      await delay(50);state=await dom.evaluate(d=>d.sample());
-    }
-    const endH=histJoin(await history(),"end-history"), endS=join(await store(),"end-storage");
-    await viewer.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
-    const screen=await dom.evaluate(d=>d.end());
-    need(screen.samples>held.samples && !screen.lost && !badWire && await conn(viewer)===reader && await conn(sender)===writer,"recipient-continuity");
-    Object.assign(e,{held,screen,hj,sj,endH,endS,wait:waited.status,fenceAt:++tick,
-      reconcileMs:Math.floor(performance.now()-(deadline-15_000))});
-    const amberFirst=screen.firstAmberFrame>0 && (screen.firstAmberFrame<screen.firstBlueFrame ||
-      (screen.firstAmberFrame===screen.firstBlueFrame && screen.tieAmberIndex>0 && screen.tieAmberIndex<screen.tieBlueIndex));
-    if(screen.early || (screen.firstSeenMs && screen.firstSeenMs<releaseMs) || screen.peak>1 || screen.drops ||
-      (screen.firstBlueFrame && !amberFirst))wrong("rendered-reply");
-    if(screen.users!==1 || screen.userId!==sj.user || screen.orderUnknown ||
-      (screen.blueFrames && screen.orderUserId!==sj.user)){
-      phase="user-order"; throw new Error("committed prompt order not observable");
-    }
-    if(!amberFirst || screen.beforeUser || screen.last!==1 || screen.answerId!==sj.answer || screen.stableFrames<3)wrong("rendered-reply");
-    const b=terminals.filter(f=>f.source===blue), a=terminals.filter(f=>f.source===amber.source);
-    if(terminals.length!==2 || b.length!==1 || a.length!==1 || terminals.some(f=>f.key!==key || f.state!=="final") ||
-        !finishes[1] || b[0]!.at<=finishes[1]! || !["lifecycle-only",answers[1]!].includes(b[0]!.body) ||
-        !["lifecycle-only",answers[0]!].includes(a[0]!.body))wrong("terminal-mismatch");
-    const firstRead=await postFinal;
-    const finalH=histJoin(firstRead.h,"final-history"), finalS=join(firstRead.s,"final-storage");
-    Object.assign(e,{finalH,finalS});diag.stage="final-reads";
-    if([endH,endS,finalH,finalS].some(j=>j.user!==sj.user || j.answer!==sj.answer))wrong("unstable-row");
-    need(!badWire && sendWire.length===1 && viewWire.length===1 && calls.length===2,"send-count");
-    Object.assign(e,{releaseBlue,finishes,calls,terminals,held,screen,hj,sj,endH,endS,wait:waited.status});
-    e.continuity=await continuity(); need(!providerMismatch && !badWire,"recipient-continuity"); outcome="pass";diag.stage="pass";
-  } catch {
-    if(admitted && failure && observed && !badWire && continuity){
-      try { e.continuity=await continuity(); } catch { badWire=true; }
-    }
-    outcome=admitted && failure && e.continuity && !badWire ? "fail" : "inconclusive";
-    throw new Error("queue-105-ui: "+outcome+" at "+phase);
+      requestAnimationFrame(sample);
+    },{tag:docTag,uid:diskPair.user,aid:diskPair.answer,up:prompts[0]!,bp:prompts[1]!,aa:answers[0]!,ba:answers[1]!});
+    await fresh.goto(url);await waitForControlUiGatewayReady(fresh);await assertServedUi(fresh,server.baseUrl);
+    const freshId=await who(fresh);
+    need(freshId.user===oldId.user && new Set([owner.conn,oldId.conn,freshId.conn]).size===3,"fresh-identity");
+    const load=await until(async()=>natural);
+    need(load.user===diskPair.user && load.answer===diskPair.answer && load.source===blue && load.at>openedAt,"natural-history");
+    const readScreen=()=>fresh.evaluate(()=>(window as unknown as {__queueRecoverySample:{
+      tag:string;frames:number;peak:number;last:number;drops:number;duplicates:number;reversed:number;stable:number;
+      everMatched:boolean;firstBlueMs:number;domBlueCount:number;wrongOrder:number[];userId:string;answerId:string;unknownOrder:number;lost:boolean}}).__queueRecoverySample);
+    const renderDeadline=performance.now()+15_000;
+    while(performance.now()<renderDeadline){const s=await readScreen();if(s?.tag===docTag && s.stable>=3)break;await delay(50);}
+    // Sender-side round trip plus subsequent paints, not a recipient refresh.
+    const finalHistory=historyPair(await history());const finalStorage=joins(await storage());
+    await fresh.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+    const screen=await readScreen(), still=await who(sender), freshStill=await who(fresh);
+    need(screen.tag===docTag && !screen.lost && navigations===1 && freshStill.conn===freshId.conn && freshStill.user===owner.user &&
+      still.conn===owner.conn && still.user===owner.user && old.isClosed() && !badWire && finalsOk(),"continuity");
+
+    need(finalHistory?.user===diskPair.user && finalHistory.answer===diskPair.answer && finalStorage?.user===diskPair.user &&
+      finalStorage.answer===diskPair.answer && sends.sender===2 && sends.original===0 && sends.fresh===0 &&
+      accepted.length===2 && calls.length===2 && !providerMismatch && !badWire,"no-additional-send");
+    const {tag,...render}=screen;
+    Object.assign(proof,{fresh:freshId.conn,freshAccount:accountTag(freshId.user),sameAccount:freshId.user===oldId.user,newTab:fresh!==old,oldClosed:old.isClosed(),
+      navigations,openedAt,natural:load,liveBlueOnFresh,originalSocketClosed:observedClose===1,finalHistory,finalStorage,render,sends:{...sends},endAt:++tick});
+    diag.stage="render-observed";
+    need(liveBlueOnFresh===0 && screen.firstBlueMs>load.observedMs,"history-before-first-visible-frame");
+    need(screen.domBlueCount===1 && screen.peak===1 && screen.last===1 && !screen.duplicates && !screen.drops && !screen.reversed && !screen.unknownOrder &&
+      screen.userId===diskPair.user && screen.answerId===diskPair.answer && screen.stable>=3,"recovered-render");
+    diag.stage="recovered";complete=true;
   } finally {
-    if(providerMismatch || (badWire && outcome!=="pass")) outcome="inconclusive";
-    observed=false;
-    const casePayload=JSON.stringify({outcome,phase,failure,admitted,releaseMs,releaseBlue,finishes,calls:calls.slice(0,3),terminals:terminals.slice(0,8),...e});
-    const frozen={...diag,providerKinds:diag.providerRequests===null?null:[...kinds],
-      providerHttp:diag.providerRequests===null?null:httpShapes.map(h=>({...h})),sameProviderSession,
-      providerMismatch:diag.providerRequests===null?null:providerMismatch,
-      senderPreArm:diag.senderClosed===null?null:{...senderSocket.preArm},senderPostArm:armedOnce?{...senderSocket.postArm}:null,
-      amberFinished:diag.providerRequests===null?null:finishes[0]>0,
-      secondProviderArrived:diag.providerRequests===null?null:diag.providerRequests>=2,
-      amberReleased:releaseAmber!==0,blueReleased:releaseBlue!==0};
-    const [writerSame,readerSame,doc]=await Promise.all([bounded(readSender),bounded(readViewer),bounded(readDocument)]);
-    const proof=admitted ? {key:e.key,sid:e.sid,blue:e.blue,reader:e.reader,writer:e.writer,amber:e.amber,second:e.second,
-      admission:{...rec(e.admission),prompt:undefined,promptMatch:rec(e.admission)?.prompt===prompts[1]}} : null;
-    try {
-      const data=JSON.stringify({snapshot:{...frozen,writerSame,readerSame,doc},proof});
-      if(Buffer.byteLength(data)<=4096)await writeFile("/trial/diagnostic.json",data,{flag:"wx",mode:0o600});
-    } catch { /* Diagnostic capture cannot change the trial verdict. */ } finally {
-      cleaning=true;cleanupProvider.resolve();for(const gate of releases)gate.resolve();
-      try { await browser?.close(); } finally { await closeServer?.(); }
-    }
-    await writeFile("/trial/case.json",casePayload,{flag:"wx",mode:0o600});
+    cleaning=true;
+    const result={complete,stage:diag.stage,...proof,kinds:[...kinds],method: httpShapes.map(x=>x.exactPost),
+      model:httpShapes.map(x=>x.modelMatches),stream:httpShapes.map(x=>x.stream),releaseAmber,releaseBlue,
+      finishes:[...finishes],terminals:[...terminals],wireIntact:!badWire,providerMismatch};
+    cleanupProvider.resolve();for(const gate of releases)gate.resolve();
+    try {try{await browser?.close();}finally{await closeServer?.();}}
+    finally {const json=JSON.stringify(result);if(Buffer.byteLength(json)<=8192)await writeFile("/trial/case.json",json,{flag:"wx",mode:0o600});}
   }
 });
