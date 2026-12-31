@@ -8,7 +8,7 @@ import { resolveWhatsAppMediaMaxBytes } from "../accounts.js";
 import { getStatusCode } from "../session-errors.js";
 import {
   describeReplyContext,
-  extractAlbumId,
+  extractMediaLink,
   extractContactContext,
   extractExternalAdReplyContext,
   extractLocationData,
@@ -58,6 +58,7 @@ function logMediaMaterializationFailure(params: {
 export async function enrichWhatsAppInboundMessage(params: {
   msg: WAMessage;
   revoke?: boolean;
+  skipHdCopy?: (parentId: string, kind: "image" | "video") => Promise<boolean>;
   sock: WASocket;
   mediaMaxMb?: number;
   authDir?: string;
@@ -68,8 +69,12 @@ export async function enrichWhatsAppInboundMessage(params: {
   const locationText = location ? formatLocationText(location) : undefined;
   const contactContext = extractContactContext(messageProjection);
   const externalAdReplyContext = extractExternalAdReplyContext(messageProjection);
-  const albumId = extractAlbumId(msg.message ?? undefined, messageProjection);
+
   let mediaKind = extractMediaKind(messageProjection);
+  const link = extractMediaLink(msg.message ?? undefined, messageProjection, mediaKind);
+  if (link?.hdParent && (await params.skipHdCopy?.(link.hdParent.id, link.hdParent.kind))) {
+    return null;
+  }
   let body = extractText(messageProjection);
   if (locationText) {
     body = [body, locationText].filter(Boolean).join("\n").trim();
@@ -159,7 +164,7 @@ export async function enrichWhatsAppInboundMessage(params: {
     mediaFileName,
     mediaKind,
     nativeMedia,
-    album: albumId ? { id: albumId } : undefined,
+    album: link?.album,
     mentionedJids: extractMentionedJids(messageProjection),
   };
 }

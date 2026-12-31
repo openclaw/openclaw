@@ -1,7 +1,5 @@
 import {
   WAMessageStubType,
-  normalizeMessageContent,
-  proto,
   type AnyMessageContent,
   type MiscMessageGenerationOptions,
   type WAMessage,
@@ -11,9 +9,10 @@ import { recordChannelActivity } from "openclaw/plugin-sdk/channel-activity-runt
 import { resolveInboundDebounceMs } from "openclaw/plugin-sdk/channel-inbound-debounce";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { createDedupeCache } from "openclaw/plugin-sdk/dedupe-runtime";
+import { createPersistentDedupeCache } from "openclaw/plugin-sdk/dedupe-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { getChildLogger } from "openclaw/plugin-sdk/logging-core";
+import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { parseStrictFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
@@ -24,6 +23,7 @@ import { identitiesOverlap, resolveComparableIdentity } from "../identity.js";
 import { addWhatsAppImagePreviewFields } from "../image-preview.js";
 import { resolveWhatsAppInboundPolicy } from "../inbound-policy.js";
 import { cacheInboundMessageMeta } from "../quoted-message.js";
+import { getOptionalWhatsAppRuntime } from "../runtime.js";
 import { formatError } from "../session.js";
 import {
   createWhatsAppDurableInboundQueue,
@@ -52,25 +52,6 @@ import type { WebInboundCallbackMessage } from "./types.js";
 const INBOUND_CLOSE_DRAIN_TIMEOUT_MS = 5_000;
 const WHATSAPP_INGRESS_DRAIN_INTERVAL_MS = 1_000;
 export const WHATSAPP_APPEND_REPLY_MAX_AGE_MS = 20 * 60_000;
-
-function linkedHdPhotoParent(msg: WAMessage) {
-  const content = normalizeMessageContent(msg.message);
-  const association =
-    msg.message?.messageContextInfo?.messageAssociation ??
-    content?.messageContextInfo?.messageAssociation;
-  // Durable JSON encodes Baileys protobuf enums by name, plain upserts by number.
-  if (
-    !association ||
-    !content?.imageMessage ||
-    proto.MessageAssociation.fromObject({ associationType: association.associationType })
-      .associationType !== proto.MessageAssociation.AssociationType.HD_IMAGE_DUAL_UPLOAD
-  ) {
-    return undefined;
-  }
-  // The nested key can describe the sender's outgoing message. Only its ID
-  // is shared; photoKey scopes the lookup using the received chat and sender.
-  return association.parentMessageKey?.id;
-}
 
 function parseWhatsAppTimestampSeconds(value: unknown): number | undefined {
   if (value == null) {
@@ -137,7 +118,19 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
   };
   const durableInboundQueue =
     options.durableInboundQueue ?? createWhatsAppDurableInboundQueue(options.accountId);
-  const adoptedPhotos = createDedupeCache({ ttlMs: 60_000, maxSize: 1_000 });
+  const adoptedMedia = createPersistentDedupeCache<number>({
+    globalKey: Symbol.for("openclaw.whatsapp.adopted-media"),
+    ttlMs: 24 * 60 * 60_000,
+    maxSize: 5000,
+    persistent: {
+      namespace: "whatsapp.adopted-media",
+      maxEntries: 5000,
+      openStore: (params) => getOptionalWhatsAppRuntime()?.state.openKeyedStoreV2<number>(params),
+      readTimestamp: (time) => time,
+      logError: () => inboundLogger.warn("Failed to persist WhatsApp media receipts"),
+    },
+  });
+  const pendingMedia = new Map<string, Promise<boolean>>();
   const pendingMessageHandlers = new Set<Promise<void>>();
   let durableIngressActive = false;
   let nextReceiveOrder = 0;
@@ -148,6 +141,14 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
         (durableIngressActive ? 1 : 0),
       at,
     );
+  };
+  const trackInboundWork = (task: Promise<void>) => {
+    pendingMessageHandlers.add(task);
+    publishPendingWorkState();
+    void task.finally(() => {
+      pendingMessageHandlers.delete(task);
+      publishPendingWorkState();
+    });
   };
   const messageNormalizer = createWhatsAppInboundMessageNormalizer({
     cfg: options.cfg,
@@ -321,24 +322,40 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       return "completed";
     }
 
-    const photoKey = (messageId: string) =>
-      JSON.stringify([
-        inbound.remoteJid,
-        inbound.participantJid,
-        Boolean(msg.key.fromMe),
-        messageId,
-      ]);
-    const canMatchPhoto = !inbound.revision && (!inbound.group || Boolean(inbound.participantJid));
-    const parentId = canMatchPhoto && linkedHdPhotoParent(msg);
-    if (parentId && adoptedPhotos.peek(photoKey(parentId))) {
-      await maybeMarkNonSelfChatReadReceipt(inbound, deliveryReadReceipt);
-      return "completed";
-    }
-
+    const mediaKey = (messageId: string, kind: string) =>
+      sha256Hex(
+        JSON.stringify([
+          options.accountId,
+          self.jid,
+          inbound.remoteJid,
+          inbound.participantJid,
+          Boolean(msg.key.fromMe),
+          kind,
+          messageId,
+        ]),
+      );
+    const canMatchMedia = !inbound.revision && (!inbound.group || Boolean(inbound.participantJid));
     const enriched = await enrichWhatsAppInboundMessage({
       msg: inbound.revision ? { ...msg, message: inbound.revision.message } : msg,
       sock,
       revoke: inbound.revision?.message === null,
+      skipHdCopy: async (parentId, kind) => {
+        if (!canMatchMedia) {
+          return false;
+        }
+        const key = mediaKey(parentId, kind);
+        const pending = pendingMedia.get(key);
+        if (!pending) {
+          return adoptedMedia.lookup(key);
+        }
+        lifecycle.onDeferred();
+        const adopted = await pending;
+        lifecycle.abortSignal.throwIfAborted();
+        if (adopted) {
+          await lifecycle.onAdopted();
+        }
+        return adopted;
+      },
       mediaMaxMb: options.mediaMaxMb,
       authDir: options.authDir,
     });
@@ -503,19 +520,51 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
         },
       );
     }
+    const kind = enriched.nativeMedia?.kind;
     if (
-      canMatchPhoto &&
+      canMatchMedia &&
       inbound.id &&
-      enriched.nativeMedia?.kind === "image" &&
+      (kind === "image" || kind === "video") &&
       enriched.mediaPath &&
       inboundMessage.admission.ingress.admission === "dispatch"
     ) {
-      const key = photoKey(inbound.id);
+      const key = mediaKey(inbound.id, kind);
+      const pending = createDeferred<boolean>();
+      pendingMedia.set(key, pending.promise);
+      const finish = (adopted: boolean) => {
+        lifecycle.abortSignal.removeEventListener("abort", release);
+        pendingMedia.delete(key);
+        pending.resolve(adopted);
+      };
+      const release = () => finish(false);
+      lifecycle.abortSignal.addEventListener("abort", release, { once: true });
       inboundMessage.turnAdoptionLifecycle = {
         ...lifecycle,
         onAdopted: async () => {
-          await lifecycle.onAdopted();
-          adoptedPhotos.check(key);
+          try {
+            await lifecycle.onAdopted();
+            trackInboundWork(adoptedMedia.register(key, Date.now()));
+            finish(true);
+          } catch (error) {
+            release();
+            throw error;
+          }
+        },
+        onFailed: (error) => {
+          release();
+          return lifecycle.onFailed?.(error);
+        },
+        onCancelled: () => {
+          release();
+          return lifecycle.onCancelled?.();
+        },
+        onDropped: (reason) => {
+          release();
+          return lifecycle.onDropped?.(reason);
+        },
+        onAbandoned: () => {
+          release();
+          return lifecycle.onAbandoned();
         },
       };
     }
@@ -646,12 +695,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       inboundLogger.error({ error: String(err) }, "messages.upsert handler error");
       inboundConsoleLog.error(`Messages upsert handler error: ${String(err)}`);
     });
-    pendingMessageHandlers.add(task);
-    publishPendingWorkState();
-    void task.finally(() => {
-      pendingMessageHandlers.delete(task);
-      publishPendingWorkState();
-    });
+    trackInboundWork(task);
   };
   const drainInboundBeforeSocketClose = async () => {
     for (;;) {
@@ -677,6 +721,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       await messageDebouncer.drain();
     }
     await durableInboundMonitor.stop();
+    await Promise.allSettled(pendingMessageHandlers);
   };
   const drainInboundBeforeSocketCloseWithTimeout = async () => {
     try {

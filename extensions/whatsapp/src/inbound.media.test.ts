@@ -397,14 +397,14 @@ describe("web inbound media saves with extension", () => {
   });
 
   const photo = { imageMessage: { mimetype: "image/jpeg", caption: "receipt" } };
-  function linkedPhoto(parentId: string, fromMe = false): proto.IMessage {
+  function linkedPhoto(id: string, fromMe = false): proto.IMessage {
     return {
       ...photo,
       messageContextInfo: {
         messageAssociation: {
           associationType: proto.MessageAssociation.AssociationType.HD_IMAGE_DUAL_UPLOAD,
           parentMessageKey: {
-            id: parentId,
+            id,
             remoteJid: fromMe ? "me@s.whatsapp.net" : "111@s.whatsapp.net",
             fromMe,
           },
@@ -413,93 +413,61 @@ describe("web inbound media saves with extension", () => {
     };
   }
 
-  it.each(["plain", "wrapped", "sender-side"])(
-    "delivers a photo once when its %s HD copy names the accepted parent",
-    async (form) => {
-      const { onMessage, send } = await startMediaCase();
-      send(`standard-${form}`, photo);
-      const parent = await waitForMessage(onMessage);
-      expect(parent.payload.media?.path).toBeTruthy();
-
-      const child = linkedPhoto(`standard-${form}`, form === "sender-side");
-      send(
-        `high-${form}`,
-        form === "plain"
-          ? child
-          : proto.Message.create({
-              messageContextInfo: child.messageContextInfo,
-              associatedChildMessage: { message: photo },
-            }),
-      );
-      await inboundWork.waitForDrained();
-      send(`another-${form}`, photo);
-      await inboundWork.waitForDrained();
-      expect(onMessage.mock.calls.map(([msg]) => msg.event.id)).toEqual([
-        `standard-${form}`,
-        `another-${form}`,
-      ]);
-      expect(downloadMediaMessageMock).toHaveBeenCalledTimes(2);
-    },
-  );
+  it("skips an HD download only for its accepted parent in the same chat and sender scope", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const { onMessage, send } = await startMediaCase();
+    send("standard", photo);
+    send("group-parent", photo, "111@g.us", "111@s.whatsapp.net");
+    await inboundWork.waitForDrained();
+    vi.setSystemTime(Date.now() + 5 * 60_000);
+    const child = linkedPhoto("standard", true);
+    send(
+      "hd",
+      proto.Message.create({
+        messageContextInfo: child.messageContextInfo,
+        associatedChildMessage: { message: photo },
+      }),
+    );
+    send("other-chat", child, "333@s.whatsapp.net");
+    send("other-sender", linkedPhoto("group-parent"), "111@g.us", "222@s.whatsapp.net");
+    send("same-sender", linkedPhoto("group-parent"), "111@g.us", "111@s.whatsapp.net");
+    send("standalone", linkedPhoto("absent"));
+    await inboundWork.waitForDrained();
+    expect(
+      onMessage.mock.calls
+        .map(([msg]) => msg.event.id)
+        .toSorted((a: string, b: string) => a.localeCompare(b)),
+    ).toEqual(["group-parent", "other-chat", "other-sender", "standalone", "standard"]);
+    expect(downloadMediaMessageMock).toHaveBeenCalledTimes(5);
+  });
 
   it("keeps the HD copy when its parent could not be downloaded", async () => {
     const { onMessage, send } = await startMediaCase();
     downloadMediaMessageMock.mockRejectedValueOnce(new Error("unavailable"));
     send("failed", photo);
-    const parent = await waitForMessage(onMessage);
-    expect(parent.payload.media?.path).toBeUndefined();
+    expect((await waitForMessage(onMessage)).payload.media?.path).toBeUndefined();
     onMessage.mockClear();
     send("only", linkedPhoto("failed", true));
-    const child = await waitForMessage(onMessage);
-    expect(child.payload.media?.path).toBeTruthy();
+    expect((await waitForMessage(onMessage)).payload.media?.path).toBeTruthy();
   });
 
-  it("keeps the HD copy while a downloaded parent is still deferred", async () => {
+  it("waits for the deferred parent without holding up a separate message", async () => {
     const { onMessage, send } = await startMediaCase();
-    onMessage.mockImplementationOnce((message) =>
-      resolveWhatsAppIngressLifecycle(message)?.onDeferred(),
-    );
+    onMessage.mockImplementationOnce((msg) => resolveWhatsAppIngressLifecycle(msg)?.onDeferred());
     send("deferred", photo);
-    const parent = await waitForMessage(onMessage);
-    const lifecycle = resolveWhatsAppIngressLifecycle(parent);
+    await vi.waitFor(() => expect(onMessage).toHaveBeenCalledOnce());
+    const lifecycle = resolveWhatsAppIngressLifecycle(onMessage.mock.calls[0]![0]);
     assert(lifecycle);
     try {
-      expect(parent.payload.media?.path).toBeTruthy();
-      onMessage.mockClear();
       send("retry", linkedPhoto("deferred"));
-      const child = await waitForMessage(onMessage);
-      expect(child.event.id).toBe("retry");
-      expect(child.payload.media?.path).toBeTruthy();
+      send("next", { conversation: "Next" });
+      await vi.waitFor(() => expect(onMessage.mock.calls[1]?.[0].event.id).toBe("next"));
     } finally {
       await lifecycle.onAdopted();
     }
-  });
-
-  it("keeps standalone HD photos and links to a different chat", async () => {
-    const { onMessage, send } = await startMediaCase();
-    send("standalone", linkedPhoto("absent"));
-    const first = await waitForMessage(onMessage);
-    expect(first.payload.media?.path).toBeTruthy();
-    onMessage.mockClear();
-    send("other-chat", linkedPhoto("standalone", true), "333@s.whatsapp.net");
-    const other = await waitForMessage(onMessage);
-    expect(other.payload.media?.path).toBeTruthy();
-  });
-
-  it("matches a group HD link only for the participant who sent the parent", async () => {
-    const { onMessage, send } = await startMediaCase();
-    const group = "111@g.us";
-    const sender = "111@s.whatsapp.net";
-    send("group-parent", photo, group, sender);
-    await waitForMessage(onMessage);
-    const child = linkedPhoto("group-parent", true);
-    send("other-sender", child, group, "222@s.whatsapp.net");
-    send("same-sender", child, group, sender);
     await inboundWork.waitForDrained();
-    expect(onMessage.mock.calls.map(([msg]) => msg.event.id)).toEqual([
-      "group-parent",
-      "other-sender",
-    ]);
+    expect(onMessage).toHaveBeenCalledTimes(2);
+    expect(downloadMediaMessageMock).toHaveBeenCalledOnce();
   });
 
   it("stores image extension and keeps document filename", async () => {
@@ -716,12 +684,12 @@ describe("web inbound media saves with extension", () => {
       type: "album",
       payload: { id },
     });
+    expect(albums).not.toHaveProperty("hd-1");
     expect(albums).toEqual({
       "a-1": inAlbum("album-a"),
       "b-1": inAlbum("album-b"),
       "a-2": inAlbum("album-a"),
       "b-2": inAlbum("album-b"),
-      "hd-1": undefined,
       single: undefined,
     });
   });
