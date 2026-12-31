@@ -259,9 +259,12 @@ describe("runCli environment and passive startup", () => {
 
     startup.route.mockImplementationOnce(captureRetry);
     await runCli(["node", "openclaw", "status"]);
+    startup.route.mockImplementationOnce(captureRetry);
+    await runCli(["node", "openclaw", "status"], { entryProfile: "rawdog" });
     expect(retries).toEqual([
       "openclaw --profile rawdog gateway stability",
       "openclaw gateway stability",
+      "openclaw --profile rawdog gateway stability",
     ]);
   });
 
