@@ -2,7 +2,7 @@ import { expect, it, vi, type Mock } from "vitest";
 import type { RunEmbeddedAgentInternalParams as AgentRunParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import { markReplyOperationUserReplyAccepted } from "../../sessions/reply-operation-accepted-reply.js";
 import { findSessionControllerOperationByRunId } from "../../sessions/session-controller.queries.js";
-import { getReplyPayloadMetadata } from "../reply-payload.js";
+import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
 import { mockAcceptedWaitingStatusRun } from "./agent-runner.runreplyagent.waiting-status.cases.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
@@ -32,6 +32,23 @@ export function registerRequiredReplyCompletionCases({
   createMinimalRun,
   state,
 }: RequiredReplyFixture): void {
+  it("does not report an earlier answer as delivery of the pending final", async () => {
+    const onObservedReplyDelivery = vi.fn();
+    state.runEmbeddedAgentMock.mockResolvedValueOnce({
+      payloads: [setReplyPayloadMetadata({ text: "Second answer." }, { assistantMessageIndex: 1 })],
+      meta: {},
+    });
+    const { run } = createMinimalRun({
+      opts: {
+        onObservedReplyDelivery,
+        resolveReplyDelivery: async (minimumAssistantMessageIndex = 0) =>
+          minimumAssistantMessageIndex === 0 ? "delivered" : "missing",
+      },
+    });
+    expect(await run()).toMatchObject({ text: "Second answer." });
+    expect(onObservedReplyDelivery).not.toHaveBeenCalled();
+  });
+
   it.each(["empty", "silent"] as const)(
     "delivers a missing-answer card for a steered primary internal run ending %s",
     async (ending) => {

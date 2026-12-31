@@ -12,6 +12,7 @@ import {
   setReplyPayloadMetadata,
   type DirectBlockDelivery,
 } from "openclaw/plugin-sdk/reply-payload-testing";
+import * as transcriptRuntime from "openclaw/plugin-sdk/session-transcript-runtime";
 import { describe, expect, it, vi } from "vitest";
 import {
   createTelegramDispatchHttpFixture,
@@ -91,9 +92,13 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
     return context;
   }
 
-  it.each([false, true])(
-    "delivers completed answers while work continues (refused=%s)",
-    async (refused) => {
+  it.each([
+    { mode: "progress", refused: false },
+    { mode: "progress", refused: true },
+    { mode: "partial", refused: false },
+  ] as const)(
+    "delivers completed answers while work continues ($mode, refused=$refused)",
+    async ({ mode, refused }) => {
       const first = setReplyPayloadMetadata(
         { text: "First answer." },
         { assistantMessageIndex: 0 },
@@ -110,6 +115,7 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
           ) {
             return { error_code: 400, description: "Bad Request: synthetic proof refusal" };
           }
+          return undefined;
         };
       }
       const typing = createTypingController({ typingIntervalSeconds: 0 });
@@ -126,13 +132,20 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
               directBlockDeliveries,
             });
             await options?.onBlockReply?.({ text: "Still checking." });
+            if (mode === "partial") {
+              await options?.onPartialReply?.(first);
+            }
             await handler(first, { completed: true });
+            expect(transcriptRuntime.appendAssistantMirrorMessageByIdentity).not.toHaveBeenCalled();
             expect(http.texts().includes("First answer.")).toBe(!refused);
             expect(http.texts()).not.toContain("Still checking.");
             await options?.onAssistantMessageStart?.();
             await tool(options, "exec", "next-tool", "start", { command: "printf continued-work" });
             await http.waitForContaining("continued-work", "sendMessage");
             expect(http.texts().includes("First answer.")).toBe(!refused);
+            if (mode === "partial") {
+              await options?.onPartialReply?.({ text: "Second answer." });
+            }
             const { replyPayloads } = await buildReplyPayloads({
               payloads: finalReply,
               blockStreamingEnabled: false,
@@ -142,7 +155,7 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
             });
             finalReply.splice(0, finalReply.length, ...replyPayloads);
           },
-          { mode: "progress", toolProgress: true, finalReply, allowErrors: refused },
+          { mode, toolProgress: true, finalReply, allowErrors: refused },
         );
         expect(sentTexts().filter((text) => text === "First answer.")).toHaveLength(1);
         expect(http.texts()).toEqual(["First answer.", "Second answer."]);

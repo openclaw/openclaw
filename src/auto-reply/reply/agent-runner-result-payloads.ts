@@ -202,9 +202,13 @@ export async function prepareReplyAgentPayloads(state: {
     runResult.didSendDeterministicApprovalPrompt === true;
   const successfulSideEffectDelivery =
     hasVisibleMessageDelivery || hasVisibleOutboundDeliveryEvidence(runResult);
+  const lastAnswerPayload = payloadArray.findLast(isReplyPayloadTerminalContent);
   const terminalReplyDelivery = await resolveTerminalReplyDelivery({
     blockReplyPipeline,
     directBlockDeliveries,
+    minimumAssistantMessageIndex: lastAnswerPayload
+      ? getReplyPayloadMetadata(lastAnswerPayload)?.assistantMessageIndex
+      : undefined,
     resolveReplyDelivery: opts?.resolveReplyDelivery,
     sourceReplyDeliveryState: runResult.sourceReplyDeliveryState,
   });

@@ -669,8 +669,8 @@ describe("channel turn delivery", () => {
       createDispatcherBackedDispatch(
         () => {},
         () => payload,
-        (dispatcher, reply) => {
-          dispatcher.sendBlockReply(reply);
+        (dispatcher, completedPayload) => {
+          dispatcher.sendBlockReply(completedPayload);
           return false;
         },
       ),
