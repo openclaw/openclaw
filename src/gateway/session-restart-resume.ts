@@ -20,9 +20,13 @@ import {
 import { applySessionEntryReplacements } from "../config/sessions/session-accessor.js";
 import type { SessionEntryReplacementSnapshot } from "../config/sessions/session-accessor.types.js";
 import { captureSessionQueuedInputsForRestart } from "../config/sessions/session-pending-input-history.js";
-import { readQueuedWriterInputForYieldedSession } from "../config/sessions/session-pending-input-source.js";
+import {
+  readQueuedWriterInputForYieldedSession,
+  readUnreadSubagentTask,
+} from "../config/sessions/session-pending-input-source.js";
 import {
   acknowledgeRestartResumeMarker,
+  isRestartRecoveryPending,
   reconcileInterruptedShellCalls,
   resolveInterruptedShellNoticeRoute,
 } from "../config/sessions/session-restart-recovery.js";
@@ -248,10 +252,12 @@ async function persistRunningSessions(
               sourceRunId: recoverRetainedRequester
                 ? entry.resumeAfterRestart?.sourceRunId
                 : session.sourceRunId,
+              traceparent: recoverRetainedRequester ? undefined : session.traceparent,
               ...(directChat ? { directChat: true } : {}),
               operatorSource: recoverRetainedRequester
                 ? { kind: "unavailable", reason: "no-source" }
                 : session.operatorSource,
+              sourcePolicy: recoverRetainedRequester ? undefined : session.sourcePolicy,
             });
             replacements.push({ sessionKey, entry: { ...entry, resumeAfterRestart: marker } });
             const notice =
@@ -551,6 +557,7 @@ async function resumeRestartStore(
   const entriesByKey = new Map(entries.map((row) => [row.sessionKey, row.entry]));
   const queuedByKey = new Map(orphaned.map((row) => [row.sessionKey, row]));
   const ended = new Set(outOfScope);
+  const resumedInputIds = new Set<string>();
   const waitingForAccess = new Set<RestartCustodyPreparation>();
   for (const { sessionKey } of entries) {
     summary.record(
@@ -750,12 +757,23 @@ async function resumeRestartStore(
               parked = undefined;
             }
             const sameRun = selected.lifecycleRunId === snapshotEntry.lifecycleRunId;
+            const retained =
+              skip === "subagent" || selected.createdIndependently
+                ? findRestartRetainedSubagentRun(sessionKey)
+                : undefined;
             const resolved = resolveStartupRestartMarker(selected, sameRun, {
               parked,
               skip,
               windows: context.restartLoopBreakerTripped ? undefined : windows,
               retained:
-                skip === "subagent" ? findRestartRetainedSubagentRun(sessionKey) : undefined,
+                skip === "subagent" ||
+                (retained &&
+                  isRestartRecoveryPending(selected, {
+                    runId: retained.runId,
+                    sessionId: retained.childSessionIdentity?.sessionId,
+                  }))
+                  ? retained
+                  : undefined,
             });
             const { orphanedRun, marker, reason } = resolved;
             const childResume =
@@ -862,6 +880,7 @@ async function resumeRestartStore(
               operatorAuthority: authority?.authority,
               // A run started by a restricted session resumes within that session's ceiling.
               permissionCeiling: operatorSource.permissionCeiling,
+              restored: { policy: marker.sourcePolicy ?? pendingShell?.notice?.sourcePolicy },
               requiredQueuedStartScope,
               assertCurrent: assertWanted,
             });
@@ -939,19 +958,29 @@ async function resumeRestartStore(
               asOptionalRecord(asOptionalRecord(savedImport?.event)?.message)?.content,
               { joinWith: "\n", normalizeText: (text) => text.trim() },
             );
+            const helper = childResume ? findRestartRetainedSubagentRun(sessionKey) : undefined;
+            const unreadTask =
+              helper &&
+              (await readUnreadSubagentTask(
+                { ...target, agentId, sessionKey, sessionId: entry.sessionId },
+                helper.taskRunId ?? helper.runId,
+              ));
             const receipt = withPluginRuntimeGatewayContextResolver(
               context.resolveGatewayContext,
               () =>
                 enqueueSessionEventForHost(
                   importPrompt ??
+                    unreadTask?.text ??
                     buildGatewayRestartResumeText(marker.sourceRunId, Boolean(unresolved)),
                   {
                     agentId,
                     sessionKey,
                     source: "restart",
+                    restartTraceparent: marker.traceparent,
                     restartProgress: showProgress ? context.lifecycleRuntime : undefined,
                     sourceRunId: marker.sourceRunId,
                     memoryImport,
+                    recoverQueuedInput: unreadTask?.row,
                     assertAcceptanceCurrent: memoryImport ? authority?.assertCurrent : undefined,
                     expectedTarget: captured,
                     abortSignal: stop ? AbortSignal.any([signal, stop]) : signal,
@@ -979,6 +1008,9 @@ async function resumeRestartStore(
             const accepted = acceptRestartResumeReceipt(receipt, sessionKey, authority, log);
             authority = undefined;
             await accepted;
+            if (unreadTask) {
+              resumedInputIds.add(unreadTask.row.input_id);
+            }
             replacement = memoryImport ? receipt.settled : undefined;
             summary.record(agentId, sessionKey, "resumed", pendingShellCalls);
           } catch (error) {
@@ -1143,10 +1175,9 @@ async function resumeRestartStore(
               signal,
               assertCurrent: () => signal.throwIfAborted(),
               endCause,
-              ownsInput: (row) => ownsInput(row, agentId),
+              ownsInput: (row) => resumedInputIds.has(row.input_id) || ownsInput(row, agentId),
               physicalAgentId: target.physicalAgentId,
               acquireAdmission: () => admissions.acquire(signal, isHuman),
-              onPending: (pending) => deferred.track(pending.then(defer)),
             },
           ),
         );

@@ -8,10 +8,12 @@ import type {
 } from "../../packages/gateway-protocol/src/schema/artifacts.js";
 import { findMarkdownImageSpans } from "../../packages/markdown-core/src/image-spans.js";
 import type { SessionTranscriptReadScope } from "../config/sessions/session-accessor.sqlite-contract.js";
-import type { CurrentTranscriptProjection } from "../config/sessions/session-accessor.sqlite-projection-read.js";
 import {
-  iterateVisibleMessageMetadata,
-  iterateVisibleMessageRange,
+  type CurrentTranscriptProjection,
+  parseActiveTranscriptMessageRow,
+} from "../config/sessions/session-accessor.sqlite-projection-read.js";
+import {
+  iterateVisibleMessageRows,
   resolveVisibleMessagePositions,
 } from "../config/sessions/session-accessor.sqlite-reset-window.js";
 import { SessionTranscriptProjectionUnavailableError } from "../config/sessions/session-transcript-projection-error.js";
@@ -24,7 +26,6 @@ import {
   ASSISTANT_DISPLAY_CONTENT_FIELD,
   readAssistantDisplayContent,
 } from "../shared/assistant-display-content.js";
-import { findOpenClawAgentDatabaseIdentity } from "../state/openclaw-agent-db-identity.js";
 import {
   type ArtifactDownloadResponse,
   type ArtifactDownloadResponseRequest,
@@ -44,7 +45,12 @@ import { MAX_PAYLOAD_BYTES } from "./payload-limits.js";
 import type {
   SessionTranscriptPageReader,
   SessionTranscriptVisitor,
+  VisibleMessageCursorGuard,
 } from "./session-transcript-read.types.js";
+import {
+  buildVisiblePrefixScopeToken,
+  matchesVisiblePrefixCursor,
+} from "./session-visible-prefix-cursor.js";
 import {
   parseTranscriptImageArtifactId,
   projectTranscriptImageArtifacts,
@@ -58,6 +64,12 @@ const IMAGE_INLINE_PREVIEW_MAX_BYTES = 256 * 1024;
 type SessionArtifactFilters = Pick<ArtifactsListParams, "runId" | "messageRole">;
 type ArtifactReaders = SessionTranscriptVisitor &
   Pick<SessionTranscriptPageReader, "readSessionMessagesPageWithStatsAsync">;
+
+type ArtifactDownloadHint = {
+  messageSeq: number;
+  title?: string;
+  cursor?: VisibleMessageCursorGuard;
+};
 
 export type SessionArtifactReadQuery = SessionArtifactFilters &
   (
@@ -86,12 +98,14 @@ export type SessionArtifactReadQuery = SessionArtifactFilters &
         kind: "download-grant";
         sessionKey: string;
         artifactId: string;
+        hint?: ArtifactDownloadHint;
       }
     | {
         kind: "download-response";
         sessionKey: string;
         artifactId: string;
         response: ArtifactDownloadResponseRequest;
+        hint?: ArtifactDownloadHint;
       }
   );
 
@@ -147,6 +161,9 @@ function resolveMessageSeq(message: Record<string, unknown>, fallback: number): 
   return typeof seq === "number" && Number.isInteger(seq) && seq > 0 ? seq : fallback;
 }
 
+const artifactCandidate = /\\u|image|audio|video|file|attachment|"(?:data|url|openUrl|source)"/i;
+const attachmentCandidate = /"media"|MEDIA:|!\[/;
+
 function isArtifactBlock(block: Record<string, unknown>): boolean {
   const type = asNonEmptyString(block.type)?.toLowerCase();
   return (
@@ -165,20 +182,21 @@ function collectArtifactsFromMessage(
     messageRole?: ArtifactsListParams["messageRole"];
     includeDownloadData?: boolean;
     downloadArtifactIds?: Set<string>;
+    fallbackTitle?: string;
     byBlock?: Map<number, ArtifactRecord>;
   } & (
     | { imagesOnly: true; collection: { artifacts: (ArtifactRecord | undefined)[]; count: number } }
     | { imagesOnly?: false; collection: { artifacts: ArtifactRecord[]; count: number } }
   ),
-): void {
+): Record<string, unknown>[] | undefined {
   const msg = asOptionalRecord(params.message);
   if (!msg) {
-    return;
+    return undefined;
   }
   const messageSeq = resolveMessageSeq(msg, params.messageFallbackSeq);
   const messageRunId = resolveMessageRunId(msg);
   if (params.runId && messageRunId !== params.runId) {
-    return;
+    return undefined;
   }
   const content = readAssistantDisplayContent(msg);
   if (params.imagesOnly) {
@@ -228,6 +246,7 @@ function collectArtifactsFromMessage(
       asNonEmptyString(block.filename) ??
       asNonEmptyString(block.alt) ??
       asNonEmptyString(attachment?.label) ??
+      (params.fallbackTitle?.startsWith(`${type} `) ? params.fallbackTitle : undefined) ??
       `${type} ${params.collection.count}`;
     const declaredArtifactId =
       asNonEmptyString(block.artifactId) ?? asNonEmptyString(attachment?.artifactId);
@@ -311,6 +330,7 @@ function collectArtifactsFromMessage(
     params.collection.artifacts.push(summary);
     params.byBlock?.set(contentIndex, summary);
   }
+  return content;
 }
 
 type AttachmentProjector =
@@ -349,7 +369,7 @@ function createArtifactListCollector(
   const visit = (message: unknown, seq: number, entry?: Parameters<AttachmentProjector>[2]) => {
     const byBlock = attachments?.truncated ? undefined : blockRows;
     byBlock?.clear();
-    collectArtifactsFromMessage({
+    const displayContent = collectArtifactsFromMessage({
       message,
       messageFallbackSeq: seq,
       byBlock,
@@ -360,9 +380,12 @@ function createArtifactListCollector(
       includeDownloadData: query.includeDownloadData,
       downloadArtifactIds,
     });
-    const record = asOptionalRecord(message);
-    if (attachments && byBlock && record && projectAttachment) {
-      const projected = projectAttachment(record, byBlock, entry);
+    if (attachments && byBlock && projectAttachment) {
+      const record = asOptionalRecord(message);
+      if (!record) {
+        return;
+      }
+      const projected = projectAttachment(record, byBlock, entry, displayContent);
       if (projected) {
         metadataBytes += Buffer.byteLength(JSON.stringify(projected));
         if (metadataBytes <= 4 * 1024 * 1024) {
@@ -503,6 +526,44 @@ export function prepareArtifactSummaryWorkerSeed(
     baseEntry: exact,
     derivedFromFiles: false,
   };
+}
+
+export function lookupCachedArtifactDownloadHint(
+  scope: ArtifactSummaryScope,
+  query: Extract<SessionArtifactReadQuery, { kind: "download-grant" | "download-response" }>,
+): ArtifactDownloadHint | undefined {
+  if (parseTranscriptImageArtifactId(query.artifactId)) {
+    return undefined;
+  }
+  const roles =
+    !query.runId && query.messageRole ? [query.messageRole, undefined] : [query.messageRole];
+  for (const messageRole of roles) {
+    for (const includeAttachments of [true, false]) {
+      const entry = mainProcessSummaryLists.get(
+        mainSummaryCacheKey(scope, { ...query, messageRole, includeAttachments }),
+      );
+      if (!entry) {
+        continue;
+      }
+      const match = entry.result.artifacts.find((artifact) => artifact.id === query.artifactId);
+      if (match?.messageSeq && Number.isInteger(match.messageSeq) && match.messageSeq > 0) {
+        return {
+          messageSeq: match.messageSeq,
+          title: match.title,
+          cursor: {
+            scopeToken: entry.cursor.scopeToken,
+            indexedSeq: entry.cursor.indexedSeq,
+            boundaryActivePosition: entry.cursor.boundaryActivePosition,
+            postStart: entry.cursor.postStart,
+            keptCount: entry.cursor.keptCount,
+            visibleTotal: entry.cursor.visibleTotal,
+            lastVisibleSeq: entry.cursor.lastVisibleSeq,
+          },
+        };
+      }
+    }
+  }
+  return undefined;
 }
 
 function deriveAssistantSummaryResult(entry: ArtifactSummaryCacheEntry): ArtifactSummaryListResult {
@@ -675,30 +736,9 @@ function canExtendSummaryCursor(
   projection: CurrentTranscriptProjection,
   visible: ReturnType<typeof resolveVisibleMessagePositions>,
   cursor: ArtifactSummaryExternalSeed,
+  scopeToken: string,
 ): boolean {
-  if (
-    projection.state.indexedSeq < cursor.indexedSeq ||
-    visible.boundaryActivePosition !== cursor.boundaryActivePosition ||
-    visible.postStart !== cursor.postStart ||
-    visible.kept.length !== cursor.keptCount ||
-    visible.total < cursor.visibleTotal
-  ) {
-    return false;
-  }
-  if (cursor.visibleTotal === 0) {
-    return true;
-  }
-  if (cursor.lastVisibleSeq === undefined) {
-    return false;
-  }
-  for (const row of iterateVisibleMessageMetadata(
-    projection,
-    cursor.visibleTotal - 1,
-    cursor.visibleTotal,
-  )) {
-    return row.event_seq === cursor.lastVisibleSeq;
-  }
-  return false;
+  return matchesVisiblePrefixCursor(projection, visible, cursor, scopeToken);
 }
 
 function collectArtifactSummaryRange(
@@ -721,8 +761,20 @@ function collectArtifactSummaryRange(
   );
   let roles = options.initialRoles;
   let lastVisibleSeq = options.initialLastVisibleSeq;
-  for (const row of iterateVisibleMessageRange(projection, options.start, options.endExclusive)) {
-    lastVisibleSeq = row.eventSeq;
+  for (const payload of iterateVisibleMessageRows(
+    projection,
+    options.start,
+    options.endExclusive,
+  )) {
+    lastVisibleSeq = payload.event_seq;
+    if (
+      typeof payload.event_json === "string" &&
+      !artifactCandidate.test(payload.event_json) &&
+      (!attachments || attachments.truncated || !attachmentCandidate.test(payload.event_json))
+    ) {
+      continue;
+    }
+    const row = parseActiveTranscriptMessageRow(payload, projection);
     const message = asOptionalRecord(row.event)?.message;
     if (message !== undefined) {
       visit(message, row.seq, row);
@@ -756,10 +808,7 @@ export function readArtifactSummariesSyncFromProjection(
   const cacheable =
     !hasUncommittedSqliteWrites(projection.database.db) &&
     !resolveSessionTranscriptReadFence(projection.resolved);
-  const scopeToken = JSON.stringify([
-    findOpenClawAgentDatabaseIdentity(projection.database)?.identity,
-    projection.generation,
-  ]);
+  const scopeToken = buildVisiblePrefixScopeToken(projection);
   const revision = JSON.stringify([
     projection.state.indexedSeq,
     projection.state.leafEventId,
@@ -802,8 +851,7 @@ export function readArtifactSummariesSyncFromProjection(
   if (
     cacheable &&
     externalSeed &&
-    externalSeed.scopeToken === scopeToken &&
-    canExtendSummaryCursor(projection, visible, externalSeed)
+    canExtendSummaryCursor(projection, visible, externalSeed, scopeToken)
   ) {
     const delta = collectArtifactSummaryRange(projection, query, projectAttachment, {
       start: externalSeed.visibleTotal,
@@ -937,6 +985,40 @@ async function readArtifactList(
   return artifacts;
 }
 
+async function readArtifactByHint(
+  scope: SessionTranscriptReadScope,
+  query: Extract<SessionArtifactReadQuery, { kind: "download-grant" | "download-response" }>,
+  hint: ArtifactDownloadHint,
+  readers: ArtifactReaders,
+): Promise<ArtifactRecord | undefined> {
+  if (
+    !readers.readVisibleMessageBySeqAsync ||
+    !Number.isInteger(hint.messageSeq) ||
+    hint.messageSeq <= 0
+  ) {
+    return undefined;
+  }
+  const direct = await readers.readVisibleMessageBySeqAsync(scope, hint.messageSeq, hint.cursor);
+  const message = asOptionalRecord(direct?.message);
+  if (!message || direct?.seq !== hint.messageSeq) {
+    return undefined;
+  }
+  const allowGeneratedTitle = query.kind === "download-response" || hint.cursor !== undefined;
+  const artifacts: ArtifactRecord[] = [];
+  collectArtifactsFromMessage({
+    message,
+    messageFallbackSeq: direct.seq,
+    collection: { artifacts, count: 0 },
+    sessionKey: query.sessionKey,
+    runId: query.runId,
+    messageRole: query.messageRole,
+    includeDownloadData: true,
+    downloadArtifactIds: new Set([query.artifactId]),
+    ...(allowGeneratedTitle ? { fallbackTitle: hint.title } : {}),
+  });
+  return artifacts.find((artifact) => artifact.id === query.artifactId);
+}
+
 export async function selectSessionArtifacts(
   scope: SessionTranscriptReadScope,
   query: SessionArtifactReadQuery,
@@ -954,7 +1036,8 @@ export async function selectSessionArtifacts(
           { ...selection, kind: "image", artifactId: query.artifactId, includeData: true },
           readers,
         )
-      : (
+      : ((query.hint ? await readArtifactByHint(scope, query, query.hint, readers) : undefined) ??
+        (
           await readArtifactList(
             scope,
             {
@@ -965,7 +1048,7 @@ export async function selectSessionArtifacts(
             },
             readers,
           )
-        )[0];
+        )[0]);
     if (query.kind === "download-response") {
       return {
         kind: "download-response",

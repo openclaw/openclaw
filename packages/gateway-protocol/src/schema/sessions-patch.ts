@@ -181,7 +181,30 @@ const SessionsPatchManyOutcomeIdentitySchema = {
   agentId: Type.Optional(NonEmptyString),
 };
 
+const count = Type.Integer({ minimum: 0 });
+export const AutomationPauseSchema = Type.Union([
+  closedObject({ status: Type.Literal("skipped"), reason: Type.Literal("requires-admin") }),
+  closedObject({ status: Type.Literal("failed"), reason: Type.Literal("list") }),
+  closedObject({ status: Type.Literal("completed"), retired: Type.Optional(count), paused: count }),
+  closedObject({
+    status: Type.Literal("skipped"),
+    reason: Type.Literal("changed"),
+    retired: Type.Optional(count),
+    paused: count,
+    skipped: count,
+  }),
+  closedObject({
+    status: Type.Literal("failed"),
+    reason: Type.Literal("update"),
+    retired: Type.Optional(count),
+    paused: count,
+    skipped: count,
+    failures: closedObject({ enabled: count, disabled: count, unknown: count }),
+  }),
+]);
+
 export const SessionsPatchManyResultSchema = closedObject({
+  automationPause: Type.Optional(AutomationPauseSchema),
   outcomes: Type.Array(
     Type.Union([
       closedObject({

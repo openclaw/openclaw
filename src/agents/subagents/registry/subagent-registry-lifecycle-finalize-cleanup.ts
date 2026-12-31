@@ -18,6 +18,7 @@ import {
   clearSubagentPendingDelivery,
   isSubagentDeliveryClosed,
   recordRequesterHandoff,
+  keepsUndeliveredSubagentResult,
 } from "./subagent-delivery-state.js";
 import {
   SUBAGENT_ENDED_REASON_COMPLETE,
@@ -180,11 +181,11 @@ export const finalizeSubagentCleanup = async (
     );
     return;
   }
-  if (action === "delivered" || action === "requester_waiting") {
+  const finishDelivered = async (handoff: "delivered" | "requester_waiting") => {
     const finalizeDelivery = (draft: SubagentRunRecord) => {
       const delivery = ensureDeliveryState(draft);
       const shouldCreditDelivery =
-        resolveAnnounceCleanupOutcome(action, {
+        resolveAnnounceCleanupOutcome(handoff, {
           delivered: delivery.status === "delivered",
           handedOff: false,
         }) === "delivered";
@@ -216,7 +217,7 @@ export const finalizeSubagentCleanup = async (
       completion.fallbackResultText = undefined;
       completion.fallbackCapturedAt = undefined;
     };
-    if (action === "delivered") {
+    if (handoff === "delivered") {
       await finishCleanup(
         false,
         entry.endedReason ?? SUBAGENT_ENDED_REASON_COMPLETE,
@@ -226,6 +227,9 @@ export const finalizeSubagentCleanup = async (
       await commit(finalizeDelivery);
       await finishCleanup(false, entry.endedReason ?? SUBAGENT_ENDED_REASON_COMPLETE);
     }
+  };
+  if (action === "delivered" || action === "requester_waiting") {
+    await finishDelivered(action);
     return;
   }
 
@@ -254,6 +258,10 @@ export const finalizeSubagentCleanup = async (
     expired,
     activeDescendants: activeDescendantRuns,
   });
+  if (remainingAction === "requester_waiting") {
+    await finishDelivered(remainingAction);
+    return;
+  }
   if (remainingAction === "history") {
     await finalizeResumedAnnounceGiveUp(context, {
       entry,
@@ -463,8 +471,9 @@ async function finishSubagentCleanup(
     finalizeDelivery?: (draft: SubagentRunRecord) => void;
   },
 ): Promise<void> {
-  const { cleanup, cleanupGeneration, stateContext, isCurrent } = args;
-  let entry = args.entry;
+  const { cleanupGeneration, stateContext, isCurrent } = args;
+  let entry = getCurrentSubagentRunOwner(context.options.runs, args.entry) ?? args.entry;
+  const cleanup = keepsUndeliveredSubagentResult(entry) ? "keep" : args.cleanup;
   if (cleanup === "delete" && isSubagentDeliveryClosed(entry)) {
     const childSessionCleanup = createSubagentChildSessionCleanup(
       context,

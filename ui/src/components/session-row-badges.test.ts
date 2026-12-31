@@ -40,6 +40,12 @@ it.each<[string, SessionRowBadgesParams, string]>([
   }
 });
 
+it("uses a pencil for an unsent composer draft", () => {
+  const indicator = renderBadge({ hasComposerDraft: true }, "draft", "Unsent draft");
+  const mask = indicator?.querySelector<HTMLElement>(".session-css-icon")?.style.maskImage ?? "";
+  expect(decodeURIComponent(mask)).toContain('d="m15 5 4 4"');
+});
+
 it("renders outbox attention and stays quiet when empty", () => {
   const indicator = renderBadge(
     { outboxAttentionCount: 3 },

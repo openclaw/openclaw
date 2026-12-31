@@ -134,15 +134,24 @@ yourself, take over without losing the session or the tab.
 
 ### When your agent asks you to sign in
 
-The agent can show a sign-in card in chat for a tab in a Chromium browser on the browser
-host. Chrome MCP tabs do not support sign-in requests.
+To see a sign-in card in chat, connect to the Gateway as an administrator. The Gateway
+must offer the Browser panel. Access to a browser dashboard alone isn’t enough.
+
+Ask your agent to use the host browser’s managed `openclaw` profile or a supported
+Chromium profile attached over CDP. Only a locally managed browser can offer a username
+and password form on the card. With remote CDP or attach-only profiles, sign in on the
+page instead. Paired browser nodes, sandboxes, dashboards, Chrome extension tabs and
+Chrome MCP tabs don’t support sign-in requests.
 
 1. Check the domain on the card.
-2. If the card has a form, enter your details and choose **Sign in**. They go directly to
-   the browser, not into chat, logs, or model context.
-3. If the site needs another step, choose **Open in browser** or **Sign in on the page
-   instead**. Finish on the page, then choose **I'm done**. If you took control, choose
-   **Release control** first.
+2. If the card has a form, enter your details and choose **Sign in**. The Gateway processes
+   your details and sends them to the browser, not to the chat or model. Use a secure
+   connection to a Gateway you trust. If the card closes after submission, your agent
+   can check the same tab and continue.
+3. If the card offers **Open in browser**, choose it even if the site already accepted
+   your sign-in. You can also choose **Sign in on the page instead** from the start.
+   Finish any remaining steps on the page. Choose **I'm done** to hand the tab back.
+   If you took control, choose **Release control** first. [Passkeys and security keys require a visible window](#passkeys-in-headless-browsers).
 
 Choose **Skip** to continue without signing in. Closing the tab also cancels the request.
 

@@ -38,6 +38,7 @@ import { createMcpRunView } from "./agent-bundle-mcp-run-view.js";
 import type {
   BundleMcpToolRuntime,
   McpAppRequesterIdentity,
+  McpTaskFollower,
   SessionMcpRuntime,
 } from "./agent-bundle-mcp-types.js";
 import type { RunAgentHarnessGatewayQuestionParams } from "./harness/user-input-bridge.js";
@@ -350,6 +351,7 @@ export function buildBundleMcpToolsFromCatalog(params: {
 }
 
 export async function materializeBundleMcpToolsForRun(params: {
+  awaitStartupRetry?: boolean;
   runtime: SessionMcpRuntime;
   manifestRegistry?: Pick<PluginManifestRegistry, "plugins">;
   pluginIdsByServer?: Readonly<Record<string, string>>;
@@ -358,6 +360,7 @@ export async function materializeBundleMcpToolsForRun(params: {
   appRequester?: McpAppRequesterIdentity;
   operatorConnect?: OperatorMcpConnectContext;
   questionDelivery?: RunAgentHarnessGatewayQuestionParams["delivery"];
+  followTask?: McpTaskFollower;
   reservedToolNames?: Iterable<string>;
   releaseLease?: () => void;
   disposeRuntime?: () => Promise<void>;
@@ -398,7 +401,7 @@ export async function materializeBundleMcpToolsForRun(params: {
   try {
     releaseLease = params.releaseLease ?? runtime.acquireLease?.();
     runtime.markUsed();
-    const catalog = await runtime.getCatalog();
+    const catalog = await runtime.getCatalog({ awaitStartupRetry: params.awaitStartupRetry });
     const reservedToolNames = params.reservedToolNames
       ? Array.from(params.reservedToolNames)
       : undefined;
@@ -521,8 +524,36 @@ export async function materializeBundleMcpToolsForRun(params: {
             }
           }
           const { serverName, toolName } = tool;
+          const { followTask } = params;
+          const followed: Parameters<SessionMcpRuntime["callTool"]>[3][] = followTask
+            ? [
+                {
+                  followTask: (task) =>
+                    followTask(
+                      task,
+                      {
+                        serverName,
+                        toolName,
+                        label: `${serverName}: ${tool.title ?? toolName}`,
+                        waits:
+                          Boolean(tool.uiResourceUri) ||
+                          runtime.isRequesterScopedServer?.(serverName) === true,
+                        acquireLease: () => {
+                          const release = params.runtime.acquireLease?.();
+                          return () =>
+                            void releaseSessionMcpRuntime({
+                              runtime: params.runtime,
+                              releaseLease: release,
+                            });
+                        },
+                      },
+                      signal,
+                    ),
+                },
+              ]
+            : [];
           const result = await withRunElicitation(serverName, signal, appRequester, () =>
-            runtime.callTool(serverName, toolName, input),
+            runtime.callTool(serverName, toolName, input, ...followed),
           );
           const agentResult = projectMcpCallToolResult(result, {
             mcpServer: serverName,

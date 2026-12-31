@@ -88,6 +88,7 @@ type ClawHubChannelInstallSpecs = {
   installSpec: string;
   recordSpec: string;
   fallbackSpec?: string;
+  channelSelectedTag?: "beta";
   minimumStableVersion?: string;
 };
 
@@ -364,6 +365,7 @@ export async function resolveClawHubInstallSpecsForUpdateChannel(params: {
     installSpec: betaSpec,
     recordSpec: params.spec,
     fallbackSpec: params.spec,
+    channelSelectedTag: "beta",
   };
 }
 

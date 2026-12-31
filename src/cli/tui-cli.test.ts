@@ -1,3 +1,4 @@
+import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 
 const runTuiMock = vi.hoisted(() => vi.fn<(opts: unknown) => Promise<void>>(async () => {}));
@@ -10,14 +11,16 @@ vi.mock("./session-target.js", () => ({ resolveSessionTarget: vi.fn(async () => 
 
 import { formatTuiRequiresTty } from "./run-main-policy.js";
 import { createCliTtyMock } from "./test-runtime-capture.js";
-import { runTuiCliAction } from "./tui-cli.js";
+import { registerTuiCli } from "./tui-cli.js";
 
-async function runChat(stdin: boolean, stdout: boolean | undefined) {
+async function runChat(stdin: boolean, stdout: boolean | undefined, args: string[] = []) {
   const tty = createCliTtyMock();
   try {
     Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: stdin });
     Object.defineProperty(process.stdout, "isTTY", { configurable: true, value: stdout });
-    await runTuiCliAction(undefined, { local: true }, "chat");
+    const program = new Command().exitOverride();
+    registerTuiCli(program);
+    await program.parseAsync(["chat", ...args], { from: "user" });
   } finally {
     tty.restore();
   }
@@ -50,9 +53,11 @@ describe("runTuiCliAction interactive-TTY guard", () => {
     expect(process.exitCode).toBe(1);
   });
 
-  it("launches the TUI when stdin and stdout are both interactive", async () => {
-    await runChat(true, true);
-    expect(runTuiMock).toHaveBeenCalledOnce();
+  it.each([false, true])("launches interactive chat with screenReader=%s", async (screenReader) => {
+    await runChat(true, true, screenReader ? ["--screen-reader"] : []);
+    expect(runTuiMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ local: true, screenReader }),
+    );
     expect(errorSpy).not.toHaveBeenCalled();
     expect(process.exitCode).toBe(0);
   });

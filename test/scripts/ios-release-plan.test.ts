@@ -23,6 +23,8 @@ const upload = (buildNumber: string, shortVersion: string, state: string) => ({
   shortVersion,
   state,
 });
+const beta = (shortVersion: string, externalState: string) => ({ shortVersion, externalState });
+const publicVersion = version("public", "READY_FOR_DISTRIBUTION", "2026.7.20");
 const legacy = version("legacy", "READY_FOR_DISTRIBUTION", "2026.7.2");
 const editable = version("editable", "READY_FOR_REVIEW");
 const store = (...appStoreVersions: ReturnType<typeof version>[]) => ({ appStoreVersions });
@@ -112,6 +114,137 @@ it.each<PlanCase>([
       releaseNotesBaselines: [{ audience: "ios", version: "2026.7.2", build: "3" }],
     },
   ],
+  [
+    {
+      destination: "testflight",
+      gatewayVersion: "2026.7.5",
+      ...store(publicVersion),
+      buildUploads: [upload("2", "2026.7.31", "COMPLETE"), upload("1", "2026.7.40", "COMPLETE")],
+      testflightBuilds: [
+        beta("2026.7.40", "IN_BETA_TESTING"),
+        beta("2026.7.20", "IN_BETA_TESTING"),
+        beta("2026.7.31", "IN_BETA_TESTING"),
+        beta("2026.7.40", "WAITING_FOR_BETA_REVIEW"),
+      ],
+    },
+    {
+      gatewayVersion: "2026.7.3",
+      appStoreRevision: 1,
+      appStoreVersion: "2026.7.31",
+      buildNumber: 3,
+      decision: "resume-testflight",
+    },
+  ],
+  [
+    {
+      destination: "testflight",
+      gatewayVersion: "2026.7.5",
+      explicitGatewayVersion: "2026.7.3",
+      explicitRevision: "1",
+      explicitBuildNumber: "3",
+      savedVersion: "2026.7.31",
+      ...store(publicVersion),
+      buildUploads: [upload("2", "2026.7.31", "COMPLETE")],
+      testflightBuilds: [
+        beta("2026.7.31", "IN_BETA_TESTING"),
+        beta("2026.7.40", "IN_BETA_TESTING"),
+      ],
+    },
+    { appStoreVersion: "2026.7.31", buildNumber: 3 },
+  ],
+  [
+    {
+      destination: "testflight",
+      gatewayVersion: "2026.7.5",
+      ...store(publicVersion, version("next", "WAITING_FOR_REVIEW", "2026.7.40")),
+      testflightBuilds: [beta("2026.7.40", "IN_BETA_TESTING")],
+    },
+    { appStoreVersion: "2026.7.50", buildNumber: 1, decision: "new-revision" },
+  ],
+  [
+    {
+      destination: "testflight",
+      gatewayVersion: "2026.7.6",
+      ...store(publicVersion, version("next", "WAITING_FOR_REVIEW", "2026.7.40")),
+      buildUploads: [upload("4", "2026.7.40", "COMPLETE")],
+      testflightBuilds: [
+        beta("2026.7.40", "IN_BETA_TESTING"),
+        beta("2026.7.50", "WAITING_FOR_BETA_REVIEW"),
+      ],
+    },
+    { appStoreVersion: "2026.7.40", buildNumber: 5, decision: "resume-testflight" },
+  ],
+  [
+    {
+      destination: "testflight",
+      gatewayVersion: "2026.7.5",
+      ...store(publicVersion, version("next", "PENDING_DEVELOPER_RELEASE", "2026.7.40")),
+      testflightBuilds: [beta("2026.7.40", "IN_BETA_TESTING")],
+    },
+    { appStoreVersion: "2026.7.50", decision: "new-revision" },
+  ],
+  [
+    {
+      destination: "testflight",
+      gatewayVersion: "2026.7.4",
+      ...store(publicVersion, version("next", "PENDING_DEVELOPER_RELEASE", "2026.7.40")),
+      buildUploads: [upload("1", "2026.7.40", "COMPLETE")],
+      testflightBuilds: [beta("2026.7.40", "IN_BETA_TESTING")],
+    },
+    { appStoreVersion: "2026.7.41", buildNumber: 1, decision: "new-revision" },
+  ],
+  [
+    {
+      destination: "testflight",
+      gatewayVersion: "2026.7.6",
+      ...store(publicVersion),
+      testflightBuilds: [beta("2026.7.50", "WAITING_FOR_BETA_REVIEW")],
+    },
+    { appStoreVersion: "2026.7.50" },
+  ],
+  [
+    {
+      destination: "testflight",
+      gatewayVersion: "2026.7.6",
+      ...store(publicVersion, version("next", "WAITING_FOR_REVIEW", "2026.7.40")),
+      testflightBuilds: [beta("2026.7.40", "IN_BETA_TESTING"), beta("2026.7.50", "BETA_REJECTED")],
+    },
+    { appStoreVersion: "2026.7.60", decision: "new-revision" },
+  ],
+  [
+    {
+      destination: "testflight",
+      gatewayVersion: "2026.7.6",
+      ...store(
+        publicVersion,
+        version("next", "WAITING_FOR_REVIEW", "2026.7.40"),
+        version("old", "PENDING_DEVELOPER_RELEASE", "1.0"),
+      ),
+      buildUploads: [upload("1", "2026.7.50", "PROCESSING")],
+      testflightBuilds: [beta("2026.7.40", "IN_BETA_TESTING")],
+    },
+    { appStoreVersion: "2026.7.40", decision: "resume-testflight" },
+  ],
+  [
+    {
+      destination: "testflight",
+      gatewayVersion: "2026.7.6",
+      ...store(publicVersion),
+      buildUploads: [upload("1", "2026.7.50", "PROCESSING")],
+    },
+    {
+      appStoreVersion: "2026.7.50",
+      buildUploads: [upload("1", "2026.7.50", "PROCESSING")],
+    },
+  ],
+  [
+    {
+      gatewayVersion: "2026.7.5",
+      ...store(publicVersion),
+      testflightBuilds: [beta("2026.7.31", "IN_BETA_TESTING")],
+    },
+    { appStoreVersion: "2026.7.50", decision: "new-revision" },
+  ],
 ])("plans %j", (overrides, expected) => {
   const plan = resolveIosReleasePlan(input(overrides));
   expect(plan).toMatchObject(expected);
@@ -126,6 +259,14 @@ it.each<InvalidPlanCase>([
       destination: "testflight",
       appStoreVersions: [version("store", "PREPARE_FOR_SUBMISSION")],
       buildUploads: [upload("4", "2026.7.22", "COMPLETE")],
+    },
+    "Multiple unreleased TestFlight revisions",
+  ],
+  [
+    {
+      destination: "testflight",
+      appStoreVersions: [version("store", "PREPARE_FOR_SUBMISSION")],
+      buildUploads: [upload("4", "2026.7.22", "PROCESSING")],
     },
     "Multiple unreleased TestFlight revisions",
   ],
@@ -167,6 +308,28 @@ it.each<InvalidPlanCase>([
     { ...store(legacy), gatewayVersion: "2026.6.11" },
     "must be greater than latest released version 2026.7.2",
   ],
+  [
+    {
+      destination: "testflight",
+      gatewayVersion: "2026.7.4",
+      savedVersion: "2026.7.40",
+      ...store(publicVersion, version("next", "PENDING_DEVELOPER_RELEASE", "2026.7.50")),
+      buildUploads: [upload("2", "2026.7.40", "COMPLETE")],
+      testflightBuilds: [beta("2026.7.40", "IN_BETA_TESTING")],
+    },
+    "must be greater than latest closed version 2026.7.50",
+  ],
+  [
+    {
+      destination: "testflight",
+      gatewayVersion: "2026.7.6",
+      explicitGatewayVersion: "2026.7.6",
+      ...store(publicVersion),
+      testflightBuilds: [beta("2026.7.50", "WAITING_FOR_BETA_REVIEW")],
+    },
+    "does not match the planned gateway version 2026.7.5",
+  ],
+  [{ explicitGatewayVersion: "2026.7.3" }, "does not match the planned gateway version 2026.7.2"],
   [{ explicitRevision: 4 }, "does not match the planned revision 0"],
   [{ explicitBuildNumber: "4" }, "does not match the planned next build 1"],
   ...[

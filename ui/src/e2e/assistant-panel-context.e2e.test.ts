@@ -1,12 +1,19 @@
 import type { Locator } from "playwright";
 import { expect, it } from "vitest";
+import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
+import {
+  waitForControlUiGatewayReady,
+  waitForControlUiGatewayReconnecting,
+} from "../test-helpers/control-ui-e2e-readiness.ts";
 import {
   controlUiBundledSettingsStorageKey,
   controlUiSessionUrl,
   defaultControlUiFeatureMethods,
   installMockGateway,
+  waitForControlUiRoute,
 } from "../test-helpers/control-ui-e2e.ts";
 import type { ControlUiSessionFixture } from "../test-helpers/control-ui-session-fixtures.ts";
+import { seedChatSettings } from "./chat-layout-fixtures.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Control UI Home context updates" });
@@ -18,6 +25,15 @@ function session(
   overrides: Partial<ControlUiSessionFixture> = {},
 ): ControlUiSessionFixture {
   return { key, label, kind: "direct", updatedAt: Date.now(), ...overrides };
+}
+async function expectNoVisibleContext(panel: Locator, title: string) {
+  expect(await panel.locator(".agent-chat__composer-combobox textarea").isVisible()).toBe(true);
+  expect(await panel.locator(".assistant-panel-context").count()).toBe(0);
+  expect(await panel.locator(".chat-attachments-preview").count()).toBe(0);
+  expect(await panel.locator(".chat-context-attachment").count()).toBe(0);
+  for (const text of [title, "Working context captured"]) {
+    expect(await panel.getByText(text).filter({ visible: true }).count()).toBe(0);
+  }
 }
 const pageOptions = { viewport: { width: 1280, height: 900 } };
 
@@ -94,7 +110,7 @@ suite.define(() => {
     },
   );
 
-  it("keeps automatic page context out of Home after reconnecting and renaming the source session", async () => {
+  it("attaches the current session to Home messages without showing it", async () => {
     await suite.withPage(pageOptions, async ({ page }) => {
       const work = session(workKey, "Parser work", {
         agentId: "main",
@@ -149,9 +165,100 @@ suite.define(() => {
       expect(sent.params).toMatchObject({
         message: "Review the current work",
         sessionKey: homeKey,
+        workContext: {
+          page: "chat",
+          sessionKey: work.key,
+          title: "Renamed workspace",
+        },
       });
-      expect(sent.params).not.toHaveProperty("workContext");
+      await panel.getByText("Review the current work", { exact: true }).waitFor();
+      await expectNoVisibleContext(panel, "Renamed workspace");
       expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+    });
+  });
+
+  it("captures the page beside Home when each message is submitted", async () => {
+    await suite.withPage(pageOptions, async ({ page }) => {
+      const reviewKey = "agent:main:review";
+      await seedChatSettings(page, suite.server.baseUrl, { chatFollowUpMode: "queue" });
+      const gateway = await installMockGateway(page, {
+        sessionKey: workKey,
+        sessions: [
+          session(workKey, "Parser work"),
+          session(reviewKey, "Release review"),
+          session(homeKey, "Personal Home"),
+        ],
+      });
+      const panel = page.locator("openclaw-assistant-panel");
+      const composer = panel.locator(".agent-chat__composer-combobox textarea");
+      const openSession = async (key: string) => {
+        const { pathname } = new URL(controlUiSessionUrl(suite.server.baseUrl, key));
+        await evaluateControlUiContext(
+          page,
+          (app, target) => app.navigate("chat", { pathname: target }),
+          pathname,
+        );
+        await waitForControlUiRoute(page, { routeId: "chat", pathname });
+      };
+      const submit = async (message: string) => {
+        await composer.fill(message);
+        await composer.press("Enter");
+        await panel.getByText(message, { exact: true }).waitFor();
+      };
+      const sent = async (count: number) => {
+        await expect.poll(async () => (await gateway.getRequests("chat.send")).length).toBe(count);
+        const params = (await gateway.getRequests("chat.send")).at(-1)!.params as {
+          idempotencyKey: string;
+          message: string;
+          workContext?: { page: string; sessionKey?: string; title?: string };
+        };
+        return params;
+      };
+      const finish = async (run: { idempotencyKey: string }, text: string) => {
+        await gateway.emitChatFinal({ runId: run.idempotencyKey, sessionKey: homeKey, text });
+        await panel.locator(".chat-bubble").filter({ hasText: text }).waitFor();
+      };
+
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, workKey));
+      await page.locator(".sidebar-footer-bar__home").click();
+      await composer.waitFor();
+      await submit("Check the parser");
+      const first = await sent(1);
+      expect(first.workContext).toMatchObject({ sessionKey: workKey, title: "Parser work" });
+
+      await submit("Then compare the tokenizer");
+      await openSession(reviewKey);
+      expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+      await finish(first, "Parser checked.");
+      const queued = await sent(2);
+      expect(queued.message).toBe("Then compare the tokenizer");
+      expect(queued.workContext).toMatchObject({ sessionKey: workKey, title: "Parser work" });
+      await finish(queued, "Tokenizer compared.");
+
+      await submit("Check the release");
+      const switched = await sent(3);
+      expect(switched.workContext).toMatchObject({
+        sessionKey: reviewKey,
+        title: "Release review",
+      });
+      await finish(switched, "Release checked.");
+
+      await gateway.setOnline(false);
+      await gateway.closeLatest(1001, "mock Gateway restart");
+      await waitForControlUiGatewayReconnecting(page);
+      await submit("Check it again");
+      await page.goto(new URL("sessions", suite.server.baseUrl).href);
+      await gateway.setOnline(true);
+      await waitForControlUiGatewayReady(page);
+      const reconnected = await sent(1);
+      expect(reconnected.message).toBe("Check it again");
+      expect(reconnected.workContext).toMatchObject({ page: "chat", sessionKey: reviewKey });
+      await finish(reconnected, "Checked again.");
+
+      await submit("What can I do here?");
+      const listed = await sent(2);
+      expect(listed.workContext).toEqual({ page: "sessions" });
+      await expectNoVisibleContext(panel, "Release review");
     });
   });
 

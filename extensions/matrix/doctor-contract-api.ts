@@ -97,9 +97,6 @@ async function collectLegacyMatrixCredentialSources(params: {
 async function readLegacyMatrixCredentials(
   source: LegacyMatrixCredentialSource,
 ): Promise<MatrixStoredCredentialRecord | null> {
-  if (!source.accountId) {
-    return null;
-  }
   try {
     const raw = JSON.parse(
       decodeUtf8Input(await fs.readFile(source.filePath), "Legacy Matrix credentials"),
