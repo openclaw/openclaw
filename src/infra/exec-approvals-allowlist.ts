@@ -783,7 +783,7 @@ async function evaluateSegments(
   return result;
 }
 
-function hasStableExecutableLookup(
+export function hasStableExecutableLookup(
   token: string | undefined,
   resolved: ExecutableResolution | null,
   env?: NodeJS.ProcessEnv,

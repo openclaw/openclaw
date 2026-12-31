@@ -778,16 +778,18 @@ async function executeSystemRunPhase(
     await phase.deny("SYSTEM_RUN_DENIED: execution plan mismatch", "execution-plan-miss");
     return;
   }
+  const requiresLocalAllowlist =
+    phase.approvalGrantSource === "auto-review" ||
+    (phase.security === "allowlist" && !phase.policy.approvedByAsk);
   const requiredReceiverKeys: string[] = [];
-  if (
-    files.receivers?.length &&
-    phase.shellPayload !== null &&
-    (phase.approvalGrantSource === "auto-review" ||
-      (phase.security === "allowlist" && !phase.policy.approvedByAsk))
-  ) {
-    for (const { execution, argvIndex } of files.receivers) {
+  if (files.receivers?.length && phase.shellPayload !== null && requiresLocalAllowlist) {
+    for (const { execution, argvIndex, segmentIndex } of files.receivers) {
+      const renderedBy = segmentIndex === undefined ? null : phase.segmentSatisfiedBy[segmentIndex];
+      if (execArgv !== phase.argv && (renderedBy === "safeBins" || renderedBy === "inlineChain")) {
+        continue;
+      }
       const argv =
-        execArgv === phase.argv
+        execArgv === phase.argv || segmentIndex !== undefined
           ? execution.argv
           : argvIndex === null
             ? await resolveRenderedWrapperArgv(phase, execArgv)
@@ -802,7 +804,10 @@ async function executeSystemRunPhase(
             entry.pattern === execution.resolvedRealPath &&
             path.basename(entry.pattern) === path.basename(execution.rawExecutable) &&
             !phase.segmentAllowlistEntries.some(
-              (child) => child?.pattern === entry.pattern && child.argPattern === entry.argPattern,
+              (child, index) =>
+                index !== segmentIndex &&
+                child?.pattern === entry.pattern &&
+                child.argPattern === entry.argPattern,
             ),
         ),
         execution,
@@ -960,7 +965,7 @@ async function executeSystemRunPhase(
     ...(delayedAuthorization ? { policySnapshot: phase.evaluationPolicySnapshot } : {}),
     requireAutoAllowSkills: phase.segmentSatisfiedBy.includes("skills"),
     requireExactCommandApproval: phase.durableApprovalRequirement === "exact-command",
-    ...(requiredReceiverKeys.length ? { requiredReceiverKeys } : {}),
+    ...(requiresLocalAllowlist ? { nodeReceiverKeys: requiredReceiverKeys } : {}),
     requireDurableAllowlistApproval: phase.durableApprovalRequirement === "segment-allowlist",
   };
 

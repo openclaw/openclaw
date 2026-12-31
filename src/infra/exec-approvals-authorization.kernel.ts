@@ -18,6 +18,17 @@ import {
   requiresExecApprovalRenewal,
 } from "./exec-command-resolution.js";
 
+function isActiveMatch(
+  entry: ExecAuthorizationCommitInput["matches"][number],
+  authorization: ExecApprovalUsageAuthorization,
+): boolean {
+  return (
+    !requiresExecApprovalRenewal(entry) &&
+    (authorization.nodeReceiverKeys === undefined ||
+      classifyExecAllowlistScope(entry) !== "inactive")
+  );
+}
+
 export function assertCurrentUsageAuthorization(params: {
   file: ExecApprovalsFile;
   agentId: string | undefined;
@@ -82,25 +93,20 @@ export function assertCurrentUsageAuthorization(params: {
   if (authorizationSecurity !== "allowlist") {
     return;
   }
-  if (
-    params.authorization.requiredReceiverKeys?.some(
-      (key) =>
-        !current.allowlist.some(
-          (entry) =>
-            buildAllowlistEntryMatchKey(entry) === key &&
-            !requiresExecApprovalRenewal(entry) &&
-            classifyExecAllowlistScope(entry) !== "inactive",
-        ),
-    )
-  ) {
-    throw new Error("Exec approval changed before execution");
-  }
   if (params.authorization.requireExactCommandApproval) {
     if (
       !hasExactCommandDurableExecApproval({
         allowlist: current.allowlist,
         commandText: params.command,
-      })
+      }) ||
+      params.authorization.nodeReceiverKeys?.some(
+        (key) =>
+          !current.allowlist.some(
+            (entry) =>
+              buildAllowlistEntryMatchKey(entry) === key &&
+              isActiveMatch(entry, params.authorization),
+          ),
+      )
     ) {
       throw new Error("Exec approval changed before execution");
     }
@@ -114,7 +120,8 @@ export function assertCurrentUsageAuthorization(params: {
     current.allowlist
       .filter(
         (entry) =>
-          (!durable || entry.source === "allow-always") && !requiresExecApprovalRenewal(entry),
+          (!durable || entry.source === "allow-always") &&
+          isActiveMatch(entry, params.authorization),
       )
       .map(buildAllowlistEntryMatchKey),
   );
@@ -159,12 +166,7 @@ function applyRecordedAllowlistMetadata(params: {
     let entryChanged = false;
     const nextAllowlist = existing.allowlist.map((entry) => {
       const matchKey = buildAllowlistEntryMatchKey(entry);
-      if (
-        !keys.has(matchKey) ||
-        requiresExecApprovalRenewal(entry) ||
-        (params.authorization.requiredReceiverKeys?.includes(matchKey) &&
-          classifyExecAllowlistScope(entry) === "inactive")
-      ) {
+      if (!keys.has(matchKey) || !isActiveMatch(entry, params.authorization)) {
         return entry;
       }
       changed = true;
