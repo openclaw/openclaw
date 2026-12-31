@@ -186,7 +186,6 @@ function installWheelProbe(
       if (options.geometry) {
         const viewport = element.getBoundingClientRect();
         const segments = rows
-          .filter((row) => row.dataset.preparedRow !== "true")
           .map((row) => row.getBoundingClientRect())
           .map(
             (rect) =>

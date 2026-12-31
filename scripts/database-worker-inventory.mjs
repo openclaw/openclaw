@@ -2,13 +2,17 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { getHeapStatistics } from "node:v8";
 import { format } from "oxfmt";
 import * as ts from "typescript/ast";
 import { normalizeChangedPath } from "./lib/changed-path-facts.mjs";
-import { loadCheckSources } from "./lib/check-sources.mts";
 import { inspectDatabaseWorkerBoundaries } from "./lib/database-worker-compat.mts";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
-import { createNativeTypeScriptParser } from "./lib/native-typescript.mts";
+import {
+  createNativeTypeScriptParser,
+  reportNativeTypeScriptPhase,
+} from "./lib/native-typescript.mts";
+import { loadRatchetSources } from "./lib/shrink-ratchet.mts";
 
 const defaultRoot = path.resolve(import.meta.dirname, "..");
 const outputPath = "contributing/reference/database-schemas/worker-access-inventory.md";
@@ -366,14 +370,6 @@ const reviewed = new Map([
     },
   ],
   [
-    "src/config/sessions/session-accessor.sqlite-display-position.ts",
-    {
-      priority: 99,
-      evidence:
-        "History workers share this query with plugin-sdk/session-transcript-runtime.readSessionTranscriptCatalogTitle -> readLegacySessionTranscriptCatalogTitle -> readSessionTranscriptHistoryEventPage. The synchronous SDK reader shipped in v2026.10.4 and remains deprecated through 2026-12-31.",
-    },
-  ],
-  [
     "src/config/sessions/session-accessor.sqlite-provenance.ts",
     {
       priority: 99,
@@ -435,6 +431,119 @@ const reviewed = new Map([
 ]);
 
 const reviewedOperations = new Map([
+  [
+    "src/config/sessions/transcript-v2-read.ts",
+    [
+      {
+        tier: "T3",
+        operations: ["isTranscriptV2", "storesWholeTranscript", "assertTranscriptV2Coverage"],
+        evidence:
+          "Each function calls mayShareTranscript before its first query. mayShareTranscript in transcript-v2-read.ts refuses V2 chats on the Gateway main thread and returns false for every other chat there, so this SQL runs only in workers, Doctor and CLI one-shots. transcript-host-access.test.ts covers the refusal.",
+      },
+    ],
+  ],
+  [
+    "src/config/sessions/transcript-v2-ranges.ts",
+    [
+      {
+        tier: "T3",
+        operations: [
+          "readRanges",
+          "copyEventRows",
+          "copyProjectionRows",
+          "readActiveEdge",
+          "copySearchRows",
+          "moveSearchRows",
+          "replaceRanges",
+          "readGaps",
+          "shareTranscriptRuns",
+          "dropTranscriptGaps",
+          "handOffTranscriptRows",
+          "transcriptRowOwner",
+        ],
+        evidence:
+          "Private helpers are reached only through the exported range operations, which call mayShareTranscript first. shareTranscriptRuns is reached only from publishSharedTranscript, after prepareSharedSessionFork, commitSharedSessionFork or forkSharedSessionAtMessage made the same check. mayShareTranscript in transcript-v2-read.ts refuses V2 chats on the Gateway main thread and returns false for every other chat there, so this SQL runs only in workers, Doctor and CLI one-shots. transcript-host-access.test.ts covers the refusal.",
+      },
+    ],
+  ],
+  [
+    "src/config/sessions/transcript-v2.ts",
+    [
+      {
+        tier: "T3",
+        operations: ["initializeTranscriptStorage"],
+        evidence:
+          "The insert follows an isGatewayMainThread refusal in the same function, so a V2 chat can be created only in workers, Doctor and CLI one-shots.",
+      },
+    ],
+  ],
+  [
+    "src/config/sessions/session-shared-fork-plan.ts",
+    [
+      {
+        tier: "T3",
+        operations: [
+          "isCurrentForkSource",
+          "readActiveForkTail",
+          "readForkMarkers",
+          "readForkRowsFrom",
+          "readForkEventType",
+          "readTranscriptRewriteTime",
+        ],
+        evidence:
+          "prepareSharedSessionFork and commitSharedSessionFork call mayShareTranscript before any query, and forkSharedSessionAtMessage does so through isTranscriptV2. mayShareTranscript in transcript-v2-read.ts refuses V2 chats on the Gateway main thread and returns false for every other chat there, so this SQL runs only in workers, Doctor and CLI one-shots. transcript-host-access.test.ts covers the refusal.",
+      },
+    ],
+  ],
+  [
+    "src/config/sessions/session-shared-fork.ts",
+    [
+      {
+        tier: "T3",
+        operations: ["readSharedForkPreview", "commitSharedSessionFork"],
+        evidence:
+          "prepareSharedSessionFork and commitSharedSessionFork call mayShareTranscript before any query, and forkSharedSessionAtMessage does so through isTranscriptV2. mayShareTranscript in transcript-v2-read.ts refuses V2 chats on the Gateway main thread and returns false for every other chat there, so this SQL runs only in workers, Doctor and CLI one-shots. transcript-host-access.test.ts covers the refusal.",
+      },
+    ],
+  ],
+  [
+    "src/config/sessions/session-fork-path.ts",
+    [
+      {
+        tier: "T3",
+        operations: ["readActiveForkPosition", "readSharedForkPath"],
+        evidence:
+          "Called only by session-shared-fork-plan.ts, session-shared-fork.ts and session-message-cut-shared.ts after their V2 check. mayShareTranscript in transcript-v2-read.ts refuses V2 chats on the Gateway main thread and returns false for every other chat there, so this SQL runs only in workers, Doctor and CLI one-shots. transcript-host-access.test.ts covers the refusal.",
+      },
+    ],
+  ],
+  [
+    "src/config/sessions/session-fork-projection-copy.ts",
+    [
+      {
+        tier: "T3",
+        operations: [
+          "canCopySessionForkProjection",
+          "hasHeaderOnlyProjection",
+          "copySessionForkProjection",
+        ],
+        evidence:
+          "Called only by session-shared-fork-plan.ts, session-shared-fork.ts and session-message-cut-shared.ts after their V2 check. mayShareTranscript in transcript-v2-read.ts refuses V2 chats on the Gateway main thread and returns false for every other chat there, so this SQL runs only in workers, Doctor and CLI one-shots. transcript-host-access.test.ts covers the refusal.",
+      },
+    ],
+  ],
+  [
+    "src/config/sessions/session-accessor.sqlite-transcript-suffix.ts",
+    [
+      {
+        tier: "T3",
+        operations: ["replaceSqliteTranscriptSuffixInTransaction"],
+        guard: "mayRewriteSharedRows",
+        evidence:
+          "Only the query that separates borrowed rows before moving idempotency keys. mayShareTranscript in transcript-v2-read.ts refuses V2 chats on the Gateway main thread and returns false for every other chat there, so this SQL runs only in workers, Doctor and CLI one-shots. transcript-host-access.test.ts covers the refusal.",
+      },
+    ],
+  ],
   [
     "src/cron/store/save.kernel.ts",
     [
@@ -560,6 +669,17 @@ const reviewedOperations = new Map([
         ],
         evidence:
           "inspectSqliteSource is called only by port-command.worker.ts inspectSqliteImage; migrateSqliteSource is called only by port.worker.ts migrateDatabasePortSource on the CLI's private source copy. Other descriptor consumers use admission/export operations, not these SQL callbacks.",
+      },
+    ],
+  ],
+  [
+    "src/config/sessions/session-accessor.sqlite-display-position.ts",
+    [
+      {
+        tier: "W",
+        operations: ["positionTranscriptDisplayEvents"],
+        evidence:
+          "History query, interval and source positioning run in transcript history, preview, anchor and activity workers. The only synchronous SDK consumer, readLegacySessionTranscriptCatalogTitle, omits positioning on both fixed-offset pages. The projection also imports the SQL-free readTranscriptDisplaySource.",
       },
     ],
   ],
@@ -825,7 +945,7 @@ const reviewedOperations = new Map([
         tier: "T3",
         operations: ["clearSqliteSessionEntryPreservingWindows"],
         evidence:
-          "Only deleteSessionEntryRows calls this clearer. Its callers are the worker/maintenance lifecycle projection, reclamation, agent-purge and maintenance-finalization kernels, plus resetSessionStore from cleanup-utils.ts offline reset.",
+          "deleteSessionEntryRows and detachDeletedSessionStateInTransaction call this clearer. Their callers are the worker/maintenance lifecycle projection, reclamation, agent-purge and maintenance-finalization kernels, plus resetSessionStore from cleanup-utils.ts offline reset.",
       },
     ],
   ],
@@ -841,6 +961,17 @@ const reviewedOperations = new Map([
     ],
   ],
   [
+    "src/config/sessions/session-accessor.sqlite-model-context.ts",
+    [
+      {
+        tier: "T3",
+        operations: ["readSessionForkTurnEntries"],
+        evidence:
+          "Only session-history-read-operation.worker.ts calls this ancestor walk, for a fork whose bounded context no longer holds the turn's input.",
+      },
+    ],
+  ],
+  [
     "src/config/sessions/session-accessor.sqlite-active-events.ts",
     [
       {
@@ -848,8 +979,9 @@ const reviewedOperations = new Map([
         operations: [
           "readSessionTranscriptVisibleMessageDeltaCore",
           "resolveVisibleDeltaRange",
+          "readTouchedFilesVisibleDeltaPage",
           "readVisibleDeltaMetadata",
-          "readVisibleDeltaPayload",
+          "readVisibleDeltaPayloadRows",
         ],
         evidence:
           "Visible delta has only session-history-read-operation.worker.ts and the registered execution-worker visibleDelta operation as callers; the accessor reexport adds no native value caller. Its private range, metadata, and payload helpers are called only by the visible delta core.",
@@ -902,9 +1034,36 @@ const reviewedOperations = new Map([
     [
       {
         tier: "W",
+        operations: [
+          "readIndexedTranscriptHeader",
+          "readIndexedTranscriptReport",
+          "readIndexedCustomBranchSequences",
+        ],
+        evidence:
+          "Three worker paths reach readIndexedTranscriptReport (session-accessor.sqlite-transcript-reports.worker.ts, session-cold-storage-read.worker.ts, and legacy owed output recovery through session-pending-input-legacy-output.kernel.ts). readIndexedCustomBranchSequences is called only by readSessionTranscriptMaintenance in session-transcript-hydration-read.worker.ts, and readIndexedTranscriptHeader is shared exclusively by those two indexed readers.",
+      },
+      {
+        tier: "W",
         operations: ["readTranscriptReportEvent"],
         evidence:
           "The report kernel calls this reader only through prepareTranscriptReportSelection and appendAbortedSessionTranscriptPartialInTransaction, invoked by session-accessor.sqlite-transcript-reports.worker.ts. The other caller is readSessionTranscriptMaintenance, invoked only by session-transcript-hydration-read.worker.ts. The host report facade uses only prepareCustomTranscriptReport serialization.",
+      },
+    ],
+  ],
+  [
+    "src/config/sessions/session-transcript-report-runs.ts",
+    [
+      {
+        tier: "W",
+        operations: ["readTranscriptReportRunCoverage"],
+        evidence:
+          "Only readIndexedTranscriptReport in session-transcript-report-read.ts reads report run coverage, and its three callers are worker paths: session-accessor.sqlite-transcript-reports.worker.ts, session-cold-storage-read.worker.ts, and legacy owed output recovery through session-pending-input-legacy-output.kernel.ts.",
+      },
+      {
+        tier: "W",
+        operations: ["writeTranscriptReportRunsInTransaction"],
+        evidence:
+          "Only the custom report commit in session-accessor.sqlite-transcript-reports.worker.ts records report run IDs, inside its commit transaction.",
       },
     ],
   ],
@@ -1644,6 +1803,19 @@ const reviewedOperations = new Map([
     [
       {
         tier: "T3",
+        operations: ["replaceSessionTranscriptIndexSuffixInTransaction"],
+        guard: "isTranscriptV2(db, sessionId)",
+        evidence:
+          "Only the lookup for the first removed row of a V2 chat. mayShareTranscript in transcript-v2-read.ts refuses V2 chats on the Gateway main thread and returns false for every other chat there, so this SQL runs only in workers, Doctor and CLI one-shots. transcript-host-access.test.ts covers the refusal.",
+      },
+      {
+        tier: "T3",
+        operations: ["replaceTranscriptSearchTextInTransaction"],
+        evidence:
+          "Called only by rewriteSqliteTranscriptEventRowsInTransaction when isTranscriptV2 is true. mayShareTranscript in transcript-v2-read.ts refuses V2 chats on the Gateway main thread and returns false for every other chat there, so this SQL runs only in workers, Doctor and CLI one-shots. transcript-host-access.test.ts covers the refusal.",
+      },
+      {
+        tier: "T3",
         operations: [
           "deleteOrphanedTranscriptIndexRowsInTransaction",
           "listSessionsNeedingTranscriptIndexReconcile",
@@ -1669,6 +1841,38 @@ const reviewedOperations = new Map([
         ],
         evidence:
           "Prepared claim/delete/append/finalize are called only by projection-writer.ts:124,143,184,212 and projection-publication.worker.ts:118-128; snapshot/tail/insertion helpers are private descendants. reconcile.ts:175-192 supplies publication for ordinary durable execution. Memory returns first; execution-scope.ts:93-112 confines native branches to explicit maintenance or worker-native cleanup. The synchronous index.ts:497-531 rebuild uses visitSessionTranscriptProjection/readProjectionSource, not these operations.",
+      },
+    ],
+  ],
+  [
+    "src/config/sessions/session-deleted-state.kernel.ts",
+    [
+      {
+        tier: "T3",
+        operations: ["detachDeletedSessionStateInTransaction"],
+        evidence:
+          "Only deleteSqliteSessionStateRows calls this detacher, under the reclamation kernel's worker or maintenance custody.",
+      },
+      {
+        tier: "T3",
+        operations: [
+          "selectDeletedSessionState",
+          "deleteDetachedSessionStateUnitInTransaction",
+          "deleteDetachedSessionStateUnitInTransaction.affected",
+        ],
+        evidence:
+          "session.deletedState.sweep runs this unit in the agent execution worker. The only other caller is finishDeletedSessionState's native branch, which requires maintenance custody.",
+      },
+    ],
+  ],
+  [
+    "src/config/sessions/session-deleted-state.ts",
+    [
+      {
+        tier: "T3",
+        operations: ["finishDeletedSessionState.run"],
+        evidence:
+          "The worker branch returns before this transaction. execution-scope.ts limits unsupported execution to maintenance or worker-native cleanup; incognito deletion returns through the memory path before cleanup.",
       },
     ],
   ],
@@ -1941,6 +2145,17 @@ const reviewedOperations = new Map([
     ],
   ],
   [
+    "src/gateway/session-group-membership.read.ts",
+    [
+      {
+        tier: "W",
+        operations: ["readSessionGroupMembership"],
+        evidence:
+          "Runtime callers are session-group-catalog.kernel.ts in the shared-state worker and openclaw-state-read-handlers.ts in the read worker; other callers are tests.",
+      },
+    ],
+  ],
+  [
     "src/gateway/session-group-catalog.kernel.ts",
     [
       {
@@ -2133,9 +2348,9 @@ const reviewedOperations = new Map([
     [
       {
         tier: "W",
-        operations: ["readActiveCronRunReceiptsInDatabase"],
+        operations: ["readActiveCronRunReceiptsInDatabase", "readCronRunWindowsInDatabase"],
         evidence:
-          "read-command.ts currentReceipt and run-recovery.read.ts route through openclaw-state-read.worker.ts; remaining direct callers are run-admission.worker.ts and runtime-maintenance.worker.ts",
+          "read-command.ts currentReceipt, cron.runWindows and run-recovery.read.ts route through openclaw-state-read.worker.ts; remaining direct callers are run-admission.worker.ts and runtime-maintenance.worker.ts",
       },
     ],
   ],
@@ -2152,9 +2367,11 @@ const reviewedOperations = new Map([
           "deleteCronJobRowInDatabase",
           "revokeCronJobStandingGrants",
           "readMaximumRetainedGrantDefinitionGeneration",
+          "rebindRunReceipts",
+          "rebindStandingGrants",
         ],
         evidence:
-          "Cron worker kernels or Doctor legacy-repair.ts:395 transactionHooks / store-repair.ts:178 / doctor-heartbeat-task-migration.ts:261,308. Retained grant generations are read by worker upsert or resolveCronJobGrantDefinitionGenerationFloor for commands/doctor/cron/store-repair.ts only.",
+          "rebindStandingGrants runs only inside upsertCronJobRow; rebindRunReceipts runs there, in run-recovery.worker.ts:31 and in run-receipt-delivery.ts, reached through delivery-queue.worker.ts. Cron worker kernels or Doctor legacy-repair.ts:395 transactionHooks / store-repair.ts:178 / doctor-heartbeat-task-migration.ts:261,308. Retained grant generations are read by worker upsert or resolveCronJobGrantDefinitionGenerationFloor for commands/doctor/cron/store-repair.ts only.",
       },
       {
         tier: "W",
@@ -3672,8 +3889,10 @@ const workerModules = new Set([
   "src/config/sessions/session-message-cut-in-place.kernel.ts",
   "src/config/sessions/session-transcript-active-path-repoint.ts",
   "src/config/sessions/session-transcript-replay.kernel.ts",
+  "src/config/sessions/session-transcript-maintenance-read.ts",
   "src/plugins/installed-plugin-snapshot-candidates.kernel.ts",
   "src/config/sessions/session-accessor.sqlite-compaction.ts",
+  "src/config/sessions/session-accessor.sqlite-parent-fork-read.ts",
   "src/agents/sandbox/persistent-exec-store.kernel.ts",
   "src/state/openclaw-agent-execution-maintenance.ts",
   "src/config/sessions/session-accessor.sqlite-entry-identity.ts",
@@ -3739,6 +3958,7 @@ const workerModules = new Set([
 
   "extensions/knowledge/src/identity-store.ts",
   "extensions/knowledge/src/recent-activity.ts",
+  "extensions/knowledge/src/recent-index.ts",
   "extensions/knowledge/src/registry-schema.ts",
   "extensions/knowledge/src/retrieval.ts",
   "extensions/knowledge/src/storage-base.ts",
@@ -4141,12 +4361,16 @@ function findCalls(source) {
   return calls;
 }
 
-export function loadInventorySources(root = defaultRoot, staged = false) {
+/** @param {{ captured?: ReadonlyMap<string, string> }} options */
+export function loadInventorySources(root = defaultRoot, ref = "", staged = false, options = {}) {
   const roots = ["src", "extensions", "packages", "scripts"];
+  const snapshot = ref !== "" || staged;
   const result = spawnSync(
-    staged ? "git" : "rg",
-    staged
-      ? ["ls-files", "-z", "--", ...roots]
+    snapshot ? "git" : "rg",
+    snapshot
+      ? ref
+        ? ["ls-tree", "-r", "--name-only", "-z", ref, "--", ...roots]
+        : ["ls-files", "-z", "--", ...roots]
       : [
           "--files",
           "--null",
@@ -4159,7 +4383,7 @@ export function loadInventorySources(root = defaultRoot, staged = false) {
         ],
     { cwd: root, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 },
   );
-  if (result.error || (result.status !== 0 && (staged || result.status !== 1))) {
+  if (result.error || (result.status !== 0 && result.status !== 1)) {
     throw result.error ?? new Error(result.stderr || "SQLite inventory source scan failed");
   }
   const sourceFiles = result.stdout
@@ -4171,34 +4395,52 @@ export function loadInventorySources(root = defaultRoot, staged = false) {
         !excluded.test(file) &&
         !testSuites.has(file),
     );
-  return staged
-    ? loadCheckSources(root, sourceFiles)
+  return snapshot
+    ? loadRatchetSources(root, sourceFiles, ref, options.captured)
     : new Map(sourceFiles.map((file) => [file, fs.readFileSync(path.join(root, file), "utf8")]));
 }
 
-export function inventory(root = defaultRoot, texts = loadInventorySources(root)) {
+/** @param {{ observer?: import("./lib/native-typescript.mts").NativeTypeScriptObserver }} [options] */
+export function inventory(
+  root = defaultRoot,
+  ref = "",
+  staged = false,
+  texts = loadInventorySources(root, ref, staged),
+  options = {},
+) {
+  const { observer } = options;
+  using parser = createNativeTypeScriptParser({
+    cwd: root,
+    observer: observer && ((phase, facts) => observer(`syntax.${phase}`, facts)),
+  });
+  const pattern = new RegExp([...primitives.keys()].join("|"));
   const compatibility = inspectDatabaseWorkerBoundaries(
     root,
     texts,
     (file, operation) => classify(file, operation).tier !== "T1",
     classifyKnownEntry,
+    !ref,
+    observer && ((phase, facts) => observer(`semantic.${phase}`, facts)),
   );
-  if (compatibility.violations.length > 0) {
-    throw new Error("SQLite worker boundary check failed:\n" + compatibility.violations.join("\n"));
+  if (!ref && compatibility.violations.length > 0) {
+    throw new Error(
+      "Deprecated synchronous SQLite compatibility guard failed:\n" +
+        compatibility.violations.join("\n"),
+    );
   }
-  const pattern = new RegExp([...primitives.keys()].join("|"));
   const files = [...texts.keys()].filter((file) => pattern.test(texts.get(file)));
-  using parser = createNativeTypeScriptParser({ cwd: root });
+  reportNativeTypeScriptPhase(observer, "syntax.inputs", { files: files.length });
   const sources = parser.parseSourceFiles(
     files.map((fileName) => ({ fileName, text: texts.get(fileName) })),
   );
   const invalidSource = parser.getSyntacticDiagnostics()[0];
+  parser.checkpoint?.("diagnostics");
   if (invalidSource) {
     throw new Error(
       `Cannot inventory invalid syntax in ${path.relative(root, invalidSource.fileName ?? root)}`,
     );
   }
-  return files
+  const rows = files
     .flatMap((file, index) => {
       const calls = findCalls(sources[index]);
       /** @type {Map<string, {
@@ -4258,6 +4500,8 @@ export function inventory(root = defaultRoot, texts = loadInventorySources(root)
         a.owner.localeCompare(b.owner, "en") ||
         a.file.localeCompare(b.file, "en"),
     );
+  parser.checkpoint?.("walk-classify");
+  return rows;
 }
 
 function totals(rows) {
@@ -4383,11 +4627,40 @@ function render(rows) {
 
 if (isDirectRunUrl(process.argv[1], import.meta.url)) {
   const args = process.argv.slice(2);
-  if (args.length !== 1 || !["--write", "--check", "--json"].includes(args[0])) {
-    console.error("Usage: node scripts/database-worker-inventory.mjs --write|--check|--json");
+  const snapshot = args.length === 2 && args[0] === "--json" && args[1] === "--snapshot";
+  if (!snapshot && (args.length !== 1 || !["--write", "--check", "--json"].includes(args[0]))) {
+    console.error(
+      "Usage: node scripts/database-worker-inventory.mjs --write|--check|--json [--snapshot]",
+    );
     process.exitCode = 2;
   } else {
-    const rows = inventory();
+    /** @type {{ root: string; ref: string; staged: boolean; sources: [string, string][]; trace: boolean } | undefined} */
+    const request = snapshot ? JSON.parse(fs.readFileSync(0, "utf8")) : undefined;
+    const rows = request
+      ? inventory(request.root, request.ref, request.staged, new Map(request.sources), {
+          observer: request.trace
+            ? (phase, facts) => {
+                // These samples describe the scanner, not its native compiler subprocess.
+                const memory = process.memoryUsage();
+                console.error(
+                  "[inventory-phase] " +
+                    JSON.stringify({
+                      phase,
+                      facts: {
+                        ...facts,
+                        scannerPid: process.pid,
+                        scannerRssBytes: memory.rss,
+                        scannerHeapUsedBytes: memory.heapUsed,
+                        scannerHeapTotalBytes: memory.heapTotal,
+                        scannerExternalBytes: memory.external,
+                        scannerHeapLimitBytes: getHeapStatistics().heap_size_limit,
+                      },
+                    }),
+                );
+              }
+            : undefined,
+        })
+      : inventory();
     if (args[0] === "--json") {
       console.log(
         JSON.stringify(

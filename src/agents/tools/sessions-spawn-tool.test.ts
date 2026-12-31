@@ -236,6 +236,29 @@ describe("sessions_spawn tool", () => {
     expect(hoisted.spawnSubagentDirectMock).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["suggests", true],
+    ["omits", false],
+  ] as const)(
+    "%s collectors when the active-child cap rejects a spawn (agents_wait callable=%s)",
+    async (_label, readerCallable) => {
+      const error =
+        "sessions_spawn has reached max active children for this session (8/8; agents.defaults.subagents.maxChildrenPerAgent).";
+      hoisted.spawnSubagentDirectMock.mockResolvedValueOnce({ status: "forbidden", error });
+      const tool = makeTool({ config: { tools: { swarm: true } } });
+      finalizeAgentToolAvailability(readerCallable ? [tool, createAgentsWaitTool({})] : [tool]);
+
+      const result = await tool.execute("capped", { task: "one more" });
+
+      expect(result.details).toMatchObject({
+        status: "forbidden",
+        error: readerCallable
+          ? expect.stringMatching(/^sessions_spawn has reached .* collect=true .* agents_wait/u)
+          : error,
+      });
+    },
+  );
+
   it("requires collector children to delegate only through collect mode", async () => {
     const tool = makeTool({
       agentSessionKey: "agent:worker:subagent:collector",

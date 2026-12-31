@@ -1,3 +1,4 @@
+import { isBangCommandInput } from "../../../../src/shared/bash-command-input.ts";
 import type { SessionsListResult } from "../../api/types.ts";
 import { readOfflineStorageScope } from "../../app/boot-record.ts";
 import type { RetainedChatSubmission } from "../../app/chat-submissions.ts";
@@ -31,6 +32,7 @@ import {
   removeDeliveredQueuedChatSendForRun,
   updateQueuedMessage,
 } from "./chat-queue.ts";
+import { retainReconnectReply } from "./chat-reconnect-reply.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import type { ChatQueueAdmissionResult } from "./composer-queue-persistence.ts";
 import {
@@ -88,10 +90,10 @@ export function acceptsChatAmbientContext(
   message: string,
   intent?: ChatQueueItem["intent"],
 ): boolean {
-  return !intent && !message.startsWith("/") && !message.startsWith("!");
+  return !intent && !message.startsWith("/") && !isBangCommandInput(message);
 }
 
-export function requiresChatInputConsumption(item: ChatQueueItem): boolean {
+function requiresChatInputConsumption(item: ChatQueueItem): boolean {
   return !item.intent && !item.localCommandName && !item.text.trimStart().startsWith("/");
 }
 
@@ -232,12 +234,12 @@ export function retireDeliveredQueuedUserTurn(
   if (stored === "storage-failed") {
     return stored;
   }
-  const sessionKey =
+  const routingSessionKey =
     options?.routingSessionKey ??
     stored?.routingSessionKey ??
-    submissions.readDelivered(deliveryKey, owner)?.sessionKey ??
-    stored?.sessionKey ??
-    scope.sessionKey;
+    submissions.readDelivered(deliveryKey, owner)?.sessionKey;
+  const sessionKey = routingSessionKey ?? stored?.sessionKey ?? scope.sessionKey;
+  retainReconnectReply(host, runId, scope, routingSessionKey, stored?.sessionId);
   if (options?.inputConsumed && runId) {
     const remembered = submissions.readDelivered(deliveryKey, owner);
     clearConsumedSendStatus(remembered);
@@ -285,7 +287,6 @@ export function retireDeliveredQueuedUserTurn(
     const submission = submissions.retain({
       kind: "delivered",
       deliveryKey,
-      requestOrder: remembered?.kind === "delivered" ? remembered.requestOrder : undefined,
       owner,
       sessionKey,
       agentId: stored.agentId,

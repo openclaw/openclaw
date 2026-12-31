@@ -43,6 +43,34 @@ new directory taxonomy.
 | Commits         | `git add <files...>` then `git commit -m "<message>"`                          | Stage only the intended files for each commit.                                                                      |
 | Remote proof    | `node scripts/crabbox-wrapper.mjs ...`                                         | Use when the current host lacks the required isolation, OS, device, or capacity; sync each run and reuse the lease. |
 
+## Seal an install smoke candidate
+
+From a trusted harness checkout, `node scripts/install-smoke-candidate-payload.mts seal`
+requires Go 1.20 or newer on `PATH` to build its standard-library archive reader offline.
+To seal on a host with only Node, supply a reader built for that host's OS and
+architecture from the same trusted harness revision. On a matching build host, run:
+
+```sh
+CGO_ENABLED=0 GO111MODULE=off GOTOOLCHAIN=local GOPROXY=off \
+  go build -trimpath -o install-smoke-archive-reader scripts/docker/install-sh-smoke/archive-reader.go
+```
+
+Transfer that executable through your trusted tooling channel. Set `ARCHIVE_READER`
+to its absolute path. Supply the source archive, the directory containing
+`candidate.tgz`, an empty output directory, and the producer's identity:
+
+```sh
+node scripts/install-smoke-candidate-payload.mts seal \
+  --archive-reader "$ARCHIVE_READER" --archive "$SOURCE_ARCHIVE" \
+  --package-dir "$PACKAGE_DIR" --output-dir "$OUTPUT_DIR" \
+  --repository "$TARGET_REPOSITORY" --target-sha "$TARGET_SHA" \
+  --harness-repository "$HARNESS_REPOSITORY" --harness-sha "$HARNESS_SHA" \
+  --run-id "$RUN_ID" --run-attempt "$RUN_ATTEMPT"
+```
+
+The workflow's `candidate-packager` image already contains the matching reader at
+`/usr/local/bin/install-smoke-archive-reader`. The `verify` command needs only Node.
+
 ## Compare packaged SDK runtime exports
 
 Run `node scripts/report-plugin-sdk-runtime-exports.mts stable.tgz candidate.tgz`
@@ -805,9 +833,15 @@ same 50-update warmup, then capture four rounds without updates (idle or repeate
 mount/retirement). Compare these with the update workload to distinguish
 Inspector/allocator footprint from surviving application data.
 Each checkpoint drains intentional retirement timers, clears synthetic request
-history, requests two GCs and saves a heap snapshot. Each observation gets its
-own browser process. Reports include process-tree RSS, WebKit resource categories,
-heap class counts, detached DOM and active resource counters.
+history, samples process-tree RSS, requests two GCs, then samples RSS again.
+Each observation gets its own browser process. Chromium and WebKit also save
+heap snapshots. Firefox supports the memory workloads through bounded Playwright
+GC requests; heap sizes, snapshots and detached-node counts remain unavailable.
+The `memory-route-new-session` scene checks retired hosts against unowned and
+deliberately retained WeakRef controls. `cache-natural-scalar` requires Chromium
+and is recorded as unsupported on other engines.
+Use `--engines firefox --steps memory-route-new-session,memory-long-session`
+to collect Firefox liveness and RSS without heap snapshots.
 
 `--steps memory-working-day` runs ten rounds of session switches, streaming,
 route/settings visits, pickers, dialogs and reconnects in one document. Use
@@ -817,7 +851,8 @@ once, and records a parked checkpoint. The fixture remains 200 sessions at every
 length. The manifest and scenario evidence record the selected workload; compare
 only runs with the same round count.
 
-Memory captures are excluded from the latency table. Compare warm and later
+Memory captures are excluded from the latency table. GC requests do not guarantee
+that every unreachable object is collected. Compare warm and later
 checkpoints within each engine before attributing growth: Inspector/JIT warmup,
 retained Chat panes and bounded caches are not leaks. WebKit snapshot self sizes
 omit some backing stores, and its DOM counts cover JavaScript wrappers;
@@ -1293,17 +1328,41 @@ use. Only the selected guard rules affect the exit status.
 
 ## Script Families
 
-`pnpm check:database-workers` validates worker boundaries, deprecated SDK
-compatibility, and personal credential writers against current sources. Use
-`pnpm db:worker-inventory:check` to verify the generated inventory.
+`pnpm check:source-comments --base origin/main` checks changed first-party JS and TS
+under `src`, `extensions`, `packages`, `ui/src`, `scripts` and `test`. Use `--staged`
+to check the index against `HEAD`. Agents run this before handoff; `pnpm lint`,
+`pnpm check:changed` and CI compare parsed comments with the base per file, so moving
+existing code does not force unrelated cleanup. New `@ts-ignore` and `@ts-nocheck`
+suppressions fail; fix the type error or use `@ts-expect-error` for a negative type
+test. Lint disables must name explicit rule(s); blanket or ruleless disables fail.
+`// SAFETY:` is accepted only when bound directly to a production non-const,
+non-unknown `as`/`<T>` assertion (the same consumer `check:assertion-safety` uses);
+detached, stacked, test-file, `as const` and `as unknown` `SAFETY:` comments fail.
+Replace narration, PR-history notes and regex restatements with clear code or a
+focused test. Keep legal notices, type tags and consumer-verified tool directives.
+Use `@module-tag` on Vitest test files.
+Put `// mock-isolation: reason` immediately above the first-party mock factory
+that needs isolation. A blank line breaks the association. The guard keeps
+JSDoc summaries attached to exported functions, classes, interfaces and type aliases
+and their public signature members. It still checks implementation comments,
+detached blocks, private members and untyped tag descriptions. If a required
+annotation is flagged, verify its consumer and add a narrow regression case rather
+than deleting it. The check never rewrites files.
 
-`pnpm check:sql-portability` runs `check-sql-portability.mts`.
+The database-worker ratchet always analyzes current sources, including personal
+credential writers. Its historical inventory reuses the build-artifact cache
+under `.artifacts`: the key includes the base Git tree, analyzer/config source,
+native compiler/API bytes, Node version, platform and checkout path. One base
+generation is retained per cache root; changed inputs or damaged outputs rebuild
+it. The complete semantic program is preserved on cache misses.
+
+`pnpm check:database-dialect-ratchet` also runs `check-sql-portability.mts`.
 It rejects multi-argument `fn("max" | "min", [...])` (including `fn.agg`),
 equivalent raw SQL, and negative literal LIMITs in production `src`, `extensions`,
 and `packages` code and SQL source files. Use the existing database-engine expression helpers. This
 is a syntax check: it does not infer the values of variable argument lists or
 prove general control-flow reachability.
-Both checks accept `--staged` to read the index.
+The existing `--staged` mode checks the index, including this portability guard.
 
 A physically SQLite-only owner or an explicitly `!postgres`-guarded expression
 can put `/* pg-sqlite-only: <specific owner or guard reason> */` immediately before

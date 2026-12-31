@@ -29,8 +29,6 @@ import {
   insertVapidKeyPairIfAbsent,
   isValidWebPushEndpoint,
   isValidWebPushKey,
-  listWebPushSubscriptions,
-  withWebPushSubscriptions,
   readPersistedVapidKeyPair,
   upsertWebPushSubscription,
   setWebPushSubscriptionPreferences,
@@ -38,6 +36,7 @@ import {
   type VapidKeyPair,
   type WebPushSubscription,
   type WebPushMutationGuard,
+  withBoundWebPushSubscriptions,
 } from "./push-web-store.js";
 
 export type WebPushSendResult = {
@@ -104,11 +103,6 @@ const lookupWebPushEndpoint: LookupFunction = (hostname, options, callback) => {
   );
 };
 
-// Push services and NAT gateways can drop an idle keep-alive connection without the client seeing
-// it; the next POST on that pooled socket then fails with ECONNRESET. Replaying the POST is unsafe
-// (the service may already have accepted it), so pooled sockets are closed before they can go
-// stale: the agent timeout destroys a free socket that sat idle this long, and in-flight requests
-// keep their own timeout handling.
 const WEB_PUSH_IDLE_SOCKET_TIMEOUT_MS = 15_000;
 
 const webPushEndpointAgent = new https.Agent({
@@ -198,6 +192,29 @@ export async function registerWebPushSubscription(
     nowMs: Date.now(),
     stateDir: baseDir,
   });
+}
+
+/** Deletes the subscriptions that these OpenClaw ID devices registered. */
+export async function deleteWebPushSubscriptionsOfPeers(
+  peerKeys: readonly string[],
+  stateDir?: string,
+): Promise<void> {
+  const ended = await withBoundWebPushSubscriptions(stateDir, (subscriptions) => ({
+    start: async () =>
+      subscriptions.filter(
+        ({ openclawIdPrincipal }) =>
+          openclawIdPrincipal && peerKeys.includes(openclawIdPrincipal.peerKey),
+      ),
+  }));
+  await Promise.all(
+    (ended ?? []).map((subscription) =>
+      deleteWebPushSubscriptionIfCurrent({
+        endpointHash: hashWebPushEndpoint(subscription.endpoint),
+        subscription,
+        stateDir,
+      }),
+    ),
+  );
 }
 
 export async function clearBoundWebPushSubscription(params: {
@@ -345,26 +362,4 @@ export async function prepareWebPushNotificationSender(
 
     return mapped;
   };
-}
-
-export async function broadcastWebPush(
-  payload: WebPushPayload,
-  baseDir?: string,
-): Promise<WebPushSendResult[]> {
-  assertLegacyWebPushMigrationComplete(baseDir);
-  const subscriptions = await listWebPushSubscriptions(baseDir);
-  if (subscriptions.length === 0) {
-    return [];
-  }
-  const subscriptionIds = new Set(subscriptions.map((entry) => entry.subscriptionId));
-  const send = await prepareWebPushNotificationSender(baseDir);
-  return (
-    (await withWebPushSubscriptions(baseDir, (current) => ({
-      start: () =>
-        send({
-          subscriptions: current.filter((entry) => subscriptionIds.has(entry.subscriptionId)),
-          payload,
-        }),
-    }))) ?? []
-  );
 }

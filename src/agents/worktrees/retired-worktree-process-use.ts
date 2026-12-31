@@ -6,7 +6,7 @@ import { decodeMountInfoPath } from "@openclaw/normalization-core/mountinfo-path
 import { hasErrnoCode, ignoreMissingPath, isMissingPathError } from "../../infra/errno.js";
 import { RetiredCheckoutInUseError } from "./removal-errors.js";
 
-const BTRFS_SUPER_MAGIC = 0x9123683e;
+export const BTRFS_SUPER_MAGIC = 0x9123683e;
 const O_PATH = 0o10000000;
 
 type Mount = {

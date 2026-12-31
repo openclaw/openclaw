@@ -98,28 +98,44 @@ describe("McpServerEditor", () => {
   });
 
   it("changes only the edited argument line and keeps the others as saved", () => {
-    const saved = ["--stdio", "  --padded  ", "", "multi\nline", "--last "];
+    const saved = ["--stdio", "  --padded  ", "", "middle", "--last "];
     const { container, onFormPatch } = mountEditor(
       { local: { command: "npx", args: saved } },
       summary("local", "stdio"),
     );
     const args = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Arguments"]')!;
-    expect(args.value).toBe("--stdio\n  --padded  \n\nmulti\nline\n--last ");
-    change(args, "--stdio\n  --padded  \n\nmulti\nline\n --changed ");
+    expect(args.value).toBe("--stdio\n  --padded  \n\nmiddle\n--last ");
+    change(args, "--stdio\n  --padded  \n\nmiddle\n --changed ");
     expect(onFormPatch).toHaveBeenLastCalledWith(
       ["mcp", "servers", "local", "args"],
-      ["--stdio", "  --padded  ", "", "multi\nline", "--changed"],
+      ["--stdio", "  --padded  ", "", "middle", "--changed"],
     );
-    change(args, "--first\n--stdio\n  --padded  \n\nmulti\nline\n--last ");
+    change(args, "--first\n--stdio\n  --padded  \n\nmiddle\n--last ");
     expect(onFormPatch).toHaveBeenLastCalledWith(
       ["mcp", "servers", "local", "args"],
-      ["--first", "--stdio", "  --padded  ", "", "multi\nline", "--last "],
+      ["--first", "--stdio", "  --padded  ", "", "middle", "--last "],
     );
-    change(args, "--stdio\n  --padded  \n\nmulti\nline2\n--last ");
+    change(args, "--stdio\n  --padded  \n\n--last ");
     expect(onFormPatch).toHaveBeenLastCalledWith(
       ["mcp", "servers", "local", "args"],
-      ["--stdio", "  --padded  ", "", "multi", "line2", "--last "],
+      ["--stdio", "  --padded  ", "", "--last "],
     );
+  });
+
+  it.each(["x\ny", "x\r\ny", "x\ry"])("keeps multiline arguments in Raw settings (%j)", (first) => {
+    const { container, onFormPatch, onFormRemove } = mountEditor(
+      { local: { command: "npx", args: [first, "x", "y"] } },
+      summary("local", "stdio"),
+    );
+    const args = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Arguments"]')!;
+    expect(args.readOnly).toBe(true);
+    expect(args.value).toBe([first, "x", "y"].map((arg) => JSON.stringify(arg)).join("\n"));
+    expect(container.textContent).toContain("Raw tab of Advanced settings");
+    for (const edit of ["x\nchanged\nx\ny", "x\ny", "x\ny\nx\ny\nz", ""]) {
+      change(args, edit);
+    }
+    expect(onFormPatch).not.toHaveBeenCalled();
+    expect(onFormRemove).not.toHaveBeenCalled();
   });
 
   it("explains why a blank command was restored and accepts a replacement", () => {

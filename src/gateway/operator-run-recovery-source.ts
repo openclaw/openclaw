@@ -13,6 +13,7 @@ import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadPairedDevicePairingStoreRecordReadOnly } from "../infra/device-pairing-store-readonly.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
+import type { InputProvenance } from "../sessions/input-provenance.js";
 import { intersectOperatorScopes } from "../shared/operator-scope-compat.js";
 import type { prepareUserProfileIdentity } from "../state/user-profile-list.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
@@ -28,11 +29,24 @@ import {
 import { isGatewayUiAdmin } from "./operator-scopes.js";
 import type { GatewayClient } from "./server-methods/shared-types.js";
 
+export function isRecoverableChatInput(
+  provenance: InputProvenance | undefined,
+  entry: SessionEntry | undefined,
+): boolean {
+  return (
+    !provenance ||
+    provenance.kind === "external_user" ||
+    (provenance.kind === "inter_session" && entry?.createdIndependently === true)
+  );
+}
+
 export function captureChatRunRecoveryStart(params: {
   runId: string;
   sessionKey: string;
   entry: SessionEntry | undefined;
   authority: AdmittedRunOperatorAuthority | undefined;
+  permissionCeiling?: QueuedOperatorRecoverySource["permissionCeiling"];
+  inputProvenance?: InputProvenance;
   originatingChannel: string | undefined;
   memoryImport?: unknown;
 }) {
@@ -45,21 +59,43 @@ export function captureChatRunRecoveryStart(params: {
   const sessionKind = parseAgentSessionKey(params.sessionKey)?.rest.split(":", 1)[0];
   if (
     !memoryImport &&
-    ((sessionKind !== "task" && sessionKind !== "dashboard") ||
+    ((sessionKind !== "task" && !sessionKind?.startsWith("task-") && sessionKind !== "dashboard") ||
       restartResumeSkipReason(params.sessionKey, params.entry, false))
   ) {
     return undefined;
   }
-  const admittedSource = captureQueuedOperatorRecoverySource(params.authority);
-  return admittedSource?.kind === "gateway"
+  const admittedSource = captureOrdinaryOperatorRecoverySource(params.authority);
+  const recoverable =
+    admittedSource?.kind === "gateway" ||
+    (params.inputProvenance?.kind === "inter_session" && admittedSource?.kind !== "unavailable");
+  return admittedSource && recoverable
     ? {
         resumeAfterRestart: createRestartResumeMarker({
           sourceRunId: params.runId,
-          admittedSource,
+          admittedSource: params.permissionCeiling
+            ? { ...admittedSource, permissionCeiling: params.permissionCeiling }
+            : admittedSource,
           ...(memoryImport && { memoryImport }),
         }),
       }
     : undefined;
+}
+
+/** Saved v2 automation authority is usable only at scheduled admission; a saved copy loses its origin. */
+export function isScheduledOnlyOperatorAuthority(
+  authority: AdmittedRunOperatorAuthority | undefined,
+): boolean {
+  const grant = authority?.openclawIdPrincipal?.authority;
+  return authority?.originStartGrant === "operator.cron" && grant !== undefined && "v" in grant;
+}
+
+/** Captures a source that will be saved and later restored outside scheduled admission. */
+export function captureOrdinaryOperatorRecoverySource(
+  authority: AdmittedRunOperatorAuthority | undefined,
+): QueuedOperatorRecoverySource | undefined {
+  return isScheduledOnlyOperatorAuthority(authority)
+    ? { kind: "unavailable", reason: "no-source" }
+    : captureQueuedOperatorRecoverySource(authority);
 }
 
 export function captureQueuedOperatorRecoverySource(

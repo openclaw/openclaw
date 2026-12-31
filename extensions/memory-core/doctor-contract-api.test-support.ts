@@ -59,7 +59,7 @@ export async function resetDoctorPluginState() {
   resetPluginStateStoreForTests();
 }
 
-export function useDoctorWorkspace(prefix: string, resetDreaming?: () => void) {
+export function useDoctorWorkspace(prefix: string, resetMemoryState?: () => void) {
   const fixture = { rootDir: "", workspaceDir: "", stateDir: "", env: process.env };
   const context = () => createDoctorContext(fixture.env);
   const params = (
@@ -83,7 +83,7 @@ export function useDoctorWorkspace(prefix: string, resetDreaming?: () => void) {
   });
   afterEach(async () => {
     await resetDoctorPluginState();
-    resetDreaming?.();
+    resetMemoryState?.();
     await fs.rm(fixture.rootDir, { recursive: true, force: true });
   });
   return { fixture, context, params };

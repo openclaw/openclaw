@@ -75,6 +75,7 @@ const mockRegistryUnitTests = getUiIsolatedTestFiles().map((testFile) =>
   testFile.slice("ui/".length),
 );
 const mockRegistryBrowserTests = [
+  "src/lib/chat/composer-draft-scan.browser.test.ts",
   "src/lib/chat/outbox-payload-store.browser.test.ts",
   "src/lib/toast-host.loading.browser.test.ts",
   "src/pages/chat/chat-pane-frame-updates.browser.test.tsx",
@@ -91,6 +92,9 @@ function resolveChromiumLaunchOptions(): { executablePath: string } | undefined 
 let chromiumLaunchOptions: ReturnType<typeof resolveChromiumLaunchOptions> | null = null;
 
 const webkitTestFiles = [
+  "src/lib/chat/composer-draft-scan.browser.test.ts",
+  "src/lib/run-animation-sync.browser.test.ts",
+  "src/styles/spinner-art.browser.test.ts",
   "src/pages/chat/components/chat-transcript-geometry-updates.browser.test.tsx",
   "src/components/markdown-math.browser.test.ts",
   "src/pages/apps/apps-page.browser.test.tsx",
@@ -181,6 +185,10 @@ export function createUiBrowserVitestConfig(
     ["src/lib/chat/outbox-payload-store.browser.test.ts"],
     env,
   );
+  const draftScanInclude = includeUiTests(
+    ["src/lib/chat/composer-draft-scan.browser.test.ts"],
+    env,
+  );
   const runtimeFiles = loadPatternListFromEnv("OPENCLAW_VITEST_POST_SHARD_INCLUDE_FILE", env);
   const excludesBrowserFiles =
     runtimeFiles !== null &&
@@ -215,6 +223,7 @@ export function createUiBrowserVitestConfig(
       createRedactingReporterPlugin(),
     ],
     optimizeDeps: {
+      exclude: ["@modelcontextprotocol/client"],
       include: [
         "@codemirror/commands",
         "@codemirror/language",
@@ -295,6 +304,16 @@ export function createUiBrowserVitestConfig(
                   browser,
                   name: "webkit-outbox-quota",
                   include: outboxQuotaInclude,
+                  isolate: true,
+                },
+              ]
+            : []),
+          ...(browser === "webkit" && draftScanInclude.length
+            ? [
+                {
+                  browser,
+                  name: "webkit-draft-scan",
+                  include: draftScanInclude,
                   isolate: true,
                 },
               ]

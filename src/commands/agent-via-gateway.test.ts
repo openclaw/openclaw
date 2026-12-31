@@ -222,10 +222,6 @@ type GatewayAbortCall = {
   opts?: { timeoutMs?: number | null };
 };
 
-async function waitForAgentCommandCall(expectedCalls = 1) {
-  await vi.waitFor(() => expect(agentCommand).toHaveBeenCalledTimes(expectedCalls));
-}
-
 async function waitForGatewayCall(expectedCalls = 1) {
   await vi.waitFor(() => expect(callGateway).toHaveBeenCalledTimes(expectedCalls));
 }
@@ -376,6 +372,26 @@ it.each([
     expectUncalled(startOneShotDiagnosticsExporters, loadRuntimeConfig);
   },
 );
+
+it("passes TRACEPARENT through an agent model override without changing backend authority", async () => {
+  const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+  vi.stubEnv("TRACEPARENT", traceparent);
+  mockConfig(testStore.store, { agents: { ownership: "explicit", entries: { solo: {} } } });
+  callGateway.mockResolvedValue(gatewaySuccessReply("done"));
+  await agentCliCommand({ message: "hi", to: "+1555", model: "test/example" }, runtime);
+  const request = gatewayRequest();
+  expect(request).toMatchObject({
+    ...backendAuthority,
+    method: "agent",
+    params: { model: "test/example" },
+  });
+  const traceRequest = request.traceRequest;
+  if (typeof traceRequest !== "function") {
+    throw new Error("Expected the CLI trace callback on the agent RPC");
+  }
+  expect(traceRequest("connect")).toBeUndefined();
+  expect(traceRequest("agent")).toMatchObject({ traceparent });
+});
 
 it("keeps ordinary gateway URL override runs least-privilege", async () => {
   vi.stubEnv("OPENCLAW_GATEWAY_URL", "wss://gateway-override.example");
@@ -771,6 +787,7 @@ it.each([
   "releases local state after $signal ($outcome)",
   async ({ signal, exitCode, outcome }) => {
     const signals = captureAgentCliSignals();
+    const started = createDeferredCore();
     agentCommand.mockImplementationOnce(async (opts: { abortSignal?: AbortSignal }) => {
       expect(opts.abortSignal).toBeInstanceOf(AbortSignal);
       return await new Promise((resolve, reject) => {
@@ -792,11 +809,13 @@ it.each([
           },
           { once: true },
         );
+        started.resolve();
       });
     });
 
     const run = runTo({ local: true });
-    await waitForAgentCommandCall();
+    await Promise.race([run, started.promise]);
+    expect(agentCommand).toHaveBeenCalledTimes(1);
     signals.emit(signal);
 
     await expect(run).resolves.toBeUndefined();
@@ -948,6 +967,33 @@ it.each([
     }
   },
 );
+
+it.each([
+  {
+    status: "error",
+    summary: "failed",
+    error: "No answer was returned. Ask again if you still need one.",
+  },
+  {
+    status: "timeout",
+    summary: "aborted",
+    error: "Reply ran out of time, with exec pending for 2 minutes",
+  },
+])("prints the Gateway $status detail instead of the summary in text mode", async (outcome) => {
+  callGateway.mockImplementation(() =>
+    settleGatewayAgentRequest({
+      response: {
+        ok: true,
+        payload: { runId: "idem-1", ...outcome, result: { payloads: [] } },
+      },
+    }),
+  );
+
+  await runTo();
+
+  expect(runtime.log).toHaveBeenCalledExactlyOnceWith(outcome.error);
+  expect(process.exitCode).toBe(1);
+});
 
 it("surfaces duplicate in-flight gateway runs without pretending a reply arrived", async () => {
   callGateway.mockResolvedValue({
@@ -1271,12 +1317,13 @@ it("scopes legacy explicit session keys before local embedded runs", async () =>
   expect(loadRuntimeConfig).toHaveBeenCalledWith();
 });
 
-it("rejects an unrepresentable --agent instead of dispatching to main", async () => {
+it("rejects an unrepresentable or partially rewritten --agent instead of dispatching", async () => {
   mockConfig(testStore.store, {
     agents: { ownership: "explicit", entries: { main: {}, support: { name: "客服" } } },
   });
   mockGatewaySuccessReply();
   await expect(runText({ agent: "客服" })).rejects.toThrow(/--agent/);
+  await expect(runText({ agent: "support 客服" })).rejects.toThrow(/--agent/);
   expectUncalled(callGateway, agentCommand);
   await runText({ agent: "SUPPORT" });
   expect(gatewayParams().agentId).toBe("support");
@@ -1294,6 +1341,7 @@ it.each([
     'Agent id "ops" does not match session key agent "main".',
   ],
   ["partial timeout", { to: "+1555", timeout: "10s" }, "Invalid --timeout"],
+  ["negative local timeout", { agent: "main", local: true, timeout: "-5" }, "Invalid --timeout"],
   [
     "inline and file messages together",
     { messageFile: "task.md", sessionKey: "agent:main:incident-42" },

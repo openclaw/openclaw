@@ -270,7 +270,6 @@ it("removes only stale generated gateway model-run sessions", () => {
     ]),
   ]);
   expect(pruneStaleModelRunEntries(store, DAY_MS)).toBe(1);
-  expect(store[staleModelRun]).toBeUndefined();
   expect(new Set(Object.keys(store))).toEqual(new Set(retained));
 });
 

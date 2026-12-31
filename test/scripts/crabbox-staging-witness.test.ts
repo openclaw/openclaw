@@ -1,15 +1,21 @@
 import { execFileSync, type SpawnSyncOptions } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
+  readFileSync,
+  readdirSync,
   realpathSync,
+  renameSync,
   rmdirSync,
   truncateSync,
   unlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { deflateSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { verifySourceWitness, type FrozenSource } from "../../scripts/crabbox-staging-witness.mts";
 import type { RunManagedCommandOptions } from "../../scripts/lib/managed-child-process.mts";
@@ -135,7 +141,7 @@ function fixture(bytes = 0) {
         expect(fsck.budgets[0]).toBeGreaterThan(200_000);
       }
       vi.spyOn(Date, "now").mockReturnValue(Date.now() + 121_000);
-      expect(() => result.revalidate()).not.toThrow();
+      await expect(result.revalidate()).resolves.toBeUndefined();
     },
   };
 }
@@ -201,7 +207,7 @@ describe.skipIf(process.platform === "win32")("Crabbox staging witness object pr
       if (available) {
         expect(result).toMatchObject({ ok: true });
         if (result.ok) {
-          expect(() => result.revalidate()).not.toThrow();
+          await expect(result.revalidate()).resolves.toBeUndefined();
         }
       } else {
         expect(result).toMatchObject({ ok: false });
@@ -218,7 +224,7 @@ describe.skipIf(process.platform === "win32")("Crabbox staging witness object pr
     expect(absent.ok).toBe(true);
     writeFileSync(pack, "unchanged");
     if (absent.ok) {
-      expect(() => absent.revalidate()).toThrow("source witness changed");
+      await expect(absent.revalidate()).rejects.toThrow("source witness changed");
     }
     await verifySourceWitness(f.params);
     expect(fsck.budgets).toHaveLength(2);
@@ -230,7 +236,7 @@ describe.skipIf(process.platform === "win32")("Crabbox staging witness object pr
     { directory: "objects", unjoined: false },
     { directory: ".", unjoined: false },
   ])(
-    "stops obsolete fsck and preserves staged files when $directory changes (unjoined=$unjoined)",
+    "stops obsolete fsck and preserves staged files when $directory is replaced (unjoined=$unjoined)",
     async ({ directory, unjoined }) => {
       const f = fixture();
       const draft = join(f.params.payloadRoot, "draft.txt");
@@ -245,7 +251,9 @@ describe.skipIf(process.platform === "win32")("Crabbox staging witness object pr
         fsck.duringCheck = async ({ signal }) => {
           vi.advanceTimersByTime(2_000);
           expect(signal?.aborted).toBe(false);
-          mkdirSync(join(f.params.witness.gitDir, directory, "incoming"));
+          const replaced = join(f.params.witness.gitDir, directory);
+          renameSync(replaced, join(f.params.payloadRoot, "replaced-storage"));
+          mkdirSync(replaced);
           vi.advanceTimersByTime(2_000);
           expect(signal?.aborted).toBe(true);
           throw failure;
@@ -265,6 +273,51 @@ describe.skipIf(process.platform === "win32")("Crabbox staging witness object pr
     },
   );
 
+  it("accepts Git pack timestamp refreshes but rejects changed object content", async () => {
+    const f = fixture();
+    f.git("-c", "pack.compression=0", "repack", "-ad", "--window=0");
+    const directory = join(f.params.witness.gitDir, "objects/pack");
+    const pack = join(
+      directory,
+      readdirSync(directory).find((name) => name.endsWith(".pack"))!,
+    );
+    const original = await vi.importActual<
+      typeof import("../../scripts/lib/managed-child-process.mts")
+    >("../../scripts/lib/managed-child-process.mts");
+    const refresh = () => {
+      const now = new Date(Date.now() + 60_000);
+      utimesSync(pack, now, now);
+    };
+    fsck.duringCheck = (options) => {
+      const pending = original.runManagedCommand(options);
+      refresh();
+      f.git("branch", "--track", "other-session", "main");
+      return pending;
+    };
+    const result = await verifySourceWitness(f.params);
+    expect(result).toMatchObject({ ok: true });
+    if (!result.ok) {
+      throw new Error("fixture source must be preserved");
+    }
+    refresh();
+    await expect(result.revalidate()).resolves.toBeUndefined();
+    f.git("config", "fsck.missingEmail", "ignore");
+    await expect(result.revalidate()).rejects.toThrow(
+      "configuration that prevents independent local verification",
+    );
+    f.git("config", "--unset", "fsck.missingEmail");
+    const bytes = readFileSync(pack);
+    const encoded = deflateSync(Buffer.from("witnessed source\n"), { level: 0 });
+    const replacement = deflateSync(Buffer.from("corrupted source\n"), { level: 0 });
+    const offset = bytes.indexOf(encoded);
+    expect(offset).toBeGreaterThanOrEqual(0);
+    expect(replacement.length).toBe(encoded.length);
+    replacement.copy(bytes, offset);
+    chmodSync(pack, 0o644);
+    writeFileSync(pack, bytes);
+    chmodSync(pack, 0o444);
+    await expect(result.revalidate()).rejects.toThrow("raw object identity mismatch");
+  });
   it.each([
     ["missing history", "missing, corrupt, or unconnected objects"],
     ["timeout", "exceeded its work budget"],

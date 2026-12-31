@@ -163,4 +163,20 @@ Object.defineProperty?.(Array.prototype, "push", { value: () => 1 });
       { ruleId: "builtin-patch", reference: "Array.prototype.push" },
     ]);
   });
+
+  it.each(["entry.js", "entry.mjs", "entry.cjs", "entry.jsx"])(
+    "reads %s as JavaScript and still reports its findings",
+    (filename) => {
+      const source = "var interface;\ninterface = 1;\nArray.prototype.push = () => 1;";
+      expect(analyzePluginRuntimeCompatibility(source, filename)).toMatchObject([
+        { ruleId: "builtin-patch", reference: "Array.prototype.push", line: 3 },
+      ]);
+      expect(() => analyzePluginRuntimeCompatibility("const = ;", filename)).toThrow();
+    },
+  );
+
+  it.each(["entry.ts", "entry.mts", "entry.cts", "entry.tsx"])("reads types in %s", (filename) => {
+    const source = "interface Item { id: string }\nconst item: Item = { id: '1' };";
+    expect(analyzePluginRuntimeCompatibility(source, filename)).toEqual([]);
+  });
 });

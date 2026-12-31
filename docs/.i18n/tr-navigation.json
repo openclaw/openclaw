@@ -724,7 +724,8 @@
                 {
                   "group": "Güncelleme",
                   "pages": [
-                    "tr/cli/update/status-and-history"
+                    "tr/cli/update/repair-and-recovery",
+                    "tr/cli/update/how-updates-run"
                   ]
                 }
               ]

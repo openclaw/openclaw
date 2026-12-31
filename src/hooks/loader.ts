@@ -21,6 +21,7 @@ import {
   unregisterInternalHook,
 } from "./internal-hooks.js";
 import { resolveFunctionModuleExport } from "./module-loader.js";
+import { shouldRejectHardlinkedHookFiles } from "./policy.js";
 import type { HookPolicyEntry, HookSource } from "./types.js";
 import type { HookSourceFact } from "./workspace.js";
 
@@ -106,6 +107,7 @@ export async function prepareInternalHooks(
       const opened = await openRootFile({
         absolutePath: entry.hook.handlerPath,
         rootPath: hookBaseDir,
+        rejectHardlinks: shouldRejectHardlinkedHookFiles(entry.hook.source),
         boundaryLabel: "hook directory",
       });
       if (!opened.ok) {

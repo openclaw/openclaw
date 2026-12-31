@@ -333,6 +333,7 @@ export function buildXaiVideoGenerationProvider(): VideoGenerationProvider {
       }
       const video = await downloadGeneratedVideoAsset({
         url: videoUrl,
+        overflowUrl: videoUrl,
         timeoutMs: createProviderOperationTimeoutResolver({
           deadline,
           defaultTimeoutMs: XAI_VIDEO_DEFAULT_TIMEOUT_MS,
@@ -340,6 +341,7 @@ export function buildXaiVideoGenerationProvider(): VideoGenerationProvider {
         defaultTimeoutMs: XAI_VIDEO_DEFAULT_TIMEOUT_MS,
         fetchFn: fetch,
         provider: "xai",
+        taskId: requestId,
         label: "xAI generated video download",
         requestFailedMessage: "xAI generated video download failed",
         maxBytes: resolveGeneratedMediaMaxBytes(req.cfg, "video"),

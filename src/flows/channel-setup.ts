@@ -876,7 +876,12 @@ export async function setupChannels(
   if (hasConfiguredCommandOwners(next)) {
     return next;
   }
-  const ownerChannels: Array<{ id: ChannelChoice; label: string; accountId: string }> = [];
+  const ownerChannels: Array<{
+    id: ChannelChoice;
+    label: string;
+    accountId: string;
+    plugin?: ChannelSetupPlugin;
+  }> = [];
   await withCommandPluginMetadata(
     { config: next, workspaceDir: resolveWorkspaceDir() },
     async () => {
@@ -890,9 +895,11 @@ export async function setupChannels(
           }
           const status = await refreshStatus(id);
           if (status?.configured) {
+            const plugin = getVisibleChannelPlugin(id);
             ownerChannels.push({
               id,
-              label: getVisibleChannelPlugin(id)?.meta.label ?? id,
+              label: plugin?.meta.label ?? id,
+              plugin,
               accountId: accountIdsByChannel.get(id) ?? DEFAULT_ACCOUNT_ID,
             });
           }

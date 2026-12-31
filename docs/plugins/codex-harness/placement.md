@@ -8,162 +8,71 @@ title: "Run Codex on another machine"
 sidebarTitle: "Remote placement"
 ---
 
-How Codex sessions place native execution off the Gateway while the app-server, model connection, and transcript stay Gateway-owned. Part of the [Codex harness](/plugins/codex-harness) guide.
+Run Codex's commands and file access on a paired device or cloud worker. The app-server, model connection, provider login, and transcript stay on the Gateway. Part of the [Codex harness](/plugins/codex-harness) guide.
 
 ## Run Codex on a paired device
 
-Codex sessions can place native command, filesystem, capability-discovery, and
-HTTP execution on an eligible paired device while the Codex app-server, model
-inference, provider authentication, and session transcript stay on the Gateway.
-This is session-wide `remote-exec` placement, not `node_exec` or
-`tools.exec.host: "node"`.
+This moves the whole session (`remote-exec` placement). It is different from `node_exec` and `tools.exec.host: "node"`, which run single commands.
 
-Install and enable the Codex plugin in both the Gateway's configuration and the
-paired node's own local configuration. If either machine uses `plugins.allow`,
-include `codex` in that machine's allowlist. On the Gateway, explicitly allow
-the high-risk node command:
+<Warning>
+Launch approval lets the exec-server start. It does not override Codex permissions or managed requirements. The workspace itself is not an OS sandbox. Pair only trusted devices and use a separate low-privilege node account.
+</Warning>
 
-```json5
-{
-  gateway: {
-    nodes: {
-      commands: {
-        allow: ["codex.exec-server.stdio.v1"],
-      },
-    },
-  },
-  plugins: {
-    entries: {
-      codex: {
-        enabled: true,
-      },
-    },
-  },
-}
-```
+1. Install and enable the Codex plugin on both the Gateway and the node. If either uses `plugins.allow`, add `codex` there.
+2. On the Gateway, allow the node command:
 
-The paired node must enable session hosting and advertise the `codex.exec-server`
-capability and `codex.exec-server.stdio.v1` command. If enabling the plugin
-changes an existing node's command surface, reconnect the node, inspect
-`openclaw nodes pending`, and approve the updated pairing with
-`openclaw nodes approve <requestId>`. The persistent command allowlist does not
-replace launch authorization. The critical prompt offers two approval scopes:
+   ```json5
+   {
+     gateway: { nodes: { commands: { allow: ["codex.exec-server.stdio.v1"] } } },
+     plugins: { entries: { codex: { enabled: true } } },
+   }
+   ```
 
-- **Allow once** authorizes one exec-server launch.
-- **Allow always** authorizes later launches only while that exact session
-  placement remains active on the same node, pairing generation, environment,
-  owner epoch, placement generation, command risk, and working directory.
+3. Enable session hosting on the node and reconnect it. It must offer the `codex.exec-server` capability. If its commands changed, find the request with `openclaw nodes pending` and approve it with `openclaw nodes approve <requestId>`.
+4. Choose the device in the Control UI **Place** picker, or move an existing managed-worktree session:
 
-The Gateway keeps the standing placement grant only in its current process and
-revalidates it immediately before every node transport dispatch. Restarting the
-Gateway therefore returns to the normal prompt without migrating or reloading
-approval state. Moving or reclaiming the session, replacing the environment,
-reconnecting under a new pairing, changing the workspace, or reaching the
-30-day maximum lifetime also invalidates reuse. If the Gateway cannot derive
-the exact placement authority, it offers only **Allow once**. Deny starts no
-process.
+   ```bash
+   openclaw gateway call sessions.dispatch \
+     --params '{"key":"agent:main:device-work","deviceId":"<paired-device-id>"}'
+   ```
 
-If the launch approval expires or is denied, OpenClaw shows the execution-approval
-message and keeps the model's auth profile healthy. Retry the action and approve
-the new request to continue; signing in again does not resolve a launch refusal.
+5. Approve the launch when asked.
 
-Explicitly selected session **Full access** can substitute for the prompt only
-during the exact admitted turn and placement, and only when the node's own
-`tools.exec` policy and exec-approvals floors both allow full/off execution.
-Node-local deny always blocks. Local ask or allowlist restrictions require a
-human decision; Full access does not erase them. If a Full launch is refused
-by local policy, use an ordinary session permission mode to request approval,
-or deliberately change the node's local policy and reconnect it.
-Policy tightening during launch preparation refuses the stale launch.
+### Launch approval
 
-Codex launches its node exec-server directly rather than starting an OpenClaw
-worker, so a paired host remains eligible when all worker slots are occupied.
-The command must still be effectively invocable: declaring it without the
-approved pairing surface and Gateway allowlist is insufficient.
+| Choice           | Effect                                                                                                                                                                                           |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Allow once**   | One launch                                                                                                                                                                                       |
+| **Allow always** | Later launches for the same session, node, and workspace. Ends after 30 days, when the Gateway restarts, or when you move the session, pair again, or change the environment. Not always offered |
+| **Deny**         | Nothing starts                                                                                                                                                                                   |
 
-Approval grants access to any process or file available to the node's operating
-system account. The verified placement workspace sets the working directory
-and reconciliation scope; it does not sandbox or confine that access. Pair only
-trusted devices, and run the node under a separate least-privilege OS account
-when isolation is required.
+Session **Full access** skips the prompt only when the node's own `tools.exec` policy and exec approvals also allow full access. A local deny always blocks, and a local ask or allowlist needs a person. If Full access is refused, use a normal permission mode, or change the node's policy and reconnect it. The Gateway and node must both support this check.
 
-Choose the paired device in the Control UI **Place** picker, or dispatch an
-existing managed-worktree session explicitly:
+If an approval expires or is denied, retry the action and approve the new request. Signing in again doesn't help.
 
-```bash
-openclaw gateway call sessions.dispatch \
-  --params '{"key":"agent:main:device-work","deviceId":"<paired-device-id>"}'
-```
+### Native execution permissions
 
-The node starts the same managed, pinned Codex binary with
-`codex exec-server --listen stdio` in the placement workspace. The node waits for
-the native process to start listening before announcing execution readiness, so
-cold disk startup does not consume Codex's initialize-handshake budget. Startup
-remains cancellable through the existing attempt lifecycle. The Gateway
-relays complete Codex JSON-RPC messages through the existing authenticated,
-approval-gated duplex node channel, with a 64 MiB limit per message. It does not
-start an OpenClaw worker child, open a reverse tunnel, or copy provider, cloud,
-or GitHub credentials to the device. Authenticated remote HTTP is unavailable:
-the Gateway rejects requests containing bearer/OAuth authorization, cookies,
-API keys, or other sensitive authentication headers before sending them to the
-node. Run authenticated HTTP on the Gateway, or use an intentionally
-credential-free endpoint. The node process uses a fresh private
-`HOME` and `CODEX_HOME` that are removed after the attempt, and both its launch
-environment and requested child-process environments are sanitized. Completed
-filesystem changes reconcile into the Gateway-owned managed worktree or, for
-repository-only sessions, an immutable checkpoint retained by the Gateway.
+On paired devices and enrolled cloud nodes, Codex uses the configured permissions when it starts or resumes a thread. In `read-only` mode, native commands cannot write files. In `workspace-write` mode, they can write in the admitted workspace and any temporary directories Codex permits, not anywhere the node account can write. Both modes restrict command network access. When you configure `appServer.networkProxy`, the selected Codex profile supplies the filesystem and network rules instead. If the node cannot enforce its policy, execution can fail even after you approve the launch.
 
-Native task processes inherit the exec-server's startup `RUST_LOG` filter under
-Codex's default environment policy. Set `RUST_LOG` explicitly in a command when
-that program needs a different log level.
+If a workflow stops working after an upgrade, check its write locations and network dependencies against the session policy. A previous turn or launch approval is not a grant for the next turn.
 
-Disconnecting the node, closing the app-server connection, cancelling the turn,
-or retiring the plugin ends that Codex attempt visibly and terminates its remote
-exec-server process. Each paired-device attempt owns an isolated Gateway
-app-server client, preventing remote environment registrations from
-accumulating across attempts. Reconnecting the same paired device permits a
-fresh attempt; it never resumes the disconnected stdio connection or its
-processes. Normal Codex turns are supported, but `/btw` side questions are not
-yet bound to paired-device placement and fail with an actionable explanation.
-See [Cloud workers and paired-device placement](/gateway/cloud-workers) and
-[Node command policy](/nodes/command-policy#command-policy).
+### Limits
+
+- **Network:** the Gateway blocks HTTP requests that carry authorization, cookies, API keys, or other credentials. Run those on the Gateway. Messages are limited to 64 MiB.
+- **Credentials:** the device gets no provider, cloud, or GitHub credentials. Codex uses a temporary `HOME` and `CODEX_HOME` there.
+- **Files:** finished changes come back to the Gateway worktree, or to a saved checkpoint for repository-only sessions.
+- **Disconnects:** a lost connection or cancelled turn ends the attempt and its remote process. Start a new attempt after you reconnect.
+- **Side questions:** `/btw` isn't available.
+- **Logging:** commands inherit the exec-server's `RUST_LOG`. Set it in the command to change it.
+
+Codex doesn't use an OpenClaw worker slot, so a device with no free slots can still run it. See [Cloud workers and paired-device placement](/gateway/cloud-workers) and [Node command policy](/nodes/command-policy#command-policy).
 
 ## Run Codex on a cloud worker
 
-The bundled Crabbox provider supports both OpenClaw `worker-turn` and Codex
-`remote-exec`, so one configured cloud-worker profile is selectable for either
-harness. Choose the same **Cloud · profile** destination in New Session or
-Move Session after selecting a Codex model. Profile placement requires
-`operator.admin`. Start from a GitHub repository URL and optional ref without a
-Gateway checkout, or place an existing Gateway managed-worktree session.
-Repository-only sessions fetch and pin their source on the selected node.
-Repository sessions require a managed node; SSH-only providers cannot create them.
+A Crabbox cloud-worker profile works for both OpenClaw and Codex sessions. You need `operator.admin`.
 
-Enable a trusted Codex plugin installation and explicitly allow
-`codex.exec-server.stdio.v1` on the Gateway, as shown in
-[Run Codex on a paired device](#run-codex-on-a-paired-device).
-Crabbox automatically bootstraps the cloud node from the running Gateway's
-built installation, including the Codex plugin and its pinned native dependency.
-Bootstrap installs dependencies for the cloud machine's operating system and
-CPU, then enables the plugin in the node's isolated state. Keep profile setup
-focused on machine prerequisites and project tools, including a supported
-Node.js release and npm. See [Bundle installation](/gateway/cloud-workers#bundle-installation)
-for build and registry access requirements.
+1. Enable the Codex plugin and allow `codex.exec-server.stdio.v1` on the Gateway, as [above](#run-codex-on-a-paired-device).
+2. In the profile, install only what the machine needs: a supported Node.js release, npm, and your project tools. OpenClaw installs itself and the Codex plugin. See [Bundle installation](/gateway/cloud-workers#bundle-installation) for build and registry access.
+3. Select a Codex model, then choose **Cloud · profile** in New Session or Move Session. Start from a GitHub repository URL and optional ref, or from a managed-worktree session. Repository sessions need a managed node; SSH-only providers can't create them.
 
-The Gateway checks the cloud node's current pairing and
-effectively invocable command before starting a Codex process. The same
-placement-scoped approval or explicitly selected Full access rules apply,
-including the cloud node's local exec policy and approvals floors.
-
-Codex runs its managed exec-server over the enrolled node's authenticated
-outbound connection without starting an OpenClaw worker child or consuming a
-worker slot. Its app-server, model connection, provider authentication, and
-transcript remain Gateway-owned. Process and filesystem access still have the
-node operating-system account's permissions, and only credential-free HTTP is
-forwarded. Workspace changes reconcile to the Gateway-owned worktree or an
-immutable repository checkpoint. A failed or disconnected attempt is terminal
-and requires a fresh attempt; it never resumes the remote process or falls back
-to Gateway-local or SSH execution.
-
-See [Cloud workers](/gateway/cloud-workers) for profile configuration,
-placement lifecycle, and cleanup.
+The approval rules and limits above also apply here. A failed attempt never falls back to the Gateway or SSH. See [Cloud workers](/gateway/cloud-workers) for profiles and cleanup.

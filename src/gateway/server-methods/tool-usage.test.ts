@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { restoreAndClearMocks } from "../../test-utils/mock-cleanup.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import { toolUsageHandlers } from "./tool-usage.js";
 
 const mocks = vi.hoisted(() => ({
@@ -38,10 +40,7 @@ beforeEach(() => {
     ],
   });
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.clearAllMocks();
-});
+afterEach(restoreAndClearMocks);
 
 async function invoke(method: string, params: Record<string, unknown>) {
   const respond = vi.fn();
@@ -123,11 +122,7 @@ it.each([
   ["toolUsage.reset", { agentId: "missing" }],
 ])("rejects invalid %s requests before persistence", async (method, params) => {
   const respond = await invoke(method, params);
-  expect(respond).toHaveBeenCalledWith(
-    false,
-    undefined,
-    expect.objectContaining({ code: "INVALID_REQUEST" }),
-  );
+  expectRpcError(respond, { code: "INVALID_REQUEST" });
   expect(mocks.read).not.toHaveBeenCalled();
   expect(mocks.import).not.toHaveBeenCalled();
   expect(mocks.reset).not.toHaveBeenCalled();
