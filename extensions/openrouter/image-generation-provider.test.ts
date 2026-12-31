@@ -200,6 +200,18 @@ describe("openrouter image generation provider", () => {
     { edit: false, payload: missing },
     { edit: true, payload: missing },
     { edit: false, payload: { error: { code: "model_not_found", message: missing } } },
+    {
+      edit: false,
+      payload: {
+        error: { code: "model_not_found", message: `The model '${stable}' is unavailable.` },
+      },
+    },
+    {
+      edit: true,
+      payload: {
+        error: { code: "model_not_found", message: `The model '${stable}' is unavailable.` },
+      },
+    },
     { edit: true, payload: { error: { code: "model_not_found", message: "Model not found" } } },
   ])("recovers a preview-only custom default (case %#, edit=$edit)", async ({ edit, payload }) => {
     postJsonRequestMock.mockResolvedValueOnce({
@@ -244,6 +256,14 @@ describe("openrouter image generation provider", () => {
   );
 
   it.each([
+    { error: { code: "model_not_found", message: "The model 'other' is unavailable." } },
+    {
+      error: {
+        code: "model_not_found",
+        message: `The model '${stable}' is unavailable. Access denied.`,
+      },
+    },
+    { error: { code: "permission_denied", message: `The model '${stable}' is unavailable.` } },
     { error: { message: missing, code: "permission_denied" } },
     { error: { message: missing, type: "permission_error" } },
     { error: { message: missing, type: "authentication_error" } },

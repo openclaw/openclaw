@@ -6,6 +6,7 @@ import {
 import { parseGenerationModelRef } from "../../../packages/media-generation-core/src/model-ref.js";
 import { resolveAgentDir } from "../../agents/agent-scope.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { imageProviderForListing } from "../../image-generation/provider-list.js";
 import { createAudioModelBearerResolver } from "./audio-model-bearer.js";
 
 async function listRuntimeGenerationProviders(
@@ -63,11 +64,10 @@ export async function listGenerationProviders(
         "capabilitiesByModel" in provider ? provider.capabilitiesByModel : undefined;
       const catalogByModel = "catalogByModel" in provider ? provider.catalogByModel : undefined;
       const available = order.includes(provider.id);
-      const models = provider.models ?? [];
-      const resolveAlias =
+      const display =
         kind === "image" && "resolveModelAlias" in provider
-          ? provider.resolveModelAlias
-          : undefined;
+          ? imageProviderForListing(provider, cfg)
+          : provider;
       const entry: Record<string, unknown> = {
         available,
         configured: available,
@@ -75,9 +75,7 @@ export async function listGenerationProviders(
         id: provider.id,
         label: provider.label,
         defaultModel: provider.defaultModel,
-        models: resolveAlias
-          ? [...new Set(models.map((model) => resolveAlias(model, cfg)))]
-          : models,
+        models: display.models ?? [],
         capabilities: provider.capabilities,
       };
       if (capabilitiesByModel) {

@@ -160,16 +160,19 @@ function rejectedDefaultModel(error: unknown, model: string): boolean {
   ) {
     return false;
   }
+  if (
+    missingModel &&
+    /^(?:the )?(?:requested )?model (?:does not exist|(?:was )?not found|(?:is )?unavailable)[.!]?$/i.test(
+      rejection.message,
+    )
+  ) {
+    return true;
+  }
   const match =
-    /^(?:the )?model ["'`]?([^"'` ]+)["'`]? (?:does not exist|(?:was )?not found)[.!]?$/i.exec(
+    /^(?:the )?model ["'`]?([^"'` ]+)["'`]? (does not exist|(?:was )?not found|is unavailable)[.!]?$/i.exec(
       rejection.message,
     );
-  return match
-    ? match[1] === model
-    : missingModel &&
-        /^(?:the )?(?:requested )?model (?:does not exist|(?:was )?not found|unavailable)[.!]?$/i.test(
-          rejection.message,
-        );
+  return match?.[1] === model && (missingModel || match[2]?.toLowerCase() !== "is unavailable");
 }
 
 type PreparedMediaGenerationCandidate<TResult> =
