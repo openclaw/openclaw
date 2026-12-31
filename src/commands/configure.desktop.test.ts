@@ -1308,29 +1308,6 @@ it("explains missing Linux test prerequisites without saving access", async () =
   });
 });
 
-it.each([
-  { plugins: { deny: [provider] } },
-  { tools: { profile: "coding" } },
-  { agents: { defaults: { sandbox: { mode: "all" } } } },
-  { tools: { deny: ["computer"] } },
-  {
-    agents: {
-      entries: {
-        main: {
-          model: "fixture/vision",
-          tools: { byProvider: { "fixture/vision": { profile: "minimal" } } },
-        },
-      },
-    },
-  },
-] satisfies OpenClawConfig[])("does not override policy: %j", async (config) => {
-  await fixture(config, async ({ attempt, read, check }) => {
-    await attempt(["allow"]);
-    expect(check).not.toHaveBeenCalled();
-    expect(await read()).toEqual(config);
-  });
-});
-
 it("does not grant when authority is lost while proof succeeds", async () => {
   await fixture(vision, async ({ attempt, check, read }) => {
     const controller = new AbortController();

@@ -78,6 +78,7 @@ export type PluginCommandContext = {
     setPermissionModeV1?: (request: {
       permissionMode: "read-only" | "guarded" | "workspace" | "full" | null;
     }) => Promise<void>;
+    withIdleSession?: <T>(run: (assertCurrent: () => void) => Promise<T>) => Promise<T>;
     compactCurrent?: () => Promise<{
       compacted: boolean;
       reason?: string;

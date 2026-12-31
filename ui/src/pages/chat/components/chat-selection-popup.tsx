@@ -6,6 +6,7 @@ import {
   matchesShortcutCombo,
 } from "../../../lib/keyboard-shortcut-contract.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
+import { ownTranscriptScrolls } from "./chat-transcript-scroll-events.ts";
 
 export type ChatSelectionPopupActions = {
   paneId: string;
@@ -53,11 +54,16 @@ export async function showChatAnnotationEditor(
     );
   }
   listen(document, "pointerdown", () => removeChatSelectionPopup(), { capture: true, signal });
-  listen(document, "scroll", () => removeChatSelectionPopup(), {
-    capture: true,
-    passive: true,
-    signal,
-  });
+  listen(
+    document,
+    "scroll",
+    ({ target }) => {
+      if (!target || !ownTranscriptScrolls.get(target)?.()) {
+        removeChatSelectionPopup();
+      }
+    },
+    { capture: true, passive: true, signal },
+  );
   listen(
     document,
     "keydown",

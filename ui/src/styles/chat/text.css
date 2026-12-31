@@ -529,7 +529,6 @@
 
   @supports not (overflow-clip-margin: 12rem) {
     .chat-virtual-row:has(.chat-group.assistant .chat-bubble > .chat-text > .markdown-table) {
-      content-visibility: visible;
       contain: none;
     }
   }

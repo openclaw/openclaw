@@ -119,7 +119,7 @@ export async function executeScriptCronJob(
         return {
           status: "error" as const,
           error:
-            "This automation could not start its follow-up because it has no owner. Choose an owner on the Automations page.",
+            "This automation could not start its follow-up because it has no owner. An administrator can take it over on the Automations page.",
         };
       }
       const wakeResult = await wake(state, {

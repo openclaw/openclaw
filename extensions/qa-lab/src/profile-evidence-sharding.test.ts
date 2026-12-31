@@ -215,6 +215,7 @@ it("partitions the real all profile while keeping exclusive live channels shard-
   expect(plan.shards).toHaveLength(8);
   expect(new Set(scenarioIds).size).toBe(scenarioIds.length);
   expect(plan.shards.every((shard) => shard.scenarioIds.length > 0)).toBe(true);
+  expect(scenarioIds).not.toContain("clawhub-release-candidate-checklist");
   expect(Math.max(...plan.shards.map((shard) => shard.estimatedCost))).toBeLessThan(
     plan.shards.reduce((total, shard) => total + shard.estimatedCost, 0),
   );
