@@ -93,6 +93,9 @@ export function inspectStateDatabaseSchema(
     const withdrawn = contentVersion === WITHDRAWN_STATE_SCHEMA_VERSION;
     const readerVersion =
       runtime || withdrawn ? readStateSchemaMinReader(database) : contentVersion;
+    if (withdrawn && input.scope === "state" && input.purpose === "maintenance") {
+      schemas.withdrawnStateSchema = contentVersion;
+    }
     if (readerVersion > supportedVersion) {
       const writerAppVersion = readSqliteWriterAppVersion(database);
       let readerFloor: number | undefined;

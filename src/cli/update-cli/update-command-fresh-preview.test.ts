@@ -366,18 +366,46 @@ describe("update command admission with fresh state", () => {
     return release;
   }
 
+  const state = OPENCLAW_STATE_SCHEMA_VERSION;
+  const withdrawn = WITHDRAWN_STATE_SCHEMA_VERSION;
   it.each([
-    "incompatible",
-    "compatible",
-    "incompatible service",
-    "compatible service",
-    "readable floor",
-    "withdrawn schema",
-    "missing metadata",
-    "missing entrypoint",
-    "unknown launcher",
-    "git checkout",
-  ])("previews the delegated reader before a compatible package target (%s)", async (reader) => {
+    { reader: "incompatible", warning: "floor" },
+    { reader: "compatible", supported: state },
+    { reader: "incompatible service", warning: "floor" },
+    { reader: "compatible service" },
+    { reader: "readable floor" },
+    {
+      reader: "withdrawn schema below floor",
+      retained: true,
+      recovery: withdrawn,
+      warning: "floor",
+    },
+    {
+      reader: "withdrawn schema without recovery",
+      retained: true,
+      supported: 42,
+      warning: "recovery",
+    },
+    {
+      reader: "withdrawn schema with invalid recovery metadata",
+      retained: true,
+      supported: 42,
+      recovery: "43",
+      warning: "recovery",
+    },
+    {
+      reader: "withdrawn schema with recovery",
+      retained: true,
+      supported: 42,
+      recovery: withdrawn,
+    },
+    { reader: "withdrawn schema supported directly", retained: true, supported: withdrawn },
+    { reader: "missing metadata" },
+    { reader: "missing entrypoint" },
+    { reader: "unknown launcher" },
+    { reader: "git checkout" },
+  ])("previews the delegated reader before a compatible package target ($reader)", async (row) => {
+    const { reader, supported, retained, recovery, warning } = row;
     const { prefix, frontend, manifest, selected, slot } = createNpmServiceWithRelease();
     if (reader === "git checkout") {
       execFileSync("git", ["init", "-q", selected]);
@@ -392,7 +420,6 @@ describe("update command admission with fresh state", () => {
         'throw new Error("preview ran the updater");',
       );
     }
-    const state = OPENCLAW_STATE_SCHEMA_VERSION;
     const agent = OPENCLAW_AGENT_SCHEMA_VERSION;
     vi.mocked(shared.resolveTargetVersion).mockResolvedValue({ version: "2026.9.5" });
     vi.mocked(fetchNpmPackageTargetStatus).mockResolvedValue({
@@ -405,19 +432,17 @@ describe("update command admission with fresh state", () => {
         name: "openclaw",
         version: "2026.9.3",
         openclaw: {
-          schemaVersions: { agent, state: reader === "compatible" ? state : state - 1 },
+          schemaVersions: { agent, state: supported ?? state - 1 },
+          recoverableStateSchema: recovery,
         },
       });
     }
     const { db } = openOpenClawStateDatabase({ env: process.env });
     if (reader === "readable floor" || reader === "incompatible service") {
       writeStateSchemaContentVersion(db, state - 1);
-    } else if (reader === "withdrawn schema") {
-      db.exec(`UPDATE schema_meta SET schema_version = ${WITHDRAWN_STATE_SCHEMA_VERSION};
-        INSERT INTO config_machine_state (state_key, value_json, updated_at_ms)
-          VALUES ('state.schema.contentVersion', '${WITHDRAWN_STATE_SCHEMA_VERSION}', 1)
-          ON CONFLICT (state_key) DO UPDATE SET value_json = excluded.value_json;
-        PRAGMA user_version = ${WITHDRAWN_STATE_SCHEMA_VERSION};`);
+    } else if (retained) {
+      db.exec(`UPDATE schema_meta SET schema_version = ${withdrawn};
+        PRAGMA user_version = ${withdrawn};`);
     }
     closeOpenClawStateDatabaseForTest();
     const caller = process.env.OPENCLAW_STATE_DIR;
@@ -470,14 +495,12 @@ describe("update command admission with fresh state", () => {
 
     expectJson({ root: frontend, currentVersion: "2026.9.4", targetVersion: "2026.9.5" });
     const preview = expect(vi.mocked(defaultRuntime.writeJson).mock.calls[0]?.[0]);
-    if (
-      reader === "incompatible" ||
-      reader === "incompatible service" ||
-      reader === "withdrawn schema"
-    ) {
+    if (warning) {
       const version = reader === "incompatible service" ? "2026.9.2" : "2026.9.3";
       const message = expect.stringContaining(
-        `resident updater ${version} supports state schema ${state - 1}, but this database requires ${state}`,
+        warning === "recovery"
+          ? `resident updater ${version} supports state schema 42, but this database needs recovery from withdrawn schema 43`
+          : `resident updater ${version} supports state schema ${state - 1}, but this database requires ${state}`,
       );
       preview.toMatchObject({
         failures: [{ reason: "database-schema-preflight", message }],

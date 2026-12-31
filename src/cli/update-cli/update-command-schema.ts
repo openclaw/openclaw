@@ -129,7 +129,7 @@ async function previewDelegatedReader(
   const manifest = await tryReadJson<{
     name?: unknown;
     version?: unknown;
-    openclaw?: { schemaVersions?: unknown };
+    openclaw?: { schemaVersions?: unknown; recoverableStateSchema?: unknown };
   }>(path.join(frontend.active.releaseRoot, "package.json"), { maxBytes: 1024 * 1024 });
   const supportedVersions = parseOpenClawSchemaVersions(manifest?.openclaw?.schemaVersions);
   if (
@@ -147,12 +147,20 @@ async function previewDelegatedReader(
   });
   dropReadableDatabases(schemas);
   const mismatch = schemas.incompatible[0];
-  if (!mismatch) {
+  const withdrawn = schemas.withdrawnStateSchema;
+  const needsRecovery =
+    withdrawn !== undefined &&
+    supportedVersions.state < withdrawn &&
+    manifest.openclaw?.recoverableStateSchema !== withdrawn;
+  if (!mismatch && !needsRecovery) {
     return undefined;
   }
+  const requirement = mismatch
+    ? `requires ${mismatch.readerFloor ?? mismatch.foundVersion}${needsRecovery ? ` with recovery from withdrawn schema ${withdrawn}` : ""}`
+    : `needs recovery from withdrawn schema ${withdrawn}. This updater does not advertise that capability`;
   return {
     reason: "database-schema-preflight",
-    message: `The resident updater ${frontend.selectedVersion} supports state schema ${mismatch.supportedVersion}, but this database requires ${mismatch.readerFloor ?? mismatch.foundVersion}. The launcher selects this updater before the requested update can run. Leave the Gateway running. See ${NEWER_DATABASE_SCHEMA_DOCS_URL}.`,
+    message: `The resident updater ${frontend.selectedVersion} supports state schema ${supportedVersions.state}, but this database ${requirement}. The launcher selects this updater before the requested update can run. Leave the Gateway running. See ${NEWER_DATABASE_SCHEMA_DOCS_URL}.`,
   };
 }
 

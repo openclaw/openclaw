@@ -30,6 +30,13 @@ export const stateBootstrapReadOperations = {
       schemas: { incompatible: [], indeterminate: [] },
       inspectionErrors: [],
     };
+    if (
+      version === WITHDRAWN_STATE_SCHEMA_VERSION &&
+      input.scope === "state" &&
+      input.purpose === "maintenance"
+    ) {
+      inspection.schemas.withdrawnStateSchema = version;
+    }
     if (version < input.supportedVersion || requiredVersion > input.supportedVersion) {
       const versions =
         version < input.supportedVersion
