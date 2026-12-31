@@ -51,14 +51,8 @@ export async function observeWorkspacePath(
   command: FsSafeWorkspaceObservationCommand,
 ): Promise<FsSafeWorkspaceObservationReply> {
   if (command.type === "probe-workspace-file") {
-    if (process.platform !== "win32") {
-      const { probeInSeparateProcess } = await import("./workspace-file-probe-process.js");
-      return probeInSeparateProcess(command);
-    }
-    if (workspaceProbeExpired(command.deadline)) {
-      return { type: command.type, retryable: true };
-    }
-    return { type: command.type, stat: await probeWorkspaceFile(command) };
+    const { probeInSeparateProcess } = await import("./workspace-file-probe-process.js");
+    return probeInSeparateProcess(command);
   }
   const { deadline } = command;
   const remaining = Math.floor(deadline - (performance.timeOrigin + performance.now()));

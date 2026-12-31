@@ -118,7 +118,6 @@ export type FsSafeWorkspaceObservationReply =
   | {
       type: "probe-workspace-file";
       stat?: { size: number; mtimeMs: number };
-      unknown?: true;
       retryable?: true;
     }
   | {

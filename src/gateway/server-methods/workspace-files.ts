@@ -240,7 +240,6 @@ async function toSessionFileEntry(
     );
     abortTimer.unref?.();
     let probeStat: { size: number; mtimeMs: number } | undefined;
-    let unknown = false;
     try {
       const task = runFsSafeFilesystemTask(
         {
@@ -262,9 +261,7 @@ async function toSessionFileEntry(
         opts.onProbeInconclusive?.("probe_retry");
         return undefined;
       }
-      if (reply.type === "probe-workspace-file" && reply.unknown) {
-        unknown = true;
-      } else if (reply.type === "probe-workspace-file") {
+      if (reply.type === "probe-workspace-file") {
         probeStat = reply.stat;
       }
     } catch (error) {
@@ -280,10 +277,6 @@ async function toSessionFileEntry(
       throw error;
     } finally {
       clearTimeout(abortTimer);
-    }
-    if (unknown) {
-      opts.onProbeInconclusive?.("probe_unknown");
-      return undefined;
     }
     opts.assertCurrent?.();
     return probeStat

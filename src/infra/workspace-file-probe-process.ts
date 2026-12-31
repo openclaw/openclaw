@@ -13,8 +13,18 @@ import {
 type Probe = Extract<FsSafeWorkspaceObservationCommand, { type: "probe-workspace-file" }>;
 type Reply = Extract<FsSafeWorkspaceObservationReply, { type: "probe-workspace-file" }>;
 
+const MAX_CLOSING_READERS = 4;
+const closingReaders = new Set<ChildProcess>();
 let reader: ChildProcess | undefined;
 let busy = false;
+
+function retireReader(child: ChildProcess) {
+  if (reader === child) {
+    reader = undefined;
+    closingReaders.add(child);
+  }
+  child.kill("SIGKILL");
+}
 
 function startReader() {
   const url = resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.fsSafeCopy);
@@ -22,11 +32,11 @@ function startReader() {
     execArgv: resolveRuntimeWorkerArgv(url).slice(0, -1),
     env: resolveRuntimeWorkerEnv(url, process.env),
     stdio: ["ignore", "ignore", "ignore", "ipc"],
+    windowsHide: true,
   });
-  child.on("error", () => {
-    child.kill("SIGKILL");
-  });
+  child.on("error", () => retireReader(child));
   child.once("close", () => {
+    closingReaders.delete(child);
     if (reader === child) {
       reader = undefined;
     }
@@ -40,13 +50,19 @@ export async function probeInSeparateProcess(command: Probe): Promise<Reply> {
     command.deadline === undefined
       ? 5000
       : command.deadline - (performance.timeOrigin + performance.now());
-  if (busy || remaining <= 0 || !Number.isFinite(remaining)) {
+  if (
+    busy ||
+    remaining <= 0 ||
+    !Number.isFinite(remaining) ||
+    (!reader && closingReaders.size >= MAX_CLOSING_READERS)
+  ) {
     return retry;
   }
   busy = true;
   try {
     const child = (reader ??= startReader());
     if (!child.connected || child.killed) {
+      retireReader(child);
       return retry;
     }
     child.ref();
@@ -58,7 +74,7 @@ export async function probeInSeparateProcess(command: Probe): Promise<Reply> {
         child.off("exit", fail);
         child.off("error", fail);
         if (reply.retryable) {
-          child.kill("SIGKILL");
+          retireReader(child);
         }
         child.channel?.unref();
         child.unref();
