@@ -15,8 +15,14 @@ import {
 } from "../../config/sessions/goals-operation-policy.js";
 import { SessionGoalOperationError } from "../../config/sessions/goals-operations.js";
 import { isSessionTranscriptProjectionUnavailableError } from "../../config/sessions/session-transcript-projection-error.js";
+import { isRebuildingSessionTranscript } from "../../config/sessions/session-transcript-projection-unavailable.js";
+import {
+  waitForSessionTranscriptProjection,
+  isSessionTranscriptIndexReconcileRunning,
+} from "../../config/sessions/session-transcript-reconcile.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { formatSessionWorkStartChange } from "../../config/sessions/work-start-error.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import {
   claimAgentRunContext,
@@ -44,6 +50,7 @@ import { captureSessionControllerInterruptBefore } from "../../sessions/session-
 import { beginAgentJob } from "../agent-turn/agent-job.js";
 import { createChatAbortSignalReason, registerChatAbortController } from "../chat-abort.js";
 import { captureIosCompletion } from "../notification-run-facts.js";
+import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
 import type { DedupeEntry } from "../server-shared.js";
 import { assertExpectedLeafActive } from "./chat-send-active-leaf.js";
 import {
@@ -89,6 +96,7 @@ import { captureChatSendReplyTargets, prepareActiveSteerInput } from "./chat-sen
 import {
   admitChatSendUploads,
   assertChatSendExclusiveAdmission,
+  isChatSendSessionAwaitingResult,
   assertChatSendWorkAdmissionCurrent,
   createChatSendWorkAdmission,
   consumeChatSendAdmissionRetry,
@@ -256,6 +264,10 @@ export async function admitChatSend(
     ...(progressRefresh ? { controlUiVisible: false, projectSessionActive: false } : {}),
     lifecycleGeneration,
   });
+  if (admittedRunAbort.registered) {
+    admittedRunAbort.entry.adapter.stopQueuedInput =
+      readQueuedChatInputAdmission(clientRunId)?.stopQueuedInput;
+  }
   const reservedInput = admittedRunAbort.entry?.input;
   if (reservedInput && progressRefresh) {
     reservedInput.progressCardRefresh = true;
@@ -310,6 +322,8 @@ export async function admitChatSend(
     }
     return true;
   };
+  let projectionFailure: unknown;
+  let assertRetryCurrent: (() => void) | undefined;
   const commitChatWorkAdmission = async (
     initialAcp: Awaited<ReturnType<typeof prepareChatSendAcpMetadata>> | null,
     preparedPlacement?: PreparedChatPlacement,
@@ -331,6 +345,7 @@ export async function admitChatSend(
       let pendingAcpRead: (() => ReturnType<typeof prepareChatSendAcpMetadata>) | undefined;
       using currentPhase = diagnostics?.scope("detail.admission.current_session");
       await withCurrentChatSendRetry(params, pendingAttemptId, (latestSession, comparison) => {
+        assertRetryCurrent?.();
         retryComparison = comparison;
         params.assertCurrent?.();
         const retainedRequestConflict = resolveChatSendRequestConflict(
@@ -368,7 +383,7 @@ export async function admitChatSend(
         if (entry && !latestEntry) {
           throw new Error(`Session "${sessionKey}" was deleted while starting work. Retry.`);
         }
-        if (p.queueMode !== "steer" && expectedLeafEntryId !== undefined) {
+        if ((request.goalStart || p.queueMode !== "steer") && expectedLeafEntryId !== undefined) {
           assertExpectedLeafActive(latestSession, expectedLeafEntryId);
         }
         if (backingSessionId && latestSessionId !== backingSessionId) {
@@ -467,7 +482,8 @@ export async function admitChatSend(
             agentId,
             sessionId: admittedSessionId,
             sessionKeys: [sessionKey],
-          }) === undefined;
+          }) === undefined &&
+          !isChatSendSessionAwaitingResult(session, latestEntry);
         if (p.requireIdle && !idleForInput) {
           throw new Error(CHAT_SESSION_BUSY);
         }
@@ -487,6 +503,7 @@ export async function admitChatSend(
         }
       }).catch((error: unknown) => {
         if (isSessionTranscriptProjectionUnavailableError(error)) {
+          projectionFailure = error;
           isPendingReservationCurrent();
         }
         throw error;
@@ -524,33 +541,93 @@ export async function admitChatSend(
     releaseCapturedOperator = capturedOperator.release;
     const acp = await prepareChatSendAcpMetadata(params);
     admissionPhase?.mark("detail.admission.lifecycle_prepare");
-    gatewayWorkAdmission = await beginSessionEffect({
-      producer: "chat-send",
-      agentId,
-      sourceInput: admittedRunAbort.entry?.input,
-      inspectAwaitedOperation: () => {
-        const adapter = admittedRunAbort.entry?.adapter;
-        return adapter?.projectSessionTerminalPending || adapter?.projectSessionTerminalPersistence
-          ? "chat-terminal-persistence"
-          : undefined;
-      },
-      isSettling: () => admittedRunAbort.entry?.adapter.terminalOutcomeObserved === true,
-      target: sessionTarget,
-      storeWriterIdentities: [sessionKey, session.sessionTarget.storeKey],
-      assertAllowed: () => {
+    const acquire = (signal?: AbortSignal) =>
+      beginSessionEffect({
+        signal,
+        producer: "chat-send",
+        agentId,
+        sourceInput: admittedRunAbort.entry?.input,
+        inspectAwaitedOperation: () => {
+          const adapter = admittedRunAbort.entry?.adapter;
+          return adapter?.projectSessionTerminalPending ||
+            adapter?.projectSessionTerminalPersistence
+            ? "chat-terminal-persistence"
+            : undefined;
+        },
+        isSettling: () => admittedRunAbort.entry?.adapter.terminalOutcomeObserved === true,
+        target: sessionTarget,
+        storeWriterIdentities: [sessionKey, session.sessionTarget.storeKey],
+        assertAllowed: () => {
+          params.assertCurrent?.();
+          assertSessionTargetCurrent();
+          assertChatSendExclusiveAdmission(request, session);
+        },
+        revalidateAllowed: async () => {
+          assertRetryCurrent?.();
+          admissionPhase?.finish();
+          using _ = diagnostics?.scope("detail.admission.revalidate");
+          return await commitChatWorkAdmission(acp);
+        },
+        onInterrupt: (reason) => {
+          admittedRunAbort.controller.abort(reason);
+        },
+      });
+    try {
+      gatewayWorkAdmission = await acquire();
+    } catch (error) {
+      const path = session.sessionTarget.storePath;
+      if (
+        error !== projectionFailure ||
+        !backingSessionId ||
+        p.queueMode === "steer" ||
+        !expectedLeafEntryId ||
+        retrying ||
+        !isRebuildingSessionTranscript(error, { sessionId: backingSessionId }) ||
+        !isPendingReservationCurrent() ||
+        !isSessionTranscriptIndexReconcileRunning({ agentId, path })
+      ) {
+        throw error;
+      }
+      const remaining = session.now + timeoutMs - Date.now();
+      if (remaining <= 0) {
+        throw error;
+      }
+      const signal = handler?.signal
+        ? AbortSignal.any([handler.signal, admittedRunAbort.controller.signal])
+        : admittedRunAbort.controller.signal;
+      const deadline = AbortSignal.timeout(
+        Math.min(remaining, resolveTimeoutMs("gateway.chat-history-wait", 3000, cfg)),
+      );
+      const recovery = AbortSignal.any([signal, deadline]);
+      try {
+        await waitForSessionTranscriptProjection(
+          { agentId, sessionKey, sessionId: backingSessionId, storePath: path },
+          recovery,
+        );
+      } catch {
+        throw error;
+      }
+      assertRetryCurrent = () => {
+        if (
+          recovery.aborted ||
+          Date.now() >= session.now + timeoutMs ||
+          !isPendingReservationCurrent()
+        ) {
+          throw error;
+        }
         params.assertCurrent?.();
-        assertSessionTargetCurrent();
-        assertChatSendExclusiveAdmission(request, session);
-      },
-      revalidateAllowed: async () => {
-        admissionPhase?.finish();
-        using _ = diagnostics?.scope("detail.admission.revalidate");
-        return await commitChatWorkAdmission(acp);
-      },
-      onInterrupt: (reason) => {
-        admittedRunAbort.controller.abort(reason);
-      },
-    });
+      };
+      assertRetryCurrent();
+      const acquisition = new AbortController();
+      const cancel = () => acquisition.abort(error);
+      recovery.addEventListener("abort", cancel, { once: true });
+      try {
+        gatewayWorkAdmission = await acquire(acquisition.signal);
+      } finally {
+        recovery.removeEventListener("abort", cancel);
+        assertRetryCurrent = undefined;
+      }
+    }
     if (request.activeSteer && !capturedOperator.authority) {
       throw new Error("This input requires a current authenticated operator request.");
     }
@@ -811,6 +888,9 @@ export async function admitChatSend(
         }),
       localInputAdmission,
       commitInitialInput,
+      ...(handler?.resolvedWorktreeBase
+        ? { resolvedWorktreeBase: handler.resolvedWorktreeBase }
+        : {}),
       setDiscardAbandonedPreparedMedia: setDiscardPreparedMedia,
     },
   };

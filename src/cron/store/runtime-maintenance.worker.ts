@@ -3,7 +3,11 @@ import { getSqliteWorkerStateContext } from "../../infra/sqlite-worker-state-con
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contract.js";
 import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
-import { reserveRenewalNotice, retireRenewalAlert } from "../service/failure-alert-state.js";
+import {
+  OWNER_TOLD_SIGNATURE,
+  reserveRenewalNotice,
+  retireRenewalAlert,
+} from "../service/failure-alert-state.js";
 import { recomputeSingleJobForMaintenance } from "../service/jobs-scheduling.js";
 import type { CronJobPolicyContext } from "../service/state.js";
 import { loadedCronStoreFromRows, loadCronRows, updateCronRuntimeRow } from "./row-codec.js";
@@ -243,6 +247,9 @@ export function recordCronFailureAlertOutcomeInWorker(
         job.state.lastFailureNotificationDelivered = reserved ? undefined : outcome.delivered;
         job.state.lastFailureNotificationDeliveryStatus = reserved ? "unknown" : outcome.status;
         job.state.lastFailureNotificationDeliveryError = outcome.error;
+        if (outcome.ownerTold && incident) {
+          incident.signature = `${OWNER_TOLD_SIGNATURE}~${incident.signature?.split("~")[1]}`;
+        }
       }
       updateCronRuntimeRow(db, input.storeKey, job);
       return {

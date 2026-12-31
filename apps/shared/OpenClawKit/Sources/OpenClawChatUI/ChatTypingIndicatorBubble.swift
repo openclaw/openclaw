@@ -139,6 +139,7 @@ struct ChatTypingIndicatorBubble: View {
             try Task.checkCancellation()
             withAnimation(.easeIn(duration: 0.075)) { self.opacity = 0 }
             try await Task.sleep(for: .milliseconds(75))
+            try Task.checkCancellation()
             self.hold.show(self.label, isTool: self.toolLabel != nil, at: .now)
             withAnimation(.easeOut(duration: 0.105)) { self.opacity = 1 }
         } catch {}

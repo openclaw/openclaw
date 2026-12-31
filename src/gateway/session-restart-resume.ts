@@ -26,6 +26,7 @@ import {
 } from "../config/sessions/session-pending-input-source.js";
 import {
   acknowledgeRestartResumeMarker,
+  isRestartRecoveryPending,
   reconcileInterruptedShellCalls,
   resolveInterruptedShellNoticeRoute,
 } from "../config/sessions/session-restart-recovery.js";
@@ -754,12 +755,23 @@ async function resumeRestartStore(
               parked = undefined;
             }
             const sameRun = selected.lifecycleRunId === snapshotEntry.lifecycleRunId;
+            const retained =
+              skip === "subagent" || selected.createdIndependently
+                ? findRestartRetainedSubagentRun(sessionKey)
+                : undefined;
             const resolved = resolveStartupRestartMarker(selected, sameRun, {
               parked,
               skip,
               windows: context.restartLoopBreakerTripped ? undefined : windows,
               retained:
-                skip === "subagent" ? findRestartRetainedSubagentRun(sessionKey) : undefined,
+                skip === "subagent" ||
+                (retained &&
+                  isRestartRecoveryPending(selected, {
+                    runId: retained.runId,
+                    sessionId: retained.childSessionIdentity?.sessionId,
+                  }))
+                  ? retained
+                  : undefined,
             });
             const { orphanedRun, marker, reason } = resolved;
             const childResume =

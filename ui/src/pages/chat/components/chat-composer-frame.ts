@@ -88,6 +88,7 @@ export function createChatComposerContext(
   const isBusy = props.sending || streaming;
   const canAbort = Boolean(props.canAbort);
   const showAbortableUi = canAbort && !hasTerminalRunStatus(props.runStatus);
+  const turnOpen = showAbortableUi || Boolean(props.onQueueSteer);
   const onStop = props.onCancelScheduledRetry ?? (showAbortableUi ? props.onAbort : undefined);
   const { submittedProgress, sendingForCurrentSession, runWorking } = progress;
   const composerRunStatus = isSessionRunVisuallyActive(
@@ -246,7 +247,7 @@ export function createChatComposerContext(
   const alternateFollowUpMode: ChatFollowUpMode | undefined =
     props.connected &&
     sendShortcut === "enter" &&
-    showAbortableUi &&
+    turnOpen &&
     !props.suggestionComposer &&
     props.canSteerNow !== false &&
     !props.steersPastQuestion &&
@@ -367,7 +368,6 @@ export function createChatComposerContext(
     canSubmitDraft,
     submitDraft,
     queueSubmit: queuedSubmit.queueSubmit,
-    showAbortableUi,
     onStop,
     alternateFollowUpMode,
     goalComposer,
@@ -573,6 +573,7 @@ export function createChatComposerContext(
   const runControlsProps = {
     mobileComposer: props.mobileComposer,
     canAbort: showAbortableUi,
+    turnOpen,
     canStop: showAbortableUi || Boolean(onStop),
     waitingForState: props.startupStatus?.phase === "waiting_for_state",
     canSend: canSubmitDraft(visibleDraft),

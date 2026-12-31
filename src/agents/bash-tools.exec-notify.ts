@@ -79,6 +79,7 @@ import {
   markProcessAwaitedByYield,
   processSessionInstanceId,
   recordNotifyOnExitRemoval,
+  releaseExitWait,
   settleNotifyOnExit,
   tail,
   type ProcessSession,
@@ -137,6 +138,9 @@ export function prepareExecExitNotification(
       }
       bindGatewayContextResolver(target, gatewayContextResolver);
       session.notifySessionTarget = target;
+      if (replyOnExit) {
+        session.replyOnExit = true;
+      }
       session.execDelivery = captureExecExitDelivery(
         target,
         session.notifyDeliveryContext,
@@ -377,9 +381,15 @@ function prepareExecExitWake(
   const header = session.mcpTask
     ? `MCP job ${status === "completed" ? "finished" : "did not return a result"} (${session.id}, ${duration})`
     : `Exec ${status} (${session.id.slice(0, 8)}, ${renderExecExitLabel(session)}, ${duration})`;
-  const recent = session.tail;
-  const present = (text: string) =>
-    text && session.mcpTask ? wrapExternalContent(text, { source: "api" }) : text;
+  const imageLines = new Set(session.mcpTaskImages?.split("\n"));
+  const textLines = session.mcpTaskImages
+    ? session.aggregated.split("\n").filter((line) => !imageLines.has(line))
+    : [];
+  const text = textLines.join("\n").trimEnd();
+  const recent = text ? tail(text) : session.tail;
+  const imageChars = text ? session.aggregated.length - text.length : 0;
+  const present = (value: string) =>
+    value && session.mcpTask ? wrapExternalContent(value, { source: "api" }) : value;
   const output = present(recent.trim());
   let summary = output ? `${header}:\n${output}` : `${header} with no output.`;
   if (!output && session.hasNonWhitespaceOutput) {
@@ -388,7 +398,7 @@ function prepareExecExitWake(
       ? renderExecOutputFile(session.outputFile)
       : renderExecDroppedOutputNote(session).trimEnd() || "Use process log for the full output.";
     summary = [header, earlier, log].filter(Boolean).join("\n");
-  } else if (output && session.totalOutputChars > recent.length) {
+  } else if (output && session.totalOutputChars - imageChars > recent.length) {
     const preview = `${header}, last ${recent.length} of ${session.totalOutputChars} output chars`;
     if (session.outputFile) {
       summary = `${preview}:\n${output}\n${renderExecOutputFile(session.outputFile)}`;
@@ -701,6 +711,7 @@ async function notifyOnExit(
                   return { target: renewSessionEventTargetForHost(target, requester.target) };
                 },
             options: eventOptions,
+            onStartFailed: () => releaseExitWait(session),
           };
           const release = holdRequester(authority);
           session.exitNoticeStored = stored;

@@ -41,6 +41,7 @@ import {
 } from "./lib/arg-utils.mts";
 import {
   getChangedPathFacts,
+  isConfigurableTimeoutSource,
   isTestFileTarget,
   normalizeChangedPath,
 } from "./lib/changed-path-facts.mjs";
@@ -52,6 +53,7 @@ import { resolveLocalCheckEnv } from "./lib/local-check-runtime.mts";
 import { hasUnjoinedWork, runManagedCommand } from "./lib/managed-child-process.mts";
 import { readNativeTypeScriptConfig } from "./lib/native-typescript-config.mts";
 import { isRecord } from "./lib/record-shared.mjs";
+import { isSourceCommentPath } from "./lib/source-comment-paths.mts";
 import { listGeneratedExtensionAssetSources } from "./lib/static-extension-assets.mts";
 import { resolveChangedCiTsgoInputs, TSGO_CORE_TEST_SHARDS } from "./lib/tsgo-core-test-shards.mts";
 import { createSparseTsgoSkipEnv } from "./lib/tsgo-sparse-guard.mts";
@@ -784,6 +786,14 @@ export function createChangedCheckPlan(
     ]);
     add("blanket lint disables", ["check:lint-disables", ...(options.staged ? ["--staged"] : [])]);
   }
+  if (!runAll && result.paths.some(isSourceCommentPath)) {
+    add("source comment ratchet", [
+      "check:source-comments",
+      ...(options.staged ? ["--staged"] : []),
+      "--base",
+      options.base ?? (options.staged ? "HEAD" : "origin/main"),
+    ]);
+  }
   if (
     result.paths.some(
       (filePath) =>
@@ -814,14 +824,21 @@ export function createChangedCheckPlan(
       options.base ?? (options.staged ? "HEAD" : "origin/main"),
     ]);
   }
-  if (
-    result.paths.some(
-      (filePath) =>
-        filePath === SHRINK_RATCHET_OWNER_PATH ||
-        filePath === "config/test-timeout-race-baseline.txt" ||
-        (/\.(?:[cm]?[jt]s|[jt]sx)$/u.test(filePath) && !/\.d\.[cm]?ts$/u.test(filePath)),
-    )
-  ) {
+  const checkTimeoutRaces = result.paths.some(
+    (filePath) =>
+      filePath === SHRINK_RATCHET_OWNER_PATH ||
+      filePath === "config/test-timeout-race-baseline.txt" ||
+      (/\.(?:[cm]?[jt]s|[jt]sx)$/u.test(filePath) && !/\.d\.[cm]?ts$/u.test(filePath)),
+  );
+  if (checkTimeoutRaces || result.paths.some(isConfigurableTimeoutSource)) {
+    add("configurable timeouts", [
+      "check:configurable-timeouts",
+      ...(options.staged ? ["--staged"] : []),
+      "--base",
+      options.base ?? (options.staged ? "HEAD" : "origin/main"),
+    ]);
+  }
+  if (checkTimeoutRaces) {
     add("test timeout race ratchet", [
       "check:test-timeout-race-ratchet",
       ...(options.staged ? ["--staged"] : []),

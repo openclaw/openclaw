@@ -1,5 +1,6 @@
 import { MODEL_CATALOG_THINKING_LEVELS } from "@openclaw/model-catalog-core/model-catalog-types";
 import type { ProviderThinkingProfile } from "../plugins/provider-thinking.types.js";
+export { listMappedAdvancedThinkingLevels } from "@openclaw/model-catalog-core/model-catalog-types";
 export {
   isGoogleGemini25ThinkingBudgetModel,
   isGoogleGemini3FlashModel,

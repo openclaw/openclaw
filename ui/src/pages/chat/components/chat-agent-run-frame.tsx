@@ -16,7 +16,6 @@ import {
   untrack,
   type Accessor,
 } from "solid-js";
-import { messageSubagentCompletions } from "../../../../../src/shared/subagent-completion.js";
 import type { MessageGroup as MessageGroupData } from "../../../lib/chat/chat-types.ts";
 import { extractChatSourcePreviews } from "../../../lib/chat/source-previews.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
@@ -25,12 +24,9 @@ import {
   chatItemGroups,
   type AgentRunFrameRenderItem,
 } from "../chat-agent-run-grouping.ts";
-import { readHandoffDisplay } from "../chat-sessions-yield.ts";
+import { agentRunFrameResumes, type PartResume } from "../chat-agent-run-resumes.ts";
 import { rawMessageTimestamp } from "../chat-thread-items.ts";
-import {
-  readProjectedContinuation,
-  type ProjectedContinuationSource,
-} from "../chat-turn-boundary.ts";
+import { collectRenderableActivityGroup } from "./chat-activity-projection.ts";
 import { ChatContinuationActivity } from "./chat-handoff-sessions.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { McpConnectCards } from "./chat-mcp-connect-card.tsx";
@@ -68,11 +64,6 @@ type FrameProps = { frame: AgentRunFrameRenderItem; options: AgentRunFrameOption
 type BodyPart =
   | Exclude<AgentRunFrameRenderItem["parts"][number], { kind: "stream-run" }>
   | StreamGroupPart;
-type PartResume = {
-  elapsed: number;
-  source: ProjectedContinuationSource;
-  receipt?: { key: string; elapsed: number };
-};
 type PartInput = { part: BodyPart; options: AgentRunFrameOptions; resume?: PartResume };
 type PartRange = {
   dependencies: readonly unknown[];
@@ -290,37 +281,6 @@ function prepareFrame(frame: AgentRunFrameRenderItem, opts: AgentRunFrameOptions
         sessionPublicOrigin: opts.sessionPublicOrigin,
       })
     : [];
-  const resumes = new Map<string, PartResume>();
-  let stopped: unknown;
-  const runParts = fragment
-    ? fragment.source.parts.flatMap<BodyPart>((part) =>
-        part.kind === "stream-run" ? part.parts : [part],
-      )
-    : bodyParts;
-  for (const part of runParts) {
-    const partGroups = chatItemGroups(part);
-    const firstItem = partGroups[0]?.messages[0];
-    const first = firstItem?.message;
-    const wokenBy = readProjectedContinuation(first);
-    const resumedAt = rawMessageTimestamp(first);
-    const yieldedAt = rawMessageTimestamp(stopped);
-    if (
-      firstItem &&
-      wokenBy &&
-      resumedAt &&
-      yieldedAt &&
-      yieldedAt < resumedAt &&
-      !readHandoffDisplay(stopped)
-    ) {
-      const elapsed = resumedAt - yieldedAt;
-      const receipt =
-        wokenBy === "subagent" && messageSubagentCompletions(first).length > 0
-          ? { key: firstItem.key, elapsed }
-          : undefined;
-      resumes.set(`${part.kind}:${part.key}`, { elapsed, source: wokenBy, receipt });
-    }
-    stopped = partGroups.at(-1)?.messages.at(-1)?.message ?? stopped;
-  }
   return {
     shell,
     actionOwner,
@@ -329,20 +289,98 @@ function prepareFrame(frame: AgentRunFrameRenderItem, opts: AgentRunFrameOptions
     firstBubbleKey,
     sourcePreviews,
     replyGroups,
-    resumes,
+    resumes: agentRunFrameResumes(source),
   };
+}
+
+function FrameOutcome(props: FrameProps & { state: ReturnType<typeof prepareFrame> }) {
+  return (
+    <>
+      <Show
+        when={
+          props.frame.outcome.kind !== "active" &&
+          !(props.frame.fragment && !props.frame.fragment.last)
+        }
+      >
+        <McpConnectCards groups={props.state.replyGroups} />
+      </Show>
+      <Show when={props.state.sourcePreviews.length > 0}>
+        <ChatLazyBoundary>
+          <ChatSourcePreviews
+            sources={props.state.sourcePreviews}
+            fetchFavicon={props.options.streamOptions.fetchLinkFavicon}
+          />
+        </ChatLazyBoundary>
+      </Show>
+      <Show when={props.frame.outcome.kind === "interrupted"}>
+        <div class="chat-tasks-status chat-turn-recap chat-turn-recap--continuation" role="status">
+          {t("chat.composer.runInterrupted")}
+        </div>
+      </Show>
+    </>
+  );
+}
+
+function PeerReplyFrame(props: FrameProps & { reply: MessageGroupData }) {
+  const state = createMemo(() => prepareFrame(props.frame, props.options));
+  const replyOptions = createMemo(() => props.options.renderGroupOptions(props.reply));
+  const work = createMemo<AgentRunFrameRenderItem>(() => {
+    const { outcome } = props.frame;
+    return {
+      ...props.frame,
+      parts: props.frame.parts.slice(0, -1),
+      outcome: outcome.kind === "completed" ? { kind: "completed", actionOwner: null } : outcome,
+    };
+  });
+  const showsWork = createMemo(() =>
+    work().parts.some(
+      (part) =>
+        part.kind !== "activity-run" ||
+        Boolean(
+          collectRenderableActivityGroup(part.groups, {
+            showToolCalls: replyOptions().showToolCalls,
+            showReasoning: false,
+          }),
+        ),
+    ),
+  );
+  const frameOutcome = <FrameOutcome frame={props.frame} options={props.options} state={state()} />;
+  return (
+    <>
+      <Show when={showsWork()}>
+        <RunFrame frame={work()} options={props.options} continues />
+      </Show>
+      <MessageGroup group={props.reply} options={{ ...replyOptions(), frameOutcome }} />
+    </>
+  );
 }
 
 export function AgentRunFrame(props: FrameProps) {
   const statusParts = createMemo(() => agentRunFrameActiveStatusParts(props.frame));
+  const peerReply = createMemo(() => {
+    const part = props.frame.parts.at(-1);
+    return part?.kind === "group" && part.recipientSession ? part : undefined;
+  });
   return (
-    <Show when={statusParts()} fallback={<RunFrame frame={props.frame} options={props.options} />}>
+    <Show
+      when={statusParts()}
+      fallback={
+        <Show
+          when={peerReply()}
+          fallback={<RunFrame frame={props.frame} options={props.options} />}
+        >
+          {(reply) => (
+            <PeerReplyFrame frame={props.frame} options={props.options} reply={reply()} />
+          )}
+        </Show>
+      }
+    >
       {(parts) => <StreamGroup parts={parts()} options={props.options.streamOptions} />}
     </Show>
   );
 }
 
-function RunFrame(props: FrameProps) {
+function RunFrame(props: FrameProps & { continues?: boolean }) {
   const state = createMemo(() => prepareFrame(props.frame, props.options));
   const shellOptions = createMemo(() => props.options.renderGroupOptions(state().shell));
   const footerReactionMessageKey = createMemo(() =>
@@ -475,21 +513,8 @@ function RunFrame(props: FrameProps) {
         );
       }}
     </FrameBody>,
-    <Show when={props.frame.outcome.kind !== "active" && !completedFragment()}>
-      <McpConnectCards groups={state().replyGroups} />
-    </Show>,
-    <Show when={state().sourcePreviews.length > 0}>
-      <ChatLazyBoundary>
-        <ChatSourcePreviews
-          sources={state().sourcePreviews}
-          fetchFavicon={props.options.streamOptions.fetchLinkFavicon}
-        />
-      </ChatLazyBoundary>
-    </Show>,
-    <Show when={props.frame.outcome.kind === "interrupted"}>
-      <div class="chat-tasks-status chat-turn-recap chat-turn-recap--continuation" role="status">
-        {t("chat.composer.runInterrupted")}
-      </div>
+    <Show when={!props.continues}>
+      <FrameOutcome frame={props.frame} options={props.options} state={state()} />
     </Show>,
   ];
   return (
