@@ -2,7 +2,7 @@
 import base64,hashlib,json,os,re,stat,sys,time
 from pathlib import Path
 PROFILE="agent-tools-005"
-PARENT="b8e14ae5ed81e23d7e460f48753048ff8dffd982"
+PARENT="69a619b495a4f51dfc64ee1c343519426961bc13"
 PRODUCT="36f53121e85deed3f5cf202bd412896b53af439f"
 TREE="ac0f8523a7a5743d0c11a05db3a7522ebddc4af5"
 SUITE="src/gateway/server.agent-tools-005.product.test.ts"
@@ -14,9 +14,15 @@ PRIOR={"run":"53016674644","head":"fd8eeacb7230101b7b2b76357fef6c65c3bc35e0","at
 TRIAL1={"run":"53021298773","head":"f66e7b21ec6c9dc40271a16d9919daf5b7468652","attempt":1,"authorization":"164174978761","trial":"164175055640","totalJobs":34,"skippedJobs":32,
         "artifact":"18353655624","zipSha256":"37e96403886746c5eda1f5c41dbf778650d40cf88c439a3fc98b4251a866c484",
         "receiptSha256":"49a1a6a4a1c72ff99678b60d8e89b63db41153859937ac60c83c378ed9e32876","outcome":"inconclusive"}
-TRIAL2={"run":"53025924693","head":PARENT,"attempt":1,"authorization":"164190300814","trial":"164190376593","totalJobs":34,"skippedJobs":32,
+TRIAL2={"run":"53025924693","head":"b8e14ae5ed81e23d7e460f48753048ff8dffd982","attempt":1,"authorization":"164190300814","trial":"164190376593","totalJobs":34,"skippedJobs":32,
         "artifact":"18353948758","zipSha256":"2e391de5df83318ff0eb07983bba5b6699bc44fd2d6cdd1890e22547641d6884",
         "receiptSha256":"36bc2cdbb6b25eca4a71203874a7e5e34c00f1b1e149615efa3c234cdcc9a1cb","outcome":"inconclusive"}
+TRIAL3={"run":"53028930872","head":PARENT,"attempt":1,"authorization":"164200268954","trial":"164200339595","totalJobs":34,"skippedJobs":32,
+        "artifact":"18356895730","zipSha256":"fb330723fe43b29a00d8af267aca838ee159aa72f481f0aa367ddcb511d00236",
+        "receiptSha256":"306132111e6124736264156910d407bf2769a1ec23a64525dda518dbcce4c3eb","outcome":"inconclusive"}
+MID_CHECKS=("unlocalized","route","model","tool-pair","yield-note","active-wake","request-builder","context-call","context-result","tail-count","item-kind",
+            "marker-scope","typed-record","call-ancestry","turn-anchor","marker-projection","authored-input","marker-wire","item-wire","input-count","result-frame")
+MARKER="Turn yielded.\n\n[Context: The previous turn ended intentionally via sessions_yield while waiting for a follow-up event.]"
 def need(ok):
     if not ok:raise ValueError("incomplete evidence")
 def hashed(s):return base64.urlsafe_b64encode(hashlib.sha256(s.encode()).digest()).rstrip(b"=").decode("ascii")
@@ -47,6 +53,16 @@ def grade(e):
     root_start,root_result,root_wake=e["rootBarrier"]
     need(same(root_start,[root,calls["rootYield"],[]]) and same(root_result,[root,calls["rootYield"],"yielded",False]))
     need(same(root_wake,[root,key,m["key"],m["run"],m["task"],[m["run"]],"pending",True]))
+    physical=e["middlePhysical"];need(tag(physical) and physical not in ids)
+    markers=e["yieldMarkers"];exact(markers,"root middle")
+    for role,k,physical_id,issuer,call in [("root",key,sid,root,calls["rootYield"]),("middle",m["key"],physical,m["run"],calls["middleYield"])]:
+        proof=markers[role]
+        if proof is None:continue
+        exact(proof,"seen facts");need(type(proof["seen"]) is int and proof["seen"] in (1,2,3))
+        facts=proof["facts"];need(type(facts) is list and len(facts)==13 and facts[:4]==[k,physical_id,issuer,call])
+        call_row,res_row,marker_row,body,stamp,turn_row,turn_key,expected,wire=facts[4:]
+        need(all(tag(x) for x in (call_row,res_row,marker_row,body,turn_row,turn_key,expected,wire)) and len({turn_row,call_row,res_row,marker_row})==4 and
+             body==hashed(MARKER) and type(stamp) is int and 0<stamp<2**53 and expected==wire)
     mid,top=e["middleReceive"],e["rootReceive"]
     fields="model producer sourceKey task owner original run delivery prepared current terminal result call"
     exact(mid,fields+" successor lineage");exact(top,fields)
@@ -72,7 +88,7 @@ def grade(e):
     need(tm["subscribed"]<tm["send"]<tm["middleAccepted"]<tm["registered"] and tm["send"]<tm["middleStart"]<tm["leafHeld"]<tm["registered"] and
          tm["middleStart"]<tm["leafAccepted"]<tm["yieldIssue"]<tm["nativeStart"]<tm["nativeResult"]<tm["registered"]<
          tm["release"]<tm["leafAnswer"]<tm["middleReceive"]<tm["rootReceive"]<tm["fence"])
-    return {k:e[k] for k in ("session","sid","root","calls","ack","middle","leaf","start","result","registration","rootBarrier","leafFinal","middleReceive","report","rootReceive","fence","time")}
+    return {k:e[k] for k in ("session","sid","root","calls","ack","middle","middlePhysical","leaf","start","result","registration","rootBarrier","yieldMarkers","leafFinal","middleReceive","report","rootReceive","fence","time")}
 def raw(p,limit):
     need(p.resolve(strict=True)==p)
     with os.fdopen(os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),"rb") as fd:
@@ -91,6 +107,17 @@ def unpack(x):
         if type(v) is dict:return {k:expand(a) for k,a in v.items()}
         need(not tag(v));return v
     e=expand(body);need(len(used)==len(table));return e
+def pack_witness(witness):
+    table=[]
+    def compress(v):
+        if tag(v):
+            if v not in table:need(len(table)<40);table.append(v)
+            return -1-table.index(v)
+        if type(v) is list:return [compress(a) for a in v]
+        if type(v) is dict:return {k:compress(a) for k,a in v.items()}
+        return v
+    body=compress(witness);packed=[table,body]
+    need(same(unpack(packed),witness));return packed
 def obj(p,cap,*,packed=False):
     def unique(pairs):
         d=dict(pairs);need(len(d)==len(pairs));return d
@@ -117,7 +144,7 @@ def main():
     need(env["GITHUB_RUN_ATTEMPT"]=="1" and re.fullmatch("[0-9a-f]{40}",env["GITHUB_SHA"]) and env["GITHUB_SHA"]!=PARENT and
          re.fullmatch("[1-9][0-9]{0,18}",env["GITHUB_RUN_ID"]))
     result=dict(profile=PROFILE,validation=env["GITHUB_SHA"],parent=PARENT,product=PRODUCT,tree=TREE,run=env["GITHUB_RUN_ID"],
-                attempt=1,prior=PRIOR,trial1=TRIAL1,trial2=TRIAL2,suite=SUITE,title=TITLE,outcome="inconclusive")
+                attempt=1,prior=PRIOR,trial1=TRIAL1,trial2=TRIAL2,trial3=TRIAL3,suite=SUITE,title=TITLE,outcome="inconclusive")
     stage="selection"
     try:
         p=data/"vitest.json";b=raw(p,1_000_000);rep=json.loads(b);suite,=rep["testResults"];test,=suite["assertionResults"]
@@ -127,7 +154,7 @@ def main():
         need(int(sys.argv[1])==0 and rep["success"] is True and test["status"]==suite["status"]=="passed" and
              rep["numPassedTests"]==1 and rep["numFailedTests"]==rep["numFailedTestSuites"]==rep["numPendingTests"]==rep["numTodoTests"]==0 and not test["failureMessages"])
         e=obj(data/"case.json",6000,packed=True);need(bound(e,env) and e["product"]==PRODUCT and e["tree"]==TREE and e["attempt"]=="1")
-        result["witness"]=grade(e);result["outcome"]="pass";stage="complete"
+        witness=grade(e);result["witness"]=pack_witness(witness);result["witnessEncoding"]="sha256-table-v1";result["outcome"]="pass";stage="complete"
     except (ValueError,KeyError,OSError,TypeError,IndexError,AttributeError,RecursionError):pass
     result["boundary"]=stage
     try:
@@ -137,7 +164,8 @@ def main():
         for k in ("nativeStarts","nativeResults","mid","root"):need(type(d[k]) is int and 0<=d[k]<=2)
         follow=d["follow"];exact(follow,"marker lineage emit wake http start result pair input")
         need(all(type(x) is int and 0<=x<=(255 if k=="http" else 3) for k,x in follow.items()))
-        result["diagnostic"]={"follow":follow,**{k:d[k] for k in ("stage","broken","held","registered","transition","messageWait","pause","notice","nativeStarts","nativeResults","mid","root")},"opening":opening_diagnostic(d["opening"])}
+        n=d["midCheck"];need(type(n) is int and 0<=n<len(MID_CHECKS))
+        result["diagnostic"]={"middleCheck":MID_CHECKS[n],"follow":follow,**{k:d[k] for k in ("stage","broken","held","registered","transition","messageWait","pause","notice","nativeStarts","nativeResults","mid","root")},"opening":opening_diagnostic(d["opening"])}
     except (ValueError,KeyError,OSError,TypeError,RecursionError):pass
     def encode():return (json.dumps(result,separators=(",",":"),allow_nan=False)+"\n").encode("ascii")
     b=encode()

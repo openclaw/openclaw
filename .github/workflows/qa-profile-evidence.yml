@@ -362,23 +362,23 @@ jobs:
         with:
           retries: 0
           script: |
-            const parent = "b8e14ae5ed81e23d7e460f48753048ff8dffd982", firstHead = "f66e7b21ec6c9dc40271a16d9919daf5b7468652", priorHead = "fd8eeacb7230101b7b2b76357fef6c65c3bc35e0";
+            const parent = "69a619b495a4f51dfc64ee1c343519426961bc13", secondHead = "b8e14ae5ed81e23d7e460f48753048ff8dffd982", firstHead = "f66e7b21ec6c9dc40271a16d9919daf5b7468652", priorHead = "fd8eeacb7230101b7b2b76357fef6c65c3bc35e0";
             const repo = "openclaw/openclaw", file = ".github/workflows/qa-profile-evidence.yml";
             const branch = "validation/chaos-claw-healthy-abe3dc4a", current = context.sha;
-            const prior = 53016674644, firstTrial = 53021298773, secondTrial = 53025924693;
+            const prior = 53016674644, firstTrial = 53021298773, secondTrial = 53025924693, thirdTrial = 53028930872;
             const deadline = performance.now()+80000;
             let calls = 0, bytes = 0, check = "origin";
             const ok = v => { if (!v) throw Error("hold"); };
             const timeout = () => { const left = Math.floor(deadline-performance.now()); ok(left>0); return AbortSignal.timeout(left); };
             const get = async (label,path,prefix=false) => {
-              check=label; ok(++calls<=11);
+              check=label; ok(++calls<=14);
               const r=await fetch("https://api.github.com/repos/"+repo+path,{
                 redirect:"error", signal:timeout(),
                 headers:{Accept:"application/vnd.github+json","User-Agent":"openclaw-qa-agent-tools-005","X-GitHub-Api-Version":"2022-11-28"}});
               core.info(label+" HTTP="+r.status);
               ok(r.status===200 && !r.headers.has("retry-after") && (prefix || !r.headers.has("link")));
               const remaining=r.headers.get("x-ratelimit-remaining");
-              ok(/^\d+$/.test(remaining||"") && Number(remaining)>=14-calls);
+              ok(/^\d+$/.test(remaining||"") && Number(remaining)>=17-calls);
               const parts=[]; let size=0;
               for await (const part of r.body) {size+=part.length; bytes+=part.length;ok(size<=262144 && bytes<=2097152 && performance.now()<deadline);parts.push(part);}
               return JSON.parse(Buffer.concat(parts).toString("utf8"));
@@ -396,16 +396,16 @@ jobs:
               const perm=await github.rest.repos.getCollaboratorPermissionLevel({...context.repo,username:a,
                 request:{retries:0,signal:timeout()}});
               ok(["write","maintain","admin"].includes(perm.data.permission));
-              // Coordinator precondition outside these eleven reads: after remote signature verification,
+              // Coordinator precondition outside these fourteen reads: after remote signature verification,
               // retain total_count=0 and zero rows for the all-date, all-branch repository-level
               // /actions/runs?head_sha=<this exact SHA>&per_page=2 BEFORE dispatch. Not a runner fetch.
-              const commits=await get("ordered-signatures","/commits?sha="+current+"&per_page=4&page=1",true);
-              const heads=[current,parent,firstHead,priorHead],parents=[parent,firstHead,priorHead,"27bd213deb9ba77f4390b19211bfccf2469ebecc"];
-              ok(Array.isArray(commits) && commits.length===4 && new Set(heads).size===4);
-              for(let n=0;n<4;n++){const c=commits[n];ok(c.sha===heads[n] && c.parents?.length===1 && c.parents[0].sha===parents[n] &&
+              const commits=await get("ordered-signatures","/commits?sha="+current+"&per_page=5&page=1",true);
+              const heads=[current,parent,secondHead,firstHead,priorHead],parents=[parent,secondHead,firstHead,priorHead,"27bd213deb9ba77f4390b19211bfccf2469ebecc"];
+              ok(Array.isArray(commits) && commits.length===5 && new Set(heads).size===5);
+              for(let n=0;n<5;n++){const c=commits[n];ok(c.sha===heads[n] && c.parents?.length===1 && c.parents[0].sha===parents[n] &&
                 c.commit?.verification?.verified===true && c.commit.verification.reason==="valid");}
               const oneRun=async(head,profile,id,live)=>{
-                const result=await get(live?"unique-child":head===priorHead?"unique-predecessor":head===firstHead?"unique-first-trial":"unique-second-trial","/actions/workflows/qa-profile-evidence.yml/runs?event=workflow_dispatch&head_sha="+head+"&per_page=2&page=1");
+                const result=await get(live?"unique-child":head===priorHead?"unique-predecessor":head===firstHead?"unique-first-trial":head===secondHead?"unique-second-trial":"unique-third-trial","/actions/workflows/qa-profile-evidence.yml/runs?event=workflow_dispatch&head_sha="+head+"&per_page=2&page=1");
                 ok(result.total_count===1 && result.workflow_runs?.length===1);const r=result.workflow_runs[0];
                 ok(r.id===id && r.head_sha===head && r.run_attempt===1 && r.path===file && r.event==="workflow_dispatch" &&
                   Number.isSafeInteger(r.workflow_id) && r.workflow_id>0 && r.repository?.full_name===repo && r.head_repository?.full_name===repo &&
@@ -415,11 +415,12 @@ jobs:
               };
               const previous=await oneRun(priorHead,"agent-tools-004",prior,false);
               const attempted=await oneRun(firstHead,"agent-tools-005",firstTrial,false);
-              const latest=await oneRun(parent,"agent-tools-005",secondTrial,false);
+              const second=await oneRun(secondHead,"agent-tools-005",secondTrial,false);
+              const latest=await oneRun(parent,"agent-tools-005",thirdTrial,false);
               const fresh=await oneRun(current,"agent-tools-005",context.runId,true);
               const created=Date.parse(fresh.created_at);
-              ok(previous.workflow_id===fresh.workflow_id && attempted.workflow_id===fresh.workflow_id && latest.workflow_id===fresh.workflow_id &&
-                Date.parse(previous.created_at)<=Date.parse(attempted.created_at) && Date.parse(attempted.created_at)<=Date.parse(latest.created_at) && Date.parse(latest.created_at)<=created);
+              ok(previous.workflow_id===fresh.workflow_id && attempted.workflow_id===fresh.workflow_id && second.workflow_id===fresh.workflow_id && latest.workflow_id===fresh.workflow_id &&
+                Date.parse(previous.created_at)<=Date.parse(attempted.created_at) && Date.parse(attempted.created_at)<=Date.parse(second.created_at) && Date.parse(second.created_at)<=Date.parse(latest.created_at) && Date.parse(latest.created_at)<=created);
               const jobs=await get("predecessor-jobs","/actions/runs/"+prior+"/attempts/1/jobs?per_page=100&page=1");
               ok(jobs.total_count===32 && jobs.jobs?.length===32 && new Set(jobs.jobs.map(j=>j.id)).size===32);
               for(const j of jobs.jobs)ok(Number.isSafeInteger(j.id) && j.run_id===prior && j.run_attempt===1 &&
@@ -451,8 +452,9 @@ jobs:
                   firstZip.workflow_run?.id===run && firstZip.workflow_run.head_sha===head && firstZip.workflow_run.head_branch===branch);
               };
               await checkTrial("first-trial",firstHead,firstTrial,164174978761,164175055640,18353655624,"37e96403886746c5eda1f5c41dbf778650d40cf88c439a3fc98b4251a866c484");
-              await checkTrial("second-trial",parent,secondTrial,164190300814,164190376593,18353948758,"2e391de5df83318ff0eb07983bba5b6699bc44fd2d6cdd1890e22547641d6884");
-              ok(calls===11 && performance.now()<deadline && Number.isFinite(created) && created<=Date.now() && Date.now()<created+1800000);
+              await checkTrial("second-trial",secondHead,secondTrial,164190300814,164190376593,18353948758,"2e391de5df83318ff0eb07983bba5b6699bc44fd2d6cdd1890e22547641d6884");
+              await checkTrial("third-trial",parent,thirdTrial,164200268954,164200339595,18356895730,"fb330723fe43b29a00d8af267aca838ee159aa72f481f0aa367ddcb511d00236");
+              ok(calls===14 && performance.now()<deadline && Number.isFinite(created) && created<=Date.now() && Date.now()<created+1800000);
               core.setOutput("deadline",String(Math.floor(created/1000)+1800));core.setOutput("authorized","true");
             } catch {core.setFailed("agent-tools-005 HOLD: "+check);}
 
@@ -5061,21 +5063,22 @@ jobs:
         with:
           ref: ${{ github.sha }}
           path: harness
-          fetch-depth: 5
+          fetch-depth: 6
           persist-credentials: false
       - name: Verify signed child scope
         working-directory: harness
         run: |
           set -euo pipefail
-          parent=b8e14ae5ed81e23d7e460f48753048ff8dffd982
+          parent=69a619b495a4f51dfc64ee1c343519426961bc13
+          second=b8e14ae5ed81e23d7e460f48753048ff8dffd982
           first=f66e7b21ec6c9dc40271a16d9919daf5b7468652
           prior=fd8eeacb7230101b7b2b76357fef6c65c3bc35e0
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && "$(git show -s --format=%P HEAD)" == "$parent" ]]
           # Same public signer as the verified, immutable parent. Ephemeral trust file only.
           signer="$RUNNER_TEMP/child-wait-allowed-signers"
           printf '%s\n' 'qa ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGlfoeXJWO5tYfjGOoPYSvd1iAz3ZOYQ/DLbvYwPXNPH' > "$signer"
-          [[ "$(git show -s --format=%P "$parent")" == "$first" && "$(git show -s --format=%P "$first")" == "$prior" && "$(git show -s --format=%P "$prior")" == "27bd213deb9ba77f4390b19211bfccf2469ebecc" ]]
-          for commit in "$prior" "$first" "$parent" "$GITHUB_SHA"; do
+          [[ "$(git show -s --format=%P "$parent")" == "$second" && "$(git show -s --format=%P "$second")" == "$first" && "$(git show -s --format=%P "$first")" == "$prior" && "$(git show -s --format=%P "$prior")" == "27bd213deb9ba77f4390b19211bfccf2469ebecc" ]]
+          for commit in "$prior" "$first" "$second" "$parent" "$GITHUB_SHA"; do
             git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$signer" verify-commit "$commit"
           done
           changed=(.github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/agent-tools-005-run.sh scripts/qa/chaos-claw/agent-tools-005-verify.py scripts/qa/chaos-claw/agent-tools-005.test.ts.txt)
@@ -5085,9 +5088,9 @@ jobs:
             [[ "$(git ls-tree HEAD -- "$file" | cut -d' ' -f1)" == 100644 ]] || exit 1
           done
           sha256sum -c --strict --status <<'SHA256'
-          20e49240a533d44b3b28a923d7ea6f678d20548269a15619d8a94b47226b1116  scripts/qa/chaos-claw/agent-tools-005-run.sh
-          bc5b815a47614c45385a00b470d1ad5afdd34ccf85fd699d735c6e6b1af7be37  scripts/qa/chaos-claw/agent-tools-005-verify.py
-          3d9f07a640667a264587f794e3e4ac76db30db61983d5dd4d8568a1eda8025fa  scripts/qa/chaos-claw/agent-tools-005.test.ts.txt
+          a25196504601fd7d17a757e203cdb96113a0ef4fa49ae717bb505c50599300d4  scripts/qa/chaos-claw/agent-tools-005-run.sh
+          e57add305c8815d26a4f659a11a882782f0c38f33768d1c4000e2416bc071bd7  scripts/qa/chaos-claw/agent-tools-005-verify.py
+          9ea357db00a6d2931215be0cd9b010bd7b85ebd54e38387463a89860dd7dcd20  scripts/qa/chaos-claw/agent-tools-005.test.ts.txt
           SHA256
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
