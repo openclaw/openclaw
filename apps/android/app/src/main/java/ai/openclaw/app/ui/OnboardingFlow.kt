@@ -594,7 +594,7 @@ internal fun gatewayRecoveryDiagnosticText(
   localizeLabel: (String) -> String = { label -> nativeString(label) },
 ): String =
   // Diagnostic labels are UI copy; values stay verbatim so copied evidence matches gateway state.
-  listOf(
+  listOfNotNull(
     localizeLabel("OpenClaw Android gateway diagnostic"),
     "${localizeLabel("Gateway")}: $gatewayName",
     "${localizeLabel("Status")}: $statusText",
@@ -603,6 +603,10 @@ internal fun gatewayRecoveryDiagnosticText(
     "${localizeLabel("Ready to continue")}: $gatewayPairingCanContinue",
     "${localizeLabel("Error code")}: ${gatewayConnectionProblem?.code ?: "n/a"}",
     "${localizeLabel("Reason")}: ${gatewayConnectionProblem?.reason ?: "n/a"}",
+    gatewayConnectionProblem
+      ?.takeIf { it.code == "PROTOCOL_MISMATCH" }
+      ?.let { protocolMismatchVersions(it.clientMinProtocol, it.clientMaxProtocol, it.expectedProtocol) }
+      ?.let { "${localizeLabel("Protocol versions")}: $it" },
     "${localizeLabel("Request ID")}: ${gatewayConnectionProblem?.requestId ?: "n/a"}",
     "${localizeLabel("Next step")}: ${gatewayConnectionProblem?.recommendedNextStep ?: "n/a"}",
     "${localizeLabel("Retryable")}: ${gatewayConnectionProblem?.retryable ?: false}",
