@@ -106,6 +106,12 @@ describe("runPreparedCliAgent interrupted partial output", () => {
   const repeated = "No errors found.";
   const withTail = "Done.\n\nThe backup is ready.";
   const links = "[Details](https://example.test/info) and [Schedule](https://example.test/time)";
+  const bothLabels = [
+    ...link,
+    claudeMessageStart("schedule"),
+    claudeTextDelta("Schedule"),
+    record("Schedule", "schedule"),
+  ];
   const repeatedAnswer = "No errors found.\n\nAll checks passed.";
   const repeatedNote = [
     claudeMessageStart("note"),
@@ -122,6 +128,31 @@ describe("runPreparedCliAgent interrupted partial output", () => {
     claudeTextDelta("\n" + example),
   ];
   it.each([
+    {
+      name: "a mixed note and answer delivered together",
+      frames: [...narration, ...done],
+      receipt: note + "\n\nDone.",
+      expected: [],
+    },
+    {
+      name: "a full pending receipt before its matching note",
+      frames: [
+        claudeMessageStart("note"),
+        claudeTextDelta("Done."),
+        ...tool,
+        claudeMessageStart("answer"),
+        claudeTextDelta(withTail),
+      ],
+      live: "Done.",
+      receipt: withTail,
+      secondReceipt: "Done.",
+      expected: [],
+    },
+    {
+      name: "two nested labels inside a styled paragraph",
+      frames: [...bothLabels, held("**See " + links + "**")],
+      expected: ["**See " + links + "**"],
+    },
     {
       name: "adjacent native link labels from one response",
       frames: [
@@ -170,13 +201,7 @@ describe("runPreparedCliAgent interrupted partial output", () => {
     },
     {
       name: "two native labels in a single formatted paragraph",
-      frames: [
-        ...link,
-        claudeMessageStart("schedule"),
-        claudeTextDelta("Schedule"),
-        record("Schedule", "schedule"),
-        held(links),
-      ],
+      frames: [...bothLabels, held(links)],
       expected: [links],
     },
     {
@@ -552,87 +577,93 @@ describe("runPreparedCliAgent interrupted partial output", () => {
       expected: [note, "Done."],
       commentary: true,
     },
-  ])("restarts with $name", async ({ frames, receipt, expected, commentary, rendered, live }) => {
-    const target = {
-      agentId: "main",
-      sessionKey: "agent:main:restart",
-      sessionId: "restart",
-      storePath: "store",
-    };
-    const context = buildPreparedCliRunContext({ sessionTarget: target });
-    const stop = new AbortController();
-    const reason = createAgentRunRestartAbortError();
-    if (rendered) {
-      context.backendResolved.textTransforms = {
-        output: [
-          { from: "First.", to: "A" },
-          { from: "More.", to: "B" },
-        ],
+  ])(
+    "restarts with $name",
+    async ({ frames, receipt, secondReceipt, expected, commentary, rendered, live }) => {
+      const target = {
+        agentId: "main",
+        sessionKey: "agent:main:restart",
+        sessionId: "restart",
+        storePath: "store",
       };
-    }
-    context.params.persistAssistantTranscript = true;
-    context.params.abortSignal = stop.signal;
-    context.params.assertCurrent = () => stop.signal.throwIfAborted();
-    using append = vi
-      .spyOn(transcript, "appendExactAssistantMessageToSessionTranscript")
-      .mockResolvedValue({ ok: true, target, messageId: "reply" });
-    executePreparedCliRunMock.mockImplementationOnce(async (_context, _session, options) => {
-      const onCommentaryText = vi.fn();
-      const parser = createClaudeParser({
-        onCommentaryText: live ? onCommentaryText : undefined,
-        onNativeReply: options?.onNativeReply,
-        onNativeReplyRejected: options?.onNativeReplyRejected,
-        onNativeReplyPhase: options?.onNativeReplyPhase,
+      const context = buildPreparedCliRunContext({ sessionTarget: target });
+      const stop = new AbortController();
+      const reason = createAgentRunRestartAbortError();
+      if (rendered) {
+        context.backendResolved.textTransforms = {
+          output: [
+            { from: "First.", to: "A" },
+            { from: "More.", to: "B" },
+          ],
+        };
+      }
+      context.params.persistAssistantTranscript = true;
+      context.params.abortSignal = stop.signal;
+      context.params.assertCurrent = () => stop.signal.throwIfAborted();
+      using append = vi
+        .spyOn(transcript, "appendExactAssistantMessageToSessionTranscript")
+        .mockResolvedValue({ ok: true, target, messageId: "reply" });
+      executePreparedCliRunMock.mockImplementationOnce(async (_context, _session, options) => {
+        const onCommentaryText = vi.fn();
+        const parser = createClaudeParser({
+          onCommentaryText: live ? onCommentaryText : undefined,
+          onNativeReply: options?.onNativeReply,
+          onNativeReplyRejected: options?.onNativeReplyRejected,
+          onNativeReplyPhase: options?.onNativeReplyPhase,
+        });
+        finishCliFrames(parser, { type: "init", session_id: sessionId }, ...frames);
+        if (live) {
+          expect(onCommentaryText.mock.calls).toEqual([[live]]);
+        }
+        const output = parser.getOutput();
+        assert(output);
+        const delivery = receipt
+          ? {
+              didSendViaMessagingTool: true,
+              didDeliverSourceReplyViaMessageTool: true,
+              messagingToolSourceReplyPayloads: (secondReceipt
+                ? [receipt, secondReceipt]
+                : [receipt]
+              ).map((text) => ({ text, sourceReplyFinal: true as const })),
+            }
+          : {};
+        stop.abort(reason);
+        if (output.partialOutputRejected && output.errorText) {
+          const error = createCliStreamRefusalError(
+            output.errorText,
+            { provider: "claude-cli", model: "sonnet", sessionId },
+            output,
+            { code: CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE },
+          );
+          throw attachCliMessagingDeliveryEvidence(error, delivery);
+        }
+        assert(!output.errorText);
+        return { ...output, ...delivery, terminalInterruption: { reason: "aborted" } };
       });
-      finishCliFrames(parser, { type: "init", session_id: sessionId }, ...frames);
-      if (live) {
-        expect(onCommentaryText.mock.calls).toEqual([[live]]);
+      await expect(runPreparedCliAgent(context)).rejects.toBe(reason);
+      const calls = append.mock.calls.map(([row]) => row);
+      expect(calls.map(({ message }) => message)).toMatchObject(
+        expected.map((text) => ({
+          role: "assistant",
+          stopReason: "aborted",
+          content: [{ type: "text", text }],
+        })),
+      );
+      expect(new Set(calls.map((row) => row.idempotencyKey)).size).toBe(expected.length);
+      for (const [i, text] of expected.entries()) {
+        if (text === note || (i === 0 && (commentary || live))) {
+          expect(calls[i]?.message.content).toMatchObject([
+            { textSignature: expect.stringContaining('"phase":"commentary"') },
+          ]);
+        }
       }
-      const output = parser.getOutput();
-      assert(output);
-      const delivery = receipt
-        ? {
-            didSendViaMessagingTool: true,
-            didDeliverSourceReplyViaMessageTool: true,
-            messagingToolSourceReplyPayloads: [{ text: receipt, sourceReplyFinal: true as const }],
-          }
-        : {};
-      stop.abort(reason);
-      if (output.partialOutputRejected && output.errorText) {
-        const error = createCliStreamRefusalError(
-          output.errorText,
-          { provider: "claude-cli", model: "sonnet", sessionId },
-          output,
-          { code: CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE },
-        );
-        throw attachCliMessagingDeliveryEvidence(error, delivery);
+      if (commentary) {
+        expect(calls[0]?.message).toMatchObject({
+          __openclaw: { externalId: "note", cliSessionId: sessionId },
+        });
       }
-      assert(!output.errorText);
-      return { ...output, ...delivery, terminalInterruption: { reason: "aborted" } };
-    });
-    await expect(runPreparedCliAgent(context)).rejects.toBe(reason);
-    const calls = append.mock.calls.map(([row]) => row);
-    expect(calls.map(({ message }) => message)).toMatchObject(
-      expected.map((text) => ({
-        role: "assistant",
-        stopReason: "aborted",
-        content: [{ type: "text", text }],
-      })),
-    );
-    expect(new Set(calls.map((row) => row.idempotencyKey)).size).toBe(expected.length);
-    for (const [i, text] of expected.entries()) {
-      if (text === note || (i === 0 && (commentary || live))) {
-        expect(calls[i]?.message.content).toMatchObject([
-          { textSignature: expect.stringContaining('"phase":"commentary"') },
-        ]);
-      }
-    }
-    if (commentary) {
-      expect(calls[0]?.message).toMatchObject({
-        __openclaw: { externalId: "note", cliSessionId: sessionId },
-      });
-    }
-  });
+    },
+  );
 
   const first = "Streamed before restart.";
   const second = "Another block.";

@@ -57,6 +57,7 @@ function includeStreamedNarration(
 
 export type CliRestartText = {
   position: string;
+  sourceReplyCheckpointKey?: string;
   nativeIdentity?: { cliSessionId: string; externalId: string; cliCoveredExternalIds?: string[] };
   text: string;
   phase?: "commentary";
@@ -69,27 +70,25 @@ export function resolveCliRestartRows(
   replies: ReadonlyMap<string, CliNativeReply>,
   replacements?: PluginTextReplacement[],
 ) {
-  const receipts = new Map<string, number>();
+  const receipts = new Map<string, NonNullable<CliOutput["messagingToolSourceReplyPayloads"]>>();
   let maxLength = replacements?.length ? Infinity : 0;
   for (const payload of output.messagingToolSourceReplyPayloads ?? []) {
     const text = payload.text?.trim();
     if (text) {
-      receipts.set(text, (receipts.get(text) ?? 0) + 1);
+      const matches = receipts.get(text) ?? [];
+      matches.push(payload);
+      receipts.set(text, matches);
       maxLength = Math.max(maxLength, text.length);
     }
   }
   const consume = (text: string) => {
     const value = text.trim();
-    const count = receipts.get(value);
-    if (!count) {
-      return false;
-    }
-    if (count === 1) {
+    const matches = receipts.get(value);
+    const receipt = matches?.shift();
+    if (matches?.length === 0) {
       receipts.delete(value);
-    } else {
-      receipts.set(value, count - 1);
     }
-    return true;
+    return receipt;
   };
   if (!output.restartSegments) {
     if (consume(output.text)) {
@@ -99,16 +98,20 @@ export function resolveCliRestartRows(
     return resolveCliAssistantRows({
       output: { ...output, text: tail, messagingToolSourceReplyPayloads: undefined },
       nativeReplies: [...replies.values()].filter((reply) => !consume(reply.text)),
-      sourceReplyWasDelivered: consume(tail),
+      sourceReplyWasDelivered: Boolean(consume(tail)),
     });
   }
   const rows: (CliNativeReply | CliRestartText)[] = [];
   const written = new Set<string>();
-  const heldAnswers = new Map<number, string>();
+  const heldAnswers = new Map<number, { text: string; lastId?: string }>();
   if (receipts.size) {
-    for (const { heldIndex, text } of output.restartSegments) {
+    for (const { heldIndex, text, ranges } of output.restartSegments) {
       if (heldIndex !== undefined) {
-        heldAnswers.set(heldIndex, text);
+        const answer = heldAnswers.get(heldIndex) ?? { text };
+        for (const range of ranges) {
+          answer.lastId = range.coveredExternalIds?.at(-1) ?? answer.lastId;
+        }
+        heldAnswers.set(heldIndex, answer);
       }
     }
   }
@@ -136,10 +139,36 @@ export function resolveCliRestartRows(
   let deliveredHeld: number | undefined;
   for (const [index, segment] of output.restartSegments.entries()) {
     const answer = heldAnswers.get(index);
-    if (answer !== undefined && consume(applyPluginTextReplacements(answer, replacements))) {
+    const receipt = answer && consume(applyPluginTextReplacements(answer.text, replacements));
+    if (receipt) {
       deliveredHeld = index;
+      const last = answer.lastId && replies.get(answer.lastId);
+      if (last && receipt.transcriptOwner && receipt.idempotencyKey) {
+        const checkpoint = output.sourceReplyCheckpoint;
+        rows.push({
+          position: String(index),
+          text: "",
+          timestamp: last.timestamp,
+          sourceReplyCheckpointKey: receipt.idempotencyKey,
+          nativeIdentity: {
+            cliSessionId: last.cliSessionId,
+            externalId:
+              checkpoint?.mirrorKey === receipt.idempotencyKey
+                ? checkpoint.resultId
+                : last.externalId,
+          },
+        });
+      }
     }
     if (segment.heldIndex !== undefined && segment.heldIndex === deliveredHeld) {
+      continue;
+    }
+    if (
+      receipts.size &&
+      segment.heldIndex === undefined &&
+      segment.ranges.some((range) => range.kind !== "commentary") &&
+      consume(applyPluginTextReplacements(segment.text, replacements))
+    ) {
       continue;
     }
     let through = 0;

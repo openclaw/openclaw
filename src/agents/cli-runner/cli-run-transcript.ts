@@ -349,6 +349,7 @@ export async function persistCliAssistantTranscript(params: {
                 restartPosition: reply.position,
                 phase: reply.phase,
                 nativeIdentity: reply.nativeIdentity,
+                sourceReplyCheckpointKey: reply.sourceReplyCheckpointKey,
               }
             : {
                 nativeIdentity: { cliSessionId: reply.cliSessionId, externalId: reply.externalId },

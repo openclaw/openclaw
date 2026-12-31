@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { markdownToIR } from "../../packages/markdown-core/src/ir.js";
 import { readClaudeReplyContent } from "../agents/cli-output-claude-content.js";
 import type {
   ChatHistoryPage,
@@ -18,6 +19,7 @@ import {
 import { createTranscriptDisplaySource } from "../sessions/transcript-display-position.js";
 import type { TranscriptReadWindow } from "../sessions/transcript-read-window.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { isOpenClawDeliveryMirrorAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import {
   dropPreSessionStartAnnouncePairs,
   isPreSessionStartAssistantMessage,
@@ -84,6 +86,7 @@ function nativeAnswerCoverage() {
   const groups = new Map<string, { indices: number[]; whole: string; tail?: string }>();
   const covered = new Map<number, number>();
   const textRecords = new Map<string, number>();
+  const labelDigests = new Map<number, string>();
   const hash = (text: string) => createHash("sha256").update(text, "utf16le");
   let current:
     | {
@@ -119,6 +122,7 @@ function nativeAnswerCoverage() {
       const { text, thinking, supported } = readClaudeReplyContent(message.content);
       if (text && supported && !thinking) {
         textRecords.set(key, index);
+        labelDigests.set(index, hash(text.trimEnd()).digest("hex"));
       }
       if (!responseId) {
         flush(index - 1);
@@ -154,6 +158,29 @@ function nativeAnswerCoverage() {
       }
       const meta = asOptionalRecord(row["__openclaw"]);
       const key = resolveImportedExternalIdentityKey(meta);
+      if (
+        key &&
+        meta?.importedFrom === "claude-cli" &&
+        isOpenClawDeliveryMirrorAssistantMessage(row)
+      ) {
+        const last = textRecords.get(key);
+        if (last !== undefined) {
+          const ir = markdownToIR(readClaudeReplyContent(row.content).text);
+          const labels = ir.links.length ? ir.links : ir.styles;
+          const start = last - labels.length + 1;
+          if (
+            labels.every(
+              (span, i) =>
+                labelDigests.get(start + i) ===
+                hash(ir.text.slice(span.start, span.end)).digest("hex"),
+            )
+          ) {
+            for (let i = start; i <= last; i++) {
+              covered.set(i, localId);
+            }
+          }
+        }
+      }
       if (
         row.stopReason === "aborted" &&
         key &&

@@ -19,6 +19,7 @@ import {
 } from "../config/sessions/session-accessor.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import type { ChatHistoryPageParams } from "../config/sessions/session-history-types.js";
+import { appendAssistantMessageToSessionTranscript } from "../config/sessions/transcript.js";
 import * as nodeSqlite from "../infra/node-sqlite.js";
 import { confirmPersistedSteerTargetRunId } from "../sessions/user-turn-transcript-updates.js";
 import { extractAssistantTranscriptSourceText } from "../shared/chat-message-content.js";
@@ -158,61 +159,89 @@ function readPreparedPage(
   });
 }
 
-it.each([1, 2])("does not reimport native labels after a formatted restart: %s", async (count) => {
-  await withPagingHistory("cli-format-restart", async (fixture) => {
-    const labels = ["Details", "Schedule"].slice(0, count);
-    const result = labels.map((label) => `[${label}](https://example.test/${label})`).join(" and ");
-    const frames = labels.map((text, i) => ({
-      type: "assistant",
-      uuid: `label-${i}`,
-      session_id: fixture.nativeId,
-      timestamp: new Date(1000 + i).toISOString(),
-      message: {
-        role: "assistant",
-        id: `response-${i}`,
-        stop_reason: null,
-        content: [{ type: "text", text }],
-      },
-    }));
-    await fs.writeFile(
-      fixture.filePath,
-      [
-        ...frames.map((frame) => JSON.stringify(frame)),
-        native("later", "Details", Date.now() + 1000),
-      ].join("\n"),
-    );
-    const runParams = {
-      ...fixture.scope,
-      sessionFile: fixture.target.transcript.sessionFile,
-      provider: "claude-cli",
-      runId: "linked",
-      config: {},
-      workspaceDir: fixture.homeDir,
-      prompt: "hi",
-      timeoutMs: 1000,
-      persistAssistantTranscript: true,
-    };
-    const collector = collectCliNativeReplies(runParams, "fixture-model");
-    const parser = createClaudeParser(collector.callbacks);
-    finishCliFrames(parser, ...frames, { type: "result", result, openclaw_interim_result: true });
-    const output = expectDefined(parser.getOutput(), "interrupted Claude output");
-    await persistCliAssistantTranscript({
-      runParams,
-      modelId: "fixture-model",
-      stopReason: "aborted",
-      ...resolveCliRestartRows(output, collector.replies),
+it.each([1, 2, "mirror"] as const)(
+  "does not reimport native labels after a formatted restart: %s",
+  async (count) => {
+    await withPagingHistory("cli-format-restart", async (fixture) => {
+      const labels = ["Details", "Schedule"].slice(0, count === "mirror" ? 2 : count);
+      const result = labels
+        .map((label) => `[${label}](https://example.test/${label})`)
+        .join(" and ");
+      const frames = labels.map((text, i) => ({
+        type: "assistant",
+        uuid: `label-${i}`,
+        session_id: fixture.nativeId,
+        timestamp: new Date(1000 + i).toISOString(),
+        message: {
+          role: "assistant",
+          id: `response-${i}`,
+          stop_reason: null,
+          content: [{ type: "text", text }],
+        },
+      }));
+      await fs.writeFile(
+        fixture.filePath,
+        [
+          ...frames.map((frame) => JSON.stringify(frame)),
+          native("later", "Details", Date.now() + 1000),
+        ].join("\n"),
+      );
+      const runParams = {
+        ...fixture.scope,
+        sessionFile: fixture.target.transcript.sessionFile,
+        provider: "claude-cli",
+        runId: "linked",
+        config: {},
+        workspaceDir: fixture.homeDir,
+        prompt: "hi",
+        timeoutMs: 1000,
+        persistAssistantTranscript: true,
+      };
+      const collector = collectCliNativeReplies(runParams, "fixture-model");
+      const parser = createClaudeParser(collector.callbacks);
+      finishCliFrames(parser, ...frames, { type: "result", result, openclaw_interim_result: true });
+      const output = expectDefined(parser.getOutput(), "interrupted Claude output");
+      if (count === "mirror") {
+        const saved = await appendAssistantMessageToSessionTranscript({
+          ...fixture.scope,
+          expectedSessionId: fixture.scope.sessionId,
+          runId: runParams.runId,
+          idempotencyKey: "sent",
+          text: result,
+        });
+        expect(saved.ok).toBe(true);
+        output.messagingToolSourceReplyPayloads = [
+          { text: result, sourceReplyFinal: true, transcriptOwner: true, idempotencyKey: "sent" },
+        ];
+      }
+      await persistCliAssistantTranscript({
+        runParams,
+        modelId: "fixture-model",
+        stopReason: "aborted",
+        ...resolveCliRestartRows(output, collector.replies),
+      });
+      await waitForSessionTranscriptProjection(fixture.scope);
+      const page = await fixture.owner.run(fixture.target.database, () =>
+        readNativePage(historyParams(fixture, fixture.homeDir), fixture.readers),
+      );
+      if (count === "mirror") {
+        expect(page.messages).toContainEqual(
+          expect.objectContaining({
+            model: "delivery-mirror",
+            __openclaw: expect.objectContaining({
+              externalId: "label-1",
+              cliSessionId: fixture.nativeId,
+            }),
+          }),
+        );
+      }
+      expect(page.messages.map((message) => extractAssistantTranscriptSourceText(message))).toEqual(
+        [result, "Details"],
+      );
+      expect(page.messages.map(readChatHistoryMessageId).at(-1)).toBe("later");
     });
-    await waitForSessionTranscriptProjection(fixture.scope);
-    const page = await fixture.owner.run(fixture.target.database, () =>
-      readNativePage(historyParams(fixture, fixture.homeDir), fixture.readers),
-    );
-    expect(page.messages.map((message) => extractAssistantTranscriptSourceText(message))).toEqual([
-      result,
-      "Details",
-    ]);
-    expect(page.messages.map(readChatHistoryMessageId).at(-1)).toBe("later");
-  });
-});
+  },
+);
 
 it.each([
   ["covered", ["saved"]],
