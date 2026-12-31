@@ -238,6 +238,25 @@ describe("final delivery custody end to end", () => {
     expectNoExtraMessage();
   });
 
+  it("can claim a final again after the platform refused the first send", async () => {
+    const states: unknown[] = [];
+    const recordState = () =>
+      states.push(entry()?.pendingFinalDelivery?.deliveries?.map(({ state }) => state));
+    queueFinal(false);
+    await dispatch({
+      deliverWithProviderMessageSending: async (_payload, info) => {
+        await info.onPlatformSendDispatch();
+        recordState();
+        await info.onPlatformSendRejected?.();
+        recordState();
+        await info.onPlatformSendDispatch();
+        recordState();
+        return visible();
+      },
+    });
+    expect(states).toEqual([["unknown"], ["prepared"], ["unknown"]]);
+  });
+
   it("keeps an ambiguous final unknown without a warning on later turns", async () => {
     const ambiguous = new Error("socket closed before response");
     await expect(runTurn(() => Promise.reject(ambiguous))).rejects.toBe(ambiguous);

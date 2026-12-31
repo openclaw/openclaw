@@ -297,11 +297,7 @@ it("preserves error-turn media after a later reply", () => {
   const recovered = assistant({ stopReason: "stop", __openclaw: { runId: "run-retry" } });
   expect(project([question, failed, recovered])).toEqual([
     question,
-    {
-      role: "assistant",
-      content: [],
-      __openclaw: { runId: "run-retry", media, failedAttempt: true },
-    },
+    { role: "assistant", content: [], __openclaw: { runId: "run-retry", media } },
     recovered,
   ]);
 });

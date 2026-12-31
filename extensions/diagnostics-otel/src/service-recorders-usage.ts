@@ -236,7 +236,7 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
         evt,
         metadata,
         runtime.spanWithDuration("openclaw.message.processed", attrs, undefined, {
-          parentContext: runtime.internalOrTrustedExplicitParentContext(evt, metadata),
+          parentContext: runtime.resolvedParentContext(evt, metadata),
           startTimeMs: evt.ts,
         }),
       );
@@ -279,15 +279,14 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
       const span =
         trackedSpan ??
         runtime.spanWithDuration("openclaw.message.processed", spanAttrs, evt.durationMs, {
-          parentContext: runtime.internalOrTrustedExplicitParentContext(evt, metadata),
+          parentContext: runtime.resolvedParentContext(evt, metadata),
           endTimeMs: evt.ts,
         });
       runtime.setSpanAttrs(span, spanAttrs);
       if (evt.outcome === "error" && evt.error) {
         span.setStatus({ code: SpanStatusCode.ERROR, message: redactSensitiveText(evt.error) });
       }
-      const traceContext = runtime.internalOrTrustedTraceContext(evt, metadata);
-      runtime.completeTrackedLifecycleSpan(trackedSpan ? traceContext : undefined, span, evt.ts);
+      runtime.completeTurnSpan(runtime.internalOrTrustedTraceContext(evt, metadata), span, evt.ts);
     },
     "message.delivery.started"(evt) {
       runtime.messageDeliveryStartedCounter.add(1, messageDeliveryAttrs(evt));

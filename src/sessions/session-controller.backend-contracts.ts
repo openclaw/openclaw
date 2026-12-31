@@ -43,7 +43,7 @@ export type {
 export type ReplyBackendQueueMessageOptions = {
   currentInboundContext?: CurrentInboundPromptContext;
   steeringMode?: "all";
-  steeringTiming?: "after-tool";
+  steeringTiming?: "after-tool" | "after-step";
   isInboundUserMessage?: boolean;
   isInboundUserReply?: boolean;
   allowPendingUserInputAnswer?: false;
@@ -58,6 +58,8 @@ export type ReplyBackendQueueMessageOptions = {
   waitForTranscriptCommit?: boolean;
   queueIdentity?: string;
   abortSignal?: AbortSignal;
+  /** Withdraws the input until the run reads it, even after acceptance. */
+  withdrawalSignal?: AbortSignal;
   /** The runtime queued the input in order but has not read it yet. */
   onInputSubmitted?: () => void;
   onQueueAccepted?: (accepted: boolean) => void;

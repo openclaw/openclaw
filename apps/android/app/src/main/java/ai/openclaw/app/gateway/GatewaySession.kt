@@ -240,6 +240,9 @@ data class GatewayHelloSummary(
   val methods: Set<String>? = null,
   val capabilities: Set<String>? = null,
   val profileActivityViewerId: String? = null,
+  val bootId: String? = null,
+  val recoveryScope: String? = null,
+  val appliedConfigHash: String? = null,
 )
 
 internal data class GatewaySessionRouting(
@@ -291,6 +294,7 @@ internal class GatewayRequestRejected(
 internal class GatewayRequestTooLarge : GatewayRequestDefinitiveFailure("request too large to send")
 
 private const val GATEWAY_MAX_OUTGOING_FRAME_BYTES = 16L * 1024L * 1024L
+private const val FOREGROUND_PROBE_MAX_QUEUED_BYTES = 64L * 1024L
 internal const val GATEWAY_FRAME_ATTACHMENT_BUDGET_BYTES = ((GATEWAY_MAX_OUTGOING_FRAME_BYTES - 256L * 1024L) * 3L) / 4L
 
 /** Request frame was sent, but no response proved whether the gateway applied it. */
@@ -616,6 +620,21 @@ class GatewaySession(
     signalReconnect(resumeAuthPaused = false)
   }
 
+  internal fun onNetworkAvailabilityChanged(available: Boolean) {
+    if (available) {
+      retryAfterNetworkRestore()
+      return
+    }
+    val connection = readyConnection() ?: return
+    if (!isLoopbackGatewayHost(connection.target.endpoint.host, allowEmulatorBridgeAlias = false)) {
+      connection.cancelTransport()
+    }
+  }
+
+  internal fun checkConnectionOnForeground() {
+    currentConnection?.probeReadyConnection(onForeground = true)
+  }
+
   private fun signalReconnect(resumeAuthPaused: Boolean) {
     val connectionToClose: Connection?
     synchronized(lifecycleLock) {
@@ -625,7 +644,7 @@ class GatewaySession(
       } else {
         if (target.reconnectPausedForAuthFailure) return
         if (currentConnection?.hasOpenTransport() == true) {
-          currentConnection?.probeAfterNetworkRestore()
+          currentConnection?.probeReadyConnection(onForeground = false)
           return
         }
       }
@@ -1124,6 +1143,7 @@ class GatewaySession(
     private var connectHandshakeJob: Job? = null
 
     private var networkRestoreProbe: Job? = null
+    private var networkRestoreProbeOnForeground = false
 
     @Volatile
     private var connectRequestId: String? = null
@@ -1591,13 +1611,20 @@ class GatewaySession(
 
     fun hasOpenTransport(): Boolean = state.get() != ConnectionState.CLOSED && connectHandshakeJob != null
 
-    fun probeAfterNetworkRestore() {
+    fun probeReadyConnection(onForeground: Boolean) {
       synchronized(lifecycleLock) {
-        if (!isReady() || networkRestoreProbe?.isActive == true) return
+        if (!isReady()) return
+        if (networkRestoreProbe?.isActive == true) {
+          if (onForeground || !networkRestoreProbeOnForeground) return
+          networkRestoreProbe?.cancel()
+        }
         val probe =
           connectionScope.launch(lifecycleDispatcher, start = CoroutineStart.LAZY) {
             try {
-              request("health", buildJsonObject { put("probe", JsonPrimitive(false)) }, timeoutMs = 15_000)
+              request("health", buildJsonObject { put("probe", JsonPrimitive(false)) }, timeoutMs = 15_000) { enqueue ->
+                if (onForeground && (socket?.queueSize() ?: 0L) > FOREGROUND_PROBE_MAX_QUEUED_BYTES) throw CancellationException()
+                enqueue()
+              }
             } catch (err: CancellationException) {
               throw err
             } catch (_: Exception) {
@@ -1606,6 +1633,7 @@ class GatewaySession(
             }
           }
         networkRestoreProbe = probe
+        networkRestoreProbeOnForeground = onForeground
         probe.start()
       }
     }
@@ -1635,6 +1663,10 @@ class GatewaySession(
         if (socket == null && !socketCreationPending) closedDeferred.complete(Unit)
         socket
       }
+
+    fun cancelTransport() {
+      cancelSocket(synchronized(lifecycleLock) { socket })
+    }
 
     fun closeQuietly() {
       cancelSocket(retire())
@@ -2155,6 +2187,9 @@ class GatewaySession(
             methods = featureSet("methods"),
             capabilities = featureSet("capabilities"),
             profileActivityViewerId = authObj?.get("profileActivityViewerId").asJsonStringOrNull(),
+            bootId = server?.get("bootId").asJsonStringOrNull(),
+            recoveryScope = authObj?.get("recoveryScope").asJsonStringOrNull(),
+            appliedConfigHash = snapshot?.get("appliedConfigHash").asJsonStringOrNull(),
           ),
       )
     }

@@ -268,14 +268,15 @@ export function createCiWorkflowPlanningFixtures(
   function runCiChangedScopeFixture(
     changedPaths: string[],
     workflowEventName = "",
+    addedOrModified = changedPaths,
   ): Record<string, string> {
     const outputPath = path.join(tempDirs.make("openclaw-ci-scope-"), "scope.out");
     writeGitHubOutput(
-      detectChangedScope(changedPaths),
+      detectChangedScope(changedPaths, workflowEventName),
       outputPath,
       detectNodeFastScope(changedPaths),
       shouldRunNativeI18n(changedPaths),
-      changedPaths,
+      { paths: changedPaths, addedOrModified: new Set(addedOrModified) },
       workflowEventName,
     );
     return Object.fromEntries(
@@ -753,6 +754,10 @@ appendFileSync(process.env.TYPE_CALLS, [process.env.TYPE_ROW, process.env.OPENCL
               core_type_matrix: expectDefined(
                 readFullCheckOutputs(options.frozenTarget).core_type_matrix,
                 "full core type matrix",
+              ),
+              pair_core_type_stripes: expectDefined(
+                readFullCheckOutputs(options.frozenTarget).pair_core_type_stripes,
+                "full core type stripe layout",
               ),
             }
           : {}),

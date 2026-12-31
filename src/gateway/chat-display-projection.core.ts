@@ -89,6 +89,8 @@ export type ChatDisplayProjectionOptions = {
   resolveCurrentUserProfileDisplay?: CurrentUserProfileDisplayResolver;
   stripEnvelope?: boolean;
   keepActivityFor?: ReadonlySet<string>;
+  /** Runs that answer a session message on an older page, with the tools they started since. */
+  sessionSendRuns?: ReadonlyMap<string, ReadonlySet<string>>;
   turnBoundaryPending?: PendingTurnBoundary;
   assistantErrorPending?: boolean;
   subagentCoordination?: SubagentCoordinationDisplayResolver;
@@ -329,7 +331,7 @@ function isCompletedAssistantMessage(message: Record<string, unknown>): boolean 
   );
 }
 
-function hasAssistantHistoryMaterial(message: Record<string, unknown>): boolean {
+export function hasAssistantHistoryMaterial(message: Record<string, unknown>): boolean {
   return (
     hasVisibleAssistantReplyText(message) ||
     hasAssistantDisplayableNonTextContent(message) ||
@@ -377,15 +379,9 @@ export function isPendingAssistantError(value: unknown): boolean {
 function projectAssistantAttemptContent(message: Record<string, unknown>) {
   const diagnosticOnly = isDiagnosticOnlyAssistantError(message);
   const next = sanitizeAssistantErrorDisplayMessage(message, false);
+  next["__openclaw"] = { ...asOptionalRecord(next["__openclaw"]), failedAttempt: true };
   delete next.stopReason;
   delete next.openclawRunError;
-  // Keep recorded author fields for display consumers, but mark the salvaged partial
-  // and drop any incomplete handoff so it cannot confirm a model route or handoff.
-  const meta = asOptionalRecord(next["__openclaw"]);
-  const rest = meta ? { ...meta } : {};
-  delete rest.contextHandoff;
-  rest.failedAttempt = true;
-  next["__openclaw"] = rest;
   if (diagnosticOnly) {
     next.content = [];
     delete next.text;
@@ -654,7 +650,14 @@ export function projectChatDisplayMessagesWithState(
   options?.subagentCoordination?.assertCurrent?.();
   const recovery = createChatHistoryRecoveryProjection(options);
   const catalogDisplay = messages.flatMap(projectPreservedCatalogMessageForDisplay);
-  recovery.append(markSilentTurnActivity(catalogDisplay, options?.keepActivityFor));
+  recovery.append(
+    markSilentTurnActivity(
+      catalogDisplay,
+      options?.keepActivityFor,
+      options?.sessionSendRuns,
+      options?.subagentCoordination?.isSubagentSession,
+    ),
+  );
   const recoveredErrors = recovery.result();
   const activity =
     options?.activity === false

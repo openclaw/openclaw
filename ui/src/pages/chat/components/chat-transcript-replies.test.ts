@@ -3,6 +3,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { GatewaySessionRow } from "../../../api/types.ts";
+import { gatewayHelloForMethods } from "../../../test-helpers/gateway-methods.ts";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { createInitializationContext } from "../chat-application-context.test-support.ts";
 import { syncSelectedSessionMessageSubscription } from "../chat-history-subscription.ts";
@@ -93,6 +94,7 @@ it("requests live output when reply navigation reveals an auto-expanded running 
   const host = makeChatPageHost({
     sessionKey,
     chatVerboseLevel: "full",
+    hello: gatewayHelloForMethods(["sessions.messages.subscribe"], ["operator.read"]),
     requestHandlers: {
       "sessions.messages.subscribe": { key: sessionKey },
     },
@@ -115,8 +117,9 @@ it("requests live output when reply navigation reveals an auto-expanded running 
     ],
   };
   const followUp = turn("followup", "user", "Follow up", { replyToId: "original" }, 2000);
+  const later = turn("later", "assistant", "Still working on it", { runId }, 3000);
   const access = replyAccess(() => source);
-  const props = threadProps("reply-tool", sessionKey, [source, followUp], {
+  const props = threadProps("reply-tool", sessionKey, [source, followUp, later], {
     ...createChatPaneResourceProps()(host, createInitializationContext()),
     runId,
     runActive: true,
@@ -143,11 +146,11 @@ it("requests live output when reply navigation reveals an auto-expanded running 
   await expect
     .poll(() => host.chatSessionMessageSubscription?.includeLiveToolOutput === true)
     .toBe(false);
-  const beforeReveal = fullRequests().length;
+  expect(fullRequests()).toHaveLength(1);
   requireElement(container, inlineReply).click();
   expect(access.open).toHaveBeenCalledWith("original");
   props.replyMessageAccess = { ...access, revision: 1, navigationId: "original" };
-  props.messages = [source, followUp];
+  props.messages = [source, followUp, later];
   render(renderChatThread({ ...props }, transcript), container);
   await vi.dynamicImportSettled();
   expect(transcript.revealMessage("original")).toBe(true);
@@ -158,7 +161,7 @@ it("requests live output when reply navigation reveals an auto-expanded running 
       message: "reply target disclosure",
     })
     .toBe("true");
-  await expect.poll(() => fullRequests().length).toBe(beforeReveal + 1);
+  await expect.poll(() => fullRequests().length).toBe(2);
   render(null, container);
 });
 
@@ -460,10 +463,9 @@ it("keeps one reply header when a context handoff is recorded after commentary s
   const props = threadProps("handoff", "agent:main:dashboard:handoff", messages, {
     showToolCalls: true,
   });
-  const { container, start, rerender, transcript } = threadView(props);
+  const { container, start, rerender } = threadView(props);
   await start();
-  await waitForSolid(() => expect(transcript.isPositionSettled).toBe(true));
-  expect(container.textContent).toContain("Context handoff");
+  await waitForSolid(() => expect(container.textContent).toContain("Context handoff"));
   expectEntryText(container, "a3", "Checking the layout");
   expectEntryText(container, "a5", "Checking the controls");
   const names = () =>

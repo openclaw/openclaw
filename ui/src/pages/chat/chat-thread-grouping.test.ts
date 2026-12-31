@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it } from "vitest";
 import type { MessageClientSource } from "../../../../src/chat/message-client-source.js";
-import { projectChatDisplayMessages } from "../../../../src/gateway/chat-display-projection.ts";
+import { buildConversationRef } from "../../../../src/routing/conversation-ref.js";
 import type { ChatQueueItem, MessageGroup } from "../../lib/chat/chat-types.ts";
 import { coalesceAgentRunFrames } from "./chat-agent-run-grouping.ts";
 import { assistantGroupCanOwnActiveRunStatus } from "./chat-assistant-reply.ts";
@@ -21,6 +21,7 @@ import {
 import { groupMessages } from "./chat-thread-grouping.ts";
 import { buildItems, type CachedChatItemsProps } from "./chat-thread.test-support.ts";
 import { resetChatThreadState } from "./chat-thread.ts";
+import { chatItemStartsDisplayTurn } from "./chat-turn-boundary.ts";
 import { collapseCompletedTurnWork, coalesceActivityRuns } from "./chat-turn-presentation.ts";
 
 const sessionKey = "agent:main:dashboard:answers";
@@ -136,52 +137,6 @@ it("folds only recorded OpenAI work as consecutive turns and the selected model 
   }
 });
 
-it.each([
-  ["all-OpenAI retry", openAIModel, true],
-  ["mixed-author retry", { provider: "anthropic", model: "claude-opus-5-6" }, false],
-  ["unknown-author retry", {}, false],
-] as const)(
-  "preserves completed-work folding authorship for a %s recovered failed partial",
-  (_label, partialAuthor, folds) => {
-    const prompt = message("user", "Inspect the log.", 1_000, {
-      __openclaw: { id: "u-1", seq: 1, runId: "run-retry" },
-    });
-    const readCall = openAIMessage(
-      [{ type: "toolCall", id: "read-1", name: "read", arguments: { path: "notes.md" } }],
-      1_001,
-      {
-        stopReason: "toolUse",
-        __openclaw: { id: "tool-1", seq: 2, runId: "run-retry" },
-      },
-    );
-    const partial = message("assistant", [textBlock("Partial attempt output.")], 1_002, {
-      ...partialAuthor,
-      stopReason: "error",
-      errorMessage: "transient failure",
-      __openclaw: { id: "partial-1", seq: 3, runId: "run-retry" },
-    });
-    const answer = openAIMessage([textBlock("Final verified answer.")], 1_003, {
-      api: "openai-responses",
-      stopReason: "stop",
-      phase: "final_answer",
-      __openclaw: { id: "final-1", seq: 4, runId: "run-retry" },
-    });
-    const projectedMessages = projectChatDisplayMessages([prompt, readCall, partial, answer]);
-    const built = buildItems({ messages: projectedMessages, showToolCalls: true });
-    expect(built.filter((item) => item.kind === "notice" && item.modelChange)).toEqual([]);
-    const collapsed = coalesceActivityRuns(
-      collapseCompletedTurnWork(built, { sessionKey, runWorking: false }),
-    );
-    expect(work(collapsed, "work-group")).toEqual(folds ? [projectedMessages[1]] : []);
-    expect(work(collapsed, "activity-run")).toEqual(folds ? [] : [projectedMessages[1]]);
-    expect(visible(collapsed)).toEqual([
-      projectedMessages[0],
-      projectedMessages[2],
-      projectedMessages[3],
-    ]);
-  },
-);
-
 it("keeps provider speech separate from answer ownership and completed-work rollups", () => {
   const answer = message("assistant", "The command exited with code 0.", 2);
   const speech = message("assistant", "The command exited with code zero.", 3, {
@@ -246,6 +201,41 @@ it("keeps each queued message in the same row through acceptance and persistence
     expect(groups.map((group) => group.messages.length)).toEqual([1, 1]);
     expect(groups.map((group) => group.messages[0]?.key)).toEqual(messageKeys);
   }
+});
+it("keeps one sender's native DM photo off adjacent groups and other topics in a shared history", () => {
+  const sender = {
+    type: "observation",
+    pluginId: "telegram",
+    accountId: "sample-bot",
+    senderKind: "human",
+    id: "1000000001",
+  };
+  const turn = (kind: "direct" | "group", timestamp: number, threadId?: string) =>
+    nativeMessage("user", kind, timestamp, {
+      senderIdentity: sender,
+      senderId: sender.id,
+      senderName: "Alex Lee",
+      transport: {
+        channel: sender.pluginId,
+        threadId,
+        conversationRef: buildConversationRef({
+          channel: sender.pluginId,
+          accountId: sender.accountId,
+          kind,
+          threadId,
+          peerId: kind === "direct" ? sender.id : "-123",
+        }),
+      },
+    });
+  const groups = cachedGroups([
+    turn("direct", 1),
+    turn("group", 2),
+    turn("direct", 3),
+    turn("direct", 4, "42"),
+    turn("direct", 5, "43"),
+    turn("direct", 6, "43"),
+  ]);
+  expect(groups.map((group) => group.messages.length)).toEqual([1, 1, 1, 1, 2]);
 });
 it.each([
   {
@@ -411,6 +401,47 @@ it("keeps the earlier answer visible when a late exec completion starts the foll
     openAIMessage("should I fix points 1-4?", 4, { __openclaw: { turnBoundary: true } }),
   ];
   expectHistory(messages, [0, 1, 2], []);
+});
+
+const inlineView = {
+  type: "plugin_view",
+  pluginId: "incidents",
+  viewId: "incident",
+  toolCallId: "done",
+  toolName: "read",
+  summary: "Showing the incident",
+  version: 1,
+  payload: {},
+};
+const readCall = (id: string) => ({ type: "toolCall", id, name: "read", arguments: {} });
+const thinking = { type: "thinking", thinking: "Look at the queue first." };
+it.each([
+  ["a note and a tool call", [textBlock("Checking."), readCall("done")], {}, false],
+  ["finished and unfinished calls", [readCall("done"), readCall("running")], {}, false],
+  [
+    "a call that opens a view",
+    [textBlock("Checking."), readCall("done")],
+    { details: { pluginView: inlineView } },
+    false,
+  ],
+  ["hidden reasoning", [thinking, readCall("done")], {}, false],
+  ["visible reasoning", [thinking, readCall("done")], {}, true],
+])("starts one turn when its first message has %s", (_label, content, extra, showReasoning) => {
+  const groups = groupsOf(
+    buildItems({
+      showReasoning,
+      messages: [
+        message("user", "Watch the queue", 1),
+        openAIMessage("Watching", 2, { __openclaw: { id: "earlier", runId: "run-1" } }),
+        openAIMessage(content, 3, {
+          __openclaw: { id: "first", runId: "run-2", turnBoundary: true },
+        }),
+        tool("done", 4, { __openclaw: { id: "result", runId: "run-2" }, ...extra }),
+        openAIMessage("All clear", 5, { __openclaw: { id: "last", runId: "run-2" } }),
+      ],
+    }),
+  );
+  expect(groups.filter(chatItemStartsDisplayTurn)).toEqual([groups[0], groups[2]]);
 });
 
 it("keeps independent-run trailing activity with its owner", () => {

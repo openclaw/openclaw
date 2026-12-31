@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { getRpcSourceForGateway } from "../../../sessions/session-controller.rpc-sources.js";
 import {
   REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
+  buildRealtimeVoiceAgentConsultProgressPrompt,
   buildRealtimeVoiceAgentConsultSpeechPrompt,
   buildRealtimeVoiceAgentConsultWorkingResponse,
 } from "../../../talk/agent-consult-tool.js";
@@ -36,6 +38,20 @@ const FORCED_CONSULT_CHECKING_PROMPT = [
   "Briefly tell the person that you are checking with OpenClaw.",
   "Do not answer the request yet. Wait for the OpenClaw result before giving the actual answer.",
 ].join(" ");
+
+export function speakConsultReply(
+  session: RelaySession,
+  text: string,
+  maxChars = Number.MAX_SAFE_INTEGER,
+  progress = false,
+): void {
+  const reply = readSpeakableRealtimeVoiceToolResult(text, { maxChars }) ?? text;
+  session.bridge.sendUserMessage(
+    progress
+      ? buildRealtimeVoiceAgentConsultProgressPrompt(reply)
+      : buildRealtimeVoiceAgentConsultSpeechPrompt(reply),
+  );
+}
 
 export function buildAlreadyDeliveredToolResult(): Record<string, string> {
   return {
@@ -293,6 +309,28 @@ export function submitRealtimeAgentConsultWorkingResponse(
   return trackToolResultCompletion(session.pendingWorkingToolResults, callId, completion);
 }
 
+function speakForcedConsult(
+  session: RelaySession,
+  consult: RealtimeVoiceForcedConsultHandle,
+  send: () => void,
+  progress = false,
+): void {
+  const epoch = session.toolResultEpoch;
+  const run = session.activeAgentToolCalls.get(consult.id)?.run;
+  const signal =
+    run &&
+    getRpcSourceForGateway(run.runId, session.context.resolveGatewayContext)?.input.abortSignal;
+  session.outputOwnership.speak(
+    send,
+    () =>
+      relaySessions.get(session.id) === session &&
+      session.toolResultEpoch === epoch &&
+      !signal?.aborted &&
+      !session.harness.forcedConsults.isCancelled(consult),
+    progress,
+  );
+}
+
 export function submitForcedTalkRealtimeRelayToolResult(
   session: RelaySession,
   forcedConsult: RealtimeVoiceForcedConsultHandle,
@@ -351,23 +389,62 @@ export function submitForcedTalkRealtimeRelayToolResult(
   }
   const suppressResponse = params.options?.suppressResponse === true;
   const final = params.options?.willContinue !== true;
-  if (!final) {
-    if (!suppressResponse && asOptionalRecord(params.result)?.status === "working") {
-      session.bridge.sendUserMessage(FORCED_CONSULT_CHECKING_PROMPT);
-    }
-    broadcastToolResultToOwner(session, {
-      callId,
-      turnId,
-      result: params.result,
-      forced: true,
-      final: false,
-    });
-    return;
-  }
   const text = readSpeakableRealtimeVoiceToolResult(params.result, {
-    maxChars: FORCED_CONSULT_RESULT_MAX_CHARS,
+    maxChars: Number.MAX_SAFE_INTEGER,
   });
+  const lineSent = () => session.activeAgentToolCalls.get(callId)?.onSteeredLineSent?.();
+  const speakReply = (reply: string) =>
+    speakForcedConsult(
+      session,
+      forcedConsult,
+      () => {
+        speakConsultReply(session, reply, FORCED_CONSULT_RESULT_MAX_CHARS, !final);
+        if (!final) {
+          lineSent();
+        }
+      },
+      !final && asOptionalRecord(params.result)?.sentReply !== true,
+    );
   const providerOptions = suppressedToolResultOptions(session);
+  const openNativeCallIds = session.harness.forcedConsults
+    .nativeCallIds(forcedConsult)
+    .filter(
+      (id) =>
+        !session.toolCalls.isProviderCompleted(id) && !session.pendingProviderToolResults.has(id),
+    );
+  if (!final) {
+    const working = asOptionalRecord(params.result)?.status === "working";
+    const submissions: Array<void | Promise<void>> = [];
+    if (!suppressResponse && working) {
+      speakForcedConsult(session, forcedConsult, () =>
+        session.bridge.sendUserMessage(FORCED_CONSULT_CHECKING_PROMPT),
+      );
+    } else if (!suppressResponse && text) {
+      if (providerOptions || openNativeCallIds.length === 0) {
+        speakReply(text);
+      } else {
+        for (const id of openNativeCallIds) {
+          submissions.push(
+            session.bridge.bridge.supportsToolResultContinuation
+              ? session.bridge.submitToolResult(id, params.result, { willContinue: true })
+              : submitFinalProviderToolResult({ session, callId: id, result: params.result }),
+          );
+        }
+      }
+    }
+    return completeAfterToolResultSubmissions(session, submissions, () => {
+      if (text && submissions.length > 0) {
+        lineSent();
+      }
+      broadcastToolResultToOwner(session, {
+        callId,
+        turnId,
+        result: params.result,
+        forced: true,
+        final: false,
+      });
+    });
+  }
   const providerResult = providerOptions ? buildAlreadyDeliveredToolResult() : params.result;
   const terminal: ForcedTerminalProviderResult = {
     result: providerResult,
@@ -386,9 +463,8 @@ export function submitForcedTalkRealtimeRelayToolResult(
     if (!session.toolCalls.markAgentCompleted([callId])) {
       return;
     }
-    const hasNativeCalls = session.harness.forcedConsults.nativeCallIds(forcedConsult).length > 0;
-    if (!suppressResponse && text && (!hasNativeCalls || providerOptions)) {
-      session.bridge.sendUserMessage(buildRealtimeVoiceAgentConsultSpeechPrompt(text));
+    if (!suppressResponse && text && (openNativeCallIds.length === 0 || providerOptions)) {
+      speakReply(text);
     }
     broadcastToolResultToOwner(session, {
       callId,

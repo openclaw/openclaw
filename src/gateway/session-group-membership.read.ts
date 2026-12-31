@@ -29,7 +29,9 @@ export function readSessionGroupMembership(
     const store = { agentId: target.agentId, storePath: resolveOpenClawAgentSqlitePath(options) };
     // Load only grouped sessions: a large store does not fit in the read worker.
     const grouped = withOpenClawAgentDatabaseReadOnly(({ db }) => {
-      const nodes = getNodeSqliteKysely<DB>(db).selectFrom("session_nodes").select("session_key");
+      const nodes = getNodeSqliteKysely<Pick<DB, "session_nodes">>(db)
+        .selectFrom("session_nodes")
+        .select("session_key");
       return executeSqliteQuerySync(db, nodes.where("category", "is not", null)).rows;
     }, options);
     const sessionKeys = grouped.found ? grouped.value.map((row) => row.session_key) : [];

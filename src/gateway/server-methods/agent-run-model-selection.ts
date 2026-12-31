@@ -19,6 +19,7 @@ export function createAgentRunModelSelectionHandler(params: {
       runId: params.runId,
       resolveGatewayContext: params.resolveGatewayContext,
       providerId: provider,
+      model,
       authProviderId: resolveProviderIdForAuth(provider, {
         config: params.cfgForAgent ?? params.cfg,
       }),

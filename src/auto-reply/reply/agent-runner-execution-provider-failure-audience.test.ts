@@ -28,6 +28,7 @@ import {
   setupAgentRunnerExecutionTestState,
 } from "./agent-runner-execution.test-support.js";
 import { resolveProviderFailureAudience } from "./get-reply-run-helpers.js";
+import { prepareProviderFailurePayload } from "./provider-failure-payload.js";
 
 const state = await setupAgentRunnerExecutionTestState();
 const ownerId = "100000000000000001";
@@ -109,6 +110,82 @@ function expectMemberNotice(text: string | undefined) {
 }
 
 describe("provider failures in configured shared rooms", () => {
+  const title =
+    "You've used your Google AI Ultra plan allowance for Gemini in OpenClaw. It refreshes in 12 days, 4 hours.";
+  const instructions =
+    "Until then, use a Gemini API key and claim the monthly Gemini API credits included with Ultra. Antigravity's limits are separate: https://ai.dev/connect";
+  const fullNotice = [title, instructions].join("\n");
+
+  it.each([member, owner, dm])(
+    "keeps the public allowance notice in $ChatType for $SenderId",
+    async (sessionCtx) => {
+      const raw = "429 Monthly usage limit reached for private-account";
+      const payloads = buildPayloads({
+        provider: "external",
+        model: "requested-model",
+        providerOwner: { id: "external", formatUserFacingError: () => fullNotice },
+        lastAssistant: makePayloadAssistant({
+          provider: "external",
+          content: [],
+          errorType: "usage_limit_reached",
+          errorMessage: raw,
+        }),
+        rateLimitRetriesExhausted: 1,
+      });
+      const followupRun = await admit(sessionCtx);
+      state.runEmbeddedAgentMock.mockResolvedValueOnce({
+        payloads,
+        meta: {
+          durationMs: 0,
+          replayInvalid: true,
+          error: { kind: "incomplete_turn", message: raw, fallbackSafe: false },
+        },
+      });
+      const execute = await getExecuteAgentTurnForTest();
+      const result = await execute(createMinimalRunAgentTurnParams({ followupRun, sessionCtx }));
+      const returned = result.kind === "success" ? result.runResult.payloads : undefined;
+      if (returned?.length !== 1 || !returned[0]) {
+        throw new Error("Expected one returned failure notice");
+      }
+      const preview = prepareProviderFailurePayload(returned[0], { preview: true });
+      expect(preview.text).toBe(title);
+      const authorized = sessionCtx.ChatType === "direct";
+      const notice = prepareProviderFailurePayload(preview, {
+        channel: sessionCtx.Provider,
+        cfg: { gateway: { publicOrigin: "https://gateway.example" } },
+        ...(authorized || sessionCtx === owner
+          ? { allowedRecovery: ["switch_model"] as const }
+          : {}),
+        ...(authorized ? { fallbackSetting: {} } : {}),
+      });
+      const actions = authorized
+        ? " Send /model to choose another model, or [set up a fallback model](<https://gateway.example/settings/model-providers#agents.defaults.model.fallbacks>)."
+        : sessionCtx === owner
+          ? " Send /model to choose another model."
+          : "";
+      expect(notice).toMatchObject({
+        text: `> ${authorized ? fullNotice : title}${actions}`,
+        isError: true,
+        failure: { provider: "external", model: "requested-model", failoverReason: "rate_limit" },
+      });
+      expect(prepareProviderFailurePayload(notice)).toBe(notice);
+    },
+  );
+
+  it.each([member, dm])("limits thrown allowance advice in $ChatType", async (sessionCtx) => {
+    const err = new FailoverError("429 Monthly usage limit reached", {
+      provider: "google",
+      model: "requested-model",
+      reason: "rate_limit",
+      status: 429,
+      userMessage: fullNotice,
+      providerAuthoredUserMessage: true,
+    });
+    expect((await replyTo(err, sessionCtx))?.text).toBe(
+      sessionCtx.ChatType === "direct" ? fullNotice : title,
+    );
+  });
+
   it.each([
     { label: "a missing API key", error: missingKey, cause: missingSetup },
     {

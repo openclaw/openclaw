@@ -15,7 +15,7 @@ export function createNodeInvokeResponder(client: NodeHostClient, frame: NodeInv
     error?: { code?: string; message?: string; details?: NodePermissionDetails } | null;
   }) => {
     try {
-      await client.request("node.invoke.result", {
+      const params = {
         id: frame.id,
         nodeId: frame.nodeId,
         ok: result.ok,
@@ -28,7 +28,12 @@ export function createNodeInvokeResponder(client: NodeHostClient, frame: NodeInv
                 : { code: result.error.code, message: result.error.message },
             }
           : {}),
-      });
+      };
+      if (frame.traceparent) {
+        await client.request("node.invoke.result", params, { traceparent: frame.traceparent });
+      } else {
+        await client.request("node.invoke.result", params);
+      }
     } catch {}
   };
   const error = async (code: string, message: string) =>

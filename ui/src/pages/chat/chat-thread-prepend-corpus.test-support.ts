@@ -70,9 +70,10 @@ function shapedTurn(index: number, options: CorpusOptions): Message[] {
     const metadata = meta(`m-${index}-${id}`, { runId: run });
     return {
       role: "assistant",
-      ...((collision === "model" ? index < 10 || index === 30 : edges)
-        ? { provider: "openai", model: index % 16 < 8 !== (index === 30) ? "gpt-a" : "gpt-b" }
-        : {}),
+      ...((collision === "model" ? index < 10 || index === 30 : edges) && {
+        provider: "openai",
+        model: index % 16 < 8 !== (index === 30) ? "gpt-a" : "gpt-b",
+      }),
       content,
       timestamp: metadata.seq,
       runId: run,

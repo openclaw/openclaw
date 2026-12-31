@@ -2,11 +2,10 @@ import { asNullableRecord as asRecord } from "@openclaw/normalization-core/recor
 import type { MessageGroup } from "../../lib/chat/chat-types.ts";
 import { buildChatItems, type BuildChatItemsProps } from "./chat-thread-build.ts";
 import { displayChatHistory, type ChatItemsFacts } from "./chat-thread-facts.ts";
-import type { ChatInputOrderState } from "./chat-thread-inputs.ts";
 import { transcriptMessageSourceKey } from "./chat-thread-items.ts";
 
-type RenderChatItem = ReturnType<typeof buildChatItems>[number];
-type SameChatItem = (previous: RenderChatItem, next: RenderChatItem) => boolean;
+export type RenderChatItem = ReturnType<typeof buildChatItems>[number];
+export type SameChatItem = (previous: RenderChatItem, next: RenderChatItem) => boolean;
 export type PrependFacts = ChatItemsFacts & { sourceKeys?: Map<string | null, number> };
 
 function isIdleTranscript(input: BuildChatItemsProps): boolean {
@@ -28,7 +27,9 @@ function isIdleTranscript(input: BuildChatItemsProps): boolean {
   );
 }
 
-function personPrompt(item: RenderChatItem | undefined): MessageGroup["messages"][number] | null {
+export function personPrompt(
+  item: RenderChatItem | undefined,
+): MessageGroup["messages"][number] | null {
   const entry = item?.kind === "group" && item.role === "user" ? item.messages[0] : undefined;
   const record = asRecord(entry?.message);
   const provenance = asRecord(record?.provenance)?.kind;
@@ -48,20 +49,28 @@ function countSourceKeys(history: readonly unknown[], counts = new Map<string | 
   return counts;
 }
 
-function sameSeamItem(previous: RenderChatItem, next: RenderChatItem, same: SameChatItem): boolean {
+export function sameSeamItem(
+  previous: RenderChatItem,
+  next: RenderChatItem,
+  same: SameChatItem,
+): boolean {
   const rekeyed = next.kind === "group" ? { ...next, key: previous.key } : next;
   return same(previous, rekeyed) || JSON.stringify(previous) === JSON.stringify(rekeyed);
 }
 
-const promptIndex = (items: readonly RenderChatItem[], message: unknown) =>
+export const promptIndex = (items: readonly RenderChatItem[], message: unknown) =>
   items.findIndex((item) => item.kind === "group" && item.messages[0]?.message === message);
 
 export function prependOlderChatItems(
   previous: { messages: readonly unknown[]; items: readonly RenderChatItem[]; facts: PrependFacts },
   input: BuildChatItemsProps,
-  inputOrder: ChatInputOrderState,
   same: SameChatItem,
-): { head: RenderChatItem[]; retainedFrom: number; facts: PrependFacts } | null {
+): {
+  head: RenderChatItem[];
+  retainedFrom: number;
+  retainedMessages: number;
+  facts: PrependFacts;
+} | null {
   const { messages: retained, facts, items: retainedItems } = previous;
   const added = input.messages.length - retained.length;
   if (
@@ -108,16 +117,9 @@ export function prependOlderChatItems(
   const probe = turn.prompt.message;
   const seamFacts: ChatItemsFacts = { firsts: new Map(), indexedDividers: [], probe };
   const pageFacts: ChatItemsFacts = { firsts: new Map(), indexedDividers: [], probe };
-  const ledger: ChatInputOrderState = { keys: [] };
-  const before = buildChatItems(
-    { ...input, messages: seam, replyPeople },
-    { keys: [] },
-    "transcript",
-    seamFacts,
-  );
+  const before = buildChatItems({ ...input, messages: seam, replyPeople }, "transcript", seamFacts);
   const after = buildChatItems(
     { ...input, messages: [...input.messages.slice(0, added), ...seam], replyPeople },
-    ledger,
     "transcript",
     pageFacts,
   );
@@ -127,17 +129,10 @@ export function prependOlderChatItems(
   const seamEnd = promptIndex(before, next.prompt.message);
   const seamTurn = before.slice(seamStart, seamEnd);
   const seamHistory = seamFacts.history ?? [];
-  const ledgerStart = ledger.keys.indexOf(turn.prompt.key);
-  const retainedLedgerStart = inputOrder.keys.indexOf(turn.prompt.key);
   const pageMessages = new Set(pageHistory);
   const headMessages = new Set(retained.slice(0, cuts[1]));
-  const seamMessages = new Set(seamHistory);
   const head = after.slice(0, start);
   const archived = input.archiveNotice?.key;
-  const liveHandoffRunId =
-    input.liveContextHandoff && (!input.runId || input.runId === input.liveContextHandoff.runId)
-      ? input.liveContextHandoff.runId
-      : undefined;
   const count = (counts: ReadonlyMap<string, number> | undefined, runId: string) =>
     counts?.get(runId) ?? 0;
   if (
@@ -146,8 +141,6 @@ export function prependOlderChatItems(
     seamEnd < 0 ||
     end - start !== seamTurn.length ||
     next.index - turn.index !== seamTurn.length ||
-    ledgerStart < 0 ||
-    retainedLedgerStart < 0 ||
     pageFacts.history?.length !== pageLength + seamHistory.length ||
     [...pageHistory, ...seamHistory].some(
       (message, index) => message !== pageFacts.history![index],
@@ -155,25 +148,12 @@ export function prependOlderChatItems(
     [...countSourceKeys(seamHistory)].some(
       ([key, seen]) => seen > 1 !== (sourceKeys.get(key) ?? 0) > 1,
     ) ||
-    seamStart !== turn.index ||
-    before
-      .slice(0, seamStart)
-      .some((item, index) => !sameSeamItem(retainedItems[index]!, item, same)) ||
     seamTurn.some(
       (item, index) =>
         !sameSeamItem(item, after[start + index]!, same) ||
         !sameSeamItem(retainedItems[turn.index + index]!, item, same),
     ) ||
     pageFacts.modelBefore !== seamFacts.modelBefore ||
-    [...(pageFacts.modelBoundRuns ?? [])].some(([runId, origin]) => {
-      const lastReply = facts.modelLastReplyByRun?.get(runId);
-      return (
-        (lastReply !== undefined &&
-          (!seamMessages.has(lastReply) ||
-            (pageMessages.has(origin) && !headMessages.has(lastReply)))) ||
-        (runId === liveHandoffRunId && pageMessages.has(origin))
-      );
-    }) ||
     pageFacts.fallbackBefore !== seamFacts.fallbackBefore ||
     [...(pageFacts.completionIds ?? [])].some(
       (id) => facts.completionIds?.has(id) && !seamFacts.completionIds?.has(id),
@@ -199,10 +179,6 @@ export function prependOlderChatItems(
   ) {
     return null;
   }
-  inputOrder.keys = [
-    ...ledger.keys.slice(0, ledgerStart),
-    ...inputOrder.keys.slice(retainedLedgerStart),
-  ];
   for (const [key, seen] of pageKeys) {
     sourceKeys.set(key, seen);
   }
@@ -218,6 +194,7 @@ export function prependOlderChatItems(
   return {
     head,
     retainedFrom: turn.index,
+    retainedMessages: cuts[1]!,
     facts: {
       ...facts,
       history,
@@ -230,10 +207,6 @@ export function prependOlderChatItems(
       ],
       people: pageFacts.people,
       prompts,
-      modelLastReplyByRun: new Map([
-        ...(pageFacts.modelLastReplyByRun ?? []),
-        ...(facts.modelLastReplyByRun ?? []),
-      ]),
       lastReplyByPromptRun: new Map([
         ...(pageFacts.lastReplyByPromptRun ?? []),
         ...(facts.lastReplyByPromptRun ?? []),

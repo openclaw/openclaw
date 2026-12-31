@@ -24,6 +24,18 @@ import { sanitizeChatHistoryMessages } from "./chat-display-projection.sanitize.
 
 const text = (value: string) => ({ type: "text", text: value });
 
+it.each(["thinking", "reasoning"])("distinguishes shortened %s from a shortened answer", (type) => {
+  const thought = { type, thinking: "x".repeat(256) };
+  const project = (answer: string) =>
+    projectChatDisplayMessage(
+      { role: "assistant", content: [thought, text(answer)] },
+      { maxChars: 64 },
+    );
+  const capped = { truncated: true, reason: "display-cap" };
+  expect(project("Done")).toMatchObject({ __openclaw: { ...capped, truncatedField: "activity" } });
+  expect(project("y".repeat(256))).toHaveProperty("__openclaw", capped);
+});
+
 it("retains the inline view as the last history row when the assistant ends with NO_REPLY", () => {
   const invocation = { toolCallId: "show-card", toolName: "show_connection" };
   const view = {
@@ -125,10 +137,33 @@ it("projects only the saved task destination and waiting state, not private repo
       runId: "internal",
       task: "PRIVATE_TASK",
       result: "PRIVATE_RESULT",
+      completions: [
+        {
+          runId: "child-run",
+          sessionKey: childSessionKey,
+          label: "Fix the parser",
+          outcome: "failed",
+          error: "PRIVATE_ERROR",
+        },
+      ],
     },
   };
   expect(projectStable([message])).toEqual([
-    { ...message, details: { waiting: false, childSessionKey } },
+    {
+      ...message,
+      details: {
+        waiting: false,
+        childSessionKey,
+        completions: [
+          {
+            runId: "child-run",
+            sessionKey: childSessionKey,
+            label: "Fix the parser",
+            outcome: "failed",
+          },
+        ],
+      },
+    },
   ]);
   const [waiting] = projectStable([
     { ...message, details: { waiting: true, childSessionKey: "agent:main:main" } },
@@ -318,6 +353,29 @@ it("strips attachment capabilities even after another field changed", () => {
       {},
     ),
     assistant([{ type: "attachment", attachment }], {}),
+  );
+});
+
+it("removes Claude Code signatures from thinking blocks only", () => {
+  expectSanitized(
+    assistant(
+      [
+        { type: "thinking", thinking: "Check the date.", signature: "opaque" },
+        { type: "reasoning", text: "Check the time.", signature: "opaque", data: "opaque" },
+        { type: "redacted_thinking", data: "opaque" },
+        { type: "custom", signature: "kept", data: "kept" },
+      ],
+      {},
+    ),
+    assistant(
+      [
+        { type: "thinking", thinking: "Check the date." },
+        { type: "reasoning", text: "Check the time." },
+        { type: "redacted_thinking" },
+        { type: "custom", signature: "kept", data: "kept" },
+      ],
+      {},
+    ),
   );
 });
 
@@ -1108,9 +1166,9 @@ it("shows one settled notice while preserving each attempt's partial output", ()
   expect(projected.filter((message) => message.role === "assistant")).toEqual([
     {
       ...partial,
+      __openclaw: { ...partial["__openclaw"], failedAttempt: true },
       stopReason: undefined,
       errorMessage: undefined,
-      __openclaw: { ...partial["__openclaw"], failedAttempt: true },
     },
   ]);
   expect(projected.at(-1)).toMatchObject({ role: "custom", content: receipt.content });
@@ -1132,51 +1190,6 @@ it.each([
     state = projectLiveSessionMessage(state, message);
   }
   expect(state.messages).toEqual(projected);
-});
-
-it("marks repaired failed partials while keeping recorded author and dropping handoff", () => {
-  const partialWithRoute = {
-    ...failed,
-    provider: "fixture",
-    model: "b",
-    content: [text("Partial attempt output.")],
-    __openclaw: {
-      id: "partial",
-      seq: 3,
-      runId: "run-a",
-      contextHandoff: { previousModel: "fixture/a", omitted: 8 },
-    },
-  };
-  const toolStep = assistant([tool], {
-    provider: "fixture",
-    model: "a",
-    stopReason: "toolUse",
-    __openclaw: {
-      id: "tool-step",
-      seq: 2,
-      runId: "run-a",
-      contextHandoff: { previousModel: "fixture/x", omitted: 4 },
-    },
-  });
-  const final = {
-    ...answer,
-    provider: "fixture",
-    model: "a",
-    __openclaw: { id: "answer", seq: 4, runId: "run-a" },
-  };
-  const projected = projectStable([user, toolStep, partialWithRoute, final]);
-  expect(projected).toEqual([
-    user,
-    toolStep,
-    {
-      role: "assistant",
-      provider: "fixture",
-      model: "b",
-      content: partialWithRoute.content,
-      __openclaw: { id: "partial", seq: 3, runId: "run-a", failedAttempt: true },
-    },
-    final,
-  ]);
 });
 
 it("retires repeated non-visible failed attempts after their run answers", () => {

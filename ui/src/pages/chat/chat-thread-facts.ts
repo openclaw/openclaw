@@ -17,9 +17,10 @@ export type ChatItemsFacts = ReplyAttributionFacts & {
   indexedDividers: unknown[];
   probe?: unknown;
   modelBefore?: string;
-  modelBoundRuns?: ReadonlyMap<string, unknown>;
-  modelLastReplyByRun?: ReadonlyMap<string, unknown>;
   fallbackBefore?: string;
+  /** Model state carried into, and left by, the projected messages. */
+  seed?: { model?: string; fallback?: string };
+  end?: { model?: string; fallback?: string };
 };
 
 export function isHiddenChatCommentary(

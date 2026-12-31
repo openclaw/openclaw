@@ -570,7 +570,9 @@ export function abortChatRunById(
       stopReason,
       ...(localModelMayStillBeFinishing ? { localModelMayStillBeFinishing: true } : {}),
       ...(errorMessage ? { errorMessage } : {}),
-      message: publicMessage ? { ...publicMessage, timestamp: Date.now() } : undefined,
+      message: publicMessage
+        ? { ...publicMessage, ...active.adapter.replyModel, timestamp: Date.now() }
+        : undefined,
     };
     const deliverySessionKeys = resolveChatAbortDeliverySessionKeys(
       ops,
@@ -633,6 +635,7 @@ export function updateChatRunProvider(params: {
   runId: string;
   resolveGatewayContext?: GatewayContextResolver;
   providerId?: string;
+  model?: string;
   authProviderId?: string;
 }): boolean {
   const entry = getRpcSourceForGateway(params.runId, params.resolveGatewayContext);
@@ -640,6 +643,8 @@ export function updateChatRunProvider(params: {
     return false;
   }
   entry.adapter.providerId = normalizeOptionalLowercaseString(params.providerId);
+  const { providerId: provider, model } = params;
+  entry.adapter.replyModel = provider && model ? { provider, model } : undefined;
   entry.adapter.authProviderId = normalizeOptionalLowercaseString(params.authProviderId);
   return true;
 }

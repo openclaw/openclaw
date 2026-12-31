@@ -13,13 +13,7 @@ import {
 } from "./chat-thread-run-identity.ts";
 import { assistantGroupIsIndependentBoundary } from "./chat-turn-boundary.ts";
 import { extractMessageMediaText } from "./components/chat-message-media-projection.ts";
-import {
-  assistantMessageIsInterrupted,
-  isLiveTerminalForRun,
-  readLiveTerminalDisposition,
-} from "./terminal-message-identity.ts";
-
-export { assistantMessageIsInterrupted };
+import { isLiveTerminalForRun, readLiveTerminalDisposition } from "./terminal-message-identity.ts";
 
 export function isProviderVoiceTranscript(message: unknown): boolean {
   const record = asRecord(message);
@@ -36,6 +30,16 @@ export function explicitlyAbortedRunId(message: unknown): string | undefined {
   }
   const abort = asRecord(asRecord(message)?.openclawAbort);
   return abort?.aborted === true && typeof abort.runId === "string" ? abort.runId : undefined;
+}
+
+export function assistantMessageIsInterrupted(message: unknown): boolean {
+  const record = asRecord(message);
+  const stopReason = typeof record?.stopReason === "string" ? record.stopReason.toLowerCase() : "";
+  return (
+    readLiveTerminalDisposition(message) !== null ||
+    asRecord(record?.openclawAbort)?.aborted === true ||
+    ["aborted", "cancelled", "canceled", "timeout", "timed_out"].includes(stopReason)
+  );
 }
 
 export function resolveAssistantReplyPhase(message: unknown) {

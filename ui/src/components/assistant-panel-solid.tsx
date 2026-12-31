@@ -20,7 +20,7 @@ type OpenClawAssistantPanel = SolidBridgeElement<AssistantPanelProps, Methods> &
 };
 
 const controls = new WeakMap<HTMLElement, AssistantPanelOwner>();
-defineSolidBridge<AssistantPanelProps, Methods>(
+export const AssistantPanel = defineSolidBridge<AssistantPanelProps, Methods>(
   "openclaw-assistant-panel",
   (_props, element) => {
     const application = useOptionalApplication();

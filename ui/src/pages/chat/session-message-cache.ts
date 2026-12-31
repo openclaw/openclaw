@@ -102,7 +102,11 @@ export type ChatComposerSnapshot = Pick<
 > &
   Pick<
     GatewaySessionRow,
-    "thinkingLevel" | "thinkingLevels" | "thinkingDefault" | "permissionMode"
+    | "thinkingLevel"
+    | "effectiveThinkingLevel"
+    | "thinkingLevels"
+    | "thinkingDefault"
+    | "permissionMode"
   > & {
     contextWindowDisplay?: Pick<
       GatewaySessionRow,
@@ -508,25 +512,6 @@ export function clearChatMessagesFromCache(
   deleteChatSnapshot(cache, resolveChatSnapshotKey(host, target), reason);
 }
 
-const snapshotFields = [
-  "messages",
-  "deltaCursor",
-  "historyState",
-  "sessionId",
-  "displayedLeafEntryId",
-  "transcriptMetadata",
-  "messageReactions",
-  "progressCard",
-  "widgetHeights",
-  "board",
-  "composer",
-  "headerViewers",
-  "headerSharing",
-  "details",
-  "rowDisplay",
-  "avatarSources",
-] as const satisfies readonly (keyof ChatSessionSnapshot)[];
-
 export function cacheChatSessionSnapshot(
   cache: ChatMessageCache,
   host: ChatMessageCacheHost,
@@ -562,8 +547,17 @@ export function cacheChatSessionSnapshot(
   const previousState = existing?.snapshot.sessionState;
   const sessionState = snapshot.sessionState;
   if (
-    existing &&
-    snapshotFields.every((key) => existing.snapshot[key] === snapshot[key]) &&
+    existing?.snapshot.messages === snapshot.messages &&
+    existing.snapshot.deltaCursor === snapshot.deltaCursor &&
+    existing.snapshot.historyState === snapshot.historyState &&
+    existing.snapshot.sessionId === snapshot.sessionId &&
+    existing.snapshot.displayedLeafEntryId === snapshot.displayedLeafEntryId &&
+    existing.snapshot.transcriptMetadata === snapshot.transcriptMetadata &&
+    existing.snapshot.messageReactions === snapshot.messageReactions &&
+    existing.snapshot.progressCard === snapshot.progressCard &&
+    existing.snapshot.widgetHeights === snapshot.widgetHeights &&
+    existing.snapshot.board === snapshot.board &&
+    existing.snapshot.composer === snapshot.composer &&
     (previousState === sessionState ||
       (previousState?.chrome === sessionState?.chrome &&
         JSON.stringify(previousState?.contextUsage) ===
@@ -573,6 +567,11 @@ export function cacheChatSessionSnapshot(
         previousState?.sharingRole === sessionState?.sharingRole &&
         previousState?.unarchiveAllowed === sessionState?.unarchiveAllowed &&
         previousState?.parentSession === sessionState?.parentSession)) &&
+    existing.snapshot.headerViewers === snapshot.headerViewers &&
+    existing.snapshot.headerSharing === snapshot.headerSharing &&
+    existing.snapshot.details === snapshot.details &&
+    existing.snapshot.rowDisplay === snapshot.rowDisplay &&
+    existing.snapshot.avatarSources === snapshot.avatarSources &&
     sameChatHistoryPagination(existing.snapshot.pagination, snapshot.pagination)
   ) {
     return;

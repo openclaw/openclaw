@@ -27,9 +27,11 @@ export type RpcSourceAdapter = SessionControllerSourceAdapter & {
   questionRequester?: Readonly<{ agentId: string; sessionKey: string }>;
   agentRunDelegatedAuthority?: AgentRunDelegatedAuthority;
   providerId?: string;
+  replyModel?: { provider: string; model: string };
   authProviderId?: string;
   abortStopReason?: string;
   abortDiagnosticReason?: ChatAbortDiagnosticReason;
+  stopQueuedInput?: (assertCurrent: () => void) => Promise<boolean>;
   captureQueuedChatStop?: () => (() => boolean) | undefined;
   sessionLifecycleState?: "queued-behind-writer" | "started" | "cancelled-while-queued";
   toolErrorSummary?: string;

@@ -637,7 +637,7 @@ it.each([0, 1])("preserves an intervening append before replacing prefix %i", as
     const before = snapshot();
     expect(() =>
       replaceTranscriptSuffixForTest(scope, rewriteEvents, rewriteEvents.slice(0, -1), prefix),
-    ).toThrow(`SQLite transcript changed while preparing suffix removal for ${scope.sessionId}`);
+    ).toThrow(`Transcript changed while preparing rewrite for ${scope.sessionId}`);
     expect(snapshot()).toEqual(before);
   });
 });

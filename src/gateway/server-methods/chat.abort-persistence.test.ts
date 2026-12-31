@@ -13,6 +13,7 @@ import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.tes
 import { createCanonicalAgentConfigFixture } from "../../test-utils/config-roster.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import * as sessionUtils from "../session-utils.js";
+import { createAgentRunModelSelectionHandler } from "./agent-run-model-selection.js";
 import { handleChatAbortRequest } from "./chat-abort-handler.js";
 import { ABORTED_PARTIAL_PERSISTENCE_WARNING } from "./chat-aborted-partial.js";
 import { persistAbortedPartial } from "./chat-transcript-persistence.js";
@@ -401,6 +402,10 @@ describe("chat abort transcript persistence", () => {
       ]),
     });
 
+    const select = createAgentRunModelSelectionHandler({ runId, cfg: {} });
+    select({ provider: "fixture", model: "primary" });
+    const writer = { provider: "backup", model: "Model-B" };
+    select(writer);
     await abort(context, { sessionKey: "main", runId }, respond);
 
     expectAborted(respond, [runId]);
@@ -417,6 +422,16 @@ describe("chat abort transcript persistence", () => {
 
     expect(persisted).toHaveLength(1);
     expectPartial(persisted[0], runId, "stop");
+    expect(persisted[0]).toMatchObject({
+      provider: "openclaw",
+      model: "gateway-injected",
+      openclawAbort: writer,
+    });
+    expect(context.broadcast).toHaveBeenCalledWith(
+      "chat",
+      expect.objectContaining({ state: "aborted", message: expect.objectContaining(writer) }),
+      expect.anything(),
+    );
   });
 
   it("saves an exact-run partial in its own session when the paired device stops it from another session", async () => {
