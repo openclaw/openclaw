@@ -113,6 +113,7 @@ export type SidebarVisibleSections = {
   })[];
   visibleRows: SidebarRecentSession[];
   needsListButton?: boolean;
+  runningChildParents?: ReadonlySet<string>;
   /** The route kept a row the ordinary page window would not have shown. */
   routeShapedWindow?: boolean;
 };
@@ -619,6 +620,7 @@ export class SidebarSessionProjection {
     this.#previousInput = { ...input, subtitle: { ...input.subtitle } };
 
     const observed = new Set<string>();
+    const runningChildParents = input.runningOnly ? new Set<string>() : undefined;
     const running: SidebarRecentSession[] | undefined = input.runningOnly ? [] : undefined;
     const pending = [...input.rows, ...(input.referencedRows ?? [])];
     for (const session of pending) {
@@ -627,10 +629,15 @@ export class SidebarSessionProjection {
       }
       observed.add(session.key);
       if (running) {
-        const delegated = session.subagentSummary ?? session;
+        if (session.hasActiveSubagentRun && !session.hasActiveRun) {
+          runningChildParents?.add(session.key);
+          for (const key of session.childLoadParentKeys ?? []) {
+            runningChildParents?.add(key);
+          }
+        }
         if (
           ((session.isRunVisuallyActive ?? session.hasActiveRun) && session.status !== "queued") ||
-          delegated.runningChildCount > (delegated.queuedChildCount ?? 0)
+          session.subagentSummary?.hasRunningDescendant
         ) {
           running.push(
             session.childSessionKeys.length || session.children.length
@@ -681,6 +688,7 @@ export class SidebarSessionProjection {
           },
         ],
         visibleRows: running,
+        runningChildParents,
         needsListButton: roster?.hasMore === true,
       };
     }

@@ -205,6 +205,7 @@ export type SidebarRecentSession = Readonly<{
     | "attention"
     | "unreadChildCount"
     | "unreadHiddenRuns"
+    | "hasRunningDescendant"
     | "queuedChildCount"
     | "runningChildCount"
     | "workspaceConflictCount"

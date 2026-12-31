@@ -97,6 +97,7 @@ export type SidebarProjectionHost = Parameters<typeof canWriteSidebarGroups>[0] 
   effectiveSessionsGrouping(): SidebarSessionsGrouping;
   expandedAgentId(): string;
   sessionNavigationAgentId(session: Pick<SidebarRecentSession, "key" | "agentId">): string;
+  visibleHomeSession(agentId: string): SidebarRecentSession | null;
   selectedAgentMainSessionKey(agentId: string): string;
   knownSessionGroups(): string[];
   knownSectionOrder(): string[];
@@ -299,6 +300,12 @@ export function memoizedSidebarSections(
   const context = host.sessionDataContext;
   const scopeAgentId = host.sidebarAgentsMode === "roster" ? "*" : host.expandedAgentId();
   const roster = host.sidebarAgentsMode === "roster" ? host.rosterSessionSource : null;
+  const homes = host.sessionsRunningOnly
+    ? (roster?.agentIds ?? [host.expandedAgentId()]).flatMap((id) => {
+        const home = host.visibleHomeSession(id);
+        return home ? [home] : [];
+      })
+    : [];
   const catalogRows = host.catalogSessionRows();
   const dragged = host.sessionOrganizer.draggingSession;
   const draggingPinToOther = host.sessionOrganizer.draggingPinToOther;
@@ -331,6 +338,8 @@ export function memoizedSidebarSections(
       roster,
       host.collapsedSessionSections,
       host.sessionsRunningOnly,
+      host.sessionsStatusFilter,
+      ...homes,
       host.effectiveSessionsGrouping(),
       host.sessionsEmptyGroupsMode,
       host.sessionsNestProjectGroups,
@@ -379,17 +388,21 @@ export function memoizedSidebarSections(
           sections.push(multiAgent);
         }
       }
-      const personalPins = pinnedKeys.size
-        ? sidebarPinnedSessionRows(
-            host.reconciledSidebarZone(rows),
-            context?.sessions.archiveVisibility,
-            pinTime,
-          )
-        : [];
+      const personalPins =
+        pinnedKeys.size &&
+        (!host.sessionsRunningOnly ||
+          host.sessionsStatusFilter === "active" ||
+          host.sessionsStatusFilter === "all")
+          ? sidebarPinnedSessionRows(
+              host.reconciledSidebarZone(rows),
+              context?.sessions.archiveVisibility,
+              pinTime,
+            )
+          : [];
       return host.sessionProjection.project({
         rows,
         route,
-        referencedRows: [...catalogRows.values(), ...personalPins],
+        referencedRows: [...homes, ...catalogRows.values(), ...personalPins],
         personalPins,
         runningOnly: host.sessionsRunningOnly,
         sections,

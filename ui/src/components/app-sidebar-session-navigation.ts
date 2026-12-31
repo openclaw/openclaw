@@ -422,11 +422,18 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   }
 
   childSessionParents(moved?: Set<string>): Set<string> {
-    return this.sessionProjection.childSessionParents(
+    const parents = this.sessionProjection.childSessionParents(
       [...this.visibleSessionRowsInOrder(), ...this.catalogSessionRows().values()],
       this,
       moved,
     );
+    if (this.sessionsRunningOnly) {
+      const rows = this.selectedAgentSessionRows(this.getSessionNavigationState());
+      for (const key of this.zonedVisibleSections(rows).runningChildParents ?? []) {
+        parents.add(key);
+      }
+    }
+    return parents;
   }
 
   protected applySessionOwnerFilter(

@@ -14,6 +14,7 @@ import { areUiSessionKeysEquivalent } from "../lib/sessions/session-key.ts";
 import { templateCreatorAction } from "../pages/templates/creator-owner.ts";
 import { canCreateTemplateDraft } from "../pages/templates/draft-navigation.ts";
 import type { AppSidebarRenderHost } from "./app-sidebar-render.tsx";
+import { renderSessionFilterEmpty } from "./app-sidebar-session-filter-summary.tsx";
 import { renderSessionListFrame } from "./app-sidebar-session-list-render.tsx";
 import type { SidebarVisibleSections } from "./app-sidebar-session-projection.ts";
 import type { SessionListHost } from "./app-sidebar-session-render-types.ts";
@@ -271,91 +272,112 @@ export function SidebarAgentRoster(props: {
           <Show when={snapshot()?.loading && cards().length === 0}>
             <span role="status" aria-label={t("common.loading")} class="skeleton skeleton-line" />
           </Show>
-          <Show when={pinnedCards().length > 0}>
-            <section class="sidebar-pinned-agents" aria-label={t("agentsHome.pinnedAgents")}>
-              <For each={pinnedCards()} keyed={(card) => card.id}>
-                {(card) => {
-                  const linkRef = createAgentLinkRef(card);
-                  const active = () =>
-                    isSessionRouteId(host().activeRouteId) &&
-                    areUiSessionKeysEquivalent(host().getRouteSessionKey(), card().mainKey);
-                  return (
-                    <div
-                      class="sidebar-pinned-agent session-row-host"
-                      data-pinned-agent={card().id}
-                      onContextMenu={(event) => openContextMenu(card().id, event)}
-                      onKeyDown={(event) => openContextMenu(card().id, event)}
-                    >
-                      <openclaw-tooltip
-                        class="sidebar-pinned-agent__tooltip"
-                        prop:placement="right-start"
-                      >
-                        <a
-                          ref={linkRef}
-                          class="sidebar-pinned-agent__link"
-                          data-agent-id={card().id}
-                          href={card().target.href}
-                          aria-label={card().name}
-                          aria-current={active() ? "page" : undefined}
-                          onClick={(event: MouseEvent) =>
-                            handleNavigationClick(event, () => host().openMainSession(card().id))
-                          }
-                        >
-                          <span class="sidebar-pinned-agent__avatar" aria-hidden="true">
-                            <SessionGlyph
-                              circular
-                              content={<AgentIdentityAvatar agent={card()} />}
-                              running={card().activeNow}
-                            />
-                          </span>
-                          <span class="sidebar-pinned-agent__name">{card().name}</span>
-                        </a>
-                        <span slot="content" class="sidebar-pinned-agent__card">
-                          <span class="sidebar-pinned-agent__card-header">
-                            <span class="sidebar-pinned-agent__avatar" aria-hidden="true">
-                              <AgentIdentityAvatar agent={card()} />
-                            </span>
-                            <span>{card().name}</span>
-                          </span>
-                          <span class="sidebar-pinned-agent__preview">
-                            {card().assistantPreview ||
-                              t(
-                                snapshot()?.loading
-                                  ? "common.loading"
-                                  : "agentsHome.noAssistantMessage",
-                              )}
-                          </span>
-                        </span>
-                      </openclaw-tooltip>
-                    </div>
-                  );
-                }}
-              </For>
-            </section>
-          </Show>
-          <For each={sessionCards()} keyed={(card) => card.id}>
-            {(card) => <AgentGroup card={card()} />}
-          </For>
-          <Show when={sectionsById().get("agent:multi")}>
-            {(section) => (
-              <SessionSection host={host()} section={section()} personHeaders={undefined} />
-            )}
-          </Show>
-          <div
-            ref={rosterWindow.bind}
-            class="sidebar-agent-roster__window"
-            style={{ position: "relative", height: rosterWindow.height() }}
+          <Show
+            when={!host().sessionsRunningOnly}
+            fallback={
+              <div class="sidebar-recent-sessions">
+                <Show when={sectionsById().get("ungrouped")}>
+                  {(section) => (
+                    <SessionSection host={host()} section={section()} personHeaders={undefined} />
+                  )}
+                </Show>
+                {renderSessionFilterEmpty(
+                  host(),
+                  sectionsById().size === 0,
+                  host().connected &&
+                    !error() &&
+                    !snapshot()?.loading &&
+                    snapshot()?.membershipReady === true,
+                )}
+              </div>
+            }
           >
-            <For each={rosterWindow.cards()} keyed={(card) => card.id}>
+            <Show when={pinnedCards().length > 0}>
+              <section class="sidebar-pinned-agents" aria-label={t("agentsHome.pinnedAgents")}>
+                <For each={pinnedCards()} keyed={(card) => card.id}>
+                  {(card) => {
+                    const linkRef = createAgentLinkRef(card);
+                    const active = () =>
+                      isSessionRouteId(host().activeRouteId) &&
+                      areUiSessionKeysEquivalent(host().getRouteSessionKey(), card().mainKey);
+                    return (
+                      <div
+                        class="sidebar-pinned-agent session-row-host"
+                        data-pinned-agent={card().id}
+                        onContextMenu={(event) => openContextMenu(card().id, event)}
+                        onKeyDown={(event) => openContextMenu(card().id, event)}
+                      >
+                        <openclaw-tooltip
+                          class="sidebar-pinned-agent__tooltip"
+                          prop:placement="right-start"
+                        >
+                          <a
+                            ref={linkRef}
+                            class="sidebar-pinned-agent__link"
+                            data-agent-id={card().id}
+                            href={card().target.href}
+                            aria-label={card().name}
+                            aria-current={active() ? "page" : undefined}
+                            onClick={(event: MouseEvent) =>
+                              handleNavigationClick(event, () => host().openMainSession(card().id))
+                            }
+                          >
+                            <span class="sidebar-pinned-agent__avatar" aria-hidden="true">
+                              <SessionGlyph
+                                circular
+                                content={<AgentIdentityAvatar agent={card()} />}
+                                running={card().activeNow}
+                              />
+                            </span>
+                            <span class="sidebar-pinned-agent__name">{card().name}</span>
+                          </a>
+                          <span slot="content" class="sidebar-pinned-agent__card">
+                            <span class="sidebar-pinned-agent__card-header">
+                              <span class="sidebar-pinned-agent__avatar" aria-hidden="true">
+                                <AgentIdentityAvatar agent={card()} />
+                              </span>
+                              <span>{card().name}</span>
+                            </span>
+                            <span class="sidebar-pinned-agent__preview">
+                              {card().assistantPreview ||
+                                t(
+                                  snapshot()?.loading
+                                    ? "common.loading"
+                                    : "agentsHome.noAssistantMessage",
+                                )}
+                            </span>
+                          </span>
+                        </openclaw-tooltip>
+                      </div>
+                    );
+                  }}
+                </For>
+              </section>
+            </Show>
+            <For each={sessionCards()} keyed={(card) => card.id}>
               {(card) => <AgentGroup card={card()} />}
             </For>
-          </div>
-          <Show when={presented() && contextMenu()} keyed>
-            {(menu) => (
-              <Show when={cards().find((card) => card.id === menu.id)}>
-                {(card) => agentMenu(card, menu)}
-              </Show>
-            )}
+            <Show when={sectionsById().get("agent:multi")}>
+              {(section) => (
+                <SessionSection host={host()} section={section()} personHeaders={undefined} />
+              )}
+            </Show>
+            <div
+              ref={rosterWindow.bind}
+              class="sidebar-agent-roster__window"
+              style={{ position: "relative", height: rosterWindow.height() }}
+            >
+              <For each={rosterWindow.cards()} keyed={(card) => card.id}>
+                {(card) => <AgentGroup card={card()} />}
+              </For>
+            </div>
+            <Show when={presented() && contextMenu()} keyed>
+              {(menu) => (
+                <Show when={cards().find((card) => card.id === menu.id)}>
+                  {(card) => agentMenu(card, menu)}
+                </Show>
+              )}
+            </Show>
           </Show>
         </div>,
       )}

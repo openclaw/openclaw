@@ -179,8 +179,9 @@ export function renderSessionList(params: {
           !host().sessionData.sessionsLoading &&
           !host().sessionData.sessionListError &&
           !params.nativeSessionsHaveMore &&
-          (host().sessionsRunningOnly || params.catalogs.catalogs.length === 0) &&
-          areSessionCatalogsSettled(host().sessionData),
+          (host().sessionsRunningOnly ||
+            (params.catalogs.catalogs.length === 0 &&
+              areSessionCatalogsSettled(host().sessionData))),
       )}
       {!host().sessionsRunningOnly && host().sessionsStatusFilter === "archived" && params.empty ? (
         <span class="sidebar-session-empty-hint">{t("sessionsView.noArchivedSessions")}</span>

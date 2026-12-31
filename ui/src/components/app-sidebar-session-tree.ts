@@ -27,10 +27,12 @@ function summarizeChildren(
   let unreadChildCount = 0;
   let runningChildCount = 0;
   let queuedChildCount = 0;
+  let hasRunningDescendant = false;
   let workspaceConflictCount = 0;
   const unreadHiddenRuns: SidebarRecentSession[] = [];
   for (const child of children) {
     if (onlySubagents && !isSubagentSessionKey(child.key)) {
+      hasRunningDescendant ||= child.subagentSummary?.hasRunningDescendant === true;
       runningChildCount += child.subagentSummary?.runningChildCount ?? 0;
       queuedChildCount += child.subagentSummary?.queuedChildCount ?? 0;
       continue;
@@ -47,8 +49,10 @@ function summarizeChildren(
       Number(onlySubagents ? isAcknowledgeableHiddenRun(child) : child.unread) +
       (descendants?.unreadChildCount ?? 0);
     const visuallyActive = child.isRunVisuallyActive ?? child.hasActiveRun;
-    runningChildCount +=
-      Number(childShowsParentWorking(child)) + (descendants?.runningChildCount ?? 0);
+    const working = childShowsParentWorking(child);
+    hasRunningDescendant ||=
+      descendants?.hasRunningDescendant === true || (working && child.status !== "queued");
+    runningChildCount += Number(working) + (descendants?.runningChildCount ?? 0);
     queuedChildCount +=
       Number(visuallyActive && child.status === "queued") + (descendants?.queuedChildCount ?? 0);
     workspaceConflictCount += onlySubagents
@@ -66,6 +70,7 @@ function summarizeChildren(
       [...childAttention, ...unloadedAttention].filter((attention) => attention.kind !== "error"),
     ),
     unreadChildCount,
+    hasRunningDescendant,
     runningChildCount,
     queuedChildCount,
     workspaceConflictCount,
@@ -270,11 +275,6 @@ function createSessionTreeBuilder(
       childLoadParentKeys: childSessionKeys.length > 0 ? [...childLoadParentKeys] : [],
       children,
       loadingChildren,
-      hasRunningDescendant: descendants.some(
-        (child) =>
-          child.hasRunningDescendant ||
-          (child.status !== "queued" && childShowsParentWorking(child)),
-      ),
       workspaceConflictCount: workspaceConflictCount || undefined,
       runningChildCount: Math.max(summary.runningChildCount, hasUnloadedDescendantRun ? 1 : 0),
     };

@@ -130,7 +130,14 @@ it("finds working chats across collapsed groups, page limits and pins without ch
     work,
     pin,
     sessionRow("parent", { children: [nested], childSessionKeys: [nested.key] }),
-    sessionRow("delegated", { category: "Work", runningChildCount: 1 }),
+    sessionRow("delegated", {
+      category: "Work",
+      subagentSummary: {
+        attention: work.attention,
+        runningChildCount: 1,
+        hasRunningDescendant: true,
+      },
+    }),
     sessionRow("waiting", { runningChildCount: 1, queuedChildCount: 1 }),
   ];
   const options = {

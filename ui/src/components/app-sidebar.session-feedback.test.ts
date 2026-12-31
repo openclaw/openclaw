@@ -19,6 +19,7 @@ import {
   mountRoster,
   owners,
   selectFilter,
+  session as rosterSession,
   sessionKeys,
 } from "../test-helpers/app-sidebar-cases/roster.test-support.ts";
 import {
@@ -423,6 +424,10 @@ describe("sidebar session feedback", () => {
     );
     sidebar.invalidate();
     await expectHint(sidebar);
+    sidebar.toggleRunningSessions();
+    await expectHint(sidebar, true);
+    sidebar.toggleRunningSessions();
+    await expectHint(sidebar);
   });
 
   it("settles hidden discovery after a catalog-pending page completes empty", async () => {
@@ -468,6 +473,86 @@ describe("sidebar session feedback", () => {
     await settleLitElement(sidebar);
     expect(sidebar.textContent).not.toContain(hint);
   });
+
+  it("finds another agent's running Home and keeps roster retry and empty feedback", async () => {
+    const home = rosterSession("working", Date.now(), { hasActiveRun: true, status: "running" });
+    const { sidebar, context, sessions, result } = await mountRoster(undefined, [home]);
+    await useSidebarMode(sidebar, context, "roster");
+    sidebar.toggleRunningSessions();
+    await vi.waitFor(() => expect(sessionKeys(sidebar)).toEqual([home.key]));
+    sessions.list.mockRejectedValueOnce(new Error("Fixture list failed"));
+    await rosterActivityStore(context).refresh();
+    const retry = await pageButton(sidebar, ".sidebar-agent-roster__link");
+    await expectHint(sidebar);
+    result.sessions = [];
+    result.count = 0;
+    sidebar.sessionData.sessionsResult = null;
+    retry.click();
+    await vi.waitFor(() => expect(sidebar.textContent).toContain(hint));
+    expect(sidebar.querySelector(".sidebar-agent-roster__link")).toBeNull();
+    expect(sessionKeys(sidebar)).toEqual([]);
+  });
+
+  it("only adds a running saved pin to statuses that include active sessions", async () => {
+    const key = "agent:main:release";
+    const pin = {
+      key,
+      sessionId: "release",
+      kind: "direct",
+      agentId: "main",
+      label: "Release checklist",
+      hasActiveRun: true,
+      status: "running",
+    } as const;
+    const { sidebar, context } = await mountRoster(undefined, [pin], undefined, [pin]);
+    await useSidebarMode(sidebar, context, "roster");
+    sidebar.sidebarEntries = [`session:${key}`];
+    sidebar.toggleRunningSessions();
+    await vi.waitFor(() => expect(sessionKeys(sidebar)).toEqual([key]));
+    for (const status of ["archived", "snoozed", "all"] as const) {
+      await selectFilter(sidebar, `status:${status}`);
+      await vi.waitFor(() => expect(sessionKeys(sidebar)).toEqual(status === "all" ? [key] : []));
+    }
+  });
+
+  it.each(["queued", "running"] as const)(
+    "checks an unloaded %s subagent before showing its parent",
+    async (status) => {
+      const key = "agent:main:project";
+      const child = {
+        key: "agent:main:subagent:review",
+        kind: "direct",
+        spawnedBy: key,
+        hasActiveRun: true,
+        status,
+      } as const;
+      const { sidebar, sessions } = await mountRoster(
+        undefined,
+        [
+          {
+            key,
+            kind: "direct",
+            agentId: "main",
+            childSessions: [child.key],
+            hasActiveSubagentRun: true,
+          },
+        ],
+        undefined,
+        [],
+        [],
+        [child],
+      );
+      sidebar.toggleRunningSessions();
+      await vi.waitFor(() =>
+        expect(sessions.list).toHaveBeenCalledWith(expect.objectContaining({ spawnedBy: key })),
+      );
+      await vi.waitFor(() =>
+        expect(sidebar.sessionData.loadedChildSessionKeys.has(key)).toBe(true),
+      );
+      await settleLitElement(sidebar);
+      expect(sessionKeys(sidebar)).toEqual(status === "running" ? [key] : []);
+    },
+  );
 
   it.each([
     { mode: "chip", filter: "involving-me", failure: false },

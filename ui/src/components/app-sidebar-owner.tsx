@@ -534,10 +534,7 @@ export class AppSidebarOwner
         >
           <LoadCatalogRenderer />
         </Show>
-        <Show
-          when={host().sidebarAgentsMode === "roster" && !host().sessionsRunningOnly}
-          fallback={<NativeList />}
-        >
+        <Show when={host().sidebarAgentsMode === "roster"} fallback={<NativeList />}>
           <SidebarViewBoundary>
             <SidebarReady />
             <SidebarAgentRoster
