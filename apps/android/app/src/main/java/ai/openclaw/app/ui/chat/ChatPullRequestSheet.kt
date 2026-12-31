@@ -331,8 +331,8 @@ private fun ChatPullRequestDetails(
           Text(pullRequest.stateLabel(), style = meta.copy(fontWeight = FontWeight.SemiBold), color = ClawTheme.colors.textMuted)
         }
         Row(Modifier.weight(1f).semantics(mergeDescendants = true) {}) {
-          Text("${pullRequest.owner}/${pullRequest.repo}", Modifier.weight(1f, fill = false), style = meta, color = ClawTheme.colors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-          Text(" #${pullRequest.number}", style = meta, color = ClawTheme.colors.textMuted, maxLines = 1)
+          Text(pullRequest.repository, Modifier.weight(1f, fill = false), style = meta, color = ClawTheme.colors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+          Text(pullRequest.numberLabel, Modifier.padding(start = 4.dp), style = meta, color = ClawTheme.colors.textMuted, maxLines = 1)
         }
         createdAt?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }?.let {
           Text(
