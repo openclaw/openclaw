@@ -426,6 +426,20 @@ describe("checkpoint compaction", () => {
     },
   );
 
+  it("keeps a cited hold ahead of an uncited opening on fresh start", async () => {
+    const { summary } = await run({
+      freshStart: true,
+      summaryTokenBudget: 200,
+      warm: async () => reply(checkpointText({ Constraints: "- hold [m:2]" })),
+      messages: [
+        { ref: 1, origin: "User", text: "opening ".repeat(50) },
+        { ref: 2, origin: "User", text: `Do not publish. ${"correction ".repeat(31)}` },
+      ],
+    });
+    expect(summary).toContain("Do not publish.");
+    expect(summary).not.toContain("opening ");
+  });
+
   it("quotes only what the compacted request has room for", async () => {
     const asks = [1, 2, 3].map((ref) => `Ask ${ref}: `.padEnd(4_000, "y"));
     const { summary } = await run({

@@ -2901,11 +2901,7 @@ describe("warm text compaction at the request boundary", () => {
         timestamp: 4,
       });
       const original = history.buildSessionContext().messages;
-      const f = await fixture({
-        history,
-        config: freshConfig,
-        settingsManager: SettingsManager.inMemory({ compaction: { reserveTokens: 2000 } }),
-      });
+      const f = await fixture({ history, config: freshConfig });
       replies = ["summary"];
       await expect(f.prepareRequest()).rejects.toBeInstanceOf(RequestBoundaryCompactedSignal);
       expect(history.buildSessionContext().messages.slice(1)).toEqual(original.slice(2));
@@ -2913,10 +2909,7 @@ describe("warm text compaction at the request boundary", () => {
   );
 
   it("starts fresh without replaying the last answer when no input is stored", async () => {
-    const f = await fixture({
-      config: freshConfig,
-      settingsManager: SettingsManager.inMemory({ compaction: { reserveTokens: 2000 } }),
-    });
+    const f = await fixture({ config: freshConfig });
     replies = ["summary"];
     await expect(f.prepareRequest()).rejects.toBeInstanceOf(RequestBoundaryCompactedSignal);
     const entry = f.sessionManager.getBranch().find((e) => e.type === "compaction");

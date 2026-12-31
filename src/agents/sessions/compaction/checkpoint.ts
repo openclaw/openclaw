@@ -512,7 +512,9 @@ function renderWithQuotes(
     `[m:${message.ref} ${message.origin}] ${text.replaceAll("\n", `\n${CONTINUATION}`)}${
       answered ? `\n(in reply to: ${answered})` : ""
     }`;
-  const opening = params.index.find((message) => message.origin === "User");
+  const opening = params.freshStart
+    ? undefined
+    : params.index.find((message) => message.origin === "User");
   const openingCited =
     opening !== undefined &&
     [...params.checkpoint.matchAll(REF_PATTERN)].some((match) => Number(match[1]) === opening.ref);
