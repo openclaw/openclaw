@@ -478,7 +478,6 @@ export class AcpxRuntime implements CompleteAcpRuntime {
           ],
           launchProcess: (command, args, spawnOptions) => {
             const refreshId = this.refreshLaunchScope.getStore();
-            // ACPX command probes and agent-requested terminals have no stdin pipe.
             const launch = options.launchProcess ?? spawn;
             return launch(
               command,
