@@ -127,7 +127,7 @@ private func reloadHistory(_ vm: OpenClawChatViewModel, request: OpenClawChatVie
 /// Lets every flush pass, including its post-flush history read, and the draft writes it started finish.
 @MainActor
 private func settleOutboxFlushes(_ vm: OpenClawChatViewModel) async {
-    while let flush = vm.outboxFlushTask {
+    while !Task.isCancelled, let flush = vm.outboxFlushTask {
         await flush.value
         if vm.outboxFlushTask == flush { break }
     }
@@ -240,6 +240,39 @@ extension ChatViewModelOutboxTests {
         #expect(await transport.state.sentIdempotencyKeys.isEmpty)
         #expect(await store.loadCommands().map(\.lastError)
             == [OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError])
+    }
+
+    @Test(arguments: ["text", "settings", "video"])
+    @MainActor
+    func `only messages that write first look up the target`(kind: String) async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let transport = OutboxTestTransport(healthy: false)
+        await transport.state.update {
+            $0.supportsInputCustody = true
+            $0.sessionRoutingContract = "per-sender|main|other"
+            $0.routingContractLoads = 0
+        }
+        let video = OpenClawChatOutboxAttachment(
+            type: "file", mimeType: "video/mp4", fileName: "clip.mp4", data: Data(repeating: 7, count: 12))
+        try #require(await store.enqueueCommand(outboxTestCommand(
+            id: "earlier", text: "earlier", createdAt: Date().timeIntervalSince1970 - 60, sessionKey: "calm",
+            routingContract: "per-sender|main|other")))
+        try #require(await store.enqueueCommand(queuedCommand(
+            id: kind, text: kind, attachments: kind == "video" ? [video] : [],
+            newChatSettings: kind == "settings" ? .init(model: "openai/other") : nil)))
+        let model = try await loadedModel(store, transport: transport)
+        defer { model.detachTransport() }
+        await transport.goOnline()
+        await transport.state.waitForState { $0.startedMessages.contains("earlier") }
+        await settleOutboxFlushes(model)
+        #expect(await transport.state.sentIdempotencyKeys
+            .sorted() == (kind == "text" ? ["earlier", kind] : ["earlier"]))
+        #expect(await transport.state.routingContractLoads == (kind == "text" ? 0 : 1))
+        if kind != "text" {
+            #expect(await store.loadCommands().filter { $0.id == kind }.map(\.lastError)
+                == [OpenClawChatSQLiteTranscriptCache.outboxChangedTargetError])
+        }
     }
 
     @Test @MainActor func `a cut-off message to a selected person waits for the user`() async throws {

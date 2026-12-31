@@ -372,6 +372,7 @@ public struct OpenClawChatTransportRouteLease: Sendable {
     private let requestTargetedHistoryImpl: RequestHistoryWithReceipts
     private let withdrawPendingInputImpl: WithdrawPendingInput?
     public let sessionRoutingContract: String?
+    let loadSessionRoutingContract: (@Sendable () async -> String?)?
     public let supportsSessionSettingsCAS: Bool
     public let supportsInputCustody: Bool
 
@@ -379,6 +380,7 @@ public struct OpenClawChatTransportRouteLease: Sendable {
         sendTargetedMessage: @escaping SendTargetedMessage,
         requestHistoryWithReceipts: @escaping RequestHistoryWithReceipts,
         sessionRoutingContract: String? = nil,
+        loadSessionRoutingContract: (@Sendable () async -> String?)? = nil,
         supportsSessionSettingsCAS: Bool = false,
         supportsInputCustody: Bool = false,
         inlineLimit: Int? = nil,
@@ -391,6 +393,7 @@ public struct OpenClawChatTransportRouteLease: Sendable {
         self.inlineLimit = inlineLimit
         self.prepareVideo = prepareVideo
         self.sessionRoutingContract = sessionRoutingContract
+        self.loadSessionRoutingContract = loadSessionRoutingContract
         self.supportsSessionSettingsCAS = supportsSessionSettingsCAS
         self.supportsInputCustody = supportsInputCustody
     }

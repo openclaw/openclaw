@@ -21,6 +21,7 @@ func outboxTestCommand(
     text: String,
     createdAt: Double,
     sessionKey: String = "main",
+    routingContract: String = "per-sender|main|main",
     queueMode: OpenClawChatQueueMode? = nil,
     expectedSessionSettings: OpenClawChatSessionSettingsExpectation? = OpenClawChatSessionSettingsExpectation(
         permissionMode: nil,
@@ -30,7 +31,7 @@ func outboxTestCommand(
         id: id,
         sessionKey: sessionKey,
         deliverySessionKey: "agent:main:\(sessionKey)",
-        routingContract: "per-sender|main|main",
+        routingContract: routingContract,
         agentID: "main",
         text: text,
         thinking: "off",
@@ -103,6 +104,7 @@ actor OutboxTransportState {
     }
 
     var sessionRoutingContract = "per-sender|main|main"
+    var routingContractLoads: Int?
     var healthy: Bool
     var withdrawsPendingInput = true
     var withdrawnRunIDs: [String] = []
@@ -614,6 +616,7 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
         }
         let expectedRoute = await state.routeGeneration
         let routingContract = await state.sessionRoutingContract
+        let loadsRoutingContract = await state.routingContractLoads != nil
         let transport = self
         return await .available(OpenClawChatTransportRouteLease(
             sendTargetedMessage: {
@@ -647,7 +650,11 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
                     expectedRoute: expectedRoute)
                 return try await transport.state.takeReceiptHistory(for: ids) ?? history
             },
-            sessionRoutingContract: routingContract,
+            sessionRoutingContract: loadsRoutingContract ? nil : routingContract,
+            loadSessionRoutingContract: {
+                await transport.state.update { $0.routingContractLoads? += 1 }
+                return routingContract
+            },
             supportsSessionSettingsCAS: self.supportsSessionSettingsCAS,
             supportsInputCustody: self.state.supportsInputCustody,
             inlineLimit: self.state.inlineLimit,

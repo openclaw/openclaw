@@ -1585,17 +1585,34 @@ extension OpenClawChatViewModel {
                 guard update != .unavailable else { return nil }
                 continue
             }
-            if self.transport.outboxRequiresSessionRoutingContract,
-               next.routingContract != lease.sessionRoutingContract
-            {
-                guard await self.parkOutboxCommand(
-                    next, outbox: outbox, reason: OpenClawChatSQLiteTranscriptCache.outboxChangedTargetError)
-                else { return nil }
-                continue
+            if self.transport.outboxRequiresSessionRoutingContract {
+                let writesFirst = Self.writesBeforeSending(next)
+                var contract = lease.sessionRoutingContract
+                if contract == nil, writesFirst { contract = await lease.loadSessionRoutingContract?() }
+                if contract == nil, writesFirst {
+                    _ = await outbox.markCommandQueued(
+                        id: next.id,
+                        attemptVersion: next.attemptVersion,
+                        retryCount: next.retryCount,
+                        lastError: next.lastError)
+                    self.applyTransportHealth(false)
+                    return nil
+                }
+                if let contract, next.routingContract != contract {
+                    guard await self.parkOutboxCommand(
+                        next, outbox: outbox, reason: OpenClawChatSQLiteTranscriptCache.outboxChangedTargetError)
+                    else { return nil }
+                    continue
+                }
             }
             return next
         }
         return nil
+    }
+
+    private static func writesBeforeSending(_ command: OpenClawChatOutboxCommand) -> Bool {
+        command.newChatSettings.map { $0 != OpenClawChatSessionSettingsPatch() } == true ||
+            command.attachments.contains { $0.mimeType.hasPrefix("video/") }
     }
 
     private func scheduleOutboxConfirmation(
