@@ -76,17 +76,6 @@ import {
 import { scheduleStaleChunkReload } from "./stale-chunk-reload.ts";
 import { readPresenceEntries, resolveSelfPresenceUser } from "./user-profile.ts";
 
-function affectsOwnerSenders(paths: unknown) {
-  return (
-    !Array.isArray(paths) ||
-    paths.some(
-      (path) =>
-        typeof path !== "string" ||
-        /^(?:channels|commands(?:\.ownerAllowFrom)?)(?:\.|$)/.test(path),
-    )
-  );
-}
-
 export function createApplicationGateway(
   initialSettings: ReturnType<typeof loadSettings>,
   initialPassword = "",
@@ -267,6 +256,13 @@ export function createApplicationGateway(
     persistConnectionSettings = true;
     settings = patchSettings(patch, { selectGateway });
   };
+  const reloadSelfProfile = () => {
+    selfProfile.invalidate();
+    if (snapshot.selfUser?.ownerChannelSenders) {
+      setSnapshot({ selfUser: { ...snapshot.selfUser, ownerChannelSenders: undefined } });
+    }
+    refreshSelfProfile();
+  };
   const recordGatewayEvent = (event: Parameters<GatewayEventListener>[0]) => {
     const eventClient = client;
     if (
@@ -277,8 +273,13 @@ export function createApplicationGateway(
       const readCurrent = () => (isCurrentHello(eventClient, eventHello) ? snapshot : null);
       void import("./plugin-capabilities.runtime.ts")
         .then(({ refreshPluginCapabilities }) =>
-          refreshPluginCapabilities(event, eventClient, readCurrent, setSnapshot, (url) =>
-            canvasSurface.start(eventClient, canvasSurface.generation, url),
+          refreshPluginCapabilities(
+            event,
+            eventClient,
+            readCurrent,
+            setSnapshot,
+            (url) => canvasSurface.start(eventClient, canvasSurface.generation, url),
+            reloadSelfProfile,
           ),
         )
         .catch((error: unknown) => {
@@ -322,20 +323,12 @@ export function createApplicationGateway(
       }
     } else if (event.event === "presence") {
       selfProfile.applyPresence(event.payload);
-    }
-    if (
+    } else if (
       (event.event === "sessions.changed" &&
         asOptionalRecord(event.payload)?.reason === "profile-identity") ||
-      ((!snapshot.selfUser || snapshot.selfUser.id === GATEWAY_OWNER_PROFILE_ID) &&
-        (event.event === "plugins.changed" ||
-          (event.event === "config.changed" &&
-            affectsOwnerSenders(asOptionalRecord(event.payload)?.changedPaths))))
+      (event.event === "config.changed" && snapshot.selfUser?.id === GATEWAY_OWNER_PROFILE_ID)
     ) {
-      selfProfile.invalidate();
-      if (snapshot.selfUser?.ownerChannelSenders) {
-        setSnapshot({ selfUser: { ...snapshot.selfUser, ownerChannelSenders: undefined } });
-      }
-      refreshSelfProfile();
+      reloadSelfProfile();
     }
     if (!isCurrentClient(eventClient) || eventLogListeners.size === 0) {
       return;
