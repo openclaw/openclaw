@@ -469,6 +469,7 @@ export async function gatherDispatchRequest(
   const replyRoute = resolveEffectiveReplyRoute({ ctx, entry: sessionStoreEntry.entry });
   const routeThreadId = resolveRoutedDeliveryThreadId({
     ctx,
+    replyChannel: replyRoute.channel,
     sessionKey: acpDispatchSessionKey,
   });
   const routeReplyThreadId = replyRoute.threadId ?? routeThreadId;

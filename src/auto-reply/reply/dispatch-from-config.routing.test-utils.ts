@@ -124,7 +124,13 @@ describe("dispatchReplyFromConfig", () => {
       ExplicitDeliverRoute: true,
     });
 
-    expect(resolveRoutedDeliveryThreadId({ ctx, sessionKey: ctx.SessionKey })).toBe("post-root");
+    expect(
+      resolveRoutedDeliveryThreadId({
+        ctx,
+        replyChannel: ctx.OriginatingChannel,
+        sessionKey: ctx.SessionKey,
+      }),
+    ).toBe("post-root");
   });
 
   it("uses Slack DM TransportThreadId when ReplyToId is the current message", async () => {

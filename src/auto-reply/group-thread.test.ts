@@ -327,7 +327,13 @@ describe("agent group thread dispatch", () => {
         ...context,
       },
       reply: ({ ctx }) => {
-        threads.push(resolveRoutedDeliveryThreadId({ ctx, sessionKey: ctx.SessionKey }));
+        threads.push(
+          resolveRoutedDeliveryThreadId({
+            ctx,
+            replyChannel: ctx.OriginatingChannel,
+            sessionKey: ctx.SessionKey,
+          }),
+        );
         return ["A useful answer."];
       },
     });
