@@ -7,7 +7,7 @@ import { connectRestartClient, writeRestartToolCall } from "./gateway-restart.te
 import { createOpenAiResponsesModelConfig } from "./helpers/openai-responses-model-fixture.js";
 import { writeOpenAiResponsesText } from "./helpers/openai-responses-sse.js";
 import { createOpenClawTestInstance } from "./helpers/openclaw-test-instance.js";
-import { createDeferred } from "./helpers/promise.js";
+import { createDeferred, withinTest } from "./helpers/promise.js";
 import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
 
 async function createA2aGateway(
@@ -30,6 +30,7 @@ async function createA2aGateway(
       plugins: { allow: ["a2a", "openai"], slots: { memory: "none" } },
       tools,
       messages,
+      proxy: process.env.HTTPS_PROXY ? { proxyUrl: process.env.HTTPS_PROXY } : undefined,
       channels: {
         a2a: {
           enabled: true,
@@ -344,6 +345,242 @@ test(
       expect(outboundFailure()).toBe(false);
       expect(visibleFinals).toHaveLength(1);
       expect(finalMessages).toHaveLength(1);
+    }
+  },
+);
+
+test(
+  "A2A settles messages steered into A2A and command-exit turns",
+  { timeout: 120_000 },
+  async ({ signal, onTestFinished, onTestFailed }) => {
+    let mode: "a2a" | "command-exit" = "a2a";
+    let phase: "start" | "yield" | "wake" | "answer" | "collect" = "start";
+    let backgroundRelease = createDeferred();
+    let foregroundRelease = createDeferred();
+    let foregroundStarted = createDeferred();
+    let yieldRequested = createDeferred();
+    let steeringAccepted = createDeferred();
+    let activeKey = "";
+    const events: Array<{ event: string; payload?: unknown }> = [];
+    const evidence: object[] = [];
+    let sequence = 0;
+    let baseUrl = "";
+    const command = (gate: string) =>
+      `node -e "fetch('${baseUrl}/${gate}').then(r => r.text()).then(console.log)"`;
+    const provider = createTrackedProvider(
+      async (raw, response, request) => {
+        if (request.url === "/v1/background") {
+          await backgroundRelease.promise;
+          response.end("A2A_BACKGROUND_DONE");
+          return;
+        }
+        if (request.url === "/v1/foreground") {
+          foregroundStarted.resolve();
+          await foregroundRelease.promise;
+          response.end("A2A_FOREGROUND_DONE");
+          return;
+        }
+        const body = JSON.parse(raw) as { input?: unknown[]; tools?: Array<{ name?: string }> };
+        const input = JSON.stringify(body.input ?? []);
+        const ordinal = ++sequence;
+        const reply = (text: string) =>
+          writeOpenAiResponsesText(response, {
+            text,
+            messageId: `msg_${ordinal}`,
+            responseId: `resp_${ordinal}`,
+          });
+        const call = (name: string, args: object) => {
+          expect(body.tools?.map((tool) => tool.name)).toContain(name);
+          writeRestartToolCall(response, "a2a-steer", name, args, ordinal);
+        };
+        if (!body.tools?.length) {
+          reply("A2A steering proof");
+        } else if (phase === "start") {
+          expect(input.includes("A2A_INITIAL_REQUEST")).toBe(true);
+          phase = mode === "a2a" ? "answer" : "yield";
+          call("exec", {
+            command: command(mode === "a2a" ? "foreground" : "background"),
+            yieldMs: mode === "a2a" ? 120_000 : 1000,
+            replyOnExit: mode === "command-exit",
+          });
+        } else if (phase === "yield") {
+          phase = "wake";
+          yieldRequested.resolve();
+          call("sessions_yield", { acknowledgment: "A2A_WAITING_FOR_COMMAND" });
+        } else if (phase === "wake") {
+          expect(input.includes("A2A_BACKGROUND_DONE")).toBe(true);
+          phase = "answer";
+          call("exec", { command: command("foreground"), yieldMs: 120_000 });
+        } else {
+          expect(input.includes("A2A_JOIN_REQUEST")).toBe(true);
+          if (phase === "answer" && !input.includes("A2A_FOREGROUND_DONE")) {
+            phase = "collect";
+            const sessionId = Array.from(input.matchAll(/\(session ([^,)]+)/gu)).at(-1)?.[1];
+            expect(sessionId).toBeTruthy();
+            call("process", { action: "poll", sessionId, timeout: 30_000 });
+          } else {
+            expect(input.includes("A2A_FOREGROUND_DONE")).toBe(true);
+            reply("A2A_JOIN_ANSWER");
+          }
+        }
+      },
+      { signal },
+    );
+    let cleanupGateway = async () => {};
+    onTestFinished(() =>
+      runQaGatewayFixture(
+        async () => {
+          backgroundRelease.resolve();
+          foregroundRelease.resolve();
+        },
+        cleanupGateway,
+        () => provider.close(),
+      ),
+    );
+    onTestFailed(() => {
+      process.stderr.write(`${JSON.stringify({ mode, phase, evidence })}\n`);
+    });
+    baseUrl = await provider.listen();
+    const { gateway, request } = await createA2aGateway(
+      baseUrl,
+      {
+        profile: "full",
+        allow: ["exec", "process", "sessions_yield"],
+        exec: { mode: "full" },
+        codeMode: false,
+        toolSearch: false,
+      },
+      undefined,
+      signal,
+    );
+    cleanupGateway = () => gateway.cleanup();
+    await gateway.startGateway();
+    const client = await connectRestartClient(
+      gateway,
+      {
+        onEvent: (event) => {
+          events.push(event);
+          const payload = event.payload as { sessionKey?: string; reason?: string } | undefined;
+          if (
+            event.event === "sessions.changed" &&
+            payload?.sessionKey === activeKey &&
+            payload.reason === "agent.input.steering"
+          ) {
+            steeringAccepted.resolve();
+          }
+        },
+      },
+      signal,
+    );
+    cleanupGateway = () =>
+      runQaGatewayFixture(
+        () => client.stopAndWait({ timeoutMs: 1000 }),
+        () => gateway.cleanup(),
+      );
+    await client.request("sessions.subscribe", {});
+    const rpc = async (method: string, params: unknown) => {
+      const response = await request(method, params);
+      expect(response.status).toBe(200);
+      const body = await response.json();
+      expect(body.error).toBeUndefined();
+      return body.result;
+    };
+    const get = (id: string) => rpc("GetTask", { id });
+    const send = async (text: string) =>
+      (
+        await rpc("SendMessage", {
+          message: {
+            messageId: randomUUID(),
+            contextId: mode,
+            role: "ROLE_USER",
+            parts: [{ text }],
+          },
+          configuration: { returnImmediately: true },
+        })
+      ).task;
+    const completed = {
+      status: { state: "TASK_STATE_COMPLETED" },
+      artifacts: [{ parts: [{ text: "A2A_JOIN_ANSWER" }] }],
+    };
+    for (mode of ["a2a", "command-exit"] as const) {
+      phase = "start";
+      backgroundRelease = createDeferred();
+      foregroundRelease = createDeferred();
+      foregroundStarted = createDeferred();
+      yieldRequested = createDeferred();
+      steeringAccepted = createDeferred();
+      events.length = 0;
+      const first = await send("A2A_INITIAL_REQUEST");
+      await withinTest(mode === "a2a" ? foregroundStarted.promise : yieldRequested.promise, signal);
+      const { sessions } = await client.request<{ sessions: Array<{ key: string }> }>(
+        "sessions.list",
+        { limit: 100 },
+      );
+      const key = sessions.find(
+        (row) => row.key.includes(":a2a:") && row.key.endsWith(`:${mode}`),
+      )!.key;
+      activeKey = key;
+      const runFor = () => {
+        const lifecycle = events.findLast((event) => {
+          const payload = event.payload as { sessionKey?: string; phase?: string } | undefined;
+          return (
+            event.event === "sessions.changed" &&
+            payload?.sessionKey === key &&
+            ["start", "model"].includes(payload.phase ?? "")
+          );
+        });
+        const payload = lifecycle?.payload as { runId: string } | undefined;
+        expect(payload?.runId).toBeTruthy();
+        return payload!.runId;
+      };
+      const firstRun = runFor();
+      if (mode === "command-exit") {
+        expect(
+          await client.request("agent.wait", { runId: firstRun, timeoutMs: 20_000 }),
+        ).toMatchObject({ status: "ok", yielded: true });
+        backgroundRelease.resolve();
+        await withinTest(foregroundStarted.promise, signal);
+      }
+      const consumingRun = runFor();
+      if (mode === "command-exit") {
+        expect(consumingRun).not.toBe(firstRun);
+      }
+      const second = await send("A2A_JOIN_REQUEST");
+      expect(second.status.state).toBe("TASK_STATE_WORKING");
+      await withinTest(steeringAccepted.promise, signal);
+      foregroundRelease.resolve();
+      const terminal = await client.request<{ status: string }>("agent.wait", {
+        runId: consumingRun,
+        timeoutMs: 20_000,
+      });
+      expect(["ok", "error"]).toContain(terminal.status);
+      const history = await client.request<{
+        messages: Array<{ role: string; content?: unknown }>;
+      }>("chat.history", { sessionKey: key, limit: 100 });
+      const finals = history.messages.filter(
+        (message) =>
+          message.role === "assistant" &&
+          JSON.stringify(message.content).includes("A2A_JOIN_ANSWER"),
+      );
+      expect(finals).toHaveLength(1);
+      expect(JSON.stringify(history.messages)).toContain("A2A_FOREGROUND_DONE");
+      expect(provider.errors).toEqual([]);
+      const proof = {
+        mode,
+        firstRun,
+        consumingRun,
+        terminal,
+        visibleFinals: finals.length,
+        first: await get(first.id),
+        second: await get(second.id),
+      };
+      evidence.push(proof);
+      if (mode === "a2a") {
+        expect(proof.first).toMatchObject(completed);
+      }
+      await expect
+        .poll(async () => (proof.second = await get(second.id)), { timeout: 3000 })
+        .toMatchObject(completed);
     }
   },
 );
