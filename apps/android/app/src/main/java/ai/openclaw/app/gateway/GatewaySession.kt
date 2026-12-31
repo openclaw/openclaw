@@ -43,7 +43,6 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.intOrNull
 import okhttp3.Call
 import okhttp3.EventListener
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -1088,9 +1087,6 @@ class GatewaySession(
   private inner class Connection(
     val target: DesiredConnection,
   ) {
-    private val standaloneSessionFields =
-      "session-event-field-refs" in target.options.caps && "session-row-deltas" !in target.options.caps
-
     var advertisedMethods: Set<String> = emptySet()
       private set
 
@@ -1169,6 +1165,7 @@ class GatewaySession(
       Channel<InboundGatewayMessage>(MAX_INBOUND_FRAMES, onUndeliveredElement = ::releaseIncomingMessage)
     private var lastEventSequence: Long? = null
     private val liveTextProjection = GatewayLiveTextProjection()
+    private val sessionRowProjection = GatewaySessionRowProjection()
 
     // RPC waiters belong to this socket generation. Closing it must not touch a replacement connection.
     private val pending = ConcurrentHashMap<String, CompletableDeferred<RpcResult>>()
@@ -2353,24 +2350,11 @@ class GatewaySession(
           json.decodeFromJsonElement(GatewayEventFrame.serializer(), frame)
         }.getOrNull() ?: return
       val event = gatewayEvent.event
-      val rawPayload = frame["payload"]
-      val payloadJson =
-        if (
-          standaloneSessionFields && (event == "sessions.changed" || event == "session.message") &&
-          rawPayload is JsonObject && "sessionFieldRefs" in rawPayload
-        ) {
-          val restored = restoreSessionFields(rawPayload)
-          if (restored == null) {
-            if (currentConnection === this) recoverLiveEvents()
-            return
-          }
-          restored.toString()
-        } else {
-          rawPayload?.toString()
-        }
+      val payload = frame["payload"]
+      val payloadObject = payload.asObjectOrNull()
       if (event == GatewayEvent.ConnectChallenge.rawValue) {
         if (!connectChallengeDeferred.isCompleted) {
-          val challenge = extractConnectChallenge(payloadJson)
+          val challenge = extractConnectChallenge(payload?.toString())
           if (challenge == null) {
             connectChallengeDeferred.completeExceptionally(
               IllegalStateException("gateway connect challenge invalid"),
@@ -2386,55 +2370,32 @@ class GatewaySession(
       gatewayEvent.seq?.let { sequence ->
         val previous = lastEventSequence
         if (previous != null && sequence > previous + 1) {
-          if (event == "chat" && payloadJson != null) {
-            val payload = frame["payload"].asObjectOrNull()
-            if (payload != null && payload["state"].asStringOrNull() in listOf("final", "error", "aborted")) {
-              liveTextProjection.project(event, payload)
-              onEvent(event, payloadJson)
-              if (currentConnection !== this || !isReady()) return
-            }
+          if (event == "chat" && payloadObject != null && payloadObject["state"].asStringOrNull() in listOf("final", "error", "aborted")) {
+            liveTextProjection.project(event, payloadObject)
+            onEvent(event, payloadObject.toString())
+            if (currentConnection !== this || !isReady()) return
           }
           recoverLiveEvents()
           return
         }
         lastEventSequence = sequence
       }
-      if (event == GatewayEvent.NodeInvokeRequest.rawValue && payloadJson != null && onInvoke != null) {
-        handleInvokeEvent(payloadJson)
+      if (event == GatewayEvent.NodeInvokeRequest.rawValue && payload != null && onInvoke != null) {
+        handleInvokeEvent(payload.toString())
         return
       }
-      val projectedPayload =
-        if ((event == "chat" || event == "agent") && payloadJson != null) {
-          val payload = frame["payload"].asObjectOrNull()
-          if (payload == null) {
-            payloadJson
-          } else {
-            val projected = liveTextProjection.project(event, payload)
-            if (projected == null) {
-              recoverLiveEvents()
-              return
-            }
-            projected.toString()
-          }
-        } else {
-          payloadJson
+      val projected =
+        when {
+          payloadObject == null -> payload
+          event == "chat" || event == "agent" -> liveTextProjection.project(event, payloadObject)
+          event == "sessions.changed" || event == "session.message" -> sessionRowProjection.project(payloadObject)
+          else -> payload
         }
-      onEvent(event, projectedPayload)
-    }
-
-    private fun restoreSessionFields(payload: JsonObject): JsonObject? {
-      val row = payload["session"] as? JsonObject ?: return null
-      val refs = payload["sessionFieldRefs"] as? JsonArray ?: return null
-      val fields = row.keys.sorted()
-      val restored = payload.toMutableMap()
-      for (ref in refs) {
-        val index = (ref as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull ?: return null
-        val field = fields.getOrNull(index) ?: return null
-        if (field in restored) return null
-        restored[field] = row.getValue(field)
+      if (projected == null && payload != null) {
+        recoverLiveEvents()
+        return
       }
-      restored.remove("sessionFieldRefs")
-      return JsonObject(restored)
+      onEvent(event, projected?.toString())
     }
 
     private fun recoverLiveEvents() {
@@ -3007,7 +2968,7 @@ private fun JsonElement?.asBooleanOrNull(): Boolean? {
   }
 }
 
-private fun JsonElement?.asJsonIntegerLongOrNull(): Long? = (this as? JsonPrimitive)?.takeUnless { it.isString }?.content?.toLongOrNull()
+internal fun JsonElement?.asJsonIntegerLongOrNull(): Long? = (this as? JsonPrimitive)?.takeUnless { it.isString }?.content?.toLongOrNull()
 
 private fun JsonElement?.asIntOrNull(): Int? = (this as? JsonPrimitive)?.content?.toIntOrNull()
 
