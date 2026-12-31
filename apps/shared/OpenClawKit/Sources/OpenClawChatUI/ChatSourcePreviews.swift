@@ -313,7 +313,9 @@ struct ChatSourcePreviewProjector {
                 keys: [Self.key(requested), Self.key(final)],
                 name: source,
                 title: payload["title"]?.stringValue,
-                excerpt: payload["text"]?.stringValue)]
+                excerpt: Self.withoutSpillFooter(
+                    payload["text"]?.stringValue,
+                    spillPath: payload["spill"]?.dictionaryValue?["path"]?.stringValue))]
         }
         return Result(
             callID: ChatPayloadDecoding.trimmedNonEmptyString(callID),
@@ -344,6 +346,19 @@ struct ChatSourcePreviewProjector {
         return value[bodyRange]
     }
 
+    private static func withoutSpillFooter(_ text: String?, spillPath: String?) -> String? {
+        guard let text, let spillPath, text.hasSuffix("]") else { return text }
+        let start: String.Index
+        if let range = text.range(of: "\n\n[", options: .backwards) {
+            start = range.lowerBound
+        } else if text.hasPrefix("[") {
+            start = text.startIndex
+        } else {
+            return text
+        }
+        return text[start...].contains(spillPath) ? String(text[..<start]) : text
+    }
+
     private static func prose(_ value: String?, source: String) -> String? {
         guard let value, value.utf16.count <= 100_000 else { return nil }
         // A framed field keeps its source check and loses only the provenance-owned frame (quoted
@@ -361,11 +376,7 @@ struct ChatSourcePreviewProjector {
             // An opening marker without its frame is a clipped envelope, not prose.
             return nil
         } else {
-            // A truncated fetch ends with its own full-output notice, not page prose.
-            text = value.replacingOccurrences(
-                of: #"(?:^|\n\n)\[(?:Showing truncated web_fetch content\. )?Full output[^\n]*\]$"#,
-                with: "",
-                options: .regularExpression)[...]
+            text = value[...]
         }
         return String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(30000))
     }

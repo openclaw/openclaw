@@ -103,12 +103,13 @@ private fun parseRecordedSources(
     url: String,
     requestedUrl: String = url,
     proseField: String?,
+    spillPath: String? = null,
   ) = ChatRecordedSource(
     url = url,
     requestedUrl = requestedUrl,
     toolName = tool,
     title = sourceProse(row.sourceString("title"), tool),
-    prose = proseField?.let { sourceProse(row.sourceString(it), tool) },
+    prose = proseField?.let { sourceProse(withoutSpillFooter(row.sourceString(it), spillPath), tool) },
   )
   return when (tool) {
     "web_search" -> {
@@ -125,7 +126,8 @@ private fun parseRecordedSources(
       if (status == null || status !in 200..299) return emptyList()
       val requested = payload.sourceString("url")?.takeIf { it.length <= 2_048 } ?: return emptyList()
       val final = payload.sourceString("finalUrl")?.takeIf { it.length <= 2_048 } ?: return emptyList()
-      listOf(source(payload, final, requested, "text"))
+      val spillPath = (payload["spill"] as? JsonObject)?.sourceString("path")
+      listOf(source(payload, final, requested, "text", spillPath))
     }
 
     else -> {
@@ -134,12 +136,19 @@ private fun parseRecordedSources(
   }
 }
 
-private val fullOutputNotice = Regex("(?:^|\\n\\n)\\[(?:Showing truncated web_fetch content\\. )?Full output[^\\n]*\\]$")
+private fun withoutSpillFooter(
+  text: String?,
+  spillPath: String?,
+): String? {
+  if (text == null || spillPath == null || !text.endsWith("]")) return text
+  val start = text.lastIndexOf("\n\n[").takeIf { it >= 0 } ?: if (text.startsWith("[")) 0 else return text
+  return if (text.substring(start).contains(spillPath)) text.substring(0, start) else text
+}
 
 private fun parseJsonObject(text: String): JsonObject? = runCatching { Json.parseToJsonElement(text) as? JsonObject }.getOrNull()
 
-// A framed field keeps its source check; an unframed field is the text itself without a trailing
-// full-output notice, unless it holds a clipped envelope (an opening marker without its frame).
+// A framed field keeps its source check; an unframed field is the text itself, unless it holds a
+// clipped envelope (an opening marker without its frame).
 private fun sourceProse(
   value: String?,
   tool: String,
@@ -151,7 +160,7 @@ private fun sourceProse(
     when {
       frame != null -> frame.groupValues[3].takeIf { frame.groupValues[2] == expected }
       value.contains("<<<EXTERNAL_UNTRUSTED_CONTENT") -> null
-      else -> value.replace(fullOutputNotice, "")
+      else -> value
     }
   return text
     ?.trim()

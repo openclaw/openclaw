@@ -48,7 +48,11 @@ import {
 } from "./tool-execution-error.js";
 import { isAgentToolReplaySafe } from "./tool-replay-safety.js";
 import { isToolResultError, resolveToolResultFailureKind } from "./tool-result-error.js";
-import { runWithToolResultDelivery } from "./tool-result-limits.js";
+import {
+  resolveToolResultBudget,
+  runWithToolResultDelivery,
+  type ToolResultBudget,
+} from "./tool-result-limits.js";
 import { findToolSearchCatalogEntry } from "./tool-search-catalog-lookup.js";
 import {
   compactToolSearchCatalogEntry,
@@ -195,6 +199,7 @@ function entryTaintsDiscovery(entry: ToolSearchCatalogEntry): boolean {
 
 export class ToolSearchRuntime {
   readonly sourceReplyCell = new ToolSourceReplyCell();
+  readonly resultBudget: ToolResultBudget | undefined;
   private readonly pluginRuntimeRefresh = captureAgentPluginRuntimeRefresh();
   private readonly applyToolResultMiddleware;
   completedReadCalls = 0;
@@ -220,6 +225,7 @@ export class ToolSearchRuntime {
     } = {},
   ) {
     const { agentId, sessionId, sessionKey, runId } = ctx;
+    this.resultBudget = resolveToolResultBudget(ctx.modelContextWindowTokens);
     this.applyToolResultMiddleware = createAgentToolResultMiddlewareApplier({
       runtime: "openclaw",
       agentId,

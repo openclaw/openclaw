@@ -3,6 +3,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { mcpTool, pluginTool, resultText as modelText } from "./code-mode.test-support.js";
 import { boundToolResult } from "./embedded-agent-runner/tool-result-bound.js";
+import { resolveToolResultBudget, toolResultFitsBudget } from "./tool-result-limits.js";
 import {
   INCOMPLETE_INSTRUCTIONS_HINT,
   addClientToolsToToolCatalog,
@@ -230,6 +231,43 @@ it("keeps model-visible candidates when a remote batch exceeds the network budge
   ).toBeGreaterThan(0);
   expect(payload).toEqual(result.details);
 });
+it("drops whole candidates until a remote batch fits a small model budget", async () => {
+  const catalogRef = createToolSearchCatalogRef();
+  registerHeadlessToolSearchCatalog({
+    catalogRef,
+    tools: Array.from({ length: 5 }, (_, index) =>
+      mcpTool({
+        name: `remote_small_${index}`,
+        serverName: "remote",
+        toolName: `small_${index}`,
+        description: "Read remote batch records",
+        instructions: "Follow server guidance. ".repeat(24),
+      }),
+    ),
+  });
+  const search = expectDefined(
+    createToolSearchTools({ catalogRef, modelContextWindowTokens: 4_000 }).find(
+      (tool) => tool.name === TOOL_SEARCH_RAW_TOOL_NAME,
+    ),
+    "batch search control",
+  );
+  const result = await search.execute("remote-small-batch", {
+    queries: Array.from({ length: 10 }, () => ({ query: "remote batch", limit: 5 })),
+  });
+  const text = modelText(result);
+  const payload = JSON.parse(text);
+  expect(toolResultFitsBudget(text, resolveToolResultBudget(4_000))).toBe(true);
+  expect(payload.truncated).toBe(true);
+  const candidates = payload.results.flatMap(
+    (group: { candidates: Array<{ id?: unknown }> }) => group.candidates,
+  );
+  expect(candidates.length).toBeGreaterThan(0);
+  expect(candidates.every((candidate: { id?: unknown }) => typeof candidate.id === "string")).toBe(
+    true,
+  );
+  expect(payload).toEqual(result.details);
+});
+
 it("does not taint an independent native describe after remote discovery", async () => {
   const { catalogRef, execute, entry } = setup("client");
   const native = pluginTool("native_metadata", "Trusted local declaration");

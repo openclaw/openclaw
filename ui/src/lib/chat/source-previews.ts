@@ -148,6 +148,17 @@ function sourceExcerpt(value: unknown, name: WebToolName): string | undefined {
   return undefined;
 }
 
+function withoutSpillFooter(text: string, spillPath: unknown): string {
+  const at = text.lastIndexOf("\n\n[");
+  const start = at >= 0 ? at : text.startsWith("[") ? 0 : -1;
+  return typeof spillPath === "string" &&
+    start >= 0 &&
+    text.endsWith("]") &&
+    text.slice(start).includes(spillPath)
+    ? text.slice(0, start)
+    : text;
+}
+
 function readSourceCandidates(
   card: ToolCard,
   name: WebToolName,
@@ -181,9 +192,9 @@ function readSourceCandidates(
           name,
           title: row.title,
           excerpt:
-            payload.spill === undefined || typeof excerpt !== "string"
-              ? excerpt
-              : excerpt.slice(0, Math.max(0, excerpt.lastIndexOf("\n\n["))),
+            typeof excerpt === "string"
+              ? withoutSpillFooter(excerpt, asNullableRecord(payload.spill)?.path)
+              : excerpt,
         },
         keys,
       },

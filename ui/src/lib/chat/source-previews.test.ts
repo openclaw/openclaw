@@ -179,6 +179,11 @@ it("prefers a page excerpt and matches an observed redirect without repeating th
   none([fetchTool()], answer(`${pageUrl}?different=1`));
 });
 
+it("keeps the page excerpt of a spilled fetch whose text has no footer", () => {
+  const spilled = { ...fetched(), spill: { path: "/private/temp.txt", chars: 9000 } };
+  expect(previews([fetchTool(spilled)])[0]?.excerpt).toBe(pageExcerpt);
+});
+
 it("does not use other runs, missing owners, later results, or assistant-written source JSON", () => {
   const final = answer();
   const other = { ...tool(), runId: "other-run" };
@@ -245,8 +250,9 @@ it("reads legacy framed results without inventing page prose", () => {
   expect(previews([fetchTool(fetched("# Heading only\n\n[Home](/)"))])[0]?.excerpt).toBeUndefined();
   const clipped = { ...result(), snippet: legacyFrame(description).split("\n<<<END_")[0] ?? "" };
   expect(previews([searchTool([clipped])])[0]?.excerpt).toBeUndefined();
-  const notice = `[Full output: /tmp/openclaw-web-fetch-${"x".repeat(60)}.txt]`;
-  const spilled = { ...fetched(), text: notice, spill: { path: "/tmp/x", chars: 9000 } };
+  const spillPath = `/tmp/openclaw-web-fetch-${"x".repeat(60)}.txt`;
+  const notice = `[Full output: ${spillPath}]`;
+  const spilled = { ...fetched(), text: notice, spill: { path: spillPath, chars: 9000 } };
   expect(previews([fetchTool(spilled)])[0]?.excerpt).toBeUndefined();
 });
 

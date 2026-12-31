@@ -99,6 +99,24 @@ struct ChatSourcePreviewTests {
         #expect(result.first?.excerptKind == .page)
     }
 
+    private let savedOutput = "/tmp/openclaw-web-fetch-\(String(repeating: "x", count: 60)).txt"
+
+    @Test func `a spill footer is cut only when it names the saved file`() {
+        let answer = self.answer("[source](\(self.first))")
+        let prose = "This recorded page paragraph describes the coastal walking trail and its sheltered picnic spots."
+        let quoted = "[Full output: " + Array(repeating: "ordinary words", count: 6).joined(separator: " ") + "]"
+        func excerpt(_ text: String, spill: String?) -> String? {
+            var projector = ChatSourcePreviewProjector()
+            return (projector.project([
+                self.fetch(self.first, final: self.first, text: text, spill: spill),
+                answer,
+            ])[answer.id] ?? []).first?.excerpt
+        }
+        #expect(excerpt("# Heading\n\n\(prose)", spill: self.savedOutput) == prose)
+        #expect(excerpt(quoted, spill: nil) == quoted)
+        #expect(excerpt("# Heading\n\n[Full output: \(self.savedOutput)]", spill: self.savedOutput) == nil)
+    }
+
     @Test func `page headings and provider answers never masquerade as recorded excerpts`() {
         let answer = self.answer("[source](\(self.first))")
         var projector = ChatSourcePreviewProjector()
@@ -109,7 +127,8 @@ struct ChatSourcePreviewTests {
             ], name: "web_search"),
             self.fetch(
                 self.first, final: self.first,
-                text: "# Heading\n\n- Navigation\n- More navigation\n\n[Full output: /tmp/openclaw-web-fetch-\(String(repeating: "x", count: 60)).txt]"),
+                text: "# Heading\n\n- Navigation\n- More navigation\n\n[Full output: \(self.savedOutput)]",
+                spill: self.savedOutput),
             answer,
         ])[answer.id] ?? []
         #expect(result.count == 1)
@@ -554,11 +573,13 @@ struct ChatSourcePreviewTests {
 
     private func fetch(
         _ url: String, final: String, status: Int = 200, title: String = "Page title",
-        text: String = "") -> OpenClawChatMessage
+        text: String = "", spill: String? = nil) -> OpenClawChatMessage
     {
-        self.tool([
+        var payload: [String: Any] = [
             "url": url, "finalUrl": final, "status": status, "title": title, "text": text,
-        ], name: "web_fetch")
+        ]
+        if let spill { payload["spill"] = ["path": spill] }
+        return self.tool(payload, name: "web_fetch")
     }
 
     private func wrap(_ text: String, name: String) -> String {

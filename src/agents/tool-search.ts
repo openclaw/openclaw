@@ -14,6 +14,11 @@ import { getToolResultSpillDetails } from "./embedded-agent-runner/tool-result-t
 import type { AgentToolResult, AgentToolUpdateCallback } from "./runtime/index.js";
 import { resolveToolResultFailureKind } from "./tool-result-error.js";
 import {
+  DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
+  toolResultFitsBudget,
+  type ToolResultBudget,
+} from "./tool-result-limits.js";
+import {
   INCOMPLETE_INSTRUCTIONS_HINT,
   TOOL_DESCRIBE_OUTPUT_SCHEMA_OPTION,
   TOOL_DESCRIBE_OUTPUT_SCHEMA_OPTION_DESCRIPTION,
@@ -166,6 +171,10 @@ function compactBatchCandidate(candidate: ToolSearchCandidate): ToolSearchCandid
 function formatToolSearchBatchResponse(
   results: ToolSearchBatchGroup[],
   networkContent: boolean,
+  budget: ToolResultBudget = {
+    maxChars: DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
+    maxContextChars: Infinity,
+  },
 ): AgentToolResult<{
   results: ToolSearchBatchGroup[];
   truncated?: true;
@@ -185,7 +194,10 @@ function formatToolSearchBatchResponse(
   const render = () => ({ results: bounded, ...(truncated ? { truncated: true as const } : {}) });
   let payload = render();
   let text = JSON.stringify(payload);
-  while (text.length > MAX_TOOL_SEARCH_BATCH_RESPONSE_CHARS) {
+  while (
+    text.length > MAX_TOOL_SEARCH_BATCH_RESPONSE_CHARS ||
+    (networkContent && !toolResultFitsBudget(text, budget))
+  ) {
     let removable: ToolSearchBatchGroup | undefined;
     for (const group of bounded) {
       if (group.candidates.length === 0) {
@@ -351,7 +363,11 @@ export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[
               }),
             })),
           );
-          return formatToolSearchBatchResponse(results, runtime.hasNetworkContent(toolCallId));
+          return formatToolSearchBatchResponse(
+            results,
+            runtime.hasNetworkContent(toolCallId),
+            runtime.resultBudget,
+          );
         } finally {
           runtime.clearControlInvocation(toolCallId);
         }

@@ -25,6 +25,7 @@ import org.robolectric.annotation.Config
 class ChatSourcePreviewsTest {
   private val original = "https://example.com/guide"
   private val final = "https://example.org/guide"
+  private val savedOutput = "/tmp/openclaw-web-fetch-${"x".repeat(40)}.txt"
   private val paragraph = "This recorded page paragraph gives a useful description of the coastal walking trail and its sheltered picnic spots."
 
   private fun framed(
@@ -61,7 +62,8 @@ class ChatSourcePreviewsTest {
     put("finalUrl", JsonPrimitive(destination))
     put("status", JsonPrimitive(200))
     put("title", JsonPrimitive("Updated guide"))
-    put("text", JsonPrimitive("# Navigation\n\n$text\n\n[Showing truncated web_fetch content. Full output: /tmp/openclaw-web-fetch-${"x".repeat(40)}.txt.]"))
+    put("text", JsonPrimitive("# Navigation\n\n$text\n\n[Showing truncated web_fetch content. Full output: $savedOutput.]"))
+    put("spill", buildJsonObject { put("path", JsonPrimitive(savedOutput)) })
   }
 
   private fun result(
@@ -103,6 +105,18 @@ class ChatSourcePreviewsTest {
     val messages = history(rows + answer(text))
     return extractChatSourcePreviews(messages, messages.last(), context)
   }
+
+  @Test
+  fun spillFooterIsCutOnlyWhenItNamesTheSavedFile() =
+    runTest {
+      val noFooter = JsonObject(fetch() + ("text" to JsonPrimitive("# Navigation\n\n$paragraph")))
+      assertEquals(paragraph, previews(listOf(result(noFooter, "web_fetch"))).single().excerpt)
+      val quoted = "[Full output: ${List(6) { "ordinary words" }.joinToString(" ")}]"
+      val unspilled = JsonObject(fetch() - "spill" + ("text" to JsonPrimitive(quoted)))
+      assertEquals(quoted, previews(listOf(result(unspilled, "web_fetch"))).single().excerpt)
+      val footer = JsonObject(fetch() + ("text" to JsonPrimitive("# Navigation\n\n[Full output: $savedOutput]")))
+      assertNull(previews(listOf(result(footer, "web_fetch"))).single().excerpt)
+    }
 
   @Test
   fun canonicalHistoryMatchesMarkdownCitationsAndPrefersRecordedPageParagraphs() =
@@ -286,11 +300,7 @@ class ChatSourcePreviewsTest {
       assertEquals("A quiet route beside the inlet.", snippet.excerpt)
       assertEquals(false, snippet.pageExcerpt)
       // A spilled fetch's bare notice and a clipped envelope are not page prose.
-      val notice = "[Full output: /tmp/openclaw-web-fetch-${"x".repeat(60)}.txt]"
-      val spilled =
-        JsonObject(
-          fetch() + ("text" to JsonPrimitive(notice)) + ("spill" to buildJsonObject { put("path", JsonPrimitive("/tmp/x")) }),
-        )
+      val spilled = JsonObject(fetch() + ("text" to JsonPrimitive("[Full output: $savedOutput]")))
       assertNull(previews(listOf(result(spilled, "web_fetch"))).single().excerpt)
       val clipped =
         JsonObject(
