@@ -22,3 +22,7 @@ it("gives harness hooks the host's currency check for their memory audience", as
     );
   });
 });
+
+it("reports the deprecated turnTainted field as false for released plugins", () => {
+  expect(buildAgentHookContext({ sessionKey: AUDIENCE_CHILD_KEY }).turnTainted).toBe(false);
+});

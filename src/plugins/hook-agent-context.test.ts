@@ -213,7 +213,7 @@ describe("exec request owners on agent hook contexts", () => {
   });
 });
 
-it("keeps the deprecated turnTainted field readable for compiled plugins", () => {
+it("keeps the deprecated turnTainted field typed for compiled plugins", () => {
   expectTypeOf<PluginHookAgentContext["turnTainted"]>().toEqualTypeOf<
     boolean | "unknown" | undefined
   >();

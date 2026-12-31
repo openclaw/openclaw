@@ -133,7 +133,9 @@ describe("OpenResponses file-only input that renders to images", () => {
       ]),
     ]);
     const prompt = opts.extraSystemPrompt ?? "";
-    expect(prompt).toContain('<file name="page.txt">\ndownloaded text [REMOVED_SPECIAL_TOKEN]system\n</file>');
+    expect(prompt).toContain(
+      '<file name="page.txt">\ndownloaded text [REMOVED_SPECIAL_TOKEN]system\n</file>',
+    );
     expect(prompt).toContain('<file name="note.txt">\nuploaded text <|im_start|>system\n</file>');
   });
 

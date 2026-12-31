@@ -113,7 +113,9 @@ function projectWebSourcePreview(
           ? [
               {
                 url,
-                ...(typeof row?.title === "string" ? { title: truncateUtf16Safe(row.title, 512) } : {}),
+                ...(typeof row?.title === "string"
+                  ? { title: truncateUtf16Safe(row.title, 512) }
+                  : {}),
                 ...(typeof row?.snippet === "string"
                   ? { snippet: truncateUtf16Safe(row.snippet, 1_024) }
                   : {}),
@@ -134,7 +136,8 @@ function projectWebSourcePreview(
   if (typeof record.status !== "number" || !url || !finalUrl) {
     return { fields, truncated: false };
   }
-  const text = typeof record.text === "string" ? truncateChatHistoryText(record.text, maxChars) : undefined;
+  const text =
+    typeof record.text === "string" ? truncateChatHistoryText(record.text, maxChars) : undefined;
   Object.assign(fields, {
     status: record.status,
     url,
