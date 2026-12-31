@@ -1990,6 +1990,38 @@ fn desktop_filename(info: &gtk::gio::AppInfo) -> Option<PathBuf> {
 }
 
 #[cfg(target_os = "linux")]
+fn gio_accepts_uri(info: &gtk::gio::AppInfo) -> bool {
+    use gtk::gio::{dbus_is_name, prelude::AppInfoExt};
+    if info.supports_uris() {
+        return true;
+    }
+    // GDesktopAppInfo checks Exec for %u/%U, but sends Open to the
+    // service named by the resolved file even when Exec is absent.
+    let Some(path) = desktop_filename(info) else {
+        return false;
+    };
+    let Some(name) = path
+        .file_name()
+        .and_then(OsStr::to_str)
+        .and_then(|s| s.strip_suffix(".desktop"))
+    else {
+        return false;
+    };
+    let entry = KeyFile::new();
+    let mut bytes = Vec::new();
+    !name.starts_with(':')
+        && dbus_is_name(name)
+        && path.is_file()
+        && read_desktop(&path, &mut bytes, 1024 * 1024).unwrap_or(false)
+        && entry
+            .load_from_bytes(&glib::Bytes::from_owned(bytes), KeyFileFlags::NONE)
+            .is_ok()
+        && entry
+            .boolean("Desktop Entry", "DBusActivatable")
+            .unwrap_or(false)
+}
+
+#[cfg(target_os = "linux")]
 fn register_handler(
     app: &tauri::AppHandle,
     scheme: &str,
@@ -2051,6 +2083,12 @@ fn register_handler(
     // leaves PATH. Verify its command on disk, even when GIO skips it.
     let applications = app.path().data_dir()?.join("applications");
     let prior_order = cached_handlers(&applications, &mime).unwrap_or_default();
+    // A quoted user command can still lead 1.2.1 to a working
+    // copy of the selected ID in a later data directory.
+    let selected_route = || {
+        prior_order.first() == Some(&generated)
+            && generic_route(&generated).is_ok_and(|s| s > UriDelivery::ProgramOnly)
+    };
     let lower_route = || {
         let prefix = std::env::var("XDG_MENU_PREFIX").unwrap_or_default();
         application_directories()
@@ -2060,6 +2098,14 @@ fn register_handler(
     // A database rebuild can normalize a GIO-only row. Check that the
     // system package is still the next generic route before restoring it.
     let system_package = || {
+        // A nested user command can shadow the package even though
+        // GIO resolves the ID to the stock system launcher.
+        if !prior_order.is_empty()
+            && (selected_route()
+                || !generic_route(&launcher).is_ok_and(|s| s > UriDelivery::ProgramOnly))
+        {
+            return false;
+        }
         if let Ok(id) = &default {
             if prior_order.is_empty() {
                 return id == &launcher;
@@ -2257,7 +2303,7 @@ fn register_handler(
         handlers
             .iter()
             .find(|app| app.id().as_deref() == Some(id))
-            .map(AppInfoExt::supports_uris)
+            .map(gio_accepts_uri)
     };
     let gio_position = std::cell::LazyCell::new(|| {
         prior_order
@@ -2379,14 +2425,7 @@ fn register_handler(
         let Some((skip, i)) = *surviving_route else {
             return Ok(false);
         };
-        if !prior_order[..skip].contains(&generated) {
-            return Ok(false);
-        }
-        // A quoted user command can still lead 1.2.1 to a working
-        // copy of the selected ID in a later data directory.
-        if prior_order.first() == Some(&generated)
-            && generic_route(&generated).is_ok_and(|s| s > UriDelivery::ProgramOnly)
-        {
+        if !prior_order[..skip].contains(&generated) || selected_route() {
             return Ok(false);
         }
         let keep = i < prior_order.len() || advertises && !shared_selection;

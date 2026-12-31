@@ -836,10 +836,23 @@ class GatewaySwitchFixture(GatewayFixture):
             del os.environ["XDG_MENU_PREFIX"]
         else:
             os.environ["XDG_MENU_PREFIX"] = old_prefix
-        system_index.write_bytes(original_index)
         menu.unlink()
         quoted.unlink()
         target.unlink()
+        # GIO calls Open on an activatable service even without Exec.
+        # A bare command can serve generic XDG but drops the URI in GIO.
+        service = applications / "org.example.Router.desktop"
+        service.write_text(
+            f"[Desktop Entry]\nType=Application\nName=Router\nDBusActivatable=true\nMimeType={mime};\n"
+        )
+        system_index.write_text(f"[MIME Cache]\n{mime}={remaining.name};\n")
+        cache.write_text(f"[MIME Cache]\n{mime}={launcher.name};{service.name};{bare.name};\n")
+        app = restart_for_registration()
+        expect_handler(service.name)
+        if self.chrome.command("xdg-open", "openclaw://dashboard") != "router openclaw://dashboard":
+            raise RuntimeError("The D-Bus choice displaced the generic URL fallback")
+        service.unlink()
+        system_index.write_bytes(original_index)
         # Since xdg-utils 1.2.1 a missing executable allows the same
         # ID in the next data root to take the URI. A file field can't.
         router = applications / "a-router.desktop"
@@ -1411,6 +1424,23 @@ class GatewaySwitchFixture(GatewayFixture):
             legacy_package = alternate / launcher.name
             legacy_package.write_bytes(package_bytes)
             system_cache.write_text(f"[MIME Cache]\n{mime}={launcher.name};\n")
+            # The package name resolves to a different command for
+            # generic XDG. That command consumes the name but no URL.
+            nested.mkdir()
+            shadow = nested / launcher.name
+            shadow.write_text(direct.replace("router %u", "viewer %c").replace(mime, "text/plain"))
+            lower_copy.write_text(direct)
+            generated.write_text(legacy_entry.replace(str(previous), str(spaced_image)))
+            cache.write_text(f"[MIME Cache]\n{mime}={generated.name};\n")
+            app = restart_for_registration(inner)
+            expect_handler(generated.name)
+            if self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
+                raise RuntimeError("A shadowed package displaced the selected desktop ID")
+            lower_copy.unlink()
+            shadow.unlink()
+            nested.rmdir()
+            generated.unlink()
+            cache.unlink()
             for leader in ("no-query", None, "missing-launcher", generated.name, "deleted.desktop"):
                 if leader == "no-query":
                     # A fresh install with just the indexed legacy package.
