@@ -211,10 +211,6 @@ describe("a command or script result announced into an existing chat, as the mod
           runId: "cli-run",
           sessionTarget,
           provider: "claude-cli",
-          model: "test-model",
-          prompt: "What came in?",
-          workspaceDir: state.workspaceDir,
-          timeoutMs: 1000,
           allowRawTranscriptReseed: true,
           rawTranscriptReseedReason: "missing-transcript",
         });
