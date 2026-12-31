@@ -14,6 +14,7 @@ import {
   finishUpdateRun,
   recordUpdateRunStep,
 } from "../infra/update-run-ledger.js";
+import { formatUpdateOwedStep } from "../infra/update-run-owed-step.js";
 import { getUpdateRun, listUpdateRunsAsync } from "../infra/update-run-reader.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
 import { createUpdateRunRecordFixture } from "../infra/update-run-record.test-support.js";
@@ -224,6 +225,22 @@ it("refreshes history outside the discovery snapshot after settling an interrupt
   expect(note).toHaveBeenCalledExactlyOnceWith(
     "Update interrupted-update: recorded succeeded after verifying the installed and serving candidate build candidate-build; its updater exited before recording completion.",
     "Update history",
+  );
+});
+
+it("uses the Doctor profile for a saved fallback repair command", async () => {
+  await withOpenClawTestState(
+    { label: "update-warning-profile", env: { OPENCLAW_PROFILE: "work" } },
+    async () => {
+      const detail = formatUpdateOwedStep({ id: "shell-completion", reason: "read-only cache" });
+      const history = makeHistory({
+        status: "succeeded",
+        steps: [{ step: "warning:shell-completion", status: "completed", detail }],
+      });
+      listRuns.mockImplementation(async (input) => (input?.active ? [] : [history]));
+      await noteStaleUpdateRuns({ migrateState: false });
+      expectHistoryNote("openclaw --profile work update repair");
+    },
   );
 });
 

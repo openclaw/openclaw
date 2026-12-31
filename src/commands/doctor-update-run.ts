@@ -2,6 +2,7 @@ import { note } from "../../packages/terminal-core/src/note.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { readRetiredDeferredUpdateWarnings } from "../infra/deferred-update-warnings.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
+import { formatUpdateOwedWarning } from "../infra/update-run-owed-step.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import {
@@ -192,7 +193,9 @@ async function inspectStaleUpdateRuns(
       { readUpdateRun: () => latest },
     );
     const warningSteps = latest.steps.filter((step) => !retiredWarnings.has(step.detail ?? ""));
-    const warnings = updateRunWarningMessages(warningSteps);
+    const warnings = updateRunWarningMessages(warningSteps).map((warning) =>
+      formatUpdateOwedWarning(warning, process.env),
+    );
     if (warnings.length) {
       note(
         `Recorded warnings from update ${latest.runId} (a later repair may have resolved them):\n${warnings.slice(-3).join("\n")}`,
