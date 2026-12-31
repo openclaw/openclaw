@@ -76,13 +76,14 @@ class ChatControllerCommandControlsTest {
         chatControllerTestSetup {
           respond("chat.metadata") { paramsJson ->
             if (paramsJson.orEmpty().contains("\"ifRevision\":\"$revision\"")) {
-              """{"unchanged":true,"swarmEnabled":false,"revision":"$revision"}"""
+              """{"unchanged":true,"swarmEnabled":true,"revision":"$revision"}"""
             } else {
-              """{"commands":[{"name":"$revision","textAliases":["/$revision"]}],"swarmEnabled":false,"revision":"$revision"}"""
+              """{"commands":[{"name":"$revision","textAliases":["/$revision"]}],"swarmEnabled":true,"revision":"$revision"}"""
             }
           }
           respond("chat.history", """{"sessionId":"loaded-session","messages":[]}""")
           respond("health", "{}")
+          respond("sessions.list", """{"sessions":[]}""")
         }
 
       suspend fun sentRevision(read: suspend () -> Unit): String? {
@@ -106,6 +107,12 @@ class ChatControllerCommandControlsTest {
       assertEquals("r1", sentRevision { controller.switchSession("agent:main:dashboard:other") })
       assertEquals(listOf("/r1"), names())
 
+      assertEquals(
+        "r1",
+        sentRevision {
+          assertEquals(true, controller.readSwarmSnapshotFor("agent:main:watch", "main")?.enabled)
+        },
+      )
       revision = "r2"
       assertEquals("r1", sentRevision { controller.readSwarmSnapshotFor("agent:main:watch", "main") })
       assertEquals("The watch keeps the list it received", "r2", sentRevision { controller.refreshCommands() })
@@ -116,7 +123,7 @@ class ChatControllerCommandControlsTest {
     }
 
   @Test
-  fun olderGatewayWithoutIncludeModelsStillReturnsCommands() =
+  fun olderGatewaySkipsCompactMetadataAfterRejectionUntilReconnect() =
     runTest {
       val (controller, requests) =
         chatControllerTestSetup {
@@ -129,15 +136,33 @@ class ChatControllerCommandControlsTest {
                 ),
               )
             }
-            commandResponse("model")
+            """{"commands":[{"name":"model","textAliases":["/model"]}],"swarmEnabled":true}"""
           }
+          respond("sessions.list", """{"sessions":[]}""")
+        }
+
+      fun compactRequests() =
+        requests.filter { it.first == "chat.metadata" }.map { request ->
+          "includeModels" in json.parseToJsonElement(request.second.orEmpty()).jsonObject
         }
 
       controller.handleGatewayEvent("health", null)
       advanceUntilIdle()
 
       assertEquals(listOf("model"), controller.commands.value.map { it.name })
-      assertEquals(2, requests.count { it.first == "chat.metadata" })
+      assertEquals(listOf(true, false), compactRequests())
+
+      controller.refreshCommands()
+      advanceUntilIdle()
+      assertEquals(listOf("model"), controller.commands.value.map { it.name })
+      assertEquals(true, controller.readSwarmSnapshotFor("agent:main:watch", "main")?.enabled)
+      assertEquals(listOf(true, false, false, false), compactRequests())
+
+      controller.onDisconnected("gateway closed")
+      controller.handleGatewayEvent("health", null)
+      advanceUntilIdle()
+      assertEquals(listOf("model"), controller.commands.value.map { it.name })
+      assertEquals(listOf(true, false, false, false, true, false), compactRequests())
     }
 
   @Test

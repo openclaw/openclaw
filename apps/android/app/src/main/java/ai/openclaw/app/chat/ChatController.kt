@@ -83,6 +83,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 // Bounds one-shot search list fetches like the primary session list.
 internal const val SESSION_LIST_FETCH_LIMIT = 200
@@ -920,6 +921,7 @@ class ChatController internal constructor(
   private val chatMetadataRequestSequence = AtomicLong(0)
   private var chatMetadataScope: ChatMetadataScope? = null
   private val receivedChatMetadata = ConcurrentHashMap<ChatAgentSessionSelectionOwner, ReceivedChatMetadata>()
+  @Volatile private var legacyChatMetadataScope = AtomicReference<ChatCacheScope?>()
   private var chatMetadataLoaded = false
   private var chatMetadataRefresh: ChatMetadataRefresh? = null
   private var chatMetadataNeedsStatusRefresh = false
@@ -1111,6 +1113,7 @@ class ChatController internal constructor(
       clearSessionWindowWake()
       // A reconnect can reach a restarted Gateway with another clock; the next roster page samples it again.
       gatewayClockSample = null
+      legacyChatMetadataScope = AtomicReference()
       historyLoadGeneration.incrementAndGet()
       clearHistoryWindow()
       _messages.value = _messages.value.map { it.retiringPrivateCommandDisplay() }
@@ -5608,24 +5611,32 @@ class ChatController internal constructor(
   ): ReceivedChatMetadata {
     val owner = ChatAgentSessionSelectionOwner(cacheScope?.gatewayId, agentId)
     val received = receivedChatMetadata[owner]
-    val compactParams =
-      buildJsonObject {
-        params.forEach { (name, value) -> put(name, value) }
-        put("includeModels", JsonPrimitive(false))
-        received?.revision?.let { put("ifRevision", JsonPrimitive(it)) }
-      }
-    val root =
-      try {
-        requestGatewayJson(cacheScope?.gatewayId, "chat.metadata", compactParams)
-      } catch (err: GatewayRequestRejected) {
-        if (
-          err.gatewayError.code != "INVALID_REQUEST" ||
-          listOf("includeModels", "ifRevision").none { "unexpected property '$it'" in err.gatewayError.message }
-        ) {
-          throw err
+    // Keep a late rejection from a disconnected request on its original connection.
+    val legacyScope = legacyChatMetadataScope
+    val response =
+      if (cacheScope != null && legacyScope.get() == cacheScope) {
+        requestGatewayJson(cacheScope.gatewayId, "chat.metadata", params)
+      } else {
+        val compactParams =
+          buildJsonObject {
+            params.forEach { (name, value) -> put(name, value) }
+            put("includeModels", JsonPrimitive(false))
+            received?.revision?.let { put("ifRevision", JsonPrimitive(it)) }
+          }
+        try {
+          requestGatewayJson(cacheScope?.gatewayId, "chat.metadata", compactParams)
+        } catch (err: GatewayRequestRejected) {
+          if (
+            err.gatewayError.code != "INVALID_REQUEST" ||
+            listOf("includeModels", "ifRevision").none { "unexpected property '$it'" in err.gatewayError.message }
+          ) {
+            throw err
+          }
+          if (cacheScope != null && cacheScope == currentCacheScope()) legacyScope.set(cacheScope)
+          requestGatewayJson(cacheScope?.gatewayId, "chat.metadata", params)
         }
-        requestGatewayJson(cacheScope?.gatewayId, "chat.metadata", params)
-      }.asObjectOrNull()
+      }
+    val root = response.asObjectOrNull()
     if (received != null && root?.get("unchanged").asBooleanOrNull() == true) return received
     val metadata =
       ReceivedChatMetadata(
