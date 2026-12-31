@@ -4,6 +4,7 @@ import Foundation
 import Network
 import Observation
 import OpenClawChatUI
+import struct OpenClawProtocol.EventFrame
 import os
 import Speech
 import Testing
@@ -626,6 +627,25 @@ private func pendingHandoffDiagnostic(
         }
     }
 
+    @Test func `session update preserves clears and nested rows`() throws {
+        let fields: [String: Any] = [
+            "childSessions": ["child"], "color": NSNull(), "hasActiveRun": false,
+            "label": "Work", "model": "local", "status": "done", "unread": true,
+        ]
+        let row = fields.merging(["key": "main"]) { current, _ in current }
+        let complete = fields.merging(["session": row]) { current, _ in current }
+        func restore(_ indices: [Int]) throws -> Data? {
+            let payload: [String: Any] = ["session": row, "sessionFieldRefs": indices]
+            let frame = EventFrame(type: "event", event: "sessions.changed", payload: AnyCodable(payload))
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .sortedKeys
+            return try GatewayChannelActor.restoreSessionFields(frame)?.payload.map { try encoder.encode($0) }
+        }
+        let expected = try JSONSerialization.data(withJSONObject: complete, options: .sortedKeys)
+        #expect(try restore([0, 1, 2, 4, 5, 6, 7]) == expected)
+        #expect(try restore([0, 8]) == nil)
+    }
+
     @Test @MainActor func `operator connect options only request approval scope when enabled`() {
         let appModel = NodeAppModel()
         let withoutApprovalScope = appModel._test_makeOperatorConnectOptions(
@@ -658,6 +678,7 @@ private func pendingHandoffDiagnostic(
             OpenClawGatewayClientCapability.approvals,
             OpenClawGatewayClientCapability.inlineWidgets,
             OpenClawGatewayClientCapability.modelSelectionPolicy,
+            OpenClawGatewayClientCapability.sessionEventFieldRefs,
             OpenClawGatewayClientCapability.sessionEditorAttachmentWarnings,
             GatewayServerCapability.sessionScopedStreamDeltas.rawValue,
             OpenClawGatewayClientCapability.ultrafast,

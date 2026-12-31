@@ -43,6 +43,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
 import okhttp3.Call
 import okhttp3.EventListener
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -2349,7 +2350,18 @@ class GatewaySession(
           json.decodeFromJsonElement(GatewayEventFrame.serializer(), frame)
         }.getOrNull() ?: return
       val event = gatewayEvent.event
-      val payloadJson = frame["payload"]?.toString()
+      val rawPayload = frame["payload"]
+      val payloadJson =
+        if ((event == "sessions.changed" || event == "session.message") && rawPayload is JsonObject && "sessionFieldRefs" in rawPayload) {
+          val restored = restoreSessionFields(rawPayload)
+          if (restored == null) {
+            if (currentConnection === this) recoverLiveEvents()
+            return
+          }
+          restored.toString()
+        } else {
+          rawPayload?.toString()
+        }
       if (event == GatewayEvent.ConnectChallenge.rawValue) {
         if (!connectChallengeDeferred.isCompleted) {
           val challenge = extractConnectChallenge(payloadJson)
@@ -2402,6 +2414,21 @@ class GatewaySession(
           payloadJson
         }
       onEvent(event, projectedPayload)
+    }
+
+    private fun restoreSessionFields(payload: JsonObject): JsonObject? {
+      val row = payload["session"] as? JsonObject ?: return null
+      val refs = payload["sessionFieldRefs"] as? JsonArray ?: return null
+      val fields = row.keys.sorted()
+      val restored = payload.toMutableMap()
+      for (ref in refs) {
+        val index = (ref as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull ?: return null
+        val field = fields.getOrNull(index) ?: return null
+        if (field in restored) return null
+        restored[field] = row.getValue(field)
+      }
+      restored.remove("sessionFieldRefs")
+      return JsonObject(restored)
     }
 
     private fun recoverLiveEvents() {
