@@ -312,7 +312,7 @@ export function sanitizeAnthropicSearchReplay(
       : {}),
   };
 }
-export function restoreSearchReplay(
+function matchedSearchReplayState(
   message: AssistantHistoryMessage,
   model: Model,
   options?: ReplayOptions,
@@ -336,6 +336,17 @@ export function restoreSearchReplay(
     state.resolvedModel !== current.resolvedModel ||
     state.authProfileHash !== current.authProfileHash
   ) {
+    return undefined;
+  }
+  return state;
+}
+export function restoreSearchReplay(
+  message: AssistantHistoryMessage,
+  model: Model,
+  options?: ReplayOptions,
+) {
+  const state = matchedSearchReplayState(message, model, options);
+  if (!state) {
     return undefined;
   }
   const entries = parseEntries(state.data);
@@ -378,7 +389,7 @@ export function searchReplayWindow(
         (msg) =>
           msg.role === "assistant" &&
           (msg.providerReplay?.id === resetId || msg.providerReplay?.id === compactedId) &&
-          restoreSearchReplay(msg, model, options) !== undefined,
+          matchedSearchReplayState(msg, model, options) !== undefined,
       );
   const last = messages[boundary];
   const start =

@@ -1,5 +1,10 @@
 import { hasMutableModelPayloadHook } from "@openclaw/ai/internal/model-request-body";
-import { isToolChoiceCacheNeutral, resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
+import {
+  anthropicSearchRecovery,
+  markCompactedSearchReplay,
+  isToolChoiceCacheNeutral,
+  resolveCompactionThreshold,
+} from "@openclaw/ai/internal/shared";
 import { resolveCompletionTokenReservation } from "@openclaw/ai/transports";
 import { hasRuntimeContextMarker, type Context, type Model } from "@openclaw/llm-core";
 import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
@@ -978,6 +983,7 @@ export function createRequestBoundaryCompaction(params: {
     const summaryOptions = isToolChoiceCacheNeutral(model.api)
       ? { ...requestOptions, toolChoice: "none" as const }
       : requestOptions;
+    let summaryMessages = context.messages;
     const compactionError = await compact(
       overWindow || liveHistoryIncomplete
         ? undefined
@@ -1003,7 +1009,7 @@ export function createRequestBoundaryCompaction(params: {
                 model,
                 {
                   ...context,
-                  messages: [...context.messages, instruction],
+                  messages: [...summaryMessages, instruction],
                 },
                 {
                   ...summaryOptions,
@@ -1017,6 +1023,14 @@ export function createRequestBoundaryCompaction(params: {
               undefined,
               onProgress,
             );
+            const recovery = anthropicSearchRecovery(response);
+            if (recovery) {
+              summaryMessages = summaryMessages.map((message) =>
+                message.role === "assistant"
+                  ? markCompactedSearchReplay(message, recovery)
+                  : message,
+              );
+            }
             recordSessionModelUsage(params.session.sessionManager, response.usage);
             return response;
           },

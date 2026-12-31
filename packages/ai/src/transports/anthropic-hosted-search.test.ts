@@ -217,6 +217,7 @@ it("replays hosted search until rejected, then retains the answer and source lin
     const recovered = await captureAnthropicExchange(profile, {
       ...follow,
       leadingResponses: [invalid],
+      ...(profile === "provider" ? { events } : {}),
     });
     expect(recovered.terminal.stopReason).toBe("stop");
     expect(recovered.requests).toHaveLength(2);
@@ -229,9 +230,13 @@ it("replays hosted search until rejected, then retains the answer and source lin
       visible,
       { role: "user", content: question.content },
     ]);
+    const shortened = {
+      ...recovered.terminal,
+      content: [{ type: "text" as const, text: "Shortened." }],
+    };
     const next = await captureAnthropicExchange(profile, {
       ...follow,
-      context: { messages: structuredClone([...messages, recovered.terminal, question]) },
+      context: { messages: structuredClone([...messages, shortened, question]) },
     });
     expect(next.requests[0]?.payload.messages).toContainEqual(visible);
     const failed = await captureAnthropicExchange(profile, {
