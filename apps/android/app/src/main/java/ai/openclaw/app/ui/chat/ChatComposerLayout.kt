@@ -275,6 +275,7 @@ internal fun ChatComposer(
       }
     }
     // Short panes keep their height for the text being written; files stay reachable in Details.
+    if (detailsExpanded) shareReview()
     if ((compactHeight || detailsExpanded) && attachments.isNotEmpty()) ChatDraftAttachments(attachments, onRemove = onRemoveAttachment, onRetry = onRetryAttachment)
     ChatComposerSuggestions(
       suggestions =
@@ -634,7 +635,7 @@ internal fun ChatComposer(
           }
         }
       }
-      if (!compactHeight && !detailsExpanded) shareReview()
+      if (!detailsExpanded) shareReview()
       Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = gutter).heightIn(max = inputHeightLimit),
         verticalAlignment = Alignment.CenterVertically,
