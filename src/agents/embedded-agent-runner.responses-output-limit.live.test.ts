@@ -28,17 +28,60 @@ import { SessionManager } from "./sessions/session-manager.js";
 const describeLive =
   isLiveTestEnabled() && process.env.OPENAI_API_KEY?.trim() ? describe : describe.skip;
 
+const recoveryInstruction =
+  "Split the remaining work into smaller tool calls with shorter arguments only if the original request allows continuing that work. Use recorded tool results to determine what completed";
+
+const observedEvents = [
+  "response.created",
+  "response.in_progress",
+  "response.output_item.added",
+  "response.function_call_arguments.delta",
+  "response.function_call_arguments.done",
+  "response.output_item.done",
+  "response.completed",
+  "response.incomplete",
+  "response.failed",
+  "error",
+];
+
+function createResponseTrace() {
+  return {
+    http: "pending",
+    eventStream: false,
+    lastEvent: "none",
+    stream: "not-started",
+    done: false,
+    terminal: false,
+    outputLimited: false,
+  };
+}
+
 function observeTerminalResponse(
   response: Response,
+  trace: ReturnType<typeof createResponseTrace>,
   onTerminal: (terminal: ResponsesResponse) => void,
 ): Response {
+  trace.http = response.ok
+    ? "ok"
+    : response.status === 429
+      ? "rate-limit"
+      : response.status >= 500
+        ? "server-error"
+        : response.status >= 400
+          ? "client-error"
+          : "other";
+  trace.eventStream =
+    response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() ===
+    "text/event-stream";
   if (!response.body) {
+    trace.stream = "missing-body";
     throw new Error("Live Responses request returned no stream body");
   }
+  trace.stream = "open";
   const decoder = new TextDecoder();
   let buffered = "";
-  const observer = new TransformStream<Uint8Array, Uint8Array>({
-    transform(chunk, controller) {
+  const transformer = {
+    transform(chunk: Uint8Array, controller: TransformStreamDefaultController<Uint8Array>) {
       buffered += decoder.decode(chunk, { stream: true });
       let separator: RegExpExecArray | null;
       while ((separator = /\r?\n\r?\n/.exec(buffered))) {
@@ -50,20 +93,33 @@ function observeTerminalResponse(
           .map((line) => line.slice(5).trimStart())
           .join("\n");
         if (!data || data === "[DONE]") {
+          trace.done ||= data === "[DONE]";
           continue;
         }
+        trace.lastEvent = "invalid";
         const event = JSON.parse(data) as ResponseStreamEvent;
+        trace.lastEvent = observedEvents.find((type) => type === event.type) ?? "other";
         if (
           event.type === "response.completed" ||
           event.type === "response.incomplete" ||
           event.type === "response.failed"
         ) {
+          trace.terminal = true;
+          trace.outputLimited ||=
+            event.response?.incomplete_details?.reason === "max_output_tokens";
           onTerminal(event.response);
         }
       }
       controller.enqueue(chunk);
     },
-  });
+    flush() {
+      trace.stream = buffered.trim() ? "partial-frame" : "eof";
+    },
+    cancel() {
+      trace.stream = "cancel-or-abort";
+    },
+  };
+  const observer = new TransformStream<Uint8Array, Uint8Array>(transformer);
   return new Response(response.body.pipeThrough(observer), {
     status: response.status,
     statusText: response.statusText,
@@ -97,6 +153,7 @@ describeLive("embedded Responses output-limit recovery live", () => {
       const events: EmbeddedAgentEvent[] = [];
       const requests: ResponseCreateParamsStreaming[] = [];
       const responses: ResponsesResponse[] = [];
+      const traces: ReturnType<typeof createResponseTrace>[] = [];
       const host = getAiTransportHost();
       const admission = prepareSystemAgentRunAdmission(
         config,
@@ -149,23 +206,17 @@ describeLive("embedded Responses output-limit recovery live", () => {
               );
             }
             requests.push(request);
-            const response = await fetchModel(input, { ...init, body: JSON.stringify(request) });
-            return observeTerminalResponse(response, (terminal) => {
+            const trace = createResponseTrace();
+            traces.push(trace);
+            let response: Response;
+            try {
+              response = await fetchModel(input, { ...init, body: JSON.stringify(request) });
+            } catch (error) {
+              trace.http = "rejected";
+              throw error;
+            }
+            return observeTerminalResponse(response, trace, (terminal) => {
               responses.push(terminal);
-              logLiveProgress(
-                `Responses terminal facts: ${JSON.stringify({
-                  requestNumber,
-                  status: terminal.status,
-                  incompleteReason: terminal.incomplete_details?.reason,
-                  outputTokens: terminal.usage?.output_tokens,
-                  outputItems: terminal.output.map((item) => ({
-                    type: item.type,
-                    status: "status" in item ? item.status : undefined,
-                    argumentLength:
-                      item.type === "function_call" ? item.arguments.length : undefined,
-                  })),
-                })}`,
-              );
             });
           };
         },
@@ -251,9 +302,7 @@ describeLive("embedded Responses output-limit recovery live", () => {
           ]),
         });
         expect(JSON.stringify(requests[2]?.input)).toContain(receipt);
-        expect(JSON.stringify(requests[2]?.input)).toContain(
-          "Split the remaining work into smaller tool calls with shorter arguments only if the original request allows continuing that work. Use recorded tool results to determine what completed",
-        );
+        expect(JSON.stringify(requests[2]?.input)).toContain(recoveryInstruction);
         expect(JSON.stringify(requests[2]?.input)).toContain("max_output_tokens");
         expect(result.payloads?.map((payload) => payload.text ?? "").join("\n")).toContain(receipt);
         expect(result.payloads?.some((payload) => payload.isError)).toBe(false);
@@ -297,6 +346,17 @@ describeLive("embedded Responses output-limit recovery live", () => {
         admission.close();
         configureAiTransportHost(host);
         await contextEngineLogicalTurnLease?.dispose();
+        for (const [index, trace] of traces.entries()) {
+          logLiveProgress(
+            `Responses transport: ${JSON.stringify({
+              requestNumber: index + 1,
+              ...trace,
+              recoveryInput:
+                index === 2 &&
+                JSON.stringify(requests[index]?.input)?.includes(recoveryInstruction) === true,
+            })}`,
+          );
+        }
       }
     });
   }, 210_000);
