@@ -16,7 +16,6 @@ import type { ExecProcessHandle } from "./bash-tools.exec-runtime.js";
 import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
 import { markProcessOutput } from "./bash-tools.process-output.js";
 import type { AgentToolResult } from "./runtime/index.js";
-import { formatFullOutputFooter } from "./sessions/tools/tool-contracts.js";
 import { isToolResultValueDelivery } from "./tool-result-limits.js";
 import { textResult } from "./tools/tool-results.js";
 
@@ -127,7 +126,6 @@ export function buildExecForegroundResult(params: {
       outputText,
       retentionCapNote + warningText,
       params.outcome.aggregated,
-      "",
       warningText,
     );
     return textResult(outputText, failed);
@@ -148,15 +146,7 @@ export function buildExecForegroundResult(params: {
     exitSuffix && renderedOutput.endsWith(exitSuffix)
       ? renderedOutput.slice(0, -exitSuffix.length)
       : renderedOutput;
-  const recovery = trimPlan && spillPath ? formatFullOutputFooter(spillPath) : "";
-  markProcessOutput(
-    details,
-    outputText,
-    retentionCapNote + warningText,
-    output,
-    recovery,
-    warningText,
-  );
+  markProcessOutput(details, outputText, retentionCapNote + warningText, output, warningText);
   return textResult(outputText, details);
 }
 

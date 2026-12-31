@@ -328,7 +328,7 @@ function processOutputResult(
   segment?: { prefix: string; output: string },
 ): AgentToolResult<unknown> {
   if (segment) {
-    markProcessOutput(details, text, segment.prefix, segment.output, "", "");
+    markProcessOutput(details, text, segment.prefix, segment.output, "");
   }
   const result = textResult(text, details);
   return session?.mcpTask ? attachInternalToolResultContentSource(result, "network") : result;

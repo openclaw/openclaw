@@ -361,11 +361,7 @@ export async function handleMcpJsonRpc(params: {
         const last = content.at(-1);
         const formatFailed = details?.middlewareError === true;
         const prefix = formatFailed ? segment.failurePrefix + completedNotice : segment.prefix;
-        const footer = formatFailed ? undefined : segment.recovery;
-        const suffix =
-          footer && !content.some((block) => block.type === "text" && block.text.includes(footer))
-            ? "\n\n[" + footer + "]" + segment.suffix
-            : segment.suffix;
+        const suffix = segment.suffix;
         if (first?.type === "text" && last?.type === "text") {
           first.text = prefix + first.text;
           last.text += suffix;

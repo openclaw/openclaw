@@ -3,7 +3,6 @@ type ProcessOutput = {
   failurePrefix: string;
   output: string;
   suffix: string;
-  recovery: string;
 };
 
 const controlReplies = new WeakSet<object>();
@@ -32,7 +31,6 @@ export function markProcessOutput(
   text: string,
   prefix: string,
   output: string,
-  recovery = "",
   failurePrefix = prefix,
 ): void {
   if (output && text.startsWith(prefix + output)) {
@@ -40,7 +38,6 @@ export function markProcessOutput(
       prefix,
       failurePrefix,
       output,
-      recovery,
       suffix: text.slice(prefix.length + output.length),
     });
   } else {

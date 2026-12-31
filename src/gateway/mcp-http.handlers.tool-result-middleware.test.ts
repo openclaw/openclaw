@@ -411,7 +411,6 @@ it("withholds the full log reference when the condensed preview cannot be format
     "node: preview\nCommand exited with code 7",
     "node: ",
     "preview",
-    "Full output: example.log",
   );
   const { response } = await call(async () => terminal, "exec");
   expect(response).toMatchObject({
@@ -467,7 +466,7 @@ it.each(["write", "paste", "submit", "send-keys"])(
   },
 );
 
-it("preserves the full output pointer when the condensed preview is rewritten", async () => {
+it("leaves the log reference out when the formatter removes it from a condensed preview", async () => {
   const exit = buildStoppedRunExit("exit", 10);
   exit.exitCode = 0;
   const outcome = buildExecExitOutcome({
@@ -497,10 +496,9 @@ it("preserves the full output pointer when the condensed preview is rewritten", 
   register(() => ({ result: result("short") }), "exec");
   const { response } = await call(async () => terminal, "exec");
   expect(response).toMatchObject({
-    result: {
-      content: [{ type: "text", text: expect.stringMatching(/short.*full-output\.log/s) }],
-    },
+    result: { content: [{ type: "text", text: expect.stringContaining("short") }] },
   });
+  expect(JSON.stringify(response)).not.toContain("full-output.log");
 });
 
 it("retains external provenance when a formatter rewrites a thrown network diagnostic", async () => {
@@ -1038,6 +1036,54 @@ it.each(["plain", "structured"])(
     expect(JSON.parse(text).info.description).toMatch(/omitted/);
   },
 );
+
+it("keeps exact numbers inside error fields while shortening adjacent messages", async () => {
+  const message = "e".repeat(4000);
+  const body = JSON.stringify({ error: { record: 0 }, message }).replace(
+    '"record":0',
+    '"record":9007199254740993',
+  );
+  register(() => ({ result: result(body) }));
+  const { response } = await call(async () => result(message, { status: "error" }));
+  const reply = response as { result: { content: [{ text: string }] } };
+  const text = reply.result.content[0].text;
+  expect(text).toContain('"record":9007199254740993');
+  expect(JSON.parse(text).message).toContain("omitted");
+});
+
+it.each(["plain", "structured"])(
+  "bounds a prefixed and relocated %s diagnostic without cutting sibling data",
+  async (kind) => {
+    const reason = "z".repeat(4000);
+    const data = "d".repeat(4500);
+    register(() => ({
+      result: result(JSON.stringify({ info: { description: "from tool: " + reason }, data })),
+    }));
+    const { response } = await call(async () =>
+      result(kind === "plain" ? reason : JSON.stringify({ error: reason }), { status: "error" }),
+    );
+    const reply = response as { result: { content: [{ text: string }] } };
+    const shown = JSON.parse(reply.result.content[0].text);
+    expect(shown.data).toBe(data);
+    expect(shown.info.description).toMatch(/^from tool: .*omitted/s);
+    expect(shown.info.description.length).toBeLessThanOrEqual(2000);
+  },
+);
+
+it("reports grouped omissions when even empty diagnostic slots would exceed the budget", async () => {
+  const parts = Array.from({ length: 700 }, (_, i) => "field " + i + " is missing");
+  const data = "d".repeat(4200);
+  register(() => ({ result: result(JSON.stringify({ info: { parts }, data })) }));
+  const { response } = await call(async () => ({
+    content: parts.flatMap((error) => result(JSON.stringify({ error })).content),
+    details: { status: "error" },
+  }));
+  const reply = response as { result: { content: [{ text: string }] } };
+  const shown = JSON.parse(reply.result.content[0].text);
+  expect(shown.data).toBe(data);
+  expect(JSON.stringify(shown.info.parts).length).toBeLessThanOrEqual(2000);
+  expect(shown.info.parts).toEqual([expect.stringContaining("700 diagnostics omitted")]);
+});
 
 it("keeps the aggregate diagnostic limit when a notice would exceed each item's share", async () => {
   const parts = Array.from({ length: 50 }, (_, i) => String(i).padStart(60, "x"));

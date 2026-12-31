@@ -201,8 +201,6 @@ function mapJsonStrings(text: string, map: (value: string) => string): string {
   });
 }
 
-// The input is validated by parseErrorJson. Splice just the selected values
-// so large numbers and escapes elsewhere retain their original spelling.
 function mapRootFields(body: string, map: (key: string, raw: string) => string): string {
   if (body.trimStart().startsWith("[")) {
     return map("", body);
@@ -273,6 +271,41 @@ function collapseErrorFields(
   return JSON.stringify(Object.fromEntries(reasons));
 }
 
+function isMovedDiagnostic(item: string, originals: ReadonlySet<string>): boolean {
+  if (originals.has(item)) {
+    return true;
+  }
+  if (item.length > 64) {
+    for (const original of originals) {
+      if (original.length >= 64 && item.length > original.length && item.includes(original)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function groupDiagnosticArrays(raw: string, moved: ReadonlySet<string>): string {
+  let start = -1;
+  let previous = 0;
+  let result = "";
+  for (const token of raw.matchAll(/"[^"\\]*(?:\\.[^"\\]*)*"|[[\]]/gsu)) {
+    if (token[0] === "[") {
+      start = token.index;
+    } else if (token[0] === "]" && start >= 0) {
+      const values: unknown[] = JSON.parse(raw.slice(start, token.index + 1));
+      if (values.length > 1 && values.every((v) => typeof v === "string" && moved.has(v))) {
+        result +=
+          raw.slice(previous, start) +
+          JSON.stringify(["[" + values.length + " diagnostics omitted]"]);
+        previous = token.index + 1;
+      }
+      start = -1;
+    }
+  }
+  return result + raw.slice(previous);
+}
+
 function shortenErrorJson(
   text: string,
   { prefix, body, suffix, value }: ErrorJson,
@@ -294,21 +327,22 @@ function shortenErrorJson(
         : shown,
     );
   }
-  const encoded = JSON.stringify(fields);
+  const tokens: string[] = [];
   const moved: string[] = [];
-  if (options.originalErrors.size) {
-    mapRootFields(body, (key, raw) => {
-      if (!Object.hasOwn(fields, key)) {
-        mapJsonStrings(raw, (item) => {
-          if (options.originalErrors.has(item)) {
-            moved.push(item);
-          }
-          return item;
-        });
-      }
-      return raw;
-    });
-  }
+  mapRootFields(body, (key, raw) => {
+    if (Object.hasOwn(fields, key)) {
+      tokens.push(JSON.stringify(key) + ":" + raw);
+    } else if (options.originalErrors.size) {
+      mapJsonStrings(raw, (item) => {
+        if (isMovedDiagnostic(item, options.originalErrors)) {
+          moved.push(item);
+        }
+        return item;
+      });
+    }
+    return raw;
+  });
+  const encoded = "{" + tokens.join(",") + "}";
   const movedSize = encodedLength(JSON.stringify(moved));
   const fieldSize = encodedLength(encoded);
   if (fieldSize + movedSize <= maxChars) {
@@ -321,18 +355,24 @@ function shortenErrorJson(
   if (isOversizedToolErrorText(shown, fieldLimit)) {
     shown = collapseErrorFields(fields, note, fieldLimit);
   }
-  const shortened: Record<string, unknown> = JSON.parse(shown);
+  const shortened = new Map<string, string>();
+  mapRootFields(shown, (key, raw) => {
+    shortened.set(key, raw);
+    return raw;
+  });
+  const movedValues = new Set(moved);
   const share = Math.floor((maxChars - encodedLength(shown) - 2) / Math.max(1, moved.length)) - 5;
   const restore = mapRootFields(body, (key, raw) => {
     if (Object.hasOwn(fields, key)) {
-      return shown === encoded ? raw : JSON.stringify(shortened[key]);
+      return shortened.get(key) ?? raw;
     }
     if (!moved.length) {
       return raw;
     }
-    return mapJsonStrings(raw, (item) => {
+    const grouped = share < 9 ? groupDiagnosticArrays(raw, movedValues) : raw;
+    return mapJsonStrings(grouped, (item) => {
       const fits = (s: string) => encodedLength(JSON.stringify(s)) <= share + 4;
-      if (!options.originalErrors.has(item) || fits(item)) {
+      if (!movedValues.has(item) || fits(item)) {
         return item;
       }
       const replacement = shortenToolErrorText(item, note, share);
@@ -434,7 +474,7 @@ export function presentToolErrorResult<T extends DeliverableToolResult>(
         }
         let moved = false;
         mapJsonStrings(json.body, (item) => {
-          if (originalErrors.has(item)) {
+          if (isMovedDiagnostic(item, originalErrors)) {
             moved = true;
           }
           return item;
