@@ -16,7 +16,10 @@ import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-age
 import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
 import { readCurrentSessionEntryCacheParticipants } from "./session-accessor.sqlite-entry-cache-state.js";
 import { readSessionActorParticipants } from "./session-actor-entry-publication.worker.js";
-import type { SessionParticipantRecord } from "./session-membership-facts.types.js";
+import type {
+  SessionParticipantProjection,
+  SessionParticipantRecord,
+} from "./session-membership-facts.types.js";
 import { readParticipantIdentity } from "./session-participant-identity.js";
 import { readPreparedSessionParticipants } from "./session-participant-prepared-read.js";
 import { getTranscriptKysely } from "./transcript-v2-reads.js";
@@ -122,7 +125,7 @@ export function participantRecordsBySessionKey(
 
 function participantProjection(
   records: readonly Pick<SessionParticipantRecord, "identity">[],
-): Pick<SessionEntry, "participants" | "participantCount"> {
+): SessionParticipantProjection {
   if (records.length === 0) {
     return {};
   }
@@ -139,17 +142,40 @@ export function withProjectedParticipants(
   return records.length ? { ...entry, ...participantProjection(records) } : entry;
 }
 
-export function readSqliteSessionParticipantProjection(
+function resolveParticipantProjection(
   database: EngineConnection,
   sessionKey: string,
-) {
+  identitiesJson?: string,
+): SessionParticipantProjection | undefined {
   const actor = readSessionActorParticipants({ db: database }, sessionKey);
   if (actor !== undefined) {
     return participantProjection(actor);
   }
+  if (identitiesJson !== undefined) {
+    const identities: [string, string][] = JSON.parse(identitiesJson);
+    return participantProjection(
+      identities.map(([namespace, id]) => ({ identity: readParticipantIdentity(namespace, id) })),
+    );
+  }
   return (
     readPreparedSessionParticipants(database, sessionKey) ??
-    readCurrentSessionEntryCacheParticipants(database, sessionKey) ??
+    readCurrentSessionEntryCacheParticipants(database, sessionKey)
+  );
+}
+
+function applyParticipantProjection(
+  entry: SessionEntry,
+  projection: SessionParticipantProjection,
+): SessionEntry {
+  return projection.participants ? { ...entry, ...projection } : entry;
+}
+
+export function readSqliteSessionParticipantProjection(
+  database: EngineConnection,
+  sessionKey: string,
+) {
+  return (
+    resolveParticipantProjection(database, sessionKey) ??
     participantProjection(
       participantRecordsBySessionKey(database, [sessionKey]).get(sessionKey) ?? [],
     )
@@ -162,22 +188,9 @@ export function projectSqliteSessionParticipants(
   entry: SessionEntry,
   identitiesJson?: string,
 ): SessionEntry {
-  const actor = readSessionActorParticipants({ db: database }, sessionKey);
-  if (actor !== undefined) {
-    return withProjectedParticipants(entry, actor);
-  }
-  if (identitiesJson !== undefined) {
-    const identities: [string, string][] = JSON.parse(identitiesJson);
-    return withProjectedParticipants(
-      entry,
-      identities.map(([namespace, id]) => ({ identity: readParticipantIdentity(namespace, id) })),
-    );
-  }
-  const prepared =
-    readPreparedSessionParticipants(database, sessionKey) ??
-    readCurrentSessionEntryCacheParticipants(database, sessionKey);
-  if (prepared) {
-    return prepared.participants ? { ...entry, ...prepared } : entry;
+  const projection = resolveParticipantProjection(database, sessionKey, identitiesJson);
+  if (projection !== undefined) {
+    return applyParticipantProjection(entry, projection);
   }
   return withProjectedParticipants(
     entry,
@@ -192,18 +205,9 @@ export function prepareSqliteSessionParticipantProjection(
   let recordsByKey: Map<string, SessionParticipantRecord[]> | undefined;
   let acquisitionFailed = false;
   return (sessionKey, entry, identitiesJson) => {
-    if (identitiesJson !== undefined) {
-      return projectSqliteSessionParticipants(database, sessionKey, entry, identitiesJson);
-    }
-    const actor = readSessionActorParticipants({ db: database }, sessionKey);
-    if (actor !== undefined) {
-      return withProjectedParticipants(entry, actor);
-    }
-    const prepared =
-      readPreparedSessionParticipants(database, sessionKey) ??
-      readCurrentSessionEntryCacheParticipants(database, sessionKey);
-    if (prepared) {
-      return prepared.participants ? { ...entry, ...prepared } : entry;
+    const projection = resolveParticipantProjection(database, sessionKey, identitiesJson);
+    if (projection !== undefined) {
+      return applyParticipantProjection(entry, projection);
     }
     if (!recordsByKey && !acquisitionFailed) {
       try {
@@ -226,19 +230,12 @@ export function projectSqliteSessionParticipantsBatch(
   const projected = new Map(entries);
   const missing: string[] = [];
   for (const [sessionKey, entry] of entries) {
-    const actor = readSessionActorParticipants({ db: database }, sessionKey);
-    if (actor !== undefined) {
-      projected.set(sessionKey, withProjectedParticipants(entry, actor));
-      continue;
-    }
-    const projection =
-      readPreparedSessionParticipants(database, sessionKey) ??
-      readCurrentSessionEntryCacheParticipants(database, sessionKey);
-    if (!projection) {
+    const projection = resolveParticipantProjection(database, sessionKey);
+    if (projection === undefined) {
       missing.push(sessionKey);
       continue;
     }
-    projected.set(sessionKey, projection.participants ? { ...entry, ...projection } : entry);
+    projected.set(sessionKey, applyParticipantProjection(entry, projection));
   }
   if (missing.length === 0) {
     return projected;
