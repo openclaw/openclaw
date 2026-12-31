@@ -223,8 +223,8 @@ are refused.
 - `runuser` from util-linux must be installed.
 - After restart, OpenClaw waits up to 20 minutes for [`/startupz`](/gateway/health#http-checks).
   If startup fails, it tries to restore the previous package, not migrated state.
-  If restoration is unverified, check the unit status and journal below. If the old
-  version cannot start, restore your backup.
+  If restoration is unverified, use the updated unit's name in both commands below.
+  If the old version cannot start, restore your backup.
 - With `--no-restart`, only the package changes; restart the unit yourself.
 - Automatic core updates require service-account write access to the package.
   Check `openclaw update status` as that account.

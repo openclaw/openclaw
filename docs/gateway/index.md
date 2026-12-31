@@ -305,9 +305,11 @@ sh -ec '
 '
 ```
 
-Proceed only if the version appears and both printed paths match the installation you checked. If Node is private to root, put a compatible root-owned system Node first on `PATH` and repeat both checks with the same npm prefix. If the package is also private, reinstall the same version under a shared, root-owned prefix and repeat both checks there.
+**Stop if the probe warns that Node is unsupported**, even if it prints the version and exits successfully. Before changing `ExecStart=` or restarting, check that Node satisfies `engines.node` for both the installed and target versions. Restarting interrupts service.
 
-Replace `ExecStart=` using the two verified paths. Keep the quotes:
+For an unsupported or root-private Node, put a compatible root-owned system Node first on `PATH`. For a private package, reinstall the same version under a shared, root-owned prefix. Repeat the checks after either change.
+
+Proceed only if the version appears and both paths match the checked installation. Copy both paths into `ExecStart=`, keeping the quotes:
 
 ```ini
 [Service]
@@ -334,7 +336,9 @@ systemctl daemon-reload &&
 
 **Repair and updates: root-owned global npm installs only**
 
-If an [update](/install/updating#linux-system-service-run-by-another-account) refused the launcher, edit the unit as above, keeping its arguments. Before updating as root, repeat all checks above, including both npm locations. Substitute your unit name in **both** `systemctl restart` and `OPENCLAW_SYSTEMD_UNIT`. The updater manages that unit, but other Gateways sharing the package can restart when they detect its replacement. Keep your profile and update options. For routine updates, repeat the checks, then run only the last command.
+If an [update](/install/updating#linux-system-service-run-by-another-account) refused the launcher, repair the unit as above, preserving its arguments. Repeat all checks, including both npm locations, before every update.
+
+For retries and routine updates, substitute the verified Node and `openclaw.mjs` paths from `ExecStart=` below. Use your unit name in both `systemctl restart` and `OPENCLAW_SYSTEMD_UNIT`. Keep your profile and update options. Other Gateways sharing the package can restart when they detect its replacement. For routine updates, run only the last command after the checks.
 
 ```bash
 systemctl daemon-reload &&
