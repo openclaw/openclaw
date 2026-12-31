@@ -20,6 +20,7 @@ import ai.openclaw.app.chat.OUTBOX_RENAME_UNVERIFIED_ERROR
 import ai.openclaw.app.chat.SelectedTalkTarget
 import ai.openclaw.app.chat.SessionBranch
 import ai.openclaw.app.chat.VoiceNoteRecorderState
+import ai.openclaw.app.chat.chatMessagePeers
 import ai.openclaw.app.chat.chatOutboxQueueFailureText
 import ai.openclaw.app.chat.desktopHandoffQuestion
 import ai.openclaw.app.chat.isTranscriptOnlyOpenClawAssistant
@@ -47,6 +48,7 @@ import ai.openclaw.app.ui.TabletopPaneBounds
 import ai.openclaw.app.ui.copyGatewayDiagnosticsReport
 import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawTheme
+import ai.openclaw.app.ui.design.LARGE_FONT_SCALE
 import ai.openclaw.app.ui.design.sessionColor
 import ai.openclaw.app.ui.foldAwareSheet
 import ai.openclaw.app.ui.gatewayDiagnosticsEndpoint
@@ -103,6 +105,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -157,6 +160,7 @@ internal fun ChatScreen(
   onOpenDashboard: (String) -> Unit,
   onOpenGatewaySettings: () -> Unit,
   onOpenProvidersModels: () -> Unit = onOpenGatewaySettings,
+  onOpenAutomation: ((jobId: String) -> Unit)? = null,
   chatUnobscured: Boolean = true,
   tabletopPanes: TabletopPaneBounds? = null,
   features: List<DisplayFeature> = emptyList(),
@@ -189,7 +193,6 @@ internal fun ChatScreen(
   val dismissedBrowserPresentations by viewModel.chatBrowserDismissals.collectAsState()
   val controlPage by viewModel.gatewayControlPage.collectAsState()
   val sourcePreviewConfig by viewModel.gatewaySourcePreviewConfig.collectAsState()
-  val transcriptAnchor by viewModel.chatTranscriptAnchor.collectAsState()
   val historyLoading by viewModel.chatHistoryLoading.collectAsState()
   val historyAccess by viewModel.chatHistoryAccess.collectAsState()
   val historyPaging by viewModel.chatHistoryPaging.collectAsState()
@@ -872,6 +875,19 @@ internal fun ChatScreen(
       },
     )
   }
+  val peers =
+    remember(messages, reactionViewerId, activeSession?.sharingRole) {
+      chatMessagePeers(messages, reactionViewerId, viewerOwnsChat = activeSession?.sharingRole.let { it == null || it == "owner" })
+    }
+  val origins =
+    rememberChatOriginNavigation(
+      viewModel = viewModel,
+      owner = composerOwner,
+      chatTitle = activeSession?.takeIf { it.peerKind == "group" || it.peerKind == "channel" }?.let { activeSessionTitle },
+      origins = remember(messages) { messages.mapNotNull { it.origin }.distinct() },
+      backEnabled = chatUnobscured,
+      onOpenAutomation = onOpenAutomation,
+    )
   val conversationStatus: @Composable () -> Unit = {
     if (pendingApproval != null) {
       key(composerOwner, pendingApproval.id) {
@@ -881,6 +897,7 @@ internal fun ChatScreen(
     errorText?.takeIf { it.isNotBlank() }?.let { error ->
       ChatNotice(
         title = nativeString("Chat needs attention"),
+        actionBelow = LocalDensity.current.fontScale >= LARGE_FONT_SCALE,
         body = if (errorOffersRefresh) error else userFacingChatError(error = error, gatewayConnected = gatewayConnectionDisplay.isConnected),
         trailingContent =
           if (errorOffersRefresh && gatewayConnectionDisplay.isConnected) {
@@ -946,6 +963,8 @@ internal fun ChatScreen(
     sideAnswers = sideAnswers,
     messageReactions = messageReactions,
     reactionViewerId = reactionViewerId,
+    peers = peers,
+    origins = origins,
     onReact =
       if (canReact) {
         { messageId, emoji, remove ->
@@ -956,14 +975,14 @@ internal fun ChatScreen(
       } else {
         null
       },
-    transcriptAnchor = transcriptAnchor,
     historyLoading = historyLoading,
     historyAccess = historyAccess,
     historyPaging = historyPaging,
     onRefresh = refreshChat,
-    onLoadHistoryPage = { older ->
-      if (viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) viewModel.loadChatHistoryPage(older)
+    onLoadHistoryPage = { part ->
+      if (viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) viewModel.loadChatHistoryPage(part)
     },
+    onReviewChanges = if (sessionDiffAvailable) ({ reviewDiff.open(composerOwner, sessionKey) }) else null,
     localSendAdmission = pendingSendAdmissionIds.lastOrNull(),
     activeRunCount = selectedActiveRun.count,
     waitingForApproval = pendingApproval != null,
@@ -972,8 +991,7 @@ internal fun ChatScreen(
       if (message.idempotencyKey?.removeSuffix(":user") in sendingMessageIds) ({ ChatSendingLabel() }) else null
     },
     activeRunId = selectedActiveRun.runId,
-    activeRunClockKey = selectedActiveRun.clockKey,
-    activeRunOutputTokens = selectedActiveRun.outputTokens,
+    activeRunThinking = selectedActiveRun.thinking,
     pendingToolCalls = pendingToolCalls,
     questions = sessionQuestions,
     streamingAssistant = streamingAssistant,
@@ -1221,7 +1239,7 @@ internal fun ChatScreen(
       },
       onFixConnection = onOpenGatewaySettings,
       onRetryConnection = viewModel::refreshGatewayConnection,
-      onOpenProvidersModels = ::openProviderSignIn,
+      onOpenProvidersModels = { openProviderSignIn() },
       onCopyDiagnostics = {
         copyGatewayDiagnosticsReport(
           context = context,
@@ -1578,6 +1596,7 @@ internal fun canStartNewChat(
 internal fun ChatNotice(
   title: String,
   body: String,
+  actionBelow: Boolean = false,
   trailingContent: (@Composable () -> Unit)? = null,
 ) {
   Surface(
@@ -1596,8 +1615,9 @@ internal fun ChatNotice(
       Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(text = title, style = ClawTheme.type.section, color = ClawTheme.colors.text)
         Text(text = body, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
+        if (actionBelow) trailingContent?.invoke()
       }
-      trailingContent?.invoke()
+      if (!actionBelow) trailingContent?.invoke()
     }
   }
 }

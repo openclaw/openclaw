@@ -80,6 +80,7 @@ internal fun ChatMessageActionHost(
   onToggleListen: (() -> Unit)? = null,
   reactions: ChatMessageReactionState? = null,
   user: Boolean = false,
+  peer: Boolean = false,
   onReadFull: (() -> Unit)? = null,
   mediaActions: List<ChatMessageAction> = emptyList(),
   onShareMedia: (() -> Unit)? = null,
@@ -158,7 +159,7 @@ internal fun ChatMessageActionHost(
     layout(maxOf(body.width, if (user) 0 else mark?.width ?: 0), body.height + markRow) {
       body.placeRelative(0, 0)
       if (user) {
-        mark?.placeRelative(10.dp.roundToPx() - mark.width, body.height + 6.dp.roundToPx() - mark.height)
+        mark?.placeRelative(if (peer) body.width - 10.dp.roundToPx() else 10.dp.roundToPx() - mark.width, body.height + 6.dp.roundToPx() - mark.height)
       } else {
         mark?.placeRelative(-2.dp.roundToPx(), body.height - 6.dp.roundToPx())
       }
