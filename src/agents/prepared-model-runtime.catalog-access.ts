@@ -4,6 +4,7 @@ import {
   isProviderCatalogSourceAllowed,
   resolveConfiguredProviderCatalogBaseUrl,
 } from "../plugins/provider-config-owner.js";
+import { resolveDiscoveredProviderPluginIds } from "../plugins/providers.js";
 import { createPreparedRuntimeAuthProfileUsageReader } from "./auth-profiles/runtime-snapshots.js";
 import {
   augmentPreparedModelCatalogWithAgentHarness,
@@ -694,17 +695,30 @@ export function createPersistentModelCatalogAccess(
         refreshResponses && !options.changedOnly
           ? new Map<string, CustomCatalogTarget>()
           : undefined;
-      const { discoveryScope } = resolvePreparedProviderDiscoveryScope({
+      const { pluginMetadataSnapshot } = params.pluginGeneration;
+      const { discoveryScope, discoveryPluginIds } = resolvePreparedProviderDiscoveryScope({
         config: input.config,
         workspaceDir: input.workspaceDir,
         env: input.env,
-        pluginMetadataSnapshot: params.pluginGeneration.pluginMetadataSnapshot,
+        pluginMetadataSnapshot,
         providerDiscoveryProviderIds: candidates,
         customTargets,
       });
       const pendingIds = new Set(customTargets?.keys());
-      for (const plugin of params.pluginGeneration.pluginMetadataSnapshot.manifestRegistry
-        .plugins) {
+      const eligiblePluginIds = new Set(
+        resolveDiscoveredProviderPluginIds({
+          config: input.config,
+          env: input.env,
+          workspaceDir: input.workspaceDir,
+          registry: pluginMetadataSnapshot.index,
+          manifestRegistry: pluginMetadataSnapshot.manifestRegistry,
+          onlyPluginIds: discoveryPluginIds,
+        }),
+      );
+      for (const plugin of pluginMetadataSnapshot.manifestRegistry.plugins) {
+        if (!eligiblePluginIds.has(plugin.id)) {
+          continue;
+        }
         for (const provider of discoveryScope?.get(plugin.id) ?? []) {
           if (
             isProviderCatalogSourceAllowed({

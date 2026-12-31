@@ -34,14 +34,37 @@ import { usePreparedCatalogWorkerFixtures } from "./test-helpers/prepared-model-
 const { makeTempDir, readCatalogWorkers, retireAfterTest } = usePreparedCatalogWorkerFixtures();
 
 it.each([
-  { mode: "merge", proxy: false },
-  { mode: "replace", proxy: false },
-  { mode: "merge", proxy: true },
+  ["merge", "allowed", true],
+  ["replace", "allowed", false],
+  ["merge", "proxy", false],
+  ["merge", "disabled", false],
+  ["merge", "memory-core", false],
 ] as const)(
-  "tracks inline-key discovery outside the default model on restart in $mode mode (proxy: $proxy)",
-  async ({ mode, proxy }) => {
+  "tracks inline-key discovery outside the default model on restart in %s mode (%s)",
+  async (mode, source, pendingExpected) => {
     const fixture = await createCatalogFixture(makeTempDir, 0, { [EXTERNAL_AUTH_PATH_ENV]: "" });
-    if (proxy) {
+    const provider = source === "memory-core" ? source : PROVIDER_ID;
+    if (source === "disabled") {
+      fixture.config.plugins.entries[PLUGIN_ID] = { enabled: false };
+    }
+    if (source === "memory-core") {
+      const root = path.join(fixture.root, "memory-core");
+      fs.mkdirSync(root);
+      const entry = path.join(root, "index.cjs");
+      fs.writeFileSync(entry, 'module.exports = { id: "memory-core", register() {} };');
+      fs.writeFileSync(
+        path.join(root, "openclaw.plugin.json"),
+        JSON.stringify({
+          id: source,
+          kind: "memory",
+          configSchema: { type: "object", properties: {} },
+        }),
+      );
+      fixture.config.plugins.allow.push(source);
+      fixture.config.plugins.load.paths.push(entry);
+      fixture.config.plugins.entries[source] = { enabled: true };
+    }
+    if (source === "proxy") {
       const manifestPath = path.join(fixture.root, "plugin", "openclaw.plugin.json");
       const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
       manifest.providerEndpoints = [
@@ -56,11 +79,12 @@ it.each([
         models: {
           mode,
           providers: {
-            [PROVIDER_ID]: {
+            [provider]: {
               api: "openai-completions",
-              baseUrl: proxy
-                ? "https://proxy.example.test/v1"
-                : "https://worker-catalog.invalid/v1",
+              baseUrl:
+                source === "proxy"
+                  ? "https://proxy.example.test/v1"
+                  : "https://worker-catalog.invalid/v1",
               apiKey: "fixture-key-not-real",
               models: [model("authored")],
             },
@@ -77,12 +101,12 @@ it.each([
       const discovery = build.snapshot.loadFullModelCatalog!({ ...demand, wait: true });
       const pendingProviders = build.snapshot.modelCatalog.pendingProviders;
       const catalog = await discovery;
-      expect(pendingProviders).toEqual(mode === "merge" && !proxy ? [PROVIDER_ID] : undefined);
-      if (mode === "merge" && !proxy) {
+      expect(pendingProviders).toEqual(pendingExpected ? [provider] : undefined);
+      if (pendingExpected) {
         expect(catalog.entries).toContainEqual(catalogEntry("plugin-generation-v1"));
       } else {
         expect(catalog.entries).toContainEqual(
-          expect.objectContaining({ provider: PROVIDER_ID, id: "authored" }),
+          expect.objectContaining({ provider, id: "authored" }),
         );
       }
       expect(catalog.pendingProviders).toBeUndefined();
