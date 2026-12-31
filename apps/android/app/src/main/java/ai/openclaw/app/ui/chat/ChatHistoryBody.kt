@@ -2,6 +2,7 @@ package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.GatewayExecApprovalRecord
 import ai.openclaw.app.R
+import ai.openclaw.app.chat.ChatBrowserTab
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.chat.ChatHistoryAccess
@@ -200,8 +201,9 @@ internal fun ChatMessageList(
   conversationStatus: @Composable () -> Unit,
   nodePermissionRetryEnabled: Boolean = false,
   onRetryNodePermission: (String) -> Unit = {},
-  browser: @Composable (Dp) -> Unit,
   detailsExpanded: Boolean,
+  browserTabs: Map<String, ChatBrowserTab>,
+  onOpenBrowserTab: (ChatBrowserTab) -> Unit,
   header: @Composable ((() -> Unit)?, Boolean, Boolean) -> Unit,
   composer: @Composable ((() -> Unit)?, Boolean, Boolean) -> Unit,
 ) {
@@ -305,39 +307,50 @@ internal fun ChatMessageList(
           val foldBefore = remember(fullMessageOwner, messages.any { it.role == "assistant" }) { messages.lastOrNull { it.role == "assistant" }?.timestampMs }
           val messageBubble: @Composable (ChatTimelineItem.Message) -> Unit = { item ->
             val longReply = item.message.role == "assistant" && isLongChatReply(item.message.content)
-            ChatBubble(
-              messageId = item.message.id,
-              entryId = item.message.entryId,
-              role = item.message.role,
-              live = false,
-              content = item.message.content.filter { it.toolActivity == null },
-              agentName = agentName,
-              details = chatMessageDetails(item.message),
-              interrupted = item.message.interrupted,
-              reactions = messageReactions[item.message.entryId].orEmpty(),
-              reactionViewerId = reactionViewerId,
-              onReact = onReact,
-              onReplyMessage = onReplyMessage,
-              sessionActionsEnabled = sessionActionsEnabled,
-              onRewindMessage = onRewindMessage,
-              onForkMessage = onForkMessage,
-              speechState = speechState,
-              onToggleListen = onToggleListen,
-              inlineMediaPlaybackBlocked = inlineMediaPlaybackBlocked,
-              embedScriptsAllowed = embedScriptsAllowed,
-              inlineWidgetResolverReady = healthOk,
-              resolveInlineWidgetResource = resolveInlineWidgetResource,
-              loadImageArtifact = loadImageArtifact,
-              loadMediaArtifact = loadMediaArtifact,
-              inboundMediaBasePath = inboundMediaBasePath,
-              peer = peers[item.message.id],
-              onReadFull = { openFullMessage(item.message) }.takeIf { item.message.canReadFullMessage || longReply },
-              fullContent = if (item.message.canReadFullMessage) loadedMessage(item.message) else item.message.content,
-              truncated = item.message.canReadFullMessage,
-              folded = (item.message.canReadFullMessage || longReply) && (item.message.timestampMs ?: Long.MAX_VALUE) < (foldBefore ?: Long.MIN_VALUE),
-            )
+            val bubble: @Composable () -> Unit = {
+              ChatBubble(
+                messageId = item.message.id,
+                entryId = item.message.entryId,
+                role = item.message.role,
+                live = false,
+                content = item.message.content.filter { it.toolActivity == null },
+                agentName = agentName,
+                details = chatMessageDetails(item.message),
+                interrupted = item.message.interrupted,
+                reactions = messageReactions[item.message.entryId].orEmpty(),
+                reactionViewerId = reactionViewerId,
+                onReact = onReact,
+                onReplyMessage = onReplyMessage,
+                sessionActionsEnabled = sessionActionsEnabled,
+                onRewindMessage = onRewindMessage,
+                onForkMessage = onForkMessage,
+                speechState = speechState,
+                onToggleListen = onToggleListen,
+                inlineMediaPlaybackBlocked = inlineMediaPlaybackBlocked,
+                embedScriptsAllowed = embedScriptsAllowed,
+                inlineWidgetResolverReady = healthOk,
+                resolveInlineWidgetResource = resolveInlineWidgetResource,
+                loadImageArtifact = loadImageArtifact,
+                loadMediaArtifact = loadMediaArtifact,
+                inboundMediaBasePath = inboundMediaBasePath,
+                peer = peers[item.message.id],
+                onReadFull = { openFullMessage(item.message) }.takeIf { item.message.canReadFullMessage || longReply },
+                fullContent = if (item.message.canReadFullMessage) loadedMessage(item.message) else item.message.content,
+                truncated = item.message.canReadFullMessage,
+                folded = (item.message.canReadFullMessage || longReply) && (item.message.timestampMs ?: Long.MAX_VALUE) < (foldBefore ?: Long.MIN_VALUE),
+              )
+            }
+            val browserTab = browserTabs[item.message.id]
+            if (browserTab == null) {
+              bubble()
+            } else {
+              Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                bubble()
+                ChatBrowserRow(browserTab, onOpen = { onOpenBrowserTab(browserTab) })
+              }
+            }
           }
-          ChatBrowserLayout(browser = browser, modifier = Modifier.fillMaxSize()) {
+          Box(Modifier.fillMaxSize()) {
             LazyColumn(
               modifier =
                 Modifier
