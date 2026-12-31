@@ -15,6 +15,10 @@ export type UsageBarTemplate = Record<string, unknown>;
 export type UsageContract = Record<string, unknown>;
 type Vocab = Record<string, unknown>;
 
+function readOwn(record: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
 function coerceFiniteValue(value: unknown): number | undefined {
   if (value === null || value === undefined || value === "") {
     return undefined;
@@ -101,6 +105,9 @@ const VERBS: Record<string, UsageVerb> = {
   },
   alias(value, args, vocab) {
     const aliases = isObject(vocab["_aliases"]) ? vocab["_aliases"] : {};
+    if (args[0] && !Object.hasOwn(aliases, args[0])) {
+      return value;
+    }
     const table =
       args[0] && isObject(aliases[args[0]]) ? (aliases[args[0]] as Record<string, unknown>) : {};
     const key = String(value);
@@ -113,7 +120,7 @@ const VERBS: Record<string, UsageVerb> = {
   meter(value, args, vocab) {
     const rawWidth = args[0]?.trim() ? args[0] : undefined;
     const width = parseBoundedIntegerArg(rawWidth, { defaultValue: 5, min: 1, max: 100 });
-    const scale = args.length > 1 ? vocab[expectDefined(args[1], "args entry at 1")] : undefined;
+    const scale = args[1] === undefined ? undefined : readOwn(vocab, args[1]);
     return width === undefined ? "" : meter(value, width, scale);
   },
 };
@@ -124,7 +131,7 @@ function getPath(ctx: unknown, path: string): unknown {
     if (!isObject(cur)) {
       return undefined;
     }
-    cur = cur[part];
+    cur = readOwn(cur, part);
     if (cur === null || cur === undefined) {
       return undefined;
     }
@@ -173,7 +180,7 @@ function renderSegment(seg: Segment, ctx: unknown, vocab: Vocab): string | null 
     const v = getPath(ctx, String(seg.map));
     const key = String(v);
     const cases = isObject(seg.cases) ? seg.cases : {};
-    const hit = Object.hasOwn(cases, key) ? cases[key] : cases["_default"];
+    const hit = Object.hasOwn(cases, key) ? cases[key] : readOwn(cases, "_default");
     return typeof hit === "string" ? hit : null;
   }
   if ("each" in seg) {
@@ -189,12 +196,13 @@ function renderSegment(seg: Segment, ctx: unknown, vocab: Vocab): string | null 
           names?.length
             ? {
                 ...vocab,
-                "*": vocab[
+                "*": readOwn(
+                  vocab,
                   expectDefined(
                     names[Math.min(i, names.length - 1)],
                     "names entry at math.min(i, names.length 1)",
-                  )
-                ],
+                  ),
+                ),
               }
             : vocab,
         ),
@@ -221,7 +229,7 @@ function resolveLayout(
   const output = template.output;
   if (isObject(output)) {
     const surfaces = isObject(output.surfaces) ? output.surfaces : {};
-    let pieces = typeof surface === "string" ? surfaces[surface] : undefined;
+    let pieces = typeof surface === "string" ? readOwn(surfaces, surface) : undefined;
     if (pieces === undefined) {
       pieces = output.default;
     }
@@ -231,6 +239,7 @@ function resolveLayout(
   const ov =
     typeof surface === "string" &&
     isObject(template.surfaces) &&
+    Object.hasOwn(template.surfaces, surface) &&
     isObject(template.surfaces[surface])
       ? template.surfaces[surface]
       : {};

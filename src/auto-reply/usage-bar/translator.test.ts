@@ -55,6 +55,7 @@ it.each<[string, Record<string, unknown>, string]>([
   ["x|alias:models", { x: "constructor" }, "constructor"],
   ["x|alias:models", { x: "valueOf" }, "valueOf"],
   ["x|alias:models", { x: "__proto__" }, "__proto__"],
+  ["x|alias:__proto__", { x: "toString" }, "toString"],
   ["usage.input_tokens|num", { usage: { input_tokens: 3000 } }, "3.0k"],
   ["x|num|missing", {}, "missing"],
 ])("%s formats %j as %s", (expression, contract, expected) => {
@@ -67,6 +68,16 @@ it("preserves an alias-produced empty string through numeric verbs", () => {
     template.aliases = { numbers: { empty: "" } };
     expect(renderUsageBar(template, { surface: "discord", x: "empty" })).toBe("");
   }
+});
+
+it.each(["toString", "constructor", "__proto__"])("ignores inherited %s", (surface) => {
+  const segments = [{ text: "ok" }];
+  const output = { default: segments, surfaces: {} };
+  const surfaces = { __proto__: { [surface]: { segments: [] } } };
+  expect.soft(renderUsageBar({ output }, { surface })).toBe("ok");
+  expect.soft(renderUsageBar({ surfaces, segments }, { surface })).toBe("ok");
+  expect.soft(render({ text: `{${surface}|fallback}` }, {})).toBe("fallback");
+  expect.soft(render({ when: surface, text: "visible" }, {})).toBe("");
 });
 
 it("supports the maximum meter width", () => {
