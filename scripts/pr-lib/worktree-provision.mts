@@ -4,8 +4,16 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { withWorktreeAllocationLease } from "../../src/agents/worktrees/allocation.js";
-import { estimateWorktreeGitBytes } from "../../src/agents/worktrees/capacity.js";
+import {
+  waitForWorktreeCapacity,
+  withWorktreeMutationLease,
+  WORKTREE_CREATE_LEASE_WAIT_MS,
+  type WorktreeAllocationGuard,
+} from "../../src/agents/worktrees/allocation.js";
+import {
+  estimateWorktreeGitBytes,
+  WorktreeCapacityContentionError,
+} from "../../src/agents/worktrees/capacity.js";
 import { WORKTREE_CHECKOUT_TIMEOUT_MS } from "../../src/agents/worktrees/git.js";
 import {
   executeGitCommand,
@@ -258,14 +266,10 @@ async function provisionPrWorktree(params: ProvisionParams): Promise<void> {
     },
     params.signal,
   );
-  await withWorktreeAllocationLease(
-    {
-      env: storageEnv,
-      signal: params.signal,
-      commitGuard: assertPrAuthority,
-      rollbackGuard: assertPrAuthority,
-    },
-    async (guard) => {
+  const waitBudget = { remainingMs: WORKTREE_CREATE_LEASE_WAIT_MS };
+  for (;;) {
+    let checkoutStarted = false;
+    const runProvision = async (guard: WorktreeAllocationGuard) => {
       const assertCurrent = () => {
         guard.signal?.throwIfAborted();
         guard.commitGuard();
@@ -343,7 +347,7 @@ async function provisionPrWorktree(params: ProvisionParams): Promise<void> {
         // before the process owner escalates. Keep the same measured size input.
         killGraceMs: Math.min(30 * 60_000, 30_000 + Math.ceil(gitBytes / 1024 ** 2) * 1000),
       };
-      if (env.OPENCLAW_PR_LOCK_NOTIFY_FD === "3") {
+      if (env.OPENCLAW_PR_LOCK_NOTIFY_FD === "3" && !advertisedCleanupGrace) {
         // The supervisor must keep this process alive while it joins Git and
         // removes an owned partial checkout after an external interrupt.
         writeSync(
@@ -376,6 +380,7 @@ async function provisionPrWorktree(params: ProvisionParams): Promise<void> {
         // Exclusive reservation proves custody; an old damaged checkout is never adopted.
         await requireSpace();
         assertCurrent();
+        checkoutStarted = true;
         await fs.mkdir(destination);
         const reserved = await fs.lstat(destination);
         const removeReservation = async (recursive: boolean) => {
@@ -464,6 +469,7 @@ async function provisionPrWorktree(params: ProvisionParams): Promise<void> {
         const { addManagedWorktree } = await import("../../src/agents/worktrees/checkout.js");
         const { createConfigIO } = await import("../../src/config/config.js");
         assertCurrent();
+        checkoutStarted = true;
         const added = await addManagedWorktree({
           ...guard,
           env: storageEnv,
@@ -508,8 +514,32 @@ async function provisionPrWorktree(params: ProvisionParams): Promise<void> {
           ? "PR source checkout: filesystem template clone."
           : "PR source checkout: Git checkout.",
       );
-    },
-  );
+    };
+    try {
+      await withWorktreeMutationLease(
+        {
+          env: storageEnv,
+          id: `pr:${params.pr}`,
+          waitBudget,
+          signal: params.signal,
+          commitGuard: assertPrAuthority,
+          rollbackGuard: assertPrAuthority,
+        },
+        runProvision,
+      );
+      return;
+    } catch (error) {
+      if (!(error instanceof WorktreeCapacityContentionError) || checkoutStarted) {
+        throw error;
+      }
+      await waitForWorktreeCapacity(error, {
+        env: storageEnv,
+        waitBudget,
+        signal: params.signal,
+        commitGuard: assertPrAuthority,
+      });
+    }
+  }
 }
 
 if (isDirectRunUrl(process.argv[1], import.meta.url)) {

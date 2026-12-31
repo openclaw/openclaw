@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import {
   appendFileSync,
   chmodSync,
@@ -11,6 +12,7 @@ import {
 } from "node:fs";
 import { join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { detectWorktreeFilesystemBackend } from "../../src/agents/worktrees/filesystem-backend.js";
@@ -521,4 +523,58 @@ if (process.argv.includes('.git/worktrees/pr-42') && existsSync(marker) &&
       }
     },
   );
+
+  it("provisions distinct PR worktrees concurrently without blocking on a global capacity lease", async () => {
+    const f = coldFixture(false);
+    writeFileSync(f.env.OPENCLAW_CONFIG_PATH!, '{"worktreeAcceleration":false}\n');
+    const pr42Started = join(f.root, "pr42-started");
+    const pr43Started = join(f.root, "pr43-started");
+    const pr43Done = join(f.root, "pr43-done");
+    const timedOut = join(f.root, "pr42-timed-out");
+    const gitShim = join(f.root, "bin/git");
+    writeFileSync(
+      gitShim,
+      readFileSync(gitShim, "utf8").replace(
+        "#!/bin/sh\n",
+        `#!/bin/sh
+case "$*" in
+  *"worktree add "*"/pr-42 temp/pr-42")
+    : > '${pr42Started}'; i=0
+    while [ ! -f '${pr43Done}' ] && [ "$i" -lt 1200 ]; do sleep 0.05; i=$((i + 1)); done
+    [ -f '${pr43Done}' ] || : > '${timedOut}' ;;
+  *"worktree add "*"/pr-43 temp/pr-43")
+    : > '${pr43Started}' ;;
+esac
+`,
+      ),
+    );
+    const pr42 = spawn("bash", [join(f.canonical, "scripts", "pr"), "review-init", "42"], {
+      cwd: f.canonical,
+      env: f.env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let pr42Stderr = "";
+    pr42.stderr.on("data", (chunk: Buffer) => {
+      pr42Stderr += chunk.toString("utf8");
+    });
+    const pr42Done = new Promise<number | null>((resolve, reject) => {
+      pr42.once("error", reject);
+      pr42.once("close", resolve);
+    });
+    for (let i = 0; i < 600 && !existsSync(pr42Started) && pr42.exitCode === null; i++) {
+      await delay(50);
+    }
+    expect(existsSync(pr42Started), pr42Stderr).toBe(true);
+    try {
+      nextPr(f, 43);
+      expect(existsSync(pr43Started)).toBe(true);
+      expect(existsSync(timedOut)).toBe(false);
+    } finally {
+      f.configure({ metadata: f.metadata });
+      writeFileSync(pr43Done, "done\n");
+    }
+    expect(await pr42Done, pr42Stderr).toBe(0);
+    expectSeed(f, 42);
+    expectSeed(f, 43);
+  });
 });
