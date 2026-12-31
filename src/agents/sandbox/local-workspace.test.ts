@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { withLocalWorkspaceStore } from "../../gateway/worker-environments/local-workspace-store.js";
@@ -10,11 +10,8 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
 import type { SandboxBackendHandle } from "./backend-handle.types.js";
 import { createSandboxFsBridge } from "./fs-bridge.js";
-import {
-  bindSandboxInputStager,
-  createSandboxInputStager,
-  getSandboxInputStager,
-} from "./input-staging.js";
+import { createSandboxInputStager } from "./input-stager.js";
+import { bindSandboxInputStager, getSandboxInputStager } from "./input-staging.js";
 import { bindLocalSandboxWorkspace } from "./local-workspace.js";
 import { createSandboxTestContext } from "./test-fixtures.js";
 
@@ -51,7 +48,7 @@ function createLocalSandbox(
     }),
     backend,
   };
-  const bridge = createSandboxFsBridge({ sandbox });
+  const bridge = createSandboxFsBridge({ sandbox, assertCurrent });
   sandbox.fsBridge = bridge;
   const bind = (projection: Partial<Parameters<typeof bindLocalSandboxWorkspace>[1]> = {}) =>
     bindLocalSandboxWorkspace(sandbox, {
@@ -59,6 +56,7 @@ function createLocalSandbox(
       workspaceDir: root,
       workspaceCwd: root,
       checkpoint: async () => {},
+      reportSyncFailure: async () => {},
       terminate: async (run) => await run(),
       retain: () => {
         assertCurrent();
@@ -68,7 +66,7 @@ function createLocalSandbox(
       assertCurrent,
       ...projection,
     });
-  return { backend, bridge, bind };
+  return { backend, bridge, bind, sandbox };
 }
 
 const finalization = (status: "completed" | "failed", token: unknown) => ({
@@ -230,6 +228,8 @@ it.runIf(process.platform !== "win32")(
     await expect(bridge.writeFile({ filePath: "blocked.txt", data: "no" })).rejects.toThrow(
       "revoked",
     );
+    await expect(bridge.readFile({ filePath: "note.txt" })).rejects.toThrow("revoked");
+    await expect(bridge.stat({ filePath: "note.txt" })).rejects.toThrow("revoked");
     await expect(fs.stat(path.join(root, "blocked.txt"))).rejects.toMatchObject({
       code: "ENOENT",
     });
@@ -288,9 +288,144 @@ it.runIf(process.platform !== "win32")(
       }
     });
     bind();
+    await fs.mkdir(path.join(root, "real"));
+    await fs.symlink("real", path.join(root, "linked"));
     await expect(
-      bridge.writeFile({ filePath: "late.txt", data: "must not write" }),
+      bridge.writeFile({ filePath: "linked/late.txt", data: "must not write" }),
     ).rejects.toThrow("revoked during preparation");
-    await expect(fs.stat(path.join(root, "late.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.stat(path.join(root, "real", "late.txt"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
   },
 );
+
+describe("deferred workspace sync", () => {
+  const setup = (
+    checkpoint: () => Promise<void>,
+    reportSyncFailure = vi.fn(async (_error: unknown) => {}),
+    unsaved = false,
+  ) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const root = dirs.make("sandbox-deferred-sync-");
+    const released = vi.fn();
+    const local = createLocalSandbox(root, () => {}, {
+      finalizeExec: async () => {},
+      buildExecSpec: async () => ({ argv: ["true"], env: {}, stdinMode: "pipe-closed" }),
+    });
+    local.bind({
+      checkpoint,
+      reportSyncFailure,
+      retain: () => released,
+      leftUnsaved: async () => unsaved,
+    });
+    const sync = local.sandbox.workspaceSync!;
+    sync.defer();
+    const exec = async () => {
+      const spec = await local.backend.buildExecSpec(execParams);
+      await local.backend.finalizeExec!(finalization("completed", spec.finalizeToken));
+    };
+    return { backend: local.backend, sync, exec, released, reportSyncFailure };
+  };
+  afterEach(() => vi.useRealTimers());
+
+  it("answers before the copy and copies once after a quiet period", async () => {
+    const copy = createDeferred();
+    const checkpoint = vi.fn(() => copy.promise);
+    const { exec, released, sync } = setup(checkpoint);
+    await exec();
+    await vi.advanceTimersByTimeAsync(400);
+    await exec();
+    await vi.advanceTimersByTimeAsync(400);
+    expect(checkpoint).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(checkpoint).toHaveBeenCalledOnce();
+    expect(released).not.toHaveBeenCalled();
+    copy.resolve();
+    await sync.settle();
+    expect(released).toHaveBeenCalledTimes(2);
+    expect(checkpoint).toHaveBeenCalledOnce();
+  });
+
+  it("copies at once for a waiting reader, including changes made during a copy", async () => {
+    const copies = [createDeferred(), createDeferred()];
+    const checkpoint = vi.fn(() => copies[checkpoint.mock.calls.length - 1]!.promise);
+    const { exec, sync } = setup(checkpoint);
+    await exec();
+    let settled = false;
+    const waiting = sync.settle().then(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(checkpoint).toHaveBeenCalledOnce();
+    await exec();
+    copies[0]!.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(checkpoint).toHaveBeenCalledTimes(2);
+    expect(settled).toBe(false);
+    copies[1]!.resolve();
+    await waiting;
+  });
+
+  it("reports a failed copy to one command and blocks readers until a copy succeeds", async () => {
+    const checkpoint = vi.fn(async () => {});
+    checkpoint.mockRejectedValue(new Error("copy refused"));
+    const { exec, reportSyncFailure, sync } = setup(checkpoint);
+    await exec();
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(exec()).rejects.toThrow("copy refused");
+    await expect(sync.settle()).rejects.toThrow("copy refused");
+    await expect(sync.settle()).rejects.toThrow("copy refused");
+    expect(checkpoint).toHaveBeenCalledTimes(3);
+    await exec();
+    checkpoint.mockResolvedValue(undefined);
+    await sync.settle();
+    await sync.settle();
+    await sync.finish();
+    expect(checkpoint).toHaveBeenCalledTimes(4);
+    expect(reportSyncFailure).not.toHaveBeenCalled();
+  });
+
+  it("copies changes left by an earlier turn before the first reader", async () => {
+    const checkpoint = vi.fn(async () => {});
+    checkpoint.mockRejectedValueOnce(new Error("copy refused"));
+    const { sync } = setup(checkpoint, undefined, true);
+    await expect(sync.settle()).rejects.toThrow("copy refused");
+    await sync.settle();
+    await sync.settle();
+    expect(checkpoint).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not copy during a short command", async () => {
+    const checkpoint = vi.fn(async () => {});
+    const { backend, exec, sync } = setup(checkpoint);
+    await exec();
+    const spec = await backend.buildExecSpec(execParams);
+    await vi.advanceTimersByTimeAsync(4_900);
+    expect(checkpoint).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(checkpoint).toHaveBeenCalledOnce();
+    await backend.finalizeExec!(finalization("completed", spec.finalizeToken));
+    await sync.finish();
+    expect(checkpoint).toHaveBeenCalledTimes(2);
+  });
+
+  it("retries a failed last copy, reports it in the chat and keeps readers blocked", async () => {
+    const failure = new Error("copy refused");
+    const checkpoint = vi.fn(async () => {});
+    checkpoint.mockRejectedValueOnce(failure).mockRejectedValueOnce(failure);
+    checkpoint.mockRejectedValueOnce(failure);
+    const { exec, reportSyncFailure, released, sync } = setup(checkpoint);
+    await exec();
+    await sync.finish();
+    expect(reportSyncFailure).toHaveBeenCalledExactlyOnceWith(failure);
+    expect(released).toHaveBeenCalledOnce();
+    await expect(sync.settle()).rejects.toThrow("copy refused");
+    await exec();
+    expect(checkpoint).toHaveBeenCalledTimes(4);
+    checkpoint.mockClear();
+    await sync.finish();
+    expect(checkpoint).not.toHaveBeenCalled();
+    expect(reportSyncFailure).toHaveBeenCalledOnce();
+    expect(released).toHaveBeenCalledTimes(2);
+  });
+});

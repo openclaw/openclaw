@@ -740,7 +740,7 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     !isUpdateOwnedGatewayServiceCommand() &&
     !isTruthyEnvValue(process.env.OPENCLAW_UPDATE_IN_PROGRESS)
   ) {
-    const { tryAdoptManagedGatewayPackage } = await import("./lifecycle.js");
+    const { tryAdoptManagedGatewayPackage } = await import("./package-adoption.js");
     if ((await tryAdoptManagedGatewayPackage(service, "start", json)) === false) {
       return;
     }

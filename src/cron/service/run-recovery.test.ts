@@ -140,6 +140,7 @@ async function record(
     error?: string;
     provider?: string;
     errorReason?: CronRunLogEntry["errorReason"];
+    diagnostics?: CronRunLogEntry["diagnostics"];
     delivered?: boolean;
     deliveryStatus?: "delivered";
     nextRunAtMs?: number;
@@ -170,6 +171,10 @@ async function record(
       ),
     },
   });
+}
+
+function diagnostics(ts: number, message: string): NonNullable<CronRunLogEntry["diagnostics"]> {
+  return { summary: message, entries: [{ ts, source: "exec", severity: "error", message }] };
 }
 
 describe("worker-owned startup recovery", () => {
@@ -487,7 +492,12 @@ describe("worker-owned startup recovery", () => {
     });
     const { storePath } = await recoveryStore([entry]);
     const state = makeCronRecoveryState(logger, storePath, now);
-    await update(state, entry.id, { ownerProfileId: "recipient" });
+    await update(
+      state,
+      entry.id,
+      { ownerProfileId: "recipient" },
+      { saver: { profileId: "recipient" } },
+    );
 
     try {
       await start(state);
@@ -793,11 +803,21 @@ describe("worker-owned startup recovery", () => {
           kind === "at"
             ? { kind: "at", at: new Date(now).toISOString() }
             : { kind: "every", everyMs: 60_000, anchorMs: now },
-        state: { nextRunAtMs: now, consecutiveErrors: 9 },
+        state: {
+          nextRunAtMs: now,
+          consecutiveErrors: 9,
+          lastRunAtMs: now - 60_000,
+          lastRunStatus: "error",
+          lastDiagnosticSummary: "previous failure",
+          lastDiagnostics: diagnostics(now - 60_000, "previous failure"),
+        },
         failureAlert: { after: 1, cooldownMs: 0 },
       });
       const store = await recoveryStore([entry]);
       await activateManual(store, entry, "acknowledged-manual-run");
+      const previous = (await loadCronStore(store.storePath)).jobs[0]!.state;
+      expect(previous.lastDiagnosticSummary).toBe("previous failure");
+      expect(previous.lastDiagnostics).toEqual(entry.state.lastDiagnostics);
       const runCommandJob = vi.fn();
       const onEvent = vi.fn();
       const state = createCronServiceState({
@@ -830,6 +850,9 @@ describe("worker-owned startup recovery", () => {
           },
         ]);
         const recovered = (await loadCronStore(store.storePath)).jobs[0]!;
+        expect(recovered.state.lastRunAtMs).toBe(now);
+        expect(recovered.state.lastDiagnosticSummary).toBeUndefined();
+        expect(recovered.state.lastDiagnostics).toBeUndefined();
         expect(recovered.state.nextRunAtMs).toBe(kind === "at" ? undefined : now + 3_601_000);
         expect(recovered.state.autoDisabled).toBeUndefined();
         expect(recovered.state.failureAlertIncident).toBeUndefined();
@@ -918,11 +941,13 @@ describe("worker-owned startup recovery", () => {
     "restores the recorded failure reason %s without changing history or replaying notices",
     async (errorReason) => {
       const entry = job("recorded-failure", { failureAlert: { after: 1, cooldownMs: 0 } });
+      const current = diagnostics(now, "current failure");
       const store = await recoveryStore([entry]);
       const receipt = await activateManual(store, entry);
       await record(store, receipt, {
         status: "error",
         error: "internal_error from provider",
+        diagnostics: current,
         provider: "anthropic",
         errorReason,
         nextRunAtMs: now + 60_000,
@@ -930,6 +955,8 @@ describe("worker-owned startup recovery", () => {
       const before = await store.history();
       const outcome = await store.recover();
       expect(outcome.jobs[0]?.state.lastErrorReason).toBe(errorReason);
+      expect(outcome.jobs[0]?.state.lastDiagnosticSummary).toBe(current.summary);
+      expect(outcome.jobs[0]?.state.lastDiagnostics).toEqual(current);
       expect(outcome.jobs[0]?.state.nextRunAtMs).toBe(now + 60_000);
       expect(outcome.notifications).toEqual([]);
       expect(await store.history()).toEqual(before);
@@ -976,6 +1003,28 @@ describe("worker-owned startup recovery", () => {
     await store.recover();
     expect(await store.history()).toEqual(beforeHistory);
   });
+
+  it.each(["temporary", "lasting"] as const)(
+    "preserves the recorded next check of a %s one-shot",
+    async (lifetime) => {
+      const entry = job("continue", {
+        schedule: { kind: "at", at: new Date(now).toISOString() },
+        lifetime,
+        deleteAfterRun: false,
+      });
+      const store = await recoveryStore([entry]);
+      const receipt = await activateManual(store, entry);
+      await record(store, receipt, {
+        status: "ok",
+        delivered: true,
+        deliveryStatus: "delivered",
+        nextRunAtMs: now + 60000,
+      });
+      const outcome = await store.recover();
+      expect(outcome.jobs[0]).toMatchObject({ enabled: true, state: { nextRunAtMs: now + 60000 } });
+      expect(outcome.jobs[0]?.state.retiredAtMs).toBeUndefined();
+    },
+  );
 
   it("restores a recorded result and primary delivery before one-shot deletion", async () => {
     const entry = job("complete", {

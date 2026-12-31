@@ -3,6 +3,7 @@ import type { AgentToolResult } from "openclaw/plugin-sdk/agent-core";
 import {
   installCodexToolResultMiddleware,
   resetOpenClawOwnedToolHooks,
+  sentMediaDeliveryEvidence,
 } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { RemoteWorkspaceFileReader } from "openclaw/plugin-sdk/file-access-runtime";
@@ -394,5 +395,61 @@ describe("CodexAppServerEventProjector media projection", () => {
     expect(result.messagingToolSentTargets?.flatMap((target) => target.mediaUrls ?? [])).toEqual(
       [],
     );
+  });
+
+  it.each<{
+    name: string;
+    sent: string;
+    delivered: boolean;
+    partial?: boolean;
+    listedAsSent: Array<"copy" | "generated">;
+  }>([
+    {
+      name: "a delivered copy with the same bytes",
+      sent: tinyPngBase64,
+      delivered: true,
+      listedAsSent: ["copy", "generated"],
+    },
+    {
+      name: "a delivered file with other bytes",
+      sent: SECOND_PNG_BASE64,
+      delivered: true,
+      listedAsSent: ["copy"],
+    },
+    {
+      name: "a copy the channel did not attach",
+      sent: tinyPngBase64,
+      delivered: false,
+      listedAsSent: ["copy"],
+    },
+    {
+      name: "a partly delivered copy",
+      sent: tinyPngBase64,
+      delivered: true,
+      partial: true,
+      listedAsSent: [],
+    },
+  ])("projects a generated image once after $name", async (row) => {
+    const { sent, delivered, partial, listedAsSent } = row;
+    const params = await createParams();
+    const { events } = await createProjection(params);
+    await events.completed(nativeImage("generated", tinyPngBase64));
+    const generated = await expectImage(events);
+    const copyPath = path.join(params.workspaceDir, "copy.png");
+    const evidence = sentMediaDeliveryEvidence(
+      new Map([[copyPath, Buffer.from(sent, "base64")]]),
+      delivered,
+    );
+    const { bridge } = createMessageBridge(async () =>
+      messageResult({ messageDelivery: { ...receipt(partial), ...evidence } }),
+    );
+    await sendMedia(bridge, copyPath, "chat-source");
+    await events.complete();
+    const result = events.result(bridge.telemetry);
+    const sentMediaUrls = listedAsSent.map((file) => ({ copy: copyPath, generated })[file]);
+
+    expect(result.hostOwnedToolMediaUrls).toEqual([generated]);
+    expect(result.messagingToolSentMediaUrls).toEqual(sentMediaUrls);
+    expect(result.messagingToolSentTargets?.[0]?.mediaUrls ?? []).toEqual(sentMediaUrls);
   });
 });

@@ -4,7 +4,7 @@
 
 ## Checkout and source
 
-- **Reuse the existing base and assigned task worktree; do not clone again for main, review, or landing history.** Before the first `review-init`, run `scripts/pr workspace <pr>`. Check its physical `canonicalRoot`, `worktree`, and `artifactDirectory` against the actual file-tool read/write scope, not just shell permissions or the current task cwd. `review-init` provisions its own PR worktree sharing the base's objects. Linked task worktrees still use the canonical repository’s `.worktrees`; `OPENCLAW_PR_TOOLING_ROOT` selects dependencies only. The preflight reports paths without GitHub calls, PR locks, workflow admission, dependency installation, or checkout creation; it does not grant access.
+- **Reuse the existing base and assigned task worktree; do not clone again for main, review, or landing history.** Before the first review setup, run `scripts/pr workspace <pr>`. Check its physical `canonicalRoot`, `worktree`, and `artifactDirectory` against the actual file-tool read/write scope, not just shell permissions or the current task cwd. Review setup provisions a PR worktree sharing the base's objects. Linked task worktrees still use the canonical repository’s `.worktrees`; `OPENCLAW_PR_TOOLING_ROOT` selects dependencies only. The preflight reports paths without GitHub calls, PR locks, workflow admission, dependency installation, or checkout creation; it does not grant access.
 - For missing history, deepen the existing clone rather than making a fresh full clone. Keep `blob:none`; use the [history recovery recipe](../../../../contributing/reference/scripts/pr-tooling.md#reuse-the-base-and-fetch-only-needed-history). Managed shallow bases use their Doctor/lifecycle owner; task-owned ordinary clones can deepen just the needed refs. Diagnose a failed unshallow in place; do not clone again or remove the filter.
 - If canonical paths are outside scope, use an already operator-provisioned `.worktrees` symlink whose physical target is allowed. If none exists, a separate `--filter=blob:none` checkout with full commit history is the fallback **before init**, as described in [workspace preflight](../../../../contributing/reference/scripts/pr-tooling.md#qualify-the-workspace-before-review). Do not replace or relocate shared `.worktrees`. Never clone away an active/uncertain operation or retry an uncertain merge in a new lock namespace.
 - Dependency drift: retain the workflow binding. Use the current wrapper for [dependency materialization](../../../../contributing/reference/scripts/pr-tooling.md) and [projection recovery](landing-recovery.md#recovery-and-closeout).
@@ -60,10 +60,7 @@ gh api --method PATCH \
 Main-targeted PRs: ordinary native sequence below. For attributed failed CI with land scope, select the [exception route](#authorized-pre-existing-failures) before submission; do not submit an ordinary request just to provoke a rejection.
 
 ```bash
-scripts/pr review-init <pr>
-# Inspect the baseline in the worktree reported by review-init if needed.
-scripts/pr review-checkout-pr <pr>
-scripts/pr review-artifacts-init <pr>
+scripts/pr review-setup <pr>
 # Complete .local/review.json for this exact head.
 scripts/pr review-validate-artifacts <pr>
 # With review complete and the published head settled, prepare with enforced GitHub gates.
@@ -72,10 +69,19 @@ env -u OPENCLAW_TESTBOX OPENCLAW_PR_GATES_REMOTE=github scripts/pr prepare-run <
 scripts/pr merge-run <pr> --auto-merge
 ```
 
-- After `review-init`, check the reported worktree before using its baseline. Reuse the checkout when `.local/review-mode.env` records this PR in `main` mode and `HEAD` matches `REVIEW_BASELINE_SHA`. Use `review-checkout-main` when you need to return to the baseline from another mode.
+- For source review, `review-setup` checks out the verified PR head and stamps the review artifacts in one command. Use `review-setup <pr> --existing-only` only for a [qualified existing review checkout](../../../../contributing/reference/scripts/pr-tooling.md#wrapper-execution-and-dependencies).
+- If you need to run the baseline first, use the explicit sequence below. Check the reported worktree and confirm that `.local/review-mode.env` records this PR in `main` mode and `HEAD` matches `REVIEW_BASELINE_SHA` before running the baseline. Use `review-checkout-main` to return to the baseline from another mode.
+
+```bash
+scripts/pr review-init <pr>
+# Run the baseline in the reported worktree.
+scripts/pr review-checkout-pr <pr>
+scripts/pr review-artifacts-init <pr>
+```
+
 - If ClawSweeper reports repeated blockers or a proposed fix would expand the PR, settle the scope before another patch. Batch the in-scope fixes and proof, then [check for an existing review of that revision](../../../../contributing/reference/pull-request-review-flow.md#clawsweeper) before requesting one.
 - Resolve outstanding review blockers and finish planned edits before `prepare-run`. Compare the live PR head with the reviewed SHA immediately before starting. If the head changes during preparation, let the native operation settle and reconcile its outcome. Refresh the review and CI evidence for the replacement head before preparing again.
-- `review.json` owns verdict; preserve PR identity/head stamp. Record the verified simplification result in `simplification` (`performed`, exact `head`, `summary`, `evidence`); READY refuses missing, incomplete, or stale results. Validation prints summary; no separate Markdown checklist/nit sweep. Unfinished templates keep valid enums; ready recommendation `READY FOR /prepare-pr`. After every push, rerun `review-init`; checkout alone leaves stale guard. Validate from PR-head mode. Never invent success or erase failed review condition.
+- `review.json` owns verdict; preserve PR identity/head stamp. Record the verified simplification result in `simplification` (`performed`, exact `head`, `summary`, `evidence`); READY refuses missing, incomplete, or stale results. Validation prints summary; no separate Markdown checklist/nit sweep. Unfinished templates keep valid enums; ready recommendation `READY FOR /prepare-pr`. After every push, rerun `review-setup` or repeat the explicit baseline sequence if needed to refresh the guard and artifacts. Validate from PR-head mode. Never invent success or erase failed review condition.
 - Unresolved investigated local failure: follow [test-failure investigation](../../openclaw-testing/SKILL.md#test-failure-policy), retain `tests.result: "fail"` + `tests.investigatedLocalFailures`. Exact `head`; nonempty `failures`: original `failure`, actual `reproductionAttempts`, `evidence`, `remainingUncertainty`. Attempts/evidence = nonempty string arrays; failure/uncertainty = nonempty strings. Keep evidence in PR; passing replay ≠ fix. READY allowed; substantive findings, behavior, CI, security, enforced reviews remain required. Failed CI uses separate admin policy.
 - One gate mode per invocation. Old `OPENCLAW_TESTBOX=1` cleared above for this process only. Unsupported/conflicting mode fails before PR reads, locks, evidence replacement; fix env, don't repeat review/discard proof.
 - Unset `OPENCLAW_PR_GATES_REMOTE` = `github` default; explicit selector above optional. Old full local gates: `OPENCLAW_PR_GATES_REMOTE=local`. Unset remote selector + `OPENCLAW_TESTBOX=1` retains hosted mode.

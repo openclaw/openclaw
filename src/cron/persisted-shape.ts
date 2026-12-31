@@ -23,6 +23,7 @@ export const GUEST_PAYLOAD_KINDS = new Map<unknown, "agentTurn" | "script">([
 ]);
 
 const CRON_STATE_TIMESTAMP_FIELDS = [
+  "retiredAtMs",
   "nextRunAtMs",
   "scheduleActivatedAtMs",
   "startupCatchupAtMs",

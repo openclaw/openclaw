@@ -238,7 +238,7 @@ test("sessions.patchMany commits archive and releases same-session writes before
     releaseEffects.resolve();
     expect(await withinTest(archived, signal)).toMatchObject({
       ok: true,
-      payload: { outcomes: [{ ok: true }] },
+      payload: { outcomes: [{ ok: true }], automationPause: { status: "completed", paused: 0 } },
     });
     cleanup = tickWorktreeMaintenance();
     await before(entered.promise, cleanup, "cleanup did not remove the retired worktree");
