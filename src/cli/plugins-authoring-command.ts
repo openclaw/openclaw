@@ -46,6 +46,7 @@ type PluginsBuildOptions = {
   root?: string;
   entry?: string;
   check?: boolean;
+  json?: boolean;
 };
 
 type PluginsValidateOptions = {
@@ -192,8 +193,30 @@ export async function runPluginsBuildCommand(opts: PluginsBuildOptions): Promise
       !jsonSchemaValuesEqual(authored, manifest) ||
       !jsonSchemaValuesEqual(packageManifest, nextPackageManifest)
     ) {
-      defaultRuntime.error("Generated plugin metadata is out of date. Run openclaw plugins build.");
-      return defaultRuntime.exit(1);
+      const message = "Generated plugin metadata is out of date. Run openclaw plugins build.";
+      if (opts.json) {
+        defaultRuntime.writeJson({
+          ok: false,
+          check: true,
+          upToDate: false,
+          pluginId: manifest.id,
+          error: { type: "cli_error", message },
+        });
+      } else {
+        defaultRuntime.error(message);
+      }
+      return defaultRuntime.exit(1, opts.json ? { resetStream: process.stderr } : undefined);
+    }
+    if (opts.json) {
+      defaultRuntime.writeJson({
+        ok: true,
+        check: true,
+        upToDate: true,
+        pluginId: manifest.id,
+        manifestPath,
+        packagePath,
+      });
+      return;
     }
     defaultRuntime.log("Plugin metadata is up to date.");
     return;
@@ -214,6 +237,16 @@ export async function runPluginsBuildCommand(opts: PluginsBuildOptions): Promise
     ).remove(`dist/${PLUGIN_MANIFEST_FILENAME}`, { force: true });
   }
   await writePluginBuildManifest(realRootDir, manifest);
+  if (opts.json) {
+    defaultRuntime.writeJson({
+      ok: true,
+      check: false,
+      pluginId: manifest.id,
+      manifestPath,
+      packagePath,
+    });
+    return;
+  }
   defaultRuntime.log(
     terminalText`Wrote ${formatOutputPath(manifestPath, PLUGIN_MANIFEST_FILENAME)}`,
   );

@@ -214,6 +214,7 @@ export function registerPluginsCli(program: Command) {
     .option("--root <path>", "Plugin package root")
     .option("--entry <path>", "Plugin entry module relative to --root")
     .option("--check", "Fail if generated metadata is out of date", false)
+    .option("--json", "Print JSON", false)
     .action(authoringAction((runtime) => runtime.runPluginsBuildCommand));
 
   plugins
