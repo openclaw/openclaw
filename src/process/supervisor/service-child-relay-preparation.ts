@@ -1,6 +1,7 @@
 import type { ChildProcess } from "node:child_process";
 import type { Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { prepareChildRuntimeFailure } from "../../infra/child-runtime-viability.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../../infra/runtime-process-url.js";
 import { runtimeNeedsTypeScriptLoader } from "../../infra/runtime-worker-url.js";
@@ -155,10 +156,15 @@ export function startServiceChildRelayInput(options: {
       if (params.input !== undefined && params.prepareInput) {
         await params.prepareInput();
       }
-      const input =
-        typeof params.input === "function"
-          ? await Promise.race([params.input(), options.constructionAbort])
-          : params.input;
+      let input = params.input;
+      if (typeof input === "function") {
+        params.abortSignal?.removeEventListener("abort", options.onConstructionAbort);
+        input = await racePromiseWithAbortSignal(
+          input(),
+          params.abortSignal,
+          () => new Error("service child construction aborted"),
+        );
+      }
       const waitError = options.getWaitError();
       if (params.abortSignal?.aborted || waitError) {
         throw waitError ?? new Error("service child construction aborted");

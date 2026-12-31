@@ -108,7 +108,9 @@ describeSpawnTransports("POSIX child lifecycle", (transport) => {
       });
       await requested.promise;
       supervisor.cancel("input-never-ready", "manual-cancel");
-      expect(await (await starting).wait()).toMatchObject({ reason: "manual-cancel", stdout: "" });
+      const run = await starting;
+      expect(await run.wait()).toMatchObject({ reason: "manual-cancel", stdout: "" });
+      await expect(run.waitForExtinction?.()).resolves.toBeUndefined();
     },
   );
 
