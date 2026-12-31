@@ -78,10 +78,11 @@ function closeMarkdownTurn(parts: string[]): string {
       closer = prefix.replace(/[^> \t]/gu, " ") + token.markup;
     } else {
       const html = token.content.trimStart();
-      const [start, end] = htmlClosers.find(([pattern]) => pattern.test(html)) ?? [];
-      if (!start) {
+      const terminator = htmlClosers.find(([pattern]) => pattern.test(html));
+      if (!terminator) {
         continue;
       }
+      const [start, end] = terminator;
       closer = end.replace("$1", start.exec(html)?.[1] ?? "");
     }
     blocks[index - 1] = previous + (/[\r\n]$/u.test(previous) ? "" : "\n") + closer;
