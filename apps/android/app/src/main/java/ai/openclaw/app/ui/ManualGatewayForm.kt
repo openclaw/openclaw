@@ -5,6 +5,7 @@ import ai.openclaw.app.gateway.isLocalCleartextGatewayHost
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawPrimaryButton
 import ai.openclaw.app.ui.design.ClawRow
+import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawSwitch
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.clawFocusRing
@@ -163,7 +164,13 @@ internal fun ManualGatewayScreen(
     title = nativeString("Manual setup"),
     onBack = onBack,
     modifier = modifier,
-    primary = { fill -> ClawPrimaryButton(text = nativeString("Test connection"), onClick = onTest, modifier = fill, enabled = form.address.isNotBlank() && !form.blocked) },
+    primary = { fill ->
+      if (form.address.isNotBlank() && !form.blocked) {
+        ClawPrimaryButton(text = nativeString("Test connection"), onClick = onTest, modifier = fill)
+      } else {
+        ClawSecondaryButton(text = nativeString("Test connection"), onClick = {}, modifier = fill, enabled = false)
+      }
+    },
   ) {
     ConnectField(
       label = nativeString("Gateway URL"),
