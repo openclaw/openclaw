@@ -7,6 +7,7 @@ import ai.openclaw.app.chat.SessionSnooze
 import ai.openclaw.app.chat.isSessionRunActive
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawPlainIconButton
+import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.sessionColor
 import ai.openclaw.app.ui.design.sessionColorStripe
@@ -73,6 +74,7 @@ internal fun SessionRow(
   endsFamily: Boolean,
   onClick: () -> Unit,
   onOpenActions: () -> Unit,
+  onWake: (() -> Unit)? = null,
 ) {
   if (entry.depth > 0) {
     SessionChildRow(entry, request, needsDecision, expanded, onToggleExpanded, endsFamily, onClick, onOpenActions)
@@ -139,7 +141,7 @@ internal fun SessionRow(
       }
       if (detail.isNotEmpty()) {
         Row(
-          modifier = Modifier.padding(end = if (entry.hasChildren) 36.dp else 0.dp),
+          modifier = Modifier.padding(end = if (onWake != null) 84.dp else if (entry.hasChildren) 36.dp else 0.dp),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
@@ -173,6 +175,7 @@ internal fun SessionRow(
       }
       if (largeText) timeText()
     }
+    onWake?.let { ClawTextButton(nativeString("Wake"), onClick = it, modifier = Modifier.align(Alignment.BottomEnd).padding(end = 8.dp)) }
     if (entry.hasChildren) SessionFamilyToggle(expanded, onToggleExpanded, Modifier.align(Alignment.BottomEnd).padding(end = 8.dp))
   }
 }

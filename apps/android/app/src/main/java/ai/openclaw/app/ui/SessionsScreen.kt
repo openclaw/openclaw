@@ -8,6 +8,7 @@ import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.SIDEBAR_SESSION_ROSTER_LIMIT
 import ai.openclaw.app.chat.SessionSnooze
 import ai.openclaw.app.i18n.nativeString
+import ai.openclaw.app.operatorScopesAllowWrite
 import ai.openclaw.app.ui.design.ClawEmptyState
 import ai.openclaw.app.ui.design.ClawLoadingState
 import ai.openclaw.app.ui.design.ClawPageTitle
@@ -170,6 +171,8 @@ internal fun SessionsScreen(
     } else {
       listOf(SessionTreeSection(title = null, entries = visibleSessions.map { SessionTreeEntry(it, depth = 0, hasChildren = false) }))
     }
+  val operatorScopes by viewModel.operatorScopes.collectAsState()
+  val canWake = filter == SessionFilter.Snoozed && isConnected && operatorScopesAllowWrite(operatorScopes)
   val use24Hour = DateFormat.is24HourFormat(LocalContext.current)
   val listState = rememberSaveable(filter, activeGatewayStableId, saver = LazyListState.Saver) { LazyListState() }
 
@@ -279,6 +282,7 @@ internal fun SessionsScreen(
             },
             onClick = { onOpenSession(session) },
             onOpenActions = { sessionActions.openMenu(session) },
+            onWake = { sessionActions.wake(session) }.takeIf { canWake },
           )
         }
       }
