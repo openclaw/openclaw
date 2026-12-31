@@ -739,14 +739,24 @@ class GatewaySwitchFixture(GatewayFixture):
         }
         receiver = Path.home() / "Linked image.AppImage"
         receiver.symlink_to("/usr/bin/echo")
-        for state in ("linked", "withdrawn", "quoted", "dangling", *malformed):
+        files = applications / "files.desktop"
+        files.write_text(remaining.read_text().replace("router %u", "files %f"))
+        bare = applications / "bare.desktop"
+        bare.write_text(remaining.read_text().replace("router %u", "bare"))
+        unavailable = installed / "xdg-mime"
+        for state in ("linked", "withdrawn", "quoted", "no-query", "files", "dangling", *malformed):
             removals = withdrawal if state == "withdrawn" else only_package
             preferences.write_bytes(removals)
-            extra = f"{generated.name};" if state in ("withdrawn", "quoted", "dangling") else ""
+            extra = f"{generated.name};" if state in ("withdrawn", "quoted", "no-query", "files", "dangling") else ""
+            if state == "files":
+                extra += f"{files.name};{bare.name};"
+            if state == "no-query":
+                unavailable.write_text("#!/bin/sh\nexit 3\n")
+                unavailable.chmod(0o700)
             if state in malformed:
                 generated.write_bytes(malformed[state])
             else:
-                if state == "quoted":
+                if state in ("quoted", "no-query", "files"):
                     target.write_text(
                         f'[Desktop Entry]\nType=Application\nName=Image\nExec="{receiver}" %u\nMimeType={mime};\n'
                     )
@@ -757,6 +767,8 @@ class GatewaySwitchFixture(GatewayFixture):
             original = generated.lstat()
             cache.write_text(f"[MIME Cache]\n{mime}={launcher.name};{extra}{remaining.name};\n{other_row}\n")
             app = restart_for_registration()
+            if state == "no-query":
+                unavailable.unlink()
             expect_handler(remaining.name)
             if not os.path.samestat(original, generated.lstat()) or preferences.read_bytes() != removals:
                 raise RuntimeError("Package withdrawal replaced a user launcher or preference")
@@ -771,6 +783,8 @@ class GatewaySwitchFixture(GatewayFixture):
             if self.chrome.command("xdg-open", "openclaw://dashboard") != "router openclaw://dashboard":
                 raise RuntimeError("A user launcher blocked package removal")
             generated.unlink()
+        files.unlink()
+        bare.unlink()
         receiver.unlink()
         # The package itself can be a symlink to a system launcher.
         local_package.rename(launcher)

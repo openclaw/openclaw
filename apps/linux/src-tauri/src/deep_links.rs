@@ -470,9 +470,10 @@ fn cached_before(cache: &[String], handler: &str, other: &str) -> Option<usize> 
 #[derive(Clone, Copy)]
 enum CacheAdjustment<'a> {
     Preserve(&'a str),
-    FollowRouter {
+    Route {
         order: &'a [String],
-        router: usize,
+        skip: usize,
+        leader: Option<&'a str>,
         gio_only: bool,
     },
     Repair {
@@ -556,6 +557,8 @@ fn update_cached_handler(
     // Generic xdg-mime takes the first cached ID without checking whether
     // it still exists. Keep the other IDs in their original relative order.
     let mut ids = Vec::new();
+    let mut gio_only = false;
+    let mut first = None;
     let previous;
     if cache.has_group(GROUP) && cache.has_key(GROUP, mime)? {
         previous = cache.value(GROUP, mime)?;
@@ -575,22 +578,21 @@ fn update_cached_handler(
                     append = local;
                 }
             }
-            // Recheck the full row under the lock. A new user entry can
-            // supersede a router we found in a lower directory.
-            Some(CacheAdjustment::FollowRouter {
+            // Only promote a fallback while its complete row still matches.
+            // A withdrawal still removes its own ID after a concurrent edit.
+            Some(CacheAdjustment::Route {
                 order,
-                router,
-                gio_only,
+                skip: missing,
+                leader,
+                gio_only: hide,
             }) => {
-                if !entries.clone().eq(order.iter().map(String::as_str)) {
+                if entries.clone().eq(order.iter().map(String::as_str)) {
+                    skip = missing;
+                    first = leader;
+                    gio_only = hide;
+                    ids.extend(first);
+                } else if position.is_some() {
                     return Ok(());
-                }
-                skip = router;
-                if let Some(id) = order.get(router) {
-                    ids.extend([id.as_str(), handler]);
-                    skip += 1;
-                } else if gio_only && position.is_none() {
-                    ids.push(handler);
                 }
             }
             _ => {}
@@ -598,7 +600,7 @@ fn update_cached_handler(
         ids.extend(
             entries
                 .skip(skip)
-                .filter(|id| *id != handler && !id.is_empty()),
+                .filter(|id| *id != handler && Some(*id) != first && !id.is_empty()),
         );
         for id in append {
             if !ids.contains(&id.as_str()) {
@@ -659,10 +661,7 @@ fn update_cached_handler(
         // GLib ignores space before '='. Generic xdg-utils 1.1.3 and
         // 1.2.1 search for the literal "type=". Keep a quoted command
         // discoverable by GIO without importing a menu ID into this row.
-        if matches!(
-            adjustment,
-            Some(CacheAdjustment::FollowRouter { gio_only: true, .. })
-        ) {
+        if gio_only {
             replacement.push_str(mime);
             replacement.push(' ');
         } else {
@@ -729,7 +728,17 @@ fn read_desktop(path: &Path, bytes: &mut Vec<u8>, limit: u64) -> std::io::Result
 }
 
 #[cfg(target_os = "linux")]
-fn generic_program(entry: &str) -> Option<&str> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum UriDelivery {
+    Missing,
+    ProgramOnly,
+    File,
+    Implicit,
+    Explicit,
+}
+
+#[cfg(target_os = "linux")]
+fn generic_program(entry: &str) -> Option<(&str, UriDelivery)> {
     // Both generic xdg-open versions read Exec without checking TryExec
     // or requiring GLib to parse the rest of the desktop file.
     let mut desktop = false;
@@ -738,7 +747,22 @@ fn generic_program(entry: &str) -> Option<&str> {
             desktop = line == "[Desktop Entry]";
         } else if desktop {
             if let Some(exec) = line.strip_prefix("Exec=") {
-                return exec.split_ascii_whitespace().next();
+                let mut args = exec.split_ascii_whitespace();
+                let program = args.next()?;
+                // Both generic openers append the URI only if no field was
+                // expanded. 1.2.1 rejects file fields on URI-only requests.
+                let mut delivery = UriDelivery::Implicit;
+                for arg in args {
+                    match arg {
+                        "%f" | "%F" => return Some((program, UriDelivery::File)),
+                        "%c" | "%i" if delivery == UriDelivery::Implicit => {
+                            delivery = UriDelivery::ProgramOnly
+                        }
+                        "%u" | "%U" => delivery = UriDelivery::Explicit,
+                        _ => {}
+                    }
+                }
+                return Some((program, delivery));
             }
         }
     }
@@ -765,32 +789,43 @@ fn generic_desktop(dir: &Path, id: &str) -> std::io::Result<Option<PathBuf>> {
 }
 
 #[cfg(target_os = "linux")]
-fn generic_handler(dir: &Path, id: &str) -> std::io::Result<bool> {
-    let Some(path) = generic_desktop(dir, id)? else {
-        return Ok(false);
-    };
+fn generic_handler(path: &Path) -> std::io::Result<UriDelivery> {
     let mut bytes = Vec::new();
-    if !path.is_file() || !read_desktop(&path, &mut bytes, 1024 * 1024)? {
+    if !path.is_file() || !read_desktop(path, &mut bytes, 1024 * 1024)? {
         return Err(std::io::Error::other("Incomplete desktop command"));
     }
     Ok(generic_program(&String::from_utf8_lossy(&bytes))
-        .and_then(glib::find_program_in_path)
-        .is_some())
+        .and_then(|(cmd, support)| glib::find_program_in_path(cmd).map(|_| support))
+        .unwrap_or(UriDelivery::Missing))
 }
 
 #[cfg(target_os = "linux")]
-fn generic_route(id: &str) -> std::io::Result<bool> {
-    // xdg-open 1.2.1 keeps looking below an unavailable user command.
+fn generic_route(id: &str) -> std::io::Result<UriDelivery> {
+    // 1.1.3 stops at the first readable launcher even if Exec is offline.
     for dir in application_directories() {
-        if generic_handler(&dir, id)? {
-            return Ok(true);
+        if let Some(path) = generic_desktop(&dir, id)? {
+            return generic_handler(&path);
         }
     }
-    nested_launcher(application_directories(), id)
+    let mut found = UriDelivery::Missing;
+    nested_match(application_directories(), id, |path| {
+        found = generic_handler(path)?;
+        Ok(true)
+    })?;
+    Ok(found)
 }
 
 #[cfg(target_os = "linux")]
 fn nested_launcher(roots: impl Iterator<Item = PathBuf>, id: &str) -> std::io::Result<bool> {
+    nested_match(roots, id, |_| Ok(true))
+}
+
+#[cfg(target_os = "linux")]
+fn nested_match(
+    roots: impl Iterator<Item = PathBuf>,
+    id: &str,
+    mut check: impl FnMut(&Path) -> std::io::Result<bool>,
+) -> std::io::Result<bool> {
     // Both generic openers retry the same filename (or vendor/file)
     // beneath every child directory. A stale-looking ID can still work.
     if !id.ends_with(".desktop") || id.contains('/') {
@@ -805,7 +840,9 @@ fn nested_launcher(roots: impl Iterator<Item = PathBuf>, id: &str) -> std::io::R
             .strip_prefix(root)
             .expect("entry below application directory");
         let nested = |name: &Path| child != name && child.ends_with(name);
-        Ok(!index && (nested(Path::new(id)) || vendor.as_deref().is_some_and(nested)))
+        Ok(!index
+            && (nested(Path::new(id)) || vendor.as_deref().is_some_and(nested))
+            && check(path)?)
     })
 }
 
@@ -819,7 +856,15 @@ fn missing_launcher(id: &str) -> bool {
 
 #[cfg(target_os = "linux")]
 fn resolved_handler(id: &str) -> bool {
-    installed_handler(id) || generic_route(id).unwrap_or(true)
+    // Protect every possible route. Unlike 1.1.3, 1.2.1 keeps looking
+    // below a user launcher whose command is unavailable.
+    installed_handler(id)
+        || application_directories().any(|dir| {
+            let found = generic_desktop(&dir, id)
+                .and_then(|path| path.as_deref().map(generic_handler).transpose());
+            !matches!(found, Ok(None | Some(UriDelivery::Missing)))
+        })
+        || nested_launcher(application_directories(), id).unwrap_or(true)
 }
 
 #[cfg(target_os = "linux")]
@@ -2126,14 +2171,6 @@ fn register_handler(
             .count();
         &prior_order[..len]
     };
-    let withdrawal = |include_generated| CacheAdjustment::Repair {
-        missing: stale_prefix(include_generated),
-        local: &[],
-        expose: false,
-    };
-    let package_removal = (evict_package && default.is_ok()).then(|| withdrawal(false));
-    // Resolve the previous executable before any cache write. The
-    // selected command can be on a disconnected drive.
     let update = |id: &str, position, adjustment: Option<CacheAdjustment<'_>>| {
         begin_write()?;
         update_cached_handler(
@@ -2146,29 +2183,70 @@ fn register_handler(
         )
     };
     let removed = matches!(action, Registration::Removed { .. });
+    // A session backend can fail even though the generic opener reads
+    // this row. Choose from the surviving files, after command repair.
+    let route = |skip: usize, exclude_generated: bool| {
+        // Prefer a URI field (GIO and both generic openers), then an
+        // implicit argument (both openers), then a file field (1.1.3).
+        // Retain the first ID on ties. Never copy a lower menu ID here.
+        let lower = std::cell::LazyCell::new(lower_route);
+        let mut leader = None;
+        let mut best = UriDelivery::ProgramOnly;
+        for i in skip..=prior_order.len() {
+            let Some(id) = prior_order.get(i).or_else(|| lower.as_ref()) else {
+                break;
+            };
+            if (exclude_generated && id == &generated)
+                || (package_removed && id == &launcher)
+                || local_opt_out(id)
+            {
+                continue;
+            }
+            if let Ok(support) = generic_route(id) {
+                if support > best {
+                    leader = Some(i);
+                    best = support;
+                    if best == UriDelivery::Explicit {
+                        break;
+                    }
+                }
+            }
+        }
+        leader
+    };
+    let withdraw = |include_generated| {
+        let missing = stale_prefix(include_generated);
+        let skip = missing.len();
+        if (removed || evict_package) && skip < prior_order.len() {
+            if let Some(i) = route(skip, include_generated || removed).filter(|&i| i > skip) {
+                return CacheAdjustment::Route {
+                    order: &prior_order,
+                    skip,
+                    leader: prior_order.get(i).map(String::as_str),
+                    gio_only: i == prior_order.len(),
+                };
+            }
+        }
+        CacheAdjustment::Repair {
+            missing,
+            local: &[],
+            expose: false,
+        }
+    };
     let surviving_route = std::cell::LazyCell::new(|| {
         if prior_order.is_empty() || default.is_err() {
             return None;
         }
-        let first = stale_prefix(true).len();
-        // Leave lower routes in their own index so menus can change.
-        // A package can be a fallback there unless the user removed it.
-        let usable = |id: &str| {
-            id != generated
-                && (id != launcher || !package_removed)
-                && generic_route(id).unwrap_or(false)
-        };
-        match prior_order.get(first) {
-            Some(id) => usable(id),
-            None => lower_route().is_some_and(|id| usable(&id) && !local_opt_out(&id)),
-        }
-        .then_some(first)
+        let skip = stale_prefix(true).len();
+        route(skip, true).map(|i| (skip, i))
     });
     let follow_router = || {
-        let Some(router) = (*surviving_route).filter(|&i| prior_order[..i].contains(&generated))
-        else {
+        let Some((skip, i)) = *surviving_route else {
             return Ok(false);
         };
+        if !prior_order[..skip].contains(&generated) {
+            return Ok(false);
+        }
         // Keep a backup for other GIO sessions unless a shared selection
         // already reaches it without this cache row.
         let shared = matches!(
@@ -2178,52 +2256,40 @@ fn register_handler(
                 ..
             }
         );
+        let leader = prior_order.get(i).map(String::as_str);
+        let keep = leader.is_some() || advertises && !shared;
         update(
             &generated,
-            None,
-            Some(CacheAdjustment::FollowRouter {
+            keep.then_some(1),
+            Some(CacheAdjustment::Route {
                 order: &prior_order,
-                router,
-                gio_only: router == prior_order.len() && (evict_package || advertises) && !shared,
+                skip,
+                leader,
+                gio_only: leader.is_none() && (keep || skip < prior_order.len()),
             }),
         )
         .map(|()| true)
     };
     let update_package = || {
         if matches!(action, Registration::IndexPackage) {
-            return update(&launcher, Some(0), None);
-        }
-        if !evict_package {
-            return Ok(());
-        }
-        // Check the command that actually survived registration, including
-        // user launchers we cannot edit. Generic XDG 1.1.3 stops at a live
-        // file but can find a lower copy when a symlink is disconnected.
-        let blocked = !removed
-            && prior_order.contains(&generated)
-            && match file.try_exists() {
-                Ok(true) => matches!(generic_handler(&applications, &generated), Ok(false)),
-                Ok(false) if linked => matches!(generic_route(&generated), Ok(false)),
-                _ => false,
-            };
-        let reorder = if blocked {
-            follow_router().map(|_| ())
+            update(&launcher, Some(0), None)
+        } else if evict_package {
+            update(&launcher, None, Some(withdraw(false)))
         } else {
             Ok(())
-        };
-        reorder.and(update(&launcher, None, package_removal))
+        }
     };
     let update_generated = || -> Result<(), Box<dyn std::error::Error>> {
         let mut cached = prior_order.contains(&generated);
         // Clearing a slot can follow a removed declaration or an explicit
         // opt-out. Match the original prefix before either ID disappears.
-        let clear = (cached && default.is_ok() && (removed || evict_package || !advertises))
-            .then(|| withdrawal(true));
+        let clear =
+            || (removed || evict_package || !advertises && default.is_ok()).then(|| withdraw(true));
         // Removal names a desktop ID. We can retire its slot even when
         // we cannot read or do not own the file behind that ID.
         if linked || commands.is_err() {
             if removed && cached {
-                update(&generated, None, clear)?;
+                update(&generated, None, clear())?;
             }
             return commands.map(|_| ()).map_err(Into::into);
         }
@@ -2240,9 +2306,10 @@ fn register_handler(
             _ if gio_only => {
                 // The bare package accepts a URL only from generic XDG.
                 // Leave that lookup alone while giving GIO a %u command.
-                Some(CacheAdjustment::FollowRouter {
+                Some(CacheAdjustment::Route {
                     order: &prior_order,
-                    router: prior_order.len(),
+                    skip: prior_order.len(),
+                    leader: None,
                     gio_only: true,
                 })
             }
@@ -2280,7 +2347,7 @@ fn register_handler(
                 &generated,
                 position,
                 if position.is_none() {
-                    clear
+                    clear()
                 } else {
                     adjustment
                 },
@@ -2974,7 +3041,11 @@ mod tests {
         let backup = vendor.join("backup.desktop");
         let generic = declaration.replace("Exec=/missing", "TryExec=/missing\nExec=/usr/bin/echo");
         std::fs::write(&backup, format!("{generic}invalid line\n")).unwrap();
-        let works = |id| generic_handler(&applications, id).unwrap();
+        let works = |id| {
+            generic_desktop(&applications, id)
+                .unwrap()
+                .is_some_and(|path| generic_handler(&path).unwrap() == UriDelivery::Explicit)
+        };
         assert!(works("vendor-backup.desktop"));
         let nested = |id| nested_launcher(std::iter::once(applications.clone()), id).unwrap();
         assert!(nested("backup.desktop"));
@@ -2988,6 +3059,19 @@ mod tests {
         .unwrap();
         assert!(!works("vendor-backup.desktop"));
         assert!(generic_program("[Desktop Action Edit]\nExec=/usr/bin/echo").is_none());
+        for (args, accepts) in [
+            ("", UriDelivery::Implicit),
+            ("--window", UriDelivery::Implicit),
+            ("%i %U", UriDelivery::Explicit),
+            ("%u %c", UriDelivery::Explicit),
+            ("%i", UriDelivery::ProgramOnly),
+            ("%c", UriDelivery::ProgramOnly),
+            ("%f", UriDelivery::File),
+            ("%F %u", UriDelivery::File),
+        ] {
+            let entry = format!("[Desktop Entry]\nExec=router {args}");
+            assert_eq!(generic_program(&entry), Some(("router", accepts)));
+        }
         std::fs::write(&backup, declaration.replace(mime, &format!("{mime}-aot"))).unwrap();
         std::os::unix::fs::symlink(&applications, vendor.join("loop")).unwrap();
         assert!(!inspect());
