@@ -182,6 +182,7 @@ internal fun PreparedChatHistory.buildTimeline(
   expandedWorkKeys: Set<String> = emptySet(),
   activeRunId: String? = null,
   subagentRunning: Boolean = false,
+  waitingForApproval: Boolean = false,
 ): ChatTimeline {
   val stream = streamingAssistantText?.trim()?.takeIf { it.isNotEmpty() }
   val latestTurnLive = pendingRunCount > 0 || pendingToolCalls.any { !it.isComplete } || stream != null
@@ -218,7 +219,7 @@ internal fun PreparedChatHistory.buildTimeline(
         }
       }
     }
-  val items = projectToolActivity(sourceItems, pendingToolCalls)
+  val items = projectToolActivity(sourceItems, pendingToolCalls, waitingForApproval)
   val latestUserIndex = items.indexOfFirst { it is ChatTimelineItem.Message && it.message.id == latestUserMessageId }.takeIf { it >= 0 }
   val latestContentIndex = 0.takeIf { items.isNotEmpty() }
   // In reverseLayout, index 0 is bottom-most. Keep the latest prompt as a stable

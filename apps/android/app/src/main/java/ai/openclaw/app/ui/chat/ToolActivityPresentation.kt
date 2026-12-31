@@ -123,20 +123,18 @@ internal fun toolActivitySummary(
 internal fun hasToolActivityPresentation(
   item: ChatTimelineItem.ToolActivity,
   waitingForApproval: Boolean = false,
-  summary: String? = null,
 ): Boolean =
-  summary?.isNotEmpty() == true ||
-    item.tools.any { entry ->
-      val tool = entry.activity
-      val kind = summaryToolKind(tool)
-      val rawActive = tool.activity == null && !tool.activityPrepared && kind != CompletedToolKind.Progress && item.liveTools[entry.identity]?.isRunning(tool, waitingForApproval) == true
-      rawActive ||
-        if (kind == CompletedToolKind.Progress) {
-          hasProgressContent(tool)
-        } else {
-          completedToolResultPresentation(tool).expandable
-        }
-    } || (summary ?: toolActivitySummary(item, waitingForApproval)).isNotEmpty()
+  item.tools.any { entry ->
+    val tool = entry.activity
+    val kind = summaryToolKind(tool)
+    val rawActive = tool.activity == null && !tool.activityPrepared && kind != CompletedToolKind.Progress && item.liveTools[entry.identity]?.isRunning(tool, waitingForApproval) == true
+    rawActive ||
+      if (kind == CompletedToolKind.Progress) {
+        hasProgressContent(tool)
+      } else {
+        completedToolResultPresentation(tool).expandable
+      }
+  } || toolActivitySummary(item, waitingForApproval).isNotEmpty()
 
 private fun hasProgressContent(tool: ChatToolActivity): Boolean = hasProgressReceipt(tool) || (tool.arguments == null && completedToolResultPresentation(tool).expandable)
 

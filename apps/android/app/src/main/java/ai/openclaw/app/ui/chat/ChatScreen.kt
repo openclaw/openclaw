@@ -2028,7 +2028,7 @@ private fun ChatMessageList(
     stateSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() }),
   ) { mutableStateOf(emptySet()) }
   val timeline =
-    remember(history, turnRecap, expandedWorkKeys, activeRunCount, activeRunId, subagentRunning, gatewayOffline, healthOk, presentedTools, questions, streamingAssistantText, outboxItems, recoveryOutboxItems) {
+    remember(history, turnRecap, expandedWorkKeys, activeRunCount, activeRunId, subagentRunning, gatewayOffline, healthOk, presentedTools, questions, streamingAssistantText, outboxItems, recoveryOutboxItems, waitingForApproval) {
       history
         .buildTimeline(
           pendingRunCount = activeRunCount,
@@ -2040,6 +2040,7 @@ private fun ChatMessageList(
           expandedWorkKeys = expandedWorkKeys,
           activeRunId = activeRunId,
           subagentRunning = subagentRunning && !gatewayOffline && healthOk,
+          waitingForApproval = waitingForApproval,
         ).withTurnRecap(turnRecap.takeUnless { subagentRunning })
     }
   val readerScroll =
@@ -2922,7 +2923,6 @@ private fun ToolActivityDisclosure(
   waitingForApproval: Boolean,
 ) {
   val summary = toolActivitySummary(item, waitingForApproval)
-  if (!hasToolActivityPresentation(item, waitingForApproval, summary)) return
   val stableKey = "$sessionKey:${item.disclosureKey}"
   var expanded by rememberSaveable(stableKey) { mutableStateOf(false) }
   var showAll by rememberSaveable(stableKey) { mutableStateOf(false) }

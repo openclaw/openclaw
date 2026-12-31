@@ -35,6 +35,7 @@ private fun ChatPendingToolCall.presentationKey(): Pair<String, String?> = (pres
 internal fun PreparedChatHistory.projectToolActivity(
   items: List<ChatTimelineItem>,
   live: List<ChatPendingToolCall>,
+  waitingForApproval: Boolean = false,
 ): List<ChatTimelineItem> {
   val groups = linkedMapOf<String, ChatTimelineItem.ToolActivity>()
   // Timeline order is reversed. Preserve invocation order within each disclosure.
@@ -51,7 +52,7 @@ internal fun PreparedChatHistory.projectToolActivity(
         )
       }
   }
-  if (live.isEmpty()) return placeToolActivity(items, groups)
+  if (live.isEmpty()) return placeToolActivity(items, groups, waitingForApproval)
   val durable = rows.filterIsInstance<ChatTimelineItem.ToolActivity>()
   live.sortedBy { it.startedAtMs }.forEach { call ->
     val scope = call.runId?.let(toolScopesByRun::get) ?: toolScope
@@ -135,13 +136,15 @@ internal fun PreparedChatHistory.projectToolActivity(
     var liveIndex = 0
     group.copy(tools = group.tools.map { if (it.identity in group.liveTools) byStart[liveIndex++] else it })
   }
-  return placeToolActivity(items, groups)
+  return placeToolActivity(items, groups, waitingForApproval)
 }
 
 private fun PreparedChatHistory.placeToolActivity(
   items: List<ChatTimelineItem>,
-  groups: Map<String, ChatTimelineItem.ToolActivity>,
+  groups: MutableMap<String, ChatTimelineItem.ToolActivity>,
+  waitingForApproval: Boolean,
 ): List<ChatTimelineItem> {
+  groups.entries.removeAll { !hasToolActivityPresentation(it.value, waitingForApproval) }
   val emitted = mutableSetOf<String>()
   val visibleScopes = items.filterIsInstance<ChatTimelineItem.ToolActivity>().map { it.disclosureKey }.toSet()
   val hiddenGroupsByScope = groups.values.filter { it.disclosureKey !in visibleScopes }.groupBy { it.toolScope }
@@ -162,7 +165,7 @@ private fun PreparedChatHistory.placeToolActivity(
         }
       }
       if (item is ChatTimelineItem.ToolActivity) {
-        if (emitted.add(item.disclosureKey)) add(groups.getValue(item.disclosureKey))
+        groups[item.disclosureKey]?.let { group -> if (emitted.add(item.disclosureKey)) add(group) }
       } else {
         add(item)
       }

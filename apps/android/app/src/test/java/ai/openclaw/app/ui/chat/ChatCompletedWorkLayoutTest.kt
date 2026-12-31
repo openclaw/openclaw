@@ -1014,6 +1014,7 @@ class ChatCompletedWorkLayoutTest {
     composeRule.onNodeWithText(nativeString("Tool activity")).assertDoesNotExist()
     showToolResults(listOf(provisional, toolResult("clear-result", "progress_card", "Progress card cleared", false, toolCallId = "provisional-progress")))
     composeRule.onNodeWithText(nativeString("Tool activity")).assertDoesNotExist()
+    assertions.checkSucceeds { composeRule.onNodeWithText(nativeString("Ready when you are")).assertIsDisplayed() }
     for ((suffix, arguments, label) in listOf(Triple("clear", "{}", "Progress cleared"), Triple("note", """{"markdown":"Checking files"}""", "Progress note updated"))) {
       val id = "uncertain-progress-$suffix"
       val warning = """[{"itemId":"tool:$id","toolCallId":"$id","name":"progress_card","kind":"tool","phase":"end","title":"Progress Card","summary":"Outcome unknown"}]"""

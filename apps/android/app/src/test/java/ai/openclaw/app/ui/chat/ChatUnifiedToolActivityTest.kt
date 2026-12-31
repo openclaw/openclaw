@@ -82,15 +82,14 @@ class ChatUnifiedToolActivityTest {
       val clear = ChatToolActivity("read", if (name == "progress_card") "tool" else name, null, "Progress card cleared", false, JsonObject(emptyMap()))
       val retained = history.copy(content = listOf(ChatMessageContent(type = "toolResult", toolActivity = clear)))
       val note = call.copy(name = name, args = Json.parseToJsonElement("""{"markdown":"Earlier progress"}""").jsonObject)
-      val projected = timeline(listOf(user, retained), listOf(note)).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
-      assertEquals(
-        clear.arguments,
-        projected.tools
-          .single()
-          .activity.arguments,
-      )
-      assertTrue(toolActivityDetails(projected.tools).isEmpty())
-      assertFalse(hasToolActivityPresentation(projected))
+      val projected = timeline(listOf(user, retained), listOf(note), runs = 0)
+      assertEquals(listOf(user), projected.items.map { (it as? ChatTimelineItem.Message)?.message })
+      assertEquals(0, projected.latestContentIndex)
+      assertEquals(0, projected.readAnchorIndex)
+      val empty = timeline(listOf(retained), listOf(note), runs = 0)
+      assertTrue(empty.items.isEmpty())
+      assertEquals(null, empty.latestContentIndex)
+      assertEquals(null, empty.readAnchorIndex)
     }
 
     val raw = Json.parseToJsonElement("""{"id":"exec","args":{"command":42,"cmd":false,"scriptInputPresent":true}}""").jsonObject
@@ -330,8 +329,8 @@ class ChatUnifiedToolActivityTest {
     val suppressedUnknown = explicitUnknown.copy(activity = checkNotNull(explicitUnknown.activity).copy(suppressChannelProgress = true))
     assertEquals("Commands", toolActivitySummary(timeline(listOf(user, pendingScript), listOf(suppressedUnknown)).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()))
     val hidden = pendingScript.copy(activity = listOf(unpaired.copy(hideFromChannelProgress = true)))
-    assertEquals("", toolActivitySummary(timeline(listOf(user, hidden), listOf(explicitUnknown)).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()))
-    assertEquals("", toolActivitySummary(timeline(listOf(user, hidden), listOf(explicit)).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()))
+    assertTrue(timeline(listOf(user, hidden), listOf(explicitUnknown)).items.none { it is ChatTimelineItem.ToolActivity })
+    assertTrue(timeline(listOf(user, hidden), listOf(explicit)).items.none { it is ChatTimelineItem.ToolActivity })
     val wrongRun = timeline(listOf(user, pendingScript), listOf(explicit.copy(runId = "other-run"))).items.filterIsInstance<ChatTimelineItem.ToolActivity>()
     assertEquals(
       null,
@@ -429,7 +428,7 @@ class ChatUnifiedToolActivityTest {
     for (expanded in listOf(emptySet(), setOf("answer"))) {
       val frame = prepared.buildTimeline(0, retained, null, expandedWorkKeys = expanded)
       assertTrue(frame.items.none { it is ChatTimelineItem.WorkedSummary })
-      assertTrue(frame.items.filterIsInstance<ChatTimelineItem.ToolActivity>().none { hasToolActivityPresentation(it) })
+      assertTrue(frame.items.none { it is ChatTimelineItem.ToolActivity })
     }
     assertEquals(
       null,
@@ -692,10 +691,7 @@ class ChatUnifiedToolActivityTest {
     val answer = ChatMessage("prepared-answer", "assistant", listOf(ChatMessageContent(text = "Done")), 4, runId = "run", phase = "final_answer")
     val prepared = prepareChatHistory(listOf(user, firstRow, commentary, secondRow, answer), "main", "main")
     val frame = prepared.buildTimeline(0, listOf(first.copy(args = JsonObject(emptyMap()), activity = completed, isComplete = true)), null, expandedWorkKeys = setOf("prepared-answer"))
-    val coalesced = frame.items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
-    assertEquals(listOf(JsonObject(emptyMap()), null), coalesced.tools.map { it.activity.arguments })
-    assertEquals(listOf(completed, null), coalesced.tools.map { it.activity.activity })
-    assertFalse(hasToolActivityPresentation(coalesced))
+    assertTrue(frame.items.none { it is ChatTimelineItem.ToolActivity })
     assertEquals(1, frame.items.filterIsInstance<ChatTimelineItem.WorkedSummary>().size)
     assertTrue(frame.items.any { it is ChatTimelineItem.Message && it.message == commentary })
   }
