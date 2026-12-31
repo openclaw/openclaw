@@ -597,7 +597,7 @@ export async function runExecProcess({
         stdinMode: backendExecSpec.stdinMode,
       };
     }
-    return prepareHostExecSpawn({ ...opts, env: shellRuntimeEnv });
+    return prepareHostExecSpawn({ ...opts, env: shellRuntimeEnv, acceptsSecretInput: !durable });
   };
 
   let durable: DurableExecOptions | undefined;
@@ -760,6 +760,9 @@ export async function runExecProcess({
               mode: "child",
               argv: spawnSpec.argv,
               stdinMode: spawnSpec.stdinMode,
+              ...("readSecretInput" in spawnSpec
+                ? { secretInput: await spawnSpec.readSecretInput?.() }
+                : {}),
               ...(opts.sandbox ? {} : { releaseOnRootExit: true as const }),
             },
       );

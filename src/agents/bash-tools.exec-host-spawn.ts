@@ -5,7 +5,8 @@ import { runWithMainThreadTask } from "../infra/main-thread-stall.js";
 import { getGatewayAgentGitHubBinDir } from "../infra/openclaw-cli-shim.js";
 import { findPathKey, removePathPrepend } from "../infra/path-prepend.js";
 import { carryShellScript } from "../infra/shell-script-carrier.js";
-import { buildGitHubExecLaunchArgv } from "./github-exec-launch.js";
+import { readGitHubExecToken } from "./github-exec-credential.js";
+import { GITHUB_EXEC_TOKEN_FD, buildGitHubExecLaunchArgv } from "./github-exec-launch.js";
 import { maybeWrapCommandWithShellSnapshot } from "./shell-snapshot.js";
 import { getShellConfig } from "./shell-utils.js";
 
@@ -18,6 +19,7 @@ export async function prepareHostExecSpawn(params: {
   pathPrepend?: string[];
   githubProfileDir?: string;
   usePty: boolean;
+  acceptsSecretInput?: boolean;
 }) {
   return await runWithMainThreadTask("exec:spawn-prepare", async () => {
     const { shell, args: shellArgs } = await getShellConfig();
@@ -54,17 +56,30 @@ export async function prepareHostExecSpawn(params: {
       shellPathBaseline,
     });
     const shellArgv = [shell, ...shellArgs, carryShellScript(shell, commandWithShellSnapshot, env)];
+    const tokenProfileDir =
+      params.acceptsSecretInput && !params.usePty && process.platform !== "win32"
+        ? params.githubProfileDir
+        : undefined;
     return {
       mode: params.usePty ? ("pty" as const) : ("child" as const),
       argv: params.githubProfileDir
         ? buildGitHubExecLaunchArgv(shellArgv, params.githubProfileDir, {
             githubHost: env.GH_HOST,
             bashEnv: githubBinDir && path.join(githubBinDir, "bash-env"),
+            tokenFromPipe: tokenProfileDir !== undefined,
           })
         : shellArgv,
       env,
       cwd: params.workdir,
       stdinMode: params.usePty ? ("pipe-open" as const) : ("pipe-closed" as const),
+      ...(tokenProfileDir
+        ? {
+            readSecretInput: async () => {
+              const token = await readGitHubExecToken(tokenProfileDir, env.GH_HOST).catch(() => "");
+              return { fd: GITHUB_EXEC_TOKEN_FD, createData: () => Buffer.from(`${token}\n`) };
+            },
+          }
+        : {}),
     };
   });
 }
