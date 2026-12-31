@@ -2641,6 +2641,27 @@ describe("loadSessionDiff", () => {
     expect(filePaths(await baseline("s1", nested))).toEqual(kept);
   });
 
+  it.skipIf(!keepsCaseDistinct(os.tmpdir()))(
+    "prunes bulk scratch when Git distinguishes the non-ASCII parent names",
+    async () => {
+      seedRepo({ "tracked.txt": "base\n" });
+      repoGit("config", "core.ignoreCase", "true");
+      const nested = path.join(repoRoot, "Équipe");
+      for (let index = 0; index <= 100; index++) {
+        writeCreatingFolders(`Équipe/.openclaw/tmp/run/out-${index}.txt`, "scratch output\n");
+      }
+      const note = "Équipe/z-notes.txt";
+      const sibling = "équipe/.openclaw/tmp/kept.txt";
+      write(note, "kept\n");
+      writeCreatingFolders(sibling, "kept\n");
+      mockSession(nested);
+      for (const result of [await readDiff(), await baseline("s1", nested)]) {
+        expect(filePaths(result)?.toSorted()).toEqual([note, sibling]);
+        expect(result?.truncated).toBeUndefined();
+      }
+    },
+  );
+
   it("keeps showing a tracked edit below the scratch root next to bulk scratch", async () => {
     fs.mkdirSync(path.join(repoRoot, ".openclaw", "tmp"), { recursive: true });
     seedRepo({ ".openclaw/tmp/fixture.txt": "base\n" });

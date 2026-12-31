@@ -474,8 +474,6 @@ function createDiffReadCache(
   );
 }
 
-// The worker resolves a relative GIT_DIR or GIT_WORK_TREE against the session's folder, and
-// only then does the folder change the comparison.
 function bindsRelativeGitDirectory(cwd: string | undefined): boolean {
   return (
     cwd !== undefined &&

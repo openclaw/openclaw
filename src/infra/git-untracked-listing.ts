@@ -4,8 +4,6 @@ import { runGit } from "../agents/worktrees/git.js";
 
 const SESSION_SCRATCH_ROOT_PATH = ".openclaw/tmp";
 
-// Entries read from one folder while looking for another spelling of a name; past this
-// the answer is unknown and the root is left to Git.
 const SPELLING_SCAN_LIMIT = 10_000;
 
 type EntryScan = "found" | "none" | "unknown";
@@ -43,10 +41,6 @@ function isFolder(path: string): boolean {
   }
 }
 
-// Git matches an exclude pattern exactly unless core.ignoreCase is set. Then it folds case,
-// so a pattern would also prune a path that differs from the runtime root only in spelling.
-// Git exits with 1 when the setting is absent; any other failed read counts as folding.
-// The setting is read as the listing reads it: GIT_CONFIG is honoured by git config alone.
 async function foldsCase(root: string): Promise<boolean> {
   const { code, stdout } = await runGit(
     root,
@@ -56,8 +50,10 @@ async function foldsCase(root: string): Promise<boolean> {
   return code === 0 ? stdout.trim() === "true" : code !== 1;
 }
 
-// Git folds case for the whole pattern, so another folder is pruned only when every level
-// of its path spells the root's path alike and it is not the root itself.
+function foldGitAsciiCase(value: string): string {
+  return value.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+}
+
 function hasCaseVariant(root: string, owned: string): boolean {
   const target = realPath(nodePath.join(root, owned));
   const below = (directory: string, [segment = "", ...rest]: string[]): boolean =>
@@ -65,18 +61,15 @@ function hasCaseVariant(root: string, owned: string): boolean {
       directory,
       SPELLING_SCAN_LIMIT,
       (entry) =>
-        entry.name.toLowerCase() === segment.toLowerCase() &&
+        foldGitAsciiCase(entry.name) === segment &&
         isFolder(nodePath.join(directory, entry.name)) &&
         (rest.length > 0
           ? below(nodePath.join(directory, entry.name), rest)
           : realPath(nodePath.join(directory, entry.name)) !== target),
     ) !== "none";
-  return below(root, owned.split("/"));
+  return below(root, foldGitAsciiCase(owned).split("/"));
 }
 
-// Whether Git could list anything under a runtime root: a folder of this checkout with at
-// least one entry. A parent that is a symbolic link is left alone, because Git lists the
-// link itself and nothing below it.
 function holdsEntries(root: string, owned: string): boolean {
   let path = root;
   for (const segment of owned.split("/")) {
@@ -96,8 +89,6 @@ function realPath(path: string): string | undefined {
   }
 }
 
-// Git anchors the patterns at the checkout root, so the scratch of a session opened
-// below it is named from there.
 function runtimeRoots(root: string, cwd: string): string[] {
   const owned: string[] = [SESSION_SCRATCH_ROOT_PATH];
   const checkout = realPath(root);
@@ -115,13 +106,10 @@ function runtimeRoots(root: string, cwd: string): string[] {
   return owned;
 }
 
-// Git reads an exclude pattern as a glob, so the glob characters of a session folder's name
-// are escaped; the checkout's own runtime roots have none.
 function escapeGlob(path: string): string {
   return path.replace(/[*?[\]\\]/g, "\\$&");
 }
 
-// `cwd` is the session's folder; `root` is the top of its checkout.
 export async function untrackedListing(
   root: string,
   cwd: string,
