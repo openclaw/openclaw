@@ -698,7 +698,7 @@ export function createCronPromptExecutor(
       : undefined;
     const terminal = resolveDeferredLifecycleTerminal(
       fallbackResult.result,
-      params.lifecycle.getDeferredError(),
+      params.lifecycle,
       selectedError,
     );
     const executionError = terminal.error ?? (executionFailed ? "Agent run failed" : undefined);

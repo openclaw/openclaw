@@ -2118,12 +2118,12 @@ export async function runAcpHarnessAttempt(params: {
       const body = notice?.[1] ?? "";
       const backend = AGY_BACKEND_ERROR.exec(body);
       const quota = AGY_INDIVIDUAL_QUOTA.exec(body);
+      const verification =
+        body === AGY_VERIFICATION_REQUIRED && toolUpdates.size === requestToolStart;
       if (
         !notice ||
         (!backend &&
-          ((!quota && body !== AGY_VERIFICATION_REQUIRED) ||
-            text.slice(requestTextStart, notice.index).trim() ||
-            toolUpdates.size > requestToolStart))
+          ((!quota && !verification) || text.slice(requestTextStart, notice.index).trim()))
       ) {
         return undefined;
       }
@@ -2141,9 +2141,11 @@ export async function runAcpHarnessAttempt(params: {
           Number(seconds ?? 0);
         return {
           retry: false,
+          recordFailure: toolUpdates.size > 0,
+          retryAfterMs: retryAfterSeconds * 1000,
           error: Object.assign(
             new Error(
-              `429 Antigravity individual quota reached.${countdown ? ` Resets in ${countdown}.` : ""}`,
+              `429 Antigravity individual subscription quota reached.${countdown ? ` Resets in ${countdown}.` : ""}`,
             ),
             {
               status: 429,
@@ -2242,17 +2244,17 @@ export async function runAcpHarnessAttempt(params: {
     }
     decideSteerGate("closed");
     cancelled = outcome.terminalStatus === "cancelled" && !promptStop.signal.aborted;
-    if (backendError) {
+    if (backendError && (!backendError.recordFailure || approvalFailure || cancelled)) {
       backendFailed = true;
       throw approvalFailure ?? backendError.error;
     }
-    // Antigravity sends exhausted generation as assistant text before a normal end_turn.
     const generationFailure =
-      !cancelled && generationAttempts
+      backendError?.error ??
+      (!cancelled && generationAttempts
         ? new Error(
             `${params.label} could not finish generating a response after ${generationAttempts} attempts.`,
           )
-        : undefined;
+        : undefined);
     if (generationFailure) {
       text = "";
       reasoning = "";
@@ -2414,6 +2416,7 @@ export async function runAcpHarnessAttempt(params: {
             ? "length"
             : "stop",
       ...(generationFailure ? { errorMessage: generationFailure.message } : {}),
+      ...(backendError?.retryAfterMs ? { retryAfterMs: backendError.retryAfterMs } : {}),
       timestamp: Date.now(),
       usage: {
         input: inputTokens,
@@ -2541,6 +2544,7 @@ export async function runAcpHarnessAttempt(params: {
     assistantTexts: text ? [text] : [],
     lastAssistant: assistant,
     currentAttemptAssistant: assistant,
+    ...(assistant?.stopReason === "error" ? { currentAttemptCompletedAssistant: assistant } : {}),
     ...(attemptUsage ? { attemptUsage } : {}),
     ...(assistantIdempotencyKey
       ? {

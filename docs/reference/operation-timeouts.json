@@ -290,7 +290,7 @@
     {"surface":"operation","key":"plugin.acpx.adapter-orphan-grace","unit":"ms","fallback":1500,"locations":["extensions/acpx/src/codex-auth-bridge.ts:466"]},
     {"surface":"operation","key":"plugin.acpx.agy-version","unit":"ms","fallback":10000,"locations":["extensions/acpx/src/agy-contained.ts:146"]},
     {"surface":"operation","key":"plugin.acpx.approval-transport","unit":"ms","fallback":"runtime-dependent","locations":["extensions/acpx/src/permission-approval.ts:78"]},
-    {"surface":"operation","key":"plugin.acpx.final-usage","unit":"ms","fallback":1000,"locations":["extensions/acpx/src/harness-attempt.ts:2308"]},
+    {"surface":"operation","key":"plugin.acpx.final-usage","unit":"ms","fallback":1000,"locations":["extensions/acpx/src/harness-attempt.ts:2310"]},
     {"surface":"operation","key":"plugin.acpx.native-cancel-grace","unit":"ms","fallback":10000,"locations":["extensions/acpx/src/runtime.ts:1426"]},
     {"surface":"operation","key":"plugin.acpx.native-session-command","unit":"ms","fallback":120000,"locations":["extensions/acpx/src/native-session-command.ts:49"]},
     {"surface":"operation","key":"plugin.acpx.pi-catalog-node","unit":"ms","fallback":20000,"locations":["extensions/acpx/src/pi-session-catalog-runtime.ts:148"]},
