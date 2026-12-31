@@ -79,7 +79,7 @@ sidebarTitle: "Setup"
       chat model or sign in, then retry.
     - If the model you name is missing, setup downloads it.
     - If a download fails without `--reset`, setup skips installed fallback models below the
-      4,000-token chat minimum, including saved native per-model `num_ctx` limits.
+      4,000-token chat minimum.
       Unknown context windows use the usual default. If none qualify, pull a larger
       chat model before retrying. Reset keeps its existing download and fallback behavior.
     - If Ollama cannot be reached, setup stops without saving.
