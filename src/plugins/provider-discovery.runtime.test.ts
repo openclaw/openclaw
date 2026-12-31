@@ -39,7 +39,8 @@ vi.mock("./providers.runtime.js", () => ({
   resolvePluginProvidersCore: mocks.resolvePluginProvidersCore,
 }));
 
-vi.mock("./plugin-setup-module.js", () => ({
+vi.mock("./plugin-setup-module.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./plugin-setup-module.js")>()),
   getPluginSetupModuleLoader: mocks.getPluginSetupModuleLoader,
 }));
 

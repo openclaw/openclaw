@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type {
   SessionsPatchManyParams,
   SessionsPatchManyResult,
@@ -18,6 +18,7 @@ import {
   gatewayHelloForMethods,
   SESSION_MUTATION_TEST_METHODS,
 } from "../../test-helpers/gateway-methods.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import {
   answerConfirmDialog,
   createModalDialogTestFixture,
@@ -106,10 +107,7 @@ function attachDeferredOwner(fixture: Awaited<ReturnType<typeof setup>>) {
   return owner;
 }
 
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ clearBody: true });
 
 describe("Sessions archive outcome lifetime", () => {
   it("holds a page archive behind Undo and restores its row without a write", async () => {
@@ -190,6 +188,12 @@ describe("Sessions archive outcome lifetime", () => {
       expect(serverRow).toEqual(
         action === "delete" ? null : expect.objectContaining({ archived: action === "archive" }),
       );
+      if (action === "unarchive") {
+        await waitForSolid(() =>
+          expect(fixture.undo()?.textContent).toContain("Review paused jobs"),
+        );
+        expect(request.mock.calls.some(([method]) => method === "cron.update")).toBe(false);
+      }
     },
   );
 

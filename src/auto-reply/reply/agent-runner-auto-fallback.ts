@@ -44,6 +44,9 @@ export function resolveRunAfterAutoFallbackPrimaryProbeRecheck(params: {
     defaultProvider: params.run.provider,
     overrideProvider: params.entry.providerOverride,
     overrideModel: params.entry.modelOverride,
+    // Only an explicit resolution marker makes the stored ID literal here.
+    // Unmarked probe targets still need alias normalization before dispatch.
+    routeResolution: params.entry.modelOverrideRouteResolution,
   });
   const authProfileId = normalizeOptionalString(params.entry.authProfileOverride);
   const fallbackRun: FollowupRun["run"] = {

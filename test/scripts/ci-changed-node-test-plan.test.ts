@@ -730,7 +730,9 @@ describe("CI changed Node test plan", () => {
       );
       const envScratch = argvTempDirs.make("shell-owner-env-");
       const files = selectedFiles(selected);
-      expect(files).not.toContain("test/scripts/ci-workflow-planning.test.ts");
+      expect(files.filter((file) => file.startsWith("test/scripts/ci-workflow-planning."))).toEqual(
+        [],
+      );
       for (const target of targets) {
         expect(watched).toContain(target);
         expect(isRuntimeTestFileIncluded(target, { ...options, changedPaths })).toBe(true);
@@ -1304,7 +1306,6 @@ describe("CI changed Node test plan", () => {
           ) ?? [];
         for (const group of embeddedGroups) {
           const { job: ownerJob, group: owner } = canonicalOwner(full, group.shard_name);
-          expect(group.env).toEqual(owner.env);
           expect(group.env?.OPENCLAW_VITEST_NO_OUTPUT_TIMEOUT_MS).toBe("660000");
           for (const target of group.includePatterns ?? []) {
             expect(group.configs).toEqual([buildVitestRunPlans([target])[0]?.config]);
@@ -1398,11 +1399,11 @@ describe("CI changed Node test plan", () => {
           for (const group of job.groups) {
             const { job: ownerJob, group: owner } = canonicalOwner(full, group.shard_name);
             expectSameFields(group, owner, [
-              "env",
               "fallbackMaxWorkers",
               "minTotalMemoryBytes",
               "pretestBuildMode",
             ]);
+            // Selection can move a job's worker cap onto its groups. Compare the child environments.
             expectProjectedNodeTestResources(job, group, ownerJob, owner, envScratch);
             expect(job.runner).toBe(ownerJob.runner);
             expect(job.timeoutMinutes ?? 60).toBeLessThanOrEqual(ownerJob.timeoutMinutes ?? 60);
@@ -1672,7 +1673,6 @@ describe("CI changed Node test plan", () => {
           `canonical group for ${group.shard_name}`,
         );
         expect(group.configs).toEqual(owner.configs);
-        expect(group.env).toEqual(owner.env);
         expect(group.fallbackMaxWorkers).toBe(owner.fallbackMaxWorkers);
         expect(group.minTotalMemoryBytes).toBe(owner.minTotalMemoryBytes);
         const childEnv = expectProjectedNodeTestResources(job, group, ownerJob, owner, envScratch);

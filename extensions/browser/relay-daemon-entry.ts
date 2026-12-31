@@ -26,6 +26,13 @@ function resolvePortArgument(argv: string[]): number {
 }
 
 async function main(): Promise<void> {
+  if (import.meta.url.includes("/releases/")) {
+    try {
+      const { holdPackageReleaseLeaseForModule } =
+        await import("openclaw/plugin-sdk/process-runtime");
+      holdPackageReleaseLeaseForModule(import.meta.url);
+    } catch {}
+  }
   const run = await runExtensionRelayDaemon({
     port: resolvePortArgument(process.argv.slice(2)),
     allowLegacyAuth: await resolveAllowLegacyAuth(),

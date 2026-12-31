@@ -6,13 +6,16 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
 import * as processIdentity from "../shared/pid-alive.js";
+import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import {
   acquireUpdateLock,
   allocateStaging,
+  collectReleases,
   createTrialPending,
   publishStaging,
   readUpdateLock,
   retireDeadUpdateLock,
+  switchLink,
   writeTrial,
   type UpdateLock,
 } from "./store.js";
@@ -138,7 +141,7 @@ it("preserves a replacement during late release and stale readiness cleanup", as
   );
   try {
     await first.release();
-    await retireDeadUpdateLock(stale, dir);
+    await retireDeadUpdateLock({ ...stale, dead: true }, dir);
     expect(await readUpdateLock(dir)).toMatchObject({ runId: "replacement", dead: false });
   } finally {
     await first.release();
@@ -166,7 +169,7 @@ it.each(["runId", "pid", "startedAt", "deadlineMs", "starttime"] as const)(
     await fs.writeFile(file, bytes);
     expect(await readUpdateLock(dir)).toMatchObject({ dead: true });
 
-    await retireDeadUpdateLock(stale, dir);
+    await retireDeadUpdateLock({ ...stale, dead: true }, dir);
 
     expect(await fs.readFile(file, "utf8")).toBe(bytes);
   },
@@ -208,8 +211,74 @@ it.each([
   }
 });
 
+it("does not select an installation Windows cannot open through the new link", async () => {
+  const dir = await prefix();
+  const root = await prefix();
+  await fs.writeFile(path.join(root, "package.json"), "{}");
+  vi.stubGlobal("process", { ...process, platform: "win32" });
+  try {
+    vi.spyOn(fs, "stat").mockRejectedValueOnce(
+      Object.assign(new Error("blocked"), { code: "UNKNOWN" }),
+    );
+    await expect(switchLink(root, dir)).rejects.toThrow("Windows could not open");
+    expect(await fs.readdir(dir)).toEqual([]);
+    expect(await fs.readFile(path.join(root, "package.json"), "utf8")).toBe("{}");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("shortens grace only for preparation with a v2 trial and protects both trial roots", async () => {
+  const dir = await fs.realpath(await prefix());
+  const env = { OPENCLAW_STATE_DIR: path.join(dir, "state") };
+  const root = (id: string) => path.join(dir, "releases", id, "openclaw");
+  for (const id of ["selected", "target", "previous", "running", "surplus"]) {
+    await fs.mkdir(root(id), { recursive: true });
+    await fs.writeFile(
+      path.join(root(id), "package.json"),
+      '{"name":"openclaw","openclaw":{"releaseLeaseProtocol":1}}',
+    );
+  }
+  await switchLink(root("selected"), dir);
+  const prepare = () =>
+    collectReleases(dir, { env, keep: [root("running")], reclaimSurplus: true });
+  expect(await prepare()).toEqual({ removed: [], warnings: [] });
+  await createTrialPending(
+    {
+      runId: "trial",
+      target: path.relative(dir, root("target")),
+      previous: path.relative(dir, root("previous")),
+      version: "2.0.0",
+    },
+    dir,
+  );
+  expect(await collectReleases(dir)).toEqual({ removed: [], warnings: [] });
+  expect(await prepare()).toEqual({ removed: [path.dirname(root("surplus"))], warnings: [] });
+  expect((await fs.readdir(path.join(dir, "releases"))).toSorted()).toEqual([
+    ".trial",
+    "previous",
+    "running",
+    "selected",
+    "target",
+  ]);
+  const external = path.join(dir, "external-checkout");
+  await fs.mkdir(external);
+  await fs.writeFile(path.join(external, "package.json"), '{"name":"openclaw"}');
+  await switchLink(external, dir);
+  expect(await collectReleases(dir, { env })).toEqual({ removed: [], warnings: [] });
+  expect(await prepare()).toEqual({ removed: [path.dirname(root("selected"))], warnings: [] });
+  expect(await fs.realpath(path.join(dir, "openclaw"))).toBe(external);
+  expect((await fs.readdir(path.join(dir, "releases"))).toSorted()).toEqual([
+    ".trial",
+    "previous",
+    "running",
+    "target",
+  ]);
+});
+
 it("publishes the prepared tree by rename and replaces only an unstarted trial", async () => {
   const dir = await prefix();
+  await fs.mkdir(path.join(dir, "releases"), { recursive: true });
   const stage = await allocateStaging({ id: "candidate" }, dir);
   await fs.mkdir(stage.releaseRoot, { recursive: true });
   expect(path.basename(stage.path)).toMatch(/^\.staging-[0-9a-f-]{36}$/);
@@ -244,6 +313,7 @@ it("publishes the prepared tree by rename and replaces only an unstarted trial",
 
 it("keeps bundled plugin dependency links resolvable inside the published release", async () => {
   const dir = await prefix();
+  await fs.mkdir(path.join(dir, "releases"), { recursive: true });
   const stage = await allocateStaging({ id: "candidate" }, dir);
   const storePkg = path.join(
     stage.releaseRoot,
@@ -316,6 +386,7 @@ it("keeps bundled plugin dependency links resolvable inside the published releas
 
 it("rewrites a link chain when the outer link is visited before its inner hop", async () => {
   const dir = await prefix();
+  await fs.mkdir(path.join(dir, "releases"), { recursive: true });
   const stage = await allocateStaging({ id: "candidate" }, dir);
   const root = stage.releaseRoot;
   const pkg = path.join(root, "vendor", "package");
@@ -345,6 +416,7 @@ it.each(["relative", "external", "dangling"] as const)(
   "leaves %s dist links verbatim across the publish rename",
   async (kind) => {
     const dir = await prefix();
+    await fs.mkdir(path.join(dir, "releases"), { recursive: true });
     const stage = await allocateStaging({ id: "candidate" }, dir);
     const linkParent = path.join(stage.releaseRoot, "dist", "extensions", "plugin", "node_modules");
     await fs.mkdir(linkParent, { recursive: true });
@@ -371,5 +443,37 @@ it.each(["relative", "external", "dangling"] as const)(
     if (kind !== "dangling") {
       expect((await fs.stat(published)).isDirectory()).toBe(true);
     }
+  },
+);
+
+it.each(["win32", "linux"] as const)(
+  "handles a brief lock on the finished release folder on %s",
+  async (platform) => {
+    const dir = await prefix();
+    await fs.mkdir(path.join(dir, "releases"), { recursive: true });
+    const stage = await allocateStaging({ id: "candidate" }, dir);
+    const target = path.join(stage.releaseRoot, "node_modules", "dep");
+    await fs.mkdir(target, { recursive: true });
+    await fs.symlink(target, path.join(stage.releaseRoot, "dep"), "junction");
+    const rename = fs.rename.bind(fs);
+    const locked = Object.assign(new Error("EPERM: folder is in use"), { code: "EPERM" });
+    const attempt = vi.spyOn(fs, "rename").mockRejectedValueOnce(locked).mockImplementation(rename);
+
+    const publish = withMockedPlatform(platform, () =>
+      publishStaging(stage, { deadlineAtMs: Date.now() + 10_000 }),
+    );
+
+    if (platform === "linux") {
+      await expect(publish).rejects.toBe(locked);
+      expect(attempt).toHaveBeenCalledOnce();
+      expect(await fs.readdir(path.join(dir, "releases"))).toEqual([path.basename(stage.path)]);
+      return;
+    }
+    const releaseRoot = await publish;
+    expect(attempt).toHaveBeenCalledTimes(2);
+    expect(await fs.readdir(path.join(dir, "releases"))).toEqual(["candidate"]);
+    expect(await fs.readlink(path.join(releaseRoot, "dep"))).toBe(
+      path.join(releaseRoot, "node_modules", "dep"),
+    );
   },
 );

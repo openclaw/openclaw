@@ -95,9 +95,15 @@ it("writes catalog model rows to config without their catalog family", () => {
   expect(validateConfigObjectRaw({ models }).ok).toBe(false);
 });
 
-it("keeps discovered parameter counts in the live catalog when seeding replace mode", () => {
+it("keeps live catalog facts out of replace mode config", () => {
   const authored = buildCatalogModel("small");
-  const row = Object.freeze({ ...authored, parameterCount: 8_000_000_000 });
+  const row = Object.freeze({
+    ...authored,
+    parameterCount: 8_000_000_000,
+    family: "local",
+    inference: { chat: true },
+    catalogReasoningEfforts: true,
+  });
   const config = applyProviderConnectionConfig(
     { models: { mode: "replace" } },
     {
@@ -109,5 +115,28 @@ it("keeps discovered parameter counts in the live catalog when seeding replace m
   );
   expect(config.models?.providers?.["local-host"]?.models).toStrictEqual([authored]);
   expect(validateConfigObjectRaw({ models: config.models }).ok).toBe(true);
+  expect(
+    validateConfigObjectRaw({
+      models: {
+        providers: { "local-host": { baseUrl: "http://localhost:8080/v1", models: [row] } },
+      },
+    }).ok,
+  ).toBe(false);
   expect(row.parameterCount).toBe(8_000_000_000);
 });
+
+it.each([{ chat: false }, { chat: true, chatEvidence: "unlikely" }] as const)(
+  "rejects a mixed catalog before erasing chat evidence %j",
+  (inference) => {
+    const config = { models: { mode: "replace" as const } };
+    expect(() =>
+      applyProviderConnectionConfig(config, {
+        providerId: "local-host",
+        api: "openai-completions",
+        baseUrl: "http://localhost:8080/v1",
+        catalogModels: [buildCatalogModel("chat"), buildCatalogModel("other", { inference })],
+      }),
+    ).toThrow("Cannot seed local-host/other");
+    expect(config.models).toStrictEqual({ mode: "replace" });
+  },
+);

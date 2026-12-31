@@ -8,7 +8,7 @@ and closeout on `main` are separate state transitions; never imply that
 publishing stable also advanced `main`.
 
 Closeout requires the original successful stable/full FRV with soak and blocking
-performance, including any recorded [release-tooling policy](../../../../docs/reference/full-release-validation/evidence.md#release-tooling-waivers)
+performance, including any recorded [release-tooling policy](../../../../contributing/reference/full-release-validation/evidence.md#release-tooling-waivers)
 decisions. Closeout reuses the successful publisher's waiver verdict for that
 manifest; it does not re-evaluate the grants under later tooling. An original
 published receipt-recovery aggregate is also eligible: closeout
@@ -59,7 +59,9 @@ ClawHub work and its owner/run/attempt as a separate follow-up.
    Refresh hosted full-release costs from the exact completed normal-CI child in
    the verified validation evidence:
    `node --import ./scripts/tsx.mjs scripts/ci-shard-timings-refresh.mts --run <ci-child-run-id>`.
-   Review and commit the generated `config/ci-test-timings.json` in this closeout.
+   Check coverage first with `--dry-run`. If no eligible shard jobs remain,
+   record the exclusions and defer the refresh with the existing file unchanged.
+   Otherwise rerun without `--dry-run`, review and commit `config/ci-test-timings.json`.
    Successful hosted jobs from failed children remain usable timing samples.
    Keep measured values generator-owned; never adjust them by hand. Native job
    walls include setup; full-release planning targets 12 minutes per measured

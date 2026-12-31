@@ -272,6 +272,46 @@ describe("buildElevenLabsRealtimeTranscriptionProvider", () => {
     expect(onTranscript.mock.calls).toEqual([["yes"], ["no"]]);
   });
 
+  it.each([
+    {
+      name: "saved ID",
+      rawConfig: { modelId: "scribe_v3_live", model: "scribe_v2_realtime" },
+      requestedModel: undefined,
+      expected: "scribe_v3_live",
+    },
+    {
+      name: "requested ID",
+      rawConfig: { modelId: "scribe_v2_realtime", model: "scribe_v3_live" },
+      requestedModel: "scribe_v3_live",
+      expected: "scribe_v3_live",
+    },
+    {
+      name: "nested settings",
+      rawConfig: {
+        providers: { elevenlabs: { modelId: "scribe_v3_live" } },
+        model: "scribe_v2_realtime",
+      },
+      requestedModel: "scribe_v2_realtime",
+      expected: "scribe_v2_realtime",
+    },
+  ])(
+    "uses the $name selection on both connections",
+    async ({ rawConfig, requestedModel, expected }) => {
+      const registered = await registeredProvider();
+      const providerConfig = registered.resolveConfig?.({ cfg: {}, rawConfig, requestedModel });
+      const { session, requests } = await createSession(
+        [[], []],
+        { providerConfig },
+        undefined,
+        registered,
+      );
+      await session.connect();
+      await session.connect();
+      expect(requests.map((url) => url.searchParams.get("model_id"))).toEqual([expected, expected]);
+      expect(providerConfig?.model).toBe(expected);
+    },
+  );
+
   it("normalizes nested config and connects with the configured URL params", async () => {
     const elevenlabs = {
       apiKey: "eleven-key",
@@ -291,7 +331,7 @@ describe("buildElevenLabsRealtimeTranscriptionProvider", () => {
     });
     expect(providerConfig).toMatchObject({
       apiKey: "eleven-key",
-      modelId: undefined,
+      model: undefined,
       audioFormat: "ulaw_8000",
       sampleRate: 8000,
       commitStrategy: "vad",

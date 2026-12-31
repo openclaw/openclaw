@@ -281,6 +281,9 @@ async function dispatchDiscordMessageAction(
       messageId,
       emoji,
       remove,
+      ...(params.trackToolCalls === true || params.track_tool_calls === true
+        ? { trackToolCalls: true }
+        : {}),
     });
   }
 

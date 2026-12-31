@@ -200,6 +200,20 @@ it("honors the effective proxy prefix and an explicit x-api-key header", async (
   expect(new Headers(options.init?.headers).get("x-api-key")).toBe("synthetic-proxy-key");
 });
 
+it("uses the exact provider before a normalized match", async () => {
+  const exact = { baseUrl: "https://proxy.example.com/v1", models: [] };
+  const config = {
+    models: {
+      providers: {
+        Parallel: { ...exact, params: { temperature: 0 } },
+        parallel: exact,
+      },
+    },
+  };
+  await evaluate(batch, context({ config }));
+  expect(fetchMock.mock.calls[0]?.[0].url).toBe("https://proxy.example.com/v1/decisions");
+});
+
 it("does not ignore unsupported controls", async () => {
   for (const reasoning of ["on", "off"] as const) {
     expect(await evaluate(batch, context({ reasoning }))).toEqual({
@@ -207,24 +221,26 @@ it("does not ignore unsupported controls", async () => {
       reason: "unsupported-input",
     });
   }
-  expect(
-    await evaluate(
-      batch,
-      context({
-        config: {
-          models: {
-            providers: {
-              parallel: {
-                baseUrl: "https://api.parallel.ai/v1",
-                models: [],
-                params: { temperature: 0 },
+  for (const provider of ["parallel", "Parallel", " parallel "]) {
+    expect(
+      await evaluate(
+        batch,
+        context({
+          config: {
+            models: {
+              providers: {
+                [provider]: {
+                  baseUrl: "https://api.parallel.ai/v1",
+                  models: [],
+                  params: { temperature: 0 },
+                },
               },
             },
           },
-        },
-      }),
-    ),
-  ).toEqual({ status: "unavailable", reason: "unsupported-input" });
+        }),
+      ),
+    ).toEqual({ status: "unavailable", reason: "unsupported-input" });
+  }
   expect(fetchMock).not.toHaveBeenCalled();
 });
 

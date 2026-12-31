@@ -4,8 +4,13 @@ import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { decideSessionExecutionGrant, readRunExecutionGrant } from "../admitted-run-context.js";
+import {
+  decideSessionExecutionGrant,
+  readPolicyPermissionCeiling,
+  readRunExecutionGrant,
+} from "../admitted-run-context.js";
 import { prepareAgentCommandExecutionIdentity } from "../agent-command-execution-identity.js";
+import { prepareRunSessionPermissionPolicy } from "../session-permission-policy.js";
 import { resolveSandboxRuntimeStatusAsync } from "./runtime-status.js";
 
 const sessionKey = "agent:main:main";
@@ -106,3 +111,36 @@ describe.each(Object.entries(admissionEntries))("%s admission", (_entry, prepare
     },
   );
 });
+
+it.each([
+  { sender: "read-only", target: undefined, ceiling: "read-only" },
+  { sender: "read-only", target: "full", ceiling: "read-only" },
+  { sender: "workspace", target: "full", ceiling: "workspace" },
+  { sender: "guarded", target: "full", ceiling: "guarded" },
+  { sender: "guarded", target: "workspace", ceiling: "guarded" },
+  { sender: "workspace", target: "workspace", ceiling: undefined },
+  { sender: "guarded", target: "guarded", ceiling: undefined },
+  { sender: "workspace", target: "read-only", ceiling: undefined },
+  { sender: "read-only", target: "read-only", ceiling: undefined },
+  { sender: "full", target: "read-only", ceiling: undefined },
+  { sender: undefined, target: "full", ceiling: undefined },
+] as const)(
+  "runs a $sender sender's request in a $target target under ceiling $ceiling",
+  async ({ sender, target, ceiling }) => {
+    const grant = decideSessionExecutionGrant({
+      permissionMode: target,
+      senderPermissionMode: sender,
+    });
+    expect(grant.permissionMode).toBe(target);
+    expect(grant.permissionCeiling).toBe(ceiling);
+    // Calls run under the sender's own mode; the prompt keeps the target's.
+    const policy = await prepareRunSessionPermissionPolicy({
+      root: "/workspace",
+      mode: target,
+      permissionCeiling: readPolicyPermissionCeiling({ executionGrant: grant }),
+      agentId: "main",
+      sandboxAvailable: false,
+    });
+    expect(policy?.mode).toBe(ceiling ? "guarded" : target);
+  },
+);

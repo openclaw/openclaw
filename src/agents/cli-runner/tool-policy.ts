@@ -1,3 +1,4 @@
+import { type ToolGrant, isExactToolGrant } from "../../shared/tool-grant.js";
 import type { ResolvedCliBackend } from "../cli-backends.js";
 import { normalizeToolPolicyName, readToolAllowlistIntersection } from "../tool-policy.js";
 import type { RunCliAgentParams } from "./types.js";
@@ -8,8 +9,8 @@ export function normalizeCliToolName(toolName: string): string {
   );
 }
 
-export function resolveCliRuntimeToolsAllow(toolsAllow?: string[]): string[] | undefined {
-  if (toolsAllow === undefined) {
+export function resolveCliRuntimeToolsAllow(toolsAllow?: ToolGrant): ToolGrant | undefined {
+  if (toolsAllow === undefined || isExactToolGrant(toolsAllow)) {
     return toolsAllow;
   }
   const restrictions = readToolAllowlistIntersection(toolsAllow) ?? [toolsAllow];

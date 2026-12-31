@@ -41,7 +41,7 @@ import {
   materializeConfiguredProviderCatalogModels,
   normalizeProviderCatalogModelsForConfig,
 } from "./models-config.providers.catalog.js";
-import { servingContextDiscoveryModels } from "./models-config.providers.discovery-scope.js";
+import { customDiscoveryModels } from "./models-config.providers.discovery-scope.js";
 import {
   type DiscoveredCatalogs,
   resolveImplicitProviders,
@@ -256,6 +256,7 @@ async function resolveProvidersForModelsJson(params: {
   if (cfg.models?.mode === "replace") {
     return { providers: declarations, declarations, sourceModelFields };
   }
+  const unavailable = new Map<string, boolean>();
   const implicitProviders = await resolveImplicitProviders({
     agentDir,
     ...(params.authStore ? { authStore: params.authStore } : {}),
@@ -272,7 +273,16 @@ async function resolveProvidersForModelsJson(params: {
     providerDiscoveryProviderIds: context.providerDiscoveryProviderIds,
     providerDiscoveryTimeoutMs: context.providerDiscoveryTimeoutMs,
     providerDiscoveryEntriesOnly: context.providerDiscoveryEntriesOnly === true,
-    onProviderCatalogOutcome: context.onProviderCatalogOutcome,
+    onProviderCatalogOutcome: (outcome) => {
+      const id = normalizeProviderId(outcome.provider);
+      unavailable.set(
+        id,
+        unavailable.get(id) !== false &&
+          outcome.status === "unavailable" &&
+          outcome.profileId === undefined,
+      );
+      context.onProviderCatalogOutcome?.(outcome);
+    },
     discoveredCatalogs: params.discoveredCatalogs,
   });
   const providers = mergeProviders({
@@ -281,7 +291,7 @@ async function resolveProvidersForModelsJson(params: {
     sourceModelFields,
     owners: context.pluginMetadataSnapshot?.owners,
   });
-  return { providers, declarations, sourceModelFields };
+  return { providers, declarations, sourceModelFields, unavailable };
 }
 
 function stripBlankProviderBaseUrls(
@@ -316,11 +326,12 @@ function withCustomContextWindows(id: string, provider: ProviderConfig): Provide
   if (!windows.size) {
     return provider;
   }
-  const targets = new Set(servingContextDiscoveryModels(provider));
+  const targets = new Set(customDiscoveryModels(provider));
   return {
     ...provider,
     models: provider.models.map((model) => {
-      const contextWindow = targets.has(model) && windows.get(model.id);
+      const contextWindow =
+        model.contextWindow === undefined && targets.has(model) && windows.get(model.id);
       return contextWindow ? { ...model, contextWindow } : model;
     }),
   };
@@ -428,11 +439,12 @@ export async function planOpenClawModelsJson(params: {
   const { context } = params;
   const { cfg, agentDir, env } = context;
   const discoveredCatalogs: DiscoveredCatalogs = new Map();
-  const { providers, declarations, sourceModelFields } = await resolveProvidersForModelsJson({
-    context,
-    ...(params.authStore ? { authStore: params.authStore } : {}),
-    discoveredCatalogs,
-  });
+  const { providers, declarations, sourceModelFields, unavailable } =
+    await resolveProvidersForModelsJson({
+      context,
+      ...(params.authStore ? { authStore: params.authStore } : {}),
+      discoveredCatalogs,
+    });
 
   if (Object.keys(providers).length === 0) {
     if (cfg.models?.mode === "replace") {
@@ -511,9 +523,12 @@ export async function planOpenClawModelsJson(params: {
       if (config.models?.length) {
         configuredModelSources.set(id, new Map(config.models.map((model) => [model.id, null])));
       }
-      const fresh = discoveredCatalogs.get(id)?.provider;
+      const retained = unavailable?.get(id) ? generatedCatalogProviders[id] : undefined;
+      const fresh = retained ? undefined : discoveredCatalogs.get(id)?.provider;
       const saved =
-        fresh ?? (selected && !selected.includes(id) ? generatedCatalogProviders[id] : undefined);
+        retained ??
+        fresh ??
+        (selected && !selected.includes(id) ? generatedCatalogProviders[id] : undefined);
       if (!Array.isArray(saved?.models)) {
         continue;
       }
@@ -524,7 +539,7 @@ export async function planOpenClawModelsJson(params: {
         configuredModelSources,
         inheritedRoutes,
         context.pluginMetadataSnapshot?.owners,
-        fresh ? { config, sourceModelFields } : undefined,
+        fresh || retained ? { config, sourceModelFields } : undefined,
       );
       mergedProviders[id] = { ...current, api: current.api ?? saved.api, models };
     }

@@ -131,39 +131,48 @@ describePosix("workflow successor selection handoff", () => {
     "retains the selected workflow when unrelated main advances during %s",
     (phase) => {
       const f = fixture();
-      if (phase === "initial" || phase === "qualification") {
-        const unrelated = "unrelated-main.txt";
+      const changed = phase === "initial" || phase === "qualification";
+      const selectedTree = f.git(f.repo, "rev-parse", `${f.current}^{tree}`);
+      let tree = selectedTree;
+      if (changed) {
+        const path = "unrelated-change.md";
         const inventory = f.git(
           f.repo,
           "show",
           `${f.current}:scripts/pr-lib/wrapper-components.txt`,
         );
-        expect(inventory.split("\n")).not.toContain(unrelated);
-        writeFileSync(join(f.repo, unrelated), "Unrelated main content\n");
-        f.git(f.repo, "add", unrelated);
-      }
-      const advancedTree = f.git(f.repo, "write-tree");
-      if (phase === "initial" || phase === "qualification") {
-        expect(advancedTree).not.toBe(f.git(f.repo, "rev-parse", `${f.current}^{tree}`));
+        expect(inventory.split("\n")).not.toContain(path);
+        writeFileSync(join(f.repo, path), "Unrelated documentation\n");
+        f.git(f.repo, "add", "--", path);
+        tree = f.git(f.repo, "write-tree");
+        expect(tree).not.toBe(selectedTree);
       }
       const advanced = f.git(
         f.repo,
         "commit-tree",
         "-S",
-        advancedTree,
+        tree,
         "-p",
         f.current,
         "-m",
         "Unrelated main advance",
       );
-      f.git(f.repo, "reset", "--hard", f.current);
-      const { handoff, fetched, extra } = advanceSuccessorMain(f, advanced, phase);
-      const previousArchives = new Set(readdirSync(join(f.worktree, ".local")));
-      const result = f.transition(extra);
-      if (phase === "tracking" || phase === "handoff") {
-        expect(readFileSync(handoff, "utf8")).toBe("reached");
+      if (changed) {
+        f.git(f.repo, "reset", "--hard", f.current);
       }
-      expectExit(result, 0);
+      const { fetched, handoff, extra } = advanceSuccessorMain(f, advanced, phase);
+      const initial = phase === "initial" ? advanced : f.current;
+      expect(
+        f.git(f.repo, "rev-parse", "refs/heads/main", "refs/remotes/origin/main").split("\n"),
+      ).toEqual([initial, initial]);
+      const previousArchives = new Set(readdirSync(join(f.worktree, ".local")));
+      expectExit(f.transition(extra), 0);
+      if (phase === "tracking" || phase === "handoff") {
+        expect(readFileSync(handoff, "utf8").trim().split("\n")).toEqual([
+          phase === "tracking" ? f.current : advanced,
+          advanced,
+        ]);
+      }
       expect(readFileSync(fetched, "utf8").trim()).toBe(
         phase === "tracking" ? f.current : advanced,
       );
@@ -178,6 +187,8 @@ describePosix("workflow successor selection handoff", () => {
       );
       expect(archives).toHaveLength(1);
       expect(readFileSync(f.local(`${archives[0]}/gates.env`))).toEqual(f.originalGate);
+      expect(f.prepGit("branch", "--show-current")).toBe("pr-42-prep");
+      expect(f.git(f.repo, "rev-parse", "topic")).toBe(f.hosted);
       f.unchanged();
     },
   );
@@ -298,15 +309,18 @@ describePosix("workflow successor selection handoff", () => {
   });
 });
 
-const readyFixture = reuseBaselineFixture((root) => {
-  const f = createBaselineFixture(root, 1, "IMPORTANT", undefined, "ready");
-  const head = f.publish();
+function reviewBase(f: ReturnType<typeof createBaselineFixture>, head: string) {
   const tree = f.prepGit("rev-parse", "HEAD^{tree}");
   const binding = f.git(f.repo, "rev-parse", bindingRef);
   const source = JSON.parse(f.git(f.repo, "show", `${binding}:binding.json`)).source as string;
-  writeFileSync(join(f.repo, "workflow-version"), "READY successor fixture\n");
-  f.git(f.repo, "add", "workflow-version");
-  f.git(f.repo, "commit", "-qm", "fix: READY workflow fixture");
+  return { head, tree, binding, source };
+}
+
+function reviewSuccessor(
+  f: ReturnType<typeof createBaselineFixture>,
+  { head, tree, binding, source }: ReturnType<typeof reviewBase>,
+  selector: "--ready-review" | "--incoming-review",
+) {
   const current = f.git(f.repo, "rev-parse", "HEAD");
   f.git(f.repo, "config", `url.${f.repo}.insteadOf`, "https://github.com/openclaw/openclaw.git");
   f.git(f.repo, "remote", "set-url", "origin", "https://github.com/openclaw/openclaw.git");
@@ -327,8 +341,18 @@ const readyFixture = reuseBaselineFixture((root) => {
     review,
     "--expected-hosted-head",
     head,
-    "--ready-review",
+    selector,
   ];
+  return { current, review, args };
+}
+
+const readyFixture = reuseBaselineFixture((root) => {
+  const f = createBaselineFixture(root, 1, "IMPORTANT", undefined, "ready");
+  const base = reviewBase(f, f.publish());
+  writeFileSync(join(f.repo, "workflow-version"), "READY successor fixture\n");
+  f.git(f.repo, "add", "workflow-version");
+  f.git(f.repo, "commit", "-qm", "fix: READY workflow fixture");
+  const successor = reviewSuccessor(f, base, "--ready-review");
   const files = f.snapshot([
     "prep-context.env",
     "pr-meta.json",
@@ -338,43 +362,19 @@ const readyFixture = reuseBaselineFixture((root) => {
     "prep.env",
     "prepare-push-result.env",
   ]);
-  return { ...f, head, tree, binding, source, current, review, args, files };
+  return { ...f, ...base, ...successor, files };
 });
 
 const incomingFixture = reuseBaselineFixture((root) => {
   const f = createBaselineFixture(root, 1, "IMPORTANT", undefined, "incoming");
   f.prepGit("checkout", "--detach", f.incoming);
-  const head = f.incoming;
-  const tree = f.prepGit("rev-parse", "HEAD^{tree}");
-  const binding = f.git(f.repo, "rev-parse", bindingRef);
-  const source = JSON.parse(f.git(f.repo, "show", `${binding}:binding.json`)).source as string;
+  const base = reviewBase(f, f.incoming);
   const cache = join(f.repo, "scripts/pr-lib/cache-lifetime.mjs");
   writeFileSync(cache, readFileSync(cache, "utf8") + "\n// Selected incoming workflow fixture.\n");
   const cacheHash = createHash("sha256").update(readFileSync(cache)).digest("hex");
   f.git(f.repo, "add", "scripts/pr-lib/cache-lifetime.mjs");
   f.git(f.repo, "commit", "-qm", "fix: incoming workflow fixture");
-  const current = f.git(f.repo, "rev-parse", "HEAD");
-  f.git(f.repo, "config", `url.${f.repo}.insteadOf`, "https://github.com/openclaw/openclaw.git");
-  f.git(f.repo, "remote", "set-url", "origin", "https://github.com/openclaw/openclaw.git");
-  f.git(f.repo, "fetch", "-q", "origin", "main");
-  const review = f.prepGit("hash-object", "--no-filters", f.local("review.json"));
-  const args = [
-    "--expected-binding",
-    binding,
-    "--from-workflow",
-    source,
-    "--to-workflow",
-    current,
-    "--expected-head",
-    head,
-    "--expected-tree",
-    tree,
-    "--expected-review",
-    review,
-    "--expected-hosted-head",
-    head,
-    "--incoming-review",
-  ];
+  const successor = reviewSuccessor(f, base, "--incoming-review");
   const files = f.snapshot([
     "pr-meta.json",
     "pr-meta.env",
@@ -382,7 +382,7 @@ const incomingFixture = reuseBaselineFixture((root) => {
     "review-context.env",
     "review.json",
   ]);
-  return { ...f, head, tree, binding, source, current, review, args, files, cache, cacheHash };
+  return { ...f, ...base, ...successor, files, cache, cacheHash };
 });
 
 describePosix("incoming READY workflow succession", () => {
@@ -424,19 +424,27 @@ describePosix("incoming READY workflow succession", () => {
     f.git(f.repo, "add", "scripts/pr-lib/cache-lifetime.mjs");
     f.git(f.repo, "commit", "-qm", "fix: later canonical workflow fixture");
     f.git(f.repo, "fetch", "-q", "origin", "main");
+    const bootstrapRevision = f.git(f.repo, "rev-parse", "refs/remotes/origin/main");
+    expect(bootstrapRevision).not.toBe(f.current);
+    const bootstrapCache = f.git(
+      f.repo,
+      "rev-parse",
+      `${bootstrapRevision}:scripts/pr-lib/cache-lifetime.mjs`,
+    );
     const observed = join(f.root, "materializer-observations");
     writeFileSync(
       join(f.root, "bin/node"),
       `#!/bin/sh
-if [ "$#" -eq 7 ] && [ "$1" = --input-type=module ] && [ "$2" = - ]; then
+if [ "$1" = --input-type=module ] && [ "$2" = - ]; then
   case "$3" in
     */materialize-dependencies.mjs)
+    bootstrap_cache=$("$OPENCLAW_PR_GIT" hash-object --no-filters "$7") || exit
     '${process.execPath}' -e '
       const fs=require("node:fs"),path=require("node:path"),crypto=require("node:crypto");
-      const materializer=process.argv[1], revision=process.argv[2];
+      const [materializer, revision, bootstrapCache, bootstrapRevision]=process.argv.slice(1);
       const cache=path.join(path.dirname(materializer),"cache-lifetime.mjs");
-      fs.appendFileSync(${JSON.stringify(observed)},JSON.stringify({materializer,revision,cacheHash:crypto.createHash("sha256").update(fs.readFileSync(cache)).digest("hex")})+"\\n");
-    ' -- "$3" "$6" || exit ;;
+      fs.appendFileSync(${JSON.stringify(observed)},JSON.stringify({materializer,revision,bootstrapCache,bootstrapRevision,cacheHash:crypto.createHash("sha256").update(fs.readFileSync(cache)).digest("hex")})+"\\n");
+    ' -- "$3" "$6" "$bootstrap_cache" "$8" || exit ;;
   esac
 fi
 exec '${process.execPath}' "$@"
@@ -448,12 +456,16 @@ exec '${process.execPath}' "$@"
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line));
+    expect(new Set(materializers.map((entry) => entry.bootstrapCache))).toEqual(
+      new Set([bootstrapCache]),
+    );
     expect(
       materializers.some(
         (entry) =>
           entry.materializer.includes("openclaw-pr-anchor-v3.") &&
           entry.cacheHash === f.cacheHash &&
-          entry.revision === f.current,
+          entry.revision === f.current &&
+          entry.bootstrapRevision === bootstrapRevision,
       ),
     ).toBe(true);
     f.expectSnapshot(f.files);
@@ -764,33 +776,77 @@ describePosix("ordinary READY workflow succession", () => {
     "retains source and fails closed on %s interruption",
     (phase) => {
       const f = readyFixture();
-      let extra: NodeJS.ProcessEnv = {};
+      const gate = f.readLocal("gates.env");
+      const previousArchives = new Set(readdirSync(join(f.worktree, ".local")));
       if (phase === "archive") {
-        const cp = spawnSync("sh", ["-c", "command -v cp"], {
-          env: f.env,
-          encoding: "utf8",
-        }).stdout.trim();
         writeFileSync(
           join(f.root, "bin/cp"),
-          `#!/bin/sh\ncase "$*" in *pr-meta.json*prep-evidence*) exit 74 ;; esac\nexec '${cp}' "$@"\n`,
+          `#!/bin/sh
+if [ "$#" -eq 3 ] && [ "$1" = -p ] && [ "$2" = .local/pr-meta.json ]; then
+  case "$3" in
+    .local/prep-evidence.*/)
+      echo 'fixture READY metadata archive interruption' >&2
+      exit 74 ;;
+  esac
+fi
+command -p cp "$@"
+`,
           { mode: 0o700 },
         );
-      } else {
-        extra = gitFault(f, phase);
       }
+      const extra = phase === "archive" ? {} : gitFault(f, phase);
       const result = f.run("prepare-workflow-successor", f.args, extra);
-      expect(result.status, result.stdout + result.stderr).not.toBe(0);
-      f.expectSnapshot(f.files);
-      expect(f.prepGit("rev-parse", "HEAD")).toBe(f.head);
-      expect(f.git(f.repo, "rev-parse", "topic")).toBe(f.head);
-      const next = f.git(f.repo, "rev-parse", bindingRef);
-      expect(next === f.binding).toBe(phase !== "after CAS");
-      expect(existsSync(f.local("gates.env"))).toBe(phase === "archive");
-      if (phase === "after CAS") {
-        expect(JSON.parse(f.git(f.repo, "show", `${next}:binding.json`)).version).toBe(3);
-        expect(f.run("prepare-workflow-successor", f.args).status).not.toBe(0);
+      expectExit(result, 1);
+      if (phase === "archive") {
+        expect(result.stderr).toContain("fixture READY metadata archive interruption");
+        expect(f.readLocal("gates.env")).toEqual(gate);
+      } else {
+        const reached = readFileSync(join(f.root, "fault-reached"), "utf8");
+        if (phase === "lock race") {
+          const trace = JSON.parse(reached);
+          expect(trace.transactionExit).toBeGreaterThan(0);
+          expect(trace.replacement).not.toBe(trace.admitted);
+          expect(f.git(f.repo, "rev-parse", lockRef)).toBe(trace.replacement);
+        } else {
+          expect(reached).toBe(phase);
+        }
         f.expectAbsent("gates.env");
       }
+      const archives = readdirSync(join(f.worktree, ".local")).filter(
+        (name) => name.startsWith("prep-evidence.") && !previousArchives.has(name),
+      );
+      expect(archives).toHaveLength(1);
+      expect(f.readLocal(`${archives[0]}/gates.env`)).toEqual(gate);
+      const expectRetained = () => {
+        f.expectSnapshot(f.files);
+        expect(f.prepGit("rev-parse", "HEAD")).toBe(f.head);
+        expect(f.git(f.repo, "rev-parse", "topic")).toBe(f.head);
+      };
+      expectRetained();
+      const next = f.git(f.repo, "rev-parse", bindingRef);
+      if (phase !== "after CAS") {
+        expect(next).toBe(f.binding);
+        return;
+      }
+      expect(next).not.toBe(f.binding);
+      expect(JSON.parse(f.git(f.repo, "show", `${next}:binding.json`))).toMatchObject({
+        version: 3,
+        predecessor: f.binding,
+        source: f.current,
+        continuation: {
+          reviewKind: "ready",
+          head: f.head,
+          tree: f.tree,
+          hostedHead: f.head,
+          review: f.review,
+        },
+      });
+      const retry = f.run("prepare-workflow-successor", f.args);
+      expectExit(retry, 1);
+      expect(retry.stderr).toContain("Workflow successor identity changed");
+      expect(f.git(f.repo, "rev-parse", bindingRef)).toBe(next);
+      f.expectAbsent("gates.env");
+      expectRetained();
     },
   );
 });

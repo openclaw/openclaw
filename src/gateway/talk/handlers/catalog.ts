@@ -83,6 +83,7 @@ import { formatForLog } from "../../ws-log.js";
 import { buildTalkRealtimeConfig } from "../session-config.js";
 import {
   buildTalkTranscriptionCatalog,
+  type TalkTranscriptionMetadata,
   resolveCatalogProviderSelection,
   settleTalkCatalogTasks,
 } from "./provider-catalog.js";
@@ -562,6 +563,7 @@ function readTalkCatalog(
             },
             dictationOnly,
             Boolean(retained.cached && !retained.cached.validity),
+            pendingMetadata,
           );
         const snapshot = await admission.run(() =>
           withPluginRuntimeGatewayContextResolver(
@@ -646,6 +648,7 @@ async function buildTalkCatalog(
   ) => Promise<void>,
   warm: Omit<Awaited<ReturnType<typeof assembleVoiceCatalog>>, "transcription"> | undefined,
   hasWarmSiblings: boolean,
+  metadata: Promise<TalkTranscriptionMetadata | undefined>,
 ) {
   const onReadinessError = (error: unknown): false => {
     if (hasSnapshot) {
@@ -668,7 +671,7 @@ async function buildTalkCatalog(
     let current: Awaited<ReturnType<typeof buildTalkTranscriptionCatalog>> | undefined;
     try {
       const [result, store] = await settleTalkCatalogTasks([
-        buildTalkTranscriptionCatalog(config, realtimeAgentId, onReadinessError),
+        buildTalkTranscriptionCatalog(config, realtimeAgentId, onReadinessError, metadata),
         pendingAuthStore,
       ]);
       current = { ...result, providers: markApiKeyRequired(store, result.providers) };

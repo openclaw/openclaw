@@ -82,7 +82,7 @@ export function capturePreparedModelRuntimeCatalog(
     catalogCaptures.set(snapshot, cached);
   }
   const capturedNative = cached.capturedSnapshot;
-  if (!models?.size) {
+  if (!models) {
     if (capturedNative !== snapshot) {
       copyPreparedModelRuntimeAuthBindings(snapshot, capturedNative);
     }
@@ -94,7 +94,6 @@ export function capturePreparedModelRuntimeCatalog(
       admitted: cached.admittedCatalog,
       published: cached.catalog ?? snapshot.modelCatalog,
     },
-    readPublishedModels: () => models,
     routeModelResolutionMemo: cached.memo,
     createStores: (publishedModels, selectedModel) =>
       snapshot.createStores(publishedModels ?? models, selectedModel),

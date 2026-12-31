@@ -25,6 +25,7 @@ import { normalizeChatType } from "../../channels/chat-type.js";
 import { normalizeChatChannelId } from "../../channels/registry.js";
 import { captureRuntimeConfig } from "../../config/runtime-source-projection.js";
 import { resolveGroupSessionKey } from "../../config/sessions/group.js";
+import { resolveSessionLimitSource } from "../../config/sessions/session-entry-provenance.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
@@ -36,6 +37,7 @@ import type {
   ReplyToolAuthorityRequester,
 } from "../../sessions/session-controller.contracts.js";
 import { readSessionInputProfileId } from "../../sessions/session-participant-input.js";
+import type { ToolGrant } from "../../shared/tool-grant.js";
 import { internalSessionConversationId } from "../../utils/message-channel-constants.js";
 import { normalizeMessageChannel } from "../../utils/message-channel-core.js";
 import { bindCommandOwnerAuthority, getCommandOwnerAuthority } from "../command-owner-authority.js";
@@ -380,10 +382,13 @@ function applyReplyToolAuthorityCaller(
 
 export function resolveInboundReplyToolAuthorityOverlay(params: {
   ctx: RuntimeMsgContext;
-  sessionEntry?: Pick<SessionEntry, "permissionMode" | "spawnedBy" | "toolOverrides">;
+  sessionEntry?: Pick<
+    SessionEntry,
+    "$creatorSession" | "permissionMode" | "spawnedBy" | "toolOverrides"
+  >;
   senderIsOwner: boolean;
   operatorAuthority?: AdmittedRunOperatorAuthority;
-  toolsAllow?: string[];
+  toolsAllow?: ToolGrant;
   disableTools: boolean;
 }): ReplyToolAuthorityOverlay {
   const { ctx } = params;
@@ -410,7 +415,7 @@ export function resolveInboundReplyToolAuthorityOverlay(params: {
       normalizeOptionalString(ctx.GroupChannel) ?? normalizeOptionalString(ctx.GroupSubject),
     groupSpace: normalizeOptionalString(ctx.GroupSpace),
     memberRoleIds: normalizeArrayBackedTrimmedStringList(ctx.MemberRoleIds),
-    spawnedBy: normalizeOptionalString(params.sessionEntry?.spawnedBy),
+    spawnedBy: resolveSessionLimitSource(params.sessionEntry).sessionKey,
     senderId:
       senderId ??
       (!senderE164 && shouldUseFromAsSenderFallback({ from: ctx.From, chatType: ctx.ChatType })

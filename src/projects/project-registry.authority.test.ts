@@ -15,6 +15,7 @@ import { expiryAdmission } from "../state/openclaw-state-lease-async.test-suppor
 import { OpenClawStateLeaseError } from "../state/openclaw-state-lease-error.js";
 import type { OpenClawStateLeaseIdentity } from "../state/openclaw-state-lease.types.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
+import { ProjectCheckoutBusyError } from "./project-checkout.js";
 import { removeClonedProjectCheckout } from "./project-clone.js";
 import { selectStoredProjectRegistry } from "./project-registry.js";
 import type { ProjectRegistryRecord } from "./project-registry.types.js";
@@ -245,6 +246,73 @@ afterEach(() => {
   expect(vi.getTimerCount()).toBe(0);
   vi.useRealTimers();
 });
+
+it.each([
+  { titleMs: 45_000, checkoutMs: undefined, expected: 30_000 },
+  { titleMs: 45_000, checkoutMs: 1_500, expected: 1_500 },
+  { titleMs: 1_000, checkoutMs: 60_000, expected: 1_000 },
+  { titleMs: 60_000, checkoutMs: 50_000, expected: 50_000 },
+  { titleMs: undefined, checkoutMs: 3_000, expected: 3_000 },
+  { titleMs: undefined, checkoutMs: undefined, expected: 30_000 },
+  { titleMs: 0, checkoutMs: 3_000, expected: 0 },
+  { titleMs: 45_000, checkoutMs: 0, expected: 30_000 },
+  { titleMs: undefined, checkoutMs: 1_500, explicitWaitMs: 40_000, expected: 40_000 },
+  { titleMs: undefined, checkoutMs: 1_500, explicitWaitMs: 0, expected: 0 },
+])(
+  "bounds busy checkout retries at $expected ms ($titleMs title, $checkoutMs checkout, $explicitWaitMs override)",
+  async (row) => {
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({ "projects.project-checkout-wait": row.checkoutMs }),
+    );
+    try {
+      const selected = await select();
+      const firstAttempt = createDeferredCore();
+      const leaseDurations = new Set<number>();
+      fixture.configureStorage.mockImplementation((storage) => {
+        storage.acquire = async (_owner, leaseMs) => {
+          leaseDurations.add(leaseMs);
+          firstAttempt.resolve();
+          return { kind: "held", holder: { owner: "other", epoch: 1, expiresAt: null } };
+        };
+        return storage;
+      });
+      const protectedWork = vi.fn();
+      const settled = vi.fn();
+      const acquiring = selected
+        .withCurrent(protectedWork, {
+          maxWaitMs: row.titleMs,
+          waitMs: row.explicitWaitMs,
+        })
+        .catch(settled);
+      await awaitGateBeforeSettlement(
+        firstAttempt.promise,
+        acquiring,
+        "checkout did not attempt the lease",
+      );
+      try {
+        if (row.expected > 0) {
+          await vi.advanceTimersByTimeAsync(row.expected - 1);
+          expect(settled).not.toHaveBeenCalled();
+          await vi.advanceTimersByTimeAsync(1);
+        } else {
+          await vi.advanceTimersByTimeAsync(0);
+        }
+        const failure = settled.mock.calls[0]?.[0];
+        expect(failure).toMatchObject({ code: "OPENCLAW_STATE_LEASE_HELD" });
+        expect(failure instanceof ProjectCheckoutBusyError).toBe(row.expected === 0);
+        expect(leaseDurations).toEqual(new Set([30_000]));
+      } finally {
+        await vi.advanceTimersByTimeAsync(60_000);
+        await acquiring;
+      }
+      expect(protectedWork).not.toHaveBeenCalled();
+      expect(fixture.resolveProject).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
 
 it("does not classify a protected callback failure as busy source acquisition", async () => {
   const selected = await select();

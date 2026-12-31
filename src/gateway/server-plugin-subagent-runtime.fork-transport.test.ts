@@ -33,6 +33,7 @@ import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import {
   disposeSessionReadContexts,
   identifiedClient,
@@ -53,7 +54,14 @@ type RecordedRequest = {
   body: unknown;
 };
 
-it.each([false, true])("forks a managed worktree with sandbox=%s", async (required) => {
+const modes = [
+  { required: false, native: false },
+  { required: true, native: false },
+  { required: false, native: true },
+  { required: true, native: true },
+];
+it.each(modes)("forks a managed worktree (sandbox=$required native=$native)", async (mode) => {
+  const { required, native } = mode;
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const providerDir = state.path("provider");
     fs.mkdirSync(providerDir);
@@ -61,10 +69,26 @@ it.each([false, true])("forks a managed worktree with sandbox=%s", async (requir
       rootDir: providerDir,
       pluginId: "isolated-fork-fixture",
       providerId: "isolated-fork-provider",
+      manifest: native ? { activation: { onAgentHarnesses: ["isolated-fork-fixture"] } } : {},
     });
     fs.writeFileSync(
       fixture.runtimeSource,
       `module.exports = { id: ${JSON.stringify(fixture.pluginId)}, register(api) {
+          if (${native}) {
+            api.registerAgentHarness({
+              id: ${JSON.stringify(fixture.pluginId)},
+              label: "Native side question",
+              supports: () => ({ supported: true }),
+              runAttempt: async () => { throw new Error("Unexpected turn"); },
+              runSideQuestion: async ({ sandbox, workspaceDir, preparedModelRuntime }) => {
+                if (Boolean(sandbox) !== ${required} || workspaceDir !== ${JSON.stringify(state.workspaceDir)} ||
+                    preparedModelRuntime.workspaceDir !== workspaceDir) {
+                  throw new Error("Unexpected native workspace");
+                }
+                return { text: "native-ok" };
+              },
+            });
+          }
           api.registerProvider({
             id: ${JSON.stringify(fixture.providerId)}, label: "Isolated fork transport", auth: [],
           });
@@ -150,7 +174,9 @@ it.each([false, true])("forks a managed worktree with sandbox=%s", async (requir
                   prune: { idleHours: 0, maxAgeDays: 0 },
                 },
                 models: {
-                  [`${fixture.providerId}/fork-model`]: { agentRuntime: { id: "openclaw" } },
+                  [`${fixture.providerId}/fork-model`]: {
+                    agentRuntime: { id: native ? fixture.pluginId : "openclaw" },
+                  },
                 },
               },
               entries: { research: { model: `${fixture.providerId}/fork-model` } },
@@ -174,18 +200,11 @@ it.each([false, true])("forks a managed worktree with sandbox=%s", async (requir
                 [PLUGIN_ID]: { hooks: { allowConversationAccess: true } },
               },
             },
-            gateway: {
-              roles: {
-                default: "limited",
-                definitions: {
-                  limited: {
-                    agents: ["research"],
-                    scopes: ["operator.read", "operator.write"],
-                    sessions: { others: "none" },
-                  },
-                },
-              },
-            },
+            gateway: gatewayWithRole("limited", {
+              agents: ["research"],
+              scopes: ["operator.read", "operator.write"],
+              sessions: { others: "none" },
+            }),
           };
           await state.writeConfig(config);
           setRuntimeConfigSnapshot(config);
@@ -296,9 +315,15 @@ it.each([false, true])("forks a managed worktree with sandbox=%s", async (requir
             );
             expect(requests).toHaveLength(0);
 
-            await expect(forkAs(owner.id)).resolves.toMatchObject({ text: "fork-ok" });
+            const reply = await forkAs(owner.id);
             const projection = await readLocalWorkspaceProjection(worktree.id);
             expect(Boolean(projection)).toBe(required);
+            if (native) {
+              expect(reply.text).toBe("native-ok");
+              expect(requests).toHaveLength(0);
+              return;
+            }
+            expect(reply.text).toBe("fork-ok");
             expect(requests).toHaveLength(1);
             const sent = JSON.stringify(requests[0]?.body);
             expect(sent).not.toContain("DISCARDED_PRE_COMPACTION_1672");

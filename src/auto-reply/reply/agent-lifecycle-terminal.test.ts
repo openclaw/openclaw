@@ -4,6 +4,7 @@ import { FailoverError } from "../../agents/failover-error.js";
 import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "../../agents/failover/error.js";
 import { ProviderAuthError } from "../../agents/model-auth-runtime-shared.js";
 import { runWithAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
+import { resolveSessionLifecycleTerminal } from "../../config/sessions/session-run-lifecycle-projection.js";
 import { decodePostgresError } from "../../infra/postgres-sync/protocol.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
@@ -149,6 +150,32 @@ describe("createAgentLifecycleTerminalBackstop", () => {
     });
   });
 
+  it.each(["credential_not_found", "no_service", "not_in_session"])(
+    "projects a public recovery code for a credential gateway's %s",
+    (label) => {
+      const terminal = createTerminal();
+      terminal.emit(
+        "error",
+        new FailoverError("Could not finish", {
+          provider: "fixture",
+          model: "test-model",
+          reason: "auth",
+          status: 401,
+          rawError: `401 {"error":"${label}","message":"Private setup instructions"}`,
+        }),
+      );
+      const { errorObservation } = emitted().data;
+      expect(errorObservation).toMatchObject({
+        failoverReason: "auth",
+        providerErrorCode:
+          label === "not_in_session"
+            ? "gateway_provider_not_in_session"
+            : "gateway_credential_missing",
+      });
+      expect(JSON.stringify(errorObservation)).not.toContain("Private");
+    },
+  );
+
   it("publishes a preparation failure once instead of its cancellation side effect", async () => {
     const preparation: { failure?: Error } = {};
     const terminal = await runWithAgentWorkspaceReadiness(
@@ -198,6 +225,35 @@ describe("createAgentLifecycleTerminalBackstop", () => {
     expect(data).not.toHaveProperty("errorObservation");
   });
 
+  it("keeps an explicit owner Stop when a backend reports a generic abort without a start event", () => {
+    const terminal = createTerminal({
+      resolveTerminationFields: () => ({ aborted: true, stopReason: "stop" }),
+    });
+    terminal.emit("end", { meta: { aborted: true, stopReason: "aborted" } });
+    const { data } = emitted();
+    expect(data.aborted).toBe(true);
+    expect(data).not.toHaveProperty("executionStarted");
+  });
+
+  it.each(["preparation", "started", "reported"] as const)(
+    "does not attribute a pre-start cancellation to the prior turn (%s)",
+    (attempt) => {
+      const terminal = createTerminal({
+        resolveTerminationFields: () => ({ aborted: true, stopReason: "aborted" }),
+      });
+      if (attempt === "started") {
+        terminal.note({ stream: "lifecycle", data: { phase: "start" } });
+      } else if (attempt === "reported") {
+        finishing(terminal, { executionStarted: true });
+      }
+      terminal.emit("error", new Error("aborted"));
+      const { data } = emitted();
+      expect(data.executionStarted).toBe(
+        attempt === "reported" ? true : attempt === "preparation" ? false : undefined,
+      );
+    },
+  );
+
   it.each(["started", "preparation", "replacement"] as const)(
     "attributes a restart only to a backend start in the current attempt (%s)",
     (attempt) => {
@@ -218,6 +274,35 @@ describe("createAgentLifecycleTerminalBackstop", () => {
       expect(event.data.executionStarted).toBe(attempt === "started" ? true : undefined);
     },
   );
+
+  it.each([
+    { label: "a failed attempt waiting to retry", status: "killed" },
+    { label: "a returned failure", returned: { livenessState: "blocked" }, status: "killed" },
+    {
+      label: "a returned model error",
+      returned: { livenessState: "blocked", stopReason: "error" },
+      status: "killed",
+    },
+    {
+      label: "a run that timed out",
+      returned: { livenessState: "blocked", timeoutPhase: "provider" },
+      status: "timeout",
+    },
+  ])("settles a restart after $label as $status", ({ returned, status }) => {
+    const terminal = createTerminal({
+      resolveTerminationFields: () => ({ aborted: true, stopReason: "restart" }),
+    });
+    terminal.note({ stream: "lifecycle", data: { phase: "start", startedAt: 100 } });
+    finishing(terminal, {
+      error: "The request took too long.",
+      errorObservation: { provider: "fixture", failoverReason: "timeout" },
+      livenessState: "blocked",
+    });
+    terminal.emit("end", {}, returned);
+    const event = emitted();
+    expect(event.data).toMatchObject({ stopReason: "restart", executionStarted: true });
+    expect(resolveSessionLifecycleTerminal({ ...event, ts: 200 }).status).toBe(status);
+  });
 
   it.each([false, true])("keeps only the selected attempt receipt (retry=%s)", (retry) => {
     const terminal = createTerminal();

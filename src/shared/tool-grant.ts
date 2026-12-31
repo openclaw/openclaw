@@ -44,3 +44,9 @@ export function readToolGrant(options?: {
 }): ToolGrant | undefined {
   return options?.exactToolGrant ?? options?.toolsAllow;
 }
+
+export function projectToolGrant(grant?: ToolGrant) {
+  return isExactToolGrant(grant)
+    ? { toolsAllow: [], exactToolGrant: grant }
+    : { toolsAllow: grant, exactToolGrant: undefined };
+}

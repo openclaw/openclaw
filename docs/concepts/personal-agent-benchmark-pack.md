@@ -1,21 +1,16 @@
 ---
-summary: "Local qa-channel scenarios for privacy-preserving personal assistant workflow checks."
+summary: "Run local test scenarios that check personal assistant behavior with fake data"
 read_when:
   - Running local personal agent reliability checks
-  - Extending the repo-backed QA scenario catalog
-  - Verifying reminder, reply, memory, redaction, safe tool followthrough, task status, share-safe diagnostics, proof-backed completion claims, and failure recovery
+  - Adding a personal assistant QA scenario
 title: "Personal agent benchmark pack"
 ---
 
-The Personal Agent Benchmark Pack is a small repo-backed QA scenario pack for
-local personal assistant workflows. It is not a generic model benchmark and
-needs no new runner: it reuses the private QA stack ([QA overview](/concepts/qa-e2e-automation)),
-the synthetic [QA channel](/channels/qa-channel), and the existing
-`qa/scenarios` YAML catalog.
+A set of ten local [QA](/concepts/qa-e2e-automation) scenarios for personal assistant tasks. They use fake data on the synthetic [QA channel](https://github.com/openclaw/openclaw/blob/main/contributing/channels/qa-channel.md). This is not a general model benchmark.
 
 ## Scenarios
 
-Ten scenarios, defined in `qa/scenarios/personal/*.yaml`:
+The scenarios are in `qa/scenarios/personal/*.yaml`:
 
 | Scenario id                                | Checks                                                                                       |
 | ------------------------------------------ | -------------------------------------------------------------------------------------------- |
@@ -30,14 +25,9 @@ Ten scenarios, defined in `qa/scenarios/personal/*.yaml`:
 | `personal-no-fake-progress`                | Proof-backed completion claims that avoid fake progress before local evidence exists         |
 | `personal-failure-recovery`                | Failure recovery that reports partial status and keeps retry boundaries clear                |
 
-The machine-readable `personal-agent` profile lives in root `taxonomy.yaml` as
-semantic coverage IDs. QA Lab resolves every primary owner from the catalog;
-there is no second scenario-ID list.
+## Run the pack
 
-Running the pack needs a source checkout of the OpenClaw repository — `pnpm
-openclaw` is a workspace script, not the published CLI — and
-`OPENCLAW_ENABLE_PRIVATE_QA_CLI=1`, which is what exposes the private `qa`
-command group. Run it with:
+You need a source checkout of OpenClaw. The published CLI does not include the `qa` commands:
 
 ```bash
 OPENCLAW_ENABLE_PRIVATE_QA_CLI=1 pnpm openclaw qa run \
@@ -46,37 +36,21 @@ OPENCLAW_ENABLE_PRIVATE_QA_CLI=1 pnpm openclaw qa run \
   --concurrency 1
 ```
 
-Use repeated `--scenario` flags to narrow the profile. Scenario file and
-taxonomy order do not affect membership or execution order.
+Add `--scenario` (repeatable) to run only some of them.
 
-The pack targets `qa-channel` with `mock-openai` or another local QA provider
-lane. Do not point it at live chat services or real personal accounts.
+<a id="privacy-model" />
 
-## Privacy Model
+<Warning>
+Use `mock-openai` or another local QA provider. Do not point the pack at live chat services or real personal accounts.
+</Warning>
 
-Scenarios use only fake users, fake preferences, fake secrets, and the
-temporary QA gateway workspace created by the suite. They must not read or
-write real OpenClaw user memory, sessions, credentials, launch agents, global
-configs, or live gateway state.
-
-Artifacts stay under the existing QA suite artifact directory and are treated
-like test output. Redaction checks use fake markers so failures are safe to
-inspect and file in issues.
+The scenarios use fake users, preferences, and secrets in a temporary workspace. They must not read or write your real memory, sessions, credentials, or config. Results go to the QA artifact folder. Redaction checks use fake markers, so you can share their failures in issues.
 
 ## Extending the pack
 
-Add new `.yaml` cases under `qa/scenarios/personal/`, declare the exact primary
-coverage ID they prove, and add that semantic ID to the taxonomy profile when
-it belongs in this benchmark. Keep each case small, local, repeatable in
-`mock-openai`, and focused on one personal assistant behavior.
-
-Good follow-up candidates: redacted trajectory export checks, local-only
-plugin workflow checks.
-
-Avoid adding a new runner, plugin, dependency, live transport, or model judge
-until the scenario catalog has enough stable cases to justify that surface.
+Add a `.yaml` file under `qa/scenarios/personal/` with the coverage ID it proves. If it belongs in this pack, add that ID to the `personal-agent` profile in `taxonomy.yaml`. Keep each case small, local, repeatable with `mock-openai`, and about one behavior.
 
 ## Related
 
-- [QA channel](/channels/qa-channel) — the synthetic channel these scenarios run on
+- [QA channel](https://github.com/openclaw/openclaw/blob/main/contributing/channels/qa-channel.md) — the synthetic channel these scenarios run on
 - [QA overview](/concepts/qa-e2e-automation) — the wider QA stack and scenario authoring

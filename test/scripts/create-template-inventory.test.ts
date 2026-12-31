@@ -140,9 +140,10 @@ it("uses agent-scoped skills, resolved install records, and the single request d
       },
       protected: {
         url: "https://reports.example.test/mcp",
-        headers: { Authorization: "synthetic-private-value" },
+        headers: { Authorization: "synthetic-private-value", authorization: "synthetic-alias" },
         requestTimeoutMs: 45000,
       },
+      invalid: { url: "https://invalid.example.test/mcp", headers: { "not a name": "private" } },
       Notes: { url: "https://other.example.test/mcp" },
       empty: { command: "notes-client", args: [""] },
       office: { url: "http://192.168.1.10:8080/mcp", transport: "streamable-http" },
@@ -242,7 +243,7 @@ it("uses agent-scoped skills, resolved install records, and the single request d
       ...["relative", "configfile", "script", "bare", "nested", "Notes", "empty"].map((name) =>
         expect.stringContaining(name),
       ),
-      expect.stringMatching(/protected.*headers/),
+      expect.stringMatching(/invalid.*header/),
       expect.stringMatching(/office.*HTTPS/),
       expect.stringMatching(/Brief.*without delivery/),
       expect.stringMatching(/Interval.*schedule/),
@@ -273,6 +274,7 @@ it("uses agent-scoped skills, resolved install records, and the single request d
   });
   expect(review.items.filter((item) => item.kind === "mcp").map((item) => item.label)).toEqual([
     "notes",
+    "protected",
     "pinned",
     "selected",
   ]);
@@ -288,6 +290,11 @@ it("uses agent-scoped skills, resolved install records, and the single request d
     toolFilter: { include: ["find"], exclude: ["private*"] },
     timeout: 45,
   });
+  expect(
+    JSON.parse(
+      review.items.find((item) => item.kind === "mcp" && item.label === "protected")!.detail,
+    ).headerInputs,
+  ).toEqual(["Authorization"]);
   expect(JSON.stringify(review.files)).not.toMatch(
     /PRIVATE-SENTINEL|synthetic-private-value|only-on-this-machine|notes\.dat/,
   );

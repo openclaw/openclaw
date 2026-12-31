@@ -211,7 +211,6 @@ it.each([
             if (!runtime) {
               throw new Error("Missing registered decision SDK");
             }
-            await import("./decision-inference.js");
             const options = () =>
               harness.decisionOptions({
                 agentId: "main",
@@ -251,6 +250,8 @@ it.each([
             });
             expect({ received, events }).toEqual({ received: [], events: [] });
             setRuntimeConfigSnapshot(cfg, sourceConfig);
+            await harness.warmPreparedDecisionHttp(registry, cfg, batch, options());
+            expect({ received, events }).toEqual({ received: [], events: [] });
             const outcome = await evaluate();
             expect(outcome, JSON.stringify({ outcome, received })).toMatchObject({
               status: "ok",

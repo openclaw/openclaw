@@ -1,4 +1,4 @@
-import type { Attachment, SessionEvent } from "@github/copilot-sdk";
+import type { SessionEvent } from "@microsoft/copilot-sdk";
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { sanitizeToolResult } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
@@ -8,6 +8,10 @@ import {
   readNonEmptyStringPreservingWhitespace as readNonEmptyString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { normalizeCopilotUsage, type CopilotUsageSnapshot } from "./usage-bridge.js";
+
+type Attachment = NonNullable<
+  Extract<SessionEvent, { type: "user.message" }>["data"]["attachments"]
+>[number];
 
 export type { AssistantMessage };
 export type AssistantUsageSnapshot = CopilotUsageSnapshot;

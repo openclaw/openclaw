@@ -30,6 +30,7 @@ import {
   notifyLlmRequestActivity,
   notifyProviderHttpResponse,
   parseTerminalToolCallArguments,
+  providerRequestObservation,
   recordSuppressedReasoning,
   sortPromptCacheToolsByName,
 } from "openclaw/plugin-sdk/provider-stream-shared";
@@ -116,11 +117,15 @@ function resolveOllamaNativeNumCtx(model: ProviderRuntimeModel): number | undefi
   return effective !== undefined && effective > 0 ? Math.floor(effective) : undefined;
 }
 
-function resolveOllamaModelOptions(model: ProviderRuntimeModel): Record<string, unknown> {
+export function resolveOllamaModelOptions(
+  model: ProviderRuntimeModel,
+  maxTokens?: number,
+): Record<string, unknown> {
   const numCtx = resolveOllamaNativeNumCtx(model);
   return {
     num_predict: model.maxTokens,
     ...pickOllamaParams(model.params, OLLAMA_OPTION_PARAM_KEYS),
+    ...(typeof maxTokens === "number" ? { num_predict: maxTokens } : {}),
     ...(numCtx !== undefined ? { num_ctx: numCtx } : {}),
   };
 }
@@ -150,7 +155,7 @@ function resolveStreamingTextDelta(previousText: string, nextText: string): stri
   return nextText.startsWith(previousText) ? nextText.slice(previousText.length) : nextText;
 }
 
-export function buildOllamaChatRequest(params: {
+type OllamaChatRequestParams = {
   modelId: string;
   providerId?: string;
   messages: OllamaChatMessage[];
@@ -158,15 +163,45 @@ export function buildOllamaChatRequest(params: {
   options?: Record<string, unknown>;
   requestParams?: Record<string, unknown>;
   stream?: boolean;
-}): OllamaChatRequest {
+};
+
+export function buildOllamaChatRequest(params: OllamaChatRequestParams): OllamaChatRequest {
+  return buildChatRequest(params, "reference");
+}
+
+function buildChatRequest(
+  params: OllamaChatRequestParams,
+  source: "reference" | "selected",
+): OllamaChatRequest {
+  // A selected ID already excludes the provider. Its first segment can be
+  // an installed namespace, even if it matches the configured provider key.
   return {
-    model: normalizeOllamaWireModelId(params.modelId, params.providerId, "active"),
+    model:
+      source === "selected"
+        ? params.modelId.trim()
+        : normalizeOllamaWireModelId(params.modelId, params.providerId, "active"),
     messages: params.messages,
     stream: params.stream ?? true,
     ...(params.tools && params.tools.length > 0 ? { tools: params.tools } : {}),
     ...(params.options ? { options: params.options } : {}),
     ...params.requestParams,
   };
+}
+
+export function resolveOllamaRequestFormat(
+  model: ProviderRuntimeModel,
+  hasTools: boolean,
+  responseFormat?: Record<string, unknown>,
+  baseUrl = model.baseUrl,
+) {
+  return hasTools
+    ? { omitsResponseFormat: true, format: undefined }
+    : {
+        omitsResponseFormat: false,
+        format:
+          resolveOllamaResponseFormat(responseFormat, { baseUrl, modelId: model.id }) ??
+          model.params?.format,
+      };
 }
 
 function resolveOllamaResponseFormat(
@@ -405,6 +440,7 @@ function refusedConfiguredSocket(error: unknown, url: string): boolean {
 }
 
 function createRawOllamaStreamFn(
+  modelIdSource: "reference" | "selected",
   providerBaseUrl: string,
   defaultHeaders?: ModelRequestHeaders,
   providerService?: OllamaLocalService,
@@ -433,16 +469,18 @@ function createRawOllamaStreamFn(
           ? { availableToolNames }
           : {};
         const ollamaMessages = convertToOllamaMessages(
-          transformMessages(context.messages, model),
+          transformMessages(context.messages, model, { preserveUnsignedThinkingForApi: "ollama" }),
           context.systemPrompt,
           toolCallNameOptions,
         );
         const ollamaTools = extractOllamaTools(context.tools);
 
-        const ollamaOptions: Record<string, unknown> = resolveOllamaModelOptions(model);
+        const ollamaOptions: Record<string, unknown> = resolveOllamaModelOptions(
+          model,
+          options?.maxTokens,
+        );
         for (const [option, wireKey] of [
           ["temperature", "temperature"],
-          ["maxTokens", "num_predict"],
           ["topP", "top_p"],
           ["frequencyPenalty", "frequency_penalty"],
           ["presencePenalty", "presence_penalty"],
@@ -457,13 +495,12 @@ function createRawOllamaStreamFn(
         }
         normalizeOllamaGreedySamplingOptions(ollamaOptions);
 
-        const responseFormat =
-          ollamaTools.length > 0
-            ? undefined
-            : (resolveOllamaResponseFormat(options?.responseFormat, {
-                baseUrl,
-                modelId: model.id,
-              }) ?? model.params?.format);
+        const { format: responseFormat } = resolveOllamaRequestFormat(
+          model,
+          ollamaTools.length > 0,
+          options?.responseFormat,
+          baseUrl,
+        );
         const think = resolveOllamaThink(
           model,
           baseUrl,
@@ -477,15 +514,18 @@ function createRawOllamaStreamFn(
           ...(responseFormat !== undefined ? { format: responseFormat } : {}),
         };
 
-        const body = buildOllamaChatRequest({
-          modelId: model.id,
-          providerId: model.provider,
-          messages: ollamaMessages,
-          stream: true,
-          tools: ollamaTools,
-          options: ollamaOptions,
-          requestParams,
-        });
+        const body = buildChatRequest(
+          {
+            modelId: model.id,
+            providerId: model.provider,
+            messages: ollamaMessages,
+            stream: true,
+            tools: ollamaTools,
+            options: ollamaOptions,
+            requestParams,
+          },
+          modelIdSource,
+        );
         const exactModel = body.model;
         const requestBody = await applyProviderPayloadHook(options, body, model);
         const headers =
@@ -512,7 +552,9 @@ function createRawOllamaStreamFn(
           model,
           options as { requestTimeoutMs?: unknown; timeoutMs?: unknown } | undefined,
         );
-        const serializedBody = JSON.stringify(applyOllamaThinkingFloor(requestBody, model));
+        const payload = applyOllamaThinkingFloor(requestBody, model);
+        let buffered = isRecord(payload) && payload.stream === false;
+        const serializedBody = JSON.stringify(payload);
 
         const acquisitionDeadline = localService
           ? buildTimeoutAbortSignal({
@@ -529,9 +571,11 @@ function createRawOllamaStreamFn(
           .finally(acquisitionDeadline?.cleanup);
         wait.start();
         let receivedHeaders = false;
+        const requestObservation = providerRequestObservation.get(options);
         const { response, release, refreshTimeout } = await openOllamaChatResponse({
           request: {
             url: chatUrl,
+            onDispatch: requestObservation?.onDispatch,
             init: { method: "POST", headers },
             capture: {
               sensitiveRequestHeaderNames: Object.keys(headers).filter(
@@ -583,6 +627,9 @@ function createRawOllamaStreamFn(
           const accumulatedToolCalls: OllamaToolCall[] = [];
           const streamedToolCalls: ToolCall[] = [];
           let finalResponse: OllamaChatResponse | undefined;
+          let finalRecordAt: number | undefined;
+          let toolTiming: { snapshotAt: number; provisional: true } | undefined;
+          const trackTextAppends = providerRequestObservation.tracksTextAppends(options);
           let pendingFinalVisibleContent: string | undefined;
           const modelInfo = {
             api: model.api,
@@ -669,18 +716,15 @@ function createRawOllamaStreamFn(
             return buildCurrentContent().filter((part) => part.type !== "toolCall");
           };
 
-          const flushVisibleText = (
-            nextVisibleContent: string | undefined,
-            knownDelta?: string,
-          ) => {
+          const flushVisibleText = (nextVisibleContent: string | undefined, rawDelta?: string) => {
             if (nextVisibleContent === undefined) {
               return;
             }
             const previousVisibleContent = accumulatedVisibleContent;
             const delta =
-              knownDelta === undefined
+              visibleContentSanitizer || rawDelta === undefined
                 ? resolveStreamingTextDelta(previousVisibleContent, nextVisibleContent)
-                : knownDelta;
+                : rawDelta;
             if (!delta) {
               return;
             }
@@ -699,11 +743,35 @@ function createRawOllamaStreamFn(
             }
 
             accumulatedVisibleContent = nextVisibleContent;
-            stream.push({
-              type: "text_delta",
-              contentIndex: textContentIndex(),
-              delta,
-            });
+            const liveSuffix =
+              rawDelta && visibleContentSanitizer && !delta.endsWith(rawDelta)
+                ? rawDelta.trimEnd()
+                : rawDelta;
+            const held =
+              liveSuffix && delta.endsWith(liveSuffix) ? delta.length - liveSuffix.length : 0;
+            stream.push(
+              {
+                type: "text_delta",
+                contentIndex: textContentIndex(),
+                delta,
+                ...(buffered || rawDelta === undefined || held > 0 || delta.length > rawDelta.length
+                  ? { buffered: true }
+                  : {}),
+              },
+              !buffered && held > 0
+                ? {
+                    ...toolTiming,
+                    trackTextAppends: {
+                      held,
+                      length: delta.length,
+                      trimmedSuffix: liveSuffix !== rawDelta,
+                      deliveryOnly: !trackTextAppends,
+                    },
+                  }
+                : trackTextAppends
+                  ? { ...toolTiming, trackTextAppends: true }
+                  : toolTiming,
+            );
           };
 
           const resolveVisibleContent = (final: boolean): string | undefined => {
@@ -720,6 +788,7 @@ function createRawOllamaStreamFn(
               throw new Error(MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE);
             }
             refreshTimeout?.();
+            buffered ||= chunk.done && !textBlockStarted && !accumulatedThinking.trim();
             const thinkingDelta = chunk.message?.thinking || chunk.message?.reasoning;
             if (thinkingDelta && shouldEmitThinking) {
               ensureStreamStarted();
@@ -728,12 +797,16 @@ function createRawOllamaStreamFn(
                 stream.push({ type: "thinking_start", contentIndex: 0, partial: buildPartial() });
               }
               accumulatedThinking += thinkingDelta;
-              stream.push({
-                type: "thinking_delta",
-                contentIndex: 0,
-                delta: thinkingDelta,
-                partial: buildPartial(),
-              });
+              stream.push(
+                {
+                  type: "thinking_delta",
+                  contentIndex: 0,
+                  delta: thinkingDelta,
+                  ...(buffered ? { buffered: true } : {}),
+                  partial: buildPartial(),
+                },
+                toolTiming,
+              );
             }
             if (thinkingDelta && !shouldEmitThinking) {
               suppressedThinkingChars += estimateStringChars(thinkingDelta);
@@ -742,21 +815,23 @@ function createRawOllamaStreamFn(
             if (chunk.message?.content) {
               const rawDelta = chunk.message.content;
               accumulatedRawContent += rawDelta;
-              flushVisibleText(
-                resolveVisibleContent(false),
-                visibleContentSanitizer ? undefined : rawDelta,
-              );
+              flushVisibleText(resolveVisibleContent(false), rawDelta);
             }
             if (chunk.message?.tool_calls?.length) {
               flushVisibleText(resolveVisibleContent(true));
               closeThinkingBlock();
               closeTextBlock();
               for (const rawToolCall of chunk.message.tool_calls) {
+                const args = rawToolCall.function?.arguments;
+                if (!toolTiming && (isRecord(args) || (typeof args === "string" && args.trim()))) {
+                  toolTiming = { snapshotAt: Date.now(), provisional: true };
+                }
                 const id = normalizeOptionalString(rawToolCall.id) ?? `ollama_call_${randomUUID()}`;
                 accumulatedToolCalls.push({ ...rawToolCall, id });
               }
             }
             if (chunk.done) {
+              finalRecordAt = Date.now();
               pendingFinalVisibleContent = resolveVisibleContent(true);
               finalResponse = chunk;
               continue;
@@ -822,6 +897,13 @@ function createRawOllamaStreamFn(
 
           const reason = resolveOllamaStopReason(finalResponse);
           if (reason === "toolUse") {
+            const accepted = toolTiming && { snapshotAt: toolTiming.snapshotAt };
+            if (requestObservation && toolTiming) {
+              requestObservation.snapshot = {
+                kind: "subsequent",
+                timestamp: toolTiming.snapshotAt,
+              };
+            }
             for (const completedToolCall of assistantMessage.content) {
               if (completedToolCall.type !== "toolCall") {
                 continue;
@@ -830,16 +912,23 @@ function createRawOllamaStreamFn(
               const placeholder: ToolCall = { ...completedToolCall, arguments: {} };
               streamedToolCalls.push(placeholder);
               const contentIndex = buildCurrentContent().length - 1;
-              stream.push({ type: "toolcall_start", contentIndex, partial: buildPartial() });
+              stream.push(
+                { type: "toolcall_start", contentIndex, partial: buildPartial() },
+                accepted,
+              );
               const partialJson = JSON.stringify(completedToolCall.arguments);
               const streamingCall = { ...completedToolCall, partialJson };
               streamedToolCalls[streamedToolCalls.length - 1] = streamingCall;
-              stream.push({
-                type: "toolcall_delta",
-                contentIndex,
-                delta: partialJson,
-                partial: buildPartial(),
-              });
+              stream.push(
+                {
+                  type: "toolcall_delta",
+                  contentIndex,
+                  delta: partialJson,
+                  buffered: true,
+                  partial: buildPartial(),
+                },
+                accepted,
+              );
               streamedToolCalls[streamedToolCalls.length - 1] = completedToolCall;
               stream.push({
                 type: "toolcall_end",
@@ -850,11 +939,7 @@ function createRawOllamaStreamFn(
             }
           }
 
-          stream.push({
-            type: "done",
-            reason,
-            message: assistantMessage,
-          });
+          stream.push({ type: "done", reason, message: assistantMessage }, finalRecordAt);
         } finally {
           try {
             await release();
@@ -896,7 +981,9 @@ export function createOllamaStreamFn(
   defaultHeaders?: ModelRequestHeaders,
 ): StreamFn {
   return wrapOllamaToolNames(
-    createPlainTextToolCallCompatWrapper(createRawOllamaStreamFn(baseUrl, defaultHeaders)),
+    createPlainTextToolCallCompatWrapper(
+      createRawOllamaStreamFn("reference", baseUrl, defaultHeaders),
+    ),
   );
 }
 
@@ -914,6 +1001,7 @@ export function createConfiguredOllamaStreamFn(params: {
   return wrapOllamaToolNames(
     createPlainTextToolCallCompatWrapper(
       createRawOllamaStreamFn(
+        "selected",
         baseUrl,
         params.model.headers,
         params.providerBaseUrl?.trim() || !modelBaseUrl ? params.localService : undefined,

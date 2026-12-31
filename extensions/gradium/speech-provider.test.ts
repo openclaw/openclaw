@@ -1,6 +1,7 @@
 import "openclaw/plugin-sdk/compiled-subprocess-testing";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { SpeechSynthesisRequest } from "openclaw/plugin-sdk/speech";
+import * as speechProvider from "openclaw/plugin-sdk/speech-provider";
 import { installPinnedHostnameTestHooks } from "openclaw/plugin-sdk/test-media-understanding";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { createStreamingResponse } from "../test-support/streaming-error-response.js";
@@ -62,6 +63,7 @@ describe("gradium speech provider", () => {
   it.each([
     ["audio-file", "wav", false],
     ["voice-note", "opus", true],
+    ["telephony", "wav", false],
   ] as const)(
     "synthesizes %s as %s via the Gradium TTS endpoint",
     async (target, format, voiceCompatible) => {
@@ -75,6 +77,17 @@ describe("gradium speech provider", () => {
       expect(result.audioBuffer).toEqual(audioData);
     },
   );
+
+  it("reports profiled Opus audio files as voice compatible", async () => {
+    vi.spyOn(speechProvider, "resolveGradiumSpeechPlaybackFormat").mockReturnValueOnce("opus");
+    const result = await provider.synthesize(request);
+    expectRequest({ output_format: "opus" });
+    expect(result).toMatchObject({
+      outputFormat: "opus",
+      fileExtension: ".opus",
+      voiceCompatible: true,
+    });
+  });
 
   it.each([
     [undefined, undefined, "YTpq7expH9539ERJ"],

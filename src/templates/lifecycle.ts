@@ -19,7 +19,12 @@ import {
 import { planBundledTemplateDependency } from "./bundled-dependency-plan.js";
 import { templateDependencyInventory } from "./dependency-inventory.js";
 import { digestTemplateBytes, digestTemplateValue } from "./digest.js";
-import { digestTemplateMcpServer, templateMcpServerCollisionMessage } from "./mcp.js";
+import {
+  digestTemplateMcpServer,
+  templateMcpHeaders,
+  templateMcpServerConfig,
+  templateMcpServerCollisionMessage,
+} from "./mcp.js";
 import { planTemplatePortableAutomation } from "./portable-automation.js";
 import { templateManifestWorkspaceConflictsWithPath } from "./schema.js";
 import { templateWorkspaceSourceFailure } from "./source-diagnostics.js";
@@ -592,7 +597,8 @@ export async function buildTemplateAddPlan(params: {
     const existingServer = context.existingMcpServers?.[name];
     const exactExisting =
       existingServer !== undefined &&
-      digestTemplateMcpServer(existingServer) === digestTemplateMcpServer(server);
+      digestTemplateMcpServer(existingServer) ===
+        digestTemplateValue(templateMcpServerConfig(server, existingServer));
     const blocked =
       !exactExisting && (existingMcpServerNames.has(name) || existingServer !== undefined);
     if (blocked) {
@@ -616,6 +622,14 @@ export async function buildTemplateAddPlan(params: {
     );
     for (const requiredName of requiredNames) {
       readinessRequirements.push({ kind: "environment", mcpServer: name, name: requiredName });
+    }
+    if ("headerInputs" in server) {
+      const local = templateMcpHeaders(context.config?.mcp?.servers?.[name]?.headers);
+      for (const header of server.headerInputs ?? []) {
+        if (!exactExisting || !String(local.get(header.toLowerCase())?.[1] ?? "").trim()) {
+          readinessRequirements.push({ kind: "mcp-header", mcpServer: name, name: header });
+        }
+      }
     }
     if ("auth" in server && server.auth === "oauth") {
       readinessRequirements.push({ kind: "oauth", mcpServer: name });

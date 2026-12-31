@@ -37,11 +37,13 @@ import type {
   LocalTurnPlacementClaim,
   RequiredSessionPlacementAdmission,
 } from "./session-placement-admission.types.js";
+import { withoutSessionPlacementComputer } from "./session-placement-computer.js";
 import {
   resolveSessionPlacementForcedTerminalSettlement,
   resolveSessionPlacementTurnSettlementAssertion,
   withoutSessionPlacementForcedTerminalSettlement,
 } from "./session-placement-forced-terminal-settlement.js";
+import { withoutSessionSkillResources } from "./session-placement-skill-resources.js";
 import { withSessionPlacementTurnInput } from "./session-placement-turn-input.js";
 import {
   getGatewayToolCallerIdentity,
@@ -56,6 +58,7 @@ export type SessionPlacementSandboxParams = {
   sessionId: string;
   sessionKey?: string;
   workspaceDir: string;
+  nativeTools?: true;
 };
 
 export type PreparedSessionPlacementSandbox = Disposable & {
@@ -65,7 +68,6 @@ export type PreparedSessionPlacementSandbox = Disposable & {
 
 export type SessionPlacementAdmissionProvider = {
   withRequiredSession?: RequiredSessionPlacementAdmission;
-  usesWorkerInference?: (identity: Omit<LocalTurnPlacementClaim, "runId">) => Promise<boolean>;
   resolveRuntimeOverride?: (
     identity: Omit<LocalTurnPlacementClaim, "runId">,
   ) => Promise<string | undefined>;
@@ -135,6 +137,28 @@ export function withoutRequiredSessionPlacement<T>(task: () => T): T {
   return requiredPlacementScope.exit(task);
 }
 
+function requiredPlacementScopeFor(sessionId: string) {
+  const admitted = requiredPlacementScope.getStore();
+  return admitted?.identity.sessionId === sessionId ? admitted : undefined;
+}
+
+function admittedRequiredPlacementAssertion(sessionId: string): SessionSourceAssertion | undefined {
+  const admitted = requiredPlacementScopeFor(sessionId);
+  return admitted && admitted.provider === state.provider
+    ? admitted.assertPlacementCurrent
+    : undefined;
+}
+
+export function assertRequiredPlacementSandbox(sessionId: string, placed: boolean): void {
+  const assertRequiredPlacementCurrent = placed
+    ? undefined
+    : admittedRequiredPlacementAssertion(sessionId);
+  if (assertRequiredPlacementCurrent) {
+    assertRequiredPlacementCurrent();
+    assertRequiredWorkerLocalExecution(getRuntimeConfig(), "Gateway");
+  }
+}
+
 export async function withRequiredSessionPlacement<T>(
   identity: Omit<LocalTurnPlacementClaim, "runId">,
   options: {
@@ -144,10 +168,9 @@ export async function withRequiredSessionPlacement<T>(
   },
   task: () => Promise<T>,
 ): Promise<T> {
-  const inherited = requiredPlacementScope.getStore();
+  const inherited = requiredPlacementScopeFor(identity.sessionId);
   if (
     inherited &&
-    inherited.identity.sessionId === identity.sessionId &&
     inherited.identity.agentId === identity.agentId &&
     inherited.identity.sessionKey === identity.sessionKey
   ) {
@@ -194,12 +217,6 @@ export async function withRequiredSessionPlacement<T>(
   );
 }
 
-export async function sessionPlacementUsesWorkerInference(
-  identity: Omit<LocalTurnPlacementClaim, "runId">,
-): Promise<boolean> {
-  return (await state.provider?.usesWorkerInference?.(identity)) === true;
-}
-
 export function captureSessionPlacementCompactionSuccessorAssertion(): SessionPlacementAdmissionProvider["assertCompactionSuccessorAllowed"] {
   const provider = state.provider;
   return (params) => {
@@ -220,6 +237,12 @@ function withPlacementTurnCallerScope<T>(
   return instance && getGatewayToolCallerIdentity()?.operationalRunInstance === instance
     ? task()
     : withoutGatewayToolCallerIdentity(() => runWithoutOwnedSessionTranscriptWrites(task));
+}
+
+function withoutInheritedPlacementScopes<T>(task: () => Promise<T>): Promise<T> {
+  return withoutSessionPlacementForcedTerminalSettlement(() =>
+    withoutSessionPlacementComputer(() => withoutSessionSkillResources(task)),
+  );
 }
 
 export async function withSessionPlacementTurnAdmission(
@@ -273,8 +296,13 @@ async function executeAdmittedSessionPlacementTurn(
     onAdmitted?.();
   };
   const runAdmittedLocalTurn = async () => {
-    assertRequiredWorkerLocalExecution(getRuntimeConfig(), "Gateway");
-    assertRequiredWorkerLocalExecution(params.config ?? {}, "Gateway");
+    const assertRequiredPlacementCurrent = admittedRequiredPlacementAssertion(claim.sessionId);
+    if (assertRequiredPlacementCurrent) {
+      assertRequiredPlacementCurrent();
+    } else {
+      assertRequiredWorkerLocalExecution(getRuntimeConfig(), "Gateway");
+      assertRequiredWorkerLocalExecution(params.config ?? {}, "Gateway");
+    }
     const settle = resolveSessionPlacementForcedTerminalSettlement();
     const assertPlacementCurrent = resolveSessionPlacementTurnSettlementAssertion();
     if (params.replyOperation && settle) {
@@ -317,7 +345,7 @@ async function executeAdmittedSessionPlacementTurn(
     },
   );
   const result = await withPlacementTurnCallerScope(params, () =>
-    withoutSessionPlacementForcedTerminalSettlement(() =>
+    withoutInheritedPlacementScopes(() =>
       provider
         ? provider.executeTurn(claim, params, runAdmittedLocalTurn, admitTurn, assertCurrent)
         : runAdmittedLocalTurn(),
@@ -423,7 +451,7 @@ export async function withLocalSessionPlacementTurnSettlement(
           }
         };
         const result = await withPlacementTurnCallerScope(options, () =>
-          withoutSessionPlacementForcedTerminalSettlement(() =>
+          withoutInheritedPlacementScopes(() =>
             provider
               ? provider.executeLocalTurn(claim, runLocal, assertAdmissionCurrent)
               : runLocal(),

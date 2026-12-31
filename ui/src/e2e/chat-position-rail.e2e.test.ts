@@ -332,8 +332,9 @@ async function trackReader(page: Page) {
   expect(pressedBounds.y).toBeCloseTo(edgeBounds.y, 2);
   const edgeTarget = transcript.locator('.chat-bubble[data-entry-id="position-rail-60"]');
   await expect.poll(() => fits(edgeTarget, ".chat-thread")).toBe(true);
-  await page.mouse.move(700, 80);
-  await setScrollTop(transcript, 0);
+  await transcript.hover();
+  await page.mouse.wheel(0, -100000);
+  await expect.poll(() => scrollTop(transcript)).toBe(0);
   await expect.poll(currentMarkerIndex).toBeLessThan(10);
   await expect.poll(currentIsVisible).toBe(true);
 

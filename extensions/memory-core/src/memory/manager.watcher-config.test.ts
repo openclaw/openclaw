@@ -9,10 +9,7 @@ import {
 import { MEMORY_INDEX_CHUNKS_TABLE } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  configureMemoryCoreDreamingStateForTests,
-  resetMemoryCoreDreamingStateForTests,
-} from "../test-helpers.js";
+import { configureMemoryCoreStateForTests, resetMemoryCoreStateForTests } from "../test-helpers.js";
 import { runInMemoryTestBackgroundContext } from "./background-context.test-support.js";
 import type { MemoryFileWatcherOptions } from "./file-watcher.js";
 import { MemoryIndexDatabase } from "./manager-database-context.js";
@@ -52,6 +49,7 @@ vi.mock("openclaw/plugin-sdk/file-access-runtime", async (original) => ({
 describe("Memory watch configuration", () => {
   let state: Awaited<ReturnType<typeof createOpenClawTestState>>;
   let manager: MemoryIndexManager | null = null;
+  let finishReopen: (() => Promise<MemoryIndexManager | null>) | undefined;
   beforeEach(async () => {
     observer.reset();
     settledChanges.mockReset();
@@ -62,26 +60,29 @@ describe("Memory watch configuration", () => {
     await fs.mkdir(state.path("extra"));
   });
   afterEach(async () => {
+    if (finishReopen) {
+      manager = await finishReopen();
+      finishReopen = undefined;
+    }
     await manager?.close();
     manager = null;
     vi.restoreAllMocks();
     vi.useRealTimers();
     vi.unstubAllEnvs();
-    resetMemoryCoreDreamingStateForTests();
+    resetMemoryCoreStateForTests();
     await state.cleanup();
   });
   async function openManager(text: string, sessions = false) {
     const file = path.join(state.workspaceDir, "memory", "note.md");
     await fs.writeFile(file, text);
-    await configureMemoryCoreDreamingStateForTests(state.env);
+    await configureMemoryCoreStateForTests(state.env);
     const cfg: OpenClawConfig = {
       plugins: { enabled: false },
       agents: { defaults: { workspace: state.workspaceDir }, entries: { main: {} } },
       memory: {
         search: {
           provider: "none",
-          sources: ["memory"],
-          ...(sessions ? { rememberAcrossConversations: true } : {}),
+          sources: sessions ? ["memory", "sessions"] : ["memory"],
           store: { vector: { enabled: false } },
           extraPaths: [state.path("extra")],
         },
@@ -101,6 +102,36 @@ describe("Memory watch configuration", () => {
   }
   const snippets = async (active: MemoryIndexManager, text: string) =>
     (await active.search(text, { minScore: 0 })).map((result) => result.snippet);
+
+  it("searches the published index before a reopened watcher is ready", async () => {
+    const { active, cfg } = await openManager("Friday deployment at noon.");
+    await active.close();
+    manager = null;
+    observer.reset();
+    const started = createDeferred<void>();
+    const ready = createDeferred<void>();
+    const watch = observer.watch.getMockImplementation()!;
+    observer.watch.mockImplementationOnce((root, options) => {
+      const subscription = watch(root, options);
+      started.resolve();
+      return { ...subscription, ready: ready.promise };
+    });
+    const opening = MemoryIndexManager.get({
+      runInBackgroundContext: runInMemoryTestBackgroundContext,
+      cfg,
+      agentId: "main",
+    });
+    finishReopen = () => {
+      ready.resolve();
+      return opening;
+    };
+    await started.promise;
+    const reopened = await opening;
+    if (!reopened) {
+      throw new Error("memory manager unavailable");
+    }
+    expect(await snippets(reopened, "Friday")).toContain("Friday deployment at noon.");
+  });
 
   it("does not invalidate a foreground index again when its baseline debounce arrives", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });

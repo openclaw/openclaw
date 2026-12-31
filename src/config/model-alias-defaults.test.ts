@@ -52,23 +52,26 @@ const customManifestRegistry = {
   diagnostics: [],
 } satisfies PluginManifestRegistry;
 
-it("preserves an authored Sonnet alias when the new default target is also present", () => {
-  const models = {
-    "anthropic/claude-sonnet-5": { alias: "Sonnet" },
-    "anthropic/claude-sonnet-5-5": {},
-  };
+it.each(["opus", "sonnet"])("defaults %s without taking over an authored alias", (alias) => {
+  const current = `anthropic/claude-${alias}-5-6`;
+  const pinned = `anthropic/claude-${alias}-5-5`;
+  expect(defaultModels({ [pinned]: {}, [current]: {} })).toEqual({
+    [pinned]: {},
+    [current]: { alias },
+  });
+  const models = { [pinned]: { alias: alias.toUpperCase() }, [current]: {} };
   expect(defaultModels(structuredClone(models))).toEqual(models);
 });
 
 it.each([undefined, ""])("defaults only unauthored Google aliases (%s)", (alias) => {
   expect(
     defaultModels({
-      "google/gemini-4-argon": { alias },
+      "google/gemini-4-carbon": { alias },
       "google/gemini-3.8-flash": { alias },
       "google/gemini-3.5-flash-lite": { alias },
     }),
   ).toEqual({
-    "google/gemini-4-argon": { alias: alias ?? "gemini" },
+    "google/gemini-4-carbon": { alias: alias ?? "gemini" },
     "google/gemini-3.8-flash": { alias: alias ?? "gemini-flash" },
     "google/gemini-3.5-flash-lite": { alias: alias ?? "gemini-flash-lite" },
   });

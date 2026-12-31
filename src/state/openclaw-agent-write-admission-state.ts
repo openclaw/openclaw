@@ -9,6 +9,8 @@ import {
 export type AgentDatabaseWriteTiming = StoreWriterTiming & {
   operation?: "direct" | "worker" | "ordered-read";
   operationLabel?: string;
+  /** Time spent yielding before admission. Included in queueWaitMs when the writer starts. */
+  backgroundDeferralMs?: number;
   caller?: string;
   worker?: SqliteWorkerReservationObservation;
   holderAtEnqueue?: { operation: string; threadId?: number; heldMs: number };
@@ -20,7 +22,7 @@ export const agentDatabaseWriteAdmissionState = resolveGlobalSingleton(
     queues: Map<
       string,
       StoreWriterQueue & {
-        holder?: AgentDatabaseWriteTiming;
+        holders?: { timing: AgentDatabaseWriteTiming }[];
       }
     >;
     acquisition?: Promise<void>;

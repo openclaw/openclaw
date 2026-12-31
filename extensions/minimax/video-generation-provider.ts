@@ -178,12 +178,14 @@ function resolveMinimaxModelCapabilities(
         ...modeCapabilities,
         enabled: true,
         maxInputImages: MINIMAX_H3_MAX_REFERENCE_IMAGES,
+        supportedImageRoles: ["first_frame", "last_frame", "reference_image"],
       },
       videoToVideo: {
         ...modeCapabilities,
         enabled: true,
         maxInputImages: MINIMAX_H3_MAX_REFERENCE_IMAGES,
         maxInputVideos: MINIMAX_H3_MAX_REFERENCE_VIDEOS,
+        supportedImageRoles: ["reference_image"],
       },
     };
   }
@@ -210,6 +212,7 @@ function resolveMinimaxModelCapabilities(
       ...modeCapabilities,
       enabled: true,
       maxInputImages: 1,
+      supportedImageRoles: ["first_frame"],
     },
     videoToVideo: { enabled: false },
   };
@@ -524,6 +527,7 @@ export function buildMinimaxVideoGenerationProvider(
         ...sharedModeCapabilities,
         enabled: true,
         maxInputImages: 1,
+        supportedImageRoles: ["first_frame"],
         maxInputImagesByModel: MINIMAX_H3_MAX_INPUT_IMAGES_BY_MODEL,
         maxInputAudios: 0,
         maxInputAudiosByModel: MINIMAX_H3_MAX_INPUT_AUDIOS_BY_MODEL,
@@ -574,13 +578,15 @@ export function buildMinimaxVideoGenerationProvider(
         defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
       });
       const maxBytes = resolveGeneratedMediaMaxBytes(req.cfg, "video");
-      const downloadVideoFromUrl = (url: string) =>
+      const downloadVideoFromUrl = (url: string, taskId: string) =>
         downloadGeneratedVideoAsset({
           url,
+          overflowUrl: url,
           timeoutMs: downloadTimeoutMs ?? DEFAULT_TIMEOUT_MS,
           defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
           fetchFn: fetch,
           provider: "minimax",
+          taskId,
           label: "MiniMax generated video download",
           requestFailedMessage: "MiniMax generated video download failed",
           maxBytes,
@@ -626,7 +632,7 @@ export function buildMinimaxVideoGenerationProvider(
         if (!videoUrl) {
           throw new Error("MiniMax video generation completed without a video URL");
         }
-        const video = await downloadVideoFromUrl(videoUrl);
+        const video = await downloadVideoFromUrl(videoUrl, taskId);
         const task = completed.task;
         return {
           videos: [video],
@@ -694,7 +700,7 @@ export function buildMinimaxVideoGenerationProvider(
       const fileId = normalizeOptionalString(completed.file_id);
       let video: GeneratedVideoAsset;
       if (videoUrl) {
-        video = await downloadVideoFromUrl(videoUrl);
+        video = await downloadVideoFromUrl(videoUrl, taskId);
       } else if (fileId) {
         const url = new URL(`${baseUrl}/v1/files/retrieve`);
         url.searchParams.set("file_id", fileId);
@@ -740,7 +746,7 @@ export function buildMinimaxVideoGenerationProvider(
         if (!downloadUrl) {
           throw new Error("MiniMax generated video metadata missing download_url");
         }
-        const downloaded = await downloadVideoFromUrl(downloadUrl);
+        const downloaded = await downloadVideoFromUrl(downloadUrl, taskId);
         video = {
           ...downloaded,
           fileName: normalizeOptionalString(metadata.file?.filename) || downloaded.fileName,

@@ -96,6 +96,8 @@ it.each([
     "sessions.list",
     ["operator.sessions.read"],
   ],
+  ["a cron owner uses write", ["operator.write"], "cron.run", ["operator.write"]],
+  ["an admin can run another owner's job", ["operator.admin"], "cron.run", ["operator.admin"]],
   ["a read grant keeps operator.read", ["operator.read"], "sessions.list", ["operator.read"]],
   [
     "a method without a session scope keeps its upgrade",
@@ -110,6 +112,21 @@ it.each([
 
   expect(state.clientOptions?.scopes).toEqual(expected);
 });
+
+it.each(["cron.run", "cron.update", "cron.remove"])(
+  "preserves shared admin access for %s",
+  async (method) => {
+    state.grant = null;
+    await callGatewayCli({ method, token: "shared-token" });
+    await callGatewayCli({ method, password: "shared-password" });
+    await callGatewayCli({ method, token: "shared-token", scopes: ["operator.write"] });
+    expect(state.requestedScopes).toEqual([
+      ["operator.admin"],
+      ["operator.admin"],
+      ["operator.write"],
+    ]);
+  },
+);
 
 function scopeUpgradeRefusal(approvedScopes: string[]) {
   return Object.assign(new Error("scope upgrade pending approval"), {
