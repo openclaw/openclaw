@@ -473,6 +473,7 @@ enum CacheAdjustment<'a> {
     FollowRouter {
         order: &'a [String],
         router: usize,
+        system: Option<&'a str>,
     },
     Repair {
         missing: &'a [String],
@@ -576,7 +577,11 @@ fn update_cached_handler(
             }
             // Recheck the full row under the lock. A new user entry can
             // supersede a router we found in a lower directory.
-            Some(CacheAdjustment::FollowRouter { order, router }) => {
+            Some(CacheAdjustment::FollowRouter {
+                order,
+                router,
+                system,
+            }) => {
                 if !entries.clone().eq(order.iter().map(String::as_str)) {
                     return Ok(());
                 }
@@ -584,6 +589,8 @@ fn update_cached_handler(
                 if let Some(id) = order.get(router) {
                     ids.extend([id.as_str(), handler]);
                     skip += 1;
+                } else if let Some(id) = system {
+                    ids.extend([id, handler]);
                 }
             }
             _ => {}
@@ -666,9 +673,19 @@ fn update_cached_handler(
 enum PackageLauncher {
     DropsUrl(PathBuf),
     ForwardsUrl(PathBuf),
+    Separate(PathBuf),
     Offline(PathBuf),
     Missing,
     Other,
+}
+
+#[cfg(target_os = "linux")]
+impl PackageLauncher {
+    // A separate working installation owns its command and priority.
+    // Its stock ID still participates in association removals.
+    fn independent(&self) -> bool {
+        matches!(self, Self::Separate(_) | Self::Other)
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -1056,7 +1073,7 @@ fn missing_default(
     // The old profile's first choice is still ours with offline backups.
     // A package ID alone cannot establish that ownership across a list.
     matches!(ids, [first, ..] if legacy.is_some_and(|old| old.offline && old.id == first.as_str()))
-        || matches!(ids, [only] if only.as_str() == package && !matches!(launcher, PackageLauncher::Other))
+        || matches!(ids, [only] if only.as_str() == package && !launcher.independent())
 }
 
 #[cfg(target_os = "linux")]
@@ -1202,7 +1219,7 @@ fn saved_registration(
     (xdg, gio): (Option<&str>, &str),
     (installed, may_offer, mut legacy_profile): (bool, bool, Option<LegacyProfile>),
     (user_cache, advertises): (&[String], bool),
-) -> Result<(Registration, bool), Box<dyn std::error::Error>> {
+) -> Result<(Registration, bool, Vec<KeyFile>), Box<dyn std::error::Error>> {
     let query_failed = xdg.is_none();
     let xdg = xdg.unwrap_or_default();
     let bare = matches!(launcher, PackageLauncher::DropsUrl(_)).then_some(package);
@@ -1290,6 +1307,8 @@ fn saved_registration(
         && (xdg == package || query_failed);
     let mut check_package = !matches!(launcher, PackageLauncher::Other);
     let mut package_removed = false;
+    let mut local_lists = Vec::new();
+    let mut collect_local = !user_cache.is_empty();
     let mut added = false;
     let mut removed = false;
     let mut desktop_router = false;
@@ -1319,6 +1338,11 @@ fn saved_registration(
             // associations. The first mention wins through the directory
             // containing our launcher, even without a saved default.
             let associations = check_association && name == "mimeapps.list";
+            // Other desktop IDs have their own first mention. Reuse the
+            // same files if a stale cache later needs local fallbacks.
+            if collect_local && name == "mimeapps.list" {
+                local_lists.push(entry.clone());
+            }
             // A per-desktop default can still open a withdrawn handler.
             // Only a shared choice can cancel the inherited opt-out.
             let desktop_only = name != "mimeapps.list" && name != "defaults.list";
@@ -1530,12 +1554,13 @@ fn saved_registration(
         // Each desktop ID stops inheriting removals at its own directory.
         // A system package can sit below our generated user launcher.
         if legacy.is_some() {
+            collect_local = false;
             // The declaration stays withdrawn after its cache slot is
             // gone. An explicit addition above still takes precedence.
             if check_package && local_declaration == Some(false) {
                 package_removed = true;
             }
-            if !matches!(launcher, PackageLauncher::ForwardsUrl(path) | PackageLauncher::DropsUrl(path) | PackageLauncher::Offline(path) if path.parent() != Some(dir.as_path()))
+            if !matches!(launcher, PackageLauncher::ForwardsUrl(path) | PackageLauncher::Separate(path) | PackageLauncher::DropsUrl(path) | PackageLauncher::Offline(path) if path.parent() != Some(dir.as_path()))
             {
                 check_package = false;
             }
@@ -1544,6 +1569,7 @@ fn saved_registration(
         if settled(&selected)
             && others.is_empty()
             && !check_package
+            && !collect_local
             && !check_association
             && !legacy_profile
                 .as_ref()
@@ -1554,7 +1580,7 @@ fn saved_registration(
     }
     // Withdrawing the package and moving the selected AppImage can
     // happen together. Resolve both IDs before admitting either write.
-    let resolve = |action| Ok((action, package_removed && cached_package));
+    let resolve = |action| Ok((action, package_removed && cached_package, local_lists));
     if removed
         || legacy_profile
             .as_ref()
@@ -1597,7 +1623,7 @@ fn saved_registration(
         return resolve(action);
     }
     // GIO can have no handler precisely because the user removed the
-    // package. Registering the same binary under a new ID undoes that
+    // package. Registering another copy under a new ID undoes that
     // decision. The generated ID can still have its own explicit choice.
     if package_removed && !added {
         return resolve(if installed && advertises {
@@ -1623,7 +1649,7 @@ fn saved_registration(
     if offline_choice {
         if installed
             && gio.is_empty()
-            && !matches!(launcher, PackageLauncher::Other)
+            && !launcher.independent()
             && (no_xdg || xdg == generated || xdg == package)
             && indexed
         {
@@ -1651,7 +1677,7 @@ fn saved_registration(
             .as_ref()
             .filter(|old| old.offline)
             .map_or("", |old| old.id.as_str());
-        let stock = if user_package || matches!(launcher, PackageLauncher::Other) {
+        let stock = if user_package || launcher.independent() {
             ""
         } else {
             package
@@ -1931,7 +1957,7 @@ fn register_handler(
                         || command.canonicalize().ok().as_ref() != Some(&exe)
                 })
             {
-                PackageLauncher::Other
+                PackageLauncher::Separate(path)
             } else {
                 PackageLauncher::ForwardsUrl(path)
             }
@@ -2004,7 +2030,7 @@ fn register_handler(
         .as_ref()
         .is_some_and(|old| old.leads(gio, &prior_order));
     let may_offer = appimage.is_some() || indexed_legacy;
-    let (action, evict_package) = saved_registration(
+    let (action, evict_package, local_lists) = saved_registration(
         &mime,
         &generated,
         &launcher,
@@ -2013,6 +2039,17 @@ fn register_handler(
         (installed, may_offer, legacy_profile),
         (&prior_order, advertises),
     )?;
+    let local_opt_out = |id: &str| {
+        for list in &local_lists {
+            if lists_handler(list, "Added Associations", &mime, id) {
+                return false;
+            }
+            if lists_handler(list, "Removed Associations", &mime, id) {
+                return true;
+            }
+        }
+        false
+    };
     // Both withdrawals can expose a deleted cache leader. Stop at
     // the first surviving launcher even if its command is offline.
     let stale_prefix = |update_generated: bool| {
@@ -2101,6 +2138,7 @@ fn register_handler(
             let missing = stale_prefix(true);
             if !prior_order.is_empty() {
                 local = local_fallbacks(&applications, &mime, &[&generated, &launcher])?;
+                local.retain(|id| !local_opt_out(id));
             }
             Some(CacheAdjustment::Repair {
                 missing,
@@ -2174,6 +2212,7 @@ fn register_handler(
     // XDG may still report the package we're removing. A repaired
     // command can become the first slot even without a saved default.
     let was_quoted = command.as_deref().is_some_and(|line| line.starts_with('"'));
+    let mut system_route = None;
     let surviving_route = if (needs_quotes || was_quoted)
         && !prior_order.is_empty()
         && default.is_ok()
@@ -2189,11 +2228,14 @@ fn register_handler(
             |id: &str| id != generated && id != launcher && generic_route(id).unwrap_or(false);
         match prior_order.get(first) {
             Some(id) => usable(id),
-            None => application_directories()
-                .skip(1)
-                .find_map(|dir| menu_leader(&dir, "", &mime))
-                .as_deref()
-                .is_some_and(usable),
+            None => {
+                system_route = application_directories()
+                    .skip(1)
+                    .find_map(|dir| menu_leader(&dir, "", &mime));
+                system_route
+                    .as_deref()
+                    .is_some_and(|id| usable(id) && !local_opt_out(id))
+            }
         }
         .then_some(first)
     } else {
@@ -2211,6 +2253,11 @@ fn register_handler(
                 Some(CacheAdjustment::FollowRouter {
                     order: &prior_order,
                     router,
+                    // Generic XDG ignores TryExec. If GIO cannot use the
+                    // lower route, keep its selected image behind that ID.
+                    system: system_route.as_deref().filter(|id| {
+                        current_id.as_deref() == Some(generated.as_str()) && !installed_handler(id)
+                    }),
                 }),
             )
             .map(|()| true);
@@ -2420,15 +2467,26 @@ fn register_handler(
         }
         let Some(exec) = exec else {
             // The native build cannot rewrite a portable installation.
-            // It can still see the unchanged recorded command it exposes.
+            // Tauri's original quoted launcher predates command records.
             if evict_package
                 && cached
                 && stock
                 && association
-                && command == registered
+                && was_quoted
+                && (command == registered
+                    || (registered.is_none()
+                        && types == mime
+                        && entry.keys("Desktop Entry")?.len() == 6
+                        && command
+                            .as_deref()
+                            .and_then(desktop_path)
+                            .is_some_and(|path| {
+                                product_image(&path, product)
+                                    || release_filename(&path, product).is_some()
+                            })))
                 && !custom_launch(&entry)?
             {
-                follow_router(was_quoted)?;
+                follow_router(true)?;
             }
             return finish();
         };

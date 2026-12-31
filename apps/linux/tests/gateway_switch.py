@@ -596,6 +596,23 @@ class GatewaySwitchFixture(GatewayFixture):
             if self.chrome.command("gio", "mime", mime).splitlines()[0] != before:
                 raise RuntimeError("Startup changed GIO's existing package removal decision")
             preference.unlink()
+        # A second build must also honor the stock package removal.
+        # A missing first cache ID used to trigger a fresh registration.
+        package_binary = installed / binary.name
+        package_binary.unlink()
+        package_binary.symlink_to("/usr/bin/echo")
+        preferences.write_text(f"[Removed Associations]\n{mime}={launcher.name};\n")
+        cache.write_text(f"[MIME Cache]\n{mime}=deleted.desktop;\n")
+        prior = {p: p.read_bytes() for p in (preferences, cache, system_index, launcher)}
+        app = restart_for_registration()
+        if generated.exists() or any(p.read_bytes() != v for p, v in prior.items()):
+            raise RuntimeError("Starting another build overrode the system package removal")
+        if not self.chrome.command("gio", "mime", mime).startswith("No default applications"):
+            raise RuntimeError("A stale index undid an opt-out in GIO")
+        cache.unlink()
+        preferences.unlink()
+        package_binary.unlink()
+        package_binary.symlink_to(binary)
         system_index.unlink()
         app = restart_for_registration()
         expect_current_handler()
@@ -721,7 +738,7 @@ class GatewaySwitchFixture(GatewayFixture):
                 if generated.read_bytes() != b"invalid desktop file\n":
                     raise RuntimeError("Repaired an unrelated malformed launcher")
             elif generated.readlink() != target or (target.read_bytes() if target.exists() else None) != (
-                without_type if state == "linked" else None
+                None if state == "dangling" else without_type
             ):
                 raise RuntimeError("Package cleanup changed a user link or its destination")
             if cache.read_text() != f"[MIME Cache]\n{mime}={remaining.name};\n{other_row}\n":
@@ -1570,6 +1587,34 @@ class GatewaySwitchFixture(GatewayFixture):
                 raise RuntimeError("The added image lost its URL")
             if self.chrome.command("xdg-open", "openclaw://dashboard") != "router openclaw://dashboard":
                 raise RuntimeError("The bare package slot took precedence over the router")
+            preferences.write_bytes(package_removal)
+            local_package.write_bytes(link_package)
+            generated.write_text(legacy_entry.replace(str(previous), str(outer)))
+            tauri = generated.read_bytes()
+            cache.write_text(package_first)
+            del os.environ["APPIMAGE"], os.environ["APPDIR"]
+            app = restart_for_registration()
+            os.environ.update(APPIMAGE=str(outer), APPDIR=str(mount))
+            if generated.read_bytes() != tauri:
+                raise RuntimeError("Package withdrawal rewrote the legacy AppImage")
+            if self.chrome.command("xdg-open", "openclaw://dashboard") != "router openclaw://dashboard":
+                raise RuntimeError("A quoted legacy image stranded its fallback")
+            generated.write_bytes(unchanged)
+            # A system route may work only in generic XDG. Preserve GIO's
+            # working image even when XDG skips the missing TryExec check.
+            router.rename(system_router)
+            system_router.write_text(direct.replace("Exec=", "TryExec=/offline/missing\nExec="))
+            system_cache.write_text(f"[MIME Cache]\n{mime}={system_router.name};\n")
+            cache.write_text(f"[MIME Cache]\n{mime}={launcher.name};{generated.name};\n")
+            app = restart_for_registration(inner)
+            expect_current_handler(outer)
+            if self.chrome.command("gio", "open", "openclaw://dashboard") != "openclaw://dashboard":
+                raise RuntimeError("The generic system route displaced the selected GIO image")
+            if self.chrome.command("xdg-open", "openclaw://dashboard") != "router openclaw://dashboard":
+                raise RuntimeError("The system router with a missing TryExec lost the generic URL")
+            system_router.rename(router)
+            router.write_text(direct)
+            system_cache.unlink()
             cache.write_bytes(listed)
             local_package.unlink()
             record("restart retires the package and delivers the URL to the moved selection")
@@ -1752,6 +1797,17 @@ class GatewaySwitchFixture(GatewayFixture):
             raise RuntimeError("The moved app did not reclaim its slot")
         if preferences.read_bytes() != saved_test or test_row not in cache.read_text().splitlines():
             raise RuntimeError("Ordinary registration changed the test profile's saved backup")
+        # A local declaration can be missing from the stale row because
+        # the user removed the app from this scheme.
+        withdrawn_router = applications / "withdrawn.desktop"
+        withdrawn_router.write_bytes(router.read_bytes())
+        preferences.write_bytes(saved_test + f"[Removed Associations]\n{mime}={withdrawn_router.name};\n".encode())
+        cache.write_text(f"[MIME Cache]\n{mime}=deleted.desktop;{generated.name};\n{test_row}\n")
+        app = restart_for_registration()
+        if withdrawn_router.name in cache.read_text() or router.name not in cache.read_text():
+            raise RuntimeError("Stale row repair ignored a local fallback removal")
+        withdrawn_router.unlink()
+        preferences.write_bytes(saved_test)
         # A surviving offline slot must not hide a second, unindexed
         # launcher just because its executable is away during recovery.
         generated.write_text(old_entry)
