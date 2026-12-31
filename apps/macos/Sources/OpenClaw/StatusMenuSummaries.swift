@@ -263,6 +263,19 @@ final class StatusMenuSummaries: NSObject {
         self.reconcileSubmenu(for: item, entries: entries)
     }
 
+    /// Rows keep their own target. The primary and a saved dashboard can share
+    /// a name, or the primary can show its hostname, so label each role.
+    static func gatewayRowTitle(_ gateway: DashboardGatewayMenuItem) -> String {
+        switch gateway.target {
+        case .primary:
+            gateway.name + " · " + String(localized: "Primary")
+        case .profile:
+            gateway.name + " · " + String(localized: "Saved")
+        case .local:
+            gateway.name
+        }
+    }
+
     func configureGateway(_ item: NSMenuItem, gateway: DashboardGatewayMenuItem, isAlternate: Bool) {
         item.identifier = NSUserInterfaceItemIdentifier(gateway.id)
         item.target = self
@@ -274,7 +287,7 @@ final class StatusMenuSummaries: NSObject {
             item.image = nil
             item.state = .off
         } else {
-            item.title = gateway.name
+            item.title = Self.gatewayRowTitle(gateway)
             item.action = #selector(Self.openGateway(_:))
             item.keyEquivalentModifierMask = []
             item.image = Self.gatewayImage(health: gateway.health, name: gateway.name)
