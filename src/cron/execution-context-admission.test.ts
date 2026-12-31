@@ -285,6 +285,14 @@ describe("admitScheduledOccurrence", () => {
           } else {
             await expect(admitted).resolves.toBeUndefined();
             expect(marker?.operatorProfileId).toBe(profile.id);
+            if (marker) {
+              marker.operatorProfileId = undefined;
+            }
+            const late = occurrence.admitRequester({ agentId: "main" });
+            const nextRun = markCronJobActive(stored.id);
+            await late;
+            expect(marker).toMatchObject({ operatorProfileId: profile.id });
+            expect(nextRun?.operatorProfileId).toBeUndefined();
           }
           expect((await occurrence.mint({ ...RUN, cfg: roles })).result).toMatchObject(expected);
         } finally {

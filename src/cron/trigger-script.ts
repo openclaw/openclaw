@@ -523,7 +523,6 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
     let admission: ReturnType<typeof prepareCronRunAdmission> | undefined;
     let mcp: CronScriptMcpTools | undefined;
     let releaseRuntime = () => {};
-    let releaseScheduledExecution = () => {};
     try {
       const { job } = params;
       const toolsAllow = resolveCronRunToolsAllow(job);
@@ -561,33 +560,38 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
           runSessionKey: run.sessionKey,
           toolsAllow: request.toolsAllow,
         });
-        if (evaluationScope.signal.aborted) {
+        if (
+          scheduledExecution.result.status === "ready" &&
+          scheduledExecution.result.facts.resources.sandbox.basis.some(
+            (basis) => basis !== "agent-config",
+          )
+        ) {
           scheduledExecution.release();
-          evaluationScope.signal.throwIfAborted();
-        }
-        releaseScheduledExecution = scheduledExecution.release;
-        const { result } = scheduledExecution;
-        if (result.status !== "ready") {
-          throw new Error(
-            result.status === "fail" ? result.error : SCHEDULED_PARENT_UNAVAILABLE_ERROR,
-          );
-        }
-        if (result.facts.resources.sandbox.basis.some((basis) => basis !== "agent-config")) {
           throw new TypeError(
             operatorRefusalText("automation-script-source-unsupported", "authorize this script"),
           );
         }
         return scheduledExecution;
       };
-      const admittedBeforePreparation = request.agentId?.trim()
-        ? undefined
-        : await evaluationScope.wait(() => admitScript(resolveTriggerRun(request)));
+      if (!request.agentId?.trim()) {
+        await evaluationScope.wait(async () => {
+          const checked = await admitScript(resolveTriggerRun(request));
+          checked.release();
+          if (checked.result.status !== "ready") {
+            throw new Error(
+              checked.result.status === "fail"
+                ? checked.result.error
+                : SCHEDULED_PARENT_UNAVAILABLE_ERROR,
+            );
+          }
+        });
+      }
       const { runtime, release } = await resolveCachedRuntime(request, evaluationScope, {
         cancelSignal: params.abortSignal,
         wallClockMs: params.wallClockMs,
       });
       releaseRuntime = release;
-      const scheduledExecution = admittedBeforePreparation ?? (await admitScript(runtime.context));
+      const scheduledExecution = await admitScript(runtime.context);
       admission = prepareCronRunAdmission({
         scheduledExecution,
         cfg: runtime.context.config,
@@ -706,11 +710,7 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
       );
     } finally {
       try {
-        if (admission) {
-          admission.close();
-        } else {
-          releaseScheduledExecution();
-        }
+        admission?.close();
         clearToolSearchCatalog({ catalogRef });
         evaluationScope.cleanup();
         if (mcp) {

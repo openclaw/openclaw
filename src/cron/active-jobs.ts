@@ -358,11 +358,17 @@ export function requestActiveCronJobCancellation(
   return true;
 }
 
-export function noteActiveCronJobOperator(jobId: string, profileId: string | undefined): void {
+export function bindActiveCronJobOperator(jobId: string): (profileId: string | undefined) => void {
   const marker = getCurrentCronActiveJobMarker(jobId);
-  if (marker) {
-    marker.operatorProfileId = profileId;
-  }
+  return (profileId) => {
+    if (marker) {
+      marker.operatorProfileId = profileId;
+    }
+  };
+}
+
+export function noteActiveCronJobOperator(jobId: string, profileId: string | undefined): void {
+  bindActiveCronJobOperator(jobId)(profileId);
 }
 
 export function requestActiveCronJobCancellationsFor(

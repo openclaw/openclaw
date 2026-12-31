@@ -301,6 +301,14 @@ it("runs agent-less conditions and scripts as the system agent unless the sessio
   ).toMatchObject(refusal("preparation failed"));
   expect(release).toHaveBeenCalledTimes(2);
   expect(Object.values(workspaces).filter((dir) => fs.existsSync(dir))).toEqual([]);
+  const tightened = vi
+    .fn<typeof TEST_SCHEDULED_OCCURRENCE.mint>()
+    .mockResolvedValueOnce(held)
+    .mockResolvedValueOnce({ ...held, result: { ...result, facts: sandboxed } });
+  expect(
+    await evaluate({ occurrence: { ...TEST_SCHEDULED_OCCURRENCE, mint: tightened } }),
+  ).toMatchObject(refusal("authorize this script"));
+  expect(release).toHaveBeenCalledTimes(4);
 
   const fired = { kind: "evaluated", fire: true, state: { state: ran } };
   for (const overrides of [{}, { sessionKey: "agent:other:main" }]) {
@@ -315,8 +323,8 @@ it("runs agent-less conditions and scripts as the system agent unless the sessio
       occurrence: { ...TEST_SCHEDULED_OCCURRENCE, mint },
     }),
   ).toMatchObject(fired);
-  expect(mint).toHaveBeenCalledOnce();
-  expect(releaseRan).toHaveBeenCalledOnce();
+  expect(mint).toHaveBeenCalledTimes(2);
+  expect(releaseRan).toHaveBeenCalledTimes(2);
   await expectConflictsRefused();
   expect(fs.existsSync(workspaces.main)).toBe(false);
   expect(model).toBeUndefined();
@@ -324,7 +332,7 @@ it("runs agent-less conditions and scripts as the system agent unless the sessio
   expect(
     await evaluate({ agentId: "other", occurrence: { ...TEST_SCHEDULED_OCCURRENCE, mint } }),
   ).toMatchObject(fired);
-  expect(releaseRan).toHaveBeenCalledTimes(2);
+  expect(releaseRan).toHaveBeenCalledTimes(3);
   expect(model).toEqual(own);
   model = undefined;
   condition = false;
