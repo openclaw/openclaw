@@ -125,7 +125,9 @@ export function resolveChromeMcpSnapshotRef(
 
 type RoutedCallOptions = ChromeMcpCallOptions & { preserveSessionOnTimeout?: true };
 
-export class ChromeMcpInspectionTimeout extends Error {}
+export class ChromeMcpRequestTimeout extends Error {}
+
+export class ChromeMcpInspectionTimeout extends ChromeMcpRequestTimeout {}
 
 async function resetFailedSession(lease: ChromeMcpSessionLease) {
   if (!lease.temporary && lease.owner.isCurrent(lease.session)) {
@@ -172,6 +174,9 @@ async function callTool(
       !signal?.aborted &&
       lease.session.transport.pid !== null
     ) {
+      if (name === "new_page") {
+        await lease.requestReset();
+      }
       throw new ChromeMcpInspectionTimeout(
         name === "new_page"
           ? "Chrome MCP tab creation timed out."
@@ -186,7 +191,7 @@ async function callTool(
       throw toErrorObject(signal.reason ?? err, "Non-Error abort reason");
     }
     if (timedOut && timeoutMs) {
-      throw new Error(
+      throw new ChromeMcpRequestTimeout(
         `Chrome MCP "${name}" timed out after ${timeoutMs}ms. Session reset for reconnect.`,
         { cause: err },
       );

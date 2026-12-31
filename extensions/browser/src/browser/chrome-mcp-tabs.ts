@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { DEFAULT_REQUEST_TIMEOUT_MSEC } from "@modelcontextprotocol/client";
-import { buildTimeoutAbortSignal } from "openclaw/plugin-sdk/extension-shared";
+import { buildTimeoutAbortSignal, createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { racePromiseWithAbortSignal, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   appendCdpPath,
@@ -24,6 +24,7 @@ import {
 import { extractStructuredPages } from "./chrome-mcp-result.js";
 import {
   ChromeMcpInspectionTimeout,
+  ChromeMcpRequestTimeout,
   getChromeMcpRoutingState,
   registerChromeMcpTargets,
   withChromeMcpLease,
@@ -159,14 +160,21 @@ export async function openChromeMcpTab(
     signal: options.signal,
     logTimeout: false,
   });
+  const requestTimeout = createDeferred<never>();
+  const open = () =>
+    openChromeMcpTabWithLease(profileName, url, profileOptions, {
+      ...options,
+      deadline,
+      signal: budget.signal,
+      reportFailure: (error) => {
+        if (error instanceof ChromeMcpRequestTimeout) {
+          requestTimeout.reject(error);
+        }
+      },
+    });
   try {
     return await racePromiseWithAbortSignal(
-      () =>
-        openChromeMcpTabWithLease(profileName, url, profileOptions, {
-          ...options,
-          deadline,
-          signal: budget.signal,
-        }),
+      () => Promise.race([open(), requestTimeout.promise]),
       budget.signal,
       (signal) => signal.reason,
     );
@@ -179,7 +187,7 @@ async function openChromeMcpTabWithLease(
   profileName: string,
   url: string,
   profileOptions: ChromeMcpProfileOptions | undefined,
-  options: ChromeMcpOpenOptions,
+  options: ChromeMcpOpenOptions & { reportFailure: (error: unknown) => void },
 ): Promise<BrowserOpenResult> {
   const targetUrl = url.trim() || "about:blank";
   const withinTabBudget = (phaseMs: number) =>
@@ -201,10 +209,15 @@ async function openChromeMcpTabWithLease(
         options.timeoutMs ?? CHROME_MCP_NEW_PAGE_TIMEOUT_MS,
       ),
     );
-    const existingPages = await operation.listTargets({
-      timeoutMs: newPageTimeoutMs,
-      signal: options.signal,
-    });
+    const existingPages = await operation
+      .listTargets({
+        timeoutMs: newPageTimeoutMs,
+        signal: options.signal,
+      })
+      .catch((error: unknown) => {
+        options.reportFailure(error);
+        throw error;
+      });
     const canUseMcpCompensation = existingPages.length > 0;
     if (!canUseMcpCompensation && !normalizedProfileOptions.browserUrl) {
       throw new Error(
@@ -356,6 +369,7 @@ async function openChromeMcpTabWithLease(
         ownership: captured.ownership,
       };
     } catch (openError) {
+      options.reportFailure(openError);
       try {
         await closeUntrackedPage(openError);
       } catch (closeError) {

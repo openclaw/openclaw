@@ -1,3 +1,4 @@
+import { SdkError, SdkErrorCode } from "@modelcontextprotocol/client";
 import { describe, expect, it, vi } from "vitest";
 import "../test-support/browser-security.mock.js";
 import { focusChromeMcpTab } from "./chrome-mcp-actions.js";
@@ -266,6 +267,8 @@ describe("Chrome MCP open-tab budgets", () => {
     ["list_pages", "deadline", undefined, 1_000],
     ["navigate_page", "caller", undefined, 1_000],
     ["navigate_page", "caller", 250, 250],
+    ["navigate_page", "request", 250, 250],
+    ["list_pages", "request", 250, 250],
   ] as const)(
     "closes the new tab before retiring the session on %s %s",
     async (phase, cause, requestMs, closeTimeout) => {
@@ -288,6 +291,10 @@ describe("Chrome MCP open-tab budgets", () => {
             throw new Error("Missing navigation signal");
           }
           started.resolve();
+          if (cause === "request") {
+            expect(options?.timeout).toBe(requestMs);
+            throw new SdkError(SdkErrorCode.RequestTimeout, "Request timed out");
+          }
           return await new Promise<never>((_, reject) => {
             signal.addEventListener("abort", () => reject(new Error("MCP request cancelled")), {
               once: true,
@@ -312,10 +319,11 @@ describe("Chrome MCP open-tab budgets", () => {
           caller.abort(new Error("caller stopped"));
         }
         await vi.advanceTimersByTimeAsync(cause === "deadline" ? 1_000 : 0);
+        expect(pages).toHaveLength(2);
         expect(reply).toHaveBeenCalledWith(
           expect.objectContaining({
             body: {
-              error: expect.stringMatching(cause === "deadline" ? /timed out/i : /caller stopped/i),
+              error: expect.stringMatching(cause === "caller" ? /caller stopped/i : /timed out/i),
             },
           }),
         );

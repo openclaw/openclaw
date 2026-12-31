@@ -109,7 +109,7 @@ function createMarkerSession(
   });
   const session = createSessionStub(callTool, 123);
   setChromeMcpSessionFactoryForTest(() => session);
-  return { callTool, pages, events };
+  return { callTool, pages, events, session };
 }
 
 function mockMarkerLookup(
@@ -289,40 +289,70 @@ describe("Chrome MCP durable tab ownership", () => {
     },
   );
 
-  it("does not extend the caller deadline for stalled marker recovery", async () => {
-    vi.useFakeTimers();
-    const { pages, callTool } = createMarkerSession({
-      createError: new SdkError(SdkErrorCode.RequestTimeout, "Request timed out"),
-    });
-    const list = Promise.withResolvers<void>();
-    const handle = callTool.getMockImplementation();
-    if (!handle) {
-      throw new Error("Expected MCP fixture");
-    }
-    callTool.mockImplementation(async (call) => {
-      if (call.name === "list_pages" && pages.length > 1) {
-        await list.promise;
+  it.for([
+    { tabMs: 750, requestMs: undefined, expected: 750 },
+    { tabMs: 30_000, requestMs: 1_000, expected: 1_000 },
+  ])(
+    "reports the timeout at $expected ms while marker recovery holds the lease",
+    async ({ tabMs, requestMs, expected }, { onTestFinished }) => {
+      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.browser.mcp.request": requestMs }));
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
+      vi.useFakeTimers();
+      const { pages, callTool, session } = createMarkerSession({
+        createError: new SdkError(SdkErrorCode.RequestTimeout, "Request timed out"),
+      });
+      const retire = vi.spyOn(session, "closeTransport");
+      const receipt = Promise.withResolvers<void>();
+      const list = Promise.withResolvers<void>();
+      const handle = callTool.getMockImplementation();
+      if (!handle) {
+        throw new Error("Expected MCP fixture");
       }
-      return handle(call);
-    });
-    const settled = vi.fn();
-    const result = openChromeMcpTab("chrome-live", "https://example.test/", undefined, {
-      timeoutMs: 750,
-      cdpPolicy: {},
-    }).catch(settled);
-    try {
-      await vi.advanceTimersByTimeAsync(750);
-      expect(settled).toHaveBeenCalledWith(
-        expect.objectContaining({ message: expect.stringMatching(/timed out/i) }),
-      );
-    } finally {
-      list.resolve();
-      await vi.advanceTimersByTimeAsync(0);
-      await result;
-      vi.useRealTimers();
-    }
-    expect(pages).toEqual([existingPage]);
-  });
+      callTool.mockImplementation(async (call) => {
+        if (call.name === "new_page") {
+          await receipt.promise;
+        }
+        if (call.name === "list_pages" && pages.length > 1) {
+          await list.promise;
+        }
+        return handle(call);
+      });
+      const settled = vi.fn();
+      const result = openChromeMcpTab("chrome-live", "https://example.test/", undefined, {
+        timeoutMs: tabMs,
+        cdpPolicy: {},
+      }).catch(settled);
+      try {
+        await vi.advanceTimersByTimeAsync(expected - 1);
+        expect(settled).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        receipt.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(pages).toHaveLength(2);
+        expect(retire).not.toHaveBeenCalled();
+        expect(settled).toHaveBeenCalledWith(
+          expect.objectContaining({ message: expect.stringMatching(/timed out/i) }),
+        );
+      } finally {
+        receipt.resolve();
+        list.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+        await result;
+        vi.useRealTimers();
+      }
+      expect(retire).toHaveBeenCalledTimes(1);
+      expect(settled).toHaveBeenCalledTimes(1);
+      expect(callTool.mock.calls.map(([call]) => call.name)).toEqual([
+        "list_pages",
+        "new_page",
+        "list_pages",
+        "close_page",
+      ]);
+      expect(pages).toEqual([existingPage]);
+    },
+  );
 
   it("rejects an empty auto-connected browser before creating a page", async () => {
     const { callTool, pages } = createMarkerSession({ existingPage: false });
