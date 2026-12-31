@@ -154,9 +154,9 @@ attachment messages queue in the tab and send automatically after reconnect.
 The browser queues up to 25 MiB of attachments per message and 250 MiB in total.
 Gateway limits still apply. Incognito chats have a smaller limit.
 
-After a graceful Gateway restart, running conversations resume and accepted
-queued messages follow in order. After a crash, queued input becomes a cancelled
-send with its text intact so you can resend it.
+After a Gateway restart, running conversations resume and accepted queued messages
+follow in order. Accepted queued messages also run after a crash. See
+[Input durability](/concepts/queue#input-durability) for the exceptions.
 
 ### Saved input from older versions
 
