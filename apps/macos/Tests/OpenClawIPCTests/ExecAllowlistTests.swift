@@ -851,7 +851,14 @@ struct ExecAllowlistTests {
         }
     }
 
-    @Test func `direct launchers require the launcher and child and bind both`() {
+    @Test func `direct launchers require the launcher and child and bind both`() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        let stdbuf = root.appendingPathComponent("stdbuf")
+        try Self.makeExecutable(at: stdbuf)
+
         let tool = "/usr/bin/printf"
         let child = ExecAllowlistEntry(pattern: tool)
         for prefix in [
@@ -863,7 +870,7 @@ struct ExecAllowlistTests {
             ["/usr/bin/time", "-p"],
             ["/usr/bin/caffeinate", "-i", "-t", "1"],
             ["/usr/bin/arch", "-arm64"],
-            ["/usr/bin/stdbuf", "-o", "L"],
+            [stdbuf.path, "-o", "L"],
             ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)"],
         ] {
             let launcher = ExecAllowlistEntry(pattern: prefix[0])
