@@ -318,7 +318,7 @@ enum ChatToolOperationCopy {
         guard labels[operation] != nil else { return nil }
         var qualifier: String?
         var phase = outcome == .running ? "running"
-            : outcome == .succeeded && !(name == "message" && args["dryRun"] as? Bool == true) ? "done" : "action"
+            : outcome == .succeeded && self.confirms(operation, name: name, call: call) ? "done" : "action"
         if media, operation == "generate", phase == "done" {
             phase = self.mediaPhase(call, kind: String(name.dropLast("_generate".count)))
         }
@@ -378,6 +378,32 @@ enum ChatToolOperationCopy {
             ? self.describedNode(args["node"], call) : call.addressedName
         let named = target.flatMap { self.toolCards("namedOperation", ["action": label, "name": $0]) } ?? label
         return qualifier.flatMap { self.toolCards($0, ["action": named]) } ?? named
+    }
+
+    private static func confirms(_ operation: String, name: String, call: Call) -> Bool {
+        if operation != "preview", call.args["dryRun"] as? Bool == true { return false }
+        let checked = [
+            ("dismiss_task", operation),
+            ("session_project", "move"),
+            ("crabbox", "create"),
+            ("crabbox", "stop"),
+        ]
+        guard checked.contains(where: { $0 == (name, operation) }) else { return true }
+        let output = self.unwrappedText(call.resultText) ?? ""
+        let receipt = (self.json(output) ?? [:]).merging(self.structured(call) ?? [:]) { $1 }
+        return switch (name, operation) {
+        case ("dismiss_task", _):
+            receipt["dismissed"] as? Bool == true
+        case ("session_project", "move"):
+            receipt["status"] as? String == "moved"
+        case ("crabbox", "create"):
+            (receipt["reused"] as? Bool).map { !$0 } ?? output.hasPrefix("Created Crabbox ")
+        case ("crabbox", "stop"):
+            (receipt["stopped"] as? Bool == true && receipt["environment"] is [String: Any])
+                || output.range(of: #"^Crabbox \S+ is detached from this conversation\."#, options: .regularExpression)
+                != nil
+        default: true
+        }
     }
 
     private static func messageReceipt(_ call: Call) -> [String: Any]? {
