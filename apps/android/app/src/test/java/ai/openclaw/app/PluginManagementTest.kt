@@ -70,7 +70,7 @@ class PluginManagementTest {
       val gateway = createGateway()
       val runtime = gateway.runtime
       var enabled = true
-      var savedReply = { """{"ok":true,"restartRequired":false}""" }
+      var savedReply = { """{"ok":true,"restartRequired":true}""" }
       gateway.respond = { request ->
         when (request.method) {
           "plugins.list" -> """{"mutationAllowed":true,"plugins":[{"id":"diffs","name":"Diffs","installed":true,"enabled":$enabled,"state":"${if (enabled) "enabled" else "disabled"}"}]}"""
@@ -82,12 +82,12 @@ class PluginManagementTest {
 
       runtime.setPluginEnabled("diffs", false)
       runtime.setPluginEnabled("diffs", false)
-      gateway.await { change()?.stage == GatewayPluginChange.Stage.Pending }
+      gateway.await { change()?.stage == GatewayPluginChange.Stage.Pending(restartRequired = true) }
       assertEquals(1, gateway.requests.count { it.method == "plugins.setEnabled" })
 
       enabled = false
       runtime.refreshPlugins()
-      gateway.await { change() == null }
+      gateway.await { change()?.stage == GatewayPluginChange.Stage.RestartRequired }
       assertEquals("reading the state again must not repeat the write", 1, gateway.requests.count { it.method == "plugins.setEnabled" })
 
       savedReply = { throw GatewayRequestRejected(ErrorShape("UNAVAILABLE", "Review this plugin first.")) }

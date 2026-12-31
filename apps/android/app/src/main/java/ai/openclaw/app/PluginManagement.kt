@@ -106,7 +106,9 @@ data class GatewayPluginChange(
   sealed interface Stage {
     data object Saving : Stage
 
-    data object Pending : Stage
+    data class Pending(
+      val restartRequired: Boolean,
+    ) : Stage
 
     data object RestartRequired : Stage
 
@@ -299,7 +301,7 @@ internal class GatewayPlugins(
             inventory = inventory ?: current.inventory,
             refreshing = false,
             refreshFailed = inventory == null,
-            changes = if (inventory == null) current.changes else current.changes.filterNot { (id, change) -> change.isShownBy(inventory, id) },
+            changes = if (inventory == null) current.changes else current.changes.settle(inventory),
             installs = if (inventory == null) current.installs else current.installs.settle(unconfirmed, inventory),
           )
         }
@@ -308,10 +310,15 @@ internal class GatewayPlugins(
     return inventory
   }
 
-  private fun GatewayPluginChange.isShownBy(
-    inventory: GatewayPluginInventory,
-    pluginId: String,
-  ): Boolean = stage == GatewayPluginChange.Stage.Pending && inventory.plugins.none { it.id == pluginId && it.enabled != enabled }
+  private fun Map<String, GatewayPluginChange>.settle(inventory: GatewayPluginInventory): Map<String, GatewayPluginChange> =
+    mapNotNull { (id, change) ->
+      val pending = change.stage as? GatewayPluginChange.Stage.Pending
+      when {
+        pending == null || inventory.plugins.any { it.id == id && it.enabled != change.enabled } -> id to change
+        pending.restartRequired -> id to change.copy(stage = GatewayPluginChange.Stage.RestartRequired)
+        else -> null
+      }
+    }.toMap()
 
   /** An inventory read after the answer was lost either proves the install or allows another try. */
   private fun Map<String, GatewayPluginInstall>.settle(
@@ -406,7 +413,7 @@ internal class GatewayPlugins(
       val applied = isApplied()
       publish(
         when {
-          !applied -> GatewayPluginChange.Stage.Pending
+          !applied -> GatewayPluginChange.Stage.Pending(restartRequired = receipt.boolean("restartRequired"))
           receipt.boolean("restartRequired") -> GatewayPluginChange.Stage.RestartRequired
           else -> null
         },
