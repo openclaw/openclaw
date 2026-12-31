@@ -442,6 +442,7 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
           })),
         ];
         lifecycle.emitExecutionPhaseOnce("context", { phase: "context_assembled" });
+        const priorGap = session.fold.pendingGap?.next;
         turn = await session.sendUserTurn({
           input,
           ...(params.thinkLevel
@@ -512,8 +513,7 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
         });
         text = result.visibleText;
         lastToolError = result.lastToolError;
-        // Keep known incompleteness even when authority revalidation rejects reporting.
-        nativeViewIncomplete = !session.fold.current;
+        nativeViewIncomplete = !session.fold.current && session.fold.pendingGap?.next !== priorGap;
         await observeMuseViewCompleteness({
           incomplete: nativeViewIncomplete,
           params,

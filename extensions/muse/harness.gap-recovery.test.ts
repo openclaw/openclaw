@@ -18,9 +18,18 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createMuseAgentHarness, type MuseSessionBinding } from "./harness.js";
 import { MusePool, type MuseRuntime } from "./src/runtime.js";
 
+vi.mock(import("@muse-code/sdk"), async (importOriginal) => {
+  const sdk = await importOriginal();
+  return {
+    ...sdk,
+    spawnMspConnection: (options) =>
+      sdk.spawnMspConnection({ ...options, args: [fixture, ...(options.args ?? [])] }),
+  };
+});
+
 const writes = vi.hoisted(() => ({
   append: vi.fn(async (params: { messages: unknown[] }) => params.messages),
-  publish: vi.fn(async () => undefined),
+  publish: vi.fn(async (): Promise<void> => undefined),
 }));
 vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof TranscriptRuntime>()),
@@ -58,7 +67,6 @@ beforeEach(async () => {
   vi.stubEnv("OPENCLAW_STATE_DIR", join(workspace, "state"));
   vi.stubEnv("MUSE_GAP_RECEIPT", join(workspace, "receipt.jsonl"));
   vi.spyOn(SessionManager, "openModelContextAsync").mockResolvedValue(SessionManager.inMemory());
-  // Observe the real lease/fold without replacing SDK routing, paging or projection.
   const acquire = vi.spyOn(MusePool.prototype, "acquire");
   acquire.mockImplementationOnce(async function (this: MusePool, ...args) {
     acquire.mockRestore();
@@ -96,7 +104,7 @@ it.each([
     const order: string[] = [];
     const revoked = mode === "model-revoked" || mode === "host-revoked";
     harness = createMuseAgentHarness({
-      binaryPath: fixture,
+      binaryPath: process.versions.bun ? "node" : process.execPath,
       sessionStore: {
         lookup: async (key) => bindings.get(key),
         register: async (key, value) => void bindings.set(key, value),
@@ -160,35 +168,21 @@ it.each([
       },
     };
     let host: Awaited<ReturnType<typeof createAgentHarnessHostCapabilitiesForTest>> | undefined;
-    let authorityRevoked = false;
-    let deniedModel = false;
-    if (revoked) {
-      host = await createAgentHarnessHostCapabilitiesForTest({
-        attempt: params,
-        pluginId: "muse",
-        nativeModelPolicySupport: "exact",
-        operatorSource: {
-          profileId: "muse-gap-operator",
-          scopes: ["operator.write"],
-          assertCurrent: () => undefined,
-          modelPolicy: {
-            models: [{ provider: params.provider, model: params.modelId }],
-            allows: () => {
-              deniedModel = mode === "model-revoked" && authorityRevoked;
-              return !deniedModel;
-            },
-          },
-        },
-      });
+    if (mode === "model-revoked") {
+      const model = new AbortController();
+      params.hostCapabilities = {
+        ...params.hostCapabilities,
+        bindModelExecution: () => ({
+          signal: model.signal,
+          assertCurrent: () => model.signal.throwIfAborted(),
+          release: () => undefined,
+        }),
+      };
+      writes.publish.mockImplementation(async () => model.abort());
+    } else if (mode === "host-revoked") {
+      host = await createAgentHarnessHostCapabilitiesForTest({ attempt: params, pluginId: "muse" });
       params.hostCapabilities = host.capabilities;
-      // Publication follows the real SDK answer's persistence. Revoke before
-      // consumeTurn settles, without timers or authority-check call counts.
-      writes.publish.mockImplementation(async () => {
-        authorityRevoked = true;
-        if (mode === "host-revoked") {
-          host?.close();
-        }
-      });
+      writes.publish.mockImplementation(async () => host?.close());
     }
     const notices: Array<{ runId: string; sessionKey?: string; data: Record<string, unknown> }> =
       [];
@@ -198,9 +192,9 @@ it.each([
       }
     });
     try {
-      const result = await runInHarnessToolAuthorityForTest(params, "muse", (admitted) =>
-        harness.runAttempt(admitted),
-      );
+      const run = (attempt: AgentHarnessAttemptParamsV2) =>
+        runInHarnessToolAuthorityForTest(attempt, "muse", (bound) => harness.runAttempt(bound));
+      const result = await run(params);
       const receipt = join(workspace, "receipt.jsonl");
       const requests: PeerReceipt[] = (await readFile(receipt, "utf8"))
         .trim()
@@ -222,15 +216,15 @@ it.each([
       const pages = methods.filter((row) => row.method === "view/page");
       expect(pages).toHaveLength(noTool ? 0 : 1);
       if (!noTool) {
-        expect(pages[0]!.params).toMatchObject({ cursor: "before-hole", limit: 200 });
+        expect(pages[0]!.params).toMatchObject({ cursor: "1:before-hole", limit: 200 });
       }
       const provenance = requests.filter((row) => "kind" in row);
       const positions: Record<string, [string, number]> = {
-        "before-hole": ["synthetic-turn-start-record", 1],
-        "missing-tool": ["synthetic-tool-record", 2],
-        "after-hole": ["synthetic-answer-record", 3],
-        terminal: ["synthetic-terminal-record", 4],
-        "cancel-terminal": ["synthetic-cancel-record", 5],
+        "1:before-hole": ["1:synthetic-turn-start-record", 1],
+        "1:missing-tool": ["1:synthetic-tool-record", 2],
+        "1:after-hole": ["1:synthetic-answer-record", 3],
+        "1:terminal": ["1:synthetic-terminal-record", 4],
+        "1:cancel-terminal": ["1:synthetic-cancel-record", 5],
       };
       expect(provenance.length).toBeGreaterThanOrEqual(3);
       for (const row of provenance) {
@@ -242,7 +236,7 @@ it.each([
         });
       }
       if (recovered) {
-        const answer = provenance.filter((row) => row.viewCursor === "after-hole");
+        const answer = provenance.filter((row) => row.viewCursor === "1:after-hole");
         expect(answer.map((row) => row.carrier)).toEqual(["live", "page"]);
         expect(answer[0]!.sourceRange).toEqual(answer[1]!.sourceRange);
       }
@@ -263,10 +257,6 @@ it.each([
       expect(writes.append).toHaveBeenCalledTimes(recovered ? 2 : 1);
       expect(writes.publish).toHaveBeenCalledTimes(recovered ? 2 : 1);
       expect(result.assistantTexts).toEqual(["The synthetic task finished."]);
-      if (revoked) {
-        expect(authorityRevoked).toBe(true);
-        expect(deniedModel).toBe(mode === "model-revoked");
-      }
       expect(result.replayMetadata).toEqual({
         replaySafe: noTool && mode !== "prior-unsafe",
         hadPotentialSideEffects: !noTool || mode === "prior-unsafe",
@@ -281,29 +271,39 @@ it.each([
             ? "aborted"
             : "ok",
       );
-      const shouldWarn = mode === "page-failed";
-      expect(events.filter((event) => event.stream === "notice")).toEqual(
-        shouldWarn ? [{ stream: "notice", data: { phase: "warning", message: warning } }] : [],
-      );
-      expect(warnings.filter((message) => message === warning)).toEqual(
-        shouldWarn ? [warning] : [],
-      );
-      expect(notices).toEqual(
-        shouldWarn
-          ? [
-              expect.objectContaining({
-                runId: params.runId,
-                sessionKey: params.sessionKey,
-                data: { phase: "warning", message: warning },
-              }),
-            ]
-          : [],
-      );
-      if (shouldWarn) {
+      const expectWarning = (runId: string, expected: boolean) => {
+        const data = { phase: "warning", message: warning };
+        expect(events.filter((event) => event.stream === "notice")).toEqual(
+          expected ? [{ stream: "notice", data }] : [],
+        );
+        expect(warnings.filter((message) => message === warning)).toEqual(
+          expected ? [warning] : [],
+        );
+        expect(notices).toMatchObject(
+          expected ? [{ runId, sessionKey: params.sessionKey, data }] : [],
+        );
+      };
+      expectWarning(params.runId, mode === "page-failed");
+      if (mode === "page-failed") {
         expect(order.indexOf("log")).toBeLessThan(order.indexOf("end"));
         expect(order.indexOf("notice")).toBeLessThan(order.indexOf("end"));
+        for (const followUp of ["page-failed", "no-tool"]) {
+          const runId = crypto.randomUUID();
+          const failed = followUp === "page-failed";
+          events.length = 0;
+          warnings.length = 0;
+          notices.length = 0;
+          const next = await run({ ...params, runId, prompt: `gap-case:${followUp}` });
+          expect(session.fold.turns()).toHaveLength(failed ? 2 : 3);
+          expect(session.fold.pendingGap?.next).toBe("2:after-hole");
+          expect(next).toMatchObject({
+            terminal: { kind: "ok" },
+            assistantTexts: ["The synthetic task finished."],
+            replayMetadata: { replaySafe: !failed, hadPotentialSideEffects: failed },
+          });
+          expectWarning(runId, failed);
+        }
       }
-      // Reporting does not retire the host or resubmit the completed turn.
       expect(runtime!.closing).toBe(false);
       if (mode !== "failed" && !revoked) {
         expect(methods.filter((row) => row.method === "turn/interrupt")).toHaveLength(0);

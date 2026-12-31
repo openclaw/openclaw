@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Synthetic MSP peer: no network/credentials/native tools; one owned marker append models a native side effect.
 import { randomUUID } from "node:crypto";
 import { appendFileSync } from "node:fs";
 import { createInterface } from "node:readline";
@@ -38,7 +37,8 @@ if (!receiptPath) {
   throw new Error("Run through the test, which owns the receipt and effect paths");
 }
 let active;
-// SDK1.4.14 SourceRange: distinct deterministic records, stable overlap provenance.
+let turnNumber = 0;
+const key = (name) => `${turnNumber}:${name}`;
 function sourceRangeFor(viewCursor) {
   const positions = {
     "before-hole": ["synthetic-turn-start-record", 1],
@@ -47,7 +47,9 @@ function sourceRangeFor(viewCursor) {
     terminal: ["synthetic-terminal-record", 4],
     "cancel-terminal": ["synthetic-cancel-record", 5],
   };
-  const [id, sequence] = positions[viewCursor];
+  const [record, position] = positions[viewCursor];
+  const id = key(record);
+  const sequence = (turnNumber - 1) * 5 + position;
   return {
     first: { id, sequence },
     last: { id, sequence },
@@ -60,7 +62,7 @@ function frame(method, viewCursor, extra) {
     params: {
       sessionId: active.sessionId,
       turnId: active.turnId,
-      viewCursor,
+      viewCursor: key(viewCursor),
       sourceRange: sourceRangeFor(viewCursor),
       ...extra,
     },
@@ -69,7 +71,7 @@ function frame(method, viewCursor, extra) {
 function answerFrame() {
   return frame("item/completed", "after-hole", {
     item: {
-      itemId: "answer",
+      itemId: key("answer"),
       turnId: active.turnId,
       kind: "agentMessage",
       status: "completed",
@@ -80,7 +82,6 @@ function answerFrame() {
 }
 createInterface({ input: process.stdin }).on("line", (line) => {
   const { id, method, params = {} } = JSON.parse(line);
-  // Only intentionally bounded protocol facts; never log environment or prompts.
   appendFileSync(
     receiptPath,
     JSON.stringify({ method, ...(method === "view/page" ? { params } : {}) }) + "\n",
@@ -103,6 +104,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       models: [{ providerId: "meta", modelId: "muse-spark-1.3" }],
     });
   } else if (method === "turn/start") {
+    turnNumber++;
     const text = params.input
       .filter((part) => part.type === "text")
       .map((part) => part.text)
@@ -132,16 +134,14 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         send(frame("turn/completed", "terminal", { terminal: "completed" }));
         return;
       }
-      // One real write precedes the omitted item. The diagnostic owns this path.
       appendFileSync(
         receiptPath + ".effect",
         JSON.stringify({ operation: "append", value: "synthetic-write", turnId: active.turnId }) +
           "\n",
       );
-      // The omitted tool item is durable and recoverable in the successful control.
       send({
         method: "view/gap",
-        params: { sessionId: active.sessionId, after: "before-hole", next: "after-hole" },
+        params: { sessionId: active.sessionId, after: key("before-hole"), next: key("after-hole") },
       });
       send(answerFrame());
     });
@@ -153,13 +153,13 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         events: [
           frame("item/completed", "missing-tool", {
             item: {
-              itemId: "missing-tool",
+              itemId: key("missing-tool"),
               turnId: active.turnId,
               kind: "toolCall",
               status: "completed",
               revision: 1,
               tool: "write_file",
-              callId: "synthetic-write",
+              callId: key("synthetic-write"),
               args: '{"path":"owned-marker","content":"synthetic-write"}',
               visibleOutput: "synthetic write completed",
             },
