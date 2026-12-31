@@ -351,7 +351,11 @@ it("defers an older Bun projection until it can publish the corrected invocation
     "'/usr/bin/bun' --no-env-file --no-install",
     "'/usr/bin/bun' --no-install",
   );
-  await fs.writeFile(published!.readPath, oldInstructions);
+  // Published files are read-only. Install the historical bytes as a fresh
+  // generation file with the original permissions before computing its revision.
+  const mode = (await fs.stat(published!.readPath)).mode & 0o777;
+  await fs.rm(published!.readPath);
+  await fs.writeFile(published!.readPath, oldInstructions, { flag: "wx", mode });
   const oldRevision = prepareSkillBundle(await readSkillBundleTree(directory)).revision;
   const skills = path.dirname(directory);
   const manifestPath = path.join(skills, ".openclaw-sync.json");
