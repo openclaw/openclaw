@@ -105,8 +105,9 @@ internal fun chatEndPullTarget(
   val choice by viewModel.chatEndPullDestination.collectAsState()
   val sessionKey by viewModel.chatSessionKey.collectAsState()
   val hasMessages by remember(viewModel) { viewModel.chatMessages.map { it.isNotEmpty() }.distinctUntilChanged() }.collectAsState(initial = false)
+  val connected by viewModel.isConnected.collectAsState()
   val homeKey = viewModel.homeSessionKey()
-  val destination = choice.availableFrom(isMainChat = homeKey == null || sessionKey == homeKey, hasMessages = hasMessages, hasInfo = hasMessages)
+  val destination = choice.availableFrom(isMainChat = homeKey == null || sessionKey == homeKey, hasMessages = hasMessages && connected, hasInfo = hasMessages)
   val openSessions by rememberUpdatedState(onOpenSessions)
   val openChatInfo by rememberUpdatedState(onOpenChatInfo)
   return remember(viewModel, destination, homeKey) {
