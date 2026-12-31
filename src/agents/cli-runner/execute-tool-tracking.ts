@@ -701,6 +701,10 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
       }
       yieldTurnEnd.beginInput();
     },
+    isDeliveredTaskMedia: (url: string) =>
+      messagingToolSourceReplyPayloads.some(
+        (payload) => payload.mediaUrl === url || payload.mediaUrls?.includes(url),
+      ),
     isDeliveredTaskEcho: (text: string) => deliveredSourceTexts.has(text.trim()),
     shouldSuppressAssistantOutput,
     getActiveLoopbackAskUserDeadline: askUserDeadlines.get,

@@ -1438,51 +1438,101 @@ describe("CLI message send evidence", () => {
     expect([...rows.nativeReplies.map((row) => row.text), rows.text]).toEqual(expected);
   });
 
-  it("keeps commentary without delivering a narrated interim task echo", () => {
-    const { tracking, send } = startSteeredTurn();
-    tracking.onInputSubmitted(true, createSteerRecorder());
-    send("Build green.", true);
-    const live: string[] = [];
-    const replies: CliNativeReply[] = [];
-    const parser = createClaudeParser({
-      omitPreToolText: false,
-      isDeliveredTaskEcho: tracking.isDeliveredTaskEcho,
-      onCompletedReply: (text) => live.push(text),
-      onNativeReply: (reply) => replies.push(reply),
-    });
-    const result = { type: "result", subtype: "success", session_id: "session" };
-    parser.push(
-      joinJsonlFrames(
-        { type: "system", subtype: "init", session_id: "session" },
-        claudeMessageStart(),
-        claudeTextDelta("Checking."),
-        claudeBlockStart({ type: "tool_use", id: "read", name: "Read", input: {} }, 1),
-        claudeBlockStop(1),
-        claudeMessageStop(),
-        claudeMessageStart(),
-        claudeTextDelta("Build green."),
-        {
-          ...result,
-          result: "Build green.",
-          origin: { kind: "task-notification" },
-          openclaw_current_input_task: true,
-          openclaw_interim_result: true,
-        },
-        { ...result, result: "NO_REPLY" },
-        "",
-      ),
-    );
+  it("publishes a terminal task replay once for final-only delivery", () => {
+    const context = buildPreparedCliRunContext();
+    context.params.finalAnswerOnly = true;
+    const parser = createClaudeParser();
+    const result = {
+      type: "result",
+      subtype: "success",
+      session_id: "native",
+      result: "Report ready.",
+      origin: { kind: "task-notification" },
+      openclaw_current_input_task: true,
+      openclaw_answered_input_uuids: ["A"],
+    };
+    parser.push(joinJsonlFrames({ ...result, openclaw_interim_result: true }, result, ""));
     parser.finish();
-    expect(live).toEqual([]);
     const output = parser.getOutput()!;
-    expect(output.text).toBe("NO_REPLY");
-    const rows = resolveCliAssistantRows({
+    const preparedReply = prepareCliRunTerminalReply(context, output);
+    const completed = buildCliRunResult({
+      context,
       output,
-      nativeReplies: replies,
-      sourceReplyWasDelivered: false,
+      preparedReply,
+      usedHistoryPrompt: false,
+      userTurnHandled: true,
+      sessionBindingDisabled: false,
+      preparedContextAgentMeta: {},
     });
-    expect(rows.nativeReplies).toMatchObject([{ text: "Checking.", offset: expect.any(Number) }]);
+    expect(completed.payloads?.map((p) => p.text)).toEqual(["Report ready."]);
   });
+
+  it.each(["note", "held", "media", "voice"])(
+    "preserves pre-tool content when suppressing an interim task echo: %s",
+    (mode) => {
+      const { context, tracking, send } = startSteeredTurn();
+      tracking.onInputSubmitted(true, createSteerRecorder());
+      send("Build green.", true);
+      const media = mode === "media" || mode === "voice";
+      const attachment =
+        mode === "voice" ? "[[audio_as_voice]]\nMEDIA:/tmp/clip.ogg" : "MEDIA:/tmp/chart.png";
+      const live: string[] = [];
+      const replies: CliNativeReply[] = [];
+      const parser = createClaudeParser({
+        omitPreToolText: media,
+        isDeliveredTaskMedia: (url) => url === "/tmp/sent.png",
+        isDeliveredTaskEcho: tracking.isDeliveredTaskEcho,
+        onCompletedReply: (text) => live.push(text),
+        onNativeReply: (reply) => replies.push(reply),
+      });
+      const result = { type: "result", subtype: "success", session_id: "session" };
+      parser.push(
+        joinJsonlFrames(
+          { type: "system", subtype: "init", session_id: "session" },
+          claudeMessageStart(),
+          claudeTextDelta(media ? "Checking.\nMEDIA:/tmp/sent.png\n" + attachment : "Checking."),
+          claudeBlockStart({ type: "tool_use", id: "read", name: "Read", input: {} }, 1),
+          claudeBlockStop(1),
+          claudeMessageStop(),
+          claudeMessageStart(),
+          claudeTextDelta("Build green."),
+          {
+            ...result,
+            result: "Build green.",
+            origin: { kind: "task-notification" },
+            openclaw_current_input_task: true,
+            openclaw_interim_result: true,
+          },
+          ...(mode === "held"
+            ? [{ ...result, result: "Original answer.", openclaw_interim_result: true }]
+            : []),
+          { ...result, result: "NO_REPLY" },
+          "",
+        ),
+      );
+      parser.finish();
+      const output = tracking.withExecutionEvidence(parser.getOutput()!);
+      const prepared = prepareCliRunTerminalReply(context, output);
+      if (media) {
+        expect(live).toEqual([attachment]);
+        expect(prepared.text).toBe(attachment);
+        return;
+      }
+      expect(live).toEqual(mode === "held" ? ["Original answer."] : []);
+      const rows = resolveCliAssistantRows({
+        output,
+        nativeReplies: replies,
+        nativeFallbackParts: prepared.nativeFallbackParts,
+        finalMessageText: prepared.nativeFinalText,
+        sourceReplyWasDelivered: prepared.sourceReplyMirror.delivered,
+      });
+      if (mode === "held") {
+        expect(rows.text).toBe("Original answer.");
+        expect(rows.finalRow).toBeUndefined();
+      }
+      expect(rows.nativeReplies).toMatchObject([{ text: "Checking.", offset: expect.any(Number) }]);
+    },
+  );
 
   it("keeps a task answer that matches only a progress post", () => {
     const { context, tracking, send } = startSteeredTurn();

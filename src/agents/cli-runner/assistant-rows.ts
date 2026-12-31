@@ -120,6 +120,7 @@ function mergeInterimAnswers(
   preserveNativeWrites: boolean | undefined,
   narration: CliPreToolText[],
   streamedParts: string[],
+  echoNotes: CliPreToolText[],
 ) {
   const rows: CliTranscriptRow[] = [];
   let startOffset = 0;
@@ -132,6 +133,9 @@ function mergeInterimAnswers(
     startOffset += streamed.length + 2;
     if (!part) {
       continue;
+    }
+    while (echoNotes.length && (echoNotes[0]?.beforePart ?? Infinity) <= index) {
+      rows.push(echoNotes.shift()!);
     }
     const notes = narration.filter((note) => note.offset >= partStart && note.offset < startOffset);
     let text = part;
@@ -441,6 +445,7 @@ export function resolveCliAssistantRows(params: {
         ? missingStreamedNarration(replies, undefined, params.deliveryText, held)
         : [],
       streamedParts,
+      narration,
     );
     if (params.finalMessageText) {
       prefix = rows;

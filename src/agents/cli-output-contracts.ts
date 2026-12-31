@@ -49,6 +49,7 @@ export type CliPreToolText = Pick<
   "messageId" | "tainted" | "text" | "timestamp"
 > & {
   line: number;
+  beforePart?: number;
   sourceText?: string;
   offset: number;
 };
@@ -67,6 +68,7 @@ export type CliOutput = {
   coveredNativeReplies?: [externalId: string, sourceText: string][];
   rawText?: string;
   rawFinalText?: string;
+  terminalReplayText?: string;
   sessionId?: string;
   resumeCheckpointId?: string | null;
   usage?: CliUsage;
@@ -170,6 +172,7 @@ export type CliJsonlStreamingParserOptions = CliNativeReplyCallbacks & {
   onJsonlLine?: (line: string) => void;
   onAssistantDelta: (delta: CliStreamingDelta) => void;
   onNativeReplyStreamed?: (externalId: string, cliSessionId: string, end: number) => void;
+  isDeliveredTaskMedia?: (url: string) => boolean;
   isDeliveredTaskEcho?: (text: string) => boolean;
   onCompletedReply?: (text: string, assistantMessageIndex: number) => void;
   onThinkingDelta?: (delta: CliThinkingDelta) => void;

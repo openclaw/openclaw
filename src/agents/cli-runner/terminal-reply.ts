@@ -54,7 +54,8 @@ export function resolveCliSourceReplyMirror(params: {
 }
 
 export function prepareCliRunTerminalReply(context: PreparedCliRunContext, output: CliOutput) {
-  const rawText = output.rawFinalText ?? output.rawText ?? output.text;
+  const replay = context.params.finalAnswerOnly ? output.terminalReplayText : undefined;
+  const rawText = replay ?? output.rawFinalText ?? output.rawText ?? output.text;
   const prepared =
     isOptionalTopLevelSettleWake(context.params) && endsWithSilentReplyLine(rawText)
       ? { text: "", terminalReply: { disposition: "silent" as const } }
@@ -162,12 +163,13 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
     textParts: cleanedParts ?? (text === output.text ? output.textParts : undefined),
     finalMessageText,
     nativeFallbackParts: recoveredParts,
-    nativeFinalText: recoveredParts?.at(-1)
-      ? undefined
-      : (finalMessageText ??
-        (prepared.terminalReply.disposition === "silent" && output.rawFinalText === undefined
-          ? output.text
-          : undefined)),
+    nativeFinalText:
+      replay || recoveredParts?.at(-1)
+        ? undefined
+        : (finalMessageText ??
+          (prepared.terminalReply.disposition === "silent" && output.rawFinalText === undefined
+            ? output.text
+            : undefined)),
     terminalReply:
       prepared.terminalReply.disposition === "visible"
         ? sanitizeAgentRunTerminalReply(finalText)

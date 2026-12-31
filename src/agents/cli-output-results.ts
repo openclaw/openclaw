@@ -102,17 +102,24 @@ export function appendCliResultText(
   };
 }
 
-export function omitCliPreToolText(streamedText: string, answer: string): string {
+export function omitCliPreToolText(
+  streamedText: string,
+  answer: string,
+  echo?: { isDeliveredMedia?: (url: string) => boolean },
+): string {
   const notes = splitMediaFromOutput(streamedText.slice(0, streamedText.length - answer.length));
   const answerMedia = new Set(splitMediaFromOutput(answer).mediaUrls);
-  const mediaUrls = [...new Set(notes.mediaUrls)].filter((url) => !answerMedia.has(url));
-  return mediaUrls.length || (notes.audioAsVoice && answerMedia.size)
-    ? [
-        ...(notes.audioAsVoice ? ["[[audio_as_voice]]"] : []),
-        ...mediaUrls.map((url) => `MEDIA:${url}`),
-        answer,
-      ].join("\n")
-    : answer;
+  const mediaUrls = [...new Set(notes.mediaUrls)].filter(
+    (url) => !answerMedia.has(url) && !echo?.isDeliveredMedia?.(url),
+  );
+  if (!mediaUrls.length && (echo || !notes.audioAsVoice || !answerMedia.size)) {
+    return echo ? "" : answer;
+  }
+  return [
+    ...(notes.audioAsVoice ? ["[[audio_as_voice]]"] : []),
+    ...mediaUrls.map((url) => `MEDIA:${url}`),
+    ...(echo ? [] : [answer]),
+  ].join("\n");
 }
 
 export function recordItemText(
