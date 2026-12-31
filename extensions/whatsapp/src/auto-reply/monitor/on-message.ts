@@ -651,6 +651,7 @@ export function createWebOnMessageHandler(params: {
         transcript: preflightAudioTranscript,
         accountId: route.accountId,
         originatingTo: conversationId,
+        preserveIdleDeadline: true,
       });
     }
 

@@ -1287,6 +1287,7 @@ export async function prepareSlackMessage(params: {
       accountId: account.accountId,
       originatingTo: sourceChannelTarget,
       messageThreadId: threadContext.messageThreadId,
+      preserveIdleDeadline: true,
     });
   }
 

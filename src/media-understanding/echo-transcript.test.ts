@@ -50,26 +50,34 @@ describe("sendTranscriptEcho", () => {
     );
   });
 
-  it("preserves the idle deadline by default for the paired inbound turn", async () => {
-    await sendTranscriptEcho({ ctx: createCtx(), cfg: EMPTY_CONFIG, transcript: "hello" });
+  it("preserves the idle deadline only when the paired inbound turn opts in", async () => {
+    await sendTranscriptEcho({
+      ctx: createCtx(),
+      cfg: EMPTY_CONFIG,
+      transcript: "hello",
+      preserveIdleDeadline: true,
+    });
 
     expect(mockDeliverOutboundPayloads).toHaveBeenCalledWith(
       expect.objectContaining({ transcriptPreserveIdleDeadline: true }),
     );
   });
 
-  it("refreshes the idle deadline for a standalone echo that starts no turn", async () => {
-    await sendTranscriptEcho({
-      ctx: createCtx(),
-      cfg: EMPTY_CONFIG,
-      transcript: "hello",
-      preserveIdleDeadline: false,
-    });
+  it.each([undefined, false])(
+    "refreshes the idle deadline for a standalone echo (preserveIdleDeadline=%s)",
+    async (preserveIdleDeadline) => {
+      await sendTranscriptEcho({
+        ctx: createCtx(),
+        cfg: EMPTY_CONFIG,
+        transcript: "hello",
+        preserveIdleDeadline,
+      });
 
-    expect(mockDeliverOutboundPayloads.mock.calls[0]?.[0]).not.toHaveProperty(
-      "transcriptPreserveIdleDeadline",
-    );
-  });
+      expect(mockDeliverOutboundPayloads.mock.calls[0]?.[0]).not.toHaveProperty(
+        "transcriptPreserveIdleDeadline",
+      );
+    },
+  );
 
   it("skips non-deliverable channels", async () => {
     await sendTranscriptEcho({

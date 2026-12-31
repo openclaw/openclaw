@@ -281,6 +281,7 @@ export async function resolveTelegramInboundBody(params: {
         ctx: tempCtx,
         cfg: isGroup ? telegramPreflightAudio.suppress(cfg) : cfg,
         agentDir: undefined,
+        preserveIdleDeadline: !isGroup,
       });
     } catch (err) {
       logVerbose(`telegram: audio preflight transcription failed: ${String(err)}`);

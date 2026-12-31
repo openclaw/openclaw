@@ -82,9 +82,9 @@ export async function sendTranscriptEcho(params: {
       accountId: ctx.AccountId ?? undefined,
       threadId: ctx.MessageThreadId ?? undefined,
       payloads: [{ text }],
-      ...(params.preserveIdleDeadline === false
-        ? {}
-        : { transcriptPreserveIdleDeadline: true as const }),
+      ...(params.preserveIdleDeadline === true
+        ? { transcriptPreserveIdleDeadline: true as const }
+        : {}),
       bestEffort: !deliveryIntentId,
       durability: deliveryIntentId ? "required" : "best_effort",
       ...(deliveryIntentId

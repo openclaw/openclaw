@@ -30,7 +30,17 @@ import { telegramBotInfoForTest } from "./bot.create-telegram-bot.test-support.j
 import { telegramPlugin } from "./channel.js";
 
 const { sendPreflightEcho } = vi.hoisted(() => ({
-  sendPreflightEcho: vi.fn(async () => undefined),
+  sendPreflightEcho: vi.fn<
+    (params: {
+      transcript: string;
+      cfg: OpenClawConfig;
+      accountId?: string;
+      originatingTo: string;
+      messageThreadId?: string | number;
+      messageSid?: string;
+      preserveIdleDeadline?: boolean;
+    }) => Promise<void>
+  >(async () => undefined),
 }));
 vi.mock("openclaw/plugin-sdk/media-understanding-runtime", async (importOriginal) => {
   const actual =
@@ -558,8 +568,12 @@ it.each([
     const cfg = audioConfig(broadcastConfig({ requireMention: true, allowFrom: ["42001"] }));
     transcribe.mockResolvedValue(transcript);
     const voice = voiceMessage();
-    await receive(await inputBot(cfg), voice);
+    const bot = await inputBot(cfg);
+    await harness.state.writeConfig(cfg);
+    await receive(bot, voice);
 
+    expect(transcribe.mock.calls[0]?.[0].cfg.tools?.media?.audio?.echoTranscript).toBe(false);
+    expect(sendPreflightEcho.mock.calls[0]?.[0].cfg.tools?.media?.audio?.echoTranscript).toBe(true);
     expect(sendPreflightEcho).toHaveBeenCalledOnce();
     expect(sendPreflightEcho.mock.calls[0]?.[0]).toMatchObject({
       transcript,

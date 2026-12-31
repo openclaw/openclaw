@@ -357,6 +357,7 @@ export async function resolveMatrixIngressContent(config: {
       accountId,
       originatingTo: `room:${roomId}`,
       messageThreadId: thread.threadId,
+      preserveIdleDeadline: true,
     });
   }
 
