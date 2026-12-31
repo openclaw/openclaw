@@ -22,6 +22,7 @@ import {
   type ExecApprovalsFile,
   type ExecAllowlistEntry,
   type ExecAsk,
+  type ExecCommandSegment,
   type AllowAlwaysPersistenceDecision,
   type ExecSecurity,
   type SystemRunApprovalPlan,
@@ -32,6 +33,7 @@ import {
   requiresExecApprovalRenewal,
   hasDurableExecApproval,
   hasNodeCommandAllowAlwaysMarker,
+  matchesWindowsDispatchScript,
   resolveExecApprovalsFromFile,
   resolveAllowAlwaysPersistenceDecision,
   resolveAllowAlwaysPatternCoverage,
@@ -41,7 +43,6 @@ import {
   installedNodeLauncherName,
   matchesCwdBoundArgPattern,
   preparedLauncherBinding,
-  type CommandResolution,
   type ShellLauncher,
 } from "../infra/exec-command-resolution.js";
 import { isWindowsShellWrapperAllowlistBlocked } from "../infra/exec-policy.js";
@@ -127,15 +128,14 @@ type NodePolicyCommandEval = {
   allowlistEval: Awaited<ReturnType<typeof evaluateShellAllowlistWithAuthorization>>;
 };
 
-function coversWindowsDispatch(
-  resolution: CommandResolution | null | undefined,
-  prepared: PreparedNodeRun,
-) {
+function coversWindowsDispatch(segment: ExecCommandSegment | undefined, prepared: PreparedNodeRun) {
+  const resolution = segment?.resolution;
   const { cwd, allowAlwaysCoverage: coverage } = prepared;
   if (
     !cwd ||
     cwd !== prepared.plan.cwd ||
     !path.win32.isAbsolute(cwd) ||
+    !segment ||
     !resolution?.dispatch ||
     resolution.policyBlocked ||
     !resolution.effectiveArgv ||
@@ -154,10 +154,19 @@ function coversWindowsDispatch(
     if (!rule || !path.win32.isAbsolute(rule.pattern)) {
       return false;
     }
+    if (
+      index === chain.length - 1 &&
+      matchesWindowsDispatchScript(segment, prepared.argv, cwd, coverage.patterns)
+    ) {
+      const operand = prepared.plan.mutableFileOperand;
+      return operand?.argvIndex === 4 && operand.path === rule.pattern;
+    }
     const bare = path.win32.basename(rawExecutable) === rawExecutable;
     const invocation = bare ? rawExecutable : path.win32.resolve(cwd, rawExecutable);
     const requested = invocation.toLowerCase();
-    const selected = (bare ? path.win32.basename(rule.pattern) : rule.pattern).toLowerCase();
+    const selected = (
+      bare ? path.win32.basename(rule.pattern) : rule.pattern.replaceAll("/", "\\")
+    ).toLowerCase();
     if (rule.argPattern === buildCwdBoundHashedArgPattern(argv, cwd, "win32")) {
       return selected === requested || selected === requested + ".exe";
     }
@@ -714,7 +723,7 @@ export async function analyzeNodeApprovalRequirement(params: {
       : undefined;
   const windowsDispatch = windows && isNodeTransport && dispatch.length > 0;
   const coversDispatch = windowsDispatch
-    ? coversWindowsDispatch(autoReviewBindingEval.segments[0]?.resolution, params.prepared)
+    ? coversWindowsDispatch(autoReviewBindingEval.segments[0], params.prepared)
     : preparedDispatch !== null &&
       preparedDispatch?.reusable !== false &&
       dispatch.every(({ argv }) => preparedDispatch?.resolved.has(JSON.stringify(argv)));

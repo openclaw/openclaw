@@ -825,6 +825,7 @@ async function executeSystemRunPhase(
     phase.policy.approvalDecision === "allow-always"
       ? await resolveAllowAlwaysPersistenceDecision({
           segments: phase.segments,
+          transportArgv: phase.argv,
           cwd: phase.cwd,
           env: phase.env,
           platform: process.platform,

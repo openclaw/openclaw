@@ -22,12 +22,14 @@ import {
 } from "../infra/agent-run-registry.js";
 import { applyAllowAlwaysDecision } from "../infra/exec-approvals-allow-always.js";
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
+import * as execApprovals from "../infra/exec-approvals.js";
 import {
   createExecApprovalPolicySnapshot,
   readExecApprovalsSnapshot,
 } from "../infra/exec-approvals.js";
 import type { ExecAllowlistEntry } from "../infra/exec-approvals.types.js";
 import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
+import * as commandResolution from "../infra/exec-command-resolution.js";
 import { buildCwdBoundHashedArgPattern } from "../infra/exec-command-resolution.js";
 import * as execHost from "../infra/exec-host.js";
 import * as jsonlSocket from "../infra/jsonl-socket.js";
@@ -48,6 +50,7 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { withMockedWindowsPlatform } from "../test-utils/vitest-spies.js";
 import { createOperationalRunInstanceRef } from "./admitted-run-context.js";
 import { projectAgentToolsExecPolicy } from "./agent-tools.execution-policy.js";
 import { analyzeNodeApprovalRequirement } from "./bash-tools.exec-host-node-phases.js";
@@ -1315,6 +1318,93 @@ it.skipIf(process.platform === "win32")(
     expect(invokeCount).toBe(9);
   },
 );
+
+it("saves and checks a wrapped PowerShell file through the stock cmd transport", async () => {
+  const cwd = request.workdir;
+  const launcher = path.join(cwd, "nice.exe");
+  const receiver = path.join(cwd, "powershell.exe");
+  const script = path.join(cwd, "report.ps1");
+  for (const file of [launcher, receiver, script]) {
+    await fs.writeFile(file, "", { mode: 0o700 });
+  }
+  const argv = [launcher, "-n", "3", receiver, "-NoProfile", "-File", script, "ok"];
+  const command = argv.join(" ");
+  const invoke = rpc.getMockImplementation();
+  if (!invoke) {
+    throw new Error("missing node transport fixture");
+  }
+  rpc.mockImplementation(async (method, options, params) => {
+    if (method === "node.invoke") {
+      return withMockedWindowsPlatform(() => invoke(method, options, params));
+    }
+    const result = await invoke(method, options, params);
+    if (method === "node.list") {
+      result.nodes[0].platform = "win32";
+    }
+    return result;
+  });
+  using installed = vi
+    .spyOn(commandResolution, "isInstalledPowerShell")
+    .mockImplementation(async (execution) => execution.resolvedRealPath === receiver);
+  using launches = vi.spyOn(nodeCommand, "runCommand").mockResolvedValue({
+    exitCode: 0,
+    success: true,
+    timedOut: false,
+    stdout: "ok",
+    stderr: "",
+    truncated: false,
+  });
+  saveRules([]);
+  resolveDecision({ decision: "allow-always" });
+  expect((await executeWithApproval({ command })).details.status).toBe("completed");
+  expect(launches.mock.calls[0]?.[0]).toEqual(argv);
+  expect(
+    rpc.mock.calls.find(([method]) => method === "exec.approval.request")?.[2].unavailableDecisions,
+  ).toBeUndefined();
+  const saved = readExecApprovalsSnapshot().file.agents?.main?.allowlist ?? [];
+  expect(saved.map((rule) => rule.pattern)).toEqual([
+    launcher,
+    script,
+    expect.stringMatching(/^=node-command:/),
+  ]);
+  const policy = { security: "allowlist", ask: "off" } as const;
+  const run = () => execute({ ...policy, command });
+  saveRules(saved, policy);
+  rpc.mockClear();
+  using commit = vi.spyOn(execApprovals, "commitExecAuthorizationLocked");
+  const replay = await run();
+  expect(calledRpc("exec.approval.request")).toBe(false);
+  expect(commit.mock.calls[0]?.[0]).toMatchObject({
+    authorization: { allowlistSatisfied: true, requireDurableAllowlistApproval: true },
+    matches: [{ pattern: launcher }, { pattern: script }],
+  });
+  if (process.platform === "win32") {
+    expect(replay.details.status).toBe("completed");
+    expect(launches.mock.calls[1]?.[0]).toEqual(argv);
+  } else {
+    await expect(commit.mock.results[0]?.value).rejects.toThrow(/changed before execution/);
+    expect(replay.details.status).toBe("failed");
+    expect(launches).toHaveBeenCalledTimes(1);
+  }
+  for (const missing of saved) {
+    saveRules(
+      saved.filter((entry) => entry !== missing),
+      policy,
+    );
+    await expect(run()).rejects.toThrow(/allowlist|approval/);
+  }
+  saveRules(saved, policy);
+  for (const changed of [
+    command + " extra",
+    command.replace("-n 3", "-n 4"),
+    command.replace("-NoProfile ", ""),
+  ]) {
+    await expect(execute({ ...policy, command: changed })).rejects.toThrow(/allowlist|approval/);
+  }
+  installed.mockResolvedValue(false);
+  await expect(run()).rejects.toThrow(/allowlist|approval/);
+  expect(invokeCount).toBe(2);
+});
 
 it.each([true, false])(
   "reuses only complete Windows node wrapper approvals (bare=%s)",

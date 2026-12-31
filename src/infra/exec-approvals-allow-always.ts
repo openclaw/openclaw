@@ -5,6 +5,7 @@ import {
 } from "./exec-approval-policy-snapshot.js";
 import type { ExecApprovalPolicySnapshot } from "./exec-approval-policy-snapshot.js";
 import {
+  matchesWindowsDispatchScript,
   trustedCwdSegmentCount,
   resolveAllowAlwaysPatternEntries,
 } from "./exec-approvals-allowlist.js";
@@ -169,7 +170,7 @@ export function isExecApprovalPolicySnapshotCurrent(
 }
 
 export async function resolveAllowAlwaysPatternCoverage(
-  params: Parameters<typeof resolveAllowAlwaysPatternEntries>[0],
+  params: Parameters<typeof resolveAllowAlwaysPatternEntries>[0] & { transportArgv?: string[] },
 ) {
   if (trustedCwdSegmentCount(params.segments) < params.segments.length) {
     return { complete: false, patterns: [] };
@@ -191,7 +192,13 @@ export async function resolveAllowAlwaysPatternCoverage(
     if (segmentPatterns.length === 0) {
       continue;
     }
-    if (!shellWrapper) {
+    if (
+      !shellWrapper ||
+      (params.platform === "win32" &&
+        params.transportArgv &&
+        params.cwd &&
+        matchesWindowsDispatchScript(segment, params.transportArgv, params.cwd, segmentPatterns))
+    ) {
       representedSegmentCount += 1;
     }
     for (const pattern of segmentPatterns) {
@@ -303,6 +310,7 @@ export async function resolveAllowAlwaysPersistenceDecision(
   if (planPersistence.reusablePatternsAllowed) {
     const coverage = await resolveAllowAlwaysPatternCoverage({
       segments: params.segments,
+      transportArgv: params.transportArgv,
       cwd: params.cwd,
       env: params.env,
       platform: params.platform,

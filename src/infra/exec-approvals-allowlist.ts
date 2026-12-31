@@ -94,6 +94,7 @@ import {
   analyzeWindowsShellCommand,
   isDirectWindowsShellPayload,
   isLiteralWindowsDispatch,
+  isNodeCmdTransport,
 } from "./windows-shell-command.js";
 
 function hasShellLineContinuation(command: string): boolean {
@@ -325,11 +326,7 @@ function executableResolutionsReferToSameTarget(
   );
 }
 
-function resolvePowerShellFileScriptArgv(params: {
-  segment: ExecCommandSegment;
-  cwd?: string;
-}): [string, ...string[]] | null {
-  const argv = resolveSegmentSourceArgv(params.segment);
+function powerShellFileOperands(argv: string[]): [string, ...string[]] | null {
   if (!Array.isArray(argv) || argv.length < 3) {
     return null;
   }
@@ -347,13 +344,51 @@ function resolvePowerShellFileScriptArgv(params: {
   }
 
   const scriptToken = argv[match.valueTokenIndex]?.trim();
-  if (!scriptToken) {
+  return scriptToken ? [scriptToken, ...argv.slice(match.valueTokenIndex + 1)] : null;
+}
+
+function resolvePowerShellFileScriptArgv(params: {
+  segment: ExecCommandSegment;
+  cwd?: string;
+}): [string, ...string[]] | null {
+  const operands = powerShellFileOperands(resolveSegmentSourceArgv(params.segment));
+  if (!operands) {
     return null;
   }
+  const [scriptToken, ...args] = operands;
   const expanded = scriptToken.startsWith("~") ? expandHomePrefix(scriptToken) : scriptToken;
   const base = params.cwd && params.cwd.trim().length > 0 ? params.cwd : process.cwd();
   const scriptPath = path.isAbsolute(expanded) ? expanded : path.resolve(base, expanded);
-  return [scriptPath, ...argv.slice(match.valueTokenIndex + 1)];
+  return [scriptPath, ...args];
+}
+
+export function matchesWindowsDispatchScript(
+  segment: ExecCommandSegment,
+  transport: string[],
+  cwd: string,
+  patterns: AllowAlwaysPattern[],
+) {
+  const receiver = segment.resolution?.effectiveArgv;
+  const rule = patterns.at(-1);
+  if (
+    !receiver ||
+    !rule ||
+    !segment.resolution?.dispatch ||
+    patterns.length !== segment.resolution.dispatch.length + 1 ||
+    !isNodeCmdTransport(transport, segment.raw) ||
+    !isLiteralWindowsDispatch(segment.raw, segment) ||
+    !path.win32.isAbsolute(receiver[0] ?? "") ||
+    hasPowerShellProfileStartupBeforeInlineCommand(receiver)
+  ) {
+    return false;
+  }
+  const script = powerShellFileOperands(receiver);
+  return Boolean(
+    script &&
+    path.win32.isAbsolute(script[0]) &&
+    script[0].toLowerCase() === rule.pattern.toLowerCase() &&
+    rule.argPattern === buildCwdBoundHashedArgPattern(script, cwd, "win32"),
+  );
 }
 
 async function requiresDispatchReceiverRule(segment: ExecCommandSegment) {

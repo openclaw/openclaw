@@ -168,6 +168,7 @@ async function buildSystemRunAllowAlwaysCoverage(params: {
   }
   const coverage = await resolveAllowAlwaysPatternCoverage({
     segments,
+    transportArgv: params.argv,
     cwd,
     env: params.env,
     platform: process.platform,
