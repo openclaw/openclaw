@@ -11,7 +11,7 @@ struct ChatSideChatTests {
             isSaved: true,
             hasInfoPage: true,
             hasContextUsage: false,
-            canArchive: true,
+            offersArchive: true,
             canShare: true,
             canSideChat: true)
         #expect(saved.first == [.newChat, .sideChat, .share])
@@ -21,7 +21,7 @@ struct ChatSideChatTests {
             isSaved: false,
             hasInfoPage: false,
             hasContextUsage: false,
-            canArchive: false,
+            offersArchive: false,
             canSideChat: true)
         #expect(draft.first == [.newChat])
     }

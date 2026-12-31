@@ -74,7 +74,13 @@ export type RunEntryThinkingInput = {
   catalog?: ThinkingCatalogEntry[];
   configuredCatalog?: ThinkingCatalogEntry[];
   preparedModelProfile?: PreparedCandidateModelProfile;
-  selected?: { provider: string; model: string; level?: ThinkLevel; explicit: boolean };
+  selected?: {
+    provider: string;
+    model: string;
+    level?: ThinkLevel;
+    explicit: boolean;
+    turnExplicit?: boolean;
+  };
   runtimeSessionEntry?: Pick<
     SessionEntry,
     "agentHarnessId" | "agentRuntimeOverride" | "modelSelectionLocked" | "pluginOwnerId"
@@ -92,6 +98,7 @@ export type RunEntryCandidatePlan = {
   thinkLevel: ThinkLevel;
   requestedThinkLevel: ThinkLevel;
   thinkingExplicit: boolean;
+  thinkingTurnExplicit: boolean;
   preparedModelProfile?: PreparedCandidateModelProfile;
 } & ReturnType<typeof prepareModelRunCapabilities>;
 
@@ -199,6 +206,7 @@ export function createRunEntryCandidatePlanner(params: {
           : selection.level,
       requestedThinkLevel: selection.requestedLevel,
       thinkingExplicit: selected ? selected.explicit : configuredLevel !== undefined,
+      thinkingTurnExplicit: selected ? selected.turnExplicit === true : false,
       preparedModelProfile,
       ...prepareModelRunCapabilities({
         entry: row,

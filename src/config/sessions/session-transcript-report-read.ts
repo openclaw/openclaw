@@ -1,7 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { jsonExtractText } from "../../infra/database-engine/json-values.js";
 import {
-  createSqliteQueryCache,
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   iterateSqliteQuerySync,
@@ -40,6 +39,8 @@ import {
   type TranscriptReportRunIndex,
 } from "./session-transcript-report-runs.js";
 import { transcriptEventJsonSql } from "./transcript-payload.js";
+import { storesWholeTranscript } from "./transcript-v2-read.js";
+import { createTranscriptQueryCache } from "./transcript-v2-reads.js";
 
 type CustomTranscriptSelection = { type: string; candidates: Set<number> };
 
@@ -399,7 +400,8 @@ export function readIndexedTranscriptReport(
   const tail = candidates((query) =>
     indexedThrough === undefined ? query : query.where("identity.seq", ">", indexedThrough),
   );
-  const record = runs?.record;
+  const record =
+    runs?.record && storesWholeTranscript(database.db, sessionId) ? runs.record : undefined;
   const entries =
     generation && runs && runId !== undefined
       ? (function* () {
@@ -634,7 +636,7 @@ function* readReportFacts(
   }
 }
 
-const getReportEventReader = createSqliteQueryCache((db: EngineConnection) =>
+const getReportEventReader = createTranscriptQueryCache((db: EngineConnection) =>
   prepareSqliteQueryTakeFirstSync<{ sessionId: string; seq: number }, { event_json: string }>(
     db,
     (parameter) =>

@@ -264,7 +264,7 @@ it("lets the early release updater through when nothing migrates or state is unr
     const { root, env } = install({ state: OPENCLAW_STATE_SCHEMA_VERSION, agents });
     expect(refuse(root, env)).toBeNull();
   }
-  const newer = install({ state: OPENCLAW_STATE_SCHEMA_VERSION + 1, agents: [] });
+  const newer = install({ state: OPENCLAW_STATE_SCHEMA_VERSION + 2, agents: [] });
   expect(refuse(newer.root, newer.env)).toBeNull();
   const postgres = install({ state: 0, agents: [] });
   expect(refuse(postgres.root, postgres.env)).toBeNull();

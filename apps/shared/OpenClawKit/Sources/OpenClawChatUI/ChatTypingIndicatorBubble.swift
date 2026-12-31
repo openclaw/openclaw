@@ -11,8 +11,7 @@ struct ChatTypingIndicatorBubble: View {
     #if os(iOS)
     let status: String?
     var isAnswering = false
-    // Move the existing space below the live list cell inside its control, keeping the ink in place.
-    static let inspectionPadding: CGFloat = 10
+    static let inspectionPadding: CGFloat = 8
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var ownLine = ChatWorkingLabelLine()
     @State private var opacity = 1.0
@@ -39,6 +38,7 @@ struct ChatTypingIndicatorBubble: View {
             if let openTools {
                 Button(action: openTools) {
                     self.row
+                        .chatActionRow()
                         .padding(.bottom, Self.inspectionPadding)
                         .padding(.trailing, ChatWorkingTouchArea.sideReach)
                         .contentShape(Rectangle())
@@ -52,7 +52,7 @@ struct ChatTypingIndicatorBubble: View {
                 .accessibilityIdentifier("chat-working-status")
             } else {
                 self.row
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .chatActionRow()
                     .padding(.bottom, Self.inspectionPadding)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(Text(verbatim: self.accessibleStatus))
@@ -82,7 +82,7 @@ struct ChatTypingIndicatorBubble: View {
             if self.showsAssistantAvatar, !self.isRunContent { ChatAssistantAvatar(size: 28) }
             HStack(spacing: self.column.spacing) {
                 #if os(iOS)
-                ChatWorkingClawView(artworkSize: 20)
+                ChatWorkingClawView(artworkSize: 18)
                     .frame(width: self.column.width)
                 ZStack(alignment: .leading) {
                     // Keep the line's height while it shows the claw alone.
@@ -91,8 +91,7 @@ struct ChatTypingIndicatorBubble: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
-                // One style in every state, the transcript's reading size, as the tool rows beside it.
-                .font(OpenClawChatTypography.transcriptBody)
+                .font(OpenClawChatTypography.transcriptWork)
                 .modifier(ChatTextShimmer(
                     active: !self.reduceMotion && self.hold.shown != nil,
                     base: Color(uiColor: .secondaryLabel),

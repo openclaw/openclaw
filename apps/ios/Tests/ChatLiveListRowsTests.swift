@@ -20,8 +20,11 @@ final class ChatLiveListRowsTests: XCTestCase {
             OpenClawChatMessage(role: "user", content: [.init(type: "text", text: $0)], timestamp: nil)
         }
         model.replaceMessages([answer] + messages)
-        for message in messages {
-            model.outboxSendContextByMessageID[message.id] = (mode: .followup, waitsForReply: true)
+        model.healthOK = true
+        for (index, message) in messages.enumerated() {
+            model.outboxSendContextByMessageID[message.id] = (
+                mode: index == 0 ? .steer : .followup,
+                waitsForReply: true)
             model.outboxStatesByMessageID[message.id] = .queued
         }
         let window = UIWindow(windowScene: scene)
@@ -55,6 +58,8 @@ final class ChatLiveListRowsTests: XCTestCase {
         model.outboxStatesByMessageID[messages[1].id] = .failed(reason: nil)
         let failedShown = try await waitUntil { hasRow(messages[1].id, in: window) }
         XCTAssertTrue(failedShown)
+        XCTAssertEqual(model.messageQueue.held.map(\.id), [messages[0].id])
+        XCTAssertTrue(model.isSteering(messages[0]))
         XCTAssertFalse(hasRow(messages[0].id, in: window))
     }
 

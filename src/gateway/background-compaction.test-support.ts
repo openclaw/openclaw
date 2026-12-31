@@ -65,6 +65,7 @@ const createDefaultFx = () => ({
   contextWindow: WINDOW,
   otherWindow: undefined as number | undefined,
   usesFallback: false,
+  fastModeDefault: undefined as "auto" | undefined,
   automatic: true,
   primaryDown: false,
   timeoutSeconds: undefined as number | undefined,
@@ -181,6 +182,7 @@ export function createBackgroundCompactionHarness() {
           ...config.agents,
           defaults: {
             ...config.agents?.defaults,
+            ...(fx.fastModeDefault ? { fastModeDefault: fx.fastModeDefault } : {}),
             ...(fx.timeoutSeconds ? { compaction: { timeoutSeconds: fx.timeoutSeconds } } : {}),
             ...(fx.background ? {} : { compaction: { idle: false } }),
             ...(fx.usesFallback
@@ -873,6 +875,7 @@ export function createBackgroundCompactionHarness() {
     notesBodies,
     summaryKeys,
     held,
+    pendingEarlySummaries,
     helperReplies,
     refused,
     compactionPhases,

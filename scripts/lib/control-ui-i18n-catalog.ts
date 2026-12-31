@@ -98,6 +98,7 @@ import { registerProviderUsageEnglish } from "../../ui/src/i18n/locales/en-provi
 import { registerRolesEnglish } from "../../ui/src/i18n/locales/en-roles.ts";
 import { registerRouteSubtitlesEnglish } from "../../ui/src/i18n/locales/en-route-subtitles.ts";
 import { registerSecretsStoreEnglish } from "../../ui/src/i18n/locales/en-secrets-store.ts";
+import { registerSessionAutomationEnglish } from "../../ui/src/i18n/locales/en-session-automation.ts";
 import { registerSessionDeletionEnglish } from "../../ui/src/i18n/locales/en-session-deletion.ts";
 import { registerSessionMachineDetailsEnglish } from "../../ui/src/i18n/locales/en-session-machine-details.ts";
 import { registerSessionMachineEnglish } from "../../ui/src/i18n/locales/en-session-machine.ts";
@@ -243,6 +244,7 @@ const sourceFiles = [
   "en-session-not-found.ts",
   "en-session-organization-shared.ts",
   "en-session-organization.ts",
+  "en-session-automation.ts",
   "en-session-deletion.ts",
   "en-session-recovery.ts",
   "en-session-people.ts",
@@ -367,6 +369,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
       });
     }
   }
+  Object.assign(sessionsView, registerSessionAutomationEnglish.catalog.sessionsView);
   const sessionDetails: TranslationMap = {};
   const optionalSessionDetails = registerChatSessionOptionalEnglish.catalog.chat.sessionDetails;
   for (const [key, value] of Object.entries(

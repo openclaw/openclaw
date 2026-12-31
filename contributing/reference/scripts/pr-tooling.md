@@ -434,6 +434,15 @@ later invocations without it collect normally. No persistent setting is written.
 
 ## Qualify the workspace before review
 
+Before pushing or marking a trusted PR ready for ClawSweeper review, run
+`pnpm check:changed` (or `pnpm check:test-mock-exports --base origin/main` plus
+scoped `tsgo` covering changed test and fixture files, lint, and formatting) so
+cheap static-guard and test-typecheck failures stop locally before spending a
+review round. Note that `pnpm tsgo` (`tsgo:core`) and plain `pnpm check` skip
+`src/**/*.test.ts` and `extensions/**/*.test.ts` unless `--include-test-types`
+or `pnpm check:changed` is used; `scripts/pr prepare-gates` automatically adds
+`--include-test-types` when the PR changes test or test-helper files.
+
 Before the first `review-init`, run:
 
 ```bash
