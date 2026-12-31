@@ -63,6 +63,7 @@ internal sealed class ChatTimelineItem {
 
   data class QuestionPrompt(
     val prompt: ChatQuestionPrompt,
+    val inHistory: Boolean = false,
   ) : ChatTimelineItem()
 
   data class WorkedSummary(
@@ -259,7 +260,7 @@ internal fun PreparedChatHistory.buildTimeline(
           .sortedBy { it.record.createdAtMs }
           .map { questionIndex(it) to it }
           .sortedByDescending { it.first }
-          .forEach { (index, prompt) -> add(index, ChatTimelineItem.QuestionPrompt(prompt)) }
+          .forEach { (index, prompt) -> add(index, ChatTimelineItem.QuestionPrompt(prompt, inHistory = true)) }
       }
     }
   val items = projectToolActivity(sourceItems, pendingToolCalls)
@@ -550,7 +551,7 @@ internal fun chatTimelineItemKey(item: ChatTimelineItem): String =
     is ChatTimelineItem.RecoveryOutboxCommand -> "outbox-recovery:${item.item.id}"
     is ChatTimelineItem.OutboxRecoveryHeader -> "outbox-recovery-header"
     is ChatTimelineItem.ToolActivity -> "tools:${item.disclosureKey}"
-    is ChatTimelineItem.QuestionPrompt -> "question:${item.prompt.record.id}"
+    is ChatTimelineItem.QuestionPrompt -> if (item.inHistory) "question-history:${item.prompt.record.id}" else "question:${item.prompt.record.id}"
     is ChatTimelineItem.WorkedSummary -> "worked:${item.key}"
     is ChatTimelineItem.TurnRecapSummary -> "turn-recap"
     is ChatTimelineItem.SystemNotice -> item.key
