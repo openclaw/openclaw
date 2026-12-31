@@ -1,8 +1,9 @@
 import { readFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { streamOpenAICompletions } from "../../packages/ai/src/providers/openai-completions.js";
-import { respondJson } from "../../test/helpers/gateway-integration-fixtures.js";
+import { closeHttpServer, respondJson } from "../../test/helpers/gateway-integration-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import "../llm/ai-transport-host.js";
 import { isRetryableAssistantError } from "../llm/utils/retry.js";
@@ -19,6 +20,9 @@ import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 const fixture = createProviderLocalServiceTestFixture();
 afterEach(fixture.cleanup);
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 function model(baseUrl: string, requestTimeoutMs?: number) {
   return makeProviderModelFixture<"openai-completions">({
@@ -132,6 +136,64 @@ it("keeps generic guidance when a redirect leads to a refused loopback port", as
   });
   const target = attachModelProviderRequestTransport(model(redirector.baseUrl), {
     allowPrivateNetwork: true,
+  });
+  const refused = await stream(target).result();
+  const text = formatUserFacingAssistantErrorText(refused);
+  expect(text).not.toContain("local model server refused");
+  expect(text).toContain("Couldn't connect");
+  expect(isRetryableAssistantError(refused)).toBe(true);
+});
+
+it("keeps generic guidance when a same-port redirect is refused on another loopback address", async () => {
+  const port = await fixture.claimPort();
+  const redirector = createServer((_req, res) => {
+    res.writeHead(303, { location: `http://[::1]:${port}/v1/chat/completions` });
+    res.end();
+  });
+  await new Promise<void>((resolve, reject) => {
+    redirector.once("error", reject);
+    redirector.listen(port, "127.0.0.1", resolve);
+  });
+  try {
+    const target = attachModelProviderRequestTransport(model(`http://127.0.0.1:${port}/v1`), {
+      allowPrivateNetwork: true,
+    });
+    const refused = await stream(target).result();
+    const text = formatUserFacingAssistantErrorText(refused);
+    expect(text).not.toContain("local model server refused");
+    expect(text).toContain("Couldn't connect");
+    expect(isRetryableAssistantError(refused)).toBe(true);
+  } finally {
+    await closeHttpServer(redirector);
+  }
+});
+
+it("points to the local model server when env-proxy NO_PROXY bypasses the loopback port", async () => {
+  const modelPort = await fixture.claimPort();
+  const proxyPort = await fixture.claimPort();
+  vi.stubEnv("HTTP_PROXY", `http://127.0.0.1:${proxyPort}`);
+  vi.stubEnv("http_proxy", `http://127.0.0.1:${proxyPort}`);
+  vi.stubEnv("NO_PROXY", "127.0.0.1");
+  vi.stubEnv("no_proxy", "127.0.0.1");
+  const target = attachModelProviderRequestTransport(model(`http://127.0.0.1:${modelPort}/v1`), {
+    proxy: { mode: "env-proxy" },
+  });
+  const refused = await stream(target).result();
+  expect(formatUserFacingAssistantErrorText(refused)).toBe(
+    "The local model server refused the connection. Check that it's running and listening on the port in its base URL, then try again.",
+  );
+  expect(isRetryableAssistantError(refused)).toBe(true);
+});
+
+it("keeps generic guidance when env-proxy routes the refusal through the proxy", async () => {
+  const modelPort = await fixture.claimPort();
+  const proxyPort = await fixture.claimPort();
+  vi.stubEnv("HTTP_PROXY", `http://127.0.0.1:${proxyPort}`);
+  vi.stubEnv("http_proxy", `http://127.0.0.1:${proxyPort}`);
+  vi.stubEnv("NO_PROXY", "");
+  vi.stubEnv("no_proxy", "");
+  const target = attachModelProviderRequestTransport(model(`http://127.0.0.1:${modelPort}/v1`), {
+    proxy: { mode: "env-proxy" },
   });
   const refused = await stream(target).result();
   const text = formatUserFacingAssistantErrorText(refused);

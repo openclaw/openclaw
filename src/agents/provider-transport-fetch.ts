@@ -12,6 +12,7 @@ import {
 } from "@openclaw/normalization-core/number-coercion";
 import {
   isManagedProxyActive,
+  readGuardedFetchDispatchFailure,
   withTrustedEnvProxyGuardedFetchMode,
 } from "../infra/net/fetch-guard.js";
 import { wrapGuardedBodyStream } from "../infra/net/guarded-body-stream.js";
@@ -430,13 +431,15 @@ export function buildGuardedModelFetch(
         localServiceLease,
         headersController.signal.aborted ? headersController.signal : localServiceSignal,
       );
+      const failedDispatch = readGuardedFetchDispatchFailure(transportError);
       const remediatedError = withModelProviderNetworkRemediation(transportError, {
         baseUrl: model.baseUrl,
         providerId: model.provider,
-        url,
+        url: failedDispatch?.url ?? url,
         managedLocalService: localServiceLease !== undefined,
         proxied:
-          (dispatcherPolicy !== undefined && dispatcherPolicy.mode !== "direct") || useEnvProxy,
+          failedDispatch?.proxied ??
+          ((dispatcherPolicy !== undefined && dispatcherPolicy.mode !== "direct") || useEnvProxy),
       });
       emitModelTransportError(
         log,
