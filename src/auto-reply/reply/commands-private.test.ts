@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { getAcpSessionManager } from "../../acp/control-plane/manager.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import {
@@ -30,7 +31,7 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { resolveCommandArgMenuAsync } from "../commands-registry.js";
 import { buildBuiltinChatCommands } from "../commands-registry.shared.js";
 import type { MsgContext } from "../templating.js";
-import { bindSpawnedAcpSession } from "./commands-acp/bindings.js";
+import { handleAcpCommand } from "./commands-acp.js";
 import { handlePrivateCommand } from "./commands-private.js";
 import { handleSessionCommand } from "./commands-session.js";
 import { buildCommandTestParams } from "./commands.test-harness.js";
@@ -462,24 +463,30 @@ it.each([
   });
 });
 
-it("keeps a private DM on its private session when an ACP session asks to take it over", async () => {
+it("keeps a private DM private without starting an ACP agent for /acp spawn --bind here", async () => {
   await withOpenClawTestState({ label: "private-command-acp-bind" }, async (state) => {
-    const cfg = configWithWorkspace(state.workspaceDir);
+    const cfg: OpenClawConfig = {
+      ...configWithWorkspace(state.workspaceDir),
+      acp: { enabled: true, backend: "acpx" },
+    };
     await state.writeConfig(cfg);
     setRuntimeConfigSnapshot(cfg);
-    await handlePrivateCommand(params("/private on", cfg), true);
-    const privateKey = records[0]!.targetSessionKey;
-    const result = await bindSpawnedAcpSession({
-      commandParams: params("/acp spawn codex --bind here", cfg, { SessionKey: privateKey }),
-      sessionKey: "agent:codex:acp:new",
-      agentId: "codex",
-      mode: "conversation",
-    });
-    expect(result).toEqual({
-      ok: false,
-      error: "This DM is in a private session. Send /private off first, then try again.",
-    });
-    expect(records.map((record) => record.targetSessionKey)).toEqual([privateKey]);
+    const initialize = vi
+      .spyOn(getAcpSessionManager(), "initializeSession")
+      .mockRejectedValue(new Error("the agent could not start"));
+    try {
+      await handlePrivateCommand(params("/private on", cfg), true);
+      const privateKey = records[0]!.targetSessionKey;
+      const spawn = params("/acp spawn codex --bind here", cfg, { SessionKey: privateKey });
+      spawn.command.senderIsOwner = true;
+      expect((await handleAcpCommand(spawn, true))?.reply?.text).toBe(
+        "⚠️ This DM is in a private session. Send /private off first, then try again.",
+      );
+      expect(initialize).not.toHaveBeenCalled();
+      expect(records.map((record) => record.targetSessionKey)).toEqual([privateKey]);
+    } finally {
+      initialize.mockRestore();
+    }
   });
 });
 

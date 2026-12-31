@@ -28,7 +28,10 @@ import {
   type SessionBindingPlacement,
   type SessionBindingRecord,
 } from "../../../infra/outbound/session-binding-service.js";
-import type { SessionBindingBindInput } from "../../../infra/outbound/session-binding.types.js";
+import type {
+  ConversationRef,
+  SessionBindingBindInput,
+} from "../../../infra/outbound/session-binding.types.js";
 import type { ReplyPayload } from "../../types.js";
 import { isPrivateDmRoute } from "../commands-private.js";
 import type { HandleCommandsParams } from "../commands-types.js";
@@ -60,14 +63,21 @@ export type SpawnedAcpSessionBinding = {
   labelNoun: string;
 };
 
-export async function bindSpawnedAcpSession(params: {
+type SpawnedAcpSessionBindingTarget = {
+  channel: string;
+  currentConversation: boolean;
+  policy: ReturnType<typeof resolveThreadBindingSpawnPolicy>;
+  placement: SessionBindingPlacement;
+  conversation: ConversationRef;
+  labelNoun: string;
+  senderId: string;
+  existingBinding: SessionBindingRecord | null | undefined;
+};
+
+export async function resolveSpawnedAcpSessionBindingTarget(params: {
   commandParams: HandleCommandsParams;
-  sessionKey: string;
-  agentId: string;
-  label?: string;
   mode: "conversation" | "thread-here" | "thread-auto";
-  sessionMeta?: SessionAcpMeta;
-}): Promise<{ ok: true; bound: SpawnedAcpSessionBinding } | { ok: false; error: string }> {
+}): Promise<{ ok: true; target: SpawnedAcpSessionBindingTarget } | { ok: false; error: string }> {
   const { commandParams } = params;
   const currentConversation = params.mode === "conversation";
   const bindingContext = resolveAcpCommandBindingContext(commandParams);
@@ -162,6 +172,31 @@ export async function bindSpawnedAcpSession(params: {
     }
   }
 
+  return {
+    ok: true,
+    target: {
+      channel,
+      currentConversation,
+      policy,
+      placement,
+      conversation: conversationRef,
+      labelNoun,
+      senderId,
+      existingBinding,
+    },
+  };
+}
+
+export async function bindSpawnedAcpSession(params: {
+  commandParams: HandleCommandsParams;
+  target: SpawnedAcpSessionBindingTarget;
+  sessionKey: string;
+  agentId: string;
+  label?: string;
+  sessionMeta?: SessionAcpMeta;
+}): Promise<{ ok: true; bound: SpawnedAcpSessionBinding } | { ok: false; error: string }> {
+  const { commandParams, target } = params;
+  const { channel, currentConversation, policy, placement, labelNoun, senderId } = target;
   try {
     const label = params.label || params.agentId;
     const lifecycleScope = {
@@ -170,10 +205,10 @@ export async function bindSpawnedAcpSession(params: {
       accountId: policy.accountId,
     };
     const bindingInput: SessionBindingBindInput & CurrentSessionBindingExpectation = {
-      [expectedCurrentSessionBinding]: existingBinding,
+      [expectedCurrentSessionBinding]: target.existingBinding,
       targetSessionKey: params.sessionKey,
       targetKind: "session",
-      conversation: conversationRef,
+      conversation: target.conversation,
       placement,
       metadata: {
         threadName: resolveThreadBindingThreadName({ agentId: params.agentId, label }),
@@ -190,7 +225,7 @@ export async function bindSpawnedAcpSession(params: {
         }),
       },
     };
-    const binding = await bindingService.bind(bindingInput);
+    const binding = await getSessionBindingService().bind(bindingInput);
     return { ok: true, bound: { binding, placement, labelNoun } };
   } catch (error) {
     return {

@@ -75,6 +75,7 @@ import {
 } from "../reply-tool-authority-inbound.js";
 import {
   bindSpawnedAcpSession,
+  resolveSpawnedAcpSessionBindingTarget,
   resolveBoundReplyPayload,
   type SpawnedAcpSessionBinding,
 } from "./bindings.js";
@@ -243,6 +244,22 @@ export async function handleAcpSpawnAction(
     );
   }
 
+  const bindingTarget =
+    spawn.bind !== "off" || spawn.thread !== "off"
+      ? await resolveSpawnedAcpSessionBindingTarget({
+          commandParams: params,
+          mode:
+            spawn.bind !== "off"
+              ? "conversation"
+              : spawn.thread === "here"
+                ? "thread-here"
+                : "thread-auto",
+        })
+      : undefined;
+  if (bindingTarget && !bindingTarget.ok) {
+    return commandReply(`⚠️ ${bindingTarget.error}`);
+  }
+
   let initialized: Awaited<ReturnType<typeof acpManager.initializeSession>>;
   try {
     initialized = await acpManager.initializeSession({
@@ -274,18 +291,13 @@ export async function handleAcpSpawnAction(
     });
 
   let boundSession: SpawnedAcpSessionBinding | undefined;
-  if (spawn.bind !== "off" || spawn.thread !== "off") {
+  if (bindingTarget) {
     const result = await bindSpawnedAcpSession({
       commandParams: params,
+      target: bindingTarget.target,
       sessionKey,
       agentId: ownerAgentId,
       label: spawn.label ?? spawn.agentId,
-      mode:
-        spawn.bind !== "off"
-          ? "conversation"
-          : spawn.thread === "here"
-            ? "thread-here"
-            : "thread-auto",
       sessionMeta: initializedMeta,
     });
     if (!result.ok) {
