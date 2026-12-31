@@ -472,6 +472,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       codeModeActive: params.codeModeActive,
       webSearchUnconfigured: params.webSearchUnconfigured?.(),
       docsPath: openClawReferences.docsPath ?? undefined,
+      docsPathCandidates: openClawReferences.docsCandidates,
       sourcePath: openClawReferences.sourcePath ?? undefined,
       workspaceNotes: params.bootstrap.workspaceNotes.length
         ? params.bootstrap.workspaceNotes

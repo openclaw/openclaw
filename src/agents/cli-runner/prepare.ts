@@ -1532,6 +1532,7 @@ async function prepareCliRunContextWithinReadFence(
             messageToolHints,
             ownerNumbers: params.ownerNumbers,
             docsPath: openClawReferences.docsPath ?? undefined,
+            docsPathCandidates: openClawReferences.docsCandidates,
             sourcePath: openClawReferences.sourcePath ?? undefined,
             skillsPrompt: preparedSkills.prompt,
             tools: promptTools,

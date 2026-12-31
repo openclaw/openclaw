@@ -122,7 +122,7 @@ async function preparePermissionPrompt({
   contextFiles = [],
 }: {
   sessionPermissionPolicy?: EmbeddedAttemptSetup["sessionPermissionPolicy"];
-  referencePaths?: { docsPath: string; sourcePath: string };
+  referencePaths?: { docsPath: string; docsCandidates: string[]; sourcePath: string };
   additionalToolNames?: string[];
   contextFiles?: ReturnType<typeof createEmptyPromptBootstrap>["contextFiles"];
   codeModeActive?: boolean;
@@ -300,7 +300,11 @@ describe("buildAttemptSystemPrompt", () => {
     const fixture = await preparePermissionPrompt({
       attemptOverrides: { permissionMode: "read-only" },
       sessionPermissionPolicy: { mode: "read-only", root },
-      referencePaths: { docsPath: "/opt/openclaw/docs", sourcePath: "/opt/openclaw" },
+      referencePaths: {
+        docsPath: "/opt/openclaw/docs",
+        docsCandidates: ["/opt/openclaw/docs"],
+        sourcePath: "/opt/openclaw",
+      },
       suppliedTools: [tool("read")],
     });
     const initial = fixture.prepared.systemPromptText;

@@ -118,6 +118,7 @@ export async function buildCliAgentSystemPrompt(params: {
   messageToolHints?: string[];
   ownerNumbers?: string[];
   docsPath?: string;
+  docsPathCandidates?: readonly string[];
   sourcePath?: string;
   tools: AgentTool[];
   capabilityToolNames?: string[];
@@ -192,6 +193,7 @@ export async function buildCliAgentSystemPrompt(params: {
     ownerNumbers: params.ownerNumbers,
     reasoningTagHint: false,
     docsPath: params.docsPath,
+    docsPathCandidates: params.docsPathCandidates,
     sourcePath: params.sourcePath,
     acpEnabled: isAcpRuntimeSpawnAvailable({ config: params.config }),
     promptSurface: "cli_backend",

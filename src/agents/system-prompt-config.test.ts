@@ -18,6 +18,7 @@ import * as resolution from "./embedded-agent-runner/model.registry-resolution.j
 import { configFor, modelDefinition } from "./model-auth.fixtures.test-support.js";
 import * as preparedModelCatalog from "./prepared-model-catalog.js";
 import { prepareConfiguredModelAliases } from "./prepared-model-runtime.configured-completion.js";
+import { assertSandboxPath } from "./sandbox-paths.js";
 import { sessionProjectGuidanceSource } from "./session-project-guidance.js";
 import { AuthStorage, ModelRegistry } from "./sessions/index.js";
 import { buildConfiguredAgentSystemPrompt } from "./system-prompt-config.js";
@@ -198,11 +199,33 @@ describe("buildConfiguredAgentSystemPrompt", () => {
       await fs.mkdir(path.join(tree, "docs"));
     }
     await fs.symlink(root, alias, "junction");
-    for (const tree of [alias, sibling]) {
-      const prompt = await docsPrompt(tree, { runtimeCwd: root });
-      expect(prompt).toContain(`Docs: ${path.join(tree, "docs")}`);
-      expect(prompt).toContain(`Source: ${tree}`);
-    }
+    await fs.writeFile(path.join(root, "docs", "docs.json"), "{}\n");
+    // The alias spelling is canonically inside the root, but the read guard
+    // only rewrites known cwd/root prefixes, so the prompt must advertise the
+    // respelled path the guard actually admits.
+    await expect(
+      assertSandboxPath({
+        filePath: path.join(alias, "docs", "docs.json"),
+        cwd: root,
+        root,
+        allowLinkedWorktrees: true,
+      }),
+    ).rejects.toThrow(/escapes/i);
+    const aliasPrompt = await docsPrompt(alias, { runtimeCwd: root });
+    expect(aliasPrompt).toContain(`Docs: ${path.join(root, "docs")}`);
+    expect(aliasPrompt).toContain(`Source: ${root}`);
+    expect(aliasPrompt).not.toContain(alias);
+    await expect(
+      assertSandboxPath({
+        filePath: path.join(root, "docs", "docs.json"),
+        cwd: root,
+        root,
+        allowLinkedWorktrees: true,
+      }),
+    ).resolves.toMatchObject({ resolved: path.join(root, "docs", "docs.json") });
+    const siblingPrompt = await docsPrompt(sibling, { runtimeCwd: root });
+    expect(siblingPrompt).toContain(`Docs: ${path.join(sibling, "docs")}`);
+    expect(siblingPrompt).toContain(`Source: ${sibling}`);
     const strict = await docsPrompt(sibling, {
       config: {},
       runtimeCwd: root,
@@ -213,6 +236,76 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     const escape = path.join(root, "external");
     await fs.symlink(repo, escape, "junction");
     expect(await docsPrompt(escape, { runtimeCwd: root })).not.toContain(escape);
+  });
+
+  it("tries the installed docs when workspace docs are outside the read root", async () => {
+    const prompt = await docsPrompt("/workspace", {
+      runtimeCwd: "/app",
+      docsPath: "/workspace/docs",
+      docsPathCandidates: ["/workspace/docs", "/app/docs"],
+      sourcePath: "/app",
+    });
+    expect(prompt).toContain("Docs: /app/docs");
+    expect(prompt).not.toContain("docs could not be checked");
+  });
+
+  it("keeps the participant ceiling out of the shared workspace banner", async () => {
+    const participantRoot = "/participant";
+    const ceiling = {
+      kind: "send",
+      profileId: "guest",
+      sessionKey: "agent:main:test",
+      permission: "guarded",
+      source: {
+        agentId: "main",
+        sessionId: "guest-session",
+        lifecycleRevision: null,
+        creatorProfileId: "guest",
+        root: participantRoot,
+      },
+    } as const;
+    const owner = await docsPrompt("/opt/openclaw", {
+      config: {},
+      sessionPermissionPolicy: { mode: "full", root: "/workspace" },
+    });
+    // Prepared policy as the embedded caller supplies it: ceiling already
+    // applied, base mode retained in sourceMode.
+    const participant = await docsPrompt("/opt/openclaw", {
+      config: {},
+      sessionPermissionPolicy: {
+        mode: "guarded",
+        sourceMode: "full",
+        root: "/workspace",
+        execPolicy: { security: "allowlist", ask: "always" },
+      },
+      participationCeiling: ceiling,
+    });
+    expect(owner).not.toContain("tools.fs.workspaceOnly ON");
+    expect(participant).not.toContain("tools.fs.workspaceOnly ON");
+    expect(participant).not.toContain(participantRoot);
+    // The turn itself stays confined to the participant root for docs.
+    expect(participant).toContain("Docs: https://docs.openclaw.ai");
+    expect(participant).not.toContain("/opt/openclaw");
+  });
+
+  it("falls back when a listed shell tool refuses execution", async () => {
+    const denied = await docsPrompt("/opt/openclaw", {
+      config: { tools: { fs: { workspaceOnly: true }, exec: { mode: "deny" } } },
+      toolNames: ["read", "exec"],
+    });
+    expect(denied).not.toContain("/opt/openclaw");
+    expect(denied).toContain("Docs: https://docs.openclaw.ai");
+    expect(denied).toContain("say the docs could not be checked");
+    const nodeHost = await docsPrompt("/opt/openclaw", {
+      config: { tools: { fs: { workspaceOnly: true }, exec: { host: "node", mode: "full" } } },
+      toolNames: ["read", "exec"],
+    });
+    expect(nodeHost).not.toContain("/opt/openclaw");
+    const admitted = await docsPrompt("/opt/openclaw", {
+      config: { tools: { fs: { workspaceOnly: true }, exec: { mode: "full" } } },
+      toolNames: ["read", "exec"],
+    });
+    expect(admitted).toContain("Docs: /opt/openclaw/docs");
   });
 
   it("suggests a project only when this conversation can move to a registered destination", async () => {

@@ -569,6 +569,7 @@ export async function buildPreparedCompactionRuntime(
       reasoningTagHint,
       skillsPrompt: promptPolicyRestricted ? undefined : skillsPrompt,
       docsPath: openClawReferences.docsPath ?? undefined,
+      docsPathCandidates: openClawReferences.docsCandidates,
       sourcePath: openClawReferences.sourcePath ?? undefined,
       promptMode,
       promptSurface,

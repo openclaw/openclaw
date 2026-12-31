@@ -425,7 +425,7 @@ export async function prepareCliPromptSources(params: {
   const { run, workspaceDir, cwd, agentId } = params;
   const [openClawReferences, preparedSkills] = await settleCurrentReadPreparations([
     params.skipTurnPreparation
-      ? { docsPath: null, sourcePath: null }
+      ? { docsPath: null, docsCandidates: [], sourcePath: null }
       : import("../docs-path.js").then(({ resolveOpenClawReferencePaths }) =>
           resolveOpenClawReferencePaths({
             workspaceDir,
