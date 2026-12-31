@@ -461,6 +461,9 @@ export class GatewayBrowserClient {
         if (waiting) {
           waiting.done = true;
           if (this.#replyParts) {
+            if (waiting.window && id === this.#replyParts.receivingId()) {
+              this.#retireReplyDeadline(id);
+            }
             waiting.chat = undefined;
             waiting.window = undefined;
             if (errorCode === "CLIENT_ABORTED" && method !== "sessions.messages.subscribe") {
@@ -1054,10 +1057,11 @@ export class GatewayBrowserClient {
 
   #chatGrant(at?: WatchTime | "live", join = false) {
     for (const [id, request] of this.#awaitingReply) {
-      const { chat, kind, window } = request;
-      const held = at === "live" ? kind === "send" || this.#slow : join && kind === "read";
+      const chat = request.chat;
+      const held =
+        at === "live" ? request.kind === "send" || this.#slow : join && request.kind === "read";
       const matched = chat && (!at || chat === at || (held && elapsedMs(chat) < CHAT_WAIT_MS));
-      if (matched || (!at && window && this.#replyParts?.receivingId() === id)) {
+      if (matched || (request.window && !at && id === this.#replyParts?.receivingId())) {
         return request;
       }
     }

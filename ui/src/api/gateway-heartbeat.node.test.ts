@@ -667,15 +667,20 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     },
   );
 
-  it.each(["complete", "stalled"])(
+  it.each(["complete", "stalled", "delayed cleanup"])(
     "bounds slow multipart history past 60 seconds (%s)",
     async (mode) => {
       const client = createClient(webchat);
       const ws = await openChat(client, 30, 8_000);
       const settled = vi.fn();
-      const opening = startChat(client, subscribeMethod).then(settled);
+      const opening = coordinator(client)
+        .acquire("main", {
+          ...openingHistory,
+          releaseOnTimeout: mode === "delayed cleanup" ? (run) => run() : undefined,
+        })
+        .then(settled, settled);
       await vi.advanceTimersByTimeAsync(0);
-      const { id } = JSON.parse(ws.sent.at(-1)!);
+      const { id, params } = JSON.parse(ws.sent.at(-1)!);
       const initialHistory = { ok: true, payload: { messages: ["x".repeat(17_000)] } };
       const text = JSON.stringify(gatewaySuccessFrame(id, { key: "main", initialHistory }));
       const part = (offset: number) =>
@@ -700,6 +705,19 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
         expect(settled).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({ ...sentTimeout, timeoutMs: 240_000 }),
         );
+        if (mode === "delayed cleanup") {
+          const cleanup = JSON.parse(ws.sent.at(-1)!);
+          expect(cleanup).toMatchObject({
+            method: "sessions.messages.unsubscribe",
+            params: { key: "main", subscriptionId: params.subscriptionId },
+          });
+          await advanceWithTicks(ws, 8_000);
+          expect(ws.lastClose).toBeNull();
+          ws.emitMessage(gatewaySuccessFrame(cleanup.id, {}));
+          await advanceWithTicks(ws, 52_001);
+          expect(ws.lastClose).toBeNull();
+          expect(wsInstances).toHaveLength(1);
+        }
       }
       client.stop();
     },
