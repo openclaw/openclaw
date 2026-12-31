@@ -78,6 +78,7 @@ export function registerWebhooksCli(program: Command) {
   applyParentDefaultHelpAction(webhooks.helpCommand(true));
 
   const gmail = webhooks.command("gmail").description("Gmail Pub/Sub hooks (via gogcli)");
+  applyParentDefaultHelpAction(gmail.helpCommand(true));
 
   addGmailDeliveryOptions(
     gmail
