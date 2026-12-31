@@ -1049,7 +1049,11 @@ it.each([
       const questionId = await source.appendMessageAsync(userMessage("question", 1));
       const replyId = await source.appendMessageAsync(privateAnswer("private-durable-context"));
       await withSelectedTranscriptReader(target, async () => {
-        const manager = await openCohort(target, change === "truncated" ? 1 : 20);
+        const manager = await openCohort(
+          target,
+          change === "truncated" ? 1 : change === "history-guard" ? 2 : 20,
+        );
+        const reload = vi.spyOn(manager, "loadCompactionHistory");
         let readTarget = target;
         let expectedMessages: unknown[] = [...questionAndAnswer];
         if (change === "mutable-message") {
@@ -1131,6 +1135,7 @@ it.each([
           expect(JSON.stringify(context)).not.toMatch(/private-durable-context|unpersisted/);
           expect(context.messages).toMatchObject(expectedMessages);
           expect(readModel).toHaveBeenCalledTimes(expectedReads);
+          expect(reload).not.toHaveBeenCalled();
           if (change === "truncated") {
             const read: Awaited<
               ReturnType<typeof contextWorker.readSessionTranscriptModelContextInWorker>

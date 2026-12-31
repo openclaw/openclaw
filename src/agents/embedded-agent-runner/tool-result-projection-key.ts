@@ -143,7 +143,15 @@ export function getToolResultTextBlocks(message: AgentMessage): string[] {
     : [];
 }
 
+export const TOOL_RESULT_SOURCE_HASH = Symbol("toolResultSourceHash");
+
 export const hashToolResultText = memoizeFrozenPlainDataProjection(
-  (message: AgentMessage): string =>
-    sha256Base64Url(JSON.stringify(getToolResultTextBlocks(message))),
+  (message: AgentMessage): string => {
+    const hash = sha256Base64Url(JSON.stringify(getToolResultTextBlocks(message)));
+    const source =
+      TOOL_RESULT_SOURCE_HASH in message ? message[TOOL_RESULT_SOURCE_HASH] : undefined;
+    return isRecord(source) && source.projected === hash && typeof source.original === "string"
+      ? source.original
+      : hash;
+  },
 );

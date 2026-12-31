@@ -74,20 +74,29 @@ it("reserves pending recovery payload bytes before selecting the visible model s
   const pending = request(0, pendingMessage).entry;
   const entries = [pending, assistant(1, "older").entry, user(2, "latest").entry];
   let acquired: number[] = [];
-  const context = projectSessionModelContext(
-    {
-      header: { type: "session", id: "pending-budget", version: 4 },
-      entries,
-      version: { generation: null, rawSeq: 2, updatedAt: 2 },
-      readModelEntries: (requests) => {
-        acquired = requests.map(({ entry }) => entry.seq);
-        return new Map(requests.map(({ entry }) => [entry, entry]));
+  const load = (missing?: number) =>
+    projectSessionModelContext(
+      {
+        header: { type: "session", id: "pending-budget", version: 4 },
+        entries,
+        version: { generation: null, rawSeq: 2, updatedAt: 2 },
+        readModelEntries: (requests) => {
+          acquired = requests.map(({ entry }) => entry.seq);
+          return new Map(
+            requests
+              .filter(({ entry }) => entry.seq !== missing)
+              .map(({ entry }) => [entry, entry]),
+          );
+        },
+        readModelEntrySizes: sizing([300, 400, 400]),
       },
-      readModelEntrySizes: sizing([300, 400, 400]),
-    },
-    { maxBytes: 1000, maxEvents: 10 },
-  );
+      { maxBytes: 1000, maxEvents: 10 },
+    );
+  const context = load();
   expect(acquired).toEqual([2, 0]);
+  for (const seq of acquired) {
+    expect(() => load(seq)).toThrow("Missing or mismatched model context payload");
+  }
   expect(context.events).toContainEqual(
     expect.objectContaining({ id: pending.id, message: pendingMessage }),
   );

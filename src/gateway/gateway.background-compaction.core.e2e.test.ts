@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -94,109 +94,15 @@ describe("shared default gateway (200k)", () => {
     expect(chat.errors).toEqual([]);
   }, 180_000);
 
-  const limitStoredHistory = (maxBytes = 800_000) => {
-    vi.spyOn(SessionManager.prototype, "getHistoryGuardLimits").mockReturnValue({
-      maxBytes,
-      maxEvents: 10_000,
-    });
-    fx.answerText = Array.from({ length: 550 }, () => randomUUID()).join(" ");
-  };
-  const sendUntil = async (key: string, reached: () => boolean) => {
-    for (let turn = 1; turn <= 25 && !reached(); turn++) {
-      await send(key, `Question ${turn}`, BELOW_EARLY_MARK);
-      await waitForSessionMaintenance(key);
-      await until(() => expect(held.length > 0 || pendingEarlySummaries.size === 0).toBe(true));
-    }
-    expect(reached()).toBe(true);
-  };
-
-  it.each([
-    ["a later message", 800_000],
-    ["the reply before it", 390_000],
-  ])(
-    "has the summary ready when %s takes the stored history to its size limit",
-    async (_, max) => {
-      await start();
-      const key = `agent:main:large-history-${max}`;
-      limitStoredHistory(max);
-      fx.summaries = "write";
-      await sendUntil(key, () => requests.includes("summary"));
-      expect(compactions(key)).toBe(0);
-      expect(compactionPhases).toEqual([]);
-      await until(() => expect(stored(key)?.idleSummary).toBeDefined());
-
-      await sendUntil(key, () => compactions(key) > 0);
-      expect(requests.filter((kind) => kind === "summary")).toHaveLength(1);
-      expect(answers.at(-1)).toContain("carried-by-checkpoint");
-      expect(answers.at(-1)).toContain("[m:1 User] Question 1");
-      expect(compactions(key)).toBe(1);
-      expect(chat.errors).toEqual([]);
-    },
-    180_000,
-  );
-
-  it("waits at the size limit for a summary that is still being written", async () => {
-    await start();
-    const key = "agent:main:large-history-waits";
-    limitStoredHistory();
-    const reached = sendUntil(key, () => compactions(key) > 0);
-    void reached.catch(() => {});
-    await vi.waitFor(() => expect(requests).toContain("summary"), 60_000);
-    expect(compactionPhases).toEqual([]);
-
-    await vi.waitFor(() => expect(compactionPhases).toEqual(["start"]), 60_000);
-    expect(compactions(key)).toBe(0);
-    held.shift()?.();
-    await reached;
-    expect(requests.filter((kind) => kind === "summary")).toHaveLength(1);
-    expect(answers.at(-1)).toContain("carried-by-checkpoint");
-    expect(chat.errors).toEqual([]);
-  }, 180_000);
-
-  it("writes a new summary when too much was stored after the one that is ready", async () => {
-    await start();
-    const key = "agent:main:large-history-after";
-    limitStoredHistory();
-    fx.summaries = "write";
-    await sendUntil(key, () => requests.includes("summary"));
-    await until(() => expect(stored(key)?.idleSummary).toBeDefined());
-    fx.answerText = Array.from({ length: 12_000 }, () => randomUUID()).join(" ");
-    await send(key, "Asked for a very long answer", BELOW_EARLY_MARK);
-    fx.answerText = "Short answer.";
-    await send(key, "Asked after the long answer", 5_000);
-    expect(requests.filter((kind) => kind === "summary")).toHaveLength(2);
-    expect(answers.at(-1)).toContain("carried-by-checkpoint");
-    expect(compactions(key)).toBe(1);
-    expect(chat.errors).toEqual([]);
-  }, 180_000);
-
   it("still summarizes for the token limit when recent messages fill most of the size limit", async () => {
     await start();
     const key = "agent:main:near-both-limits";
-    vi.spyOn(SessionManager.prototype, "isNearHistoryGuard").mockReturnValue(true);
-    vi.spyOn(SessionManager.prototype, "fitsHistoryGuardFrom").mockReturnValue(false);
     await fillWithSummary(key);
     await send(key, "Asked at the token limit", ABOVE_TRIGGER);
     await send(key, "Asked past the token limit", 5_000);
     expect(requests).toEqual(["answer", "answer"]);
     expect(answers.at(-1)).toContain("carried-by-checkpoint");
     expect(compactions(key)).toBe(1);
-  }, 180_000);
-
-  it("does not wait for a running summary that would keep too much", async () => {
-    await start();
-    const key = "agent:main:large-history-outgrown";
-    limitStoredHistory();
-    await sendUntil(key, () => held.length > 0);
-    fx.answerText = Array.from({ length: 12_000 }, () => randomUUID()).join(" ");
-    await send(key, "Asked for a very long answer", BELOW_EARLY_MARK);
-    fx.answerText = "Short answer.";
-    fx.summaries = "write";
-    await send(key, "Asked after the long answer", 5_000);
-    expect(requests.filter((kind) => kind === "summary")).toHaveLength(2);
-    expect(answers.at(-1)).toContain("carried-by-checkpoint");
-    expect(compactions(key)).toBe(1);
-    expect(chat.errors).toEqual([]);
   }, 180_000);
 
   it("goes on without a summary when only its photos reach the stored size limit", async () => {
@@ -252,20 +158,6 @@ describe("shared default gateway (200k)", () => {
     expect(requests).toEqual(["answer", "answer", "answer"]);
     const entries = JSON.stringify((await SessionManager.openAsync(target)).getEntries());
     expect(photos.map((data) => entries.includes(data))).not.toContain(false);
-  }, 180_000);
-
-  it("summarizes at the size limit when the early summary failed", async () => {
-    await start();
-    const key = "agent:main:large-history-failed";
-    limitStoredHistory();
-    fx.summaries = "fail once";
-    await sendUntil(key, () => requests.includes("summary"));
-    expect(compactions(key)).toBe(0);
-    expect(compactionPhases).toEqual([]);
-    await sendUntil(key, () => compactions(key) > 0);
-    expect(requests.filter((kind) => kind === "summary")).toHaveLength(2);
-    expect(answers.at(-1)).toContain("carried-by-checkpoint");
-    expect(chat.errors).toEqual([]);
   }, 180_000);
 
   it("summarizes behind a turn that ends without a visible reply", async () => {
@@ -481,14 +373,31 @@ describe("shared default gateway (200k)", () => {
     await until(() => expect(held).toHaveLength(1));
   }, 180_000);
 
-  it("writes no summary while the chat is far from the trigger", async () => {
-    await start();
-    const key = "agent:main:small";
-    await fill(key, BELOW_EARLY_MARK);
-    await send(key, "Next question", BELOW_EARLY_MARK);
-    await sleep(1_000);
-    expect(requests).toEqual(["answer", "answer"]);
-  }, 180_000);
+  it.each([WINDOW, 100_000, 1_000_000])(
+    "writes no summary for saved data below the token trigger at %i",
+    async (window) => {
+      fx.contextWindow = window;
+      await start();
+      const key = "agent:main:small";
+      fx.summaries = "write";
+      const tokens = Math.min(BELOW_EARLY_MARK, window * 0.55);
+      await fill(key, tokens);
+      expect(stored(key)?.contextTokens).toBe(window);
+      await waitForSessionMaintenance(key);
+      const manager = await SessionManager.openAsync({
+        agentId: "main",
+        sessionKey: key,
+        sessionId: stored(key)!.sessionId,
+        storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+      });
+      await manager.appendCustomEntryAsync("diagnostics", "x".repeat(12 * 1024 * 1024));
+      await send(key, "Next question", tokens);
+      await waitForSessionMaintenance(key);
+      await until(() => expect(pendingEarlySummaries.size).toBe(0));
+      expect(requests).toEqual(["answer", "answer"]);
+    },
+    180_000,
+  );
 
   it("drops the summary when the chat starts over", async () => {
     await start();
@@ -745,8 +654,6 @@ describe("shared default gateway (200k)", () => {
     fx.summaries = "write";
     await fill(sessionKey, 100_000);
     await waitForSessionMaintenance(sessionKey);
-    vi.spyOn(SessionManager.prototype, "isNearHistoryGuard").mockReturnValue(true);
-    vi.spyOn(SessionManager.prototype, "fitsHistoryGuardFrom").mockReturnValue(false);
     const { modelProvider: provider, model } = stored(sessionKey)!;
     const summary = await takeCompactionSummary({
       candidate: {

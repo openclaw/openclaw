@@ -10,6 +10,7 @@ import {
 } from "../../config/sessions/transcript-write-context.js";
 import type { Model } from "../../llm/types.js";
 import { sanitizeCompactionReplayMessages } from "../compaction-replay.js";
+import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
 import {
   Agent,
   type AgentMessage,
@@ -17,11 +18,15 @@ import {
   type AgentTool,
   type ThinkingLevel,
 } from "../runtime/index.js";
+import { resolveLiveToolResultMaxChars } from "../tool-result-limits.js";
 import type { AgentSessionConfig } from "./agent-session-types.js";
 import { AgentSession } from "./agent-session.js";
 import type { ExtensionRunner } from "./extensions/index.js";
 import { convertToLlmWithBlockImages } from "./messages.js";
-import { sessionManagerReadInitialContext } from "./session-manager-current-turn.js";
+import {
+  embeddedModelToolBudget,
+  sessionManagerReadInitialContext,
+} from "./session-manager-current-turn.js";
 import { SessionMetadataCommittedError } from "./session-manager-metadata-error.js";
 import { sessionManagerAppendInitialMetadata } from "./session-manager-metadata.js";
 import { sessionManagerReadTranscriptBranch } from "./session-manager-view-types.js";
@@ -120,8 +125,18 @@ export async function createAgentSession(
     }
   };
 
+  const loader = options.resourceLoader;
+  const budget = embeddedModelToolBudget in loader ? loader[embeddedModelToolBudget] : undefined;
   const existingSession = await sessionManager[sessionManagerReadInitialContext]({
     historyGuard: options.initialHistoryGuard,
+    modelToolMaxChars:
+      typeof budget === "number"
+        ? budget
+        : options.initialHistoryGuard && !loader.getExtensions().extensions.length
+          ? resolveLiveToolResultMaxChars({
+              contextWindowTokens: options.model.contextWindow ?? DEFAULT_CONTEXT_TOKENS,
+            })
+          : undefined,
   });
   assertInitialSessionCurrent();
   const hasExistingSession = existingSession.messages.length > 0;

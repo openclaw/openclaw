@@ -11,6 +11,8 @@ import {
   SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY,
 } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
+import { hashToolResultText } from "../../agents/embedded-agent-runner/tool-result-projection-key.js";
+import { buildToolResultReplacementPlan } from "../../agents/embedded-agent-runner/tool-result-truncation.js";
 import {
   jsonNativeFieldsValid,
   jsonLastStringValue,
@@ -101,6 +103,7 @@ type TranscriptContextSnapshot = {
   header: TranscriptEvent;
   entries: ContextEntry[];
   version: SessionTranscriptContextVersion;
+  toolSourceHashes?: Map<string, string>;
   readEntry: (entry: ContextEntry) => SessionTreeEntry;
   readMessages: () => Generator<AgentMessage>;
   readModelEntrySizes: (requests: readonly ModelContextRequest[]) => Map<ContextEntry, number>;
@@ -426,11 +429,23 @@ export function readSessionTranscriptModelContext(
   }
   const result = withTranscriptContextSnapshot(
     scope,
-    ({ header, entries, readModelEntries, readModelEntrySizes, version, prepared }) => {
-      return projectSessionModelContext(
+    ({
+      header,
+      entries,
+      readModelEntries,
+      readModelEntrySizes,
+      version,
+      prepared,
+      toolSourceHashes,
+    }) => {
+      const context = projectSessionModelContext(
         { header, entries, readModelEntries, readModelEntrySizes, version, prepared },
         limits,
       );
+      if (toolSourceHashes?.size) {
+        context.toolSourceHashes = toolSourceHashes;
+      }
+      return context;
     },
     { kind, through, limits },
   );
@@ -668,7 +683,7 @@ function withTranscriptContextSnapshot<T>(
             sessionId: resolved.sessionId,
             version,
             anchorId: through?.entryId,
-            maxEvents: limits?.maxEvents,
+            maxEvents: limits?.modelToolMaxChars === undefined ? limits?.maxEvents : undefined,
             through: Math.min(
               version.rawSeq ?? -1,
               fence ? fence.beforeRawSeq - 1 : Infinity,
@@ -696,6 +711,7 @@ function withTranscriptContextSnapshot<T>(
               "Completed-turn anchor is outside the admitted context",
             );
           }
+          const toolSourceHashes = new Map<string, string>();
           const readPayload = prepareSqliteQuerySync<ContextEntry, { event_json: string }>(
             database.db,
             (parameter) =>
@@ -828,16 +844,23 @@ function withTranscriptContextSnapshot<T>(
                   : iterateSqliteQuerySync(
                       database.db,
                       transcriptRows
-                        .select(transcriptEventJsonSql(database.db).as("event_json"))
+                        .select(["seq", transcriptEventJsonSql(database.db).as("event_json")])
                         .where("seq", "in", sqliteNumberSet(batch.map(({ entry }) => entry.seq)))
                         .orderBy("seq", "asc"),
                     )) {
-                  const message = projectSessionContextMessage(batch[index++]!, (entry) =>
+                  const selectedEntry = batch[index++];
+                  if (!selectedEntry || selectedEntry.entry.seq !== row.seq) {
+                    throw new Error("Unexpected session context payload sequence");
+                  }
+                  const message = projectSessionContextMessage(selectedEntry, (entry) =>
                     hydrateContextEntry(row.event_json, entry),
                   );
                   if (message) {
                     yield message;
                   }
+                }
+                if (index !== batch.length) {
+                  throw new Error("Missing session context payload");
                 }
                 if (failure) {
                   throw failure.error;
@@ -892,7 +915,16 @@ function withTranscriptContextSnapshot<T>(
               }
               return sizes;
             },
+            toolSourceHashes,
             readModelEntries: (requests) => {
+              const maxChars = limits?.modelToolMaxChars;
+              const lastAssistant = requests.findLastIndex(
+                ({ entry }) => entry.type === "message" && entry.message.role === "assistant",
+              );
+              const trailing =
+                maxChars === undefined
+                  ? undefined
+                  : new Set(requests.slice(lastAssistant + 1).map(({ entry }) => entry));
               const payloads = new Map<ContextEntry, SessionTreeEntry>();
               const hydrate = (entry: ContextEntry, eventJson: string) => {
                 const hydrated = hydrateContextEntry(eventJson, entry);
@@ -904,6 +936,23 @@ function withTranscriptContextSnapshot<T>(
                   hydrated.message.role === "toolResult"
                 ) {
                   hydrated.message.details = { [SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY]: true };
+                }
+                if (
+                  maxChars !== undefined &&
+                  hydrated.type === "message" &&
+                  hydrated.message.role === "toolResult"
+                ) {
+                  const source = hydrated.message;
+                  const projected = buildToolResultReplacementPlan({
+                    messages: [source],
+                    maxChars,
+                    aggregateBudgetChars: maxChars,
+                    protectTrailingToolResults: trailing?.has(entry),
+                  }).messages[0];
+                  if (projected?.role === "toolResult" && projected !== source) {
+                    toolSourceHashes.set(entry.id, hashToolResultText(source));
+                    hydrated.message = structuredClone(projected);
+                  }
                 }
                 payloads.set(entry, hydrated);
               };

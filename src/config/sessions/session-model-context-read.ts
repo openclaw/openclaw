@@ -84,8 +84,9 @@ export function projectSessionModelContext(
   const requests = prepared?.requests ?? collectSessionModelContextRequests(entries);
   const pending = collectSessionPendingBackgroundResultRequests(entries);
   const omittedImageBytes = new Map<ContextEntry, number>();
-  let omittedBytesLeft = limits ? limits.maxBytes * (MAX_LOADED_HISTORY_RATIO - 1) : 0;
-  for (const { entry, imageOmission } of limits ? requests.toReversed() : []) {
+  const bounded = limits?.modelToolMaxChars === undefined ? limits : undefined;
+  let omittedBytesLeft = bounded ? bounded.maxBytes * (MAX_LOADED_HISTORY_RATIO - 1) : 0;
+  for (const { entry, imageOmission } of bounded ? requests.toReversed() : []) {
     omittedBytesLeft -= imageOmission?.savedBytes ?? 0;
     if (omittedBytesLeft < 0) {
       break;
@@ -103,21 +104,35 @@ export function projectSessionModelContext(
     return sizes;
   };
   const pendingBytes =
-    limits && pending.length
+    bounded && pending.length
       ? [...readModelEntrySizes(pending).values()].reduce((total, bytes) => total + bytes, 0)
       : 0;
-  if (limits && pendingBytes > limits.maxBytes) {
+  if (bounded && pendingBytes > bounded.maxBytes) {
     throw new RangeError("Required background result payload exceeds the model-context limit");
   }
-  const selected = limits
+  const selected = bounded
     ? selectBoundedModelRequests(
         requests,
         readSizes,
-        { ...limits, maxBytes: limits.maxBytes - pendingBytes },
+        { ...bounded, maxBytes: bounded.maxBytes - pendingBytes },
         prepared?.prefix,
       )
     : requests;
-  const payloads = readModelEntries(pending.length ? [...selected, ...pending] : selected);
+  const required = pending.length ? [...selected, ...pending] : selected;
+  const payloads = readModelEntries(required);
+  for (const { entry } of required) {
+    const payload = payloads.get(entry);
+    if (
+      !payload ||
+      payload.id !== entry.id ||
+      payload.type !== entry.type ||
+      (entry.type === "message" &&
+        payload.type === "message" &&
+        payload.message.role !== entry.message.role)
+    ) {
+      throw new Error("Missing or mismatched model context payload");
+    }
+  }
   for (const { entry, imageOmission } of selected) {
     const payload = payloads.get(entry);
     if (imageOmission && payload?.type === "message") {

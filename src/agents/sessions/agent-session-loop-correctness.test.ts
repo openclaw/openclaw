@@ -8,6 +8,7 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
+import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
 import { steerActiveSessionWithOptionalDeliveryWait } from "../embedded-agent-runner/run/attempt-queue-message.js";
 import { createStubTool } from "../test-helpers/agent-tool-stubs.js";
 import { createZeroUsageFixture } from "../test-helpers/usage-fixtures.js";
@@ -36,11 +37,94 @@ import type {
   TurnEndEvent,
   TurnStartEvent,
 } from "./extensions/types.js";
+import { sessionManagerOpenTranscriptCohort } from "./session-manager-core.js";
+import { withTranscriptState } from "./session-manager-fixtures.test-support.js";
+import { withSelectedTranscriptReader } from "./session-manager-reader.test-support.js";
 import { SessionManager } from "./session-manager.js";
 import { text as textContent } from "./session-message-fixtures.test-support.js";
 import { getSteeringMessageIdentity } from "./steering-message-identity.js";
 
 registerAgentSessionLoopTestLifecycle();
+it("keeps writable originals for session_start after another writer switches branches", () =>
+  withTranscriptState("original-view", async ({ scope }) => {
+    const writer = await SessionManager.openAsync(scope);
+    const root = expectDefined(
+      await writer.appendMessageAsync(makeUserMessage("question", 1)),
+      "root",
+    );
+    await writer.appendMessageAsync(
+      createAssistant(
+        testModel,
+        [{ type: "toolCall", name: "read", id: "call", arguments: {} }],
+        "toolUse",
+      ),
+    );
+    const text = "x".repeat(70000);
+    const id = expectDefined(
+      await writer.appendMessageAsync({
+        role: "toolResult",
+        toolName: "read",
+        toolCallId: "call",
+        content: [{ type: "text", text }],
+        timestamp: 2,
+        isError: false,
+      }),
+      "result",
+    );
+    const leaf = await writer.appendMessageAsync(createAssistant(testModel, "done"));
+    await withSelectedTranscriptReader(scope, async () => {
+      const manager = await SessionManager[sessionManagerOpenTranscriptCohort](
+        scope,
+        { maxEvents: 1, maxBytes: 8192 },
+        { sessionKey: scope.sessionKey, entryIds: [] },
+        () => {},
+      );
+      expect(manager.getEntry(id)).toBeUndefined();
+      let observed: unknown;
+      const { session } = await createTestSession({
+        sessionManager: manager,
+        initialHistoryGuard: true,
+        extension(api) {
+          api.on("session_start", (_, ctx) => {
+            const view = ctx.sessionManager;
+            const readText = (entry: ReturnType<typeof view.getEntry>) => {
+              const block =
+                entry?.type === "message" && entry.message.role === "toolResult"
+                  ? entry.message.content[0]
+                  : undefined;
+              return block?.type === "text" ? block : undefined;
+            };
+            const block = readText(view.getEntry(id));
+            const branch = view.getBranch();
+            const original = [
+              block,
+              readText(branch.find((row) => row.id === id)),
+              readText(view.getEntries().find((row) => row.id === id)),
+            ].map((result) => result?.text === text);
+            if (block) {
+              block.text = "edited";
+            }
+            observed = {
+              selected: branch.some((row) => row.id === leaf),
+              original,
+              edit: readText(view.getEntry(id))?.text,
+            };
+          });
+        },
+      });
+      await runWithoutOwnedSessionTranscriptWrites(async () => {
+        await writer.branchAsync(root);
+        await writer.appendMessageAsync(makeUserMessage("alternate", 4));
+      });
+      await session.bindExtensions({});
+      expect(observed).toEqual({ selected: true, original: [true, true, true], edit: "edited" });
+      expect(session.messages.find((m) => m.role === "toolResult")?.content).toEqual([
+        { type: "text", text },
+      ]);
+      session.dispose();
+    });
+  }));
+
 function textResponse(model: Model, text: string, tokens = 1) {
   return createAssistantResultStream(createAssistant(model, text, "stop", tokens));
 }

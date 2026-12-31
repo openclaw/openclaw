@@ -28,6 +28,7 @@ export type EmbeddedAttemptSessionPreparationInput = {
 type SessionBoundaryAttempt = Pick<
   EmbeddedRunAttemptParams,
   | "config"
+  | "contextTokenBudget"
   | "inputProvenance"
   | "onUserMessagePersistenceInvalidated"
   | "operation"

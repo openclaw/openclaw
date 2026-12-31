@@ -349,7 +349,6 @@ export const promptCacheKeepWarmState = resolveGlobalSingleton(
     summaries: new Map<string, BackgroundSummary>(),
     /** Chats whose last early summary was unusable, by the time of the next attempt. */
     earlyPausedUntil: new Map<string, number>(),
-    nearHistoryGuard: new Set<string>(),
     owedNotes: new Set<string>(),
     notedSkips: new Map<string, string>(),
     served: new Map<string, { route: ServedRoute; at: number }>(),
@@ -383,7 +382,6 @@ export function clearPromptCacheKeepWarmState(): void {
     }
   }
   promptCacheKeepWarmState.held.clear();
-  promptCacheKeepWarmState.nearHistoryGuard.clear();
   promptCacheKeepWarmState.owedNotes.clear();
   promptCacheKeepWarmState.notedSkips.clear();
   promptCacheKeepWarmState.served.clear();
