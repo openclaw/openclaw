@@ -28,9 +28,16 @@ export function withoutImages(message: AgentMessage, id?: string): AgentMessage 
     : message;
 }
 
+function readUnseenImageMessages(entry: SessionEntry | undefined): string[] {
+  const ids =
+    entry?.type === "compaction" ? asOptionalRecord(entry.details)?.unseenImageMessages : undefined;
+  return Array.isArray(ids) ? ids.filter((id) => typeof id === "string") : [];
+}
+
 /**
  * Messages whose images leave the history before a completed reply. An unknown `firstKeptEntryId`
- * is the new checkpoint itself, which keeps no messages.
+ * is the new checkpoint itself, which keeps no messages. The previous checkpoint names the ones it
+ * removed, because a bounded read no longer loads them.
  */
 export function findUnseenImageMessages(
   entries: readonly SessionEntry[],
@@ -40,14 +47,18 @@ export function findUnseenImageMessages(
     (entry) => entry.type === "message" && isCompletedModelReply(entry.message),
   );
   const keptStart = entries.findIndex((entry) => entry.id === firstKeptEntryId);
-  return entries.slice(seenEnd + 1, keptStart < 0 ? undefined : keptStart).flatMap((entry) =>
-    entry.type === "message" &&
-    omitMessageImages(entry.message, {
-      mediaFactIndexes: readImageFactIndexes(entry.message),
-    }) !== entry.message
-      ? [entry.id]
-      : [],
-  );
+  const removed = entries
+    .slice(seenEnd + 1, keptStart < 0 ? undefined : keptStart)
+    .flatMap((entry) =>
+      entry.type === "message" &&
+      omitMessageImages(entry.message, {
+        mediaFactIndexes: readImageFactIndexes(entry.message),
+      }) !== entry.message
+        ? [entry.id]
+        : [],
+    );
+  const previous = entries.slice(seenEnd + 1).findLast((entry) => entry.type === "compaction");
+  return [...new Set([...readUnseenImageMessages(previous), ...removed])];
 }
 
 function imageDataLength(block: unknown): number {
