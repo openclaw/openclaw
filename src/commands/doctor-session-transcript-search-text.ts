@@ -2,11 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { note } from "../../packages/terminal-core/src/note.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import {
-  executeSqliteQuerySync,
-  getNodeSqliteKysely,
-  iterateSqliteQuerySync,
-} from "../infra/kysely-sync.js";
+import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { resolveTargetSqliteOptions } from "../infra/session-sqlite-migration-readers.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
@@ -30,7 +26,9 @@ type SearchTextDatabase = {
   session_transcript_fts: { rowid: number; session_id: string; text: string | null };
 };
 
-type SearchTextRepair = { rowid: number; text: string; normalized: string };
+type SearchTextRepair = { rowid: number; sessionId: string; text: string; normalized: string };
+
+const SCAN_PAGE_ROWS = 512;
 
 type SessionTranscriptSearchTextParams = {
   cfg: OpenClawConfig;
@@ -52,34 +50,45 @@ function scanParams(params: SessionTranscriptSearchTextParams) {
   };
 }
 
-function readSearchTextRepairs(database: DatabaseSync): Map<string, SearchTextRepair[]> {
+function* searchTextRepairPages(database: DatabaseSync): Generator<SearchTextRepair[]> {
   const db = getNodeSqliteKysely<SearchTextDatabase>(database);
-  const repairs = new Map<string, SearchTextRepair[]>();
-  for (const row of iterateSqliteQuerySync(
-    database,
-    db.selectFrom("session_transcript_fts").select(["rowid", "session_id", "text"]),
-  )) {
-    if (typeof row.text !== "string" || !NON_ASCII.test(row.text)) {
-      continue;
+  let after = 0;
+  for (;;) {
+    const rows = executeSqliteQuerySync(
+      database,
+      db
+        .selectFrom("session_transcript_fts")
+        .select(["rowid", "session_id", "text"])
+        .where("rowid", ">", after)
+        .orderBy("rowid")
+        .limit(SCAN_PAGE_ROWS),
+    ).rows;
+    if (rows.length === 0) {
+      return;
     }
-    const normalized = row.text.normalize("NFC");
-    if (normalized === row.text) {
-      continue;
+    after = rows.at(-1)!.rowid;
+    const repairs = rows.flatMap((row) => {
+      if (typeof row.text !== "string" || !NON_ASCII.test(row.text)) {
+        return [];
+      }
+      const normalized = row.text.normalize("NFC");
+      return normalized === row.text
+        ? []
+        : [{ rowid: row.rowid, sessionId: row.session_id, text: row.text, normalized }];
+    });
+    if (repairs.length > 0) {
+      yield repairs;
     }
-    const sessionRepairs = repairs.get(row.session_id) ?? [];
-    sessionRepairs.push({ rowid: row.rowid, text: row.text, normalized });
-    repairs.set(row.session_id, sessionRepairs);
   }
-  return repairs;
 }
 
 function writeSearchTextRepairs(
   database: EngineConnection,
-  sessionId: string,
   repairs: readonly SearchTextRepair[],
 ): number {
   const db = getNodeSqliteKysely<SearchTextDatabase>(database);
-  return withSqliteDatabaseWriteScope(database, [sqliteSessionIdWriteScope(sessionId)], () => {
+  const sessionIds = [...new Set(repairs.map((repair) => repair.sessionId))];
+  return withSqliteDatabaseWriteScope(database, sessionIds.map(sqliteSessionIdWriteScope), () => {
     let written = 0;
     for (const repair of repairs) {
       const updated = executeSqliteQuerySync(
@@ -88,7 +97,7 @@ function writeSearchTextRepairs(
           .updateTable("session_transcript_fts")
           .set({ text: repair.normalized })
           .where("rowid", "=", repair.rowid)
-          .where("session_id", "=", sessionId)
+          .where("session_id", "=", repair.sessionId)
           .where("text", "=", repair.text),
       ).numAffectedRows;
       written += Number(updated ?? 0n);
@@ -122,7 +131,7 @@ export async function checkSessionTranscriptSearchTextRepairPending(
           let database: DatabaseSync | undefined;
           try {
             database = openNodeSqliteDatabase(target.sqlitePath, { readOnly: true });
-            if (readSearchTextRepairs(database).size > 0) {
+            if (!searchTextRepairPages(database).next().done) {
               return "work";
             }
           } catch {
@@ -157,49 +166,51 @@ export async function noteSessionTranscriptSearchTextHealth(
     }
     const target = receipt ? { ...candidate, sqlitePath: receipt.databasePath } : candidate;
     let clean = true;
-    let repairs: Map<string, SearchTextRepair[]>;
+    const sessions = new Set<string>();
     let database: DatabaseSync | undefined;
     try {
       database = openNodeSqliteDatabase(target.sqlitePath, { readOnly: true });
-      repairs = readSearchTextRepairs(database);
+      for (const page of searchTextRepairPages(database)) {
+        signal?.throwIfAborted();
+        foundRows += page.length;
+        for (const repair of page) {
+          sessions.add(repair.sessionId);
+        }
+        if (!params.shouldRepair) {
+          clean = false;
+          continue;
+        }
+        try {
+          repairedRows += runOpenClawAgentWriteTransaction(
+            (writeDatabase) => writeSearchTextRepairs(writeDatabase.db, page),
+            resolveTargetSqliteOptions(target, scan.env),
+            {
+              operationLabel: "doctor.session-transcript-search-text",
+              repairAdmission: {
+                integrityCheck: params.integrityCheck,
+                integrityTables: ["session_transcript_fts"],
+              },
+            },
+          );
+        } catch (error) {
+          clean = false;
+          note(
+            `- Failed to update chat search text for ${countLabel(page.length, "message")} (${target.agentId}): ${formatErrorMessage(error)}`,
+            NOTE_TITLE,
+          );
+        }
+      }
     } catch (error) {
       signal?.throwIfAborted();
+      clean = false;
       note(
         `- Failed to inspect chat search text for ${target.agentId} (${target.sqlitePath}): ${formatErrorMessage(error)}`,
         NOTE_TITLE,
       );
-      continue;
     } finally {
       database?.close();
     }
-    for (const [sessionId, sessionRepairs] of repairs) {
-      signal?.throwIfAborted();
-      foundSessions += 1;
-      foundRows += sessionRepairs.length;
-      if (!params.shouldRepair) {
-        clean = false;
-        continue;
-      }
-      try {
-        repairedRows += runOpenClawAgentWriteTransaction(
-          (writeDatabase) => writeSearchTextRepairs(writeDatabase.db, sessionId, sessionRepairs),
-          resolveTargetSqliteOptions(target, scan.env),
-          {
-            operationLabel: "doctor.session-transcript-search-text",
-            repairAdmission: {
-              integrityCheck: params.integrityCheck,
-              integrityTables: ["session_transcript_fts"],
-            },
-          },
-        );
-      } catch (error) {
-        clean = false;
-        note(
-          `- Failed to update chat search text for session ${sessionId} (${target.agentId}): ${formatErrorMessage(error)}`,
-          NOTE_TITLE,
-        );
-      }
-    }
+    foundSessions += sessions.size;
     if (clean) {
       receipt?.complete();
     }

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TranscriptEvent } from "../config/sessions/session-accessor.js";
 import { appendTranscriptEventsInTransaction } from "../config/sessions/session-accessor.sqlite-transcript-store.js";
 import { waitForSessionTranscriptIndexReconcile } from "../config/sessions/session-transcript-reconcile.js";
@@ -8,6 +8,7 @@ import {
   sqliteSessionIdWriteScope,
   withSqliteDatabaseWriteScope,
 } from "../infra/sqlite-database-admission.js";
+import * as agentDatabase from "../state/openclaw-agent-db.js";
 import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
@@ -87,6 +88,7 @@ describe("doctor chat search text repair", () => {
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     await state.cleanup();
   });
 
@@ -119,5 +121,57 @@ describe("doctor chat search text repair", () => {
 
     await health(true);
     expect(indexRows()).toEqual(after);
+  });
+
+  it("repairs a large decomposed history one bounded page at a time", async () => {
+    const count = 1_300;
+    const text = (index: number) => `Saved 경비정산-${index}.pdf`;
+    runOpenClawAgentWriteTransaction((writer) => {
+      appendTranscriptEventsInTransaction(
+        writer,
+        { ...databaseOptions, sessionId: "bulk", sessionKey: "agent:main:bulk" },
+        [
+          { type: "session", version: 3, id: "bulk", timestamp: "2026-12-01T00:00:00Z" },
+          ...Array.from({ length: count }, (_, index) => ({
+            type: "message" as const,
+            id: `bulk-${index}`,
+            parentId: index === 0 ? null : `bulk-${index - 1}`,
+            message: { role: "user", content: text(index) },
+          })),
+        ],
+      );
+    }, databaseOptions);
+    await waitForSessionTranscriptIndexReconcile(databaseOptions);
+    runOpenClawAgentWriteTransaction((writer) => {
+      withSqliteDatabaseWriteScope(writer.db, [sqliteSessionIdWriteScope("bulk")], () => {
+        const restore = writer.db.prepare(
+          "UPDATE session_transcript_fts SET text = ? WHERE message_id = ?",
+        );
+        for (let index = 0; index < count; index++) {
+          restore.run(text(index).normalize("NFD"), `bulk-${index}`);
+        }
+      });
+    }, databaseOptions);
+    const decomposedRows = () =>
+      indexRows().filter((row) => row.text.normalize("NFC") !== row.text).length;
+    const remaining = [decomposedRows()];
+    const transaction = agentDatabase.runOpenClawAgentWriteTransaction;
+    vi.spyOn(agentDatabase, "runOpenClawAgentWriteTransaction").mockImplementation(
+      (operation, options, transactionOptions) => {
+        const result = transaction(operation, options, transactionOptions);
+        remaining.push(decomposedRows());
+        return result;
+      },
+    );
+
+    await health(true);
+
+    expect(remaining[0]).toBe(count + 2);
+    expect(remaining.at(-1)).toBe(0);
+    expect(remaining.length).toBeGreaterThan(3);
+    for (let step = 1; step < remaining.length; step++) {
+      expect(remaining[step - 1]! - remaining[step]!).toBeLessThanOrEqual(512);
+    }
+    expect(await search("경비정산-1299.pdf")).toEqual(["bulk-1299"]);
   });
 });
