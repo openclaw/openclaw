@@ -3,6 +3,8 @@ package ai.openclaw.app.ui
 import ai.openclaw.app.i18n.NativeText
 import ai.openclaw.app.i18n.nativeText
 import ai.openclaw.app.ui.design.ClawIcons
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.ui.graphics.vector.ImageVector
 
 internal enum class SettingsCategory(
@@ -38,6 +40,8 @@ internal enum class SettingsRoute(
   Desktop(nativeText("Desktop"), ClawIcons.Desktop, SettingsCategory.Workspace),
   Notifications(nativeText("Notifications"), ClawIcons.Notifications, SettingsCategory.Phone),
   PhoneCapabilities(nativeText("Phone permissions"), ClawIcons.Permissions, SettingsCategory.Phone),
+  General(nativeText("General"), ClawIcons.Settings, SettingsCategory.Phone),
+  Language(nativeText("App language"), Icons.Default.Language, SettingsCategory.Phone),
   Gateway(nativeText("Gateway"), ClawIcons.Gateway, SettingsCategory.OpenClaw),
   Security(nativeText("Security"), ClawIcons.Permissions, SettingsCategory.OpenClaw),
   Appearance(nativeText("Appearance"), ClawIcons.Appearance, SettingsCategory.Phone),
