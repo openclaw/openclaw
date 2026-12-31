@@ -111,6 +111,10 @@ ClawHub work and its owner/run/attempt as a separate follow-up.
    waiting only on duplicate Docker approval, use manual `recover_resumed_activation=true`
    with `resume_original`, `resume_npm`, `resume_docker`, and `resume_activation`
    each set to its distinct `run_id/attempt`. Do not enable failed-parent recovery.
+   For initial resumed closeout, dispatch on protected `main` with `closeout_pr`
+   set to the merged main closeout PR number for this exact tag. Its merge commit
+   supplies release data; dispatch `main` supplies tooling. Existing-manifest
+   replay uses the recorded `mainSha` instead and needs no PR number.
    This requires supported pinned workflow sources, successful approval and activation
    jobs, the original failed publisher, and independent successful npm and Docker proof.
    Leave the activation run's duplicate `docker-release` gate waiting until the
