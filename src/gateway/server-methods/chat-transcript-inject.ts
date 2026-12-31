@@ -81,6 +81,7 @@ type InjectedTranscriptAppendOptions = Pick<
     origin: ChatAbortOrigin;
     runId: string;
     producerSettled?: true;
+    previousWriterRunId?: string;
   };
   ttsSupplement?: GatewayInjectedTtsSupplementMarker;
   contextFreeCommand?: true;
@@ -184,6 +185,7 @@ export async function appendInjectedAssistantMessageToTranscript(
         runId: params.abortMeta.runId,
         message: messageBody,
         expectedLifecycleRevision,
+        previousWriterRunId: params.abortMeta.previousWriterRunId,
         now,
         config,
       });

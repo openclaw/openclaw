@@ -282,6 +282,7 @@ export type PreparedModelRuntimeOwner = {
     error: Error;
     scheduledAttempted: boolean;
     retryAfter: number;
+    thawEpoch?: number;
     replacementGateId?: PreparedModelRuntimeReplacementGateId;
     pending?: Promise<void>;
   };

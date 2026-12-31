@@ -1020,7 +1020,6 @@ it("reconciles cached identical steers by send identity after reload", async () 
     buildLocalUserMessage({
       text: "Keep going",
       runId: sendId,
-      steerTargetRunId: runId,
       createdAt: 1,
       sender: { id: "owner" },
     }),

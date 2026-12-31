@@ -1,6 +1,6 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { getPluginToolMeta } from "../plugins/tool-metadata.js";
+import { classifyAgentToolSource, getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
 import { applyCodeModeCatalog } from "./code-mode.js";
 import { isLocalModelLeanEnabled } from "./local-model-lean.js";
@@ -8,6 +8,7 @@ import { BASE_COMPACT_TOOL_SEARCH_DEFAULTS } from "./model-profiles/base.generat
 import type { EmbeddedRunTrigger } from "./run-trigger.js";
 import type { AgentRuntimePlan } from "./runtime-plan/types.js";
 import { TOOL_CALL_RAW_TOOL_NAME, type ToolSearchConfig } from "./tool-search-protocol.js";
+import { createToolSearchSelectionMatcher } from "./tool-search-selection.js";
 import type { CatalogTool } from "./tool-search-types.js";
 import { applyToolSchemaDirectoryCatalog, applyToolSearchCatalog } from "./tool-search.js";
 
@@ -189,9 +190,23 @@ export function applyAgentToolSurfaceCatalog({
   if (
     !catalogParams.catalogRef?.sessionPinnedToolNames &&
     (codeModeControlsEnabled ||
-      (toolSearchConfig.enabled && !deferOptional && !toolSearchConfig.exclude))
+      (toolSearchConfig.enabled &&
+        !deferOptional &&
+        !(toolSearchConfig.include && toolSearchConfig.exclude)))
   ) {
-    directToolNames.push(...selectAlwaysLoadedPluginToolNames(catalogParams.tools));
+    const catalogs =
+      !codeModeControlsEnabled && toolSearchConfig.exclude
+        ? createToolSearchSelectionMatcher({ exclude: toolSearchConfig.exclude })
+        : undefined;
+    directToolNames.push(
+      ...selectAlwaysLoadedPluginToolNames(
+        catalogs
+          ? catalogParams.tools.filter((tool) =>
+              catalogs({ source: classifyAgentToolSource(tool).source, name: tool.name }),
+            )
+          : catalogParams.tools,
+      ),
+    );
   }
   return applyCatalog({
     ...catalogParams,

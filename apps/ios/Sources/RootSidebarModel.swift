@@ -4,6 +4,32 @@ import OpenClawChatUI
 import OpenClawKit
 import OpenClawProtocol
 
+enum ChatSessionRowsRequest {
+    static func send<Value>(
+        _ params: [String: AnyCodable],
+        isolation _: isolated (any Actor)? = #isolation,
+        request: ([String: AnyCodable]) async throws -> Value) async throws -> Value
+    {
+        do {
+            return try await request(params)
+        } catch let error as GatewayResponseError where
+            params["ifRowsRevision"] != nil && error.method == "sessions.list" &&
+            error.code == "INVALID_REQUEST" &&
+            error.message == "invalid sessions.list params: at root: unexpected property 'ifRowsRevision'"
+        {
+            return try await request(params.filter { $0.key != "ifRowsRevision" })
+        }
+    }
+}
+
+struct ChatSessionRosterPageQuery: Hashable {
+    let gatewayID: String?
+    let profileID: String?
+    let agentID: String?
+    let limit: Int
+    let offset: Int
+}
+
 struct ChatSessionRosterSnapshot: Sendable {
     private static let maximumPageCount = 50
     fileprivate static let maximumSessionCount = 10000
@@ -116,34 +142,47 @@ extension NodeAppModel {
         // ui/src/lib/sessions/session-list-query.ts:54: lists ask for titles derived from the first message.
         var params = base.params
         params["includeDerivedTitles"] = AnyCodable(true)
-        if limit > 1 { params["ifRowsRevision"] = AnyCodable("") }
-        func requestPage(_ params: [String: AnyCodable]) async throws -> OpenClawChatSessionsListResponse {
-            try await self.operatorSession.request(
-                method: base.method,
-                params: params,
-                timeoutMs: base.timeoutMs,
-                ifCurrentRoute: route,
-                as: OpenClawChatSessionsListResponse.self)
+        let query = ChatSessionRosterPageQuery(
+            gatewayID: self.chatTranscriptCacheGatewayID,
+            profileID: self.sidebarProfileID,
+            agentID: agentID,
+            limit: limit,
+            offset: offset)
+        let keepsRows = search == nil && !archived
+        let previous = keepsRows ? self.rosterPages[query] : nil
+        if limit > 1 {
+            params["ifRowsRevision"] = AnyCodable(previous?.rowsRevision.map { "delta:\($0)" } ?? "")
         }
         let response: Result<OpenClawChatSessionsListResponse, Error>
         do {
-            do {
-                response = try await .success(requestPage(params))
-            } catch let error as GatewayResponseError where
-                params["ifRowsRevision"] != nil && error.method == "sessions.list" &&
-                error.code == "INVALID_REQUEST" &&
-                error.message == "invalid sessions.list params: at root: unexpected property 'ifRowsRevision'"
-            {
-                params.removeValue(forKey: "ifRowsRevision")
-                response = try await .success(requestPage(params))
-            }
+            response = try await .success(ChatSessionRowsRequest.send(params) { params in
+                try await self.operatorSession.request(
+                    method: base.method,
+                    params: params,
+                    timeoutMs: base.timeoutMs,
+                    ifCurrentRoute: route,
+                    as: OpenClawChatSessionsListResponse.self)
+            })
         } catch {
             response = .failure(error)
         }
         guard await self.operatorSession.currentRoute() == route else {
             throw CancellationError()
         }
-        return try response.get()
+        if let page = try response.get().applied(to: previous) {
+            if keepsRows, page.rowsRevision != nil {
+                self.rosterPages = self.rosterPages.filter {
+                    $0.key.gatewayID == query.gatewayID && $0.key.profileID == query.profileID &&
+                        $0.key.agentID == query.agentID
+                }
+                self.rosterPages[query] = page
+            }
+            return page
+        }
+        guard previous != nil else { throw URLError(.cannotParseResponse) }
+        self.rosterPages[query] = nil
+        return try await self.loadChatSessionRosterPage(
+            route: route, agentID: agentID, limit: limit, offset: offset, search: search, archived: archived)
     }
 
     func loadChatSessionRoster(

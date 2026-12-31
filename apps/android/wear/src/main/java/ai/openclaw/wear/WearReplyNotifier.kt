@@ -116,7 +116,7 @@ internal class WearReplyNotifier(
         openSessionIntent(sessionKey, notificationTag, phoneNodeId, gatewayRoute).apply {
           draftId?.let { putExtra(EXTRA_INPUT_ID, it) }
         },
-      ).setAutoCancel(draftId == null)
+      ).setAutoCancel(false)
         .apply { extras.putString(EXTRA_GATEWAY_ROUTE, gatewayRoute) }
         .addAction(createReplyAction(sessionKey, notificationTag, phoneNodeId, gatewayRoute, reply, inputId))
         .addAction(createReplyAction(sessionKey, notificationTag, phoneNodeId, gatewayRoute, inputId = "wear-notification-${UUID.randomUUID()}"))
@@ -345,7 +345,7 @@ class WearReplyReceiver : BroadcastReceiver() {
         val message = if (err is TimeoutCancellationException) "Wear notification reply timed out" else "Wear notification reply failed"
         Log.w(LOG_TAG, message, err)
         val proxyError = err as? WearProxyException
-        val rejected = proxyError != null && (proxyError.cancelledInput || (!retryingPending && (proxyError.definitelyRejectedSend || proxyError.notSent)))
+        val rejected = proxyError != null && (proxyError.cancelledInput || (!retryingPending && proxyError.definitelyRejectedSend))
         synchronized(store) {
           // A terminal event consumes the row and replaces any earlier timeout card.
           if (!remembered || store.resolve(attempt.idempotencyKey, phoneNodeId, sessionKey, gatewayRoute, remove = rejected) != null) {

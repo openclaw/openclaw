@@ -377,32 +377,31 @@ export async function resolveSubagentSpawnRequest(
         requestedAgentId: effectiveRequestedAgentId,
         configuredAgentIds,
         readCollector: params.collect
-          ? (pendingReservationKeys) => {
+          ? (pendingRunIds) => {
               const runs = swarmGroupId
                 ? listSwarmRunsForGroup(swarmGroupId, requesterInternalKey, requesterAgentId)
                 : [];
-              const unreservedRuns = pendingReservationKeys
-                ? runs.filter((entry) => !pendingReservationKeys.has(entry.runId))
-                : runs;
+              const unpublished = pendingRunIds
+                ? pendingRunIds.size - runs.filter((run) => pendingRunIds.has(run.runId)).length
+                : 0;
               return {
-                liveChildren: unreservedRuns.filter((entry) => !entry.collectorCompletion).length,
-                totalChildren: unreservedRuns.length,
+                liveChildren:
+                  runs.filter((entry) => !entry.collectorCompletion).length + unpublished,
+                totalChildren: runs.length + unpublished,
                 maxChildrenPerGroup: swarmConfig.maxChildrenPerGroup,
                 maxTotalPerGroup: swarmConfig.maxTotalPerGroup,
               };
             }
           : undefined,
       });
-      const admissionReservation = reserveChildAdmissionSlot({
-        controllerSessionKey:
-          params.collect && swarmSchedulerGroupKey
-            ? swarmSchedulerGroupKey
-            : ownership.controllerSessionKey,
-        reservationKey: params.collect ? childIdem : undefined,
-        resolveAdmission,
-      });
-      const admission = admissionReservation;
-      if (admissionReservation.ok && !params.collect) {
+      const admissionReservation = params.collect
+        ? undefined
+        : reserveChildAdmissionSlot({
+            controllerSessionKey: ownership.controllerSessionKey,
+            resolveAdmission,
+          });
+      const admission = admissionReservation ?? resolveAdmission();
+      if (admissionReservation?.ok) {
         ctx.onSpawnEffectsStart?.();
       }
       if (!admission.ok) {
@@ -417,9 +416,6 @@ export async function resolveSubagentSpawnRequest(
       const maxSpawnDepth = admission.maxSpawnDepth ?? childDepth;
       const requester = earlyRequester ?? (await captureRequester());
       if (!requester.ok) {
-        if (admissionReservation.ok) {
-          admissionReservation.release();
-        }
         return requester;
       }
       return {
@@ -453,7 +449,7 @@ export async function resolveSubagentSpawnRequest(
           swarmReservation: reservation,
           resolveAdmission,
           admission,
-          admissionReservation: admissionReservation.ok ? admissionReservation : undefined,
+          admissionReservation: admissionReservation?.ok ? admissionReservation : undefined,
           childDepth,
           maxSpawnDepth,
           childIdem,

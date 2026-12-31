@@ -22,6 +22,7 @@ import {
   readTerminalSourceReplyDeliveryMirror,
   resolveAssistantMessagePhase,
 } from "../shared/chat-message-content.js";
+import { readSubagentCompletions } from "../shared/subagent-completion.js";
 import { findNativeToolMarkerTextBlocks } from "../shared/text/native-tool-marker.js";
 import {
   isToolHistoryBlockType,
@@ -244,7 +245,10 @@ export function sanitizeChatHistoryContentBlock(
     changed ||= res.truncated;
     truncated ||= res.truncated;
   }
-  for (const field of ["thinkingSignature", "openclawReasoningReplay"]) {
+  const replayFields = isAssistantInternalReasoningContentType(entry.type)
+    ? ["signature", "data"]
+    : [];
+  for (const field of ["thinkingSignature", "openclawReasoningReplay", ...replayFields]) {
     if (field in entry) {
       delete entry[field];
       changed = true;
@@ -513,6 +517,7 @@ export function sanitizeChatHistoryMessage(
       entry.role === "custom" && entry.customType === "subagent-completion-notice"
         ? readRecord(entry.details)
         : undefined;
+    const taskCompletions = readSubagentCompletions(task?.completions);
     const taskDetails =
       typeof task?.waiting === "boolean"
         ? {
@@ -521,6 +526,7 @@ export function sanitizeChatHistoryMessage(
             isSubagentSessionKey(task.childSessionKey)
               ? { childSessionKey: task.childSessionKey }
               : {}),
+            ...(taskCompletions.length ? { completions: taskCompletions } : {}),
           }
         : undefined;
     const projectedDetails =

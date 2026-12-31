@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import { App } from "@slack/bolt";
 import type { RichTextBlock, RichTextSection } from "@slack/types";
 import { WebAPIRateLimitedError, LogLevel, type WebClientOptions } from "@slack/web-api";
+import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   registerSessionBindingAdapter,
@@ -15,13 +16,19 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { compileSafeRegexDetailed } from "openclaw/plugin-sdk/security-runtime";
 import { upsertSessionEntry, type SessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
-import { appendSessionTranscriptMessageByIdentity } from "openclaw/plugin-sdk/session-transcript-runtime";
+import {
+  appendSessionTranscriptMessageByIdentity,
+  readVisibleSessionTranscriptMessageEntries,
+} from "openclaw/plugin-sdk/session-transcript-runtime";
 import { appendSqliteSessionTranscriptEventForTest } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ResolvedSlackAccount } from "../../accounts.js";
 import { slackPlugin } from "../../channel.js";
+import { resolveSlackLookupClientOptions } from "../../client-options.js";
+import { createSlackLookupClient } from "../../client.js";
 import { registerSlackInstallationState } from "../../installation-identity-state.js";
 import {
   clearSlackThreadParticipationCache,
@@ -228,12 +235,15 @@ describe("slack prepareSlackMessage inbound contract", () => {
     return createInboundSlackTestContext({ cfg: slackConfig(), ...params });
   }
 
-  function createLookupApp(fetch: NonNullable<WebClientOptions["fetch"]>) {
+  function createLookupApp(
+    fetch: NonNullable<WebClientOptions["fetch"]>,
+    options: WebClientOptions = {},
+  ) {
     return new App({
       token: "synthetic-token",
       signingSecret: "synthetic-signing-secret",
       tokenVerificationEnabled: false,
-      clientOptions: { fetch, logLevel: LogLevel.ERROR },
+      clientOptions: { ...options, fetch, logLevel: LogLevel.ERROR },
     });
   }
 
@@ -1660,16 +1670,28 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       });
       setRuntimeConfigSnapshot(ctx.cfg);
       const history: Array<{ text: string; ts: string; bot_id?: string; user?: string }> = [root];
+      replies.mockImplementation(async (params: { limit?: number }) =>
+        slackReply(history.slice(0, params.limit === 1 ? 1 : history.length)),
+      );
       for (const [index, text] of ["Change that to Sunday", "Keep the same time"].entries()) {
         const ts = ((now + index * 1_000) / 1_000).toFixed(6);
         history.push({ text, ts, user: "U1" });
-        replies
-          .mockResolvedValueOnce(slackReply([root]))
-          .mockResolvedValueOnce(slackReply([...history]));
         const prepared = await prepareInbound(ctx, { text, ts, thread_ts: root.ts });
         assert(prepared);
         expect(prepared.ctxPayload.ThreadHistoryBody).toContain(root.text);
-        if (source === "short-root collision" && index === 0) {
+        if (source === "assistant" && index === 1) {
+          const queuedHistory =
+            prepared.ctxPayload.ThreadHistoryBodyForReusedSession?.body ??
+            prepared.ctxPayload.ThreadHistoryBody;
+          expect(queuedHistory).toContain("Change that to Sunday");
+          expect(queuedHistory).not.toContain(root.text);
+          await appendSessionTranscriptMessageByIdentity({
+            ...target,
+            message: { role: "assistant", content: "Changed to Sunday", stopReason: "stop" },
+          });
+          const refreshed = await prepared.readQueuedThreadStarter?.(new AbortController().signal);
+          expect(refreshed?.body).toBeNull();
+        } else if (source === "short-root collision" && index === 0) {
           const body =
             prepared.ctxPayload.ThreadHistoryBodyForReusedSession?.body ??
             prepared.ctxPayload.ThreadHistoryBody;
@@ -1700,6 +1722,9 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
             },
           },
         });
+        if (source === "assistant" && index === 0) {
+          continue;
+        }
         const answer = index === 0 ? "Changed to Sunday" : "Time retained";
         await appendSessionTranscriptMessageByIdentity({
           ...target,
@@ -1812,140 +1837,431 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     } else {
       expect(reused).toEqual({ sessionKey: target.sessionKey, body: "" });
     }
+    const latest = await prepared.readQueuedThreadStarter?.(new AbortController().signal);
+    const queuedBody =
+      latest === undefined ? (reused?.body ?? prepared.ctxPayload.ThreadHistoryBody) : latest.body;
+    expect(queuedBody?.includes(root.text) ?? false).toBe(testCase.repeated);
   });
 
-  it("refreshes an answered DM opener that is edited while its reply waits", async () => {
-    const { storePath } = storeFixture.makeTmpStorePath();
-    const now = Date.now();
-    const target = {
-      agentId: "main",
-      sessionId: "answered-opener-session",
-      sessionKey: "agent:main:main",
-      storePath,
-    };
-    await seedSessionEntries(storePath, {
-      [target.sessionKey]: { sessionId: target.sessionId, updatedAt: now, lastInteractionAt: now },
-    });
-    const root = { text: "the service uses port 3000", user: "U1", ts: "700.000" };
-    await appendSessionTranscriptMessageByIdentity({
-      ...target,
-      message: {
-        role: "user",
-        content: root.text,
-        timestamp: now,
-        __openclaw: { transport: { channel: "slack", messageId: root.ts } },
-      },
-    });
-    await appendSessionTranscriptMessageByIdentity({
-      ...target,
-      message: {
-        role: "assistant",
-        content: [{ type: "text", text: "Noted" }],
-        stopReason: "stop",
-      },
-    });
-    const replies = vi
-      .fn()
-      .mockResolvedValueOnce(slackReply([root]))
-      .mockResolvedValueOnce(
-        slackReply([
-          root,
-          { text: "Noted", bot_id: "B1", ts: "700.500" },
-          { text: "which port?", user: "U1", ts: "701.000" },
-        ]),
+  it.each([
+    ["before queueing", true, false, 700, undefined],
+    ["while queued", false, false, 710, undefined],
+    ["after an answered batch", true, true, 715, undefined],
+    ["when the initial opener lookup fails", false, false, 717, "initial"],
+    ["when the queued opener lookup fails", false, false, 718, "queued"],
+    ["after reply edit and profile recovery", true, false, 722, undefined, "recover"],
+    ["after a bounded history stall", true, false, 723, undefined, "stall"],
+    ["without a lookup token after profile recovery", true, false, 724, undefined, "no-token"],
+  ] as const)(
+    "refreshes selected DM history %s",
+    async (
+      _timing,
+      answeredBeforeQueue,
+      batched,
+      threadNumber,
+      lookupFailure,
+      profileRecovery?: "recover" | "stall" | "no-token",
+    ) => {
+      const { storePath } = storeFixture.makeTmpStorePath();
+      const now = Date.now();
+      const target = {
+        agentId: "main",
+        sessionId: "answered-opener-session",
+        sessionKey: "agent:main:main",
+        storePath,
+      };
+      await seedSessionEntries(storePath, {
+        [target.sessionKey]: {
+          sessionId: target.sessionId,
+          updatedAt: now,
+          lastInteractionAt: now,
+        },
+      });
+
+      const root = {
+        text: profileRecovery ? "Deployment context" : "the service uses port 3000",
+        user: "U1",
+        ts: `${threadNumber}.000`,
+      };
+      const sibling = {
+        text: profileRecovery ? "Use port 3000" : "also check metrics",
+        user: "U1",
+        ts: `${threadNumber}.100`,
+      };
+      const mentionedUser = { recover: "URECOVERY", stall: "UBUDGET", "no-token": "UNOTOKEN" }[
+        profileRecovery ?? "recover"
+      ];
+      const mention = {
+        text: `Ask <@${mentionedUser}> about deployment.`,
+        user: "U1",
+        ts: `${threadNumber}.200`,
+      };
+      const replyTs = `${threadNumber + 1}.000`;
+      await appendSessionTranscriptMessageByIdentity({
+        ...target,
+        message: {
+          role: "user",
+          content: batched ? `${root.text}\n${sibling.text}` : root.text,
+          timestamp: now,
+          __openclaw: {
+            transport: {
+              channel: "slack",
+              messageId: batched ? sibling.ts : root.ts,
+              ...(batched ? { messageIds: [root.ts, sibling.ts] } : {}),
+            },
+          },
+        },
+      });
+      const answer = () =>
+        appendSessionTranscriptMessageByIdentity({
+          ...target,
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: "Noted" }],
+            stopReason: "stop",
+          },
+        });
+      if (answeredBeforeQueue) {
+        await answer();
+      }
+      if (profileRecovery) {
+        for (const entry of [
+          sibling,
+          { ...mention, text: `Ask <@${mentionedUser}> (Alice) about deployment.` },
+        ]) {
+          await appendSessionTranscriptMessageByIdentity({
+            ...target,
+            message: {
+              role: "user",
+              content: entry.text,
+              timestamp: now + 1,
+              __openclaw: { transport: { channel: "slack", messageId: entry.ts } },
+            },
+          });
+          await answer();
+        }
+      }
+      const history = [
+        root,
+        sibling,
+        ...(profileRecovery ? [mention] : []),
+        ...(answeredBeforeQueue
+          ? [{ text: "Noted", bot_id: "B1", ts: `${threadNumber}.500` }]
+          : []),
+        { text: "which port?", user: "U1", ts: replyTs },
+      ];
+      const replies = vi.fn(async (params: { limit?: number }) => {
+        if (params.limit === 1 && lookupFailure === "initial") {
+          throw new Error("opener lookup unavailable");
+        }
+        return slackReply(history.slice(0, params.limit === 1 ? 1 : history.length));
+      });
+      let profileRecovered = false;
+      let profileLookups = 0;
+      let historyStartedAt: number | undefined;
+      let historyAbortedAt: number | undefined;
+      const pendingHistory = createDeferred<Response>();
+      const fetch: NonNullable<WebClientOptions["fetch"]> = async (url, init) => {
+        assert(typeof init?.body === "string");
+        const fields = new URLSearchParams(init.body);
+        if (String(url).endsWith("/users.info")) {
+          if (fields.get("user") === mentionedUser) {
+            profileLookups += 1;
+            if (!profileRecovered) {
+              return Response.json({ ok: false, error: "internal_error" });
+            }
+          }
+          return Response.json({
+            ok: true,
+            user: { id: fields.get("user"), profile: { display_name: "Alice" } },
+          });
+        }
+        if (profileRecovery === "stall" && profileRecovered && fields.get("limit") !== "1") {
+          if (fields.get("cursor")) {
+            const signal = init.signal;
+            assert(signal);
+            historyStartedAt = Date.now();
+            const abort = () => {
+              historyAbortedAt = Date.now();
+              pendingHistory.reject(signal.reason);
+            };
+            signal.addEventListener("abort", abort, { once: true });
+            return pendingHistory.promise.finally(() => {
+              signal.removeEventListener("abort", abort);
+            });
+          }
+          await sleepWithAbort(2_000, init.signal ?? undefined);
+          return Response.json({
+            ok: true,
+            ...(await replies({ limit: Number(fields.get("limit")) })),
+            has_more: true,
+            response_metadata: { next_cursor: "next-page" },
+          });
+        }
+        return Response.json({
+          ok: true,
+          ...(await replies({ limit: Number(fields.get("limit")) })),
+        });
+      };
+      const ctx = createInboundSlackCtx({
+        cfg: slackConfig({}, { session: { store: storePath } }),
+        ...(profileRecovery === "no-token"
+          ? { appClient: createSlackLookupClient("", { fetch }) }
+          : { app: createLookupApp(fetch, { retryConfig: { retries: 0 } }) }),
+      });
+      setRuntimeConfigSnapshot(ctx.cfg);
+      const prepared = await prepareInbound(ctx, {
+        text: "which port?",
+        ts: replyTs,
+        thread_ts: root.ts,
+      });
+      assert(prepared);
+      expect(prepared.ctxPayload.ThreadHistoryBody).toContain(root.text);
+      const read = prepared.readQueuedThreadStarter;
+      const captured =
+        prepared.ctxPayload.ThreadHistoryBodyForReusedSession?.body ??
+        prepared.ctxPayload.ThreadHistoryBody;
+      const refreshedBody = async () => {
+        const latest = read
+          ? await read(new AbortController().signal).catch(() => undefined)
+          : undefined;
+        return latest === undefined ? captured : latest.body;
+      };
+      const { invalidateSlackThreadStarter } = await import("../thread.js");
+      const invalidate = () =>
+        invalidateSlackThreadStarter({
+          channelId: "D123",
+          threadTs: root.ts,
+          workspaceScope: { accountId: ctx.accountId, teamId: ctx.teamId },
+        });
+      if (profileRecovery) {
+        expect(captured).toContain(mention.text);
+        expect(captured).not.toContain(sibling.text);
+        expect(profileLookups).toBeGreaterThan(0);
+        const before = await readVisibleSessionTranscriptMessageEntries(target);
+        const previousLookups = profileLookups;
+        profileRecovered = true;
+        replies.mockResolvedValue(
+          slackReply(
+            history.map((entry) =>
+              entry.ts === sibling.ts ? Object.assign({}, entry, { text: "Use port 4000" }) : entry,
+            ),
+          ),
+        );
+        assert(read);
+        if (profileRecovery === "stall") {
+          const budget = resolveSlackLookupClientOptions().timeout;
+          assert(typeof budget === "number" && budget > 2_000);
+          const answeredFilter = vi
+            .spyOn(
+              await import("openclaw/plugin-sdk/session-transcript-runtime"),
+              "filterAnsweredChannelHistory",
+            )
+            .mockResolvedValue([]);
+          vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+          const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+            const deadline = new AbortController();
+            setTimeout(() => deadline.abort(new DOMException("deadline", "TimeoutError")), ms);
+            return deadline.signal;
+          });
+          const controller = new AbortController();
+          const startedAt = Date.now();
+          const refresh = read(controller.signal).then((latest) => ({
+            body: latest?.body,
+            elapsed: Date.now() - startedAt,
+          }));
+          let guard: ReturnType<typeof setTimeout> | undefined;
+          try {
+            const observed = Promise.race([
+              refresh,
+              new Promise<null>((resolve) => {
+                guard = setTimeout(() => resolve(null), budget + 2 * 2_000);
+              }),
+            ]);
+            await vi.advanceTimersByTimeAsync(budget + 2 * 2_000);
+            expect(await observed).toEqual({ body: null, elapsed: budget });
+            expect(historyStartedAt).toBe(startedAt + 2_000);
+            expect(historyAbortedAt).toBe(startedAt + 2_000 + budget);
+            expect(answeredFilter).toHaveBeenCalledTimes(1);
+          } finally {
+            clearTimeout(guard);
+            controller.abort();
+            pendingHistory.resolve(Response.json({ ok: false }));
+            await refresh.catch(() => {});
+            timeout.mockRestore();
+            vi.clearAllTimers();
+            vi.useRealTimers();
+            answeredFilter.mockRestore();
+          }
+        } else if (profileRecovery === "no-token") {
+          expect((await read(new AbortController().signal))?.body).toBeNull();
+        } else {
+          const edited = await read(new AbortController().signal);
+          expect(edited?.body).toContain("Use port 4000");
+          expect(edited?.body).not.toContain("port 3000");
+          expect(edited?.body).not.toContain(mention.text);
+          expect((edited?.body ?? "").split("Use port 4000")).toHaveLength(2);
+        }
+        expect(profileLookups - previousLookups).toBe(1);
+        expect(await readVisibleSessionTranscriptMessageEntries(target)).toEqual(before);
+        return;
+      }
+      if (answeredBeforeQueue) {
+        if (batched) {
+          expect(prepared.ctxPayload.ThreadHistoryBodyForReusedSession).toEqual({
+            sessionKey: target.sessionKey,
+            body: "",
+          });
+        } else {
+          expect(captured).toContain(sibling.text);
+          expect(captured).not.toContain(root.text);
+        }
+        expect((await refreshedBody()) ?? "").toBe(captured ?? "");
+      } else {
+        expect(prepared.ctxPayload.ThreadHistoryBodyForReusedSession).toBeUndefined();
+        expect(await refreshedBody()).toBe(captured);
+        await answer();
+        await appendSessionTranscriptMessageByIdentity({
+          ...target,
+          message: {
+            role: "user",
+            content: sibling.text,
+            timestamp: now + 1,
+            __openclaw: { transport: { channel: "slack", messageId: sibling.ts } },
+          },
+        });
+        await answer();
+        if (lookupFailure === "queued") {
+          await invalidate();
+          replies.mockRejectedValue(new Error("opener lookup unavailable"));
+        }
+        expect(await refreshedBody()).toBeNull();
+      }
+      if (lookupFailure === "initial") {
+        return;
+      }
+      await invalidate();
+      replies.mockResolvedValue(slackReply([{ ...root, text: "the service uses port 4000" }]));
+      const filter =
+        (answeredBeforeQueue && !batched) || (!answeredBeforeQueue && !lookupFailure)
+          ? vi.spyOn(
+              await import("openclaw/plugin-sdk/session-transcript-runtime"),
+              "filterAnsweredChannelHistory",
+            )
+          : undefined;
+      try {
+        if (answeredBeforeQueue && !batched) {
+          filter?.mockRejectedValue(new Error("transcript history unavailable"));
+        }
+        const edited = await refreshedBody();
+        if (answeredBeforeQueue && !batched) {
+          expect(edited).toBe(
+            prepared.ctxPayload.ThreadHistoryBody?.replace("port 3000", "port 4000"),
+          );
+        } else {
+          expect(edited).toContain("the service uses port 4000");
+          expect(edited).not.toContain("port 3000");
+          expect(edited).not.toContain(sibling.text);
+        }
+        if (!answeredBeforeQueue && !lookupFailure) {
+          filter?.mockRejectedValue(new Error("transcript history unavailable"));
+          await invalidate();
+          replies.mockResolvedValue(slackReply([{ ...root, subtype: "tombstone" }]));
+          const deleted = await refreshedBody();
+          expect(deleted).toContain(sibling.text);
+          expect(deleted).not.toContain("port 3000");
+          expect(deleted).not.toContain("port 4000");
+        }
+      } finally {
+        filter?.mockRestore();
+      }
+    },
+  );
+
+  it.each(["channel", "im"] as const)(
+    "keeps unavailable root files for %s",
+    async (channelType) => {
+      mediaFetchMock.mockImplementation(async (input: RequestInfo | URL) =>
+        (typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url
+        ).includes("missing.pdf")
+          ? new Response("Not Found", { status: 404 })
+          : imageResponse(),
       );
-    const ctx = createInboundSlackCtx({
-      cfg: slackConfig({}, { session: { store: storePath } }),
-      appClient: { conversations: { replies } } as unknown as App["client"],
-    });
-    setRuntimeConfigSnapshot(ctx.cfg);
-    const prepared = await prepareInbound(ctx, {
-      text: "which port?",
-      ts: "701.000",
-      thread_ts: root.ts,
-    });
-    assert(prepared);
-    expect(prepared.ctxPayload.ThreadHistoryBody).toContain(root.text);
-    expect(prepared.ctxPayload.ThreadHistoryBodyForReusedSession).toEqual({
-      sessionKey: target.sessionKey,
-      body: "",
-    });
-    const read = prepared.readQueuedThreadStarter;
-    assert(read, "queued opener refresh");
-    const { invalidateSlackThreadStarter } = await import("../thread.js");
-    await invalidateSlackThreadStarter({
-      channelId: "D123",
-      threadTs: root.ts,
-      workspaceScope: { accountId: ctx.accountId, teamId: ctx.teamId },
-    });
-    replies.mockResolvedValue(slackReply([{ ...root, text: "the service uses port 4000" }]));
-    const latest = await read(new AbortController().signal);
-    expect(latest?.body).toBe(
-      prepared.ctxPayload.ThreadHistoryBody?.replace("port 3000", "port 4000"),
-    );
-  });
 
-  it("keeps unavailable thread-root files visible beside hydrated media", async () => {
-    mediaFetchMock.mockImplementation(async (input: RequestInfo | URL) =>
-      (typeof input === "string" ? input : input instanceof URL ? input.href : input.url).includes(
-        "missing.pdf",
-      )
-        ? new Response("Not Found", { status: 404 })
-        : imageResponse(),
-    );
+      const rootMessage = {
+        text: `  ${"Root context. ".repeat(200)}Inspect both attachments  `,
+        user: "U1",
+        ts: "760.000",
+        files: [
+          slackFile("available.png", "image/png", { id: "FAVAILABLE" }),
+          slackFile("missing.pdf", "application/pdf", { id: "FMISSING" }),
+        ],
+      };
+      const replies = vi.fn(async (params: { limit?: number }) =>
+        slackReply(
+          params.limit === 1
+            ? [rootMessage]
+            : [
+                ...(channelType === "im" ? [rootMessage] : []),
+                ...Array.from({ length: channelType === "im" ? 2 : 21 }, (_, index) => ({
+                  text: `Prior reply ${index}`,
+                  user: "U1",
+                  ts: `760.${String(index + 100).padStart(3, "0")}`,
+                })),
+              ],
+        ),
+      );
+      const slackCtx = createThreadSlackCtx({ replies, named: true });
+      slackCtx.historyLimit = 50;
 
-    const rootMessage = {
-      text: `${"Root context. ".repeat(200)}Inspect both attachments`,
-      user: "U1",
-      ts: "760.000",
-      files: [
-        slackFile("available.png", "image/png", { id: "FAVAILABLE" }),
-        slackFile("missing.pdf", "application/pdf", { id: "FMISSING" }),
-      ],
-    };
-    const replies = vi.fn(async (params: { limit?: number }) =>
-      slackReply(
-        params.limit === 1
-          ? [rootMessage]
-          : Array.from({ length: 21 }, (_, index) => ({
-              text: `Prior reply ${index}`,
-              user: "U1",
-              ts: `760.${String(index + 100).padStart(3, "0")}`,
-            })),
-      ),
-    );
-    const slackCtx = createThreadSlackCtx({ replies, named: true });
-    slackCtx.historyLimit = 50;
+      const prepared = await prepareThreadMessage(slackCtx, {
+        channel: channelType === "im" ? "DROOTPARTIAL" : "CROOTPARTIAL",
+        channel_type: channelType,
+        text: "Please use the files from the root",
+        ts: "761.000",
+        thread_ts: "760.000",
+      });
 
-    const prepared = await prepareThreadMessage(slackCtx, {
-      channel: "CROOTPARTIAL",
-      text: "Please use the files from the root",
-      ts: "761.000",
-      thread_ts: "760.000",
-    });
+      assert(prepared);
 
-    assert(prepared);
-
-    expect(prepared.ctxPayload.media).toHaveLength(1);
-    expect(prepared.ctxPayload.media?.[0]).toMatchObject({
-      contentType: "image/png",
-      fileName: "available.png",
-    });
-    expect(prepared.ctxPayload.ThreadStarterBody).toMatch(/^\[slack attachment unavailable\]/);
-    expect(prepared.ctxPayload.ThreadStarterBody).toContain(
-      "missing.pdf (application/pdf, fileId: FMISSING) unavailable (",
-    );
-    expect(prepared.ctxPayload.ThreadStarterBody).toContain("HTTP 404");
-    expect(prepared.ctxPayload.ThreadStarterBody).toContain("Inspect both attachments");
-    expect(prepared.ctxPayload.ThreadStarterBody?.slice(0, 2_000)).toContain("missing.pdf");
-    expect(prepared.ctxPayload.ThreadHistoryBody).toContain(
-      "missing.pdf (application/pdf, fileId: FMISSING) unavailable (",
-    );
-    expect(prepared.ctxPayload.ThreadHistoryBody).toContain("HTTP 404");
-    expect(prepared.ctxPayload.ThreadHistoryBody?.match(/\[slack message id:/g)).toHaveLength(20);
-    expect(prepared.ctxPayload.RawBody).not.toContain("missing.pdf");
-    expect(prepared.ctxPayload.CommandBody).toBe("Please use the files from the root");
-  });
+      expect(prepared.ctxPayload.media).toHaveLength(1);
+      expect(prepared.ctxPayload.media?.[0]).toMatchObject({
+        contentType: "image/png",
+        fileName: "available.png",
+      });
+      const mediaContext =
+        channelType === "im"
+          ? prepared.ctxPayload.ThreadHistoryBody
+          : prepared.ctxPayload.ThreadStarterBody;
+      if (channelType === "channel") {
+        expect(mediaContext).toMatch(/^\[slack attachment unavailable\]/);
+      }
+      expect(mediaContext).toContain(
+        "missing.pdf (application/pdf, fileId: FMISSING) unavailable (",
+      );
+      expect(mediaContext).toContain("HTTP 404");
+      expect(mediaContext).toContain("Inspect both attachments");
+      expect(mediaContext?.slice(0, 2_000)).toContain("missing.pdf");
+      expect(prepared.ctxPayload.ThreadHistoryBody).toContain(
+        "missing.pdf (application/pdf, fileId: FMISSING) unavailable (",
+      );
+      expect(prepared.ctxPayload.ThreadHistoryBody).toContain("HTTP 404");
+      expect(prepared.ctxPayload.ThreadHistoryBody?.match(/\[slack message id:/g)).toHaveLength(
+        channelType === "im" ? 3 : 20,
+      );
+      expect(prepared.ctxPayload.RawBody).not.toContain("missing.pdf");
+      expect(prepared.ctxPayload.CommandBody).toBe("Please use the files from the root");
+      if (channelType === "im") {
+        assert(prepared.readQueuedThreadStarter);
+        const latest = await prepared.readQueuedThreadStarter(new AbortController().signal);
+        expect(latest === undefined ? mediaContext : latest.body).toBe(mediaContext);
+      }
+    },
+  );
 
   it.each(["without runtime", "stale"] as const)(
     "recovers thread history according to %s session freshness",

@@ -69,7 +69,7 @@ async function startComputer(ephemeral = true, prepare?: () => Promise<void>) {
   );
   setActivePluginRegistry(registry);
   const prepared = await prepareNodeHostRuntime({
-    config: { nodeHost: { skills: { enabled: false } } },
+    config: { nodeHost: { skills: { enabled: false }, workerRuns: { enabled: false } } },
     env: { PATH: "/usr/bin" },
     ephemeral,
   });
