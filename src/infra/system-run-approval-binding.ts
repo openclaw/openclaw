@@ -23,6 +23,7 @@ import { planShellAuthorization, resolveShellScriptPath } from "./exec-authoriza
 import { hasUnquotedShellExpansionSource } from "./exec-authorization-risks.js";
 import {
   isPosixScriptShell,
+  isSystemLauncherTarget,
   realpathForExec,
   resolveExternalLauncher,
   resolveExternalLaunchers,
@@ -283,6 +284,36 @@ async function resolveNodeEntry(filePath: string): Promise<string | undefined> {
   return findNodeFile(path.join(filePath, "index"), NODE_EXTENSIONS);
 }
 
+async function systemPythonTag(params: {
+  argv: string[];
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+}): Promise<string | undefined> {
+  if (process.platform !== "linux") {
+    return undefined;
+  }
+  const resolved = await resolveCommandResolutionFromArgv(
+    params.argv,
+    params.cwd,
+    params.env,
+    process.platform,
+    { useCache: false, literalArgv: true },
+  );
+  const { resolvedPath, resolvedRealPath } = resolved?.execution ?? {};
+  if (
+    !resolvedPath ||
+    !resolvedRealPath ||
+    resolved?.policyBlocked ||
+    !/^\/(?:usr\/)?bin\/python(?:3(?:\.\d+)?)?$/u.test(resolvedPath)
+  ) {
+    return undefined;
+  }
+  const minor = /^\/(?:usr\/)?bin\/python3\.(\d+)$/u.exec(resolvedRealPath)?.[1];
+  return minor && (await isSystemLauncherTarget(resolvedRealPath, resolvedRealPath))
+    ? `3${minor}`
+    : undefined;
+}
+
 export async function resolveMutableFileOperandSnapshot(params: {
   argv: string[];
   sourceArgv?: string[];
@@ -366,19 +397,19 @@ export async function resolveMutableFileOperandSnapshot(params: {
       const neighbor = await readdir(path.join(filePath, "__main__"), {
         withFileTypes: true,
       }).catch((error: unknown) => (isMissingPathError(error) ? [] : null));
+      const extensions = [
+        ...entries.filter((item) => /^__main__\./iu.test(item.name)),
+        ...(neighbor ?? []).filter((item) => /^__init__\./iu.test(item.name)),
+      ].filter((item) => !item.isDirectory() && extension.test(item.name));
+      const tag = extensions.length ? await systemPythonTag(params) : undefined;
       if (
         !entries.some((item) => item.name === "__main__.py") ||
-        entries.some(
-          (item) =>
-            !item.isDirectory() && /^__main__\./iu.test(item.name) && extension.test(item.name),
-        ) ||
         !neighbor ||
-        neighbor.some(
-          (item) =>
-            !item.isDirectory() &&
-            (packageSource.test(item.name) ||
-              (/^__init__\./iu.test(item.name) && extension.test(item.name))),
-        )
+        neighbor.some((item) => !item.isDirectory() && packageSource.test(item.name)) ||
+        extensions.some((item) => {
+          const abi = /\.cpython-(3\d+)[a-z]*-[\w-]+\.so$/u.exec(item.name)?.[1];
+          return !tag || !abi || abi === tag;
+        })
       ) {
         return {
           ok: false,

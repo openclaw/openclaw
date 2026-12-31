@@ -1055,7 +1055,7 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
         interpreter: "python",
       };
     }
-    if (executable === "node" || executable === "nodejs") {
+    if (executable.startsWith("node") && isInterpreterLikeSafeBin(executable)) {
       const { argv, baseIndex } = unwrapped;
       let index = 1;
       let next = argv[index] ?? "";
@@ -1084,10 +1084,14 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
         }
         next = argv[index] ?? "";
       }
+      const diagnostic = next.replaceAll("_", "-");
       if (
-        index === argv.length - 1 &&
-        (INTERPRETER_INFO_FLAGS.has(next) ||
-          ["--v8-options", "--completion-bash"].includes(next.replaceAll("_", "-")))
+        (index === argv.length - 1 &&
+          (INTERPRETER_INFO_FLAGS.has(next) ||
+            ["--v8-options", "--completion-bash"].includes(diagnostic))) ||
+        (diagnostic === "--prof-process" &&
+          index === argv.length - 2 &&
+          /^[^-]/u.test(argv[index + 1] ?? ""))
       ) {
         return { ok: true, argvIndex: null };
       }
