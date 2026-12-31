@@ -53,6 +53,8 @@ function createResponseTrace() {
     stream: "not-started",
     done: false,
     terminal: false,
+    terminalStatus: "none",
+    incompleteReason: "none",
     usage: "missing",
     call: "none",
     argumentsSize: "none",
@@ -92,12 +94,13 @@ function observeTerminalResponse(
       trace.done = true;
       return;
     }
-    const raw: unknown = JSON.parse(payload);
+    let raw: unknown = JSON.parse(payload);
     if (eventName.startsWith("thread.")) {
-      trace.lastEvent = "other";
-      return;
-    }
-    if (eventName === "error" || (raw && typeof raw === "object" && "error" in raw && raw.error)) {
+      raw = { event: eventName, data: raw };
+    } else if (
+      eventName === "error" ||
+      (raw && typeof raw === "object" && "error" in raw && raw.error)
+    ) {
       trace.lastEvent = "error";
       return;
     }
@@ -108,7 +111,22 @@ function observeTerminalResponse(
       event.type === "response.incomplete" ||
       event.type === "response.failed"
     ) {
-      trace.outputLimited ||= event.response.incomplete_details?.reason === "max_output_tokens";
+      trace.terminalStatus =
+        ["completed", "incomplete", "failed", "cancelled", "queued", "in_progress"].find(
+          (status) => status === event.response.status,
+        ) ?? "unknown";
+      const reason = event.response.incomplete_details?.reason;
+      trace.incompleteReason =
+        reason == null
+          ? "none"
+          : ([
+              "max_output_tokens",
+              "max_messages",
+              "content_filter",
+              "reasoning_deadline_exceeded",
+              "steered",
+            ].find((known) => known === reason) ?? "unknown");
+      trace.outputLimited ||= trace.incompleteReason === "max_output_tokens";
       const tokens = event.response.usage?.output_tokens;
       trace.usage =
         typeof tokens !== "number"
