@@ -153,9 +153,9 @@ export function captureSteeredReplyPayloads(
   return async (
     payloads: ReplyPayload[],
     preparation: "prepared" | "reply-hooked" | "raw",
-  ): Promise<ReplyPayload[]> => {
+  ): Promise<void> => {
     if (sources.length === 0) {
-      return payloads;
+      return;
     }
     let prepared = payloads.filter(
       (payload) => !getReplyPayloadMetadata(payload)?.precedingInputAnswer,
@@ -193,7 +193,6 @@ export function captureSteeredReplyPayloads(
     for (const source of sources) {
       source.payloads.push(...prepared);
     }
-    return prepared;
   };
 }
 

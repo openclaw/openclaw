@@ -399,7 +399,7 @@ export function createFollowupRunner(
         onObservedReplyDelivery,
       });
       terminalPayloads = delivery.kind === "source-retry" ? [] : delivery.payloads;
-      terminalPayloads = await captureSteeredReplyPayloads(turn.operation)(terminalPayloads, "raw");
+      await captureSteeredReplyPayloads(turn.operation)(terminalPayloads, "raw");
       deliveryPending ||= delivery.kind === "pending";
       sourceRetryPending = delivery.kind === "source-retry";
       if (

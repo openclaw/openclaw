@@ -553,7 +553,7 @@ test(
         runId: consumingRun,
         timeoutMs: 20_000,
       });
-      expect(["ok", "error"]).toContain(terminal.status);
+      expect(terminal.status).toBe("ok");
       const history = await client.request<{
         messages: Array<{ role: string; content?: unknown }>;
       }>("chat.history", { sessionKey: key, limit: 100 });
@@ -581,6 +581,7 @@ test(
       await expect
         .poll(async () => (proof.second = await get(second.id)), { timeout: 3000 })
         .toMatchObject(completed);
+      expect(gateway.logs()).not.toContain("no url configured for outbound A2A");
     }
   },
 );

@@ -109,7 +109,7 @@ export function prepareSourceReplyContinuation(
     }
     try {
       if (!signal.aborted) {
-        payloads = await captureSteeredReplyPayloads(params.replyOperation)(payloads, "raw");
+        await captureSteeredReplyPayloads(params.replyOperation)(payloads, "raw");
         await ownedSource?.deliver({
           kind: "queued-followup",
           runId: completion?.runId ?? runId,
