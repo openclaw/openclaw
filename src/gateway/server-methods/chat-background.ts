@@ -1,7 +1,8 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { Value } from "typebox/value";
-import { ChatBackgroundParamsSchema } from "../../../packages/gateway-protocol/src/schema/chat-background.js";
-import { ErrorCodes } from "../../../packages/gateway-protocol/src/schema/error-codes.js";
+import {
+  ErrorCodes,
+  validateChatBackgroundParams,
+} from "../../../packages/gateway-protocol/src/index.js";
 import { SESSION_PROCESS_REQUEST_MAX_CHARS } from "../../../packages/gateway-protocol/src/schema/session-processes.js";
 import { selectBySessionId } from "../../config/sessions/session-entry-view.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
@@ -35,6 +36,7 @@ import {
 import { resolveAuthenticatedPersonalGatewayProfileId } from "./gateway-personal-caller.js";
 import { respondError } from "./response.js";
 import type { GatewayClient, GatewayRequestHandler } from "./types.js";
+import { assertValidParams } from "./validation.js";
 
 const METHOD = "chat.background";
 
@@ -95,8 +97,7 @@ export function canClientMoveChatRun(source: RpcSourceRef, client: GatewayClient
 
 export const handleChatBackground: GatewayRequestHandler = async (options) => {
   const { params, context, client, respond } = options;
-  if (!Value.Check(ChatBackgroundParamsSchema, params)) {
-    respondError(respond, ErrorCodes.INVALID_REQUEST, "Invalid background request.");
+  if (!assertValidParams(params, validateChatBackgroundParams, "chat.background", respond)) {
     return;
   }
   const { requester, assertRequesterCurrent } = captureChatAbortAuthority(options);

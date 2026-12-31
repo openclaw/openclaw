@@ -13,6 +13,7 @@ export * from "./schema/board.js";
 export * from "./schema/canvas.js";
 export * from "./schema/users.js";
 export * from "./schema/channels.js";
+export * from "./schema/chat-background.js";
 export * from "./schema/templates.js";
 export * from "./schema/template-drafts.js";
 export * from "./schema/channel-pairing.js";
