@@ -2,6 +2,7 @@ package ai.openclaw.app.ui
 
 import ai.openclaw.app.R
 import ai.openclaw.app.i18n.nativeString
+import ai.openclaw.app.ui.design.ClawFooter
 import ai.openclaw.app.ui.design.ClawReaderSheet
 import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme
@@ -37,7 +38,7 @@ internal fun WorkspaceTextReader(
   ClawReaderSheet(
     title = name,
     onDismissRequest = onDismiss,
-    footer = shareFailure ?: text?.let { { ClawTextButton(nativeString("Share file"), onShare, icon = ImageVector.vectorResource(R.drawable.ic_symbol_share)) } },
+    footer = shareFailure ?: text?.let { { ClawFooter { ClawTextButton(nativeString("Share file"), onShare, icon = ImageVector.vectorResource(R.drawable.ic_symbol_share)) } } },
   ) {
     Box(modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp), contentAlignment = Alignment.TopCenter) {
       if (text.isNullOrEmpty()) {
