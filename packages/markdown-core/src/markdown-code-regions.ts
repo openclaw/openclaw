@@ -12,16 +12,14 @@ export function findMarkdownCodeRegions(
   text: string,
   options?: {
     includeFenceBounds?: boolean;
-    includeHtmlFlow?: boolean;
     ignoreInlineCode?: (start: number, end: number) => boolean;
   },
 ): MarkdownCodeRegion[] {
   if (!/[`\t]|~~~| {4}/u.test(text)) {
     return [];
   }
-  const disabled = options?.includeHtmlFlow ? ["htmlText"] : ["htmlFlow", "htmlText"];
   const parser = parse({
-    extensions: [{ disable: { null: disabled } }, gfmTable()],
+    extensions: [{ disable: { null: ["htmlFlow", "htmlText"] } }, gfmTable()],
   });
   const ignoreInlineCode = options?.ignoreInlineCode;
   if (ignoreInlineCode) {
@@ -67,10 +65,7 @@ export function findMarkdownCodeRegions(
     if (
       phase === "enter" &&
       imageDepth === 0 &&
-      (token.type === "codeText" ||
-        token.type === "codeFenced" ||
-        token.type === "codeIndented" ||
-        token.type === "htmlFlow")
+      (token.type === "codeText" || token.type === "codeFenced" || token.type === "codeIndented")
     ) {
       regions.push({
         start: token.start.offset,

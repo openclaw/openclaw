@@ -1,6 +1,6 @@
 import { timestampMsToIsoString } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { findMarkdownCodeRegions } from "../../../../packages/markdown-core/src/markdown-code-regions.js";
+import MarkdownIt from "markdown-it";
 import { t } from "../../i18n/index.ts";
 import { extractTextCached } from "../../lib/chat/message-extract.ts";
 import {
@@ -36,43 +36,67 @@ export function exportChatMarkdown(messages: unknown[], assistantName: string): 
   return "downloaded";
 }
 
-const findMarkdownBlocks = (text: string) =>
-  findMarkdownCodeRegions(text, { includeFenceBounds: true, includeHtmlFlow: true });
+const markdownBlocks = new MarkdownIt({ html: true }).disable("inline");
+const lineBreak = /\r\n?|\n/u;
+const htmlClosers = [
+  [/^<(script|pre|style|textarea)(?=[\t\n\f\r >]|$)/iu, "</$1>"],
+  [/^<!--/u, "-->"],
+  [/^<\?/u, "?>"],
+  [/^<![a-z]/iu, ">"],
+  [/^<!\[CDATA\[/u, "]]>"],
+] as const;
 
-function joinMarkdownTurns(turns: string[][]): string {
-  let openHtml = "";
-  const closed = turns.map((blocks) => {
-    let text = "";
-    let open = "";
-    for (const [index, block] of blocks.entries()) {
-      text = text ? `${text}\n\n${block}` : block;
-      const context = `${openHtml}\n\n${text}\n\n`;
-      const last = /[`~<]/u.test(context)
-        ? findMarkdownBlocks(`${context}\`x\``).at(-1)
-        : undefined;
-      open = last ? context.slice(last.start) : "";
-      const fence = /^(?:`+|~+)/u.exec(open)?.[0];
-      if (!fence) {
+function closeMarkdownTurn(parts: string[]): string {
+  const text = parts.join("\n\n");
+  if (!/```|~~~|</u.test(text)) {
+    return text;
+  }
+  const blocks = [...parts, "##"];
+  let source = `${text}\n\n##\n`;
+  let tokens = markdownBlocks.parse(source, {});
+  let line = 0;
+  for (let index = 1; index < blocks.length; index++) {
+    const previous = blocks[index - 1]!;
+    line += previous.split(lineBreak).length + (previous.endsWith("\r") ? 0 : 1);
+    const blankLines = /^(?:[ \t]*(?:\r\n?|\n))*/u.exec(blocks[index]!)?.[0] ?? "";
+    const boundary = line + blankLines.split(lineBreak).length - 1;
+    const token = tokens.find(
+      ({ type, map, content }) =>
+        map &&
+        map[0] < boundary &&
+        boundary < map[1] &&
+        ((type === "fence" && map[1] - map[0] === content.split("\n").length) ||
+          (type === "html_block" && index === parts.length)),
+    );
+    if (!token?.map) {
+      continue;
+    }
+    let closer: string;
+    if (token.type === "fence") {
+      const opener = source.split(lineBreak)[token.map[0]] ?? "";
+      const prefix = token.level ? opener.slice(0, opener.indexOf(token.markup)) : "";
+      closer = prefix.replace(/[^> \t]/gu, " ") + token.markup;
+    } else {
+      const html = token.content.trimStart();
+      const [start, end] = htmlClosers.find(([pattern]) => pattern.test(html)) ?? [];
+      if (!start) {
         continue;
       }
-      open = "";
-      const turn = context + blocks.slice(index + 1).join("\n\n");
-      const closedLater = findMarkdownBlocks(turn).some(
-        (region) => region.start === last?.start && region.fence?.closeStart !== undefined,
-      );
-      if (!closedLater) {
-        text += `${/[\r\n]$/u.test(text) ? "" : "\n"}${fence}`;
-      }
+      closer = end.replace("$1", start.exec(html)?.[1] ?? "");
     }
-    openHtml = open.split(/[\r\n]/u, 1)[0] ?? "";
-    return text;
-  });
-  return `${closed.join("\n\n")}\n`;
+    blocks[index - 1] = previous + (/[\r\n]$/u.test(previous) ? "" : "\n") + closer;
+    line += previous.endsWith("\n") ? 0 : 1;
+    if (index < parts.length) {
+      source = `${blocks.join("\n\n")}\n`;
+      tokens = markdownBlocks.parse(source, {});
+    }
+  }
+  return blocks.slice(0, -1).join("\n\n");
 }
 
 export function buildChatMarkdown(messages: unknown[], assistantName: string): string | null {
   const history = visibleChatHistoryMessages(messages.map(removePrivateChatDisplay));
-  const turns: string[][] = [];
+  const turns: string[] = [];
   const seen = new Set<string>();
   for (const [index, msg] of history.entries()) {
     const role = chatMarkdownRole(msg);
@@ -96,7 +120,9 @@ export function buildChatMarkdown(messages: unknown[], assistantName: string): s
         ? (resolveMessageSenderLabel(msg) ?? t("chat.messages.unattributedSender"))
         : (resolveMessageSenderLabel(msg) ?? assistantName);
     const ts = timestampMsToIsoString(asOptionalRecord(msg)?.timestamp) ?? "";
-    turns.push([`## ${speaker}${ts ? ` (${ts})` : ""}`, ...parts]);
+    turns.push(closeMarkdownTurn([`## ${speaker}${ts ? ` (${ts})` : ""}`, ...parts]));
   }
-  return turns.length > 0 ? joinMarkdownTurns([[`# Chat with ${assistantName}`], ...turns]) : null;
+  return turns.length > 0
+    ? `${[closeMarkdownTurn([`# Chat with ${assistantName}`]), ...turns].join("\n\n")}\n`
+    : null;
 }

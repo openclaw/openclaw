@@ -15,6 +15,36 @@ function msg(role: string, content: unknown, extra: Record<string, unknown> = {}
 }
 const header = "# Chat with OpenClaw\n\n";
 const transcript = (messages: unknown[]) => buildChatMarkdown(messages, "OpenClaw");
+const md = new MarkdownIt({ html: true });
+const headingsIn = (markdown: string | null) =>
+  md
+    .parse(markdown ?? "", {})
+    .filter((token) => token.type === "heading_open" && token.tag === "h2" && token.level === 0);
+const withSummaries = (text: string, summaries: string[]) =>
+  transcript([
+    {
+      role: "assistant",
+      content: [
+        { type: "text", text },
+        ...summaries.map((summary, index) => ({
+          type: "toolResult",
+          details: {
+            pluginView: {
+              type: "plugin_view",
+              pluginId: "incidents",
+              viewId: "incident",
+              version: 7,
+              payload: {},
+              summary,
+              toolCallId: `call-${index}`,
+              toolName: "show_incident",
+            },
+          },
+        })),
+      ],
+    },
+    msg("user", "Next turn", { senderLabel: "Kai" }),
+  ]);
 
 it("exports the canonical form of a requester-private command reply", () => {
   const content = textBlock("Setup code: [redacted]");
@@ -151,11 +181,6 @@ it("preserves imported content and attribution", () => {
 });
 
 it("closes unclosed fenced code blocks at turn boundaries without swallowing later headings", () => {
-  const md = new MarkdownIt({ html: true });
-  const headingsIn = (markdown: string | null) =>
-    md
-      .parse(markdown ?? "", {})
-      .filter((token) => token.type === "heading_open" && token.tag === "h2" && token.level === 0);
   const cases = [
     {
       input: "Intro\n```ts\nconst answer = 42;",
@@ -200,32 +225,9 @@ it("closes unclosed fenced code blocks at turn boundaries without swallowing lat
     expect(markdown).toBe(`${header}## OpenClaw\n\n${expected}\n\n## Kai\n\nNext turn\n`);
     expect(headingsIn(markdown)).toHaveLength(2);
   }
+});
 
-  const withSummaries = (text: string, summaries: string[]) =>
-    transcript([
-      {
-        role: "assistant",
-        content: [
-          { type: "text", text },
-          ...summaries.map((summary, index) => ({
-            type: "toolResult",
-            details: {
-              pluginView: {
-                type: "plugin_view",
-                pluginId: "incidents",
-                viewId: "incident",
-                version: 7,
-                payload: {},
-                summary,
-                toolCallId: `call-${index}`,
-                toolName: "show_incident",
-              },
-            },
-          })),
-        ],
-      },
-      msg("user", "Next turn", { senderLabel: "Kai" }),
-    ]);
+it("keeps a block that closes later in the same turn and closes a block that consumes a summary", () => {
   for (const { text, summaries, expected } of [
     {
       text: "```ts\nconst cut = 1;",
@@ -273,14 +275,43 @@ it("closes unclosed fenced code blocks at turn boundaries without swallowing lat
     expect(markdown).toBe(`${header}## OpenClaw\n\n${expected}\n\n## Kai\n\nNext turn\n`);
     expect(headingsIn(markdown)).toHaveLength(2);
   }
+});
 
-  const acrossTurns = transcript([
+it("keeps later headings when closing a fence exposes an unfinished HTML comment", () => {
+  const markdown = transcript([
+    msg("assistant", "~~~text"),
+    msg("user", "<!-- notes\n~~~", { senderLabel: "Kai" }),
+    msg("assistant", "Visible reply"),
+    msg("user", "-->", { senderLabel: "Kai" }),
+  ]);
+  expect(markdown).toBe(
+    header +
+      "## OpenClaw\n\n~~~text\n~~~\n\n" +
+      "## Kai\n\n<!-- notes\n~~~\n-->\n\n" +
+      "## OpenClaw\n\nVisible reply\n\n" +
+      "## Kai\n\n-->\n",
+  );
+  expect(headingsIn(markdown)).toHaveLength(4);
+});
+
+it("closes a list fence before an indented summary", () => {
+  const markdown = withSummaries("- Item\n\n  ```text\n  value", ["  **Done**"]);
+  expect(markdown).toContain("  value\n  ```\n\n  **Done**");
+  expect(md.render(markdown ?? "")).toContain("<strong>Done</strong>");
+  expect(headingsIn(markdown)).toHaveLength(2);
+});
+
+it("ends an unfinished HTML comment before the next speaker heading", () => {
+  const markdown = transcript([
     msg("assistant", "<!-- notes"),
     msg("user", "```\n-->\nVisible.", { senderLabel: "Kai" }),
     msg("assistant", "Last turn"),
   ]);
-  expect(acrossTurns).toBe(
-    `${header}## OpenClaw\n\n<!-- notes\n\n## Kai\n\n\`\`\`\n-->\nVisible.\n\n## OpenClaw\n\nLast turn\n`,
+  expect(markdown).toBe(
+    header +
+      "## OpenClaw\n\n<!-- notes\n-->\n\n" +
+      "## Kai\n\n```\n-->\nVisible.\n```\n\n" +
+      "## OpenClaw\n\nLast turn\n",
   );
-  expect(headingsIn(acrossTurns)).toHaveLength(2);
+  expect(headingsIn(markdown)).toHaveLength(3);
 });
