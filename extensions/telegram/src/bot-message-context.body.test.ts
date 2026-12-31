@@ -1335,22 +1335,33 @@ async function setupThrottledVoiceStatusContext(params: {
     ackReactionScope: "direct",
     abortSignal: controller.signal,
   });
-  await transcriptionStarted.promise;
-  if (params.waitForInitialAck) {
-    await params.waitForInitialAck();
-  } else {
-    await vi.advanceTimersByTimeAsync(2_500);
-    expect(fixture.sentReactionEmojis).toEqual(["👀"]);
+  let completed = false;
+  try {
+    await transcriptionStarted.promise;
+    if (params.waitForInitialAck) {
+      await params.waitForInitialAck();
+    } else {
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(fixture.sentReactionEmojis).toEqual(["👀"]);
+    }
+    finishTranscription.resolve(params.transcript);
+    const result = await pending;
+    expect(result?.statusReactionController).toBeTruthy();
+    completed = true;
+    return {
+      fixture,
+      controller,
+      result: result!,
+      release: () => releaseAccountThrottler(params.token),
+    };
+  } finally {
+    if (!completed) {
+      controller.abort(new Error("throttled voice setup failed"));
+      finishTranscription.resolve(params.transcript);
+      await pending.catch(() => undefined);
+      await releaseAccountThrottler(params.token);
+    }
   }
-  finishTranscription.resolve(params.transcript);
-  const result = await pending;
-  expect(result?.statusReactionController).toBeTruthy();
-  return {
-    fixture,
-    controller,
-    result: result!,
-    release: () => releaseAccountThrottler(params.token),
-  };
 }
 
 it("rejects a post-context status write queued in the account throttler after abortSignal fires", async () => {
@@ -1625,6 +1636,123 @@ it("stops transport fallback before sending a cancelled post-context thinking re
     await new Promise<void>((resolve) => {
       server.close(() => resolve());
     });
+  }
+});
+
+it("restores initial status reaction when live thinking drops its socket and fallback fails with ECONNREFUSED", async () => {
+  const { createServer } = await import("node:http");
+  const { createTelegramClientFetch } = await import("./client-fetch.js");
+  const { createTelegramTransport } = await import("./fetch-transport.js");
+  const token = "test-throttler-mixed-fallback-235895";
+  const initialAckSent = createDeferred<void>();
+  const thinkingArrived = createDeferred<import("node:http").IncomingMessage>();
+  const thinkingSettled = createDeferred<void>();
+  const serverReactions: string[] = [];
+  let droppedThinking = false;
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => {
+      const url = req.url ?? "";
+      const method = url.slice(url.lastIndexOf("/") + 1);
+      if (method === "getChat") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true, result: { id: chat.id, type: "private" } }));
+        return;
+      }
+      if (method === "setMessageReaction") {
+        const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+        const emojis = readReactionEmojisFromPayload(parsed);
+        serverReactions.push(...emojis);
+        if (emojis[0] === "🤔" && !droppedThinking) {
+          droppedThinking = true;
+          thinkingArrived.resolve(req);
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true, result: true }));
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, result: true }));
+    });
+  });
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+  if (!address || typeof address === "string") {
+    server.close();
+    throw new Error("expected loopback tcp address");
+  }
+  const port = address.port;
+  const transport = createTelegramTransport(undefined, {
+    network: { autoSelectFamily: true, dnsResultOrder: "ipv4first" },
+  });
+  const clientFetch = createTelegramClientFetch({
+    fetchImpl: asTelegramClientFetch(transport.fetch),
+    transport,
+  });
+  let release: (() => Promise<void>) | undefined;
+  let serverClosed = false;
+  try {
+    const setup = await setupThrottledVoiceStatusContext({
+      token,
+      messageId: 928,
+      mediaPath: "/tmp/throttler-mixed-fallback.ogg",
+      transcript: "ready for mixed fallback",
+      apiRoot: `http://127.0.0.1:${port}`,
+      fetchImpl: asTelegramClientFetch(clientFetch),
+      onReactionSettled: (emojis) => {
+        if (emojis[0] === "👀") {
+          initialAckSent.resolve();
+        }
+        if (emojis[0] === "🤔") {
+          thinkingSettled.resolve();
+        }
+      },
+      waitForInitialAck: () => initialAckSent.promise,
+    });
+    release = setup.release;
+
+    void setup.result.statusReactionController?.setThinking();
+    const thinkingReq = await thinkingArrived.promise;
+    const closedPromise = new Promise<void>((resolve) => {
+      server.close(() => {
+        serverClosed = true;
+        resolve();
+      });
+    });
+    server.closeAllConnections();
+    thinkingReq.socket.destroy();
+    await closedPromise;
+
+    await Promise.race([
+      thinkingSettled.promise,
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, 250);
+      }),
+    ]);
+
+    await new Promise<void>((resolve) => {
+      server.listen(port, "127.0.0.1", () => {
+        serverClosed = false;
+        resolve();
+      });
+    });
+    setup.controller.abort(new Error("cancelled after mixed fallback"));
+    await setup.result.statusReactionController?.restoreInitial();
+
+    expect(serverReactions).toEqual(["👀", "🤔", "👀"]);
+  } finally {
+    await release?.();
+    await transport.close();
+    if (!serverClosed) {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+    }
   }
 });
 

@@ -880,4 +880,55 @@ describe("resolveTelegramTransport request authority before fallback retry", () 
       await transport.close();
     }
   });
+
+  it("preserves an ambiguous UND_ERR_SOCKET error when a fallback attempt fails with ECONNREFUSED", async () => {
+    const ambiguousError = buildFetchFallbackError("UND_ERR_SOCKET");
+    const preConnectError = buildFetchFallbackError("ECONNREFUSED");
+    undiciFetch.mockRejectedValueOnce(ambiguousError).mockRejectedValue(preConnectError);
+    const transport = resolveTelegramTransport(undefined, STICKY_IPV4_FALLBACK_NETWORK);
+    try {
+      const caught = await transport.fetch("https://api.telegram.org/botx/setMessageReaction").then(
+        () => {
+          throw new Error("expected transport fetch to reject");
+        },
+        (error: unknown) => error,
+      );
+      expect(caught).toBe(ambiguousError);
+      expect(isSafeToRetrySendError(caught)).toBe(false);
+      expect(undiciFetch).toHaveBeenCalledTimes(2);
+    } finally {
+      await transport.close();
+    }
+  });
+
+  it("composes nested runWithTelegramRequestAuthority checks through one shared scope", async () => {
+    const calls: string[] = [];
+    const outerError = new Error("outer revoked");
+    const transport = resolveTelegramTransport(undefined, STICKY_IPV4_FALLBACK_NETWORK);
+    try {
+      const caught = await runWithTelegramRequestAuthority(
+        () => {
+          calls.push("outer");
+          throw outerError;
+        },
+        () =>
+          runWithTelegramRequestAuthority(
+            () => {
+              calls.push("inner");
+            },
+            () => transport.fetch("https://api.telegram.org/botx/setMessageReaction"),
+          ),
+      ).then(
+        () => {
+          throw new Error("expected transport fetch to reject");
+        },
+        (error: unknown) => error,
+      );
+      expect(findTelegramRequestAuthorityError(caught)?.originalError).toBe(outerError);
+      expect(calls).toEqual(["outer"]);
+      expect(undiciFetch).not.toHaveBeenCalled();
+    } finally {
+      await transport.close();
+    }
+  });
 });
