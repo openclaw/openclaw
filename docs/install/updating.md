@@ -205,16 +205,14 @@ including any `--tag` or `--channel`. No reinstall is needed.
 
 ## Linux system service run by another account
 
-Update a root-owned global npm package as root. The systemd service account
-keeps state in its `HOME` or `OPENCLAW_STATE_DIR`. For custom npm prefixes, use
-the [verified absolute paths](/gateway#supervision-and-service-lifecycle) for every update. Otherwise:
+Update root-owned global npm packages as root. Service state stays in the
+service account's `HOME` or `OPENCLAW_STATE_DIR`. `--tag <version>` selects a version.
 
-```bash
-sudo openclaw update --yes
-```
-
-`--tag <version>` selects a version. If several units run this package, export
-`OPENCLAW_SYSTEMD_UNIT=<unit>` in the root shell or pass it with `sudo env`.
+- Standard prefix: `sudo openclaw update --yes`. For multiple units, use
+  `sudo env OPENCLAW_SYSTEMD_UNIT=<unit> openclaw update --yes`.
+- Custom prefix: in a root shell, export `OPENCLAW_SYSTEMD_UNIT=<unit>` for
+  multiple units. Always run the [absolute-path command](/gateway#supervision-and-service-lifecycle)
+  directly without `sudo`.
 
 Root replaces only the package and restarts the unit. The service then migrates its own
 state when it starts. Run plugin maintenance and Doctor as the service account with the
