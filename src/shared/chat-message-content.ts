@@ -254,10 +254,12 @@ export function labelUnphasedInterimCommentary<T>(messages: readonly T[]): T[] {
       if (resolveAssistantMessagePhase(later) === "final_answer") {
         break;
       }
+      const laterStopReason =
+        typeof later.stopReason === "string" ? later.stopReason.toLowerCase() : "";
       if (
         role === "assistant" &&
         resolveAssistantMessagePhase(later) !== "commentary" &&
-        later.stopReason?.toLowerCase() !== "tooluse" &&
+        laterStopReason !== "tooluse" &&
         hasVisibleAssistantText(later)
       ) {
         break;
