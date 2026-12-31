@@ -8,10 +8,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 
 /**
@@ -26,25 +22,10 @@ internal fun TerminalSettingsScreen(
 ) {
   val isConnected by viewModel.isConnected.collectAsState()
   val controlPage by viewModel.gatewayControlPage.collectAsState()
-  val gatewayName by viewModel.serverName.collectAsState()
-  val currentBack by rememberUpdatedState(onBack)
-  val fileChooser = rememberTerminalFileChooser()
-  var pageHasToolbar by remember { mutableStateOf(false) }
-  val toolbar =
-    remember {
-      TerminalToolbarBridge(
-        gatewayName = { gatewayName.orEmpty() },
-        onVisibleChange = { pageHasToolbar = it },
-        onBack = { currentBack() },
-        fileChooser = fileChooser,
-      )
-    }
   ControlUiScreenFrame(
     title = nativeString("Terminal"),
-    icon = SettingsRoute.Terminal.icon,
     onBack = onBack,
     modifier = Modifier.imePadding(),
-    headerVisible = !pageHasToolbar,
   ) {
     val page = controlPage
     if (isConnected && page != null) {
@@ -54,8 +35,6 @@ internal fun TerminalSettingsScreen(
           page = page,
           url = terminalUrl(page.baseUrl),
           modifier = Modifier.fillMaxSize(),
-          onUnhandledBack = onBack,
-          terminalToolbar = toolbar,
         )
       }
     } else {
