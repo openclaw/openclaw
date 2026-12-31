@@ -252,6 +252,7 @@ it.for(["success", "failure", "cancelled"] as const)(
   "settles a guest's accepted same-session followup with its actual %s outcome",
   async (outcome, { signal }) => {
     const warnings: unknown[] = [];
+    const delivery = vi.spyOn(replyDelivery, "runSessionsSendA2AFlow");
     setLoggerOverride({ level: "warn", consoleLevel: "silent" });
     getLogger().attachTransport((record) => {
       warnings.push(record);
@@ -292,6 +293,14 @@ it.for(["success", "failure", "cancelled"] as const)(
           expect(JSON.stringify(warnings)).not.toContain(
             "sessions_send reply flow admission failed",
           );
+          expect(delivery).toHaveBeenCalledOnce();
+          expect(delivery.mock.calls[0]?.[0].reply).toMatchObject(
+            {
+              success: { status: "ok", replyText: "Review complete." },
+              failure: { status: "error", error: "The saved review could not be read." },
+              cancelled: { status: "error", stopReason: "rpc" },
+            }[outcome],
+          );
           if (outcome === "success") {
             expect((await observe()).status).toBe("ok");
           } else if (outcome === "failure") {
@@ -305,6 +314,7 @@ it.for(["success", "failure", "cancelled"] as const)(
         };
       }, true);
     } finally {
+      delivery.mockRestore();
       resetLogger();
       setLoggerOverride({ level: "silent", consoleLevel: "silent" });
     }

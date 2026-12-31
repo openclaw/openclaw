@@ -1,4 +1,5 @@
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
+import { bindGatewayLifecycleRequest } from "../../gateway/server-lifecycle-runtime-context.js";
 import { isCronRunSessionKey } from "../../sessions/session-key-utils.js";
 import {
   mergeAcceptedSessionSpawnsForRun,
@@ -6,7 +7,11 @@ import {
 } from "../accepted-session-spawn.js";
 import { getLatestLiveSubagentRunByChildSessionKey } from "../subagents/registry/subagent-registry-read.js";
 import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
-import { runWithGatewayToolCleanupContext } from "./in-process-gateway.js";
+import {
+  callAgentToolGatewayRequest,
+  getInProcessGatewayToolContext,
+  runWithGatewayToolCleanupContext,
+} from "./in-process-gateway.js";
 import { prepareSessionsSendFollowup } from "./sessions-send-followup-custody.js";
 import type { SessionsSendReplyContext } from "./sessions-send-reply-flow.js";
 import {
@@ -70,8 +75,14 @@ export async function dispatchSessionsSendFollowup(
   const completionTurn = isCronRunSessionKey(options.requesterSessionKey)
     ? undefined
     : registryTurn;
+  const selfReply =
+    replyContext.replyMode === "self" &&
+    options.requesterSessionKey === params.sessionStoreTarget.canonicalKey &&
+    options.requesterAgentId === params.sendParams.agentId &&
+    getInProcessGatewayToolContext()?.lifecycleRuntime !== undefined;
   const custody =
-    !("ok" in active) && ownChild && (registryTurn || replyContext.replyMode === "one-way")
+    !("ok" in active) &&
+    (selfReply || (ownChild && (registryTurn || replyContext.replyMode === "one-way")))
       ? await prepareSessionsSendFollowup({
           requesterAgentId: options.requesterAgentId,
           requesterSessionKey: options.requesterSessionKey,
@@ -91,7 +102,7 @@ export async function dispatchSessionsSendFollowup(
         : await startSessionsSendAgentRun({
             ...params,
             ...active,
-            ...(custody ? { retainAcceptance: true } : {}),
+            ...(custody && !selfReply ? { retainAcceptance: true } : {}),
             ...(admission ? { assertDispatchCurrent: admission.assertDispatchCurrent } : {}),
           });
   } catch (error) {
@@ -132,10 +143,25 @@ export async function dispatchSessionsSendFollowup(
     );
   };
   if (custody && !registryTurn && start.ok && start.targetDisposition === "queued") {
+    const observe = bindGatewayLifecycleRequest(caller?.gatewayContextResolver);
+    const observeRun = async <T>(request: Parameters<typeof observe<T>>[0]) => {
+      custody.assertCurrent();
+      const call =
+        selfReply || getInProcessGatewayToolContext()?.lifecycleRuntime
+          ? observe
+          : (replyContext.callGateway ?? callAgentToolGatewayRequest);
+      const result = await call<T>(request);
+      custody.assertCurrent();
+      return result;
+    };
+    if (selfReply) {
+      return { start, registryCompletion: false, observeRun, selfCustody: custody };
+    }
     const { runId } = start;
     return {
       start,
       registryCompletion: false,
+      observeRun,
       owedReply: {
         register: () => custody.runWithRequester(() => register(runId, undefined, true)),
         release: custody.release,
