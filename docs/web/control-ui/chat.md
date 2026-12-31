@@ -63,7 +63,7 @@ Type `/` to open the command menu. `/help` lists **Available commands**.
 | `/redirect <message>`             | Restarts the reply with a new message.                                                                                                                                   |
 | `/followup <message>`             | Requests a separate turn, for example when a shared chat rejects a steer.                                                                                                |
 | `/clear`                          | Clears the conversation.                                                                                                                                                 |
-| `/new`                            | Opens a separate chat, even from the main session, and sends text after it with any files. Confirming **Reset conversation?** resets this chat and keeps your dashboard. |
+| `/new`                            | Opens a new chat, even from the main session. Sends your message with any quote and files. Confirming **Reset conversation?** resets this chat and keeps your dashboard. |
 | `/reset`                          | Resets the current session in place.                                                                                                                                     |
 | `/stop`                           | Stops the current run (see [Stop and abort](#stop-and-abort)).                                                                                                           |
 | `/btw`, `/side`                   | Opens [Side chat](#side-chat); add a question to send it there.                                                                                                          |

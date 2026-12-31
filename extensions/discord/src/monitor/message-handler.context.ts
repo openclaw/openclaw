@@ -565,7 +565,11 @@ export async function buildDiscordMessageProcessContext(params: {
       ...(preflightAudioTranscript !== undefined ? { Transcript: preflightAudioTranscript } : {}),
       GroupSubject: isDirectMessage ? undefined : groupChannel,
       GroupChannel: groupChannel,
-      GroupPolicyChannel: threadChannel ? threadParentSlug && `#${threadParentSlug}` : undefined,
+      GroupPolicyChannel: threadChannel
+        ? channelConfig?.matchSource === "parent"
+          ? channelConfig.matchKey
+          : threadParentSlug && `#${threadParentSlug}`
+        : undefined,
       ...(isGuildMessage ? { GroupRequireMention: ctx.groupRequireMention } : {}),
       ChannelStructuredContext: channelStructuredContext,
       OwnerAllowFrom: ownerAllowFrom,
