@@ -1,8 +1,25 @@
 import { Command } from "commander";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const startupMocks = vi.hoisted(() => ({
+  ensureCliExecutionBootstrap: vi.fn(async () => {}),
+  applyCliExecutionStartupPresentation: vi.fn(async () => {}),
+}));
+
+vi.mock("../command-execution-startup.js", () => startupMocks);
+vi.mock("../state-dir-gateway-check.js", () => ({
+  checkCliGatewayStateDir: vi.fn(async () => ({ kind: "allow" })),
+}));
+
+import { applyParentDefaultHelpAction } from "../program/parent-default-help.js";
+import { registerPreActionHooks } from "../program/preaction.js";
 import { registerModelsCli } from "./models-cli.js";
 
 describe("models auth order help", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
   it.each(["", "help"])("prints help for models auth order %s", async (subcommand) => {
     const previousExitCode = process.exitCode;
     const stdout: string[] = [];
@@ -36,6 +53,54 @@ describe("models auth order help", () => {
       expect(stderr).toEqual([]);
     } finally {
       process.exitCode = previousExitCode;
+    }
+  });
+
+  it("skips startup bootstrap for bare models auth order with a parent --agent and keeps leaf guards", async () => {
+    const parser = new Command().name("openclaw").enablePositionalOptions();
+    const models = parser.command("models").option("--agent <id>");
+    const auth = models.command("auth").option("--agent <id>");
+    const order = auth.command("order").description("Order");
+    applyParentDefaultHelpAction(order.helpCommand(true));
+    const getLeaf = order
+      .command("get")
+      .requiredOption("--provider <name>")
+      .action(() => {});
+    order.action(() => {});
+    registerPreActionHooks(parser, "9.9.9-test");
+
+    const hook = (
+      parser as unknown as {
+        _lifeCycleHooks?: { preAction?: Array<Parameters<Command["hook"]>[1]> };
+      }
+    )["_lifeCycleHooks"]?.preAction?.[0];
+    if (!hook) {
+      throw new Error("missing preAction hook");
+    }
+
+    const previousArgv = [...process.argv];
+    try {
+      for (const args of [
+        ["models", "auth", "order"],
+        ["models", "--agent", "worker", "auth", "order"],
+      ]) {
+        startupMocks.ensureCliExecutionBootstrap.mockClear();
+        process.argv = ["node", "openclaw", ...args];
+        await hook(order, order);
+        expect(startupMocks.ensureCliExecutionBootstrap).not.toHaveBeenCalled();
+      }
+
+      for (const args of [
+        ["models", "auth", "order", "get", "--provider", "openai"],
+        ["models", "auth", "order", "--", "-nope"],
+      ]) {
+        startupMocks.ensureCliExecutionBootstrap.mockClear();
+        process.argv = ["node", "openclaw", ...args];
+        await hook(getLeaf, getLeaf).catch(() => {});
+        expect(startupMocks.ensureCliExecutionBootstrap).toHaveBeenCalled();
+      }
+    } finally {
+      process.argv = previousArgv;
     }
   });
 });

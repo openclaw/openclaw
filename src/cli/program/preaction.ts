@@ -1,4 +1,4 @@
-import type { Command } from "commander";
+import type { Command, Option } from "commander";
 import type { StartupConfigPreflightOptions } from "../../commands/startup-config-preflight.js";
 import { setVerbose } from "../../globals.js";
 import type { LogLevel } from "../../logging/levels.js";
@@ -25,19 +25,79 @@ import { isParentDefaultHelpAction } from "./parent-default-help.js";
 
 const HELP_OR_VERSION_FLAGS = new Set(["-h", "--help", "-V", "--version"]);
 
+function optionRequiresValue(token: string, options: readonly Option[]): boolean {
+  if (token.includes("=") || !token.startsWith("-")) {
+    return false;
+  }
+  const exact = options.find((option) => option.short === token || option.long === token);
+  if (exact) {
+    return exact.required;
+  }
+  if (token.startsWith("--")) {
+    return false;
+  }
+  const shortGroup = token.slice(1);
+  for (let index = 0; index < shortGroup.length; index += 1) {
+    const option = options.find((candidate) => candidate.short === `-${shortGroup[index]}`);
+    if (!option) {
+      return false;
+    }
+    if (option.required || option.optional) {
+      return option.required && index === shortGroup.length - 1;
+    }
+  }
+  return false;
+}
+
+function matchesParentDefaultHelpHierarchy(
+  hierarchy: Command[],
+  hierarchyCommandOptions: Command[],
+  argv: readonly string[],
+): boolean {
+  const args = argv.slice(2);
+  let depth = 0;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === undefined || arg === "--") {
+      return false;
+    }
+    const nextCommand = hierarchy[depth];
+    if (nextCommand && (arg === nextCommand.name() || nextCommand.aliases().includes(arg))) {
+      depth += 1;
+      continue;
+    }
+    if (optionRequiresValue(arg, hierarchyCommandOptions[depth]?.options ?? [])) {
+      index += 1;
+      continue;
+    }
+    if (arg.startsWith("-")) {
+      continue;
+    }
+    return false;
+  }
+  return depth === hierarchy.length;
+}
+
 function isBareParentDefaultHelpInvocation(actionCommand: Command, argv: string[]): boolean {
   if (!isParentDefaultHelpAction(actionCommand)) {
     return false;
   }
-  const hierarchy = getCommandHierarchy(actionCommand).slice(1);
-  const { commandPath } = resolveCliArgvInvocation(argv);
-  if (hierarchy.length === 0 || commandPath.length !== hierarchy.length) {
+  const allCommands = getCommandHierarchy(actionCommand);
+  const hierarchy = allCommands.slice(1);
+  if (hierarchy.length === 0) {
     return false;
   }
-  return hierarchy.every((command, index) => {
-    const token = commandPath[index];
-    return token === command.name() || command.aliases().includes(token ?? "");
-  });
+  const { commandPath } = resolveCliArgvInvocation(argv);
+  if (commandPath.length === hierarchy.length) {
+    return hierarchy.every((command, index) => {
+      const token = commandPath[index];
+      return token === command.name() || command.aliases().includes(token ?? "");
+    });
+  }
+  if (commandPath.length < hierarchy.length) {
+    return matchesParentDefaultHelpHierarchy(hierarchy, allCommands, argv);
+  }
+  return false;
 }
 
 async function runStateStoreGuard(commandPath: string[]): Promise<void> {
