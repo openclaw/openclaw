@@ -24,7 +24,7 @@ type ScrollOwnerHost = {
   readonly canFollowEnd: boolean;
   readonly unmountedAbove: number;
   readonly indicators: Iterable<HTMLElement>;
-  readonly arriving: { readonly size: number };
+  readonly arriving: ReadonlyMap<HTMLElement, () => void>;
   readonly messages: Iterable<HTMLElement>;
   updateWindow(moving: boolean): boolean;
   leaveEnd(): void;
@@ -635,7 +635,19 @@ export class TranscriptScrollOwner {
     if (!atEnd) {
       this.#growth.forget();
     }
-    this.#growth.follow(content, element.clientHeight);
+    let travel = element.clientHeight;
+    if (atEnd && grown && !this.host.unmountedAbove) {
+      this.fitBox();
+      const box = boxOf(content);
+      const start = element.getBoundingClientRect().top + paddingAbove(element);
+      travel = Math.max(0, start - (box.getBoundingClientRect().top + paddingAbove(box)));
+      if (travel === 0) {
+        for (const finish of this.host.arriving.values()) {
+          finish();
+        }
+      }
+    }
+    this.#growth.follow(content, element.clientHeight, travel);
   }
 
   #releaseGrowth(): void {

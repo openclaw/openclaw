@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { collectImageOmissions } from "../../../packages/agent-core/src/harness/session/image-omission.js";
 import { selectResetKeptEntries } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
 import type { SessionTranscriptBoundedActiveContext } from "./session-accessor.sqlite-contract.js";
@@ -33,7 +34,9 @@ export function readSessionActorBoundedHistory(
   const version = { ...state.hot.transcript.version };
   const boundedLimits = normalizeBoundedContextLimits(limits);
   const navigation = scanSessionTranscriptTree(state.events.map((row) => row.event));
-  const active = selectSessionTranscriptTreePathNodes(navigation, navigation.leafId)
+  const path = selectSessionTranscriptTreePathNodes(navigation, navigation.leafId);
+  const omissions = collectImageOmissions(path.map((node) => node.entry));
+  const active = path
     .filter((node) => shouldProjectActiveEvent(node.entry))
     .map((node, activePosition) => {
       const row = state.events[node.index]!;
@@ -43,7 +46,11 @@ export function readSessionActorBoundedHistory(
         event,
         node,
         activePosition,
-        serialized_bytes: row.serializedBytes,
+        serialized_bytes: Math.max(
+          0,
+          row.serializedBytes - (omissions.get(node.id)?.savedBytes ?? 0),
+        ),
+        omitted_image_bytes: omissions.get(node.id)?.savedBytes,
         prompt_checkpoint:
           isRecord(event) &&
           event.type === "custom" &&
