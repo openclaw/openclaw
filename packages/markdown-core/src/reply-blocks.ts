@@ -1,4 +1,8 @@
-import { consumeJsonish, toolArgumentsStart } from "./assistant-text-transforms.js";
+import {
+  consumeJsonish,
+  INTERNAL_TRACE_LINE_RE,
+  toolArgumentsStart,
+} from "./assistant-text-transforms.js";
 import { buildCodeSpanIndex } from "./code-spans.js";
 import { stripBlockToolResults, toolResultSpans } from "./downgraded-tool-call-text.js";
 import {
@@ -323,25 +327,57 @@ export function assembleReplyBlocks(
   if (blocks !== source) {
     separators = replyBlockSeparators(blocks, remainingFromLast, startsItem);
   }
-  return mergeReplyFragments(blocks, separators);
+  return mergeReplyFragments(blocks, separators, startsItem);
 }
 
 export function assembleReplyFences(
   parts: readonly string[],
   startsItem?: (index: number) => boolean,
 ): readonly string[] {
-  if (parts.length < 2 || !parts.some((part) => /[`~]$/.test(part))) {
+  if (parts.length < 2) {
     return parts;
+  }
+  if (!parts.some((part) => /[`~]$/.test(part))) {
+    return preserveItemBoundaries(parts, startsItem);
   }
   const separators = replyBlockSeparators(parts, undefined, startsItem).map((separator, index) =>
     /[`~]$/.test(parts[index - 1] ?? "") ? separator : "\n",
   );
-  return mergeReplyFragments(parts, separators);
+  return mergeReplyFragments(parts, separators, startsItem);
+}
+
+function preserveItemBoundaries(parts: readonly string[], startsItem?: (index: number) => boolean) {
+  if (
+    !startsItem ||
+    parts.length < 2 ||
+    !parts.some((part) => part.includes(":") || part.includes("="))
+  ) {
+    return parts;
+  }
+  let code: ReturnType<typeof buildCodeSpanIndex> | undefined;
+  let filtered: string[] | undefined;
+  let offset = 0;
+  for (const [index, part] of parts.entries()) {
+    if (index + 1 < parts.length && startsItem(index + 1)) {
+      const end = part.trimEnd();
+      const start = end.lastIndexOf("\n") + 1;
+      if (INTERNAL_TRACE_LINE_RE.test(end.slice(start).trimStart())) {
+        code ??= buildCodeSpanIndex(parts.join("\n"));
+        if (!code.isInside(offset + start)) {
+          filtered ??= parts.slice();
+          filtered[index] = part.slice(0, start);
+        }
+      }
+    }
+    offset += part.length + 1;
+  }
+  return filtered ?? parts;
 }
 
 function mergeReplyFragments(
   blocks: readonly string[],
   separators: readonly string[],
+  startsItem?: (index: number) => boolean,
 ): readonly string[] {
   let assembled: string[] | undefined;
   let owner = 0;
@@ -354,7 +390,7 @@ function mergeReplyFragments(
     assembled[owner] = (assembled[owner] ?? "") + (blocks[index] ?? "");
     assembled[index] = "";
   }
-  return assembled ?? blocks;
+  return preserveItemBoundaries(assembled ?? blocks, startsItem);
 }
 
 export function startsReplyItem<T>(

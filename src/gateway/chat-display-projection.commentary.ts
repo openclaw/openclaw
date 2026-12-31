@@ -69,7 +69,11 @@ export function sanitizeAssistantPhasedContentBlocks(
     const isText = entry && isAssistantTextContentType(entry.type);
     const selected =
       isText && (!hasPhasedText || assistantBlockPhase(inferFinal, entry) === "final_answer");
-    if (selected && typeof entry.text === "string") {
+    if (
+      selected &&
+      typeof entry.text === "string" &&
+      (openclawSplitAnswer === true || parseAssistantTextSignature(entry)?.id)
+    ) {
       parts.push(entry.text);
     } else if (parts.length) {
       finishGroup();

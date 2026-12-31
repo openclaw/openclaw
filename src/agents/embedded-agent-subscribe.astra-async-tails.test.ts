@@ -1864,6 +1864,12 @@ it.each<{
         recover: sameItem,
         delivered: [sameItem ? answer : json],
       },
+      {
+        text: signed(["Tool call: lookup", json]),
+        enforce: false,
+        recover: sameItem,
+        delivered: [sameItem ? answer : json],
+      },
     ];
   }),
   ...[true, false].map((recover) => ({

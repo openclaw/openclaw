@@ -651,6 +651,7 @@ describe("chat.history cursor catch-up", () => {
   test.each([
     ["~~~", "ts\nconst n = 1;\n~~~", "~~~ts\nconst n = 1;\n~~~"],
     ["~~~", "hello\n~~~", "~~~\nhello\n~~~"],
+    ["~~~", "text\nstatus=ready\n~~~", "~~~text\nstatus=ready\n~~~"],
     ["~~~", "~/bin/check\n~~~", "~~~\n~/bin/check\n~~~"],
     ["```", "`value`\n```", "```\n`value`\n```"],
     ["~~~", "bash\n~~~", "~~~\nbash\n~~~"],
@@ -658,7 +659,7 @@ describe("chat.history cursor catch-up", () => {
     ["```", "python\n>>> 2 + 2\n4\n```", "```\npython\n>>> 2 + 2\n4\n```"],
   ])(
     "preserves code in ordinary saved replies split after %s before %s",
-    async (marker, body, expected) => {
+    async (marker, body, sameItem) => {
       const { context } = await createCursorSession(
         ["unsigned", "same", "distinct"].map((identity, index) =>
           transcriptEvent(
@@ -683,8 +684,8 @@ describe("chat.history cursor catch-up", () => {
       const history = await callChat<History>(context, "chat.history");
       expect(history.ok).toBe(true);
       expect(history.payload?.messages.map((row) => extractText(row))).toEqual([
-        expected,
-        expected,
+        marker + "\n" + body,
+        sameItem,
         marker + "\n" + body,
       ]);
     },
