@@ -3,6 +3,7 @@ import { expect, it } from "vitest";
 import { readSentTo, sentSessionMessages } from "../../ui/src/lib/chat/sent-session-messages.js";
 import { resolveSessionsSendRunId } from "../agents/tools/sessions-send-run-id.js";
 import { SessionsSendOutputSchema } from "../agents/tools/sessions-send-tool.schema.js";
+import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
   appendTranscriptMessage,
   replaceSessionEntrySync,
@@ -57,6 +58,7 @@ const cases: Case[] = [
 
 it.each(cases)("settles an interrupted send only from proof: $name", async (testCase) => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    setRuntimeConfigSnapshot({});
     const scope = (sessionKey: string, sessionId: string) => {
       const target = { agentId: "main", sessionKey, env: state.env };
       replaceSessionEntrySync(target, { sessionId, updatedAt: 1 });

@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { expect, it, vi } from "vitest";
-import { unwrapToolCallForDisplay } from "../src/agents/tool-display-call.js";
 import { writeToolCall } from "../src/gateway/gateway-provider-fixture.test-support.js";
 import { createSubagentModelConfig } from "../src/gateway/server.subagent-stop-settlement.product.test-support.js";
 import { readSentTo, sentSessionMessages } from "../ui/src/lib/chat/sent-session-messages.js";
