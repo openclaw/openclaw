@@ -21,7 +21,7 @@ import { assertCurrentSessionTranscriptHeader } from "../../config/sessions/sess
 import { hasCompleteSessionTranscriptNavigation } from "../../config/sessions/session-entry-navigation.js";
 import type { SessionTranscriptContextSelection } from "../../config/sessions/session-history-read.types.js";
 import {
-  continuesSessionTranscriptContextVersion,
+  continuesSessionTranscriptSelection,
   sameSessionTranscriptContextVersion,
 } from "../../config/sessions/session-transcript-context-version.js";
 import { isOwnedTranscriptPayload } from "../../config/sessions/transcript-json.js";
@@ -478,8 +478,10 @@ export class SessionManagerCore extends SessionManagerNavigation {
 
   protected addReplacedMessages(bounded: SessionTranscriptBoundedActiveContext): void {
     if (
-      !continuesSessionTranscriptContextVersion(this.transcriptVersion, bounded.version) ||
-      bounded.activeLeafEntryId !== this.replacedMessagesOmitted?.lastEntryId
+      !continuesSessionTranscriptSelection(
+        { version: this.transcriptVersion, lastEntryId: this.replacedMessagesOmitted?.lastEntryId },
+        bounded,
+      )
     ) {
       throw new Error(
         "The saved chat was rewritten or moved to another branch. Refresh the chat and try again.",

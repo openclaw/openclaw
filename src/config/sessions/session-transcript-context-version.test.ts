@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import {
-  continuesSessionTranscriptContextVersion,
+  continuesSessionTranscriptSelection,
   isNextSessionTranscriptWatermark,
 } from "./session-transcript-context-version.js";
 
@@ -19,15 +19,27 @@ it("requires exactly one new event in the same transcript generation", () => {
   ).toBe(false);
 });
 
-it("continues a view across appends but not across a rewrite or an older read", () => {
-  const before = { generation: "first", rawSeq: 5, updatedAt: 1 };
-  expect(continuesSessionTranscriptContextVersion(before, before)).toBe(true);
-  expect(continuesSessionTranscriptContextVersion(before, { ...before, rawSeq: 9 })).toBe(true);
-  expect(continuesSessionTranscriptContextVersion(before, { ...before, rawSeq: 4 })).toBe(false);
-  expect(
-    continuesSessionTranscriptContextVersion(before, { ...before, generation: "second" }),
-  ).toBe(false);
-  expect(continuesSessionTranscriptContextVersion(undefined, before)).toBe(false);
+it("continues a view across appends but not across a rewrite, a move or an older read", () => {
+  const version = { generation: "first", rawSeq: 5, updatedAt: 1 };
+  const before = { version, lastEntryId: "last" };
+  const continues = (change: Partial<typeof version>, activeLeafEntryId: string | null = "last") =>
+    continuesSessionTranscriptSelection(before, {
+      version: { ...version, ...change },
+      activeLeafEntryId,
+    });
+  expect(continues({})).toBe(true);
+  expect(continues({ rawSeq: 9 })).toBe(true);
+  expect(continues({ rawSeq: 4 })).toBe(false);
+  expect(continues({ generation: "second" })).toBe(false);
+  expect(continues({}, "other")).toBe(false);
+  expect(continues({}, null)).toBe(false);
+  const read = { version, activeLeafEntryId: "last" };
+  expect(continuesSessionTranscriptSelection({ ...before, version: undefined }, read)).toBe(false);
   const migrated = { generation: null, rawSeq: 5, updatedAt: null };
-  expect(continuesSessionTranscriptContextVersion(migrated, migrated)).toBe(true);
+  expect(
+    continuesSessionTranscriptSelection(
+      { version: migrated, lastEntryId: null },
+      { version: migrated, activeLeafEntryId: null },
+    ),
+  ).toBe(true);
 });
