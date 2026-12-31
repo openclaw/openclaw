@@ -1,0 +1,48 @@
+import Foundation
+import OpenClawKit
+import Testing
+@testable import OpenClaw
+
+struct ControlUIAppearanceTests {
+    @Test func `decodes the theme selection and typeface preferences`() throws {
+        let theme = Data(#"{"current":{"id":"user/ocean","mode":"system","scope":"profile","overrides":{}},"theme":{"id":"user/ocean"},"definition":{"name":"Ocean"}}"#.utf8)
+        let preferences = Data(#"{"status":"ok","entries":{"ui.fontUi":"geist","ui.fontChat":"lora"}}"#.utf8)
+        let selection = try #require(ControlUIAppearanceSelection.decode(theme: theme, preferences: preferences))
+        #expect(selection.themeID == "user/ocean")
+        #expect(selection.fontUI == "geist")
+        #expect(selection.fontChat == "lora")
+        let definition = try #require(selection.definition)
+        #expect((try JSONSerialization.jsonObject(with: definition) as? [String: Any])?["name"] as? String == "Ocean")
+    }
+
+    @Test func `profile-less preferences leave typefaces to the theme`() throws {
+        let theme = Data(#"{"current":{"id":"tide"}}"#.utf8)
+        let preferences = Data(#"{"status":"no_durable_identity"}"#.utf8)
+        let selection = try #require(ControlUIAppearanceSelection.decode(theme: theme, preferences: preferences))
+        #expect(selection == ControlUIAppearanceSelection(themeID: "tide"))
+        #expect(selection.appearance.typography.uiBody == OpenClawTypeface.ibmPlexSans.face)
+    }
+
+    @Test func `rejects an unreadable theme result`() {
+        #expect(ControlUIAppearanceSelection.decode(theme: Data("{}".utf8), preferences: nil) == nil)
+    }
+
+    @Test func `the selection survives a relaunch`() throws {
+        let selection = ControlUIAppearanceSelection(themeID: "rose", definition: nil, fontUI: "system", fontChat: nil)
+        let data = try JSONEncoder().encode(selection)
+        #expect(try JSONDecoder().decode(ControlUIAppearanceSelection.self, from: data) == selection)
+    }
+
+    @Test(arguments: [
+        ("ui.theme", true),
+        ("ui.fontUi", true),
+        ("ui.fontChat", true),
+        ("ui.themeDefinition.ocean", true),
+        ("ui.accent", false),
+        ("ui.themeMode", false),
+        ("ui.background", false),
+    ])
+    func `only theme and typeface preferences refresh the appearance`(key: String, affects: Bool) {
+        #expect(ControlUIAppearanceSelection.affects(preferenceKey: key) == affects)
+    }
+}

@@ -1,7 +1,4 @@
-#if os(iOS)
-import Observation
-import Synchronization
-import UIKit
+import Foundation
 
 /// The Control UI theme the app draws with: palette and faces.
 public struct OpenClawAppearance: Equatable, Sendable {
@@ -39,6 +36,11 @@ public struct OpenClawAppearance: Equatable, Sendable {
         return OpenClawAppearance(palette: .native, typography: .resolve(defaults: nil, ui: ui, chat: chat))
     }
 }
+
+#if os(iOS)
+import Observation
+import Synchronization
+import UIKit
 
 /// Dynamic colors for the current palette; each resolves to its light or dark value from the trait collection.
 public struct OpenClawThemeUIColors: Sendable {
