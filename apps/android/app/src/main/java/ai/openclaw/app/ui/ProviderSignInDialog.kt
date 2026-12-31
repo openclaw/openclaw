@@ -131,9 +131,15 @@ private fun ProviderSignInMethodsPage(
     actions = { CatalogRefreshButton(nativeString("Refresh sign-in methods"), enabled = !state.busy, onClick = onRefresh) },
   ) {
     when {
-      rows.isNotEmpty() -> ProviderMethodsContent(rows, onOpenAccounts = {}, onSignIn = { method -> onChoose(rows.first { it.method == method }) })
-      state.busy || (state.authStatus == null && state.errorText == null) -> CatalogBlank(icon = null, title = nativeString("Loading providers"))
-      state.errorText != null ->
+      rows.isNotEmpty() -> {
+        ProviderMethodsContent(rows, onOpenAccounts = {}, onSignIn = { method -> onChoose(rows.first { it.method == method }) })
+      }
+
+      state.busy || (state.authStatus == null && state.errorText == null) -> {
+        CatalogBlank(icon = null, title = nativeString("Loading providers"))
+      }
+
+      state.errorText != null -> {
         CatalogFallback(
           ImageVector.vectorResource(R.drawable.ic_symbol_lock),
           title = nativeString("Sign-in unavailable"),
