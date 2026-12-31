@@ -12,7 +12,17 @@ import { createManagedHandoffLeaseStore } from "../../infra/update-managed-servi
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../../infra/update-npm-prefix.js";
 import { createSystemPackageOwnershipInspection } from "../../infra/update-system-package-ownership.js";
 import { defaultRuntime, ExitError } from "../../runtime.js";
+import {
+  OPENCLAW_AGENT_SCHEMA_VERSION,
+  OPENCLAW_STATE_SCHEMA_VERSION,
+} from "../../state/openclaw-schema-versions.js";
+import {
+  closeOpenClawStateDatabaseForTest,
+  openOpenClawStateDatabase,
+} from "../../state/openclaw-state-db.js";
+import { writeStateSchemaContentVersion } from "../../state/openclaw-state-schema-publication.js";
 import { markForwarding } from "../../update/attach-launcher.js";
+import { writeLauncher } from "../../update/launcher.js";
 import { resolvePrefix } from "../../update/store.js";
 import { invokeUpdateCli } from "../update-cli-invocation.test-support.js";
 import { registerUpdateCli } from "../update-cli.js";
@@ -330,8 +340,9 @@ describe("update command admission with fresh state", () => {
     expect(fs.readlinkSync(slot)).toBe(selected);
   });
 
-  it("does not borrow a leftover release or lend npm ownership to a different service", async () => {
-    const { frontend, selected } = createNpmRelease("2026.9.4");
+  function createNpmServiceWithRelease() {
+    const release = createNpmRelease("2026.9.4");
+    const { frontend } = release;
     fixture.root = frontend;
     fixture.servicePlan = {
       rootRedirect: null,
@@ -345,6 +356,68 @@ describe("update command admission with fresh state", () => {
         },
       },
     };
+    return release;
+  }
+
+  it.each([
+    "incompatible",
+    "compatible",
+    "readable floor",
+    "missing metadata",
+    "unknown launcher",
+    "git checkout",
+  ])("previews the delegated reader before a compatible package target (%s)", async (reader) => {
+    const { prefix, frontend, manifest, selected, slot } = createNpmServiceWithRelease();
+    if (reader === "git checkout") {
+      execFileSync("git", ["init", "-q", selected]);
+    }
+    if (reader !== "unknown launcher") {
+      await writeLauncher(prefix);
+    }
+    const state = OPENCLAW_STATE_SCHEMA_VERSION;
+    const agent = OPENCLAW_AGENT_SCHEMA_VERSION;
+    vi.mocked(shared.resolveTargetVersion).mockResolvedValue({ version: "2026.9.5" });
+    vi.mocked(fetchNpmPackageTargetStatus).mockResolvedValue({
+      version: "2026.9.5",
+      nodeEngine: null,
+      schemaVersions: { state, agent },
+    });
+    if (reader !== "missing metadata") {
+      writeFreshJson(manifest, {
+        name: "openclaw",
+        version: "2026.9.3",
+        openclaw: {
+          schemaVersions: { agent, state: reader === "compatible" ? state : state - 1 },
+        },
+      });
+    }
+    const { db } = openOpenClawStateDatabase({ env: process.env });
+    if (reader === "readable floor") {
+      writeStateSchemaContentVersion(db, state - 1);
+    }
+    closeOpenClawStateDatabaseForTest();
+
+    await updateCommand({ tag: "2026.9.5", dryRun: true, json: true });
+
+    expectJson({ root: frontend, currentVersion: "2026.9.4", targetVersion: "2026.9.5" });
+    const preview = expect(vi.mocked(defaultRuntime.writeJson).mock.calls[0]?.[0]);
+    if (reader === "incompatible") {
+      const message = expect.stringContaining(
+        `resident updater 2026.9.3 supports state schema ${state - 1}, but this database requires ${state}`,
+      );
+      preview.toMatchObject({
+        failures: [{ reason: "database-schema-preflight", message }],
+        notes: expect.arrayContaining([message]),
+      });
+    } else {
+      preview.not.toHaveProperty("failures");
+    }
+    expect(fs.readlinkSync(slot)).toBe(selected);
+    expect(fs.existsSync(path.join(frontend, ".openclaw-launcher"))).toBe(false);
+  });
+
+  it("does not borrow a leftover release or lend npm ownership to a different service", async () => {
+    const { frontend, selected } = createNpmServiceWithRelease();
     await updateCommand({ tag: "2026.9.2", dryRun: true, json: true });
     expectJson({ root: frontend, currentVersion: "2026.9.4", targetVersion: "2026.9.2" });
 

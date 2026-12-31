@@ -34,14 +34,24 @@ import { prepareGitCandidateNodeRuntime } from "../../infra/update-runner-git-no
 import { defaultRuntime } from "../../runtime.js";
 import type { UpdateRecoveryStep } from "../../shared/update-outcome.js";
 import { UPDATE_GLOBAL_PERMISSION_REASON } from "../../shared/update-outcome.js";
-import type { OpenClawDatabaseSchemaPreflight } from "../../state/openclaw-database-preflight.js";
 import {
+  preflightOpenClawDatabaseSchemas,
+  type OpenClawDatabaseSchemaPreflight,
+} from "../../state/openclaw-database-preflight.js";
+import { dropReadableDatabases } from "../../state/openclaw-database-preflight.messages.js";
+import {
+  parseOpenClawSchemaVersions,
   parsePackageOpenClawSchemaVersions,
   type OpenClawSchemaVersions,
 } from "../../state/openclaw-schema-versions.js";
 import { isArtifactPreservingStateRead } from "../../state/openclaw-state-db-readonly.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
-import { gitPinDowngradeRisk, readGitPinInstallation } from "../../update/installation-identity.js";
+import {
+  gitPinDowngradeRisk,
+  readGitPinInstallation,
+  resolveInstalledPackageFrontend,
+} from "../../update/installation-identity.js";
+import { isManagedReleaseLauncher } from "../../update/launcher.js";
 import { checkGatewayReleasePin } from "../../update/preflight.js";
 import { assertNoLiveSlotSibling } from "../../update/serving-release.js";
 import { hasReleaseUpdateOwner, resolvePrefix } from "../../update/store.js";
@@ -93,12 +103,52 @@ function previewPackageRestart(service?: PreManagedServiceStop): string {
   return "Run Doctor checks; restart the local Gateway only if this installation can manage it";
 }
 
+async function previewDelegatedReader(root: string, env: NodeJS.ProcessEnv) {
+  const launcher = path.join(resolvePrefix(), "openclaw-launcher.mjs");
+  if (!(await isManagedReleaseLauncher(launcher, env))) {
+    return undefined;
+  }
+  const frontend = await resolveInstalledPackageFrontend(root);
+  if (!frontend) {
+    return undefined;
+  }
+  const manifest = await tryReadJson<{
+    name?: unknown;
+    version?: unknown;
+    openclaw?: { schemaVersions?: unknown };
+  }>(path.join(frontend.active.releaseRoot, "package.json"), { maxBytes: 1024 * 1024 });
+  const supportedVersions = parseOpenClawSchemaVersions(manifest?.openclaw?.schemaVersions);
+  if (
+    manifest?.name !== DEFAULT_PACKAGE_NAME ||
+    manifest.version !== frontend.selectedVersion ||
+    !supportedVersions
+  ) {
+    return undefined;
+  }
+  const schemas = await preflightOpenClawDatabaseSchemas({
+    env,
+    scope: "state",
+    preserveSourceArtifacts: true,
+    supportedVersions,
+  });
+  dropReadableDatabases(schemas);
+  const mismatch = schemas.incompatible[0];
+  if (!mismatch) {
+    return undefined;
+  }
+  return {
+    reason: "database-schema-preflight",
+    message: `The resident updater ${frontend.selectedVersion} supports state schema ${mismatch.supportedVersion}, but this database requires ${mismatch.readerFloor ?? mismatch.foundVersion}. The launcher runs this updater before the requested target can start.`,
+  };
+}
+
 export async function previewUpdateCommand(params: {
   target: NonNullable<Awaited<ReturnType<typeof resolveUpdateCommandTarget>>>;
   prepared: Pick<
     Awaited<ReturnType<typeof prepareUpdateCommand>>,
     | "shouldRestart"
     | "installKind"
+    | "discoveredRoot"
     | "requestedChannel"
     | "controlPlaneUpdateSentinelMeta"
     | "packageActivationNotes"
@@ -180,6 +230,17 @@ export async function previewUpdateCommand(params: {
           reportRefusal({ reason, message, failureFacts });
         },
       );
+    }
+    if (
+      owned &&
+      prepared.preparesRelease &&
+      prepared.installKind === "package" &&
+      target.updateInstallKind === "package"
+    ) {
+      const refusal = await previewDelegatedReader(prepared.discoveredRoot, env);
+      if (refusal) {
+        reportRefusal(refusal);
+      }
     }
     const mode = target.mode;
 
