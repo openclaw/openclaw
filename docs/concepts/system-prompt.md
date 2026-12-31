@@ -156,8 +156,8 @@ The same fallback applies to an unsandboxed agent with `tools.fs.workspaceOnly: 
 and no `exec`: when the local docs sit outside its effective read root (the session or
 participation root when bound, otherwise the working directory) or are not installed, the
 prompt gives the public URL instead of a path `read` would refuse. If the agent has no web
-tool, the prompt names `openclaw-docs://index`. Filesystem access is not widened for
-documentation.
+tool but can call OpenClaw's `read`, directly or inside `exec` in Code Mode, the prompt names
+`openclaw-docs://index`. Filesystem access is not widened for documentation.
 
 ## Related
 
