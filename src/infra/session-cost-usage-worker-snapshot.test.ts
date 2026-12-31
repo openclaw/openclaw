@@ -99,7 +99,7 @@ function cacheDatabase() {
   ensureSessionUsageTables(db);
   return db;
 }
-function reportFile(filePath: string, inode: number): UsageCostTranscriptFile {
+function reportFile(filePath: string, inode: number): UsageCostTranscriptFile & { kind: "jsonl" } {
   return {
     filePath,
     sourcePath: filePath,
@@ -110,7 +110,10 @@ function reportFile(filePath: string, inode: number): UsageCostTranscriptFile {
     inode,
   };
 }
-function reportEntry(file: UsageCostTranscriptFile, tokens: number): UsageCostRollupEntry {
+function reportEntry(
+  file: UsageCostTranscriptFile & { size: number },
+  tokens: number,
+): UsageCostRollupEntry {
   const rollup = createSessionUsageRollupData();
   appendSessionUsageRollupContribution(rollup, {
     timestamp,
@@ -501,8 +504,8 @@ it("reads the report snapshot after discovery and keeps it closed across awaits"
 it("refreshes a usage.cost cache written before a shorter SQLite transcript rewrite", async () => {
   const db = cacheDatabase();
   const filePath = "sqlite:main:usage-rewritten:/synthetic/openclaw-agent.sqlite";
-  const file: UsageCostTranscriptFile = {
-    kind: "sqlite",
+  const file = {
+    kind: "sqlite" as const,
     filePath,
     sourcePath: filePath,
     sessionId: "usage-rewritten",

@@ -1,4 +1,5 @@
 import { ChildProcess } from "node:child_process";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { setTimeout as realDelay } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
@@ -84,6 +85,35 @@ describeSpawnTransports("POSIX child lifecycle", (transport) => {
       });
       expect(await run.wait()).toMatchObject({ reason: "manual-cancel" });
       expect(onInputSubmitted).toHaveBeenCalledTimes(refused ? 0 : 1);
+    },
+  );
+
+  it.runIf(transport === "native" && !process.versions.bun).for([false, true])(
+    "stops a command whose input is never ready (relay=%s)",
+    async (relay, { onTestFinished }) => {
+      if (relay) {
+        process.env.OPENCLAW_SERVICE_MARKER = "openclaw";
+      }
+      const supervisor = createProcessSupervisor();
+      onTestFinished(() => supervisor.shutdown());
+      const marker = path.join(tempDirs.make("openclaw-input-never-ready-"), "started");
+      const requested = Promise.withResolvers<void>();
+      const starting = supervisor.spawn({
+        mode: "child",
+        runId: "input-never-ready",
+        argv: ["/bin/sh", "-c", 'read -r line; : > "$0"', marker],
+        exactEnv: true,
+        input: () => {
+          requested.resolve();
+          return new Promise<string>(() => {});
+        },
+      });
+      await requested.promise;
+      supervisor.cancel("input-never-ready", "manual-cancel");
+      const run = await starting;
+      expect(await run.wait()).toMatchObject({ reason: "manual-cancel" });
+      await expect(run.waitForExtinction?.()).resolves.toBeUndefined();
+      expect(existsSync(marker)).toBe(false);
     },
   );
 
