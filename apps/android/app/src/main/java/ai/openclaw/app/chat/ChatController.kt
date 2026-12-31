@@ -4227,7 +4227,10 @@ class ChatController internal constructor(
 
   private fun ChatOutboxItem.needsReceipt(): Boolean = status == ChatOutboxStatus.Accepted || awaitingReceipt()
 
-  private fun outboxRowUnresolved(row: ChatOutboxItem): Boolean = row.awaitingReceipt() || (row.status.isPending && (row.status != ChatOutboxStatus.Accepted || !locallyOwnedOutboxRow(row.id)))
+  private fun outboxRowUnresolved(row: ChatOutboxItem): Boolean {
+    if (row.status == ChatOutboxStatus.Accepted) return supportsInputCustody() || !locallyOwnedOutboxRow(row.id)
+    return row.status.isPending || row.awaitingReceipt()
+  }
 
   // A row is live-owned when either its idempotency key or the run id the gateway
   // acknowledged it under still has local pending/unknown/unresolved state.
@@ -6626,7 +6629,7 @@ class ChatController internal constructor(
       val branchReady =
         row.outboxScope()?.let { isOutboxBranchReconciled(gatewayScope, it) } == true
       if (row.status == ChatOutboxStatus.Queued && session !in blockedSessions && branchReady) return row
-      if (outboxRowUnresolved(row) || (row.status == ChatOutboxStatus.Accepted && supportsInputCustody())) blockedSessions.add(session)
+      if (outboxRowUnresolved(row)) blockedSessions.add(session)
     }
     return null
   }
@@ -6682,7 +6685,7 @@ class ChatController internal constructor(
             val history = parseHistory(historyJson, sessionKey = sessionKey, previousMessages = emptyList())
             if (mutationReconciliationState == null) {
               savedState = reconcileOutboxHistory(flushScope.gatewayId, branchScope, savedState, history) ?: continue
-              val confirmed = history.persistedOutboxAttempts(scopedRows.filter { it.status == ChatOutboxStatus.Failed })
+              val confirmed = history.persistedOutboxAttempts(scopedRows)
               if (confirmed.isNotEmpty()) confirmDeliveredOutboxAttempts(confirmed)
             }
             history.messages.mapNotNullTo(mutableSetOf()) { it.entryId }
@@ -6813,7 +6816,7 @@ class ChatController internal constructor(
     }
     for (row in sessionRows) {
       if (row.id in confirmed || row.status == ChatOutboxStatus.Stopped) continue
-      if (row.id in history.stoppedInputIds) {
+      if (row.id in history.stoppedInputIds || acknowledgedRunIdByRowId[row.id] in history.stoppedInputIds) {
         if ((updateOutboxStatusOrNull(row, ChatOutboxStatus.Stopped, null) ?: 0) > 0) {
           unconfirmedSightings.remove(row.id)
           acknowledgedRunIdByRowId.remove(row.id)
@@ -8956,6 +8959,10 @@ class ChatController internal constructor(
       pendingInputItems.mapNotNullTo(mutableSetOf()) { item ->
         if (item["state"].asJsonStringOrNull() == "queued") item["runId"].asJsonStringOrNull() else null
       }
+    val stoppedInputIds =
+      pendingInputItems.mapNotNullTo(mutableSetOf()) { item ->
+        if (item["state"].asJsonStringOrNull() == "cancelled" && item["endCause"].asJsonStringOrNull() == "user-stop") item["runId"].asJsonStringOrNull() else null
+      }
     val pendingReceiptIds = mutableSetOf<String>()
     val consumedInputEntries = mutableMapOf<String, String>()
     for (element in root["inputReceipts"].asArrayOrNull().orEmpty()) {
@@ -8963,7 +8970,10 @@ class ChatController internal constructor(
       val runId = receipt["runId"].asJsonStringOrNull() ?: continue
       when (receipt["state"].asJsonStringOrNull()) {
         "pending" -> {
-          if (receipt["cancelled"] == JsonPrimitive(true)) continue
+          if (receipt["cancelled"] == JsonPrimitive(true)) {
+            stoppedInputIds.add(runId)
+            continue
+          }
           pendingReceiptIds.add(runId)
           if (receipt["queued"] == JsonPrimitive(true)) queuedInputIds.add(runId)
         }
@@ -8980,10 +8990,7 @@ class ChatController internal constructor(
       thinkingLevel = root["thinkingLevel"].asStringOrNull() ?: sessionInfo?.thinkingLevel,
       messages = reconcileMessageIds(previousMessages, messages).distinctBy { it.id },
       sessionInfo = sessionInfo,
-      stoppedInputIds =
-        pendingInputItems.mapNotNullTo(mutableSetOf()) { item ->
-          if (item["state"].asJsonStringOrNull() == "cancelled" && item["endCause"].asJsonStringOrNull() == "user-stop") item["runId"].asJsonStringOrNull() else null
-        },
+      stoppedInputIds = stoppedInputIds,
       inFlightRun = parseInFlightRun(root),
       defaultModelRef = if (delta) previousHistory?.defaultModelRef else providerQualifiedModelRef(defaults?.get("model").asStringOrNull(), defaults?.get("modelProvider").asStringOrNull()),
       deltaCursor = root.nonBlankString("deltaCursor"),

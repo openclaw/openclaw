@@ -253,6 +253,7 @@ class ChatControllerOutboxTest {
     var offPageRunId: String? = null
     var offPageQueued = true
     var consumedRunId: String? = null
+    var cancelledRunId: String? = null
     var rejectReceiptQuery = false
     val receiptQueries = mutableListOf<JsonObject>()
     var inFlightRunId: String? = null
@@ -353,6 +354,8 @@ class ChatControllerOutboxTest {
           val receipts =
             if (consumedRunId != null && runIds?.contains(JsonPrimitive(consumedRunId)) == true) {
               """[{"runId":"$consumedRunId","state":"consumed","consumedByEventId":"earlier-event"}]"""
+            } else if (cancelledRunId != null && runIds?.contains(JsonPrimitive(cancelledRunId)) == true) {
+              """[{"runId":"$cancelledRunId","state":"pending","cancelled":true}]"""
             } else if (queuedId != null && runIds?.contains(JsonPrimitive(queuedId)) == true) {
               val queued = if (offPageQueued) ""","queued":true""" else ""
               """[{"runId":"$queuedId","state":"pending"$queued}]"""
@@ -1139,6 +1142,17 @@ class ChatControllerOutboxTest {
       chat.outboxItems.value.forEach { chat.retryOutboxCommand(it.id) }
       advanceUntilIdle()
       assertEquals(listOf("not-in-history"), gateway.sentIdempotencyKeys)
+
+      gateway.sendFailureAfterDispatch = null
+      gateway.inputCustody = true
+      gateway.cancelledRunId = "off-page"
+      val now = System.currentTimeMillis()
+      seed("off-page", "cancelled", now, status = ChatOutboxStatus.Failed, lastError = OUTBOX_DELIVERY_UNCONFIRMED_ERROR)
+      seed("next", "next", now + 1)
+      chat.handleGatewayEvent("health", null)
+      advanceUntilIdle()
+      assertEquals(ChatOutboxStatus.Stopped, outbox.statusFor("cancelled"))
+      assertEquals(listOf("not-in-history", "next"), gateway.sentIdempotencyKeys)
     }
 
   @Test
