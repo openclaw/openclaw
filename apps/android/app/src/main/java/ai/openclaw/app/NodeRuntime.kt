@@ -219,6 +219,8 @@ private const val CRON_JOBS_MAX_PAGES = 100
 private const val CRON_JOBS_MAX_COUNT = CRON_JOBS_PAGE_SIZE * CRON_JOBS_MAX_PAGES
 private const val USAGE_INCOMPLETE_RETRY_DELAY_MS = 5_000L
 private const val USAGE_INCOMPLETE_RETRY_LIMIT = 3
+private const val SKILL_READBACK_DELAY_MS = 400L
+private const val SKILL_READBACK_LIMIT = 6
 private const val OperatorAdminScope = "operator.admin"
 private const val OperatorPairingScope = "operator.pairing"
 private const val OperatorReadScope = "operator.read"
@@ -8150,7 +8152,12 @@ class NodeRuntime internal constructor(
     }
     try {
       requestGatewayData(gatewayScope, "skills.update", skillEnabledParams(skillKey, enabled))
-      refreshSkillsFromGateway()
+      // The Gateway confirms the change before it reloads its settings, so the first list can still be the old one.
+      repeat(SKILL_READBACK_LIMIT) { attempt ->
+        if (attempt > 0) delay(SKILL_READBACK_DELAY_MS)
+        val skill = refreshSkillsFromGateway()?.firstOrNull { it.skillKey == skillKey }
+        if (skill == null || skill.disabled != enabled) return
+      }
     } catch (err: CancellationException) {
       throw err
     } catch (_: Throwable) {
