@@ -237,10 +237,12 @@ private fun themeSyncStatus(
   sync: AppearanceSyncState,
 ): String {
   val gatewayName = settingsGatewayName(viewModel)
+  val localTitles = themeChoiceTitles.filterKeys { it in sync.localOnly }.values
+  val localChoices = localTitles.map { it.resolveNativeTextResource() }.joinToString()
   return when {
     sync.pending -> nativeString("Saved on this phone · Sync pending")
     sync.localOnly.size == themeChoiceTitles.size -> nativeString("Saved on this phone")
-    sync.localOnly.isNotEmpty() -> nativeString("Only on this phone: \$choices", themeChoiceTitles.filterKeys { it in sync.localOnly }.values.map { it.resolveNativeTextResource() }.joinToString())
+    sync.localOnly.isNotEmpty() -> nativeString("Only on this phone: \$choices", localChoices)
     !sync.connected -> nativeString("\$gatewayName is offline", gatewayName)
     sync.fromGateway -> nativeString("Theme and accent from \$gatewayName", gatewayName)
     else -> nativeString("Synced across devices")
