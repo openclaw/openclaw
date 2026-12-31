@@ -279,6 +279,7 @@ export function createMattermostInteractionHandler<TAdmitted = undefined>(params
     originalMessage: string;
     context: Record<string, unknown>;
     post: MattermostPost;
+    admitted?: TAdmitted;
   }) => Promise<MattermostInteractionResponse | null>;
   authorizeButtonClick?: (opts: {
     payload: MattermostInteractionPayload;
@@ -478,6 +479,7 @@ export function createMattermostInteractionHandler<TAdmitted = undefined>(params
           originalMessage,
           context: contextWithoutToken,
           post: originalPost,
+          ...(admitted !== undefined ? { admitted } : {}),
         });
         if (response !== null) {
           sendInteractionResponse(res, 200, response);

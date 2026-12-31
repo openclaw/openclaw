@@ -6,7 +6,11 @@ import {
   normalizeTrimmedStringList,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { getMattermostRuntime } from "../runtime.js";
-import { createMattermostAccountClient, resolveMattermostAccount } from "./accounts.js";
+import {
+  bindMattermostClientConfig,
+  createMattermostAccountClient,
+  resolveMattermostAccount,
+} from "./accounts.js";
 import { fetchMattermostMe, type MattermostUser } from "./client.js";
 import { createMattermostGroupHistory } from "./group-history.js";
 import {
@@ -15,6 +19,7 @@ import {
   setInteractionCallbackUrl,
   setInteractionSecret,
 } from "./interactions.js";
+import { createMattermostRoutingConfigReader } from "./monitor-event-plan.js";
 import { normalizeMention } from "./monitor-helpers.js";
 import {
   createMattermostIngressMonitor,
@@ -87,6 +92,10 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
     accountId: account.accountId,
   });
   const { client, baseUrl, botToken } = createMattermostAccountClient(account, { ...opts, cfg });
+  const readRoutingConfig = createMattermostRoutingConfigReader(
+    bindMattermostClientConfig(cfg, account, { baseUrl, token: botToken }),
+    readConfig,
+  );
 
   let botUser!: MattermostUser;
   await runWithReconnect(
@@ -175,6 +184,7 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
     core,
     runtime,
     cfg,
+    readConfig: readRoutingConfig,
     account,
     client,
     pairing,
@@ -197,6 +207,7 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
     await registerMattermostMonitorSlashCommands({
       client,
       cfg,
+      readConfig: readRoutingConfig,
       runtime,
       account,
       baseUrl,

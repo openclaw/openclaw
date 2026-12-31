@@ -27,7 +27,10 @@ import {
   MATTERMOST_PAIRING_QUEUE_FULL_TEXT,
   normalizeMattermostAllowList,
 } from "./monitor-auth.js";
-import { planMattermostEventRoute } from "./monitor-event-plan.js";
+import {
+  createMattermostRoutingConfigReader,
+  planMattermostEventRoute,
+} from "./monitor-event-plan.js";
 import { deliverMattermostReplyPayload } from "./reply-delivery.js";
 import {
   buildPreparedModelsProviderData,
@@ -54,6 +57,7 @@ import {
 type SlashHttpHandlerParams = {
   account: ResolvedMattermostAccount;
   cfg: OpenClawConfig;
+  readConfig?: () => OpenClawConfig;
   runtime: RuntimeEnv;
   registeredCommands: readonly MattermostRegisteredCommand[];
   triggerMap?: ReadonlyMap<string, string>;
@@ -276,7 +280,8 @@ async function fetchCurrentMattermostCommandUncached(params: {
 }
 
 export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
-  const { account, cfg, runtime, registeredCommands, triggerMap, log } = params;
+  const { account, runtime, registeredCommands, triggerMap, log } = params;
+  const readConfig = params.readConfig ?? createMattermostRoutingConfigReader(params.cfg);
 
   return async (
     req: IncomingMessage,
@@ -311,12 +316,13 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
     }
 
     const client = createMattermostClient({
-      cfg,
+      cfg: params.cfg,
       baseUrl: account.baseUrl ?? "",
       botToken: account.botToken ?? "",
       allowPrivateNetwork: account.config.network?.dangerouslyAllowPrivateNetwork === true,
     });
 
+    const cfg = readConfig();
     const validationAccountId = account.accountId;
     const admittedCommand = registeredCommand;
     const token = payload.token;
@@ -410,10 +416,10 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
       }
 
       const allowTextCommands = core.channel.commands.shouldHandleTextCommands({
-        cfg,
+        cfg: params.cfg,
         surface: "mattermost",
       });
-      const hasControlCommand = core.channel.text.hasControlCommand(commandText, cfg);
+      const hasControlCommand = core.channel.text.hasControlCommand(commandText, params.cfg);
       const storeAllowFrom = normalizeMattermostAllowList(
         await core.channel.pairing
           .readAllowFromStore({
@@ -434,7 +440,7 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
       );
       const decision = await authorizeMattermostCommandInvocation({
         account,
-        cfg,
+        cfg: params.cfg,
         senderId,
         senderName,
         channelId,

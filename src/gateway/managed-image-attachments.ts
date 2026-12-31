@@ -1574,9 +1574,13 @@ export async function handleManagedOutgoingMediaHttpRequest(
               respondNotFound();
               return true;
             }
+            const sourceName = path.parse(responseFilename ?? "generated-image").name;
             return handleManagedImageThumbnailResponse(req, res, {
               thumbnail,
-              filename: responseFilename,
+              contentDisposition: buildManagedMediaContentDisposition(
+                `${sourceName}-thumbnail${thumbnail.extension}`,
+                thumbnail.mimeType,
+              ),
               cacheControl: immutableCacheControl,
             });
           }
