@@ -295,6 +295,8 @@ function ViewportContent(props: ControllerProps & BrowserEmptyProps & { emptyErr
               onContextMenu={(event) => remoteInput()?.handleStageClick(event)}
               onBeforeInput={(event) => props.controller.input.handleTextInput(event)}
               onInput={(event) => props.controller.input.handleTextInput(event)}
+              onCopy={(event) => event.preventDefault()}
+              onCut={(event) => event.preventDefault()}
               onCompositionStart={() => props.controller.input.handleCompositionStart()}
               onCompositionEnd={(event) => props.controller.input.handleCompositionEnd(event)}
               onPointerDown={(event) => props.controller.input.handleTouchPointerDown(event)}

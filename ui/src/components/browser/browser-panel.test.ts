@@ -621,7 +621,7 @@ describe("Browser panel", () => {
       data: string | null = null,
       options: InputEventInit = {},
     ) {
-      input.dispatchEvent(
+      return input.dispatchEvent(
         new InputEvent(type, {
           inputType,
           data,
@@ -869,12 +869,12 @@ describe("Browser panel", () => {
       const pressDelete = async (characters = 1) => {
         const caret = input.selectionStart;
         for (let left = Math.min(characters, caret); left > 0; left -= 1) {
-          sendInput(input, "beforeinput", "deleteContentBackward");
-          input.setRangeText("", input.selectionStart - 1, input.selectionStart, "end");
-          sendInput(input, "input", "deleteContentBackward");
+          if (sendInput(input, "beforeinput", "deleteContentBackward")) {
+            input.setRangeText("", input.selectionStart - 1, input.selectionStart, "end");
+            sendInput(input, "input", "deleteContentBackward");
+          }
           await flush();
         }
-        // Keyboards only hear about a caret that moved, and split the next word if theirs is off.
         expect(input.selectionStart).not.toBe(caret);
       };
       await pressDelete();
@@ -883,7 +883,6 @@ describe("Browser panel", () => {
       sendInput(input, "input", "insertText");
       await flush();
       await pressDelete();
-      // Held down, some keyboards delete two characters at a time.
       await pressDelete(2);
       await pressDelete(2);
       expect(actions()).toMatchObject([
@@ -891,6 +890,36 @@ describe("Browser panel", () => {
         { kind: "insertText", text: "hi" },
         ...Array.from({ length: 5 }, () => ({ kind: "press", key: "Backspace" })),
       ]);
+    });
+
+    it.each(["Android", "X11; Linux x86_64"])(
+      "keeps zero-width spaces that belong to inserted text on %s",
+      async (userAgent) => {
+        vi.spyOn(navigator, "userAgent", "get").mockReturnValue(userAgent);
+        const { input, actions } = await mountForm();
+        const insertAt = async (start: number, end: number) => {
+          input.setSelectionRange(start, end);
+          sendInput(input, "beforeinput", "insertFromPaste", null, { cancelable: false });
+          input.setRangeText("a\u200bb", start, end, "end");
+          sendInput(input, "input", "insertFromPaste");
+          await flush();
+        };
+        const { length } = input.value;
+        await insertAt(length, length);
+        await insertAt(Math.floor(length / 2), Math.floor(length / 2));
+        await insertAt(0, length);
+        const inserted = { kind: "insertText", text: "a\u200bb" };
+        expect(actions()).toMatchObject([inserted, inserted, inserted]);
+      },
+    );
+
+    it.each(["copy", "cut"])("leaves the clipboard alone on %s", async (type) => {
+      vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Android");
+      const { input } = await mountForm();
+      input.select();
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      input.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
     });
 
     it("keeps the word an Android keyboard is composing when the panel updates", async () => {
