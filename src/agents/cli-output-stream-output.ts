@@ -46,32 +46,6 @@ function interruptedProtocolStart(text: string): number | undefined {
 
 type ObservedRange = CliReplyRange & { detached?: true; noteMessageId?: string };
 
-function acceptedRanges(text: string, ranges: ObservedRange[]): ObservedRange[] {
-  const cut = interruptedProtocolStart(text);
-  if (cut === undefined) {
-    return ranges;
-  }
-  const accepted: ObservedRange[] = [];
-  for (const range of ranges) {
-    if (range.detached || range.end <= cut) {
-      accepted.push(range);
-      continue;
-    }
-    const prefix = text.slice(range.start, cut).trimEnd();
-    if (prefix) {
-      accepted.push({
-        ...range,
-        kind: "pending",
-        externalId: undefined,
-        text: prefix,
-        end: range.start + prefix.length,
-      });
-    }
-    break;
-  }
-  return accepted;
-}
-
 function heldSegments(
   ranges: ObservedRange[],
   result: string,
@@ -187,6 +161,35 @@ export function createClaudeReplyRanges() {
   let origin = 0;
   let cursor = 0;
   let rejectedSuffix = false;
+  let messageStart = 0;
+  let firstRange = 0;
+  function acceptedRanges(stream: string, current: ObservedRange[]): ObservedRange[] {
+    const match = interruptedProtocolStart(stream.slice(messageStart));
+    if (match === undefined) {
+      return current;
+    }
+    const cut = messageStart + match - origin;
+    const accepted = current.slice(0, firstRange);
+    for (const range of current.slice(firstRange)) {
+      if (range.detached || range.end <= cut) {
+        accepted.push(range);
+        continue;
+      }
+      const prefix = range.text.slice(0, Math.max(0, cut - range.start)).trimEnd();
+      if (prefix) {
+        accepted.push({
+          ...range,
+          kind: "pending",
+          externalId: undefined,
+          text: prefix,
+          end: range.start + prefix.length,
+        });
+      }
+      break;
+    }
+    return accepted;
+  }
+
   const pending = (stream: string, kind: "commentary" | "pending", tainted?: boolean) => {
     if (rejectedSuffix) {
       return undefined;
@@ -206,27 +209,39 @@ export function createClaudeReplyRanges() {
     }
     cursor = stream.length;
   };
-  return {
-    commentary(stream: string, buffer: string, messageId?: string, tainted?: boolean) {
-      flush(stream + buffer, "commentary", tainted);
-      ranges = acceptedRanges(stream.slice(origin) + buffer, ranges);
-      for (let i = ranges.length - 1; i >= 0; i--) {
-        const range = ranges[i]!;
-        if (range.detached || range.end <= stream.length - origin) {
-          break;
+  const advance = (end: number) => {
+    messageStart = cursor = end;
+    firstRange = ranges.length;
+    rejectedSuffix = false;
+  };
+  const boundary = (
+    stream: string,
+    kind: "commentary" | "pending",
+    tainted?: boolean,
+    buffer = "",
+    messageId?: string,
+  ) => {
+    const full = stream + buffer;
+    flush(full, kind, tainted);
+    ranges = acceptedRanges(full, ranges);
+    if (kind === "commentary") {
+      for (const range of ranges.slice(firstRange)) {
+        if (range.kind === "pending") {
+          range.externalId = undefined;
         }
-        range.detached = true;
         range.kind = "commentary";
-        range.noteMessageId = messageId;
-        range.start = 0;
-        range.end = range.text.length;
+        if (buffer) {
+          range.detached = true;
+          range.noteMessageId = messageId;
+          range.start = 0;
+          range.end = range.text.length;
+        }
       }
-      cursor = stream.length;
-    },
-    boundary(stream: string, kind: "commentary" | "pending", tainted?: boolean) {
-      flush(stream, kind, tainted);
-      rejectedSuffix = false;
-    },
+    }
+    advance(stream.length);
+  };
+  return {
+    boundary,
     record(
       stream: string,
       text: string,
@@ -242,21 +257,23 @@ export function createClaudeReplyRanges() {
       if (rejectedSuffix) {
         return;
       }
+      const cut = covered ? undefined : interruptedProtocolStart(text);
+      rejectedSuffix = cut !== undefined;
+      const valid = text.slice(0, cut).trimEnd();
+      if (!valid.trim()) {
+        return;
+      }
       const previous = ranges.at(-1);
       if (
         !covered &&
         messageId &&
         previous?.noteMessageId === messageId &&
         !previous.externalId &&
-        previous.text === text
+        previous.text === valid
       ) {
-        previous.externalId = externalId;
-        return;
-      }
-      const cut = covered ? undefined : interruptedProtocolStart(text);
-      rejectedSuffix = cut !== undefined;
-      const valid = text.slice(0, cut).trimEnd();
-      if (!valid.trim()) {
+        if (cut === undefined) {
+          previous.externalId = externalId;
+        }
         return;
       }
       const offset = covered ? start - origin : 0;
@@ -276,18 +293,18 @@ export function createClaudeReplyRanges() {
     },
     reject(end: number) {
       ranges = ranges.filter((range) => range.detached || range.end <= end - origin);
-      cursor = Math.min(cursor, end);
+      advance(end);
     },
     hold(stream: string, result: string, tainted?: boolean) {
       flush(stream, "pending", tainted);
-      settled.push(...heldSegments(acceptedRanges(stream.slice(origin), ranges), result, tainted));
+      settled.push(...heldSegments(acceptedRanges(stream, ranges), result, tainted));
       ranges = [];
       origin = stream.length;
-      rejectedSuffix = false;
+      advance(origin);
     },
     snapshot(stream: string, tainted?: boolean): CliReplySegment[] {
       const tail = pending(stream, "pending", tainted);
-      const current = acceptedRanges(stream.slice(origin), tail ? [...ranges, tail] : ranges);
+      const current = acceptedRanges(stream, tail ? [...ranges, tail] : ranges);
       const segments = [...settled];
       let group: CliReplyRange[] = [];
       const emit = () => {

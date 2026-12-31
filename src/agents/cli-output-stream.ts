@@ -140,11 +140,12 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     }
     const text = kind === "commentary" ? pendingClaudeText.trim() : pendingClaudeText;
     if (kind === "commentary") {
-      restart?.commentary(
+      restart?.boundary(
         assistantText,
+        "commentary",
+        params.turnTaint?.observed,
         pendingClaudeText,
         currentClaudeMessageId,
-        params.turnTaint?.observed,
       );
     }
     pendingClaudeText = "";

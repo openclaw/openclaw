@@ -88,16 +88,16 @@ describe("runPreparedCliAgent interrupted partial output", () => {
     claudeTextDelta("Second."),
     record("Second.", "second"),
   ];
-  const nativeNote = {
-    ...record(note, "note"),
+  const nativeNote = (text: string) => ({
+    ...record(text, "note"),
     message: {
       id: "note",
       content: [
-        { type: "text", text: note },
+        { type: "text", text },
         { type: "tool_use", id: "read", name: "Read", input: {} },
       ],
     },
-  };
+  });
   const link = [claudeMessageStart("link"), claudeTextDelta("Details"), record("Details", "link")];
   const formatted = "Opening.\n\n[Details](https://example.test)";
   const inline = "Opening. [Details](https://example.test)";
@@ -111,8 +111,43 @@ describe("runPreparedCliAgent interrupted partial output", () => {
   ];
   it.each([
     {
+      name: "a later answer after a rejected tool suffix",
+      frames: [
+        claudeMessageStart("bad"),
+        claudeTextDelta(protocol),
+        record(protocol, "bad"),
+        ...tool,
+        ...done,
+        record("Done.", "done"),
+      ],
+      expected: ["Safe.", "Done."],
+    },
+    {
+      name: "a clipped note followed by its late native record",
+      frames: [
+        claudeMessageStart("note"),
+        claudeTextDelta(protocol),
+        ...tool,
+        nativeNote(protocol),
+        ...done,
+      ],
+      live: protocol,
+      expected: ["Safe.", "Done."],
+    },
+    {
+      name: "a working note reused as a link label",
+      frames: [
+        claudeMessageStart("note"),
+        claudeTextDelta("Details"),
+        nativeNote("Details"),
+        held(inline),
+      ],
+      commentary: true,
+      expected: ["Details", inline],
+    },
+    {
       name: "a late native record for the same live note",
-      frames: [...narration, nativeNote, ...done],
+      frames: [...narration, nativeNote(note), ...done],
       live: note,
       commentary: true,
       expected: [note, "Done."],
@@ -393,7 +428,7 @@ describe("runPreparedCliAgent interrupted partial output", () => {
     },
     {
       name: "native commentary remains commentary",
-      frames: [claudeMessageStart("note"), claudeTextDelta(note), nativeNote, ...done],
+      frames: [claudeMessageStart("note"), claudeTextDelta(note), nativeNote(note), ...done],
       expected: [note, "Done."],
       commentary: true,
     },
@@ -466,7 +501,7 @@ describe("runPreparedCliAgent interrupted partial output", () => {
     );
     expect(new Set(calls.map((row) => row.idempotencyKey)).size).toBe(expected.length);
     for (const [i, text] of expected.entries()) {
-      if (text === note) {
+      if (text === note || (i === 0 && (commentary || live))) {
         expect(calls[i]?.message.content).toMatchObject([
           { textSignature: expect.stringContaining('"phase":"commentary"') },
         ]);
