@@ -167,7 +167,12 @@ describe("openrouter provider hooks", () => {
     expect(imageGenerationProviders).toMatchObject([
       {
         defaultModel: flash,
-        models: [flash, `google/gemini-3-pro-image${suffix}`, "openai/gpt-5.4-image-2"],
+        models: [
+          ...(suffix ? [] : ["google/gemini-3.1-flash-image", "google/gemini-3-pro-image"]),
+          "google/gemini-3.1-flash-image-preview",
+          "google/gemini-3-pro-image-preview",
+          "openai/gpt-5.4-image-2",
+        ],
       },
     ]);
   });

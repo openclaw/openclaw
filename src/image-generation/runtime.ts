@@ -52,7 +52,12 @@ export function listRuntimeImageGenerationProviders(
   params?: { config?: OpenClawConfig },
   deps: ImageGenerationRuntimeDeps = {},
 ) {
-  return (deps.listProviders ?? listImageGenerationProviders)(params?.config);
+  const cfg = params?.config;
+  return (deps.listProviders ?? listImageGenerationProviders)(cfg).map((provider) =>
+    cfg && provider.resolveModelCatalog
+      ? Object.assign({}, provider, provider.resolveModelCatalog(cfg))
+      : provider,
+  );
 }
 
 export async function generateImage(
@@ -77,7 +82,6 @@ async function runImageGeneration(
   deps: ImageGenerationRuntimeDeps,
 ): Promise<GenerateImageRuntimeResult> {
   const getProvider = deps.getProvider ?? getImageGenerationProvider;
-  const listProviders = deps.listProviders ?? listImageGenerationProviders;
   const logger = deps.log ?? log;
   const requestedTimeoutMs =
     params.timeoutMs ??
@@ -85,7 +89,7 @@ async function runImageGeneration(
 
   return runMediaGenerationCandidates({
     request: params,
-    listProviders,
+    listProviders: () => listRuntimeImageGenerationProviders({ config: params.cfg }, deps),
     getProviderEnvVars: deps.getProviderEnvVars,
     capability: "image",
     getProvider: (providerId) => getProvider(providerId, params.cfg),

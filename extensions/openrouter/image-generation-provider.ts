@@ -22,10 +22,7 @@ const DEFAULT_TIMEOUT_MS = 180_000;
 const MAX_IMAGE_RESULTS = 4;
 const CHAT_ENCODED_PAYLOADS_PER_IMAGE = 2;
 const HOSTED_GEMINI = ["google/gemini-3.1-flash-image", "google/gemini-3-pro-image"] as const;
-const CUSTOM_GEMINI = [
-  "google/gemini-3.1-flash-image-preview",
-  "google/gemini-3-pro-image-preview",
-] as const;
+const CUSTOM_GEMINI = [`${HOSTED_GEMINI[0]}-preview`, `${HOSTED_GEMINI[1]}-preview`] as const;
 const SUPPORTED_ASPECT_RATIOS = [
   "1:1",
   "2:3",
@@ -194,15 +191,26 @@ function resolveImageRoute(baseUrl?: string) {
   return { canonicalBaseUrl, gemini: canonicalBaseUrl ? HOSTED_GEMINI : CUSTOM_GEMINI };
 }
 
+function imageModelCatalog(baseUrl?: string) {
+  const { canonicalBaseUrl, gemini } = resolveImageRoute(baseUrl);
+  return {
+    defaultModel: gemini[0],
+    models: [
+      ...(canonicalBaseUrl ? HOSTED_GEMINI : []),
+      ...CUSTOM_GEMINI,
+      "openai/gpt-5.4-image-2",
+    ],
+  };
+}
+
 export function buildOpenRouterImageGenerationProvider(
   configuredBaseUrl?: string,
 ): ImageGenerationProvider {
-  const { gemini: registered } = resolveImageRoute(configuredBaseUrl);
   return {
     id: "openrouter",
     label: "OpenRouter",
-    defaultModel: registered[0],
-    models: [...registered, "openai/gpt-5.4-image-2"],
+    ...imageModelCatalog(configuredBaseUrl),
+    resolveModelCatalog: (cfg) => imageModelCatalog(cfg.models?.providers?.openrouter?.baseUrl),
     isConfiguredAsync: (ctx) => isProviderApiKeyConfiguredAsync({ provider: "openrouter", ...ctx }),
     capabilities: {
       generate: {
@@ -235,7 +243,10 @@ export function buildOpenRouterImageGenerationProvider(
         });
 
       const { canonicalBaseUrl, gemini } = resolveImageRoute(baseUrl);
-      const model = normalizeOptionalString(req.model) ?? gemini[0];
+      const requested = normalizeOptionalString(req.model) ?? gemini[0];
+      const model = canonicalBaseUrl
+        ? (HOSTED_GEMINI.find((id) => `${id}-preview` === requested) ?? requested)
+        : requested;
       const imageConfig = buildImageConfig(req, model);
       const aspectRatio = normalizeOptionalString(req.aspectRatio);
       const count = resolveIntegerOption(req.count, 1, { min: 1, max: MAX_IMAGE_RESULTS });
