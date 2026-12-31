@@ -393,9 +393,8 @@ export function buildGuardedModelFetch(
       baseSignal && timeoutSignal
         ? AbortSignal.any([baseSignal, timeoutSignal])
         : (baseSignal ?? timeoutSignal);
-    const onEndpoint = getModelTransportContext()?.onEndpoint;
     let dispatches = 0;
-    let dispatchedOrigin = "";
+    let directOrigin: string | undefined;
     const guardedFetchOptions = {
       url,
       init: baseInit,
@@ -414,10 +413,10 @@ export function buildGuardedModelFetch(
           ? baseSignal
           : AbortSignal.any([headersController.signal, ...(baseSignal ? [baseSignal] : [])]),
       allowCrossOriginUnsafeRedirectReplay: false,
-      onDispatch: (origin: string) => {
+      onDispatch: getModelTransportContext()?.onEndpoint,
+      onDispatchRoute: (origin: string, route: "direct" | "proxy") => {
         dispatches++;
-        dispatchedOrigin = origin;
-        return onEndpoint?.(origin);
+        directOrigin = route === "direct" ? origin : undefined;
       },
       beforeRequest: () => {
         assertAuthCurrent?.();
@@ -486,13 +485,12 @@ export function buildGuardedModelFetch(
       localServiceLease?.release();
       if (
         model.api === "openai-completions" &&
-        (!dispatcherPolicy || dispatcherPolicy.mode === "direct") &&
-        !useEnvProxy &&
         dispatches === 1 &&
+        directOrigin !== undefined &&
         !localServiceSignal?.aborted &&
         !headersController.signal.aborted &&
         remediatedError instanceof Error &&
-        refusedLoopbackSocket(remediatedError, model.baseUrl, dispatchedOrigin)
+        refusedLoopbackSocket(remediatedError, model.baseUrl, directOrigin)
       ) {
         Reflect.defineProperty(remediatedError, Symbol.for("openclaw.loopbackRefused"), {
           value: true,

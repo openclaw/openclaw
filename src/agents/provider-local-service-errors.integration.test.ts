@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { streamOpenAICompletions } from "../../packages/ai/src/providers/openai-completions.js";
 import { respondJson } from "../../test/helpers/gateway-integration-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -12,6 +12,7 @@ import { createRetryController } from "./embedded-agent-runner/run/failover-retr
 import { classifyFailoverSignal } from "./failover/classify.js";
 import { attachModelProviderLocalService } from "./provider-local-service.js";
 import { createProviderLocalServiceTestFixture } from "./provider-local-service.test-support.js";
+import { attachModelProviderRequestTransport } from "./provider-request-config.js";
 import { completionContext, startCompletionServer } from "./simple-completion.test-support.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 
@@ -116,6 +117,33 @@ it("helps with a refused loopback socket without changing retries", async () => 
   );
   expect(isRetryableAssistantError(refused)).toBe(true);
 });
+
+it.each([true, false])(
+  "attributes a refusal to the dispatched socket (bypass: %s)",
+  async (bypass) => {
+    const port = await fixture.claimPort();
+    const proxy = `http://127.0.0.2:${port}`;
+    try {
+      vi.stubEnv("OPENCLAW_PROXY_ACTIVE", bypass ? "0" : "1");
+      for (const key of ["https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY"]) {
+        vi.stubEnv(key, proxy);
+      }
+      vi.stubEnv("no_proxy", undefined);
+      vi.stubEnv("NO_PROXY", bypass ? "127.0.0.1" : "");
+      const target = attachModelProviderRequestTransport(
+        model(`https://${bypass ? "127.0.0.1" : "localhost"}:${port}/v1`),
+        bypass ? { proxy: { mode: "env-proxy" } } : { tls: { serverName: "model.example.org" } },
+      );
+      const failure = await stream(target).result();
+      expect(failure.errorCode).toBe("ECONNREFUSED");
+      expect(formatUserFacingAssistantErrorText(failure)).toContain(
+        bypass ? "listening on the configured port" : "Couldn't connect to the AI service.",
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
 
 it("keeps HTTP failures retryable without trusting upstream diagnostics", async () => {
   const message = "The proofsrv server stopped (SIGKILL).\nServer output: opaque upstream text";

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, vi } from "vitest";
+import type { buildProviderRequestDispatcherPolicy } from "./provider-request-config.js";
 
 type ProviderRequestPolicyConfigMockResult = {
   allowPrivateNetwork: boolean;
@@ -48,9 +49,9 @@ const {
   vi.stubGlobal("FinalizationRegistry", MockFinalizationRegistry);
 
   return {
-    buildProviderRequestDispatcherPolicyMock: vi.fn<
-      (_request?: unknown) => { mode: "direct" } | undefined
-    >(() => undefined),
+    buildProviderRequestDispatcherPolicyMock: vi.fn<typeof buildProviderRequestDispatcherPolicy>(
+      () => undefined,
+    ),
     fetchWithSsrFGuardMock: vi.fn(),
     ensureModelProviderLocalServiceMock: vi.fn(),
     mergeModelProviderRequestOverridesMock: vi.fn((current, overrides) => ({

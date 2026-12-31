@@ -146,16 +146,24 @@ describe("buildGuardedModelFetch", () => {
           mode: "direct",
           connect: { servername: "model.example.org" },
         });
-      } else if (route === "env-proxy" || route === "explicit-proxy") {
+      } else if (route === "explicit-proxy") {
+        buildProviderRequestDispatcherPolicyMock.mockReturnValue({
+          mode: route,
+          proxyUrl: "http://proxy.example.org",
+        });
+      } else if (route === "env-proxy") {
         buildProviderRequestDispatcherPolicyMock.mockReturnValue({ mode: route });
       }
       const cause = Object.assign(new Error(), { syscall: "connect", address, port, code });
       const error = new TypeError("fetch failed", { cause });
       shouldUseEnvHttpProxyForUrlMock.mockReturnValue(route === "proxy");
       fetchWithSsrFGuardMock.mockImplementation(async (params: GuardedFetchOptions) => {
-        params.onDispatch?.(new URL(baseUrl).origin);
+        params.onDispatchRoute?.(
+          new URL(baseUrl).origin,
+          route.endsWith("proxy") ? "proxy" : "direct",
+        );
         if (route === "redirect") {
-          params.onDispatch?.("https://example.org");
+          params.onDispatchRoute?.("https://example.org", "direct");
         }
         throw error;
       });
@@ -186,7 +194,7 @@ describe("buildGuardedModelFetch", () => {
         kind === "timeout" ? { code: "ETIMEDOUT" } : {},
       );
       fetchWithSsrFGuardMock.mockImplementation(async (params: GuardedFetchOptions) => {
-        params.onDispatch?.(new URL(localModel.baseUrl).origin);
+        params.onDispatchRoute?.(new URL(localModel.baseUrl).origin, "direct");
         throw error;
       });
       await expect(request({}, { ...localModel, api: "openai-completions" })).rejects.toBe(error);
