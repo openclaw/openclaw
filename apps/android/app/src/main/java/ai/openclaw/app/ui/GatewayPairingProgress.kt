@@ -79,6 +79,7 @@ private fun GatewayPairingChecks(checks: List<GatewayPairingCheck>) {
 internal fun GatewayApprovalScreen(
   gatewayName: String,
   problem: GatewayConnectionProblem?,
+  report: String,
   stillWaiting: Boolean,
   onBack: () -> Unit,
   onCheckAgain: () -> Unit,
@@ -96,6 +97,7 @@ internal fun GatewayApprovalScreen(
       nativeString("Run this command on the computer running \$gatewayName.", gatewayName),
     )
     ConnectCommand(recoveryGatewayApprovalCommand(problem) ?: "openclaw devices list")
+    if (problem?.requestId.isNullOrBlank()) ConnectNote(nativeString("Then run openclaw devices approve with the request ID from the list."))
     if (stillWaiting) {
       ClawStatusStrip(
         text = nativeString("Still waiting for \$gatewayName to approve this phone", gatewayName),
@@ -106,6 +108,7 @@ internal fun GatewayApprovalScreen(
       )
     }
     GatewayPairingChecks(gatewayPairingChecks(reached = true, paired = false))
+    ConnectDetails(summary = problem?.message?.takeIf { it.isNotBlank() } ?: nativeString("Waiting for approval"), report = report)
   }
 }
 
