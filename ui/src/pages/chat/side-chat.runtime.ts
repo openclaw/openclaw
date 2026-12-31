@@ -546,7 +546,7 @@ export async function openSideChat(
   if (
     !question &&
     !draft &&
-    !images.length &&
+    !attachments.length &&
     !host.takeOver &&
     !openDrafts.get(host.owner)?.isOpen()
   ) {
