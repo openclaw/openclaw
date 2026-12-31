@@ -156,6 +156,22 @@ describe("bootstrapOutboundChannelPlugin", () => {
     expect(loaderMocks.loadPluginRegistryHandle).not.toHaveBeenCalled();
   });
 
+  it("recognizes a poll sender without admitting a direct payload-only sender", async () => {
+    const active = discordRegistry({
+      outbound: { deliveryMode: "direct", sendPoll: vi.fn(), sendPayload: vi.fn() },
+    });
+    setActivePluginRegistry(active);
+    expect(bootstrapOutboundChannelPlugin({ ...discordParams, action: "poll" })).toBe(active);
+    await expect(
+      resolveMessageChannelSelection({ ...discordParams, action: "poll" }),
+    ).resolves.toMatchObject({ plugin: active.channels[0]?.plugin });
+    loaderMocks.loadPluginRegistryHandle.mockReturnValue(active);
+    expect(bootstrapOutboundChannelPlugin({ ...discordParams, action: "send" })).toBeUndefined();
+    await expect(
+      resolveMessageChannelSelection({ ...discordParams, action: "send" }),
+    ).rejects.toThrow("Channel is unavailable: discord");
+  });
+
   it("uses an active action-only handler without exposing ordinary outbound support", () => {
     const active = discordRegistry({
       actions: {
@@ -308,6 +324,121 @@ describe("bootstrapOutboundChannelPlugin", () => {
     expect(handleAction).not.toHaveBeenCalled();
   });
 
+  it("activates a delegated read in the receiving Gateway's agent workspace", async () => {
+    const { sendHandlers } = await import("../../gateway/server-methods/send.js");
+    const { makeContext, createMessageMethodTestDriver } =
+      await import("../../gateway/server-methods/send.test-support.js");
+    const { messageActionClientForTests, directCliClientForTests } =
+      await import("../../gateway/server-methods/send.test-helpers.js");
+    const { runMessageActionRequest } = createMessageMethodTestDriver(() => sendHandlers);
+    const base = createChannelTestPluginBase({
+      id: "cold-archive",
+      capabilities: { chatTypes: ["group"] },
+    });
+    const root = registry(base, base.id, "setup");
+    setActivePluginRegistry(root);
+    const looksLikeId = vi.fn(() => true);
+    const handleAction = vi.fn(async () => {
+      expect(getPluginRuntimeGatewayRequestScope()?.pluginRegistry).toBe(runtime);
+      return jsonResult({ ok: true });
+    });
+    const runtime = registry(
+      {
+        ...base,
+        messaging: { targetResolver: { looksLikeId } },
+        actions: {
+          describeMessageTool: () => ({ actions: ["read"] }),
+          resolveExecutionMode: () => "gateway",
+          handleAction,
+        },
+      },
+      base.id,
+    );
+    const workspace = path.resolve("/tmp/openclaw-ops");
+    loaderMocks.loadPluginRegistryHandle.mockImplementation(
+      ({ workspaceDir }: { workspaceDir?: string }) =>
+        workspaceDir === workspace ? runtime : createEmptyPluginRegistry(),
+    );
+    const context = makeContext(() => ({
+      agents: {
+        ...explicitFleetDiscordConfig.agents,
+        defaults: { systemAgent: { agentId: "research" } },
+      },
+      channels: { [base.id]: { enabled: true } },
+    }));
+    const sessionKey = "agent:ops:cold-archive:group:42";
+    const client = messageActionClientForTests(sessionKey, {
+      agentId: "ops",
+      messageActionContext: {
+        expiresAtMs: Date.now() + 60_000,
+        requesterAccountId: "default",
+        requesterSenderId: "caller",
+        toolContext: {
+          currentChannelProvider: base.id,
+          currentChatType: "group",
+          currentChannelId: "42",
+          currentMessagingTarget: "group:42",
+        },
+      },
+    });
+    const read = (to: string) =>
+      runMessageActionRequest(
+        {
+          channel: base.id,
+          action: "read",
+          params: { to },
+          sessionKey,
+          accountId: "default",
+          idempotencyKey: to,
+        },
+        client,
+        context,
+      );
+
+    const direct = await runMessageActionRequest(
+      {
+        channel: base.id,
+        action: "read",
+        params: { to: "group:42" },
+        sessionKey,
+        idempotencyKey: "loaded-only",
+      },
+      directCliClientForTests(),
+      context,
+    );
+    expect(direct.respond.mock.calls[0]?.[0]).toBe(false);
+    expect(loaderMocks.loadPluginRegistryHandle).not.toHaveBeenCalled();
+
+    const accepted = await read("group:42");
+    expect(accepted.respond.mock.calls[0]).toMatchObject([
+      true,
+      { ok: true },
+      undefined,
+      { channel: base.id },
+    ]);
+    expect(handleAction).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        action: "read",
+        channel: base.id,
+        agentId: "ops",
+        requesterAccountId: "default",
+        accountId: "default",
+        params: expect.objectContaining({ to: "group:42" }),
+      }),
+    );
+    expect(looksLikeId).toHaveBeenCalled();
+    looksLikeId.mockClear();
+    const rejected = await read("group:99");
+    expect(rejected.respond.mock.calls[0]?.[0]).toBe(false);
+    expect(rejected.respond.mock.calls[0]?.[2]).toMatchObject({
+      message: expect.stringContaining("requires the exact current conversation and account"),
+    });
+    expect(looksLikeId).not.toHaveBeenCalled();
+    expect(handleAction).toHaveBeenCalledOnce();
+    expect(getActivePluginRegistry()).toBe(root);
+    expect(getPluginRuntimeGatewayRequestScope()?.pluginRegistry).toBeUndefined();
+  });
+
   it.each(["absent", "scoped setup"])(
     "dispatches with the selected cold action registry when the live plugin is %s",
     async (mode) => {
@@ -436,6 +567,22 @@ describe("bootstrapOutboundChannelPlugin", () => {
     await expect(resolveMessageChannelSelection(selection)).rejects.toThrow(
       "Message action send not supported for channel cold-archive.",
     );
+    const { runMessageAction } = await import("./message-action-runner.js");
+    await expect(
+      runMessageAction({
+        cfg: selection.cfg,
+        action: "send",
+        sessionKey: "agent:main:cold-archive:group:42",
+        sourceReplyDeliveryMode: "message_tool_only",
+        toolContext: {
+          currentChannelProvider: cold.id,
+          currentChannelId: "42",
+          currentMessagingTarget: "group:42",
+        },
+        params: { message: "hello" },
+      }),
+    ).rejects.toThrow("Message action send not supported for channel cold-archive.");
+    expect(actions.handleAction).not.toHaveBeenCalled();
     expect(loaderMocks.loadPluginRegistryHandle).toHaveBeenCalledWith(
       expect.objectContaining({ onlyPluginIds: [cold.id] }),
     );

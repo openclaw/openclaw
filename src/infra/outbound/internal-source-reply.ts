@@ -8,8 +8,11 @@ import type { ChannelThreadingToolContext } from "../../channels/plugins/types.p
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { parseSessionDeliveryRoute } from "../../routing/session-key.js";
 import { INTERNAL_MESSAGE_CHANNEL, normalizeMessageChannel } from "../../utils/message-channel.js";
-import { resolveOutboundChannelPlugin } from "./channel-resolution.js";
-import { hasConfiguredMessageAccount, isConfiguredChannel } from "./channel-selection.js";
+import {
+  hasConfiguredMessageAccount,
+  isConfiguredChannel,
+  resolveMessageChannelPlugin,
+} from "./channel-selection.js";
 
 type InternalSourceReplySinkInput = {
   cfg: OpenClawConfig;
@@ -96,12 +99,11 @@ export async function shouldUseInternalSourceReplySink(
   ) {
     return true;
   }
-  const plugin = resolveOutboundChannelPlugin({
+  const plugin = resolveMessageChannelPlugin({
     channel: provider,
     cfg: input.cfg,
     agentId: input.agentId,
-    allowBootstrap: true,
     action: "send",
-  });
+  })?.plugin;
   return !plugin || !(await hasConfiguredMessageAccount(plugin, input.cfg, "strict"));
 }

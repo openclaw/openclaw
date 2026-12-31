@@ -672,6 +672,21 @@ describe("broadcast send outcomes through native actions", () => {
       expect(outcome).toEqual(new Error("Message action send not supported for channel archive."));
     });
 
+    it("rejects an implicit send declined by the current group instead of reporting private success", async () => {
+      const { receive, archive } = installChannels();
+      await expect(
+        runMessageAction({
+          ...sourceInput,
+          cfg,
+          sessionKey: "agent:main:archive:group:42",
+          toolContext: { ...toolContext, currentChannelProvider: "archive" },
+          params: { message: "hello" },
+        }),
+      ).rejects.toThrow("Message action send not supported for channel archive.");
+      expect(archive).not.toHaveBeenCalled();
+      expect(receive).not.toHaveBeenCalled();
+    });
+
     it("keeps the selected action-only provider during explicit account preflight", async () => {
       installChannels();
       const params = { channel: provider, target: room, accountId: "default", message: "hello" };

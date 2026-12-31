@@ -11,7 +11,10 @@ import {
   isDeliverableMessageChannel,
   normalizeMessageChannel,
 } from "../../utils/message-channel.js";
-import { hasChannelMessageActionHandler } from "./channel-action-support.js";
+import {
+  hasMessageActionPollSender,
+  hasChannelMessageActionHandler,
+} from "./channel-action-support.js";
 import {
   bootstrapOutboundChannelPlugin,
   bootstrapOutboundChannelPluginAsync,
@@ -46,7 +49,7 @@ function hasOutboundSurface(
   return (
     hasChannelMessageActionHandler(plugin, action) ||
     (requireActivatedRuntime
-      ? hasChannelMessageSender(plugin)
+      ? hasChannelMessageSender(plugin) || hasMessageActionPollSender(plugin, action)
       : Boolean(plugin?.outbound ?? resolveSendCapableMessageAdapter(plugin)))
   );
 }

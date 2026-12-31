@@ -145,7 +145,8 @@ vi.mock("../../infra/outbound/outbound-session.js", () => ({
   ensureOutboundSessionEntry: mocks.ensureOutboundSessionEntry,
 }));
 
-vi.mock("../../infra/outbound/channel-selection.js", () => ({
+vi.mock("../../infra/outbound/channel-selection.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/outbound/channel-selection.js")>()),
   resolveMessageChannelSelection: mocks.resolveMessageChannelSelection,
 }));
 

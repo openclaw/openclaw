@@ -18,7 +18,10 @@ import { getPluginCache, withPluginCache } from "../../plugins/plugin-cache.js";
 import type { PluginRegistry } from "../../plugins/registry.js";
 import { getActivePluginRegistry } from "../../plugins/runtime.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
-import { hasChannelMessageActionHandler } from "./channel-action-support.js";
+import {
+  hasMessageActionPollSender,
+  hasChannelMessageActionHandler,
+} from "./channel-action-support.js";
 
 function resolveRegistrationPlan(
   registry: PluginRegistry | null | undefined,
@@ -28,7 +31,7 @@ function resolveRegistrationPlan(
   if (
     hasChannelMessageActionHandler(plugin, params.action) ||
     (params.action
-      ? hasChannelMessageSender(plugin)
+      ? hasChannelMessageSender(plugin) || hasMessageActionPollSender(plugin, params.action)
       : (plugin?.outbound?.sendText ?? plugin?.message?.send?.text))
   ) {
     return { kind: "resolved", registry: registry ?? undefined };

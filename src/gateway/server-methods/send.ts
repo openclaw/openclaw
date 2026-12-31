@@ -18,6 +18,7 @@ import {
 import {
   dispatchChannelMessageAction,
   isFencedProviderReadAction,
+  shouldDeferExternalMessageActionTargetResolution,
 } from "../../channels/plugins/message-action-dispatch.js";
 import { resolveChannelThreadAddressing } from "../../channels/thread-addressing.js";
 import { createChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
@@ -39,6 +40,7 @@ import { resolveOutboundTarget } from "../../infra/outbound/targets.js";
 import { getAgentScopedMediaLocalRoots } from "../../media/local-roots.js";
 import { resolveAgentScopedOutboundMediaAccess } from "../../media/read-capability.js";
 import { extractToolPayload } from "../../plugin-sdk/tool-payload.js";
+import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import {
   isAgentHarnessSessionKey,
   resolveMissingAgentHarnessSessionError,
@@ -161,6 +163,7 @@ export const sendHandlers: GatewayRequestHandlers = {
           unsupportedMessage: (input) => `unsupported channel: ${input}`,
           context,
           config: trustedContext.messageActionConfig,
+          agentId: trustedContext.runtimeAgentId,
           action: request.action,
         });
         if ("error" in resolved) {
@@ -169,9 +172,18 @@ export const sendHandlers: GatewayRequestHandlers = {
         }
         return resolved;
       },
-      work: async ({ cfg, channel, plugin, canonicalAction, accountId, dedupeKey, authorize }) => {
-        try {
-          return await withChannelReadAuthority(
+      work: async ({
+        cfg,
+        channel,
+        plugin,
+        pluginRegistry,
+        canonicalAction,
+        accountId,
+        dedupeKey,
+        authorize,
+      }) => {
+        const invoke = () =>
+          withChannelReadAuthority(
             request.action === "download-file" || messageAuthority.assertReadCurrent
               ? assertDirectAdapterHandoff
               : undefined,
@@ -313,7 +325,10 @@ export const sendHandlers: GatewayRequestHandlers = {
               };
               let payload: unknown;
               let deliveredPayloads: readonly ReplyPayload[] | undefined;
-              const useMessageRunner = request.action === "send" || canonicalAction;
+              const useMessageRunner =
+                request.action === "send" ||
+                canonicalAction ||
+                shouldDeferExternalMessageActionTargetResolution(actionContext);
               if (useMessageRunner || scopedRead || messageAuthority.assertScheduledWriteCurrent) {
                 const { runMessageAction } =
                   await import("../../infra/outbound/message-action-runner.js");
@@ -384,6 +399,8 @@ export const sendHandlers: GatewayRequestHandlers = {
               }
             },
           );
+        try {
+          return await withPluginRuntimeRegistryScope(pluginRegistry, invoke);
         } catch (err) {
           return createGatewayInflightFailure({ context, dedupeKey, channel, err }, authorize);
         }

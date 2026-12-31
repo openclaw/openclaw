@@ -30,6 +30,7 @@ import { resolvePollMaxSelections } from "../../polls.js";
 import { stripUnsupportedCitationControlMarkers } from "../../shared/text/citation-control-markers.js";
 import { formatErrorMessage } from "../errors.js";
 import { throwIfAborted } from "./abort.js";
+import { usesCanonicalMessageActionDelivery } from "./channel-action-support.js";
 import { assertOutboundHandoffCurrent } from "./deliver-handoff.js";
 import {
   createChannelActionContext,
@@ -202,15 +203,7 @@ export async function executeGatewayAction(
       ((sourceSend ||
         Boolean(ctx.input.messageActionAuthorization?.scheduled && ctx.gateway.request)) &&
         channelPlugin.outbound?.deliveryMode === "gateway")) &&
-    ((params.action === "send" &&
-      Boolean(
-        channelPlugin.message?.send?.text ||
-        channelPlugin.outbound?.sendText ||
-        channelPlugin.outbound?.sendPayload,
-      )) ||
-      (params.action === "poll" && Boolean(channelPlugin.outbound?.sendPoll))) &&
-    (!channelPlugin.actions?.handleAction ||
-      channelPlugin.actions.supportsAction?.({ action: params.action }) === false);
+    usesCanonicalMessageActionDelivery(channelPlugin, params.action);
   if (!channelPlugin.actions?.handleAction && !supportsCanonicalGatewayDelivery) {
     return null;
   }

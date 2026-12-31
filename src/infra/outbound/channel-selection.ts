@@ -147,6 +147,47 @@ export async function listConfiguredMessageChannels(cfg: OpenClawConfig): Promis
 
 export class NoConfiguredMessageChannelError extends Error {}
 
+export function resolveMessageChannelPlugin(params: {
+  cfg: OpenClawConfig;
+  channel: string;
+  agentId?: string;
+  allowBootstrap?: false;
+  action?: ChannelMessageActionName;
+}) {
+  const { channel, cfg, agentId } = params;
+  let actionDeclined = false;
+  let registry: PluginRegistry | undefined;
+  const selectedPlugin = resolveOutboundChannelPlugin({
+    channel,
+    cfg,
+    agentId,
+    allowBootstrap: params.allowBootstrap ?? true,
+    action: params.action,
+    onActionBootstrap: (selected) => {
+      registry = selected;
+    },
+    onActionDeclined: () => {
+      actionDeclined = true;
+    },
+  });
+  if (selectedPlugin) {
+    return {
+      channel: selectedPlugin.id,
+      plugin: selectedPlugin,
+      ...(registry && findChannelPluginInRegistry(registry, selectedPlugin.id) === selectedPlugin
+        ? { pluginRegistry: registry }
+        : {}),
+    };
+  }
+  if (
+    params.action &&
+    (actionDeclined || getRuntimeVisibleChannelPlugin(channel)?.actions?.handleAction)
+  ) {
+    throw new Error(`Message action ${params.action} not supported for channel ${channel}.`);
+  }
+  return undefined;
+}
+
 export async function resolveMessageChannelSelection(params: {
   cfg: OpenClawConfig;
   channel?: string | null;
@@ -165,40 +206,13 @@ export async function resolveMessageChannelSelection(params: {
   for (const field of ["channel", "fallbackChannel"] as const) {
     const cfg = params.cfg;
     const channel = field === "channel" ? normalized : normalizeMessageChannel(params[field]);
-    const agentId = params.agentId;
     if (!channel) {
       continue;
     }
     assertChannelEnabled(cfg, channel);
-    let actionDeclined = false;
-    let registry: PluginRegistry | undefined;
-    const selectedPlugin = resolveOutboundChannelPlugin({
-      channel,
-      cfg,
-      agentId,
-      allowBootstrap: params.allowBootstrap ?? true,
-      action: params.action,
-      onActionBootstrap: (selected) => {
-        registry = selected;
-      },
-      onActionDeclined: () => {
-        actionDeclined = true;
-      },
-    });
-    if (selectedPlugin) {
-      return {
-        channel: selectedPlugin.id,
-        plugin: selectedPlugin,
-        ...(registry && findChannelPluginInRegistry(registry, selectedPlugin.id) === selectedPlugin
-          ? { pluginRegistry: registry }
-          : {}),
-      };
-    }
-    if (
-      params.action &&
-      (actionDeclined || getRuntimeVisibleChannelPlugin(channel)?.actions?.handleAction)
-    ) {
-      throw new Error(`Message action ${params.action} not supported for channel ${channel}.`);
+    const selection = resolveMessageChannelPlugin({ ...params, channel });
+    if (selection) {
+      return selection;
     }
   }
 

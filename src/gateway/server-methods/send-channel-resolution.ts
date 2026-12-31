@@ -5,8 +5,11 @@ import { CHANNEL_MESSAGE_ACTION_NAMES } from "../../channels/plugins/message-act
 import type { ChannelMessageActionName } from "../../channels/plugins/types.public.js";
 import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { resolveOutboundChannelPlugin } from "../../infra/outbound/channel-resolution.js";
-import { resolveMessageChannelSelection } from "../../infra/outbound/channel-selection.js";
+import { usesCanonicalMessageActionDelivery } from "../../infra/outbound/channel-action-support.js";
+import {
+  resolveMessageChannelPlugin,
+  resolveMessageChannelSelection,
+} from "../../infra/outbound/channel-selection.js";
 import { resolveOutboundTarget } from "../../infra/outbound/targets.js";
 import { INTERNAL_MESSAGE_CHANNEL, normalizeMessageChannel } from "../../utils/message-channel.js";
 import type { GatewayRequestContext } from "./types.js";
@@ -56,7 +59,7 @@ export async function resolveRequestedChannel(
 }
 
 export async function resolveRequestedMessageActionChannel(
-  params: RequestedChannelParams & { action: string },
+  params: RequestedChannelParams & { action: string; agentId?: string },
 ) {
   const action = CHANNEL_MESSAGE_ACTION_NAMES.find((name) => name === params.action);
   const resolved = await resolveRequestedChannel({
@@ -69,16 +72,24 @@ export async function resolveRequestedMessageActionChannel(
   }
   const { channel } = resolved;
   const cfg = params.config ?? selectLiveRuntimeConfig(resolved.cfg);
-  const plugin = resolveOutboundChannelPlugin({ channel, cfg, action });
-  const canonicalAction =
-    ((params.action === "send" &&
-      Boolean(
-        plugin?.message?.send?.text || plugin?.outbound?.sendText || plugin?.outbound?.sendPayload,
-      )) ||
-      (params.action === "poll" && Boolean(plugin?.outbound?.sendPoll))) &&
-    (!plugin?.actions?.handleAction ||
-      plugin.actions.supportsAction?.({ action: params.action }) === false);
-  if (!plugin || (!plugin.actions?.handleAction && !canonicalAction)) {
+  let selection;
+  try {
+    selection = action
+      ? resolveMessageChannelPlugin({
+          channel,
+          cfg,
+          action,
+          agentId: params.agentId,
+          allowBootstrap: params.agentId ? undefined : false,
+        })
+      : undefined;
+  } catch (err) {
+    return { error: errorShape(ErrorCodes.INVALID_REQUEST, String(err)) };
+  }
+  const canonicalAction = Boolean(
+    selection && action && usesCanonicalMessageActionDelivery(selection.plugin, action),
+  );
+  if (!selection || (!selection.plugin.actions?.handleAction && !canonicalAction)) {
     return {
       error: errorShape(
         ErrorCodes.INVALID_REQUEST,
@@ -86,7 +97,7 @@ export async function resolveRequestedMessageActionChannel(
       ),
     };
   }
-  return { cfg, channel, plugin, canonicalAction };
+  return { cfg, ...selection, canonicalAction };
 }
 
 export async function resolveGatewayOutboundTarget(params: {
