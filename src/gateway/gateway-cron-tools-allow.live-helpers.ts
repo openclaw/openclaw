@@ -22,7 +22,6 @@ export function expectCronToolHistory(
       : [],
   );
   const results = history.messages.filter((message) => message.role === "toolResult");
-  expect(assistants.length).toBeGreaterThan(0);
   if (cap === "") {
     const inertProbes = new Set(runtime === "codex" ? ["exec", "wait"] : []);
     const unexpectedCalls = calls.filter((call) => !inertProbes.has(call.name));
@@ -69,6 +68,7 @@ export function expectCronToolHistory(
       .filter(Boolean);
     expect(answers.length, "completed answers").toBe(1);
   } else {
+    expect(assistants.length).toBeGreaterThan(0);
     const toolName = cap === "bash" ? "exec" : "read";
     const call = calls.find((entry) => entry.name === toolName);
     expect(call, `${runtime} cap ${cap}: expected ${toolName} call`).toBeDefined();

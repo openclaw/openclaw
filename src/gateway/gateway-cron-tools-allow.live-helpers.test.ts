@@ -119,10 +119,29 @@ it("keeps only Codex exec and wait inert and rejects even marker-free errors and
   }
 });
 
+it("reports forbidden results even when the history has no assistant message", () => {
+  expect(() => check(outcome)).toThrow(
+    new Error(
+      `Unexpected empty-cap tool history: ${JSON.stringify({
+        unexpectedCalls: 0,
+        nestedCalls: 0,
+        unexpectedResults: 1,
+        pairedResults: 0,
+        successes: 0,
+        errors: 0,
+        unknownStatus: 0,
+        pairedContentMarker: false,
+        resultMarker: true,
+        assistantMarker: false,
+      })}`,
+    ),
+  );
+  expect(() => check()).toThrow(/completed answers/);
+});
+
 it("redacts marker and answer failures even without forbidden tools", () => {
   const secret = { ...answer, content: "private-answer" };
   for (const messages of [
-    [outcome],
     [secret, secret],
     [{ ...answer, content: marker }],
     [{ ...outcome, toolName: "wait" }, secret],
