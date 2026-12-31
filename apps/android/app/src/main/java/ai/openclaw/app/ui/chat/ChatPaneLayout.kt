@@ -21,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -28,6 +29,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.SubcomposeLayout
@@ -146,7 +148,7 @@ internal fun ChatPaneLayout(
             Box(Modifier.clipToBounds().verticalScroll(rememberScrollState())) {
               if (tabletop) Column { status() }
             }
-            Box(Modifier.clipToBounds()) { composer(compact, tabletop) }
+            Box(Modifier.clipOutside(top = composerSpacing, bottom = composerInset)) { composer(compact, tabletop) }
           },
         ) { measurables, _ ->
           val upperHeight = (upperBounds.height - inset * 2).coerceAtLeast(0)
@@ -191,6 +193,11 @@ private val chatColumnMaxWidth = 768.dp
 private val wideChatPane = 600.dp
 
 private fun Density.chatComposerWidth(paneWidth: Int): Int = if (paneWidth < wideChatPane.roundToPx()) paneWidth else minOf(paneWidth, chatColumnMaxWidth.roundToPx()) - 32.dp.roundToPx()
+
+private fun Modifier.clipOutside(
+  top: Int,
+  bottom: Int,
+): Modifier = drawWithContent { clipRect(top = -top.toFloat(), bottom = size.height + bottom) { this@drawWithContent.drawContent() } }
 
 private fun Modifier.chatReadingColumn(tabletop: Boolean): Modifier =
   layout { measurable, constraints ->
