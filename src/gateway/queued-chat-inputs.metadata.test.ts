@@ -5,6 +5,8 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { createAgentRunRestartAbortError } from "../agents/run-termination.js";
 import type { dispatchInboundMessage } from "../auto-reply/dispatch.js";
+import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
+import { readSessionEventTargetPermissionCeiling } from "../auto-reply/reply/session-event-target.js";
 import { getRequesterProfile } from "../auto-reply/requester-profile.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
@@ -344,6 +346,53 @@ it.each([
     ).toEqual(Array.from({ length: notices }, () => expect.objectContaining({ display: false })));
     expect((await listSessionPendingInputs(fixture.scope)).items).toMatchObject([
       { state: "cancelled", endCause },
+    ]);
+  },
+);
+
+it.each(["allowed", "revoked"] as const)(
+  "runs a message another session queued before the restart while its sender has access: %s",
+  async (access) => {
+    const created = await createFixture();
+    await using fixture = created.fixture;
+    expectStarted(await fixture.send());
+    const retained = await retireOriginalInputs(fixture);
+    const inputId = retained.queuedInputIds[0]!;
+    const provenance = {
+      kind: "inter_session",
+      sourceTool: "sessions_send",
+      sourceSessionKey: "agent:main:sender",
+    };
+    openOpenClawAgentDatabase({ agentId: fixture.scope.agentId, path: retained.target.storePath })
+      .db.prepare(
+        "UPDATE session_pending_inputs SET message_json = json_remove(json_set(message_json, '$.provenance', json(?)), '$.__openclaw.senderIdentity'), origin_source_json = json_set(origin_source_json, '$.permissionCeiling', 'read-only') WHERE input_id = ?",
+      )
+      .run(JSON.stringify(provenance), inputId);
+    if (access === "revoked") {
+      persistDevices(resolveStateDir(), [], "both");
+    }
+    using enqueue = vi.spyOn(sessionEvents, "enqueueSessionEventForHost").mockReturnValue({
+      accepted: Promise.resolve({ ok: true }),
+      settled: Promise.resolve({ status: "ok" }),
+    } as ReturnType<typeof sessionEvents.enqueueSessionEventForHost>);
+
+    await continueSessionQueuedInputs(fixture.context, retained.target, retained);
+
+    expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+    expect(enqueue).toHaveBeenCalledTimes(access === "allowed" ? 1 : 0);
+    if (access === "allowed") {
+      const [text, options] = enqueue.mock.calls[0]!;
+      expect(text).toBe(fixture.params.message);
+      expect(options).toMatchObject({
+        deliver: false,
+        recoverQueuedInput: { input_id: inputId },
+        recoveredInputProvenance: provenance,
+      });
+      expect(readSessionEventTargetPermissionCeiling(options.expectedTarget!)).toBe("read-only");
+      return;
+    }
+    expect((await listSessionPendingInputs(fixture.scope)).items).toMatchObject([
+      { id: inputId, state: "cancelled", endCause: "revoked" },
     ]);
   },
 );
