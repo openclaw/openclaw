@@ -1,4 +1,6 @@
 await vi.hoisted(() => import("./launchd-ancestry.test-support.js"));
+import fsSync from "node:fs";
+import path from "node:path";
 import { PassThrough } from "node:stream";
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -485,6 +487,29 @@ describe("launchd process ancestry guards", () => {
     },
   );
 
+  it.each([
+    ["its original folder", ".openclaw", false],
+    ["the selected folder", "moved", true],
+  ] as const)(
+    "resolves a service state folder moved by .env for a child using %s",
+    async (_name, folder, parks) => {
+      const home = path.join(fsSync.realpathSync(state.fsRoot), "home");
+      const dotEnvPath = path.join(home, ".openclaw", ".env");
+      const dotEnv = `OPENCLAW_STATE_DIR=${path.join(home, "moved")}\n`;
+      fsSync.mkdirSync(path.dirname(dotEnvPath), { recursive: true });
+      fsSync.writeFileSync(dotEnvPath, dotEnv);
+      state.files.set(dotEnvPath, dotEnv);
+      const env = { ...ENV, HOME: home };
+      setLaunchAgentPlist(env, "ai.openclaw.gateway", ["node", "gateway.js"], { HOME: home });
+      getSelfAndAncestorPidsSync.mockReturnValue(new Set([...launchdCallerPids, 4242]));
+
+      using _ = vi
+        .spyOn(process, "env", "get")
+        .mockReturnValue({ ...env, OPENCLAW_STATE_DIR: path.join(home, folder) });
+      await expect(parkCurrentLaunchAgentForMaintenance()).resolves.toBe(parks);
+    },
+  );
+
   it("parks without env markers when the Gateway is an ancestor", async () => {
     setGatewayPlist(undefined, { HOME: ENV.HOME! });
     getSelfAndAncestorPidsSync.mockReturnValue(new Set([...launchdCallerPids, 4242]));
@@ -492,7 +517,7 @@ describe("launchd process ancestry guards", () => {
     using _ = vi.spyOn(process, "env", "get").mockReturnValue(ENV);
     await expect(parkCurrentLaunchAgentForMaintenance()).resolves.toBe(true);
 
-    expectServiceCalls("print", "print", "disable");
+    expectServiceCalls("print", "disable");
     expect(park).toHaveBeenCalledWith({
       env: ENV,
       waitForPid: process.pid,
@@ -584,7 +609,7 @@ describe("LaunchAgent service membership", () => {
     await expect(parkCurrentLaunchAgentForMaintenance()).rejects.toThrow(
       "helper failed to spawn; restored launchd enable state",
     );
-    expectServiceCalls("print", "print", "disable", "enable");
+    expectServiceCalls("print", "disable", "enable");
   });
 
   it("hands plist reload off when current LaunchAgent needs rewritten paths", async () => {
