@@ -170,7 +170,6 @@ describe("bootstrapOutboundChannelPlugin", () => {
     const fallback = { ...createChannelTestPluginBase({ id: "fallback" }), outbound };
     setActivePluginRegistry(registry(fallback, "fallback"));
     const actions = { supportsAction: vi.fn(() => false), handleAction: vi.fn() };
-    // A bundled channel can resolve a real sender before discovery runs.
     const cold = createChannelTestPluginBase({ id: "cold-archive" });
     const loadCold = (fields: object) =>
       loaderMocks.loadPluginRegistryHandle.mockReturnValue(
