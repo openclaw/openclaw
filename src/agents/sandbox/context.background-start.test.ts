@@ -134,7 +134,7 @@ it("returns before the container runs, and commands wait for it", async () => {
 
 it("holds project folder readers until the earlier changes are checked", async () => {
   const { sandbox, backend, bridge } = await open();
-  const checked = createDeferred<boolean>();
+  const checked = Promise.withResolvers<boolean>();
   const starting = createStartingSandboxContext(
     { ...sandbox, backend, fsBridge: bridge },
     new Promise(() => {}),
