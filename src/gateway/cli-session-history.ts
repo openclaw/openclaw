@@ -189,6 +189,14 @@ function nativeAnswerCoverage() {
               p = first - 1;
               continue;
             }
+            if (
+              paragraph.text !== paragraph.source &&
+              hash(paragraph.text).digest("hex") === part.digest
+            ) {
+              index--;
+              p--;
+              continue;
+            }
             const labels = paragraph.labels;
             const offset = index - labels.length + 1;
             if (

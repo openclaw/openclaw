@@ -169,9 +169,12 @@ it.each([1, 2, "mirror", "mixed", "plain tail"] as const)(
         0,
         mirrored ? 2 : count,
       );
+      if (count === "mixed") {
+        labels.push("Build passed.");
+      }
       const result =
         count === "mixed"
-          ? "Earlier.\n\nChecks passed.\n\n**Details** and [Schedule](https://example.test/time)"
+          ? "Earlier.\n\nChecks passed.\n\n**Details** and [Schedule](https://example.test/time)\n\n**Build** passed."
           : count === "plain tail"
             ? "[Details](https://example.test/info)\n\n" + tail
             : labels.map((label) => `[${label}](https://example.test/${label})`).join(" and ");
@@ -238,7 +241,7 @@ it.each([1, 2, "mirror", "mixed", "plain tail"] as const)(
           expect.objectContaining({
             model: "delivery-mirror",
             __openclaw: expect.objectContaining({
-              externalId: "label-1",
+              externalId: `label-${labels.length - 1}`,
               cliSessionId: fixture.nativeId,
             }),
           }),
