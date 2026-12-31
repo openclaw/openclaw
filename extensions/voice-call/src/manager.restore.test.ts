@@ -182,13 +182,31 @@ it("prefers active provider state before persisted fallback", async () => {
   });
 });
 
-it.each([1, undefined])(
-  "keeps a refused call terminal after restart with limit %s",
-  async (maxConcurrentInboundCalls) => {
+it.each([
+  [1, false],
+  [undefined, false],
+  [undefined, true],
+] as const)(
+  "keeps a refused call terminal after restart with limit %s and earlier policy refusal %s",
+  async (maxConcurrentInboundCalls, policy) => {
     const storePath = createTestStorePath();
     const answerCall = vi.fn(async () => {});
     const provider = Object.assign(new FakeProvider("telnyx"), { answerCall });
     await writeCallsToStore(storePath, [
+      ...(policy
+        ? [
+            completedCall({
+              provider: "telnyx",
+              callId: "refused",
+              providerCallId: "refused",
+              direction: "inbound",
+              state: "hangup-bot",
+              endReason: "hangup-bot",
+              metadata: { rejectionReason: "inbound-policy" },
+              processedEventIds: ["denied"],
+            }),
+          ]
+        : []),
       completedCall({
         provider: "telnyx",
         callId: "refused",

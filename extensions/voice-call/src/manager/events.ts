@@ -194,6 +194,7 @@ async function hangUpAfterCarrierError(
 export async function processEvent(
   ctx: CallManagerContext,
   event: NormalizedEvent,
+  transport?: "busy",
 ): Promise<ProcessEventResult> {
   if (event.type === "call.ended" || (event.type === "call.error" && !event.retryable)) {
     const call =
@@ -219,12 +220,13 @@ export async function processEvent(
       }
     }
   }
-  return ctx.mutationQueue.enqueue("state", () => processEventInQueue(ctx, event));
+  return ctx.mutationQueue.enqueue("state", () => processEventInQueue(ctx, event, transport));
 }
 
 async function processEventInQueue(
   ctx: CallManagerContext,
   event: NormalizedEvent,
+  transport?: "busy",
 ): Promise<ProcessEventResult> {
   const dedupeKey = event.dedupeKey || event.id;
   if (ctx.processedEventIds.has(dedupeKey)) {
@@ -245,7 +247,12 @@ async function processEventInQueue(
     if (!retained && providerCallId && providerCallId !== event.callId) {
       retained = await findCallInStore(ctx.storePath, providerCallId, ctx.stateRuntime);
     }
-    if (!retained && providerCallId && event.direction === "inbound") {
+    // A policy rejection can be reconsidered; it must not mask a later capacity refusal.
+    if (
+      (!retained || retained.metadata?.rejectionReason === "inbound-policy") &&
+      providerCallId &&
+      event.direction === "inbound"
+    ) {
       retained = await findCapacityRefusal(ctx.storePath, providerCallId, ctx.stateRuntime);
       if (retained?.processedEventIds.includes(dedupeKey)) {
         return { kind: "ignored" };
@@ -294,6 +301,10 @@ async function processEventInQueue(
         event.type !== "call.ended" &&
         !(event.type === "call.error" && !event.retryable) &&
         inboundCapacityReached(ctx));
+    // Busy transport cannot accept a new call, but a full cap still requires durable refusal.
+    if (transport === "busy" && !full) {
+      return { kind: "ignored" };
+    }
     if (!allowed || full) {
       const pid = providerCallId;
       if (!ctx.provider) {

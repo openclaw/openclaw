@@ -511,12 +511,13 @@ describe("Voice-call webhook lifecycle", () => {
   });
 
   it.each([
-    ["open", true],
-    ["allowlist", true],
-    ["open", false],
+    ["open", true, false],
+    ["allowlist", true, false],
+    ["open", false, false],
+    ["open", false, true],
   ] as const)(
-    "limits %s inbound Twilio streams before issuing TwiML (realtime=%s)",
-    async (inboundPolicy, realtime) => {
+    "limits %s inbound Twilio streams before issuing TwiML (realtime=%s, busy=%s)",
+    async (inboundPolicy, realtime, busy) => {
       const authToken = "local-fixture";
       const provider = new TwilioProvider(
         {
@@ -582,6 +583,9 @@ describe("Voice-call webhook lifecycle", () => {
             provider.unregisterCallStream("CAoutbound", "stream");
           }
           expect(await send("CAone", "1")).toContain("<Stream ");
+          if (busy) {
+            provider.registerCallStream("CAone", "active");
+          }
           const refusal = await send("CAtwo", "1");
           expect(refusal).toContain("<Reject");
           expect(await send("CAtwo", "1")).toBe(refusal);
@@ -589,6 +593,9 @@ describe("Voice-call webhook lifecycle", () => {
           expect(await manager.getCallFromMemoryOrStore("CAtwo")).toMatchObject({
             metadata: { rejectionReason: "inbound-capacity" },
           });
+          if (busy) {
+            provider.unregisterCallStream("CAone", "active");
+          }
           await send("CAone", "2", "completed");
           expect(manager.getActiveCalls()).toHaveLength(0);
           expect(await send("CAtwo", "2")).toContain("<Reject");

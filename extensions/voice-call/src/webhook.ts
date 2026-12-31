@@ -726,6 +726,11 @@ export class VoiceCallWebhookServer {
               !this.manager.getCallByProviderCallId(event.providerCallId),
           )
         ) {
+          if (!isReplay) {
+            for (const event of parsed.events) {
+              await this.manager.processEvent(event, "busy");
+            }
+          }
           return TWILIO_BUSY;
         }
         if (!isReplay && (await this.processParsedEvents(parsed.events))) {

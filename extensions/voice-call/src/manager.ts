@@ -545,8 +545,8 @@ export class CallManager {
     };
   }
 
-  processEvent(event: NormalizedEvent): Promise<ProcessEventResult> {
-    return this.runOperation(() => processManagerEvent(this.getContext(), event));
+  processEvent(event: NormalizedEvent, transport?: "busy"): Promise<ProcessEventResult> {
+    return this.runOperation(() => processManagerEvent(this.getContext(), event, transport));
   }
 
   createAutoResponseGuard(call: CallRecord): {
