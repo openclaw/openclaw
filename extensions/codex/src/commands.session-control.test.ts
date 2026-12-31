@@ -93,14 +93,19 @@ describe("codex session control commands", () => {
     expect(configuredEntry?.modelOverride).toBeUndefined();
   });
 
+  const needsAdmin =
+    "Full Codex permissions require operator.admin. Choose Admin in the permission picker in the OpenClaw app, or use an admin-authenticated CLI.";
+  const noGrant =
+    "This command can't change Codex permissions here. Open this chat in Control UI as an admin and choose Permissions → Full access.";
   it.each([
-    { entry: "admin Gateway client", scopes: ["operator.admin"], grant: true, allowed: true },
-    { entry: "write Gateway client", scopes: ["operator.write"], grant: true, allowed: false },
-    { entry: "verified channel owner", scopes: undefined, grant: true, allowed: true },
-    { entry: "channel owner without a grant", scopes: undefined, grant: false, allowed: false },
+    { entry: "admin Gateway client", scopes: ["operator.admin"], grant: true },
+    { entry: "write Gateway client", scopes: ["operator.write"], grant: true, refusal: needsAdmin },
+    { entry: "Gateway client with no scopes", scopes: [], grant: false, refusal: needsAdmin },
+    { entry: "verified channel owner", scopes: undefined, grant: true },
+    { entry: "channel owner without a grant", scopes: undefined, grant: false, refusal: noGrant },
   ])(
     "requires an admin grant for full permissions ($entry)",
-    async ({ scopes, grant, allowed }) => {
+    async ({ scopes, grant, refusal }) => {
       const sessionKey = "agent:main:test:permissions-yolo";
       const storePath = path.join(tempDir, "permission-sessions.json");
       await seedSession(storePath, sessionKey, { sessionRoot: tempDir });
@@ -108,9 +113,7 @@ describe("codex session control commands", () => {
       const before = getSessionEntry({ sessionKey, storePath, readConsistency: "latest" });
       const setPermissionModeV1 = vi.fn(async () => {});
       await expectCommand(
-        allowed
-          ? "Codex permissions set to full access. The change applies from the next turn."
-          : "Full Codex permissions require operator.admin. Choose Admin in the permission picker in the OpenClaw app, or use an admin-authenticated CLI.",
+        refusal ?? "Codex permissions set to full access. The change applies from the next turn.",
         "permissions yolo",
         {},
         {
@@ -122,15 +125,14 @@ describe("codex session control commands", () => {
         },
       );
       const after = getSessionEntry({ sessionKey, storePath, readConsistency: "latest" });
-      expect(setPermissionModeV1).toHaveBeenCalledTimes(allowed ? 1 : 0);
-      if (allowed) {
+      expect(setPermissionModeV1).toHaveBeenCalledTimes(refusal ? 0 : 1);
+      if (refusal) {
+        expect(after).toEqual(before);
+      } else {
         expect(setPermissionModeV1).toHaveBeenCalledWith({ permissionMode: "full" });
       }
       expect(after?.permissionMode).toBeUndefined();
       expect(after?.sessionRoot).toBe(tempDir);
-      if (!allowed) {
-        expect(after).toEqual(before);
-      }
     },
   );
 

@@ -14,6 +14,7 @@ import { MessageGroup } from "./chat-message-group-view.tsx";
 import { loadGalleryImage } from "./chat-message-image-open.runtime.ts";
 import { readImageOriginalBlob } from "./chat-message-image-open.ts";
 import { MessageImages, type MessageImagesProps } from "./chat-message-images-solid.tsx";
+import { projectMessageMedia } from "./chat-message-media-projection.ts";
 import {
   imageResponse,
   managedSource,
@@ -154,10 +155,20 @@ describe("message image gallery loading", () => {
   it("renders canonical inbound transcript images through the authenticated media route", async () => {
     const source = `media://inbound/${crypto.randomUUID()}.png`;
     const filename = "café 雪 🦞.png";
+    const bmp = `media://inbound/${crypto.randomUUID()}.bmp`;
     const opened = createDeferred();
     const onOpenImage = vi.fn(() => opened.resolve());
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       const mediaUrl = new URL(url, "http://control.test");
+      if (mediaUrl.searchParams.get("source") === bmp) {
+        if (mediaUrl.searchParams.has("meta")) {
+          expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer test-auth-token");
+          return ticketResponse("bmp-ticket");
+        }
+        expect(mediaUrl.searchParams.get("mediaTicket")).toBe("bmp-ticket");
+        expect(mediaUrl.searchParams.has("variant")).toBe(false);
+        return new Response("original", { headers: { "Content-Type": "image/bmp" } });
+      }
       expect(mediaUrl.searchParams.get("source")).toBe(source);
       expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer test-auth-token");
       return ticketResponse("ticket-inbound");
@@ -197,6 +208,23 @@ describe("message image gallery loading", () => {
         title: filename,
       }),
     );
+    const { images } = projectMessageMedia(
+      {
+        role: "user",
+        __openclaw: {
+          media: [{ url: bmp, contentType: "image/bmp" }],
+          mediaImageLayout: { slots: [{ kind: "inline", factIndex: 0 }] },
+        },
+      },
+      [{ type: "image", inlineSlot: true, sources: [{ artifactId: "stored" }] }],
+    );
+    expect(images).toMatchObject([{ artifactId: "stored" }]);
+    const original = await readImageOriginalBlob(images[0]!, {
+      resourceBasePath: "/openclaw",
+      authToken: "test-auth-token",
+      mediaOwner: onMediaChange,
+    });
+    expect(await original.text()).toBe("original");
   });
 
   it.each(["png", "gif"] as const)(

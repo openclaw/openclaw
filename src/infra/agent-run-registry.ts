@@ -146,6 +146,7 @@ export function registerAgentRunContext(
   existing.replyOrigin ??= context.replyOrigin;
   existing.iosCompletion ??= context.iosCompletion;
   existing.onRestartResumeSaved ??= context.onRestartResumeSaved;
+  existing.restartTraceparent ??= context.restartTraceparent;
   if (context.sessionEventDelivery === false) {
     existing.sessionEventDelivery = false;
   }

@@ -1380,7 +1380,7 @@ extension OpenClawChatViewModel {
 
     /// The open chat's key when its row alone can be refreshed. One whole read after a lost connection or a
     /// gap in the events finds what changed meanwhile; after that, events keep the other rows current.
-    private var openChatRowKey: String? {
+    var openChatRowKey: String? {
         #if os(iOS)
         guard self.sidebarData == nil, self.rosterReadsInFlight == 0, let key = self.activeSessionEntry()?.key,
               self.hasAppliedLiveSessions, self.hasWholeRoster,
