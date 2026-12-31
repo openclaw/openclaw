@@ -1,4 +1,4 @@
-import { ErrorCodes } from "@openclaw/gateway-client/browser";
+import { ErrorCodes, GatewayProtocolRequestTimeoutError } from "@openclaw/gateway-client/browser";
 import { lazyModule } from "solid-js";
 import {
   isGatewayRestartUnavailableError,
@@ -197,8 +197,18 @@ export function setSteerFeedback(
 
 export function describeFailedSteer(
   error: unknown,
+  sent: boolean,
   previousOutcome: ChatPendingInputView["queuedInputs"][number]["steerOutcome"],
 ): ChatSteerNote {
+  const answered = error instanceof GatewayRequestError;
+  if (!sent && !answered) {
+    return {
+      kind: "refused",
+      label: t("chat.pendingInputs.steerLabel.refused"),
+      text: t("chat.pendingInputs.steerNotSent"),
+      previousOutcome,
+    };
+  }
   if (isGatewayRestartUnavailableError(error) || isGatewaySuspendUnavailableError(error)) {
     return {
       kind: "refused",
@@ -207,14 +217,16 @@ export function describeFailedSteer(
       previousOutcome,
     };
   }
-  const detail = error === undefined ? "" : formatUiError(error);
+  const detail = answered ? formatUiError(error) : "";
   const refused =
-    error instanceof GatewayRequestError &&
+    answered &&
     (error.gatewayCode === ErrorCodes.FORBIDDEN ||
       error.gatewayCode === ErrorCodes.INVALID_REQUEST);
+  const connectionLost =
+    error !== undefined && !answered && !(error instanceof GatewayProtocolRequestTimeoutError);
   const outcome = refused
     ? t("chat.pendingInputs.steerRefused")
-    : t("chat.pendingInputs.steerUnconfirmed");
+    : t(`chat.pendingInputs.${connectionLost ? "steerConnectionLost" : "steerUnconfirmed"}`);
   return {
     kind: refused ? "refused" : "unconfirmed",
     label: t(`chat.pendingInputs.steerLabel.${refused ? "refused" : "unconfirmed"}`),

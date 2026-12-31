@@ -92,14 +92,23 @@ export async function steerQueuedChatMessage(host: ChatHost, id: string): Promis
     show(input, steering);
     let result: ChatSteerResult | undefined;
     let requestError: unknown;
+    let sent = false;
     try {
-      result = await client.request<ChatSteerResult>("chat.steerNow", {
-        sessionKey: view.sessionKey,
-        agentId: view.agentId,
-        sessionId: view.sessionId,
-        runId,
-        retryQueued: true,
-      });
+      result = await client.request<ChatSteerResult>(
+        "chat.steerNow",
+        {
+          sessionKey: view.sessionKey,
+          agentId: view.agentId,
+          sessionId: view.sessionId,
+          runId,
+          retryQueued: true,
+        },
+        {
+          onSent: () => {
+            sent = true;
+          },
+        },
+      );
     } catch (error) {
       requestError = error;
     }
@@ -107,7 +116,7 @@ export async function steerQueuedChatMessage(host: ChatHost, id: string): Promis
       return;
     }
     if (!result) {
-      const note = describeFailedSteer(requestError, input.steerOutcome);
+      const note = describeFailedSteer(requestError, sent, input.steerOutcome);
       setSteerFeedback(view, runId, note);
       if (note.kind === "refused") {
         show(steering, input);

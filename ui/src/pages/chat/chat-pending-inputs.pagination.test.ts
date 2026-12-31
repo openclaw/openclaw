@@ -1375,6 +1375,7 @@ describe("server-owned pending input pagination", () => {
             runId: "later",
             ...(kind === "chip" ? { retryQueued: true } : {}),
           }),
+          ...(kind === "chip" ? [{ onSent: expect.any(Function) }] : []),
         ],
       ]);
       if (kind === "navigation") {
@@ -2135,6 +2136,7 @@ describe("server-owned pending input pagination", () => {
       expect(host.request.mock.calls.at(-1)).toEqual([
         "chat.steerNow",
         expect.objectContaining({ sessionId, runId: "run-b", retryQueued: true }),
+        { onSent: expect.any(Function) },
       ]);
       const visible = () => view.queuedInputs.filter((item) => item.queued).map((item) => item.id);
       expect(visible()).toEqual(transcript ? [] : ["A"]);

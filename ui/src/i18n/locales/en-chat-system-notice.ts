@@ -44,7 +44,11 @@ const catalog = {
       steerTargetEnded:
         "The reply ended before the message could join it. The message remains queued.",
       steerUnconfirmed:
-        "Couldn’t confirm whether this message joined the reply. Check its position before trying again.",
+        "It isn’t clear yet whether this message joined the reply. Chat checks the queue again as soon as it can.",
+      steerConnectionLost:
+        "The connection dropped before OpenClaw answered, so it isn’t clear yet whether this message joined the reply. Chat checks the queue when it reconnects.",
+      steerNotSent:
+        "The connection dropped before this message could be steered. It remains queued. Try again when Chat reconnects.",
       steerLabel: {
         queued: "Not joined",
         busy: "Still being handled",

@@ -64,7 +64,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-function pendingSteerFixture(requestHandlers: Record<string, unknown> = {}) {
+function pendingSteerFixture(requestHandlers: Record<string, unknown> = {}, sent = true) {
   const queued = { ...input, state: "queued" as const, queued: true as const };
   const page = { items: [queued], total: 1, queuedCount: 1 };
   const host = makeChatPageHost({
@@ -72,6 +72,13 @@ function pendingSteerFixture(requestHandlers: Record<string, unknown> = {}) {
     currentSessionId: sessionId,
     chatMessage: "Unsent draft",
     requestHandlers: { "chat.history": { sessionId, pendingInputs: page }, ...requestHandlers },
+  });
+  const answer = host.request.getMockImplementation()!;
+  host.request.mockImplementation((method, params, options) => {
+    if (sent) {
+      options?.onSent?.("request");
+    }
+    return answer(method, params, options);
   });
   applyChatPendingInputs(host, page);
   return { queued, host, view: getChatPendingInputs(host)! };
@@ -491,7 +498,11 @@ describe("chat composer steering queue", () => {
       ]);
       read(outcome("incompatible"));
       expect(queuedNotes(view)).toEqual([`${steerNote(view)}\n${recorded}`]);
-      expect(steerNote(view)).toContain(error.message);
+      if (kind === "refused") {
+        expect(steerNote(view)).toContain(error.message);
+      } else {
+        expect(steerNote(view)).toBe(t("chat.pendingInputs.steerConnectionLost"));
+      }
       read(outcome("target_ended"));
       expect(queuedNotes(view)).toEqual([t("chat.pendingInputs.steerTargetEnded")]);
     },
@@ -557,6 +568,19 @@ describe("chat composer steering queue", () => {
       queuedCount: 0,
     });
     expect(steerNote(view)).toBeUndefined();
+  });
+
+  it("puts a message back when the request never left the browser", async () => {
+    const { host, view, queued } = pendingSteerFixture(
+      {
+        "chat.steerNow": () => Promise.reject(new Error("gateway not connected")),
+        "chat.history": () => Promise.reject(new Error("gateway not connected")),
+      },
+      false,
+    );
+    await host.steerQueuedChatMessage(`pending-input:${queued.id}`);
+    expect(view.queuedInputs).toEqual([queued]);
+    expect(queuedNotes(view)).toEqual([t("chat.pendingInputs.steerNotSent")]);
   });
 
   it("leaves another unavailable error unconfirmed", async () => {
@@ -709,7 +733,7 @@ describe("chat composer steering queue", () => {
       rejectRequest(new Error("Connection closed"));
       await steering;
       if (change === "reconnects") {
-        expect(steerNote(view)).toContain(t("chat.pendingInputs.steerUnconfirmed"));
+        expect(steerNote(view)).toBe(t("chat.pendingInputs.steerConnectionLost"));
       } else {
         expect(steerNote(view)).toBeUndefined();
       }
