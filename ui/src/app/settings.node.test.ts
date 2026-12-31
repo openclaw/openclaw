@@ -144,6 +144,27 @@ describe("resolveApplicationStartupSettings", () => {
     expect(startup.nativeClient).toBeNull();
   });
 
+  it.each(["token", "bootstrapToken"] as const)(
+    "discards a %s from a rejected implicit native hint instead of using the saved Gateway",
+    (kind) => {
+      const saved = "wss://saved.example";
+      setTestLocation({ protocol: "https:", host: "gateway.example", pathname: "/" });
+      const before = makeUiSettings(saved);
+      const startup = resolveApplicationStartupSettings(before, {
+        pathname: "/",
+        search: "",
+        hash: `#nativeControlAuth=${encodeURIComponent("wss://other.example")}&${kind}=synthetic-page`,
+      });
+      expect(startup.settings.gatewayUrl).toBe(saved);
+      expect(startup.settings.token).toBe(before.token);
+      expect(startup.pendingGatewayUrl).toBeNull();
+      expect(startup.pendingGatewayToken).toBeNull();
+      expect(startup.pendingBootstrapToken).toBeNull();
+      expect(startup.pendingNativeControlAuth).toBeNull();
+      expect(startup.location.hash).toBe("#nativeControlAuth=wss%3A%2F%2Fother.example");
+    },
+  );
+
   it("accepts the Android queryless marker despite a saved query selection and route spelling", () => {
     vi.stubGlobal("navigator", { userAgent: "Android", platform: "Linux armv8l" });
     setTestLocation({ protocol: "https:", host: "gateway.example", pathname: "/openclaw/" });

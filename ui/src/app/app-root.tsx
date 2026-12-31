@@ -535,6 +535,9 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
                 }
               >
                 <span>{t("connection.nativeAdmission.terminalPending")}</span>
+                <a class="btn" href={context.basePath || "/"}>
+                  {t("connection.nativeAdmission.openDashboard")}
+                </a>
               </Show>
             </div>
           </div>

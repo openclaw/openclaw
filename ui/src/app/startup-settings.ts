@@ -225,6 +225,9 @@ export function resolveApplicationStartupSettings(
   const hasBootstrapTokenParam = !remoteIngress && hashParams.has("bootstrapToken");
   const bootstrapToken = normalizeOptionalString(hashParams.get("bootstrapToken"));
   const explicitGatewayUrl = normalizeOptionalString(gatewayUrlRaw);
+  const rejectedImplicitNativeHint = Boolean(
+    requestedNativeGateway && !matchedNativeGateway && !explicitGatewayUrl,
+  );
   const nextGatewayUrl =
     explicitGatewayUrl ?? (token || bootstrapToken ? matchedNativeGateway : null);
   const requiresConfirmation = Boolean(
@@ -238,21 +241,25 @@ export function resolveApplicationStartupSettings(
     location.pathname,
     inferBasePathFromPathname(location.pathname),
   );
-  const shouldResetSessionForToken = Boolean(token && !sessionPath && !requiresConfirmation);
+  const shouldResetSessionForToken = Boolean(
+    token && !rejectedImplicitNativeHint && !sessionPath && !requiresConfirmation,
+  );
   if (hasTokenParam) {
     if (queryToken != null) {
       console.warn(
         "[openclaw] Auth token passed as query parameter (?token=). Use URL fragment instead: #token=<token>. Query parameters may appear in server logs.",
       );
     }
-    if (token && requiresConfirmation) {
-      pendingGatewayToken = token;
-    } else if (token) {
-      updateSettings({ token });
+    if (token && !rejectedImplicitNativeHint) {
+      if (requiresConfirmation) {
+        pendingGatewayToken = token;
+      } else {
+        updateSettings({ token });
+      }
     }
   }
 
-  if (hasBootstrapTokenParam) {
+  if (hasBootstrapTokenParam && !rejectedImplicitNativeHint) {
     pendingBootstrapToken = bootstrapToken ?? null;
     pendingBootstrapProfile =
       bootstrapToken && bootstrapProfile === CONTROL_UI_OWNER_BOOTSTRAP_PROFILE_HINT

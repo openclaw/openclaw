@@ -464,6 +464,9 @@ describe("Control UI Gateway target lineage", () => {
     const { container } = await createGatewaySurface(waiting, "/focus/terminal");
     expect(container.textContent).toContain("Back in the Android Settings header");
     expect(container.querySelector(".terminal-view-unavailable button")).toBeNull();
+    const exit = container.querySelector(".terminal-view-unavailable a");
+    expect(exit?.textContent).toBe("Open dashboard");
+    expect(exit?.getAttribute("href")).toBe("/");
   });
 
   it.each(["desktop", "terminal"] as const)(
