@@ -681,7 +681,7 @@ describe("minimax music generation provider", () => {
       [
         streamFrame({ status: 1, audio: "66" }),
         streamFrame({ status: 1, audio: "6f" }),
-        'data: {"data":\ndata: {"status":2}}',
+        ' data: {"data":\n data: {"status":2}}',
         "data: [DONE]",
       ]
         .map((frame) => frame.trimEnd())

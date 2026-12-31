@@ -64,6 +64,7 @@ function resolveStreamEnvelopeMaxBytes(maxBytes: number): number {
 function musicEventPayloads(event: string) {
   return event
     .split(/\r\n|\n|\r/u)
+    .map((line) => line.trimStart())
     .filter((line) => line.startsWith("data:"))
     .map((line) => line.slice("data:".length).trim())
     .filter(Boolean)
