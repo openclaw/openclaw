@@ -1889,7 +1889,7 @@ esac
       "Missing value for --prefix",
       "unbound variable",
     ],
-    ["empty version", 'parse_args --version ""', "Missing value for --version", ""],
+    ["empty version", 'parse_args --git --version ""', "Missing value for --version", ""],
     [
       "nonbreaking space",
       'LC_ALL=C parse_args --version "\u00a0"',
@@ -1927,11 +1927,20 @@ esac
     }
   });
 
+  it("preserves a Git ref that npm would trim when --git follows --version", () => {
+    const result = runInstallCliShell(`parse_args --version "\u00a0" --git
+      printf '%s:%s' "$INSTALL_METHOD" "$OPENCLAW_VERSION"`);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe("git:\u00a0");
+  });
+
   it("reports an empty version as one JSON error even when --json comes later", () => {
     const result = runInstallCliShell('main --version "" --json --no-onboard');
     expect(result.status).toBe(1);
     expect(result.stderr).toBe("");
-    expect(result.stdout).toBe('{"event":"error","message":"Missing value for --version"}\n');
+    expect(result.stdout).toBe(
+      '{"event":"error","message":"Missing value for --version or OPENCLAW_VERSION"}\n',
+    );
   });
 
   defineInstallerNpmRetryContract(installerContract);

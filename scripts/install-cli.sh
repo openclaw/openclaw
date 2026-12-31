@@ -441,7 +441,7 @@ parse_args() {
         shift
         ;;
       --prefix|--version|--compatible-with|--node-version|--install-method|--method|--git-dir|--dir)
-        if installer_option_missing_value "$@"; then
+        if [[ $# -lt 2 || "${2:-}" == --* ]]; then
           fail "Missing value for $1"
         fi
         case "$1" in
@@ -498,6 +498,9 @@ parse_args() {
         ;;
     esac
   done
+  if installer_version_is_blank "$INSTALL_METHOD" "$OPENCLAW_VERSION"; then
+    fail "Missing value for --version or OPENCLAW_VERSION"
+  fi
 }
 
 os_detect() {

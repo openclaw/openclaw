@@ -1,10 +1,10 @@
 #!/bin/bash
 
 
-installer_option_missing_value() {
-    local value="${2-}"
-    [[ $# -lt 2 || "$value" == --* ]] && return 0
-    [[ "$1" == --version ]] || return 1
+installer_version_is_blank() {
+    local method="$1" value="$2"
+    [[ -z "$value" ]] && return 0
+    [[ "$method" == npm ]] || return 1
 
     local LC_ALL=C
     local js_space=$'[[:space:]]|\xC2\xA0|\xE1\x9A\x80|\xE2\x80[\x80-\x8A\xA8\xA9\xAF]|\xE2\x81\x9F|\xE3\x80\x80|\xEF\xBB\xBF'
