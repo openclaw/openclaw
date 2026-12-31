@@ -57,7 +57,7 @@ export function sanitizeAssistantPhasedContentBlocks(
       const assembled =
         openclawSplitAnswer === true
           ? assembleReplyBlocks(parts, undefined, startsItem)
-          : assembleReplyFences(parts, startsItem);
+          : assembleReplyFences(parts, startsItem, "history");
       for (const [offset, text] of assembled.entries()) {
         if (text !== parts[offset]) {
           filtered[start + offset] = { ...readObjectRecord(filtered[start + offset]), text };

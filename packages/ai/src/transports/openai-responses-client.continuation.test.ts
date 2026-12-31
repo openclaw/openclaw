@@ -1832,6 +1832,8 @@ describe("native OpenAI Responses SSE continuation", () => {
       "hook",
       "hook with prefix removal",
       "hook with prior reply removal",
+      "remove historical user",
+      "rewrite historical reply and remove user",
       "lost state",
       "lost with guidance",
       "lost with queued context",
@@ -1856,6 +1858,9 @@ describe("native OpenAI Responses SSE continuation", () => {
   )(
     "continues a compacted split tool round only with the original draft ($pathway, async=$asyncLookup, keepEndTurn=$keepEndTurn, change=$change)",
     async ({ change, pathway, asyncLookup, keepEndTurn }) => {
+      const editHistory =
+        change === "remove historical user" ||
+        change === "rewrite historical reply and remove user";
       const requestModel = asyncLookup ? astra : { ...astra, id: "gpt-6.3-astra", reasoning: true };
       const state: ProviderPromptState = {};
       const stream = wrapStreamFnWithProviderPromptState({
@@ -1880,6 +1885,14 @@ describe("native OpenAI Responses SSE continuation", () => {
             onPayload: (payload) => {
               if (!isRecord(payload)) {
                 return payload;
+              }
+              if (editHistory && Array.isArray(payload.input) && payload.input.length > 2) {
+                expect(payload.input[1]).toMatchObject({ role: "assistant" });
+                expect(payload.input[2]).toMatchObject({ role: "user" });
+                if (change === "rewrite historical reply and remove user") {
+                  payload.input[1] = wireMessage("msg_previous", "Normalized.");
+                }
+                payload.input.splice(2, 1);
               }
               if (change.startsWith("hook") && Array.isArray(payload.input)) {
                 const callIndex = payload.input.findIndex(
@@ -1961,7 +1974,7 @@ describe("native OpenAI Responses SSE continuation", () => {
       const snapshot = structuredClone(round);
       state.persistentReasoning?.recordCompaction(round);
       const messages: Context["messages"] = [userMessage("checkpoint"), ...round];
-      if (change === "hook with prior reply removal") {
+      if (change === "hook with prior reply removal" || editHistory) {
         messages.splice(
           1,
           0,
@@ -2066,7 +2079,7 @@ describe("native OpenAI Responses SSE continuation", () => {
         expect(sseState.requests[1]).not.toHaveProperty("previous_response_id");
         return;
       }
-      if (change !== "original") {
+      if (change !== "original" && !editHistory) {
         expect(answer.errorMessage).toContain("Persistent lost the response chain");
         expect(sseState.requests).toHaveLength(1);
         return;

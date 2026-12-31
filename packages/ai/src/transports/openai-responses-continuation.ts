@@ -976,29 +976,32 @@ export class PersistentResponsesTurn {
     }
     const activeRound = (payload: ResponsesContinuationRequest) => {
       const input = payload.input ?? [];
-      let start = input.findLastIndex((item) => item.type === "function_call") - callOffset;
+      const start = input.findLastIndex((item) => item.type === "function_call") - callOffset;
       if (start < 0) {
         throw persistentChainLostError();
       }
-      while (start > 0) {
-        const preceding = input[start - 1];
-        if (!preceding || !("role" in preceding) || preceding.role !== "assistant") {
-          break;
-        }
-        start--;
-      }
-      return projectJsonObject(
-        input
-          .slice(start)
-          .filter(
-            (item) =>
-              item.type === "function_call" || ("role" in item && item.role === "assistant"),
-          ),
-      );
+      const items = input
+        .slice(start)
+        .filter(
+          (item) => item.type === "function_call" || ("role" in item && item.role === "assistant"),
+        );
+      const history = input.slice(0, start).flatMap((item) => ("role" in item ? [item.role] : []));
+      return { history, items: projectJsonObject(items) };
     };
     const original = activeRound(request);
     return (payload: ResponsesContinuationRequest) => {
-      if (!projectedJsonEqual(original, activeRound(payload))) {
+      const current = activeRound(payload);
+      if (current.history.at(-1) === "assistant") {
+        let cursor = 0;
+        for (const role of current.history) {
+          const slot = original.history.indexOf(role, cursor);
+          if (slot < 0) {
+            throw persistentChainLostError();
+          }
+          cursor = slot + 1;
+        }
+      }
+      if (!projectedJsonEqual(original.items, current.items)) {
         throw persistentChainLostError();
       }
     };

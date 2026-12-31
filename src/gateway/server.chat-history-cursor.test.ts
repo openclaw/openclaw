@@ -678,47 +678,45 @@ describe("chat.history cursor catch-up", () => {
   );
 
   test.each([
-    ["~~~", "ts\nconst n = 1;\n~~~", "~~~ts\nconst n = 1;\n~~~"],
-    ["~~~", "hello\n~~~", "~~~\nhello\n~~~"],
-    ["~~~", "text\nstatus=ready\n~~~", "~~~text\nstatus=ready\n~~~"],
-    ["~~~", "~/bin/check\n~~~", "~~~\n~/bin/check\n~~~"],
-    ["```", "`value`\n```", "```\n`value`\n```"],
-    ["~~~", "bash\n~~~", "~~~\nbash\n~~~"],
-    ["```", "hello\nworld\n```", "```\nhello\nworld\n```"],
-    ["```", "python\n>>> 2 + 2\n4\n```", "```\npython\n>>> 2 + 2\n4\n```"],
-  ])(
-    "preserves code in ordinary saved replies split after %s before %s",
-    async (marker, body, sameItem) => {
-      const { context } = await createCursorSession(
-        ["unsigned", "same", "distinct"].map((identity, index) =>
-          transcriptEvent(
-            "example-" + index,
-            index ? "example-" + (index - 1) : null,
-            "assistant",
-            [marker, body].map((text, part) => ({
-              type: "text",
-              text,
-              textSignature:
-                identity === "unsigned"
-                  ? undefined
-                  : JSON.stringify({
-                      v: 1,
-                      phase: "final_answer",
-                      id: identity === "same" ? "code" : "code-" + part,
-                    }),
-            })),
-          ),
+    ["~~~", "ts\nconst n = 1;\n~~~"],
+    ["~~~", "hello\n~~~"],
+    ["~~~", "text\nstatus=ready\n~~~"],
+    ["~~~", "~/bin/check\n~~~"],
+    ["```", "`value`\n```"],
+    ["~~~", "bash\n~~~"],
+    ["```", "hello\nworld\n```"],
+    ["```", "python\n>>> 2 + 2\n4\n```"],
+  ])("preserves code in ordinary saved replies split after %s before %s", async (marker, body) => {
+    const { context } = await createCursorSession(
+      ["unsigned", "same", "distinct"].map((identity, index) =>
+        transcriptEvent(
+          "example-" + index,
+          index ? "example-" + (index - 1) : null,
+          "assistant",
+          [marker, body].map((text, part) => ({
+            type: "text",
+            text,
+            textSignature:
+              identity === "unsigned"
+                ? undefined
+                : JSON.stringify({
+                    v: 1,
+                    phase: "final_answer",
+                    id: identity === "same" ? "code" : "code-" + part,
+                  }),
+          })),
         ),
-      );
-      const history = await callChat<History>(context, "chat.history");
-      expect(history.ok).toBe(true);
-      expect(history.payload?.messages.map((row) => extractText(row))).toEqual([
-        marker + "\n" + body,
-        sameItem,
-        marker + "\n" + body,
-      ]);
-    },
-  );
+      ),
+    );
+    const history = await callChat<History>(context, "chat.history");
+    expect(history.ok).toBe(true);
+    const expected = marker + "\n" + body;
+    expect(history.payload?.messages.map((row) => extractText(row))).toEqual([
+      expected,
+      expected,
+      expected,
+    ]);
+  });
 
   test("keeps a literal fence inside a longer saved example across provider items", async () => {
     const parts = ["````md", "```", "ts\nconst n = 1;\n````"];

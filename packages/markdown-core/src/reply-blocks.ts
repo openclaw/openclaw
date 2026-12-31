@@ -334,13 +334,18 @@ export function assembleReplyBlocks(
 export function assembleReplyFences(
   parts: readonly string[],
   startsItem?: (index: number) => boolean,
+  source: "snapshot" | "history" = "snapshot",
 ): readonly string[] {
   if (parts.length < 2 || !parts.some((part) => /[`~]$/.test(part))) {
     return preserveItemBoundaries(parts, startsItem);
   }
-  const separators = replyBlockSeparators(parts, undefined, startsItem).map((separator, index) =>
-    /[`~]$/.test(parts[index - 1] ?? "") ? separator : "\n",
-  );
+  const separators = replyBlockSeparators(parts, undefined, startsItem).map((separator, index) => {
+    const previous = parts[index - 1] ?? "";
+    if (source === "history" && !parts[index]?.startsWith(previous.slice(-1))) {
+      return "\n";
+    }
+    return /[`~]$/.test(previous) ? separator : "\n";
+  });
   return mergeReplyFragments(parts, separators, startsItem);
 }
 
