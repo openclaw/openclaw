@@ -176,6 +176,8 @@ it("filters by canonical owner with bounded profile reads per automation", async
     ];
     const ids = Array.from({ length: 128 }, (_, i) => `person-${i}`);
     using snapshot = vi.spyOn(catalogReads, "readUserProfileCatalogSnapshot").mockResolvedValue({
+      ok: true,
+      sourceAdmitted: true,
       type: "userProfiles.catalog",
       profiles: [
         ...ids.map((id) => entry(id)),
