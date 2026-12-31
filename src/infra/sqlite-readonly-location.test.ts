@@ -14,6 +14,7 @@ import { startSqliteConcurrentWriter } from "./sqlite-concurrent-writer.test-sup
 import * as copies from "./sqlite-file-copy.js";
 import { readMainDatabasePosixLocks } from "./sqlite-posix-locks.test-support.js";
 import { resolvePrivateSqliteSnapshotStagingRoot } from "./sqlite-private-directory.js";
+import { inspectSqliteReadOnlyLocation } from "./sqlite-readonly-location.inspection.js";
 import {
   prepareSqliteReadOnlyCopyInProcess,
   prepareSqliteReadOnlyLocationInProcess,
@@ -21,6 +22,10 @@ import {
   SqliteSourceChangedError,
 } from "./sqlite-readonly-location.js";
 import type { PreparedSqliteReadOnlyLocation } from "./sqlite-readonly-location.types.js";
+import {
+  SQLITE_INSPECTION_CONTENTION_PREFIX,
+  sqliteReadOnlyWorkerRequestArgs,
+} from "./sqlite-readonly-worker-protocol.js";
 import { withSqliteReadOnlyWorkerScope } from "./sqlite-readonly-worker.js";
 import { MAX_SNAPSHOT_ATTEMPTS } from "./sqlite-snapshot-policy.js";
 import {
@@ -823,6 +828,44 @@ it("takes one read transaction when a live WAL writer outlasts every raw copy", 
     owner.release();
   }
 });
+
+it.each([false, true])(
+  "reports preview contention without pinning the serving WAL (identity %s)",
+  async (pinned) => {
+    const source = createTempDatabasePath();
+    const stagingRoot = tempDirs.make("sqlite-preview-churn-");
+    using writer = new sqlite.DatabaseSync(source);
+    writer.exec("PRAGMA journal_mode=WAL; CREATE TABLE probe(value); INSERT INTO probe VALUES(1)");
+    const family = ["", "-wal", "-shm"].map((suffix) => source + suffix);
+    const before = family.map((file) => fs.readFileSync(file));
+    const backup = vi.spyOn(sqlite, "backup");
+    const copy = copies.copySqliteFile;
+    const raw = vi.spyOn(copies, "copySqliteFile").mockImplementation(async (...args) => {
+      const result = await copy(...args);
+      const bytes = fs.readFileSync(args[1]);
+      bytes.writeUInt32BE(bytes.readUInt32BE(60) + 1, 60);
+      fs.writeFileSync(args[1], bytes);
+      return result;
+    });
+    const args = sqliteReadOnlyWorkerRequestArgs(source, {
+      mode: "sync",
+      stagingRoot,
+      copyOnly: true,
+      expectedSourceIdentity: pinned ? readDatabasePathIdentitySync(source) : undefined,
+    });
+    const reply = await inspectSqliteReadOnlyLocation(args, new Map(), (prepared) => {
+      prepared.cleanup();
+    });
+    expect(reply).toMatchObject({
+      ok: false,
+      message: expect.stringContaining(SQLITE_INSPECTION_CONTENTION_PREFIX),
+    });
+    expect(raw).toHaveBeenCalledTimes(MAX_SNAPSHOT_ATTEMPTS);
+    expect(backup).not.toHaveBeenCalled();
+    expect(fs.readdirSync(stagingRoot)).toEqual([]);
+    expect(family.map((file) => fs.readFileSync(file))).toEqual(before);
+  },
+);
 
 it("keeps a WAL family without its index byte-neutral when every raw copy changes", async () => {
   const root = tempDirs.make("sqlite-unindexed-churn-");

@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { DatabaseSync } from "node:sqlite";
 import { isPathInside } from "@openclaw/fs-safe/path";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { withStateDatabaseColdAdmissionAsync } from "../infra/gateway-state-owner-cold-admission.js";
@@ -19,6 +20,7 @@ export const artifactPreservingReads = resolveGlobalSingleton(
           agentDatabases: boolean;
           temporary?: boolean;
           readers: Set<() => void>;
+          snapshotReaders?: WeakSet<DatabaseSync>;
           privateRoots: Set<string>;
           snapshots: Map<
             string,

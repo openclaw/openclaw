@@ -323,6 +323,7 @@ export function runSqliteReadOnlyWorker(
     stagingRoot?: string;
     signal?: AbortSignal;
     expectedSourceIdentity?: DatabaseFileIdentity;
+    copyOnly?: boolean;
   },
 ): Promise<string>;
 export function runSqliteReadOnlyWorker(
@@ -625,6 +626,7 @@ export function runSqliteReadOnlyWorkerSync(
   stagingRoot: string | undefined,
   mode?: "sync" | "content-version" | "file-generation" | "update-generation",
   expectedSourceIdentity?: DatabaseFileIdentity,
+  copyOnly?: boolean,
 ): string;
 export function runSqliteReadOnlyWorkerSync(
   pathname: string,
@@ -638,6 +640,7 @@ export function runSqliteReadOnlyWorkerSync(
     | "state-sqlite-populated"
     | "backup-engine" = "sync",
   expectedSourceIdentity?: DatabaseFileIdentity,
+  copyOnly?: boolean,
 ): string | BackupEngine | boolean {
   let output: SqliteReadOnlyWorkerOutput;
   try {
@@ -645,6 +648,7 @@ export function runSqliteReadOnlyWorkerSync(
       mode,
       stagingRoot,
       expectedSourceIdentity,
+      copyOnly,
     });
   } catch (error) {
     if (mode !== "sync" || !(error instanceof Error)) {

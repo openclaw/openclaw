@@ -138,6 +138,7 @@ export type SqliteReadOnlyWorkerOptions =
       stagingRoot?: string;
       signal?: AbortSignal;
       expectedSourceIdentity?: DatabaseFileIdentity;
+      copyOnly?: boolean;
     };
 export function sqliteReadOnlyWorkerRequestArgs(
   pathname: string,
@@ -155,11 +156,18 @@ export function sqliteReadOnlyWorkerRequestArgs(
     options.mode === "auth-profile-rows" || options.mode === "operation"
       ? undefined
       : options.expectedSourceIdentity;
-  if (expected !== undefined) {
+  const copyOnly = options.mode === "sync" && options.copyOnly;
+  if (expected !== undefined || copyOnly) {
     if (options.mode !== "sync" && options.mode !== "staged-sync" && options.mode !== "metadata") {
       throw new Error("SQLite source identity is supported only for sync or metadata snapshots");
     }
-    args.push(stagingRoot ?? "", JSON.stringify(readDatabaseFileIdentity(expected)));
+    args.push(
+      stagingRoot ?? "",
+      expected === undefined ? "" : JSON.stringify(readDatabaseFileIdentity(expected)),
+    );
+    if (copyOnly) {
+      args.push("copy-only");
+    }
   } else if (stagingRoot) {
     args.push(stagingRoot);
   }

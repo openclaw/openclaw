@@ -9,7 +9,10 @@ import {
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import { openNodeSqliteDatabase } from "./node-sqlite.js";
 import { backupNodeSqliteDatabase } from "./sqlite-backup.js";
-import { withSqliteInspectionOperation } from "./sqlite-error-diagnostics.js";
+import {
+  markSqliteInspectionOperation,
+  withSqliteInspectionOperation,
+} from "./sqlite-error-diagnostics.js";
 import { copySqliteFile } from "./sqlite-file-copy.js";
 import { resolvePrivateSqliteSnapshotStagingRoot } from "./sqlite-private-directory.js";
 import {
@@ -81,7 +84,7 @@ function statIfPresent(pathname: string): BigIntStats | undefined {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
       return undefined;
     }
-    throw error;
+    throw markSqliteInspectionOperation(error, "source");
   }
 }
 
@@ -104,7 +107,7 @@ function openPinnedFile(
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
       throw new SqliteSourceChangedError("source-disappeared");
     }
-    throw error;
+    throw markSqliteInspectionOperation(error, "source");
   }
   try {
     const identity = fs.fstatSync(descriptor, { bigint: true });
@@ -118,7 +121,7 @@ function openPinnedFile(
     return { descriptor, identity, pathname };
   } catch (error) {
     fs.closeSync(descriptor);
-    throw error;
+    throw markSqliteInspectionOperation(error, "source");
   }
 }
 
@@ -129,7 +132,9 @@ export function readSourceJournalMode(
   const source = openPinnedFile(pathname, expectedSourceIdentity);
   try {
     const header = Buffer.alloc(SQLITE_HEADER_BYTES);
-    const bytesRead = fs.readSync(source.descriptor, header, 0, header.length, 0);
+    const bytesRead = withSqliteInspectionOperation("source", () =>
+      fs.readSync(source.descriptor, header, 0, header.length, 0),
+    );
     assertPinnedIdentityUnchanged(source);
     if (bytesRead === 0) {
       return "empty";
@@ -147,7 +152,9 @@ export function readSourceJournalMode(
 }
 
 function assertPinnedIdentityUnchanged(file: PinnedFile): void {
-  const opened = fs.fstatSync(file.descriptor, { bigint: true });
+  const opened = withSqliteInspectionOperation("source", () =>
+    fs.fstatSync(file.descriptor, { bigint: true }),
+  );
   const current = statIfPresent(file.pathname);
   if (
     !opened.isFile() ||
@@ -173,7 +180,7 @@ export function copySourceFile(
       if (extractErrorCode(error) === "ENOENT") {
         throw new SqliteSourceChangedError("source-disappeared", { cause: error });
       }
-      throw error;
+      throw markSqliteInspectionOperation(error, "source");
     }
     const target = copyRootFileSync({
       source: { rootPath: path.dirname(physicalSourcePath), absolutePath: physicalSourcePath },
@@ -636,13 +643,18 @@ export async function prepareSqliteReadOnlyCopyInProcess(
   pathname: string,
   stagingRoot?: SqliteSnapshotDestination,
   expectedSourceIdentity?: DatabaseFileIdentity,
+  options?: { copyOnly?: boolean },
 ): Promise<PreparedSqliteReadOnlyLocation> {
   try {
     return await copyPreparedLocation(
       prepareArtifactPreservingCopy(pathname, stagingRoot, expectedSourceIdentity),
     );
   } catch (error) {
-    if (!(error instanceof SqliteSourceChangedError) || !LIVE_WRITER_CHANGES.has(error.reason)) {
+    if (
+      options?.copyOnly ||
+      !(error instanceof SqliteSourceChangedError) ||
+      !LIVE_WRITER_CHANGES.has(error.reason)
+    ) {
       throw error;
     }
     const canonicalPath = fs.realpathSync.native(pathname);

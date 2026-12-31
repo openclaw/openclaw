@@ -16,6 +16,7 @@ import {
 import { readCustodiedDrainedSqliteSource } from "../state/openclaw-state-maintenance-context.js";
 import { getDatabaseEngineInput } from "./database-engine/context.js";
 import { openNodeSqliteDatabase, resolveImmutableSqliteFileUri } from "./node-sqlite.js";
+import { withSqliteInspectionOperation } from "./sqlite-error-diagnostics.js";
 import { SqliteSnapshotCleanupError } from "./sqlite-lifecycle-errors.js";
 import { prepareSqliteSnapshotFromLiveOwner } from "./sqlite-live-snapshot.js";
 import { resolvePrivateSqliteSnapshotStagingRoot } from "./sqlite-private-directory.js";
@@ -204,7 +205,11 @@ export function openSqliteReadOnlyDatabase(
   const location =
     snapshot?.location ??
     (drained ? resolveImmutableSqliteFileUri(sourceIdentity.canonicalPath) : pathname);
-  const db = openNodeSqliteDatabase(location, { ...options, readOnly: true });
+  const open = () => openNodeSqliteDatabase(location, { ...options, readOnly: true });
+  const db = snapshot && scope.temporary ? withSqliteInspectionOperation("snapshot", open) : open();
+  if (snapshot && scope.temporary) {
+    (scope.snapshotReaders ??= new WeakSet()).add(db);
+  }
   const dispose = db.close.bind(db);
   native.close = () => {
     if (db.isOpen) {
@@ -270,6 +275,7 @@ export async function prepareSqliteReadOnlyLocation(
             signal: flightSignal,
             stagingRoot,
             expectedSourceIdentity: options.expectedSourceIdentity,
+            copyOnly: temporary && preserveSourceArtifacts,
           });
           flightSignal.throwIfAborted();
           bindReusableSqliteSource(location, source);
@@ -561,7 +567,7 @@ export function prepareSqliteReadOnlyLocationSync(
   const stagingRoot = createSqliteSnapshotStagingDirectorySync(snapshotParent());
   try {
     const prepared = adoptPreparedLocation(
-      runSqliteReadOnlyWorkerSync(pathname, stagingRoot, "sync", expectedSourceIdentity),
+      runSqliteReadOnlyWorkerSync(pathname, stagingRoot, "sync", expectedSourceIdentity, temporary),
       stagingRoot,
       temporary,
     );

@@ -345,18 +345,19 @@ it("stops preview when the worker cannot stage an unregistered custom store", as
   const run = sqliteWorker.runSqliteReadOnlyWorkerSync;
   const roots: string[] = [];
   vi.spyOn(sqliteWorker, "runSqliteReadOnlyWorkerSync").mockImplementation(
-    (pathname, stagingRoot, mode, identity) => {
+    (pathname, stagingRoot, mode, identity, copyOnly) => {
       if (pathname === store && mode === "sync" && stagingRoot) {
+        expect(copyOnly).toBe(true);
         roots.push(stagingRoot);
         const blocked = path.join(stagingRoot, "not-a-directory");
         fs.writeFileSync(blocked, "");
         try {
-          return run(pathname, blocked, mode, identity);
+          return run(pathname, blocked, mode, identity, copyOnly);
         } finally {
           fs.unlinkSync(blocked);
         }
       }
-      return run(pathname, stagingRoot, mode, identity);
+      return run(pathname, stagingRoot, mode, identity, copyOnly);
     },
   );
   await expect(
@@ -380,6 +381,7 @@ it.each([
     if (!args || i < 0 || args[i + 1] !== "sync" || args[i + 2] !== store) {
       return spawn(command, args, options);
     }
+    expect(args[i + 5]).toBe("copy-only");
     const root = args[i + 3]!;
     roots.push(root);
     if (reason === "missing runtime") {
@@ -403,6 +405,59 @@ it.each([
   expect(fs.existsSync(roots[0]!)).toBe(false);
   expectUnchanged();
 });
+
+it("refuses preview when a custom store cannot stabilize", async () => {
+  const { store, discover, expectUnchanged } = createCustomPreviewStore();
+  const { SqliteReadOnlyInspectionContentionError } =
+    await import("../infra/sqlite-readonly-worker-protocol.js");
+  const run = sqliteWorker.runSqliteReadOnlyWorkerSync;
+  const busy = new SqliteReadOnlyInspectionContentionError("changed during copy");
+  vi.spyOn(sqliteWorker, "runSqliteReadOnlyWorkerSync").mockImplementation((pathname, ...args) => {
+    if (pathname === store) {
+      throw busy;
+    }
+    return run(pathname, ...args);
+  });
+  await expect(
+    withArtifactPreservingStateReads(discover, { agentDatabases: true, temporary: true }),
+  ).rejects.toBe(busy);
+  expectUnchanged();
+});
+
+it.each(["open", "read"])(
+  "stops preview on private image %s errors without losing the custom store",
+  async (phase) => {
+    const { discover, expectUnchanged } = createCustomPreviewStore();
+    const open = nodeSqlite.openNodeSqliteDatabase;
+    const error = Object.assign(new Error("private storage unavailable"), {
+      code: "ERR_SQLITE_ERROR",
+      errcode: phase === "open" ? 14 : 10,
+    });
+    const locations: string[] = [];
+    vi.spyOn(nodeSqlite, "openNodeSqliteDatabase").mockImplementation(
+      (location, options, identity) => {
+        if (!options?.readOnly || path.basename(location) !== "database.sqlite") {
+          return open(location, options, identity);
+        }
+        locations.push(location);
+        if (phase === "open") {
+          throw error;
+        }
+        const db = open(location, options, identity);
+        vi.spyOn(db, "prepare").mockImplementation(() => {
+          throw error;
+        });
+        return db;
+      },
+    );
+    await expect(
+      withArtifactPreservingStateReads(discover, { agentDatabases: true, temporary: true }),
+    ).rejects.toBe(error);
+    expect(locations).toHaveLength(1);
+    expect(fs.existsSync(locations[0]!)).toBe(false);
+    expectUnchanged();
+  },
+);
 
 it("inspects the same temporary image that resolved the custom store owner", async () => {
   const { store, discover, expectUnchanged } = createCustomPreviewStore();

@@ -9,6 +9,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import { listDirectoryTreeStrictSync } from "./directory-walk.js";
 import { requireNodeSqlite } from "./node-sqlite.js";
+import { readSqliteInspectionOperation } from "./sqlite-error-diagnostics.js";
 import * as sqliteCopy from "./sqlite-file-copy.js";
 import {
   prepareSqliteReadOnlyCopyInProcess,
@@ -185,6 +186,34 @@ function interceptReads(
     },
   );
 }
+
+it.each(["-wal", "-journal"])(
+  "identifies denied %s reads as source failures in both copy paths",
+  async (suffix) => {
+    const { sourcePath, stagingRoot, prepare } = createDatabaseFixture(
+      "PRAGMA journal_mode=WAL; PRAGMA user_version=7;",
+    );
+    const sidecar = sourcePath + suffix;
+    fs.writeFileSync(sidecar, Buffer.alloc(32));
+    const open = fs.openSync;
+    const failures: Error[] = [];
+    vi.spyOn(fs, "openSync").mockImplementation((file, flags, mode) => {
+      if (file === sidecar) {
+        const error = Object.assign(new Error("access denied"), { code: "EACCES", path: sidecar });
+        failures.push(error);
+        throw error;
+      }
+      return open(file, flags, mode);
+    });
+    expect(prepare).toThrow("access denied");
+    await expect(prepareSqliteReadOnlyCopyInProcess(sourcePath, stagingRoot)).rejects.toThrow(
+      "access denied",
+    );
+    expect(failures.map(readSqliteInspectionOperation)).toEqual(["source", "source"]);
+    expect(fs.readdirSync(stagingRoot)).toEqual([]);
+    expect(fs.readFileSync(sidecar)).toEqual(Buffer.alloc(32));
+  },
+);
 
 it("rejects a changed main image beside an empty WAL", () => {
   const fixture = createFixture(Buffer.alloc(0));
