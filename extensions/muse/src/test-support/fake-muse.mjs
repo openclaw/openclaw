@@ -92,6 +92,23 @@ function answer() {
     complete("completed");
   }
 }
+function playScript() {
+  let count = 0;
+  createInterface({ input: createConnection(process.env.MUSE_FIXTURE_SCRIPT) }).on(
+    "line",
+    (line) => {
+      const { say, tool } = JSON.parse(line);
+      const itemId = `${active.turnId}-${++count}`;
+      if (say) {
+        item("agentMessage", "completed", { itemId, text: say });
+      } else if (tool) {
+        item("toolCall", "completed", { itemId, tool: "read_file", callId: tool, args: "{}" });
+      } else {
+        complete("completed");
+      }
+    },
+  );
+}
 createInterface({ input: process.stdin }).on("line", (line) => {
   log(line);
   const { id, method, params = {} } = JSON.parse(line);
@@ -145,7 +162,9 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     setImmediate(() => {
       const { prompt, turnId } = active;
       event("turn/started", { commandId: params.commandId, sourceRange });
-      if (prompt === "crash") {
+      if (process.env.MUSE_FIXTURE_SCRIPT) {
+        playScript();
+      } else if (prompt === "crash") {
         process.stderr.write("fixture: provider process crashed\n");
         process.exit(7);
       } else if (prompt === "fail") {
