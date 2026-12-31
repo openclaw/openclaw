@@ -99,4 +99,59 @@ struct StatusMenuGatewayRoleTests {
             "gateway.profile:b -> profile:b = B · " + String(localized: "Saved"),
         ])
     }
+
+    @Test func `long saved gateway names keep the distinction they had without role labels`() throws {
+        let saved = String(localized: "Saved")
+        var first = ""
+        var second = ""
+        search: for count in 4...100 {
+            for position in 0...count {
+                let left = String(repeating: "m", count: position)
+                let right = String(repeating: "m", count: count - position)
+                let a = left + "1" + right
+                let b = left + "2" + right
+                let labeledA = a + " · " + saved
+                if StatusMenuMetrics.fittedTitle(a) != a || StatusMenuMetrics.fittedTitle(b) != b {
+                    break search
+                }
+                let fittedA = StatusMenuMetrics.fittedTitle(labeledA)
+                if fittedA != labeledA, fittedA == StatusMenuMetrics.fittedTitle(b + " · " + saved) {
+                    first = a
+                    second = b
+                    break search
+                }
+            }
+        }
+        try #require(!first.isEmpty, "expected two names that collide only after adding the role")
+
+        let menu = NSMenu()
+        let renderer = StatusMenuRenderer(menu: menu)
+        let gateways = [
+            self.item(.primary, "Primary server", isPrimary: true),
+            self.item(.profile("a"), first),
+            self.item(.profile("b"), second),
+        ]
+        renderer.reconcile(StatusMenuDescriptor.build(from: StatusMenuDescriptor.Snapshot(gateways: gateways)))
+        let a = try #require(menu.items.first { $0.representedObject as? String == "gateway.profile:a" })
+        let b = try #require(menu.items.first { $0.representedObject as? String == "gateway.profile:b" })
+        let primary = try #require(menu.items.first { $0.representedObject as? String == "gateway.primary" })
+        #expect(a.title == first)
+        #expect(b.title == second)
+        #expect(a.title != b.title)
+        #expect(a.subtitle == saved)
+        #expect(b.subtitle == saved)
+        #expect(a.identifier?.rawValue == "profile:a")
+        #expect(b.identifier?.rawValue == "profile:b")
+        #expect(primary.title == "Primary server · " + String(localized: "Primary"))
+        #expect(primary.subtitle == nil)
+
+        renderer.reconcile(StatusMenuDescriptor.build(from: StatusMenuDescriptor.Snapshot(gateways: [
+            self.item(.primary, "Primary server", isPrimary: true),
+            self.item(.profile("a"), "Short"),
+            self.item(.profile("b"), second),
+        ])))
+        let renamed = try #require(menu.items.first { $0.representedObject as? String == "gateway.profile:a" })
+        #expect(renamed.title == "Short · " + saved)
+        #expect(renamed.subtitle == nil)
+    }
 }

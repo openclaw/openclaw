@@ -263,16 +263,14 @@ final class StatusMenuSummaries: NSObject {
         self.reconcileSubmenu(for: item, entries: entries)
     }
 
-    /// Rows keep their own target. The primary and a saved dashboard can share
-    /// a name, or the primary can show its hostname, so label each role.
-    static func gatewayRowTitle(_ gateway: DashboardGatewayMenuItem) -> String {
+    static func gatewayRole(_ gateway: DashboardGatewayMenuItem) -> String? {
         switch gateway.target {
         case .primary:
-            gateway.name + " · " + String(localized: "Primary")
+            String(localized: "Primary")
         case .profile:
-            gateway.name + " · " + String(localized: "Saved")
+            String(localized: "Saved")
         case .local:
-            gateway.name
+            nil
         }
     }
 
@@ -280,6 +278,7 @@ final class StatusMenuSummaries: NSObject {
         item.identifier = NSUserInterfaceItemIdentifier(gateway.id)
         item.target = self
         item.isAlternate = isAlternate
+        item.subtitle = nil
         if isAlternate {
             item.title = String(format: String(localized: "Set %@ as Primary…"), gateway.name)
             item.action = #selector(Self.setPrimary(_:))
@@ -287,7 +286,17 @@ final class StatusMenuSummaries: NSObject {
             item.image = nil
             item.state = .off
         } else {
-            item.title = Self.gatewayRowTitle(gateway)
+            if let role = Self.gatewayRole(gateway) {
+                let labeled = gateway.name + " · " + role
+                if StatusMenuMetrics.fittedTitle(labeled) == labeled {
+                    item.title = labeled
+                } else {
+                    item.title = gateway.name
+                    item.subtitle = role
+                }
+            } else {
+                item.title = gateway.name
+            }
             item.action = #selector(Self.openGateway(_:))
             item.keyEquivalentModifierMask = []
             item.image = Self.gatewayImage(health: gateway.health, name: gateway.name)
