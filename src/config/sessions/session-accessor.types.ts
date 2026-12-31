@@ -463,6 +463,7 @@ export type SessionEntryTargetPatchScope = {
 };
 
 export type SessionEntryReplacementSnapshot = SessionEntrySummary & {
+  diffBaselineJson?: string;
   archiveUndoMarker?: string;
 };
 

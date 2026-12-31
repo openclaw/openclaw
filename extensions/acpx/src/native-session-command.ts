@@ -231,6 +231,7 @@ export function createAcpxNativeSessionCommand(params: {
         binding.pending
           ? `Refresh ${binding.pending.operationId} is queued for the next turn.`
           : undefined,
+        binding.pendingLaunchId ? `Candidate launch ID ${binding.pendingLaunchId}.` : undefined,
       ]
         .filter(Boolean)
         .join(" ");

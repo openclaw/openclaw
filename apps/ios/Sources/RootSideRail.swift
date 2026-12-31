@@ -19,6 +19,7 @@ struct RootSideRail: View {
 
     let presentation: RootSidebarPresentation
     let selectedDestination: RootTabs.SidebarDestination
+    let isDrawerLayout: Bool
     let showsPages: Bool
     let animation: Animation?
     let selectDestination: (RootTabs.SidebarDestination) -> Void
@@ -31,12 +32,15 @@ struct RootSideRail: View {
             offersShare: self.appModel.chatPresentation.viewModel?.gatewayHasMultiplePeople == true).slots
         ZStack(alignment: .bottom) {
             if isPresented {
-                RootSidebarFooter(
-                    axis: .vertical,
-                    isSettingsSelected: self.selectedDestination == .settings,
-                    selectDestination: self.selectDestination,
-                    openSearch: self.openSearch)
-                    .transition(.opacity)
+                if self.isDrawerLayout || slots >= 2 {
+                    RootSidebarFooter(
+                        axis: .vertical,
+                        offersNewChat: !self.showsPages,
+                        isSettingsSelected: self.selectedDestination == .settings,
+                        selectDestination: self.selectDestination,
+                        openSearch: self.openSearch)
+                        .transition(.opacity)
+                }
             } else if self.showsPages, slots > 0 {
                 self.pageSwitcher(Self.pages(
                     pinned: RootTabs.visiblePinnedSidebarPages(
@@ -164,6 +168,7 @@ struct RootSidebarFooter: View {
     @Environment(NodeAppModel.self) private var appModel
 
     var axis: Axis = .horizontal
+    var offersNewChat = true
     let isSettingsSelected: Bool
     let selectDestination: (RootTabs.SidebarDestination) -> Void
     let openSearch: () -> Void
@@ -172,6 +177,9 @@ struct RootSidebarFooter: View {
         GlassEffectContainer(spacing: 8) {
             if self.axis == .vertical {
                 VStack(spacing: 10) {
+                    if self.offersNewChat {
+                        OpenClawSideRailNewChatButton(action: self.startNewChat)
+                    }
                     self.settingsButton
                     self.searchButton
                 }
@@ -207,10 +215,7 @@ struct RootSidebarFooter: View {
     }
 
     private var newChatButton: some View {
-        Button {
-            self.appModel.requestNewChat()
-            self.selectDestination(.chat)
-        } label: {
+        Button(action: self.startNewChat) {
             self.newChatLabel
                 .frame(minHeight: 44)
                 .foregroundStyle(OpenClawSidebarPalette.textStrong)
@@ -220,6 +225,11 @@ struct RootSidebarFooter: View {
         .glassEffect(.regular.interactive(), in: Capsule())
         .disabled(!self.appModel.canStartNewChat)
         .accessibilityLabel(String(localized: "New Chat"))
+    }
+
+    private func startNewChat() {
+        self.appModel.requestNewChat()
+        self.selectDestination(.chat)
     }
 
     private var newChatLabel: some View {

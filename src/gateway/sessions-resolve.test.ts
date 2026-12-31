@@ -186,12 +186,31 @@ describe("resolveSessionKeyFromResolveParams", () => {
       [workKey]: session(workKey, { updatedAt: 2 }),
     });
 
-    expect(
-      resolve(
-        { shortId: "feedface", agentId: "main" },
-        { agents: { entries: { main: {}, work: {} } } },
-      ),
-    ).toEqual(resolved(mainKey));
+    const cfg: OpenClawConfig = { agents: { entries: { main: {}, work: {} } } };
+    expect(resolve({ shortId: "feedface", agentId: "main" }, cfg)).toEqual(resolved(mainKey));
+    expect(resolve({ shortId: "feedface", agentId: "Ops中文" }, cfg)).toEqual({
+      ok: false,
+      error: {
+        code: "INVALID_REQUEST",
+        message: 'Unknown agent id "Ops中文"',
+      },
+    });
+  });
+
+  it("resolves an exact configured agent key before scanning stores", () => {
+    const opsKey = "agent:_ops:thread:feedface-0000-4000-8000-000000000003";
+    const mainKey = "agent:main:thread:feedface-0000-4000-8000-000000000004";
+    setStore({
+      [opsKey]: session(opsKey, { updatedAt: 2 }),
+      [mainKey]: session(mainKey),
+    });
+    const cfg: OpenClawConfig = { agents: { entries: { main: {}, "_ops-": {} } } };
+
+    expect(resolve({ shortId: "feedface", agentId: "_ops-" }, cfg)).toEqual({
+      ok: true,
+      key: opsKey,
+      agentId: "_ops",
+    });
   });
 
   it("resolves a configured global alias with its stored non-default owner", () => {
