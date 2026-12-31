@@ -986,7 +986,7 @@ describe("history guard compaction at the request boundary", () => {
   it("leaves earlier photos out instead of summarizing a chat that still fits", async () => {
     const limits = { maxBytes: 524_288, maxEvents: 1_000 };
     const imageModel = { ...guardModel, input: ["text" as const, "image" as const] };
-    const { scope, writer } = await stored();
+    const { scope } = await stored();
     const photo = (turn: number) => `T${turn}E${"A".repeat(39_996)}`;
     const cutAt: number[] = [];
     let earlier: string[] = [];
