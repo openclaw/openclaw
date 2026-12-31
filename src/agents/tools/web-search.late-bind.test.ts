@@ -218,8 +218,9 @@ it("keeps a plugin tool's own externalContent field in Tool Search values", asyn
 });
 
 it("stamps Claude CLI native search details for client source previews", async () => {
+  type Hits = Array<{ url: string; title: string }>;
   mocks.runIsolatedCompletion.mockImplementation(
-    async (params: { onWebSearchResults: (hits: Array<{ url: string; title: string }>) => void }) => {
+    async (params: { onWebSearchResults: (hits: Hits) => void }) => {
       params.onWebSearchResults([{ url: "https://example.com/guide", title: "Guide" }]);
     },
   );
@@ -230,7 +231,12 @@ it("stamps Claude CLI native search details for client source previews", async (
   expect(result?.details).toMatchObject({
     kind: "results",
     provider: "claude-cli",
-    externalContent: { untrusted: true, source: "web_search", wrapped: true, provider: "claude-cli" },
+    externalContent: {
+      untrusted: true,
+      source: "web_search",
+      wrapped: true,
+      provider: "claude-cli",
+    },
   });
   const text = result?.content.find((block) => block.type === "text");
   expect(text?.type === "text" ? text.text : "").not.toContain("externalContent");
