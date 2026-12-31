@@ -5,7 +5,7 @@ import { parseDocument } from "yaml";
 import { annotationEvidence } from "./annotations.js";
 import { fileStamp, withEvidenceFile } from "./evidence-files.js";
 import { parseYaml } from "./files.js";
-import { Envelope, type LoadedRecord } from "./model.js";
+import { Envelope, type Evidence, type LoadedRecord } from "./model.js";
 import { PublicationFiles } from "./publication-files.js";
 import {
   canonicalEvidenceJson,
@@ -13,6 +13,7 @@ import {
   expandEvidence,
   mapMetadataEvidence,
   SOURCE_DESCRIPTOR_MAX_BYTES,
+  type SourceCitation,
 } from "./source-descriptors.js";
 
 const UNSAFE_NAME_CHARACTER = new RegExp(String.raw`[\\\u0000-\u001f]`);
@@ -67,6 +68,21 @@ export function readSourceDescriptor(root: string, relative: string): string {
 
 const compileRecord = () => Compile(Envelope);
 let recordValidator: ReturnType<typeof compileRecord> | undefined;
+
+export function resolveCitation(root: string, citation: SourceCitation | Evidence): Evidence {
+  if ("path" in citation) {
+    return citation;
+  }
+  return expandEvidence(citation, (file) => {
+    try {
+      return readSourceDescriptor(root, file);
+    } catch {
+      throw new Error(
+        "Cannot read the cited source. Reread it with knowledge_record and use a current citation.",
+      );
+    }
+  });
+}
 
 export function hydrateMetadata(value: unknown, read: (path: string) => string): Envelope {
   const metadata = mapMetadataEvidence(value, (evidence) => expandEvidence(evidence, read));
