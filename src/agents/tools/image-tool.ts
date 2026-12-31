@@ -14,7 +14,11 @@ import {
 } from "../../media-understanding/defaults.js";
 import { DEFAULT_MEDIA_TOTAL_TIMEOUT_MS } from "../../media/fetch.js";
 import { decodeDataUrl } from "../../media/image-data-url.js";
-import { LocalMediaAccessError, openLocalMediaFile } from "../../media/local-media-access.js";
+import {
+  assertLocalMediaAllowed,
+  LocalMediaAccessError,
+  openLocalMediaFile,
+} from "../../media/local-media-access.js";
 import {
   classifyMediaReferenceSource,
   normalizeMediaReferenceSource,
@@ -116,6 +120,7 @@ function resolveImageModelConfigForTool(params: {
   workspaceDir?: string;
   authStore?: AuthProfileStore;
   preparedModelRuntime?: PreparedModelRuntimeSnapshot;
+  localOnly?: boolean;
 }): ImageModelConfig | null {
   const explicit = coerceImageModelConfig(params.cfg);
   if (hasToolModelConfig(explicit)) {
@@ -130,6 +135,9 @@ function resolveImageModelConfigForTool(params: {
   const resolveCodexMediaRoute = () => {
     const preparedProviders =
       params.preparedModelRuntime?.mediaCapabilityProviders?.mediaUnderstandingProviders;
+    if (params.localOnly && !preparedProviders) {
+      return undefined;
+    }
     const provider = preparedProviders
       ? findCapabilityProviderById({
           providers: preparedProviders,
@@ -300,6 +308,13 @@ export function createImageTool(options?: {
       : "Inspect image(s) in private model context with available vision: path accepts one local image path or permitted URL; paths accepts up to maxImages entries (20 by default). Does not display, attach, or send files to the user.";
 
   const mediaMaxMb = asPositiveFiniteNumber(options?.config?.agents?.defaults?.mediaMaxMb);
+  const inboundRoots = () =>
+    resolveMediaToolInboundRoots({
+      workspaceOnly: options?.fsPolicy?.workspaceOnly === true,
+      cfg: options?.config,
+      channelId: options?.agentChannel ?? options?.currentChannelId,
+      accountId: options?.agentAccountId,
+    });
   const byteLimit = (mb = mediaMaxMb) =>
     mb === undefined ? undefined : Math.floor(mb * 1024 * 1024);
   const captureOperator = async (
@@ -353,6 +368,7 @@ export function createImageTool(options?: {
           : await prepareToolAuthProfileStore(options);
         assertCurrent();
         imageModelConfig = resolveImageModelConfigForTool({
+          localOnly,
           cfg: options?.config,
           workspaceDir: options?.workspaceDir,
           authStore,
@@ -461,12 +477,7 @@ export function createImageTool(options?: {
             sandbox: sandboxConfig,
           });
           let resolvedImage = resolvedPath ?? normalizedRef;
-          const mediaInboundRoots = resolveMediaToolInboundRoots({
-            workspaceOnly: options?.fsPolicy?.workspaceOnly === true,
-            cfg: options?.config,
-            channelId: options?.agentChannel ?? options?.currentChannelId,
-            accountId: options?.agentAccountId,
-          });
+          const mediaInboundRoots = inboundRoots();
           const imageWebMedia = await import("../../media/web-media.js");
           signal?.throwIfAborted();
 
@@ -628,7 +639,21 @@ export function createImageTool(options?: {
   };
   return bindLocalImageCheck(tool, {
     cwd: options?.cwd ?? options?.fsPolicy?.root ?? options?.workspaceDir,
-    accepts: async (buffer, contentType) => {
+    accepts: async (buffer, contentType, input) => {
+      if (!options?.sandbox) {
+        const { resolvedPath, localRoots } = await resolveMediaToolReferenceAccess({
+          input,
+          isDataUrl: false,
+          workspaceDir: options?.workspaceDir,
+          cwd: options?.cwd,
+          fsPolicy: options?.fsPolicy,
+          mediaHostReadAllowed: options?.mediaHostReadAllowed,
+        });
+        if (!resolvedPath) {
+          return false;
+        }
+        await assertLocalMediaAllowed(resolvedPath, localRoots, { inboundRoots: inboundRoots() });
+      }
       const media = await import("../../media/web-media.js");
       const maxBytes = byteLimit();
       if (buffer.length > media.resolveWebMediaSourceReadCap(maxBytes)) {

@@ -3,6 +3,7 @@ import {
   normalizeMediaExecutionProviderId,
   normalizeMediaProviderId,
 } from "../../../packages/media-understanding-common/src/provider-id.js";
+import { findConfiguredProviderModel } from "../../config/model-provider-config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { MEDIA_CAPABILITY_DEFAULTS } from "../../media-understanding/defaults.constants.js";
 import { matchesImageEntryCapability } from "../../media-understanding/entry-capabilities.js";
@@ -83,10 +84,11 @@ export async function prepareImageCompressionPolicy(params: {
     const catalog =
       runtime && (readCapturedPreparedModelRuntimeCatalog(runtime) ?? runtime.modelCatalog);
     const models = modelCandidates.map(({ provider, model }) => {
-      const configured = findNormalizedProviderValue(
-        params.cfg?.models?.providers,
+      const configured = findConfiguredProviderModel(
+        findNormalizedProviderValue(params.cfg?.models?.providers, provider),
         provider,
-      )?.models?.find((entry) => entry.id === model);
+        model,
+      );
       const prepared = catalog && findModelInCatalog(catalog.entries, provider, model);
       const defaults =
         prepared?.mediaInput?.image ??

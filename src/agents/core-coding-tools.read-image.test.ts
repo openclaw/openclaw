@@ -26,7 +26,7 @@ function imageTools(
   root: string,
   bridge?: ReturnType<typeof createHostSandboxFsBridge>,
   mediaMaxMb?: number,
-  model?: { maxBytes: number; auto?: boolean; fallbackBytes?: number },
+  model?: { id?: string; maxBytes: number; auto?: boolean; fallbackBytes?: number },
   codingRoot = root,
   imageModel = "proof/vision",
 ) {
@@ -49,7 +49,7 @@ function imageTools(
               apiKey: "test-provider",
               api: "openai-completions",
               models: [
-                { id: "vision", maxBytes: model.maxBytes },
+                { id: model.id ?? "vision", maxBytes: model.maxBytes },
                 ...(model.fallbackBytes ? [{ id: "strict", maxBytes: model.fallbackBytes }] : []),
               ].map(({ id, maxBytes }) => ({
                 id,
@@ -104,6 +104,64 @@ function imageTools(
   };
   return { tools, withViewer: [...tools, viewer], notice };
 }
+
+it("omits the hint when only the reader can open a sibling run directory", async () => {
+  const root = tempDirs.make("read-sibling-");
+  const workspace = path.join(root, "main");
+  const task = path.join(root, "task");
+  await fs.mkdir(workspace);
+  await fs.mkdir(task);
+  await fs.writeFile(path.join(task, "pixel.png"), png);
+  const { tools, notice } = imageTools(task);
+  const { withViewer } = imageTools(workspace);
+  const viewer = withViewer.find((tool) => tool.name === "view_image");
+  assert.isDefined(viewer);
+  finalizeAgentToolAvailability([...tools, viewer]);
+  expect(await notice("pixel.png")).not.toContain("view_image");
+});
+
+it("normalizes configured image model IDs before using their byte limits", async () => {
+  const root = tempDirs.make("read-normalized-");
+  const gif = Buffer.from("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==", "base64");
+  await fs.writeFile(path.join(root, "local.gif"), gif);
+  const { withViewer, notice } = imageTools(root, undefined, undefined, {
+    id: "vision ",
+    maxBytes: gif.length - 1,
+  });
+  finalizeAgentToolAvailability(withViewer);
+  expect(await notice("local.gif")).not.toContain("view_image");
+});
+
+it("does not load a cold subscription capability to suggest a viewer", async () => {
+  const root = tempDirs.make("read-cold-");
+  await fs.writeFile(path.join(root, "pixel.png"), png);
+  const { tools, notice } = imageTools(root);
+  const viewer = createImageTool({
+    agentDir: root,
+    workspaceDir: root,
+    modelHasVision: false,
+    config: { agents: { defaults: { model: { primary: "openai/gpt-5.4" } } } },
+    authProfileStore: {
+      version: 1,
+      profiles: {
+        "openai:default": {
+          type: "oauth",
+          provider: "openai",
+          access: "test-access",
+          refresh: "test-refresh",
+          expires: 4102444800000,
+        },
+      },
+    },
+    fsPolicy: { workspaceOnly: true },
+  });
+  assert.isNotNull(viewer);
+  finalizeAgentToolAvailability([...tools, viewer]);
+  const runtime = await import("../plugins/capability-provider-runtime.js");
+  using resolve = vi.spyOn(runtime, "resolvePluginCapabilityProvider").mockReturnValue(undefined);
+  await notice("pixel.png");
+  expect(resolve).not.toHaveBeenCalled();
+});
 
 it("suggests the run file relative to the viewer workspace", async () => {
   const root = tempDirs.make("openclaw-read-image-");

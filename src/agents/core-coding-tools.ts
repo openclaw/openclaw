@@ -363,7 +363,9 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
         return undefined;
       }
       const relative = path.relative(checkImage.cwd, filePath);
-      return relative.startsWith("@") ? undefined : "./" + relative.split(path.sep).join("/");
+      return path.isAbsolute(relative) || relative.startsWith("@")
+        ? undefined
+        : "./" + relative.split(path.sep).join("/");
     };
     const resolveImageViewerPath = async (
       filePath: string,
@@ -378,7 +380,7 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
         return undefined;
       }
       try {
-        return (await checkImage.accepts(buffer, contentType)) ? sharedPath : undefined;
+        return (await checkImage.accepts(buffer, contentType, sharedPath)) ? sharedPath : undefined;
       } catch {
         return undefined;
       }
