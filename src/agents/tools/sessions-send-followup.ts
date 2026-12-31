@@ -154,16 +154,16 @@ export async function dispatchSessionsSendFollowup(
       custody.assertCurrent();
       return result;
     };
-    if (selfReply) {
-      return { start, registryCompletion: false, observeRun, selfCustody: custody };
-    }
     const { runId } = start;
     return {
       start,
       registryCompletion: false,
-      observeRun,
-      owedReply: {
-        register: () => custody.runWithRequester(() => register(runId, undefined, true)),
+      heldReply: {
+        observeRun,
+        assertCurrent,
+        register: selfReply
+          ? undefined
+          : () => custody.runWithRequester(() => register(runId, undefined, true)),
         release: custody.release,
       },
     };

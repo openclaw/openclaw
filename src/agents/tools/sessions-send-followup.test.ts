@@ -174,7 +174,7 @@ describe("followup retained session authorization", () => {
       expect(callGateway).toHaveBeenCalledTimes(1);
       expect(register).not.toHaveBeenCalled();
       expect(mocks.release).not.toHaveBeenCalled();
-      await result.owedReply!.register();
+      await result.heldReply!.register!();
       expect(runWithRequester).toHaveBeenCalledTimes(1);
       expect(register.mock.calls.map(([run]) => run)).toEqual([
         expect.objectContaining({
@@ -189,9 +189,9 @@ describe("followup retained session authorization", () => {
           completionRequesterLifecycleRevision: requesterSession.lifecycleRevision,
         }),
       ]);
-      result.owedReply!.release();
+      result.heldReply!.release();
       expect(mocks.release).toHaveBeenCalledTimes(1);
-      expect(() => result.owedReply!.register()).toThrow("custody was released");
+      expect(() => result.heldReply!.register!()).toThrow("custody was released");
     } finally {
       register.mockRestore();
     }

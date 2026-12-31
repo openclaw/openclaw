@@ -81,9 +81,11 @@ async function withFollowup(
     waitForCompletion: (signal: AbortSignal) => Promise<void>;
     observe: () => Promise<{ status: string; error?: string; stopReason?: string }>;
     invalidateAccepted: () => Promise<void>;
+    handToAnotherPerson: () => Promise<void>;
   }) => Promise<void | (() => Promise<void>)>,
   sameSession = false,
   requesterOrigin?: DeliveryContext,
+  ownHelper = false,
 ) {
   const context = kernel.gatewayRequestContext;
   const cfg = context.getRuntimeConfig();
@@ -94,7 +96,7 @@ async function withFollowup(
   agentCommandMock.mockReset();
   const runId = randomUUID();
   const parent = `agent:main:dashboard:followup-parent-${runId}`;
-  const child = `agent:main:dashboard:followup-child-${runId}`;
+  const child = `agent:main:${ownHelper ? "subagent" : "dashboard"}:followup-child-${runId}`;
   const foreign = `agent:main:dashboard:followup-foreign-${runId}`;
   const client = roleClient(roleName, `followup-owner-${runId}`);
   client.connect.scopes = [...role.scopes];
@@ -176,7 +178,7 @@ async function withFollowup(
             const tool = createSessionsSendTool({
               config: cfg,
               agentSessionKey: parent,
-              ...(sameSession ? {} : { completionOwner: "caller" as const }),
+              ...(sameSession || ownHelper ? {} : { completionOwner: "caller" as const }),
               idempotencyKey: runId,
               requesterOrigin,
             });
@@ -210,6 +212,17 @@ async function withFollowup(
                     ...expectDefined(current.entry, "current accepted session"),
                     sessionId: randomUUID(),
                     lifecycleRevision: randomUUID(),
+                  },
+                );
+              },
+              handToAnotherPerson: async () => {
+                const current = await loadSessionEntryAsync(parent, { agentId: "main" });
+                await replaceSessionEntry(
+                  { agentId: "main", sessionKey: parent },
+                  {
+                    ...expectDefined(current.entry, "current accepted session"),
+                    visibility: "private",
+                    createdActor: { type: "human", source: "profile", id: "another-person" },
                   },
                 );
               },
@@ -330,11 +343,13 @@ it.for(["success", "failure", "cancelled"] as const)(
 );
 
 it.for([
-  { chat: "current", replaced: false, notices: 1 },
-  { chat: "replaced", replaced: true, notices: 0 },
-])(
-  "sends a late self-followup notice $notices times when its chat is $chat",
-  async ({ replaced, notices }, { signal }) => {
+  { change: "nothing changes", notices: 1 },
+  { change: "the chat is replaced", notices: 0 },
+  { change: "the sender's access ends", notices: 0 },
+  { change: "the chat goes to another person", notices: 0 },
+] as const)(
+  "sends a late self-followup notice $notices times when $change",
+  async ({ change, notices }, { signal }) => {
     const gate = createEnteredGate();
     const sendText = vi.fn(async () => ({ channel: "feishu", messageId: "late-notice" }));
     setTestPluginRegistry(
@@ -356,7 +371,8 @@ it.for([
     );
     try {
       await withFollowup(
-        async ({ send, runId, waitForCompletion, invalidateAccepted }) => {
+        async (chat) => {
+          const { send, runId, waitForCompletion } = chat;
           agentCommandMock.mockImplementation(async (input) => {
             await persistApprovedInput(input);
             await gate.hold();
@@ -372,8 +388,12 @@ it.for([
           });
           return async () => {
             await withinTest(gate.entered, signal);
-            if (replaced) {
-              await invalidateAccepted();
+            if (change === "the chat is replaced") {
+              await chat.invalidateAccepted();
+            } else if (change === "the sender's access ends") {
+              chat.revoke();
+            } else if (change === "the chat goes to another person") {
+              await chat.handToAnotherPerson();
             }
             gate.release();
             await waitForCompletion(signal);
@@ -432,6 +452,29 @@ it("returns a delivered send as accepted when the guest may not wait for its rep
     }
     await waitForCompletion(signal);
   });
+});
+
+it("returns the answer of a guest's own helper to the waiting guest", async ({ signal }) => {
+  await withFollowup(
+    async ({ send, runId, waitForCompletion }) => {
+      agentCommandMock.mockImplementation(async (input) => {
+        await persistApprovedInput(input);
+        const { terminalReply } = prepareAgentRunTerminalReply({ rawText: "Review complete." });
+        return {
+          payloads: [{ text: "Review complete.", mediaUrl: null }],
+          meta: { durationMs: 1, terminalReply },
+        };
+      });
+      await expect(send(undefined, { timeoutSeconds: 30 })).resolves.toMatchObject({
+        details: { status: "ok", runId, reply: "Review complete." },
+      });
+      await waitForCompletion(signal);
+      expect(agentCommandMock).toHaveBeenCalledOnce();
+    },
+    false,
+    undefined,
+    true,
+  );
 });
 
 it("delivers a guest send with a reply wait exactly once", async ({ signal }) => {

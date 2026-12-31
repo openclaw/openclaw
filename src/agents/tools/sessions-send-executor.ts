@@ -794,8 +794,10 @@ export async function executeSessionsSend(
             requesterChannel: opts?.agentChannel,
           },
         });
-        const { start, registryCompletion, observeRun, owedReply, selfCustody } =
-          await dispatchSessionsSendFollowup(startParams, replyContext, {
+        const { start, registryCompletion, heldReply } = await dispatchSessionsSendFollowup(
+          startParams,
+          replyContext,
+          {
             message,
             ownChild,
             supervised: targetIsSubagent,
@@ -804,7 +806,8 @@ export async function executeSessionsSend(
             requesterAgentId,
             requesterTurnRunId: opts?.requesterTurnRunId,
             targetSession: targetSessionEntry,
-          });
+          },
+        );
         if (!start.ok && start.selfHeld && retainedSend && targetSessionEntry) {
           return retainedSend(start.selfHeld, "followup");
         }
@@ -812,9 +815,7 @@ export async function executeSessionsSend(
         return await finishSessionsSendReply({
           start,
           registryCompletion,
-          owedReply,
-          selfCustody,
-          observeRun,
+          heldReply,
           requesterTurnRunId: opts?.requesterTurnRunId,
           replyContext,
           targetSession,

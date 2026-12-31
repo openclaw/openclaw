@@ -24,26 +24,31 @@ import type { AgentStepSession } from "./sessions-send-tool.types.js";
 import { jsonResult } from "./tool-results.js";
 const log = createSubsystemLogger("agents/sessions-send");
 
-type SelfReplyCustody = { assertCurrent: () => void; release: () => void };
+type HeldReply = {
+  observeRun: Parameters<typeof waitForAgentRunReply>[0]["callGateway"];
+  assertCurrent: () => void;
+  /** Registers an own helper's run whose reply the caller did not wait for. */
+  register?: () => Promise<void>;
+  release: () => void;
+};
 
 /** Reports the answer to a message that a chat sent to itself, once its turn has finished. */
 function startSessionsSendReplyFlow(
   params: Parameters<typeof runSessionsSendA2AFlow>[0],
-  custody?: SelfReplyCustody,
-  observeRun?: Parameters<typeof waitForAgentRunReply>[0]["callGateway"],
+  held: DisposableStack,
+  heldReply?: HeldReply,
 ) {
   const run = async () => {
     const reply =
       params.reply ??
-      (custody &&
+      (heldReply &&
         (await waitForAgentRunReply({
           runId: params.runId,
           timeoutMs: Math.min(params.replyTimeoutMs, 60_000),
-          callGateway: observeRun ?? params.callGateway,
+          callGateway: heldReply.observeRun,
           untilTerminal: true,
         })));
-    custody?.assertCurrent();
-    await runSessionsSendA2AFlow({ ...params, reply });
+    await runSessionsSendA2AFlow({ ...params, reply, assertCurrent: heldReply?.assertCurrent });
   };
   const admitted = createDeferredCore();
   void runWithGatewayToolContinuationContext(
@@ -66,13 +71,13 @@ function startSessionsSendReplyFlow(
         error: formatErrorMessage(error),
       });
     })
-    .finally(() => custody?.release());
+    .finally(() => held.dispose());
   return admitted.promise;
 }
 
 export type SessionsSendReplyContext = Omit<
   Parameters<typeof startSessionsSendReplyFlow>[0],
-  "runId" | "reply"
+  "runId" | "reply" | "assertCurrent"
 > & {
   replyMode?: "self" | "one-way";
   requesterSession?: AgentStepSession;
@@ -135,13 +140,10 @@ export function prepareSessionsSendReplyContext(params: {
   };
 }
 
-async function readSessionsSendReply(params: {
+export async function finishSessionsSendReply(params: {
   start: SessionsSendStart;
   registryCompletion: boolean;
-  /** Registers an own helper's run whose reply the caller did not wait for. */
-  owedReply?: { register: () => Promise<void>; release: () => void };
-  takeSelfCustody?: () => SelfReplyCustody | undefined;
-  observeRun?: Parameters<typeof waitForAgentRunReply>[0]["callGateway"];
+  heldReply?: HeldReply;
   requesterTurnRunId?: string;
   replyContext: SessionsSendReplyContext;
   targetSession: GatewaySessionStoreTargetWithStore;
@@ -158,7 +160,7 @@ async function readSessionsSendReply(params: {
   const {
     start,
     registryCompletion,
-    owedReply,
+    heldReply,
     replyContext,
     targetSession,
     cfg,
@@ -168,6 +170,8 @@ async function readSessionsSendReply(params: {
     targetIsSubagent,
     isIsolatedCronRequester,
   } = params;
+  using held = new DisposableStack();
+  held.defer(() => heldReply?.release());
   if (!start.ok) {
     return start.result;
   }
@@ -175,7 +179,7 @@ async function readSessionsSendReply(params: {
   const delayedDelivery = {
     status:
       registryCompletion ||
-      (start.targetDisposition === "queued" && (replyContext.replyMode === "self" || owedReply))
+      (start.targetDisposition === "queued" && (replyContext.replyMode === "self" || heldReply))
         ? "pending"
         : "skipped",
   } as const;
@@ -226,8 +230,8 @@ async function readSessionsSendReply(params: {
     if (registryCompletion || delayedDelivery.status === "skipped") {
       return;
     }
-    if (owedReply) {
-      await owedReply.register();
+    if (heldReply?.register) {
+      await heldReply.register();
       return;
     }
     await startSessionsSendReplyFlow(
@@ -239,8 +243,8 @@ async function readSessionsSendReply(params: {
         displayKey: start.a2aSessionKey ?? replyContext.displayKey,
         notifyRequesterOnWaitFailure: notifyRequesterOnWaitFailure && !isIsolatedCronRequester,
       },
-      params.takeSelfCustody?.(),
-      params.observeRun,
+      held.move(),
+      heldReply,
     );
   };
   const remainingMs = Math.max(0, params.deadlineAtMs - Date.now());
@@ -250,7 +254,7 @@ async function readSessionsSendReply(params: {
       : await waitForAgentRunReply({
           runId,
           timeoutMs: remainingMs,
-          callGateway: params.observeRun ?? replyContext.callGateway,
+          callGateway: heldReply?.observeRun ?? replyContext.callGateway,
         });
   if (!result || result.yielded === true || result.status === "pending") {
     await reportLater(true);
@@ -387,25 +391,4 @@ async function readSessionsSendReply(params: {
     ),
     { ...result, ...reply },
   );
-}
-
-export async function finishSessionsSendReply({
-  selfCustody,
-  ...params
-}: Omit<Parameters<typeof readSessionsSendReply>[0], "takeSelfCustody"> & {
-  selfCustody?: SelfReplyCustody;
-}) {
-  let held = selfCustody;
-  try {
-    return await readSessionsSendReply({
-      ...params,
-      takeSelfCustody: () => {
-        held = undefined;
-        return selfCustody;
-      },
-    });
-  } finally {
-    held?.release();
-    params.owedReply?.release();
-  }
 }

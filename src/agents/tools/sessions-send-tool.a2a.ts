@@ -39,6 +39,7 @@ export async function runSessionsSendA2AFlow(params: {
   requesterDeliveryGeneration?: ChatRef;
   requesterOrigin?: DeliveryContext;
   requester?: TrustedAgentToolCaller;
+  assertCurrent?: () => void;
   requesterChannel?: string;
   reply?: AgentWaitResult & { replyText?: string };
   notifyRequesterOnWaitFailure?: boolean;
@@ -157,6 +158,7 @@ export async function runSessionsSendA2AFlow(params: {
         if (!message && !mediaUrls?.length) {
           return;
         }
+        params.assertCurrent?.();
         try {
           await gatewayCall({
             method: "send",
