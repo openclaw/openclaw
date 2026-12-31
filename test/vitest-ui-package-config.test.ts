@@ -187,7 +187,6 @@ describe("ui package vitest config", () => {
         "ui/src/components/desktop/desktop-mobile-keyboard-retention.test.ts",
         "ui/src/pages/chat/chat-pane-retention.test.ts",
         "ui/src/pages/chat/chat-thread-retention.test.ts",
-        "ui/src/pages/chat/components/chat-transcript-layout-retention.test.ts",
         "ui/src/pages/chat/session-message-cache-retention.test.ts",
         "ui/src/pages/chat/session-snapshot-store-retention.test.ts",
         "ui/src/pages/usage/usage-page-retention.test.ts",

@@ -503,7 +503,7 @@ export async function runSessionSideFork(
           model: _sideModel,
           authorityRunId: _authorityRunId,
           owner: _owner,
-          prompt: _prompt,
+          prompt,
           tools: _tools,
           optionalTools: _optionalTools,
           forkModel: _forkModel,
@@ -554,6 +554,7 @@ export async function runSessionSideFork(
         let forkResultPromise: Promise<SessionSideForkResult> | undefined;
         const sideParams = {
           ...hostAttempt,
+          ...(typeof prompt === "string" ? {} : { question: prompt.sideQuestion }),
           ...(toolCalls ? { toolCalls } : {}),
           hostCapabilities: host.capabilities,
           sandbox,

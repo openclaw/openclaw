@@ -2100,7 +2100,7 @@ describe("checkpoint inputs", () => {
         role: "toolResult",
         toolCallId: "call-1",
         toolName: "read",
-        content: [{ type: "text", text: "file body" }],
+        content: [{ type: "text", text: "file body".repeat(1_000) }],
         isError: false,
         timestamp: 1,
       } as AgentMessage,
@@ -2113,6 +2113,19 @@ describe("checkpoint inputs", () => {
     const orphan = fitColdHistory([result, ...later], Number.POSITIVE_INFINITY);
 
     expect(splitTurn).toEqual({ messages: [lead, call.message, result.message], dropped: false });
+    const pairBudget =
+      estimateMessageTokenPressure(call.message) + estimateMessageTokenPressure(result.message);
+    expect(fitColdHistory([call, result], pairBudget)).toMatchObject({
+      messages: [
+        lead,
+        call.message,
+        {
+          toolCallId: "call-1",
+          content: [{ text: expect.stringMatching(/^file body.*characters omitted\]/s) }],
+        },
+      ],
+      dropped: false,
+    });
     expect(midTurn).toEqual({
       messages: [lead, earlier.message, ...later.map(({ message }) => message)],
       dropped: false,

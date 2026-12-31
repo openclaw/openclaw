@@ -406,6 +406,7 @@ const turnKey = ({ owed, options }: Waiting) =>
     owed.originFacts?.sourceRunId,
     options?.resumesRunId,
     owed.originFacts?.mcpTask,
+    owed.originFacts?.sourcePolicy,
     owed.originFacts?.execDelivery,
     channelRouteDedupeKey(options?.deliveryContext),
   ]);

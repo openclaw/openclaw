@@ -115,9 +115,10 @@ Use the committed row's `idempotencyKey` as the live `assistant` event's
 published, so the reply does not appear twice. It does not match by text. Give
 separate messages separate IDs even when their text is identical.
 
-Bundled native harnesses publish with
-`publishSessionTranscriptUpdateByIdentity` from the private
-`openclaw/plugin-sdk/session-transcript-runtime` subpath:
+Bundled native harnesses save a running turn in order with
+`createSessionTurnHistory`, or publish rows they saved themselves with
+`publishSessionTranscriptUpdateByIdentity`. Both come from the private
+`openclaw/plugin-sdk/session-transcript-runtime` subpath. When publishing:
 
 - `update.assistantItemIds` lists the `assistant` stream item IDs that the row
   replaces on screen. Capture the IDs before awaiting persistence, and publish

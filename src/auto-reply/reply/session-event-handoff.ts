@@ -114,6 +114,7 @@ import {
   readSessionEventTargetScheduledRequester,
   readSessionEventTargetProducingRunModel,
   readSessionEventTargetRequesterOrigin,
+  readSessionEventTargetTurnSender,
   readSessionEventTargetRequesterSteerEligible,
   intersectSessionEventToolsAllow,
   prepareSessionEventTargetForHost,
@@ -854,7 +855,7 @@ export function enqueueSessionEventForHost(
     const scope = { agentId, sessionKey, storePath, sessionId: target.sessionId, env };
     const stored =
       !(options.groupSpace || options.groupParentId || options.groupChannel) &&
-      resolveSessionKeyConversationScope(sessionKey) &&
+      (options.source === "restart" || resolveSessionKeyConversationScope(sessionKey)) &&
       (await resolveCurrentSessionPrimaryConversation(scope));
     const sameChat =
       stored &&
@@ -869,10 +870,14 @@ export function enqueueSessionEventForHost(
           },
         ));
     const facts = sameChat ? stored.routeContext : undefined;
+    const threadId = sameChat ? stored.threadId : undefined;
     const room = facts && {
       groupSpace: facts.guildId ?? facts.teamId,
       groupParentId: facts.parentPeerId,
-      groupChannel: facts.parentPeerId ? undefined : target.groupChannel,
+      groupChannel:
+        facts.parentPeerId || (threadId && facts.peerId === threadId)
+          ? undefined
+          : target.groupChannel,
     };
     assertEffectCurrent();
     const ctx = buildSessionEventContext({
@@ -1000,6 +1005,7 @@ export function enqueueSessionEventForHost(
           privateParentCompletion: exec.parent ? true : undefined,
           replyOnExit: exec.report ? true : undefined,
           producingRunModel: readSessionEventTargetProducingRunModel(target),
+          turnSender: readSessionEventTargetTurnSender(target),
           ...(requesterOrigin
             ? {
                 requesterOrigin,
