@@ -10,27 +10,15 @@ import org.junit.Test
 
 class ToolActivityPresentationTest {
   @Test
-  fun `summaries consume prepared titles and outcomes instead of tool names`() {
-    val quiet =
-      ai.openclaw.app.chat
-        .ChatAgentActivity("wait", "tool", "end", "Wait", status = "completed", hideFromChannelProgress = true)
-    val failed =
-      ai.openclaw.app.chat
-        .ChatAgentActivity("failed", "tool", "end", "Check process", status = "failed")
-    val unknown =
-      ai.openclaw.app.chat
-        .ChatAgentActivity("unknown", "tool", "end", "Outcome unknown")
-    val skipped = ChatAgentActivity("skipped", "tool", "end", "Read draft", status = "skipped")
-    val tools =
-      listOf(
-        tool("process").copy(activity = quiet, activityPrepared = true),
-        tool("arbitrary_name").copy(activity = failed, activityPrepared = true),
-        tool("read").copy(activity = unknown, activityPrepared = true),
-        tool("read").copy(activity = skipped, activityPrepared = true),
-      )
-    assertEquals("Check process (failed), Outcome unknown, Read draft (skipped)", completedToolGroupSummary(tools))
-    assertEquals("Tool details", completedToolGroupSummary(listOf(tools.first())))
-    assertEquals("Tool details", completedToolGroupSummary(emptyList()))
+  fun `a stretch of work reads as one phrase and skips hidden tools`() {
+    fun read(path: String) = tool("read", buildJsonObject { put("path", path) })
+    val hidden = tool("process").copy(activity = ChatAgentActivity("wait", "tool", "end", "Wait", status = "completed", hideFromChannelProgress = true), activityPrepared = true)
+    val command = tool("bash", buildJsonObject { put("command", "npm test") })
+    assertEquals("Read 2 files, ran 3 commands", toolGroupSummary(listOf(read("a.md"), read("a.md"), hidden, read("b.md"), command, command, command)))
+    assertEquals("Ran 1 command, used 1 tool", toolGroupSummary(listOf(command, tool("arbitrary_name"))))
+    assertEquals(null, toolGroupSummary(listOf(hidden)))
+    assertEquals("Reading a.md", runningToolLabel(read("notes/a.md")))
+    assertEquals("Running npm test", runningToolLabel(command))
   }
 
   @Test

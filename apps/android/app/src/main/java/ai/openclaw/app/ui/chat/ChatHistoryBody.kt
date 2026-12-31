@@ -14,7 +14,6 @@ import ai.openclaw.app.chat.ChatQuestionDraft
 import ai.openclaw.app.chat.ChatQuestionPrompt
 import ai.openclaw.app.chat.ChatReactionSummary
 import ai.openclaw.app.chat.ChatSessionEntry
-import ai.openclaw.app.chat.ChatTranscriptAnchorState
 import ai.openclaw.app.chat.ChatWidgetResource
 import ai.openclaw.app.chat.MessageSpeechState
 import ai.openclaw.app.gateway.GatewayLoadedImage
@@ -31,7 +30,6 @@ import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawSpinner
 import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme
-import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -54,7 +52,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -97,7 +94,6 @@ internal fun ChatMessageList(
   messageReactions: Map<String, List<ChatReactionSummary>>,
   reactionViewerId: String?,
   onReact: ((String, String, Boolean) -> Unit)?,
-  transcriptAnchor: ChatTranscriptAnchorState?,
   historyLoading: Boolean,
   historyAccess: ChatHistoryAccess,
   historyPaging: ChatHistoryPaging,
@@ -107,8 +103,7 @@ internal fun ChatMessageList(
   activeRunCount: Int,
   waitingForApproval: Boolean,
   activeRunId: String?,
-  activeRunClockKey: String?,
-  activeRunOutputTokens: Long?,
+  activeRunThinking: Boolean,
   pendingToolCalls: List<ChatPendingToolCall>,
   questions: List<ChatQuestionPrompt>,
   streamingAssistant: ChatController.StreamingAssistant?,
@@ -155,23 +150,6 @@ internal fun ChatMessageList(
     }
   val streamingAssistantText = reply?.text
   val subagentRunning = session?.hasActiveSubagentRun == true
-  val indicatorVisible = activeRunCount > 0
-  val workingRunTracker = remember(sessionKey) { ChatWorkingRunTracker(sessionKey) }
-  val workingRun =
-    workingRunTracker.resolve(
-      indicatorVisible = indicatorVisible,
-      clockKey = activeRunClockKey,
-      nowElapsedMs = SystemClock.elapsedRealtime(),
-      outputTokens = activeRunOutputTokens,
-    )
-  val turnRecapResolver = remember { TurnRecapResolver() }
-  val turnRecap =
-    turnRecapResolver.resolve(
-      sessionKey = sessionKey,
-      indicatorVisible = indicatorVisible,
-      row = session,
-      transcript = transcriptAnchor,
-    )
   val toolBridge = remember(sessionKey) { LiveToolActivityBridge() }
   val presentedTools = remember(toolBridge, history.toolScope, pendingToolCalls) { toolBridge.update(history.toolScope, pendingToolCalls) }
   var expandedWorkKeys by rememberSaveable(
@@ -179,7 +157,7 @@ internal fun ChatMessageList(
     stateSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() }),
   ) { mutableStateOf(emptySet()) }
   val timeline =
-    remember(history, turnRecap, expandedWorkKeys, activeRunCount, activeRunId, subagentRunning, gatewayOffline, healthOk, presentedTools, questions, streamingAssistantText, outboxItems, recoveryOutboxItems) {
+    remember(history, expandedWorkKeys, activeRunCount, activeRunId, subagentRunning, gatewayOffline, healthOk, presentedTools, questions, streamingAssistantText, outboxItems, recoveryOutboxItems) {
       history
         .buildTimeline(
           pendingRunCount = activeRunCount,
@@ -191,7 +169,7 @@ internal fun ChatMessageList(
           expandedWorkKeys = expandedWorkKeys,
           activeRunId = activeRunId,
           subagentRunning = subagentRunning && !gatewayOffline && healthOk,
-        ).withTurnRecap(turnRecap.takeUnless { subagentRunning })
+        )
     }
   val readerScroll =
     rememberChatReaderScrollController(
@@ -203,9 +181,6 @@ internal fun ChatMessageList(
       historyPaging = historyPaging,
       onLoadOlderHistory = { if (!gatewayOffline) onLoadHistoryPage(ChatHistoryPart.Older) },
     )
-  DisposableEffect(sessionKey, turnRecapResolver) {
-    onDispose { turnRecapResolver.abandonActiveWatch(sessionKey) }
-  }
 
   val onJumpToLatest = readerScroll.jumpToLatest.takeIf { readerScroll.showJumpToLatest }
   val density = LocalDensity.current
@@ -359,7 +334,7 @@ internal fun ChatMessageList(
                     }
 
                     is ChatTimelineItem.ToolActivity -> {
-                      key(toolBridge) { ToolActivityDisclosure(item, sessionKey, waitingForApproval) }
+                      key(toolBridge) { ToolActivityDisclosure(item, sessionKey, waitingForApproval, activeRunThinking) }
                     }
 
                     is ChatTimelineItem.QuestionPrompt -> {
@@ -372,8 +347,8 @@ internal fun ChatMessageList(
                       }
                     }
 
-                    is ChatTimelineItem.TurnRecapSummary -> {
-                      ChatTurnRecapRow(item.recap)
+                    is ChatTimelineItem.CatalogLimit -> {
+                      ChatEventLine(nativeString("Output truncated"))
                     }
 
                     is ChatTimelineItem.SystemNotice -> {
@@ -424,14 +399,7 @@ internal fun ChatMessageList(
                     }
 
                     ChatTimelineItem.Thinking -> {
-                      val run = workingRun
-                      if (run != null && !waitingForApproval) {
-                        ChatTypingIndicatorBubble(
-                          runKey = run.clockKey,
-                          observedAtElapsedMs = run.observedAtElapsedMs,
-                          outputTokens = run.outputTokens,
-                        )
-                      }
+                      if (!waitingForApproval) ChatWorkingLine(activeRunThinking)
                     }
                   }
                 }
@@ -581,43 +549,6 @@ private fun SkeletonBlock(
   modifier: Modifier = Modifier,
 ) {
   Box(modifier.fillMaxWidth(fraction).height(height).background(ClawTheme.colors.surface, RoundedCornerShape(radius)))
-}
-
-internal data class ChatWorkingRun(
-  val clockKey: String,
-  val observedAtElapsedMs: Long,
-  val outputTokens: Long?,
-)
-
-internal class ChatWorkingRunTracker(
-  private val sessionKey: String,
-) {
-  private var current: ChatWorkingRun? = null
-
-  fun resolve(
-    indicatorVisible: Boolean,
-    clockKey: String?,
-    nowElapsedMs: Long,
-    outputTokens: Long?,
-  ): ChatWorkingRun? {
-    if (!indicatorVisible) {
-      current = null
-      return null
-    }
-    val resolvedClockKey = clockKey ?: "$sessionKey:active"
-    val previous = current
-    if (previous == null || previous.clockKey != resolvedClockKey) {
-      return ChatWorkingRun(
-        clockKey = resolvedClockKey,
-        observedAtElapsedMs = nowElapsedMs,
-        outputTokens = outputTokens,
-      ).also { current = it }
-    }
-    if (previous.outputTokens != outputTokens) {
-      current = previous.copy(outputTokens = outputTokens)
-    }
-    return current
-  }
 }
 
 internal enum class EmptyChatState { Loading, Ready, HistoryUnavailable, GatewayOffline, NotReady }

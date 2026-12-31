@@ -189,7 +189,6 @@ internal fun ChatScreen(
   val dismissedBrowserPresentations by viewModel.chatBrowserDismissals.collectAsState()
   val controlPage by viewModel.gatewayControlPage.collectAsState()
   val sourcePreviewConfig by viewModel.gatewaySourcePreviewConfig.collectAsState()
-  val transcriptAnchor by viewModel.chatTranscriptAnchor.collectAsState()
   val historyLoading by viewModel.chatHistoryLoading.collectAsState()
   val historyAccess by viewModel.chatHistoryAccess.collectAsState()
   val historyPaging by viewModel.chatHistoryPaging.collectAsState()
@@ -925,7 +924,6 @@ internal fun ChatScreen(
       } else {
         null
       },
-    transcriptAnchor = transcriptAnchor,
     historyLoading = historyLoading,
     historyAccess = historyAccess,
     historyPaging = historyPaging,
@@ -937,8 +935,7 @@ internal fun ChatScreen(
     activeRunCount = selectedActiveRun.count,
     waitingForApproval = pendingApproval != null,
     activeRunId = selectedActiveRun.runId,
-    activeRunClockKey = selectedActiveRun.clockKey,
-    activeRunOutputTokens = selectedActiveRun.outputTokens,
+    activeRunThinking = selectedActiveRun.thinking,
     pendingToolCalls = pendingToolCalls,
     questions = sessionQuestions,
     streamingAssistant = streamingAssistant,

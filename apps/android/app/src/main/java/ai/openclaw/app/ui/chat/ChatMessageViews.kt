@@ -13,7 +13,6 @@ import ai.openclaw.app.gateway.GatewayLoadedMedia
 import ai.openclaw.app.gateway.GatewayMediaKind
 import ai.openclaw.app.gateway.isInboundMediaSource
 import ai.openclaw.app.i18n.nativeString
-import ai.openclaw.app.i18n.nativeStringResource
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.image.RemoteImageResult
 import ai.openclaw.app.ui.image.safeRemoteImageStore
@@ -342,41 +341,6 @@ private fun linkPreviewDomain(url: String): String =
     ?.removePrefix("www.")
     ?.takeIf(String::isNotBlank)
     ?: url
-
-/** Assistant placeholder shown while a run is active but no text has streamed yet. */
-@Composable
-fun ChatTypingIndicatorBubble(
-  runKey: String,
-  observedAtElapsedMs: Long,
-  outputTokens: Long? = null,
-) {
-  val elapsedMs = rememberWorkingElapsedMs(observedAtElapsedMs)
-  val phrase = workingPhraseText(seed = runKey, elapsedMs = elapsedMs)
-  val tokens = outputTokens?.let { localizedChatOutputTokens(it) }
-  ChatBubbleContainer(
-    user = false,
-    speaker = nativeString("OpenClaw"),
-  ) {
-    Row(
-      modifier = Modifier.semantics(mergeDescendants = true) { contentDescription = nativeString("Working") },
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-      WorkingClawIcon(runKey = runKey, color = ClawTheme.colors.accent)
-      Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-      ) {
-        Text(formatLocalizedChatDurationCompact(elapsedMs), style = ClawTheme.type.body, color = ClawTheme.colors.textMuted)
-        tokens?.let {
-          Text(nativeStringResource("·"), style = ClawTheme.type.body, color = ClawTheme.colors.textMuted)
-          Text(it, style = ClawTheme.type.body, color = ClawTheme.colors.textMuted)
-        }
-        phrase?.let { Text(nativeStringResource("· \$phrase", it), style = ClawTheme.type.body, color = ClawTheme.colors.textMuted) }
-      }
-    }
-  }
-}
 
 /** Queued/failed offline command with inline retry/delete controls; rendered as a user bubble. */
 @Composable

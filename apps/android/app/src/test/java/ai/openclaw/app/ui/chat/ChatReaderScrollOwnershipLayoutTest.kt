@@ -175,7 +175,7 @@ class ChatReaderScrollOwnershipLayoutTest {
     composeRule.waitForIdle()
     val transcript = composeRule.onNode(hasScrollToIndexAction()).assertIsDisplayed()
     val initialLayout = reader.listState.layoutInfo
-    assertEquals("Only the prompt, Thinking and actual streaming row are present", 3, initialLayout.totalItemsCount)
+    assertEquals("Only the prompt and actual streaming row are present", 2, initialLayout.totalItemsCount)
     assertEquals("The starting overflow distinguishes the two intent cases", heldResize, reader.listState.canScrollBackward || reader.listState.canScrollForward)
     try {
       click("Read here")
@@ -783,14 +783,13 @@ class ChatReaderScrollOwnershipLayoutTest {
     assertEquals("stream", first.key)
     composeRule.onNodeWithText("Stream caption", useUnmergedTree = true).assertIsDisplayed()
     composeRule.onNode(hasText("S001 Synthetic", substring = true), useUnmergedTree = true).assertIsNotDisplayed()
-    assertTrue("The real timeline keeps Thinking between stream and older reply", layout.visibleItemsInfo.any { it.key == "thinking" })
     val olderKey = if (collapsedUserPrompt) "message:old user" else "message:assistant 59"
     val textMarker = if (collapsedUserPrompt) "U001" else "O001 Earlier"
     val older = layout.visibleItemsInfo.single { it.key == olderKey }
     val before = renderedReaderText(textMarker)
     if (collapsedUserPrompt) {
       assertEquals("The actual user renderer must remain collapsed", ChatUserMessageDisclosurePolicy.collapsedPreview(collapsedPromptText()), before.second.layoutInput.text.text)
-      assertEquals("Only the original user message and the two transient rows belong to this timeline", 3, layout.totalItemsCount)
+      assertEquals("Only the original user message and the streaming row belong to this timeline", 2, layout.totalItemsCount)
     }
     val marker =
       if (collapsedUserPrompt) {

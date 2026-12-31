@@ -424,7 +424,7 @@ class ChatWorkedSummaryTest {
       val active = prepared.buildTimeline(0, emptyList(), null, activeRunId = "run-a")
       assertEquals(originalKeys, active.items.map(::chatTimelineItemKey))
       val streaming = prepared.buildTimeline(1, listOf(ChatPendingToolCall("pending-$index", "read", startedAtMs = 7000)), "Live $index")
-      assertEquals(listOf("stream", "thinking") + originalKeys, streaming.items.map(::chatTimelineItemKey))
+      assertEquals(listOf("stream") + originalKeys, streaming.items.map(::chatTimelineItemKey))
       assertEquals(streaming.items.lastIndex, streaming.readAnchorIndex)
     }
   }
