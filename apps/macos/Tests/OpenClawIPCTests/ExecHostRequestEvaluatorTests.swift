@@ -41,20 +41,29 @@ struct ExecHostRequestEvaluatorTests {
         #expect(!ExecLoginApproval.applies(to: ["/bin/bash", "-il", script]))
         #expect(!ExecLoginApproval.applies(to: ["/bin/bash", "--rcfile", "-l", script]))
         #expect(!ExecLoginApproval.applies(to: ["/bin/sh", "-c", "/bin/echo ok"]))
-        func operation(_ argv: [String], node: String = "node-1", inode: UInt64 = 9_007_199_254_740_993) -> String? {
+        func operation(
+            _ argv: [String],
+            node: String = "node-1",
+            inode: UInt64 = 9_007_199_254_740_993,
+            birthtimeNs: Int64 = 1_731_000_000_987_654_321) -> String?
+        {
             ExecLoginApproval.operation(
                 command: argv,
                 launchers: ExecLoginApproval.launchers(command: argv, cwd: "/private/tmp", env: [:]) ?? [],
-                directory: ExecApprovalCwdSnapshot(path: "/private/tmp", device: 17, inode: inode),
+                directory: ExecApprovalCwdSnapshot(
+                    path: "/private/tmp",
+                    device: 17,
+                    inode: inode,
+                    birthtimeNs: birthtimeNs),
                 env: ["Z": "2", "A": "1"],
                 agentId: "main",
                 nodeId: node)
         }
-        #expect(operation(command) == "9ad8b943edd84e352a5d0e9c00e90f0f4235f8a4cae6c7b7d11a4bce919d5ed2")
+        #expect(operation(command) == "a375fee10c51000297ce5ad1083387cbb015d40e81120216adcb3db86145cb4e")
         #expect(operation(["/bin/sh", "-c", "/bin/bash -lc 'echo ok'"]) ==
-            "6b1ec9c91e8a063ff48a488a36f280dba38996a728176ee918fe984f9c2601cd")
+            "58ce84685743865efc6a85c5fc8dcf26b0929786e3e61be6b06d8700b22c6add")
         #expect(operation(["/bin/sh", "-c", "/usr/bin/env /bin/bash -lc 'echo ok'"]) ==
-            "d65b97feb62f38190c5e951d9d42718ec464ff1cc99e3774b5e1217526c2a457")
+            "4d66f8a6e747fd83f6671d1142b597b21e734846da1993a48e209271c25969f6")
         for prefix in ["command", "command -p --", "exec --"] {
             #expect(operation(["/bin/sh", "-c", "\(prefix) /bin/bash -lc true"]) != nil)
         }
@@ -66,9 +75,10 @@ struct ExecHostRequestEvaluatorTests {
         #expect(operation(["/bin/sh", "-c", "/bin/sh -c '/bin/echo ok'"]) == nil)
         #expect(operation(["/bin/sh", "-c", "/bin/echo ok"]) == nil)
         let wrapped = ["/usr/bin/env"] + command
-        #expect(operation(wrapped) == "a6216a308e1ec0ad65640c69e3485c26fdac85f067869521163b60d5067b6912")
+        #expect(operation(wrapped) == "f184b86d94f2adcd47fe9680172332640fad6dcd8a7567cdf95b5728f3c3f09d")
         #expect(operation(["/usr/bin/env"] + wrapped) ==
-            "80a5ad91419bb27f628719ff565d80a97dbdbb47d014aa3db432e56b18d194d1")
+            "a1af76d5e3b9e24abfcaa2d61afd05bd367580da160554bb2c55646aeeea6f54")
+        #expect(operation(command) != operation(command, birthtimeNs: 1_731_000_000_987_654_322))
         #expect(operation(command) != operation(command, inode: 9_007_199_254_740_992))
         #expect(operation(command) != operation(command, node: "node-2"))
         #expect(operation(command) != operation(["/bin/sh", "-lc", "/bin/echo", "ok"]))

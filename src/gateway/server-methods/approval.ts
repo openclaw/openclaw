@@ -332,6 +332,8 @@ export function createApprovalHandlers(
       using authority = createApprovalRequestAuthority(options);
       const validParams = validateApprovalResolveParams(rawParams);
       const resolveParams = validParams ? rawParams : null;
+      const reviewedLogin =
+        resolveParams?.reviewedOperation === "dynamic-login" && resolveParams.decision !== "deny";
       const hasReviewer = isRecord(rawParams) && "reviewer" in rawParams;
       if (hasReviewer && !resolveParams?.reviewer) {
         respondApprovalNotFound(respond);
@@ -349,7 +351,7 @@ export function createApprovalHandlers(
               client,
               getCfg: () => context.getRuntimeConfig(),
               allowApprovalRuntime: true,
-              allowTransportRef: true,
+              allowTransportRef: !reviewedLogin,
             })
           : null;
         record = prepared?.readCurrent() ?? null;
@@ -428,10 +430,17 @@ export function createApprovalHandlers(
         record.kind === "exec" && requestedDecision && requestedDecision !== "deny"
           ? params.execApprovalManager.getLiveSnapshot(record.id)?.request
           : undefined;
+      if (
+        reviewedLogin &&
+        (resolveParams.kind !== "exec" || record.id !== id || !execRequest?.loginOperation)
+      ) {
+        respondApprovalNotFound(respond);
+        return;
+      }
       if (execRequest?.loginOperation) {
         const message = loginReviewError(
           execRequest,
-          resolveParams?.reviewedOperation === "dynamic-login" &&
+          reviewedLogin &&
             (client?.internal?.approvalRuntime !== true ||
               (Boolean(custody) && !client.internal.agentRuntimeIdentity)),
         );

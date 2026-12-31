@@ -1155,6 +1155,26 @@ it.each([
   },
 );
 
+it("keeps independent full access on an older companion without granting login review", async () => {
+  nodeHost.app = true;
+  onTestCleanup(() => {
+    nodeHost.app = false;
+  });
+  savePolicy({ security: "full", ask: "on-miss" });
+  using probe = vi.spyOn(jsonlSocket, "requestJsonlSocket").mockResolvedValue(null);
+  using companion = vi.spyOn(execHost, "requestExecHostViaSocket").mockResolvedValue({
+    ok: true,
+    payload: { exitCode: 0, success: true, timedOut: false, stdout: "ok", stderr: "" },
+  });
+  const command = "/bin/bash -lc 'echo ok'";
+  const result = await execute({ command, ask: "on-miss" });
+  expect(result.details).toMatchObject({ status: "completed", aggregated: "ok" });
+  expect(probe).not.toHaveBeenCalled();
+  expect(companion).toHaveBeenCalledOnce();
+  expect(companion.mock.calls[0]?.[0].request.loginOperation).toBeUndefined();
+  expect(calledRpc("exec.approval.request")).toBe(false);
+});
+
 it("lets a companion finish approval without extending the five-second command", async () => {
   nodeHost.app = true;
   onTestCleanup(() => {

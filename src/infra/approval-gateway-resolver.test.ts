@@ -93,6 +93,9 @@ describe("resolveApprovalOverGateway", () => {
     };
     await resolveApprovalOverGateway({ ...params, approvalKind: "exec" });
     await resolveApprovalOverGateway({ ...params, resolveMethod: "exec" });
+    await expect(
+      resolveApprovalOverGateway({ ...params, approvalKind: "plugin" }),
+    ).rejects.toThrow();
     expect(hoisted.clientRequest.mock.calls).toEqual([
       [
         "approval.resolve",

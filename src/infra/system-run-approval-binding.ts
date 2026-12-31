@@ -57,6 +57,7 @@ import {
 import {
   hasLiteralShellWords,
   hasPosixShellStartupEnvironment,
+  resolvePosixShellOperand,
   isAmbiguousShellScriptPath,
 } from "./system-run-shell-file-operand.js";
 import { getWindowsPowerShellExePath } from "./windows-install-roots.js";
@@ -65,6 +66,8 @@ import { analyzeWindowsShellCommand } from "./windows-shell-command.js";
 export const APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE =
   "SYSTEM_RUN_DENIED: approval script operand changed before execution";
 export { LOGIN_APPROVAL_WARNING } from "./exec-approvals-core.js";
+export const LOGIN_DIRECTORY_WARNING =
+  "This filesystem does not report when the working directory was created. Use Allow once, or choose a directory on a filesystem that reports creation times to save this approval.";
 export const LOGIN_APPROVAL_RECOVERY =
   "Review this login operation interactively on the same node with the same agent, directory and environment. If available, Always allow here covers only the exact command. For varying arguments, use openclaw approvals allowlist login to review startup on an eligible rule if policy permits. Use --revoke to withdraw that consent. See https://docs.openclaw.ai/tools/exec-approvals#shell-chaining-wrappers-and-multiplexers";
 export const APPROVAL_CWD_CHANGE_DENIED_MESSAGE =
@@ -274,6 +277,7 @@ export async function prepareLoginOperation(params: {
   host: "gateway" | "node";
   payload?: SystemRunMutableFileBindingCommand;
   launcherEnv?: NodeJS.ProcessEnv;
+  pty?: boolean;
   approvedCwdSnapshot?: ApprovedCwdSnapshot;
   nodeId?: string;
   approvalsFile?: ExecApprovalsFile;
@@ -316,7 +320,7 @@ export async function prepareLoginOperation(params: {
     }
   }
   let approvedCwdSnapshot = params.approvedCwdSnapshot;
-  if (params.host === "node" && !approvedCwdSnapshot) {
+  if (!approvedCwdSnapshot) {
     const captured = await captureApprovedCwdSnapshot(cwd);
     if (!captured.ok) {
       return captured;
@@ -339,14 +343,14 @@ export async function prepareLoginOperation(params: {
     prepared.binding.commands = command.binding.commands;
     prepared.binding.operands.push(...command.binding.operands);
   }
+  const { dev, ino, birthtimeNs } = approvedCwdSnapshot.stat;
+  const oneShotDirectory = !(birthtimeNs > 0n);
   const context = sha256Hex(
     JSON.stringify([
       params.host,
       params.nodeId ?? null,
       params.agentId ?? null,
-      approvedCwdSnapshot
-        ? [cwd, String(approvedCwdSnapshot.stat.dev), String(approvedCwdSnapshot.stat.ino)]
-        : cwd,
+      [cwd, String(dev), String(ino), String(birthtimeNs)],
       normalizeSystemRunEnvEntries(params.overrides).toSorted(([a], [b]) =>
         a < b ? -1 : a > b ? 1 : 0,
       ),
@@ -357,18 +361,32 @@ export async function prepareLoginOperation(params: {
       ]),
     ]),
   );
-  const operation = sha256Hex(JSON.stringify([context, argv]));
+  const terminal = params.host === "gateway" && params.pty === true;
+  const operation = sha256Hex(JSON.stringify(terminal ? [context, argv, "pty"] : [context, argv]));
   const allowlist =
     params.agentId && params.agentId !== "*"
       ? params.approvalsFile?.agents?.[params.agentId]?.allowlist
       : undefined;
   const rule =
-    params.nodeId && allowlist?.length
+    !oneShotDirectory && params.nodeId && allowlist?.length
       ? await prepareLoginRule({ argv, cwd, env, context, allowlist })
       : undefined;
   return {
     ok: true as const,
     operation,
+    oneShotDirectory,
+    openLoginInput:
+      terminal &&
+      (payload?.kind !== "segments" ||
+        segmentsForInspection(payload.segments).some((segment) => {
+          if (!hasSegmentLoginStartup(segment)) {
+            return false;
+          }
+          const shell = unwrapArgvForMutableOperand(
+            segment.resolution?.effectiveArgv ?? segment.argv,
+          ).argv;
+          return !resolvePosixShellOperand(shell, path.basename(shell[0] ?? ""));
+        })),
     approvedCwdSnapshot,
     binding: prepared.binding,
     directOperand:

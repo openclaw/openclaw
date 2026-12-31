@@ -158,7 +158,7 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
         ? { status: "accepted", id: "save-login" }
         : { decision: "allow-always" },
     );
-    const run = async (id: string, nonInteractiveApproval = true) => {
+    const run = async (id: string, nonInteractiveApproval = true, pty = false) => {
       const tool = createExecTool({
         host: "gateway",
         agentId: "main",
@@ -168,11 +168,14 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
         messageProvider: "webchat",
         nonInteractiveApproval,
       });
-      return (await tool.execute(id, { command: "/bin/sh -lc '/bin/echo ok'" })).details.status;
+      return (await tool.execute(id, { command: "/bin/sh -lc '/bin/echo ok'", pty })).details
+        .status;
     };
     expect(await run("save", false)).toBe("completed");
     vi.mocked(callGatewayTool).mockClear();
+    fs.writeFileSync(path.join(cwd, "note"), "updated");
     expect(await run("repeat")).toBe("completed");
+    expect(await run("terminal", true, true)).toBe("failed");
     fs.renameSync(cwd, original);
     fs.mkdirSync(cwd);
     expect(await run("replacement")).toBe("failed");
@@ -182,6 +185,21 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     expect(await run("restore")).toBe("completed");
     expect(spawn).toHaveBeenCalledTimes(3);
     expect(callGatewayTool).not.toHaveBeenCalled();
+  });
+
+  it("offers a writable login shell for one run only", async () => {
+    vi.mocked(callGatewayTool).mockResolvedValue({ decision: "deny" });
+    await makeTool("ask").execute("login-terminal", { command: "/bin/bash -l", pty: true });
+    expect(callGatewayTool).toHaveBeenCalledWith(
+      "exec.approval.request",
+      expect.anything(),
+      expect.objectContaining({
+        unavailableDecisions: expect.arrayContaining(["allow-always"]),
+        warningText: expect.stringContaining("writable terminal"),
+      }),
+      { expectFinal: false },
+    );
+    expect(spawn).not.toHaveBeenCalled();
   });
 
   it("launches the reviewed outer shell when a preferred shell appears during approval", async () => {

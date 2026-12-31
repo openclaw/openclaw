@@ -243,6 +243,13 @@ describe("exec approval signed agent runtime", () => {
       cwd: "/work/a\\u{9}b",
       display: "/work/a\\\\u{9}b",
     },
+    {
+      method: "approval.resolve",
+      extra: LOGIN_APPROVAL_WARNING,
+      cwd: "/work/…[truncated]/\\u{2026}[truncated]/…[truncated]",
+      display: "/work/\\u{2026}[truncated]/\\\\u{2026}[truncated]/\\u{2026}[truncated]",
+      complete: true,
+    },
     { method: "approval.resolve", extra: LOGIN_APPROVAL_WARNING, cwd: undefined, complete: false },
     {
       method: "exec.approval.resolve",
@@ -384,9 +391,9 @@ describe("exec approval signed agent runtime", () => {
             );
           }
         }
-        const decide = async (reviewed: boolean, decision = "allow-once") => {
+        const decide = async (reviewed: boolean, decision = "allow-once", id = record.id) => {
           const params = {
-            id: record.id,
+            id,
             decision,
             ...(method === "approval.resolve" ? { kind: "exec" } : {}),
             ...(reviewed ? { reviewedOperation: "dynamic-login" } : {}),
@@ -408,7 +415,38 @@ describe("exec approval signed agent runtime", () => {
         });
         expect((await pendingRecord(fixture)).id).toBe(record.id);
         if (complete) {
-          expect(await decide(true)).toMatchObject({ 0: true });
+          expect(await decide(true, "allow-once", record.id.slice(0, 8))).toMatchObject({
+            0: false,
+          });
+          expect((await pendingRecord(fixture)).id).toBe(record.id);
+          if (method === "exec.approval.resolve") {
+            const short = record.id.slice(0, 8);
+            const other = (id: string) => {
+              const second = requestOptions(identity(false));
+              Object.assign(second.params, opts.params, { id, command: "echo other" });
+              return requestApproval(fixture, second);
+            };
+            const collision = await other(short);
+            expect(await decide(true, "allow-always")).toMatchObject({ 0: true });
+            expect((await pendingRecord(fixture)).id).toBe(short);
+            expect(await decide(true, "allow-always", short.slice(0, 6))).toMatchObject({
+              0: false,
+            });
+            expect((await pendingRecord(fixture)).id).toBe(short);
+            const longer = await other(short + "-extra");
+            expect(await fixture.manager.expire(short)).toBe(true);
+            await collision.pending;
+            expect(await decide(true, "allow-always", short)).toMatchObject({ 0: false });
+            expect((await pendingRecord(fixture)).id).toBe(short + "-extra");
+            expect(await decide(false, "deny", short + "-extra")).toMatchObject({ 0: true });
+            await longer.pending;
+            expect(await decide(true, "allow-always")).toMatchObject({ 0: true });
+            expect(await decide(true, "allow-always", record.id.slice(0, 16))).toMatchObject({
+              0: false,
+            });
+          } else {
+            expect(await decide(true)).toMatchObject({ 0: true });
+          }
         } else {
           for (const decision of ["allow-once", "allow-always"]) {
             expect(await decide(true, decision)).toMatchObject({

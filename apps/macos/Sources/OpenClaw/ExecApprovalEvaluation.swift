@@ -325,7 +325,7 @@ enum ExecLoginApproval {
         }
         let entries = (env ?? [:]).sorted { $0.key.utf8.lexicographicallyPrecedes($1.key.utf8) }
             .map { [$0.key, $0.value] }
-        let location = [cwd, String(directory.device), String(directory.inode)]
+        let location = [cwd, String(directory.device), String(directory.inode), String(directory.birthtimeNs)]
         let context: [Any] = ["node", nodeId as Any, agentId as Any, location, entries, identities]
         guard let digest = self.digest(context) else { return nil }
         return self.digest([digest, command])
@@ -367,14 +367,15 @@ enum ExecApprovalEvaluator {
         let effectiveDisplayCommand = displayCommand ??
             ExecCommandFormatter.displayString(for: command, rawCommand: rawCommand)
         if let launchers = ExecLoginApproval.launchers(command: command, cwd: effectiveCwd, env: env) {
+            let directory = ExecCommandResolution.captureApprovalCwdSnapshot(effectiveCwd)
             let operation = ExecLoginApproval.operation(
                 command: command,
                 launchers: launchers,
-                directory: ExecCommandResolution.captureApprovalCwdSnapshot(effectiveCwd),
+                directory: directory,
                 env: envOverrides,
                 agentId: normalizedAgentId,
                 nodeId: nodeId)
-            let marker = operation.map { ExecLoginApproval.prefix + $0 }
+            let marker = (directory?.birthtimeNs ?? 0) > 0 ? operation.map { ExecLoginApproval.prefix + $0 } : nil
             let match = approvals.allowlist.first {
                 ($0.source == "allow-always" && $0.pattern == marker && $0.commandText == nil && $0.argPattern == nil)
                     || ($0.source == nil && $0.pattern == "*" && $0.argPattern == nil)

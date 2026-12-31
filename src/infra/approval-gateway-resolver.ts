@@ -133,6 +133,9 @@ export async function resolveApprovalOverGateway(
     params.decision !== "deny" && params.reviewedOperation === "dynamic-login"
       ? { reviewedOperation: params.reviewedOperation }
       : {};
+  if (review.reviewedOperation && (canonicalKind ?? legacyMethod ?? "exec") !== "exec") {
+    throw new Error("login review requires an exec approval");
+  }
   const canonicalResolveParams = (kind: ChannelApprovalKind): ApprovalResolveParams => ({
     id: approvalId,
     kind,
@@ -172,14 +175,21 @@ export async function resolveApprovalOverGateway(
         ...(reviewer ? { reviewer } : {}),
       });
     };
-    if (legacyMethod === "plugin" || (!legacyMethod && approvalId.startsWith("plugin:"))) {
+    if (
+      !review.reviewedOperation &&
+      (legacyMethod === "plugin" || (!legacyMethod && approvalId.startsWith("plugin:")))
+    ) {
       await requestLegacyResolve("plugin.approval.resolve");
       return undefined;
     }
     try {
       await requestLegacyResolve("exec.approval.resolve");
     } catch (error) {
-      if (allowPluginFallback !== true || !isApprovalNotFoundError(error)) {
+      if (
+        review.reviewedOperation ||
+        allowPluginFallback !== true ||
+        !isApprovalNotFoundError(error)
+      ) {
         throw error;
       }
       await requestLegacyResolve("plugin.approval.resolve");

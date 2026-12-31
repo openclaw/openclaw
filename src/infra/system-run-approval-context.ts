@@ -26,6 +26,7 @@ export type NodeAllowAlwaysCoverage = {
 
 type PreparedRunPayload = {
   wholeLoginAllowed?: true;
+  oneShotDirectory?: true;
   loginRule?: { id: string; binding: string; active: boolean; unique: boolean };
   plan: SystemRunApprovalPlan;
   execHost?: "app";
@@ -103,6 +104,9 @@ export function parsePreparedSystemRunPayload(raw: unknown): PreparedRunPayload 
   }
   return {
     plan,
+    ...(plan.loginOperation && raw.oneShotDirectory === true
+      ? { oneShotDirectory: true as const }
+      : {}),
     ...(plan.loginOperation && raw.execHost !== "app" && raw.wholeLoginAllowed === true
       ? { wholeLoginAllowed: true as const }
       : {}),

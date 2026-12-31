@@ -56,7 +56,11 @@ function sanitizeExecApprovalDisplayTextInternal(
       oversized: true,
     };
   }
-  const source = options?.escapeBackslashes ? commandText.replaceAll("\\", "\\\\") : commandText;
+  const source = options?.escapeBackslashes
+    ? commandText
+        .replaceAll("\\", "\\\\")
+        .replaceAll(EXEC_APPROVAL_TRUNCATION_MARKER, "\\u{2026}[truncated]")
+    : commandText;
   const text = source.replace(EXEC_APPROVAL_INVISIBLE_CHAR_REGEX, (char) =>
     options?.preserveLineBreaks && char === "\n" ? "\n" : escapeApprovalCodePoint(char),
   );

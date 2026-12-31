@@ -459,6 +459,12 @@ describe("handleApproveCommand", () => {
         "/approve@otherbot abc12345 allow-once",
       ],
       [createTelegramApproveCfg(), "That approval is no longer available", 2],
+      [
+        createTelegramApproveCfg(),
+        "That approval is no longer available",
+        1,
+        "/approve --reviewed-login abc12345 allow-always",
+      ],
       [createTelegramApproveCfg(null), "Telegram exec approvals are not enabled", 0],
       [createTelegramApproveCfg(true, ["999"]), "not authorized to approve", 0],
     ] as const) {

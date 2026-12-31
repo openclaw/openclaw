@@ -6,8 +6,14 @@ import {
 } from "openclaw/plugin-sdk/approval-reply-runtime";
 import type { ExecApprovalRequest } from "openclaw/plugin-sdk/approval-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveChunkMode } from "openclaw/plugin-sdk/reply-chunking";
 import { normalizeMessageChannel } from "openclaw/plugin-sdk/routing";
+import { mergeTelegramAccountConfig } from "./account-config.js";
+import { resolveDefaultTelegramAccountId } from "./accounts.js";
 import { isTelegramExecApprovalClientEnabled } from "./exec-approvals.js";
+import { resolveTelegramRichMessages, resolveTelegramTableMode } from "./rich-messages-config.js";
+import { planTelegramTextDeliveryPages } from "./telegram-text-delivery.js";
+import { resolveTelegramTextChunkLimit } from "./text-chunk-limit.js";
 
 export function shouldSuppressTelegramExecApprovalForwardingFallback(params: {
   cfg: OpenClawConfig;
@@ -30,11 +36,33 @@ export function telegramLoginFallback(id: string) {
   return `${LOGIN_STARTUP_WARNING}\nReview the full request in OpenClaw to approve. ID: ${id}`;
 }
 
-export function formatTelegramLoginNotice(text: string) {
-  return text.replace(/^([^\n]+\n\n)Always allow /u, "$1**Always allow** ");
+export function formatTelegramLoginNotice(
+  raw: string,
+  cfg: OpenClawConfig,
+  targetAccount?: string | null,
+) {
+  const text = raw.replace(/^([^\n]+\n\n)Always allow /u, "$1**Always allow** ");
+  const accountId = targetAccount?.trim() || resolveDefaultTelegramAccountId(cfg);
+  const maxChars = resolveTelegramTextChunkLimit({ cfg, accountId });
+  if (text.length > maxChars) {
+    return undefined;
+  }
+  const accountConfig = mergeTelegramAccountConfig(cfg, accountId);
+  const formatting = { cfg, accountId, accountConfig };
+  const pages = planTelegramTextDeliveryPages({
+    text,
+    maxChars,
+    tableMode: resolveTelegramTableMode(formatting),
+    chunkMode: resolveChunkMode(cfg, "telegram", accountId),
+    richMessages: resolveTelegramRichMessages(formatting),
+    skipEntityDetection: accountConfig.linkPreview === false,
+  });
+  return pages.length === 1 ? text : undefined;
 }
 
 export function buildTelegramExecApprovalPendingPayload(params: {
+  cfg?: OpenClawConfig;
+  target?: { accountId?: string | null };
   request: ExecApprovalRequest;
   nowMs: number;
 }) {
@@ -57,8 +85,9 @@ export function buildTelegramExecApprovalPendingPayload(params: {
     nowMs: params.nowMs,
   });
   if (loginOperation && payload.text) {
-    const text = formatTelegramLoginNotice(payload.text);
-    payload.text = text.length > 4096 ? telegramLoginFallback(params.request.id) : text;
+    payload.text =
+      formatTelegramLoginNotice(payload.text, params.cfg ?? {}, params.target?.accountId) ??
+      telegramLoginFallback(params.request.id);
   }
   return payload;
 }

@@ -96,6 +96,7 @@ type PreparedNodeRun = {
   allowAlwaysCoverage?: NodeAllowAlwaysCoverage;
   execHost?: "app";
   loginRuleActive?: boolean;
+  oneShotDirectory?: boolean;
   unverifiedCompanion?: boolean;
   companionProbeMs?: number;
 };
@@ -479,6 +480,7 @@ export async function prepareNodeSystemRun(params: {
     throw new Error("invalid system.run.prepare response");
   }
   return {
+    oneShotDirectory: prepared.oneShotDirectory,
     loginRuleActive: prepared.wholeLoginAllowed || prepared.loginRule?.active,
     execHost: prepared.execHost,
     unverifiedCompanion: prepared.execHost === "app" && !prepared.appSupportsCwdArgvV2,
@@ -646,7 +648,9 @@ export async function analyzeNodeApprovalRequirement(params: {
       }
       if (allowlist && login) {
         durableApprovalSatisfied = Boolean(
-          loginOperation && matchLoginApproval(allowlist, loginOperation),
+          !params.prepared.oneShotDirectory &&
+          loginOperation &&
+          matchLoginApproval(allowlist, loginOperation),
         );
         const evaluated = await evaluateCommand(autoReviewBindingCommand, approvalCwd, allowlist);
         allowlistSatisfied =
@@ -815,8 +819,9 @@ export async function analyzeNodeApprovalRequirement(params: {
     autoReviewEligibility,
     allowAlwaysPersistence:
       login &&
-      params.prepared.execHost === "app" &&
-      params.prepared.plan.policySnapshot?.security !== "allowlist"
+      (params.prepared.oneShotDirectory ||
+        (params.prepared.execHost === "app" &&
+          params.prepared.plan.policySnapshot?.security !== "allowlist"))
         ? { kind: "one-shot", reasons: ["no-reusable-pattern"] }
         : await resolveAllowAlwaysPersistenceDecision({
             loginOperation,

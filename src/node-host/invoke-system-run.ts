@@ -440,7 +440,13 @@ async function evaluateSystemRunPolicyPhase(
   ) {
     return parsed.deny("SYSTEM_RUN_DENIED: review this login operation again before running it.");
   }
-  const savedLogin = login && matchLoginApproval(approvals.allowlist, login.operation);
+  if (login?.oneShotDirectory && parsed.approvalDecision === "allow-always") {
+    return parsed.deny("SYSTEM_RUN_DENIED: this directory requires a one-time login approval.");
+  }
+  const savedLogin =
+    login && !login.oneShotDirectory
+      ? matchLoginApproval(approvals.allowlist, login.operation)
+      : undefined;
   const loginRule = login?.rule?.preview.active && !savedLogin ? login.rule : undefined;
   const wholeLogin =
     login && !opts.preferMacAppExecHost

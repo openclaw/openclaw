@@ -13,6 +13,10 @@ export type ApprovedCwdSnapshot = {
   stat: fs.BigIntStats;
 };
 
+function sameDirectory(a: fs.BigIntStats, b: fs.BigIntStats): boolean {
+  return sameFileIdentity(a, b) && a.birthtimeNs === b.birthtimeNs;
+}
+
 export async function captureApprovedCwdSnapshot(
   cwd: string,
 ): Promise<{ ok: true; snapshot: ApprovedCwdSnapshot } | { ok: false; message: string }> {
@@ -46,9 +50,9 @@ export async function captureApprovedCwdSnapshot(
     };
   }
   if (
-    !sameFileIdentity(cwdStat, cwdLstat) ||
-    !sameFileIdentity(cwdStat, cwdRealStat) ||
-    !sameFileIdentity(cwdLstat, cwdRealStat)
+    !sameDirectory(cwdStat, cwdLstat) ||
+    !sameDirectory(cwdStat, cwdRealStat) ||
+    !sameDirectory(cwdLstat, cwdRealStat)
   ) {
     return { ok: false, message: "SYSTEM_RUN_DENIED: approval cwd identity mismatch" };
   }
@@ -59,5 +63,5 @@ export async function revalidateApprovedCwdSnapshot(
   snapshot: ApprovedCwdSnapshot,
 ): Promise<boolean> {
   const current = await captureApprovedCwdSnapshot(snapshot.cwd);
-  return current.ok && sameFileIdentity(snapshot.stat, current.snapshot.stat);
+  return current.ok && sameDirectory(snapshot.stat, current.snapshot.stat);
 }

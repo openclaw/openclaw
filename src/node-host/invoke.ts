@@ -620,7 +620,9 @@ export async function handleInvoke(
           params.security === undefined ||
           params.ask === undefined ||
           security !== "full" ||
-          ask !== "off" ||
+          ask === "always" ||
+          (ask === "on-miss" && !preferMacAppExecHost) ||
+          execPolicy.autoReview ||
           params.strictInlineEval === true ||
           execPolicy.agentExec?.strictInlineEval === true ||
           execPolicy.globalExec?.strictInlineEval === true;
@@ -666,6 +668,7 @@ export async function handleInvoke(
         }
         await response.json({
           plan,
+          ...(prepared.oneShotDirectory ? { oneShotDirectory: true } : {}),
           ...(prepared.wholeLoginAllowed && !preferMacAppExecHost
             ? { wholeLoginAllowed: true }
             : {}),

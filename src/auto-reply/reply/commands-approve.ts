@@ -140,7 +140,7 @@ function parseApproveCommand(raw: string): ParsedApproveCommand | null {
   const first = normalizeLowercaseStringOrEmpty(tokens[0]);
   const second = normalizeLowercaseStringOrEmpty(tokens[1]);
 
-  const firstDecision = DECISION_ALIASES.get(first);
+  const firstDecision = reviewedLogin ? undefined : DECISION_ALIASES.get(first);
   const decision = firstDecision ?? DECISION_ALIASES.get(second);
   if (decision) {
     return {
@@ -321,7 +321,7 @@ export async function handleApproveCommandFromContext(
       : "❌ Only the owner can approve requests in this chat. Ask an owner to review the pending request.",
   );
   const methods = approvalKinds.filter((approvalKind) => {
-    if (channelRefusedForOwner) {
+    if (channelRefusedForOwner || (parsed.reviewedLogin && approvalKind !== "exec")) {
       return false;
     }
     if (approvalKind === "system-agent" && systemAgentRefusedForOwner) {

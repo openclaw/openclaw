@@ -99,6 +99,7 @@ function resolveHandlerContext(params: ChannelApprovalCapabilityHandlerContext) 
 
 function buildPendingPayload(params: {
   cfg: ChannelApprovalCapabilityHandlerContext["cfg"];
+  accountId?: string | null;
   request: ApprovalRequest;
   approvalKind: ChannelApprovalKind;
   nowMs: number;
@@ -176,16 +177,16 @@ function buildPendingPayload(params: {
           nowMs: params.nowMs,
         } satisfies ExecApprovalPendingReplyParams);
   if (execView && loginOperation) {
-    const text = formatTelegramLoginNotice(payload.text ?? "");
+    const text = formatTelegramLoginNotice(payload.text ?? "", params.cfg, params.accountId);
     if (
-      text.length > 4096 ||
+      !text ||
       !execView.actions.some(
         ({ action }) => action?.type === "approval" && action.reviewedOperation,
       )
     ) {
       return {
         text:
-          text.length > 4096 || execView.actions.some((a) => a.decision !== "deny")
+          !text || execView.actions.some((a) => a.decision !== "deny")
             ? telegramLoginFallback(params.request.id)
             : text,
         buttons: [

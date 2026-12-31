@@ -43,6 +43,7 @@ import {
 } from "../infra/shell-wrapper-resolution.js";
 import {
   LOGIN_APPROVAL_WARNING,
+  LOGIN_DIRECTORY_WARNING,
   prepareLoginOperation,
   prepareSystemRunMutableFileBinding,
   type SystemRunMutableFileBinding,
@@ -163,6 +164,7 @@ export async function processGatewayAllowlist(
   const login = reviewedShell
     ? await prepareLoginOperation({
         host: "gateway",
+        pty: params.pty,
         launcherEnv: prepareHostShellEnvironment(params).env,
         payload: allowlistEval.analysisOk
           ? { kind: "segments", segments: allowlistEval.segments }
@@ -185,7 +187,10 @@ export async function processGatewayAllowlist(
     }
     reviewedShell = { ...reviewedShell, shell: launcher, argv0: reviewedShell.shell };
   }
-  const savedLogin = login && matchLoginApproval(approvals.allowlist, login.operation);
+  const savedLogin =
+    login && !login.oneShotDirectory && !login.openLoginInput
+      ? matchLoginApproval(approvals.allowlist, login.operation)
+      : undefined;
   const analysisOk = allowlistEval.analysisOk;
   const gatewayEnforcedCommand =
     shouldPrepareAllowlistExecution && analysisOk
@@ -428,13 +433,17 @@ export async function processGatewayAllowlist(
   const cronExecutionSource =
     params.runId && params.agentId ? lookupCronRunExecSource(params.runId) : undefined;
   const renewalHint = () =>
-    login
-      ? cronExecutionSource
-        ? "\nConnect a reviewer and rerun the same job revision. Review login startup and choose Always allow if policy permits."
-        : "\nReview this login operation interactively with the same agent, command, directory and environment. Choose Always allow if policy permits."
-      : hasAllowlistMiss
-        ? execApprovalRenewalHint(approvals.allowlist)
-        : "";
+    login?.oneShotDirectory
+      ? `\n${LOGIN_DIRECTORY_WARNING}`
+      : login?.openLoginInput
+        ? "\nThis terminal accepts additional commands. Review it for one run or specify the command to run with -c."
+        : login
+          ? cronExecutionSource
+            ? "\nConnect a reviewer and rerun the same job revision. Review login startup and choose Always allow if policy permits."
+            : "\nReview this login operation interactively with the same agent, command, directory and environment. Choose Always allow if policy permits."
+          : hasAllowlistMiss
+            ? execApprovalRenewalHint(approvals.allowlist)
+            : "";
   const denyHeadlessApproval = (): ProcessGatewayAllowlistResult => {
     const text = params.approvalFollowupText
       ? `${params.approvalFollowupText}\nCommand: ${params.command}`
@@ -503,15 +512,17 @@ export async function processGatewayAllowlist(
     }
     mutableFileBinding = prepared.binding;
   }
-  const mutableFileApprovalRequiresOneShot =
-    mutableFileBinding?.operands.some((operand) => operand.kind === "mutable") ?? false;
+  const requiresOneShot =
+    login?.oneShotDirectory ||
+    login?.openLoginInput ||
+    mutableFileBinding?.operands.some((operand) => operand.kind === "mutable");
   const cronStandingGrantEligible =
     policyRequiresAsk &&
     hostAsk !== "always" &&
     hostSecurity !== "deny" &&
     cronExecutionSource !== undefined &&
     cronExecutionSource.agentId === params.agentId &&
-    !mutableFileApprovalRequiresOneShot &&
+    !requiresOneShot &&
     !requiresInlineEvalApproval &&
     !requiresHeredocApproval;
   if (cronStandingGrantEligible) {
@@ -588,8 +599,7 @@ export async function processGatewayAllowlist(
   if (login && policyRequiresAsk && params.nonInteractiveApproval) {
     return denyHeadlessApproval();
   }
-  const requiresAsk =
-    policyRequiresAsk || (durableApprovalRequiresBinding && mutableFileApprovalRequiresOneShot);
+  const requiresAsk = policyRequiresAsk || (durableApprovalRequiresBinding && requiresOneShot);
   const autoReviewEnforcedCommand = allowlistEval.segments.some((segment) => segment.inspection)
     ? undefined
     : plannedCommand;
@@ -623,7 +633,7 @@ export async function processGatewayAllowlist(
         : dispatchEligibility;
   const approvalAllowAlwaysPersistence =
     params.approvalTransport ||
-    mutableFileApprovalRequiresOneShot ||
+    requiresOneShot ||
     (requiresAllowlistPlanApproval && allowAlwaysPersistence.kind === "patterns")
       ? ONE_SHOT_ALLOW_ALWAYS
       : allowAlwaysPersistence;
@@ -808,6 +818,16 @@ export async function processGatewayAllowlist(
 
     if (login) {
       params.warnings.unshift(LOGIN_APPROVAL_WARNING);
+      if (login.oneShotDirectory) {
+        params.warnings.push(LOGIN_DIRECTORY_WARNING);
+      }
+      if (params.pty) {
+        params.warnings.push(
+          login.openLoginInput
+            ? "This login shell opens a writable terminal. The agent can enter additional commands during this session."
+            : "This command runs in a writable terminal. The agent can send input while it runs.",
+        );
+      }
     }
     bindApprovalExecution(boundApprovedCommand ?? enforcedCommand);
     const registerGatewayApproval = async (approvalId: string) =>

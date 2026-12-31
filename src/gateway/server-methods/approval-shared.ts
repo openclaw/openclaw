@@ -546,6 +546,7 @@ export async function handleApprovalResolve<
   client: GatewayClient | null;
   reviewer?: ApprovalChannelReviewer;
   exposeAmbiguousPrefixError?: boolean;
+  requireExactId?: boolean;
   validateDecision?: (snapshot: ExecApprovalRecord<TPayload>) =>
     | {
         message: string;
@@ -590,9 +591,9 @@ export async function handleApprovalResolve<
     respondUnknownOrExpiredApproval(params.respond);
     return;
   }
-  const recordFilter = custody
-    ? (record: ExecApprovalRecord<TPayload>) => custody.authorizes(record)
-    : undefined;
+  const recordFilter = (record: ExecApprovalRecord<TPayload>) =>
+    (!params.requireExactId || record.id === params.inputId) &&
+    (custody?.authorizes(record) ?? true);
   const lookup = {
     manager: params.manager,
     authority: params.authority,

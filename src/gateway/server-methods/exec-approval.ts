@@ -567,6 +567,7 @@ export function createExecApprovalHandlers(
         decision === "allow-always" && typeof overrideDays === "number"
           ? Date.now() + Math.floor(overrideDays) * 86_400_000
           : undefined;
+      const reviewedLogin = params.reviewedOperation === "dynamic-login" && decision !== "deny";
       let autoReviewResolution = false;
       await handleApprovalResolve({
         approvalKind: "exec",
@@ -579,11 +580,15 @@ export function createExecApprovalHandlers(
         client,
         reviewer,
         exposeAmbiguousPrefixError: true,
+        requireExactId: reviewedLogin,
         validateDecision: (snapshot) => {
+          if (reviewedLogin && !snapshot.request.loginOperation) {
+            return { message: "unknown or expired approval id" };
+          }
           if (snapshot.request.loginOperation && decision !== "deny") {
             const message = loginReviewError(
               snapshot.request,
-              params.reviewedOperation === "dynamic-login" &&
+              reviewedLogin &&
                 (client?.internal?.approvalRuntime !== true ||
                   (Boolean(reviewer) && !client.internal.agentRuntimeIdentity)),
             );

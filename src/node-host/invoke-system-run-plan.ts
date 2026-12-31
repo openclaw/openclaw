@@ -232,6 +232,7 @@ export async function buildSystemRunApprovalPlan(
       plan: SystemRunApprovalPlan;
       env: Record<string, string>;
       wholeLoginAllowed?: true;
+      oneShotDirectory?: true;
       loginRule?: { id: string; binding: string; active: boolean; unique: boolean };
     }
   | SystemRunBindingFailure
@@ -366,6 +367,7 @@ export async function buildSystemRunApprovalPlan(
     )
       ? { wholeLoginAllowed: true as const }
       : {}),
+    ...(login?.oneShotDirectory ? { oneShotDirectory: true as const } : {}),
     ...(login?.rule ? { loginRule: login.rule.preview } : {}),
     plan: {
       argv: hardening.argv,

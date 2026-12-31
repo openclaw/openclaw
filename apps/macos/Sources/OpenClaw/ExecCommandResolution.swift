@@ -16,6 +16,7 @@ struct ExecApprovalCwdSnapshot: Sendable, Equatable {
     let path: String
     let device: UInt64
     let inode: UInt64
+    let birthtimeNs: Int64
 }
 
 struct ExecApprovalExecutableSnapshot: Sendable, Equatable {
@@ -44,16 +45,17 @@ struct ExecCommandResolution {
     }
 
     static func captureApprovalCwdSnapshot(_ cwd: String?) -> ExecApprovalCwdSnapshot? {
+        var info = stat()
         guard let canonicalPath = self.existingApprovalPath(cwd),
-              let attributes = try? FileManager.default.attributesOfItem(atPath: canonicalPath),
-              attributes[.type] as? FileAttributeType == .typeDirectory,
-              let device = attributes[.systemNumber] as? NSNumber,
-              let inode = attributes[.systemFileNumber] as? NSNumber
+              lstat(canonicalPath, &info) == 0,
+              info.st_mode & S_IFMT == S_IFDIR
         else { return nil }
+        let created = info.st_birthtimespec
         return ExecApprovalCwdSnapshot(
             path: canonicalPath,
-            device: device.uint64Value,
-            inode: inode.uint64Value)
+            device: UInt64(UInt32(bitPattern: info.st_dev)),
+            inode: info.st_ino,
+            birthtimeNs: Int64(created.tv_sec) &* 1_000_000_000 &+ Int64(created.tv_nsec))
     }
 
     static func revalidateApprovalCwdSnapshot(_ snapshot: ExecApprovalCwdSnapshot) -> Bool {

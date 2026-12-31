@@ -1373,8 +1373,12 @@ describe("handleToolExecutionEnd exec approval prompts", () => {
           if (warningText === LOGIN_APPROVAL_WARNING) {
             expect(text).toContain(display);
             expect(text).toContain("Agent: reports-east");
-            expect(text).toContain("/approve --reviewed-login 12345678 allow-once");
-            expect(text).toContain("/approve --reviewed-login 12345678 allow-always");
+            expect(text).toContain(
+              "/approve --reviewed-login 12345678-1234-1234-1234-123456789012 allow-once",
+            );
+            expect(text).toContain(
+              "/approve --reviewed-login 12345678-1234-1234-1234-123456789012 allow-always",
+            );
           } else {
             expect(text).not.toContain("allow-once");
             expect(text).toContain("Review the full request");

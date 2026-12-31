@@ -349,12 +349,13 @@ export function loginApprovalDisplay(view: PendingApprovalView, restricted = fal
 export function buildExecApprovalPendingReplyPayload(
   params: ExecApprovalPendingReplyParams,
 ): ReplyPayload {
-  const approvalCommandId = params.approvalCommandId?.trim() || params.approvalSlug;
   const review = resolveLoginReview(params);
   const requested = resolveAllowedDecisions(params);
   const allowedDecisions = genericDecisions(params, requested);
   const descriptors = buildExecApprovalActionDescriptors({
-    approvalCommandId,
+    approvalCommandId: review
+      ? params.approvalId
+      : params.approvalCommandId?.trim() || params.approvalSlug,
     allowedDecisions: review ? requested : allowedDecisions,
     reviewedOperation: review,
   });

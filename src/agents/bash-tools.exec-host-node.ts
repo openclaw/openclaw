@@ -21,6 +21,7 @@ import {
   APPROVAL_EXECUTABLE_LOOKUP_DENIED_MESSAGE,
   LOGIN_APPROVAL_RECOVERY,
   LOGIN_APPROVAL_WARNING,
+  LOGIN_DIRECTORY_WARNING,
 } from "../infra/system-run-approval-binding.js";
 import {
   buildExecApprovalFollowupTarget,
@@ -144,11 +145,13 @@ async function reviewNodeHostCommand(
     allowAlwaysPersistence,
   } = approvalAnalysis;
   const reasons = allowAlwaysPersistence.kind === "one-shot" ? allowAlwaysPersistence.reasons : [];
-  const upgradeHint = reasons.includes("companion-upgrade-required")
-    ? "Use Allow once for this run. Update the macOS companion app and node before saving a permanent approval, then review the command interactively."
-    : reasons.includes("node-upgrade-required")
-      ? "Update the node and Gateway before saving a permanent approval. Then review the command in an interactive session."
-      : undefined;
+  const upgradeHint = prepared.oneShotDirectory
+    ? LOGIN_DIRECTORY_WARNING
+    : reasons.includes("companion-upgrade-required")
+      ? "Use Allow once for this run. Update the macOS companion app and node before saving a permanent approval, then review the command interactively."
+      : reasons.includes("node-upgrade-required")
+        ? "Update the node and Gateway before saving a permanent approval. Then review the command in an interactive session."
+        : undefined;
   const renewalHint = upgradeHint
     ? `\n${upgradeHint}`
     : login
