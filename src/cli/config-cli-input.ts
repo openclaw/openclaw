@@ -433,16 +433,17 @@ export function buildUnsetOperation(
 
 export async function readConfigPatchOperations(
   opts: ConfigPatchOptions,
+  onWarning?: (message: string) => void,
 ): Promise<ConfigSetOperation[]> {
   const file = readNonBlankString(opts.file);
-  if (opts.file !== undefined && !file) {
-    throw configPatchModeError(
-      "--file must not be empty. Provide a path or omit --file to use --stdin.",
-    );
-  }
   const stdin = Boolean(opts.stdin);
   if (Boolean(file) === stdin) {
     throw configPatchModeError("provide exactly one of --file <path> or --stdin.");
+  }
+  if (stdin && opts.file !== undefined) {
+    onWarning?.(
+      "Warning: --file is blank. Reading the patch from --stdin. Omit --file to use stdin or provide a file path without --stdin.",
+    );
   }
   const sourceLabel = stdin ? "--stdin" : "--file";
   const raw = file ? readConfigMutationFileSync(file, "--file") : await readStdinText();
