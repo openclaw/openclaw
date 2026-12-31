@@ -147,7 +147,8 @@ is told to use these docs for questions about OpenClaw, and to check
 
 A sandboxed agent sees local docs only when they are already mounted. If it has neither
 local docs nor a web tool, it can use `read` on `openclaw-docs://index` and then on a
-listed page. The Gateway serves eight public pages without copying or mounting files.
+listed page. The Gateway serves the [configuration reference](/gateway/configuration-reference)
+and a few pages on sandboxing and tools, without copying or mounting files.
 If the agent can't check a topic, the prompt tells it to mark its answer as unverified.
 
 ## Related

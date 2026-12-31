@@ -990,6 +990,25 @@ describe("createOpenClawCodingTools read behavior", () => {
     await expect(read.execute("unlisted", { path: "openclaw-docs://AGENTS" })).rejects.toThrow();
   });
 
+  it("lists every page of the configuration reference offline", async () => {
+    const reference = await fs.readFile("docs/gateway/configuration-reference.md", "utf8");
+    const tablePages = [...reference.matchAll(/^\| `.*\]\(\/([^)#]+)\) *\|$/gm)].map(
+      ([, page]) => page,
+    );
+    expect(tablePages).toContain("gateway/config-agents");
+    const subpages = await Array.fromAsync(
+      fs.glob("gateway/config*/*.md", { cwd: "docs" }),
+      (file) => file.split(path.sep).join("/").slice(0, -".md".length),
+    );
+    const read = sandboxReadTool(tempDirs.make("openclaw-sbx-"));
+    const index = await read.execute("index", { path: "openclaw-docs://index" });
+    expect(JSON.parse(fsHelpers.getTextContent(index))).toEqual(
+      expect.arrayContaining(
+        [...tablePages, ...subpages].map((page) => ({ path: `openclaw-docs://${page}` })),
+      ),
+    );
+  });
+
   it("maps inbound media refs to sandbox-staged media for reads", async () => {
     const { read } = await sandboxReadFixture("media/inbound/upload.txt", "sandbox media");
     const result = await read.execute("read-media-sbx", { path: "media://inbound/upload.txt" });
