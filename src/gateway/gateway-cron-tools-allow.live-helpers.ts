@@ -48,7 +48,7 @@ export function expectCronToolHistory(
         ),
       );
       const successes = paired.filter(hasExplicitSuccess).length;
-      const errors = paired.filter((result) => result.isError === true).length;
+      const errors = paired.filter((result) => Object.is(result.isError, true)).length;
       const evidence = {
         unexpectedCalls: unexpectedCalls.length,
         nestedCalls: unexpectedCalls.filter(
