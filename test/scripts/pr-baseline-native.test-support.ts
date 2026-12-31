@@ -56,11 +56,24 @@ export function signBaselineRequest(
     expect(result.status, result.stderr.toString()).toBe(0);
     return result.stdout;
   };
+  const authorConfig = join(f.root, "author.gitconfig");
+  const alternateConfig = join(f.root, "alternate.gitconfig");
+  writeFileSync(
+    authorConfig,
+    Buffer.concat([
+      Buffer.from("[author]\n name = \u00a0Renée "),
+      Buffer.from([0xe9]),
+      Buffer.from(" Author\n"),
+    ]),
+  );
+  writeFileSync(alternateConfig, "[i18n]\n commitEncoding = ISO-8859-1\n");
   const identity = {
-    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_GLOBAL: authorConfig,
+    GIT_CONFIG: metadata ? undefined : alternateConfig,
+    GIT_CONFIG_COUNT: metadata ? "1" : undefined,
     GIT_CONFIG_KEY_0: "i18n.commitEncoding",
-    GIT_CONFIG_VALUE_0: metadata?.encoding ?? "UTF-8",
-    GIT_AUTHOR_NAME: "\u00a0Renée Author",
+    GIT_CONFIG_VALUE_0: metadata?.encoding,
+    GIT_AUTHOR_NAME: metadata ? "\u00a0Renée Author" : undefined,
     GIT_AUTHOR_EMAIL: "author@example.invalid",
     GIT_AUTHOR_DATE: metadata?.authorDate,
     GIT_COMMITTER_NAME: "\u3000Fixture Committer",
@@ -117,6 +130,7 @@ export function signBaselineRequest(
     input: `${unsignedOid}\n`,
   });
   expect(lookup.toString()).toBe(`${unsignedOid} missing\n`);
+  identity.GIT_AUTHOR_NAME = /^author (.+) </mu.exec(oracle.bytes.toString())![1]!;
   const sign = (key: string) => commit(`-S${key}`);
   const signed = sign(f.key);
   const response = f.local("signed-commit");
