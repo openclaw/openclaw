@@ -6,12 +6,17 @@ import { defaultRuntime } from "../runtime.js";
 import { runCommandWithRuntime } from "./cli-utils.js";
 import { formatDocsHelp, formatHelpExamples } from "./help-format.js";
 
+const RECREATE_SESSION_EXAMPLE = [
+  'openclaw sandbox recreate --session "<exact-scope-key>"',
+  "Replace <exact-scope-key> with the full Session value from openclaw sandbox list, including any workspace suffix.",
+] as const;
+
 const SANDBOX_EXAMPLES = {
   main: [
     ["openclaw sandbox list", "List all sandbox containers."],
     ["openclaw sandbox list --browser", "List only browser containers."],
     ["openclaw sandbox recreate --all", "Recreate all containers."],
-    ["openclaw sandbox recreate --session agent:main:main", "Recreate a specific session."],
+    RECREATE_SESSION_EXAMPLE,
     ["openclaw sandbox recreate --agent mybot", "Recreate agent containers."],
     ["openclaw sandbox explain", "Explain effective sandbox config."],
   ],
@@ -22,7 +27,7 @@ const SANDBOX_EXAMPLES = {
   ],
   recreate: [
     ["openclaw sandbox recreate --all", "Recreate all containers."],
-    ["openclaw sandbox recreate --session agent:main:main", "Recreate a specific session."],
+    RECREATE_SESSION_EXAMPLE,
     ["openclaw sandbox recreate --agent mybot", "Recreate a specific agent (includes sub-agents)."],
     ["openclaw sandbox recreate --browser --all", "Recreate only browser containers."],
     ["openclaw sandbox recreate --all --force", "Skip confirmation."],

@@ -29,10 +29,12 @@ openclaw sandbox list --json
 
 Remove sandbox runtimes to force recreation with current config. Runtimes are recreated automatically the next time the agent is used.
 
+Replace `<exact-scope-key>` with the full `Session` value from `openclaw sandbox list`, including any workspace suffix.
+
 ```bash
 openclaw sandbox recreate --all
 openclaw sandbox recreate --agent mybot        # includes agent:mybot:* sub-sessions
-openclaw sandbox recreate --session "agent:main:main"
+openclaw sandbox recreate --session "<exact-scope-key>"
 openclaw sandbox recreate --browser --all      # only browser containers
 openclaw sandbox recreate --all --force        # skip confirmation
 ```
