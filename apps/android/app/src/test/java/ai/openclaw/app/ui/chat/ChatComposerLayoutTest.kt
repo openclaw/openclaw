@@ -2392,14 +2392,11 @@ class ChatComposerLayoutTest {
       assertCompleteComposerLineAboveIme()
 
       for (page in listOf("Permissions", "Context")) {
-        if (page == "Permissions") {
-          composeRule.onNodeWithContentDescription(nativeString("Add")).assertIsDisplayed().performClick()
-        }
         val action =
           if (page == "Context") {
             openContextMenu()
           } else {
-            composeRule.onNodeWithContentDescription(nativeString(page)).performScrollTo()
+            composeRule.onNode(accessButton)
           }.assertIsDisplayed().assertHasClickAction()
         val bounds = action.getUnclippedBoundsInRoot()
         val viewport = composeRule.onNodeWithTag("chat-viewport").getUnclippedBoundsInRoot()
@@ -4849,9 +4846,7 @@ class ChatComposerLayoutTest {
       )
 
     updatePermissions(null, pending = false)
-    composeRule.onNodeWithContentDescription(nativeString("Add")).performClick()
-    val permissions = composeRule.onNodeWithContentDescription(nativeString("Permissions"))
-    permissions.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Policy default"))).performClick()
+    accessButton("Policy default").performClick()
     composeRule.onNodeWithText(nativeString("Default model")).assertDoesNotExist()
     composeRule.onNode(isPopup()).assertDoesNotExist()
     composeRule.onNodeWithText(nativeString("Back")).assert(hasAnyAncestor(isDialog()))
@@ -4968,21 +4963,23 @@ class ChatComposerLayoutTest {
         """{"reason":"patch","session":{"key":"${session.key}","sessionId":"${session.sessionId}","agentId":"main","permissionMode":"guarded","permissionModePending":false,"totalTokens":24000,"contextTokens":200000}}""",
       )
     }
-    for ((page, actionLabel) in listOf("Model" to "Default model", "Context" to null, "Attachments" to "Permissions", "Permissions" to "Read only")) {
+    for ((page, actionLabel) in listOf("Model" to "Default model", "Context" to null, "Attachments" to "Location", "Permissions" to "Read only")) {
       val triggerLabel =
         when (page) {
-          "Attachments", "Permissions" -> "Add"
+          "Attachments" -> "Add"
           "Context" -> "Chat actions"
           else -> page
         }
-      val trigger = if (page == "Model") modelButton() else composeRule.onNodeWithContentDescription(nativeString(triggerLabel))
+      val trigger =
+        when (page) {
+          "Model" -> modelButton()
+          "Permissions" -> composeRule.onNode(accessButton)
+          else -> composeRule.onNodeWithContentDescription(nativeString(triggerLabel))
+        }
       val open = checkNotNull(trigger.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
       trigger.performClick()
       if (page == "Context") {
         composeRule.onNodeWithText(nativeString("Context")).performClick()
-      }
-      if (page == "Permissions") {
-        composeRule.onNodeWithContentDescription(nativeString("Permissions")).performScrollTo().performClick()
       }
       composeRule.waitForIdle()
       val old = checkNotNull(ShadowDialog.getLatestDialog()) as ComponentDialog
@@ -5045,13 +5042,6 @@ class ChatComposerLayoutTest {
         composeRule.onNodeWithText(nativeString("Context")).performClick()
         composeRule.runOnIdle { old.onBackPressedDispatcher.onBackPressed() }
       }
-      if (page == "Permissions") {
-        composeRule.onNode(SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, nativeString("Add attachment"))).assertIsDisplayed()
-        composeRule.onNodeWithContentDescription(nativeString("Permissions")).performScrollTo().performClick()
-        composeRule.runOnIdle {
-          old.onBackPressedDispatcher.onBackPressed()
-        }
-      }
       val fresh = checkNotNull(ShadowDialog.getLatestDialog()) as ComponentDialog
       assertNotSame(old.window, fresh.window)
       assertTrue(fresh.isShowing)
@@ -5068,9 +5058,8 @@ class ChatComposerLayoutTest {
         }
 
         "Attachments" -> {
-          composeRule.onNode(SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, nativeString("Add attachment"))).assertIsDisplayed()
           composeRule.onNode(SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, nativeString("Permissions"))).assertDoesNotExist()
-          composeRule.onNode(hasText(nativeString("Gallery")) and hasClickAction()).assertIsDisplayed()
+          composeRule.onNode(hasText(nativeString("Photos and videos")) and hasClickAction()).assertIsDisplayed()
         }
 
         "Permissions" -> {
@@ -5448,8 +5437,7 @@ class ChatComposerLayoutTest {
       composeRule.onNode(defaultModel).assertDoesNotExist()
       composeRule.onNode(hasText("GPT-5.2") and hasClickAction()).assertDoesNotExist()
       composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss)).performSemanticsAction(SemanticsActions.Dismiss) { dismiss -> assertTrue(dismiss()) }
-      composeRule.onNodeWithContentDescription(nativeString("Add")).performClick()
-      composeRule.onNodeWithContentDescription(nativeString("Permissions")).assertIsEnabled().performClick()
+      composeRule.onNode(accessButton).assertIsEnabled().performClick()
       composeRule.onNodeWithText(nativeString("Back")).performClick()
       openContextPicker()
       composeRule.onNodeWithText(nativeString("Latest run tokens").uppercase()).assertIsDisplayed()
@@ -5713,7 +5701,7 @@ class ChatComposerLayoutTest {
       }
 
     composeRule.onNodeWithContentDescription(nativeString("Add")).performClick()
-    composeRule.onNode(hasText(nativeString("Gallery")) and hasClickAction() and hasAnyAncestor(isDialog())).performClick()
+    composeRule.onNode(hasText(nativeString("Photos and videos")) and hasClickAction() and hasAnyAncestor(isDialog())).performClick()
     val request = checkNotNull(shadowOf(chatActivity).nextStartedActivityForResult)
     val data =
       Intent().apply {
@@ -5825,7 +5813,7 @@ class ChatComposerLayoutTest {
     composeRule.onNodeWithContentDescription(nativeString("Add")).performClick()
     composeRule.onNode(isDialog()).assertIsDisplayed()
     val rows =
-      listOf("Camera", "Gallery", "Files", "Location", "Permissions").map { label ->
+      listOf("Camera", "Photos and videos", "Files", "Location").map { label ->
         composeRule
           .onNode(hasText(nativeString(label)) and hasClickAction() and hasAnyAncestor(isDialog()))
           .assertIsDisplayed()
@@ -5842,30 +5830,28 @@ class ChatComposerLayoutTest {
     }
     composeRule.onNode(hasText(nativeString("Videos")) and hasAnyAncestor(isDialog())).assertDoesNotExist()
     composeRule.onNode(hasText(nativeString("Location")) and hasClickAction()).performClick()
-    composeRule.onNodeWithText(nativeString("Add your current location to the draft. Review it before sending.")).assertIsDisplayed()
-    composeRule
-      .onNodeWithText(nativeString("Use current location"))
-      .assertIsDisplayed()
-      .assertIsEnabled()
-      .assertHasClickAction()
-    composeRule.onNodeWithText(nativeString("Gallery")).assertDoesNotExist()
+    composeRule.onNodeWithText(nativeString("Current location")).assertIsDisplayed()
+    composeRule.onNodeWithText(nativeString("Add location")).assertIsDisplayed().assertHasClickAction()
+    composeRule.onNodeWithText(nativeString("Photos and videos")).assertDoesNotExist()
     editor.assertTextEquals("retained menu draft")
     assertEquals(TextRange(4), editor.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
-    composeRule.onNodeWithText(nativeString("Back")).performClick()
-    composeRule.onNode(hasText(nativeString("Gallery")) and hasClickAction()).assertIsDisplayed()
-    composeRule.onNodeWithText(nativeString("Use current location")).assertDoesNotExist()
+    composeRule.onNodeWithContentDescription(nativeString("Back")).performClick()
+    composeRule.onNode(hasText(nativeString("Photos and videos")) and hasClickAction()).assertIsDisplayed()
+    composeRule.onNodeWithText(nativeString("Add location")).assertDoesNotExist()
     restoration.emulateSavedInstanceStateRestore()
     composeRule.waitForIdle()
     composeRule.onNode(isDialog()).assertDoesNotExist()
     editor.assertTextEquals("retained menu draft")
     composeRule.onNodeWithContentDescription(nativeString("Add")).performClick()
-    for (label in listOf("Camera", "Gallery", "Files", "Location", "Permissions")) {
+    for (label in listOf("Camera", "Photos and videos", "Files", "Location")) {
       composeRule.onNode(hasText(nativeString(label)) and hasClickAction() and hasAnyAncestor(isDialog())).assertIsDisplayed()
     }
     composeRule.onNode(hasText(nativeString("Location")) and hasClickAction()).performClick()
     composeRule.runOnIdle {
       (checkNotNull(ShadowDialog.getLatestDialog()) as ComponentDialog).onBackPressedDispatcher.onBackPressed()
     }
+    composeRule.onNode(hasText(nativeString("Camera")) and hasClickAction()).assertIsDisplayed()
+    composeRule.onNodeWithContentDescription(nativeString("Close")).performClick()
     composeRule.onNode(isDialog()).assertDoesNotExist()
     editor.assertTextEquals("retained menu draft")
   }
@@ -6141,7 +6127,7 @@ class ChatComposerLayoutTest {
         }
       }
       composeRule.onNodeWithContentDescription(nativeString("Add")).performClick()
-      composeRule.onNode(hasText(nativeString("Gallery")) and hasClickAction() and hasAnyAncestor(isDialog())).performClick()
+      composeRule.onNode(hasText(nativeString("Photos and videos")) and hasClickAction() and hasAnyAncestor(isDialog())).performClick()
       val gallery = checkNotNull(shadowOf(chatActivity).nextStartedActivityForResult)
       assertEquals(MediaStore.ACTION_PICK_IMAGES, gallery.intent.action)
       assertEquals("The system picker must allow both images and videos", null, gallery.intent.type)
@@ -6446,12 +6432,10 @@ class ChatComposerLayoutTest {
   fun pendingPermissionsKeepTheirExplanationVisibleAndDisableModeChanges() {
     showChat(viewportWidth = 320.dp, viewportHeight = { 640.dp })
     updatePermissions("guarded", pending = false)
-    composeRule.onNodeWithContentDescription(nativeString("Add")).performClick()
-    val permissions = composeRule.onNodeWithContentDescription(nativeString("Permissions"))
-    permissions.assertIsEnabled().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Guarded")))
+    accessButton("Guarded").assertIsEnabled()
 
     updatePermissions("read-only", pending = true)
-    permissions.assertIsEnabled().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Applying permissions…"))).performClick()
+    accessButton("Applying permissions…").assertIsEnabled().performClick()
     composeRule.onNodeWithText(nativeString("Back")).assert(hasAnyAncestor(isDialog()))
     composeRule.onNode(hasText(nativeString("Read only")) and hasClickAction()).assertIsSelected().assertIsNotEnabled()
     composeRule.onNodeWithText(nativeString("Applying permissions…"), useUnmergedTree = true).assertIsDisplayed()
@@ -6461,8 +6445,7 @@ class ChatComposerLayoutTest {
     composeRule.onNodeWithText(nativeString("Applying permissions…"), useUnmergedTree = true).assertDoesNotExist()
     composeRule.onNodeWithText(nativeString("Back")).performClick()
     composeRule.onNode(isDialog()).assertDoesNotExist()
-    composeRule.onNodeWithContentDescription(nativeString("Add")).performClick()
-    permissions.assertIsEnabled().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Read only")))
+    accessButton("Read only").assertIsEnabled()
   }
 
   @Test
@@ -7607,13 +7590,17 @@ class ChatComposerLayoutTest {
   }
 
   private fun openPermissionPicker() {
-    composeRule.onNodeWithContentDescription(nativeString("Add")).performClick()
+    expandComposer()
     composeRule
-      .onNodeWithContentDescription(nativeString("Permissions"))
-      .performScrollTo()
+      .onNode(accessButton)
       .assertIsDisplayed()
       .assertIsEnabled()
       .performClick()
+  }
+
+  private fun accessButton(mode: String): SemanticsNodeInteraction {
+    expandComposer()
+    return composeRule.onNodeWithContentDescription(nativeString("Chat permissions: \$mode", nativeString(mode)))
   }
 
   private val accessButton =
