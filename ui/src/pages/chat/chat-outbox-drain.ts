@@ -86,6 +86,7 @@ export type QueuedChatSendOptions = PendingComposerSnapshot & {
   allowActiveRunSend?: boolean;
   idleConfirmed?: boolean;
   userInitiated?: boolean;
+  queuedSteerSessionId?: string;
   refreshTarget?: ChatRefreshSendTarget;
   queueModePendingHistory?: boolean;
   canDispatch?: () => boolean;
@@ -116,7 +117,7 @@ export type ChatOutboxDrainDependencies = {
 type StoredChatOutboxDrainLane = {
   owner: { host: ChatHost; connectionEpoch: number | undefined };
   freshAdmissions: Set<string>;
-  idleCheck?: { id: string; controller: AbortController };
+  idleCheck?: { id: string; sessionId: string; controller: AbortController };
   host: ChatHost;
   outcomes: Map<string, QueuedChatSendResult>;
   pendingOptions: Map<string, QueuedChatSendOptions>;
@@ -437,7 +438,7 @@ async function drainStoredChatOutbox(
       saved && item.sendState === "waiting-idle"
         ? { ...saved.item, sendState: item.sendState }
         : saved && saved.item;
-    if (item.sendState === "failed" && !freshItem) {
+    if (item.sendState === "failed" && (!freshItem || item.savedRecording === "local")) {
       blockRoute();
       continue;
     }
@@ -613,13 +614,16 @@ async function drainStoredChatOutbox(
       lane.reconcileActiveRun = false;
     }
     if (!backgroundRetry && (!freshAdmission || !visible)) {
+      const sessionId = storedItem.sessionId ?? host.currentSessionId;
       if (
         visible &&
+        sessionId &&
+        !storedItem.attachments?.some((clip) => clip.recordedAudio) &&
         !reviewedRetry &&
         !storedItem.offlineTarget &&
         chatOutboxRequiresIdle(storedItem)
       ) {
-        lane.idleCheck = { id: storedItem.id, controller: new AbortController() };
+        lane.idleCheck = { id: storedItem.id, sessionId, controller: new AbortController() };
       }
       const reconciled = await reconcileStoredChatOutboxHead(
         host,
@@ -833,6 +837,10 @@ export async function scheduleStoredChatOutboxDrain(
           !item.sendAttempts &&
           item.sendRequestStartedAtMs === undefined
         ) {
+          existing.pendingOptions.set(itemId, {
+            ...options,
+            queuedSteerSessionId: existing.idleCheck.sessionId,
+          });
           existing.idleCheck.controller.abort();
         }
       }

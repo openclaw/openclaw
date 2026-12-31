@@ -98,6 +98,7 @@ const resetRetryState = (
     sendRequestStartedAtMs: attempted ? entry.sendRequestStartedAtMs : undefined,
     sendRunId: renewAdmission ? generateUUID() : entry.sendRunId,
     sessionId: renewAdmission ? undefined : (entry.sessionId ?? reviewedSessionId),
+    guardedSteer: renewAdmission ? undefined : entry.guardedSteer,
     ...reviewed,
     ...(recording ? { sessionId: recording.sessionId, savedRecording: undefined } : {}),
     sendState,
@@ -392,7 +393,7 @@ export async function reconcileStoredChatOutboxHead(
       return "stop";
     }
     if (!isCurrent()) {
-      return "blocked";
+      return idleSignal?.aborted ? "continue" : "blocked";
     }
     const verified =
       described?.sessionId &&
@@ -418,7 +419,7 @@ export async function reconcileStoredChatOutboxHead(
       return "stop";
     }
     if (!isCurrent()) {
-      return "blocked";
+      return idleSignal?.aborted ? "continue" : "blocked";
     }
     const current = readQueuedMessageById(host, item.id);
     if (!current || !sameQueuedDeliveryVersion(current, item)) {
@@ -540,7 +541,7 @@ export async function reconcileStoredChatOutboxHead(
       return "stop";
     }
     if (!isCurrent()) {
-      return "blocked";
+      return idleSignal?.aborted ? "continue" : "blocked";
     }
     const current = readQueuedMessageById(host, item.id);
     if (!current || !sameQueuedDeliveryVersion(current, item)) {

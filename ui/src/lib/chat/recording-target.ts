@@ -29,6 +29,7 @@ export function saveRecording(
     offlineTarget: undefined,
     retryAbortedAttempt: undefined,
     retryLifecycleRevision: undefined,
+    guardedSteer: undefined,
     queueMode: undefined,
   };
 }

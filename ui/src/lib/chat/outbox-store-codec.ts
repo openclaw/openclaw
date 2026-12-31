@@ -86,6 +86,7 @@ export function sameQueuedDeliveryVersion(left: ChatQueueItem, right: ChatQueueI
       JSON.stringify(recordingTarget(right.attachments)) &&
     left.retryAbortedAttempt === right.retryAbortedAttempt &&
     left.supersededFailureRunId === right.supersededFailureRunId &&
+    left.guardedSteer === right.guardedSteer &&
     left.offlineTarget === right.offlineTarget &&
     (!left.offlineTarget ||
       (left.sessionId === right.sessionId &&
@@ -300,6 +301,9 @@ export function normalizeStoredQueueItem(
     : normalizeQueueMode(typeof entry.queueMode === "string" ? entry.queueMode : undefined);
   if (queueMode) {
     item.queueMode = queueMode;
+    if (queueMode === "steer" && sessionId && entry.guardedSteer === true) {
+      item.guardedSteer = true;
+    }
   }
   if (attachments.length) {
     item.attachments = attachments;
