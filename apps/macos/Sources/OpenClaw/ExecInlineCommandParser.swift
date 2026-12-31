@@ -107,8 +107,7 @@ enum ExecInlineCommandParser {
             interactive = interactive || named == "--interactive" || self.isPosixShortOption(switches, containing: "i")
         }
         let script = scriptIndex.flatMap { argv.indices.contains($0) ? argv[$0] : nil }
-        let startup = login && !interactive && (!noProfile || scriptIndex != nil || match != nil)
-        return (startup, match == nil ? script : nil)
+        return (login && !interactive && !noProfile, match == nil ? script : nil)
     }
 
     static func hasPosixInteractiveStartupBeforeInlineCommand(

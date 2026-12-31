@@ -33,8 +33,8 @@ import {
 import { resolveExecWrapperTrustPlan } from "./exec-wrapper-trust-plan.js";
 import {
   hasPosixInteractiveStartupBeforeInlineCommand,
+  hasPosixLoginProfileStartup,
   hasPosixLoginStartupBeforeInlineCommand,
-  hasPosixLoginStartupBeforeScript,
   isDirectShellPositionalCarrierCommand,
   POSIX_INLINE_COMMAND_FLAGS,
   resolveInlineCommandMatch,
@@ -307,7 +307,7 @@ async function commandSegmentFromStep(
         POSIX_PARSEABLE_SHELL_WRAPPERS.has(shell) &&
         (shell === "zsh"
           ? !(argv[1] === "-f" && argv[2] && !/^[+-]/u.test(argv[2]))
-          : hasPosixLoginStartupBeforeScript(argv))) ||
+          : hasPosixLoginProfileStartup(argv))) ||
       (!verifiedDispatch &&
         !(assignment.kind === "inert" && expansion < 0 && isLoginShell(step.argv))) ||
       (step.pipeInput && shellWrapperExecutable) ||
@@ -820,8 +820,9 @@ async function planFromExplanation(params: {
     }
     if (wrapper) {
       const { root, parent } = wrapper;
+      const loginStartup = hasSegmentLoginStartup(segment);
       const inspectSegment =
-        hasSegmentLoginStartup(segment) ||
+        loginStartup ||
         segment.shellBinding === "changed-path" ||
         (!loginPayload &&
           !step.functionInvoked &&
@@ -830,6 +831,9 @@ async function planFromExplanation(params: {
             step.context !== "wrapper-payload"));
       if (inspectSegment) {
         (root.inspection ??= []).push(segment);
+        if (parent !== root && loginStartup) {
+          (parent.inspection ??= []).push(segment);
+        }
       }
       if (parent !== root || !inspectSegment) {
         parent.nestedInlineEval ??= detectInlineEvalInSegments([segment]) ?? undefined;

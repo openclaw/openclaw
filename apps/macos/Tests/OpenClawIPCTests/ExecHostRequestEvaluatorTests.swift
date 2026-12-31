@@ -27,6 +27,10 @@ struct ExecHostRequestEvaluatorTests {
         #expect(!ExecLoginApproval.applies(to: ["/bin/bash", "--noprofile", "-l"]))
         #expect(!ExecLoginApproval.applies(to: ["/bin/bash", "-il"]))
         let script = "/private/tmp/report.sh"
+        #expect(!ExecLoginApproval.applies(to: ["/bin/bash", "--noprofile", "-l", script]))
+        #expect(!ExecLoginApproval.applies(to: ["/bin/bash", "--noprofile", "--login", "--", script]))
+        #expect(!ExecLoginApproval.applies(to: ["/bin/bash", "--noprofile", "-lc", "true"]))
+        #expect(ExecLoginApproval.applies(to: ["/bin/bash", "-l", script, "--noprofile"]))
         #expect(ExecLoginApproval.applies(to: ["/bin/bash", "-l", script]))
         #expect(ExecLoginApproval.applies(to: ["/bin/bash", "--login", "--", script]))
         #expect(ExecLoginApproval.applies(to: ["/bin/sh", "-el", script]))
@@ -58,6 +62,10 @@ struct ExecHostRequestEvaluatorTests {
         }
         #expect(operation(["/bin/sh", "-c", "command -v /bin/bash -lc true"]) == nil)
         #expect(operation(["command", "/bin/bash", "-lc", "true"]) == nil)
+        let nested = ["/bin/sh", "-c", "/bin/sh -c '/bin/bash -lc true'"]
+        #expect(ExecLoginApproval.launchers(command: nested, cwd: "/", env: [:])?.map(\.rawExecutable) ==
+            ["/bin/sh", "/bin/sh", "/bin/bash"])
+        #expect(operation(["/bin/sh", "-c", "/bin/sh -c '/bin/echo ok'"]) == nil)
         #expect(operation(["/bin/sh", "-c", "/bin/echo ok"]) == nil)
         let wrapped = ["/usr/bin/env"] + command
         #expect(operation(wrapped) == "ee21dd74fc86bd20ad09036e3acb3687dca1c0e806ed21f239352708fa1931bc")

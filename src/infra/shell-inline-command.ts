@@ -491,40 +491,37 @@ export function hasPosixInteractiveStartupBeforeInlineCommand(
   argv: readonly string[],
   flags: ReadonlySet<string>,
 ): boolean {
-  return hasPosixStartupMode(argv, flags, "--interactive", "i");
+  return hasPosixStartupMode(argv, flags, "interactive");
 }
 
 export function hasPosixLoginStartupBeforeInlineCommand(
   argv: readonly string[],
   flags: ReadonlySet<string>,
 ): boolean {
-  return hasPosixStartupMode(argv, flags, "--login", "l");
+  return hasPosixStartupMode(argv, flags, "login");
 }
 
-export function hasPosixLoginStartupBeforeScript(argv: readonly string[]): boolean {
-  return hasPosixStartupMode(argv, null, "--login", "l");
+export function hasPosixLoginProfileStartup(argv: readonly string[]): boolean {
+  return hasPosixStartupMode(argv, POSIX_INLINE_COMMAND_FLAGS, "profile");
 }
 
 function hasPosixStartupMode(
   argv: readonly string[],
-  flags: ReadonlySet<string> | null,
-  longOption: string,
-  shortOption: string,
+  flags: ReadonlySet<string>,
+  mode: "interactive" | "login" | "profile",
 ): boolean {
+  const longOption = mode === "interactive" ? "--interactive" : "--login";
+  const shortOption = mode === "interactive" ? "i" : "l";
   const shell = normalizeExecutableToken(argv[0] ?? "");
   const scan = createShellOptionScanner(argv);
   let sawStartupMode = false;
-  let noProfile = false;
   for (let i = 1; i < argv.length;) {
     const { token, terminator, enabledOption } = scan(i);
     if (!token.startsWith("-") && !token.startsWith("+")) {
       return sawStartupMode;
     }
-    if (token === "--noprofile" && shell === "bash" && longOption === "--login") {
-      if (flags === null) {
-        return false;
-      }
-      noProfile = true;
+    if (mode === "profile" && token === "--noprofile" && shell === "bash") {
+      return false;
     }
     const short = token.startsWith("-") && !token.startsWith("--") ? token.slice(1) : "";
     const named = POSIX_SHELLS_WITH_ATTACHED_OPTION_VALUES.has(shell) ? short.indexOf("o") : -1;
@@ -539,13 +536,13 @@ function hasPosixStartupMode(
     if (
       terminator ||
       ((sawStartupMode || !POSIX_SHELLS_WITH_PLUS_COMMAND.has(shell)) &&
-        (flags?.has(token) || parseCombinedCommandFlag(token, shell) !== null))
+        (flags.has(token) || parseCombinedCommandFlag(token, shell) !== null))
     ) {
       return sawStartupMode;
     }
     i += advancePosixInlineOptionScan(token, shell);
   }
-  return sawStartupMode && !noProfile;
+  return sawStartupMode;
 }
 
 function hasFishOption(argv: string[], matches: (token: string) => boolean): boolean {

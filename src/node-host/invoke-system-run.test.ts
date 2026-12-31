@@ -1544,6 +1544,32 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   );
 
   it.skipIf(process.platform === "win32")(
+    "preserves the restricted Bash rule and script check when profiles are disabled",
+    async () => {
+      const cwd = fixtureDir("bash-profile-");
+      const script = executable(cwd, "report.sh");
+      const pattern = fs.realpathSync("/bin/bash");
+      const command = [pattern, "--noprofile", "-l", "./report.sh"];
+      const argPattern = "^--noprofile -l [.]/report[.]sh$";
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "off", "deny", { main: { allowlist: [{ pattern, argPattern }] } }),
+      );
+      const request = { security: "allowlist", ask: "off", cwd, command } as const;
+      const allowed = await runLocal(request);
+      expectOk(allowed.sendInvokeResult);
+      expect(runArgv(allowed.runCommand)).toEqual(command);
+      const changed = await runLocal({ ...request, command: [...command, "other"] });
+      expect(changed.runCommand).not.toHaveBeenCalled();
+      const prepared = await prepareCwd(command, cwd);
+      requireApprovalPlan(prepared);
+      fs.writeFileSync(script, "# changed");
+      const stale = await runLocal({ preparedPlan: prepared.plan, approved: true });
+      expect(stale.runCommand).not.toHaveBeenCalled();
+      expectError(stale.sendInvokeResult, "script operand changed");
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "checks the selected shell script before node dispatch",
     async () => {
       const cwd = fixtureDir("shell-operand-");

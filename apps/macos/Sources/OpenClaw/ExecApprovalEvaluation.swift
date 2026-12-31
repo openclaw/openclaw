@@ -227,26 +227,32 @@ enum ExecLoginApproval {
             argv, flags: ExecShellWrapperParser.posixInlineFlags).applies
     }
 
-    static func launchers(command: [String], cwd: String, env: [String: String]) -> [ExecCommandResolution]? {
-        if !self.applies(to: command) {
-            let nested = ExecCommandResolution.allowlistCommands(command: command, rawCommand: nil).map { step in
-                guard step != command else { return step }
-                var words = step[...]
-                while let name = words.first, name == "command" || name == "exec" {
-                    words = words.dropFirst()
-                    if name == "command" { words = words.drop(while: { $0 == "-p" }) }
-                    if words.first == "--" { words = words.dropFirst() }
-                    if name == "exec" { break }
-                }
-                return Array(words)
-            }
-            guard nested.contains(where: self.applies) else { return nil }
-            guard nested.count == 1, let inner = nested.first else { return [] }
-            let outer = self.resolveLaunchers(command: command, cwd: cwd, env: env)
-            let target = self.resolveLaunchers(command: inner, cwd: cwd, env: env)
-            return outer.isEmpty || target.isEmpty ? [] : outer + target
+    static func launchers(
+        command: [String],
+        cwd: String,
+        env: [String: String],
+        depth: Int = 0) -> [ExecCommandResolution]?
+    {
+        if self.applies(to: command) {
+            return self.resolveLaunchers(command: command, cwd: cwd, env: env)
         }
-        return self.resolveLaunchers(command: command, cwd: cwd, env: env)
+        let nested = ExecCommandResolution.allowlistCommands(command: command, rawCommand: nil)
+        for step in nested where step != command {
+            guard depth < ExecEnvInvocationUnwrapper.maxWrapperDepth else { return [] }
+            var words = step[...]
+            while let name = words.first, name == "command" || name == "exec" {
+                words = words.dropFirst()
+                if name == "command" { words = words.drop(while: { $0 == "-p" }) }
+                if words.first == "--" { words = words.dropFirst() }
+                if name == "exec" { break }
+            }
+            guard let target = self.launchers(command: Array(words), cwd: cwd, env: env, depth: depth + 1)
+            else { continue }
+            guard nested.count == 1, !target.isEmpty else { return [] }
+            let outer = self.resolveLaunchers(command: command, cwd: cwd, env: env)
+            return outer.isEmpty ? [] : outer + target
+        }
+        return nil
     }
 
     private static func resolveLaunchers(

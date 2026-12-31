@@ -10,6 +10,7 @@ import {
   hasFishInitCommandOption,
   hasPowerShellProfileStartupBeforeInlineCommand,
   hasPosixInteractiveStartupBeforeInlineCommand,
+  hasPosixLoginProfileStartup,
   hasPosixLoginStartupBeforeInlineCommand,
   isPowerShellInlineEncodedCommandFlag,
   isPowerShellInlineFileCommandFlag,
@@ -189,7 +190,7 @@ export function hasPosixLoginStartup(argv: string[]): boolean {
   return Boolean(
     candidate &&
     POSIX_SHELL_WRAPPER_CANONICAL.has(normalizeExecutableToken(candidate.token0)) &&
-    hasPosixLoginStartupBeforeInlineCommand(candidate.argv, POSIX_INLINE_COMMAND_FLAGS) &&
+    hasPosixLoginProfileStartup(candidate.argv) &&
     !hasPosixInteractiveStartupBeforeInlineCommand(candidate.argv, POSIX_INLINE_COMMAND_FLAGS),
   );
 }

@@ -147,24 +147,26 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     },
   );
 
-  it.each(["/bin/bash -l", "/bin/bash --login", "/bin/sh -c '/bin/bash -lc true'"])(
-    "shows login startup before running %s",
-    async (command) => {
-      vi.mocked(callGatewayTool).mockResolvedValue({ decision: "deny" });
-      await makeTool("ask").execute("login-startup", { command });
-      expect(callGatewayTool).toHaveBeenCalledWith(
-        "exec.approval.request",
-        expect.anything(),
-        expect.objectContaining({
-          command,
-          loginOperation: expect.any(String),
-          warningText: expect.stringContaining("agent can edit"),
-        }),
-        { expectFinal: false },
-      );
-      expect(spawn).not.toHaveBeenCalled();
-    },
-  );
+  it.each([
+    "/bin/bash -l",
+    "/bin/bash --login",
+    "/bin/sh -c '/bin/bash -lc true'",
+    `sh -c "sh -c 'bash -l'"`,
+  ])("shows login startup before running %s", async (command) => {
+    vi.mocked(callGatewayTool).mockResolvedValue({ decision: "deny" });
+    await makeTool("ask").execute("login-startup", { command });
+    expect(callGatewayTool).toHaveBeenCalledWith(
+      "exec.approval.request",
+      expect.anything(),
+      expect.objectContaining({
+        command,
+        loginOperation: expect.any(String),
+        warningText: expect.stringContaining("agent can edit"),
+      }),
+      { expectFinal: false },
+    );
+    expect(spawn).not.toHaveBeenCalled();
+  });
 
   it("requires review when a neighboring command needs enforced rendering beside login", async () => {
     const cwd = fs.realpathSync(root);
