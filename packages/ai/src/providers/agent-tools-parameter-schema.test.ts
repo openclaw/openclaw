@@ -342,6 +342,40 @@ it("only lets alternatives that accept objects make an argument optional", () =>
   );
 });
 
+it.each([
+  ["nested scalar union", { anyOf: [{ type: "string" }, { type: "null" }] }],
+  ["object preset", { const: { query: "recent" } }],
+  ["mixed enum", { enum: [null, { query: "recent", limit: 1 }, { query: "all" }] }],
+  ["nested preset", { oneOf: [{ type: "number" }, { const: { query: "all" } }] }],
+  ["combined constraints", { allOf: [{ type: "object" }, { required: ["query"] }] }],
+] as const)("keeps query required with %s", (_label, alternative) => {
+  const parameters = {
+    type: "object",
+    anyOf: [required({ query: Type.String() }), alternative],
+  };
+  const normalized = normalize(parameters);
+  expect(validate(normalized, { query: "camera" })).toEqual({ query: "camera" });
+  expect(() => validate(normalized, {})).toThrow(/query/);
+  const [tool] = convertTools([{ name: "lookup", description: "", parameters }]);
+  expect(tool?.parameters?.required).toEqual(["query"]);
+});
+
+it("keeps ID presets usable when only some object alternatives require a query", () => {
+  const id = { id: "T-42" };
+  for (const alternative of [
+    { enum: [{ query: "recent" }, id] },
+    { anyOf: [{ type: "null" }, { const: id }] },
+  ]) {
+    check(
+      {
+        ...object({ id: Type.String() }),
+        oneOf: [required({ query: Type.String() }), alternative],
+      },
+      [id, { query: "camera" }],
+    );
+  }
+});
+
 it("preserves root-union constraints, alternative types, and annotations", () => {
   check(
     { ...union([presets, custom]), properties: { value: presetNames } },
