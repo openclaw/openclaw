@@ -12,13 +12,13 @@ import type { QueuedFollowupReplyBatch } from "../get-reply-options.types.js";
 import { getReplyPayloadMetadata, type ReplyPayload } from "../reply-payload.js";
 import type { TemplateContext } from "../templating.js";
 import { normalizeReplyPayload } from "./normalize-reply.js";
-import type { FollowupRun } from "./queue/types.js";
+import type { InternalFollowupRun } from "./queue/types.js";
 import { replyCallbackCustody } from "./reply-callback-custody.js";
 import { composeReplyDispatchBeforeDeliver } from "./reply-dispatch-before-deliver.js";
 
 type Completion = Exclude<QueuedFollowupReplyBatch["completion"], { kind: "progress" }>;
 type Source = {
-  run: FollowupRun;
+  run: InternalFollowupRun;
   context: TemplateContext;
   release?: () => void;
   payloads: ReplyPayload[];
@@ -41,7 +41,7 @@ function read(operation: ReplyOperation | undefined) {
   return owner?.[steeredReplyCompletion];
 }
 
-function sourceRoute(run: FollowupRun) {
+function sourceRoute(run: InternalFollowupRun) {
   return {
     channel: run.originatingChannel,
     to: run.originatingDeliveryTo ?? run.originatingTo,
@@ -53,7 +53,7 @@ function sourceRoute(run: FollowupRun) {
 export function bindSteeredReplyCompletion(
   operation: ReplyOperation | undefined,
   runId: string,
-  run: FollowupRun,
+  run: InternalFollowupRun,
   retainContinuation: () => void,
 ): void {
   if (!operation) {
@@ -66,6 +66,7 @@ export function bindSteeredReplyCompletion(
     route: sourceRoute(run),
     sources: [],
     retained: false,
+    retainContinuation,
   });
   state.runId = runId;
   state.event = Boolean(run.run.internalEventExecution);
@@ -84,7 +85,7 @@ export function bindSteeredReplyCompletion(
 
 export function adoptSteeredReplyCompletion(
   operation: ReplyOperation,
-  run: FollowupRun,
+  run: InternalFollowupRun,
   context: TemplateContext,
 ): void {
   const source = run.queuedFollowupReplyDisposition;
@@ -199,7 +200,7 @@ export function captureSteeredReplyPayloads(
 export async function finishSteeredReplyCompletion(
   operation: ReplyOperation | undefined,
   completion?: Completion,
-  source?: FollowupRun,
+  source?: InternalFollowupRun,
 ): Promise<void> {
   const state = read(operation);
   if (!state || state.sources.length === 0) {
