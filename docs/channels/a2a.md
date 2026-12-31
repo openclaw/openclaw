@@ -96,7 +96,7 @@ Omit `message.taskId`; continuing an existing task is not supported. If supplied
 
 To return immediately while the agent continues working, add `"configuration": { "returnImmediately": true }` alongside `"message"` in `params`. The task reports `TASK_STATE_WORKING`. Requests that exceed `replyTimeoutMs` return the same working task and keep running.
 
-If another turn is active in the same context, the new task waits behind it. Keep polling `GetTask` with the original task ID to get the reply. This also works while the agent waits for subagents or for a background command.
+If another turn is active in the same context, the new task waits behind it. Keep polling `GetTask` with the original task ID to get the reply. This also works while the agent waits for subagents.
 
 Older clients can use `message/send` as an alias for `SendMessage`.
 
@@ -163,7 +163,7 @@ Peer names must begin with a lowercase letter or number and can also contain per
 
 ## Session isolation
 
-Each peer and `contextId` pair gets its own agent session, regardless of `session.dmScope`. Remote peer content never joins your main session, and one peer cannot read another peer's conversation.
+Each peer and `contextId` pair gets its own agent session, regardless of `session.dmScope`. Remote peer content never joins your main session, and one peer cannot read another peer's conversation. New sessions are titled `<peer>: <contextId>` unless renamed.
 
 For agent bindings, use the configured peer name as the direct-peer ID, such as `hermes`. A context-specific `hermes:<contextId>` binding wins over the peer binding, which wins over broader A2A account or channel routes.
 

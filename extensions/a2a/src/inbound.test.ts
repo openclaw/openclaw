@@ -101,6 +101,7 @@ describe("A2A channel inbound dispatch", () => {
         BodyForAgent: fixture.params.text,
         CommandAuthorized: false,
         CommandInterpretationSuppressed: true,
+        ConversationLabel: "hermes: ctx-inbound",
       });
       const dispatcher = createReplyDispatcher(turn.dispatcherOptions);
       dispatcher.sendBlockReply({ text: "preview" });
@@ -342,79 +343,6 @@ describe("A2A channel inbound dispatch", () => {
     expect(steered.artifacts).toEqual([
       { artifactId: expect.any(String), parts: [{ text: "ONE\n\nTWO" }] },
     ]);
-  });
-
-  it.each([
-    ["a resumed answer", "first", true, undefined],
-    ["a resumed answer", "joined", true, undefined],
-    ["a resumed answer", "both", true, "database is gone"],
-    ["an ordinary answer", "joined", false, "database is gone"],
-  ] as const)(
-    "settles both tasks with %s when a save throws (%s)",
-    async (_label, bad, resumed, error) => {
-      const joined = fixture.store.create(fixture.task.contextId, "hermes", "joined");
-      fixture.store.start(joined.id);
-      fixture.dispatch
-        .mockImplementationOnce(async (turn) => dispatched(turn, "followup"))
-        .mockImplementationOnce(async (turn) => dispatched(turn, "steer"));
-      await fixture.run();
-      const options = fixture.dispatch.mock.calls[0]![0].replyOptions!;
-      options.onPreparedAgentRunStart?.({ runId: "queued-run", transcriptStart: null });
-      await fixture.run({ taskId: joined.id, messageId: "joined" });
-      const complete = fixture.store.complete.bind(fixture.store);
-      vi.spyOn(fixture.store, "complete").mockImplementation(async (id, text) => {
-        if (bad === "both" || (id === joined.id) === (bad === "joined")) {
-          throw new Error("database is gone");
-        }
-        return complete(id, text);
-      });
-      const callback = options.onQueuedFollowupReplyBatch!;
-      if (resumed) {
-        callback.onYielded!("queued-run");
-      }
-      const deliver = resumed ? callback.deliverAfterCommands! : callback;
-      const settled = deliver({
-        kind: "queued-followup",
-        runId: "successor",
-        originatingChannel: "a2a",
-        payloads: [{ text: "answer" }],
-        completion: { kind: "completed" },
-      });
-      await (error ? expect(settled).rejects.toThrow(error) : expect(settled).resolves.toBe(true));
-      const state = (name: string) =>
-        bad === "both" || bad === name ? "TASK_STATE_WORKING" : "TASK_STATE_COMPLETED";
-      expect(fixture.task.status.state).toBe(state("first"));
-      expect(joined.status.state).toBe(state("joined"));
-    },
-  );
-
-  it.each([
-    ["stores the text", undefined, [{ text: "answer" }], true],
-    ["gets only a file", undefined, [{ mediaUrl: "file:///tmp/chart.png" }], false],
-    ["refuses the text", "PLUGIN_STATE_LIMIT_EXCEEDED", [{ text: "answer" }], false],
-  ])("reports if the task took the answer when it %s", async (_label, code, payloads, took) => {
-    const terminals = createTerminalStoreFixture();
-    const store = new A2aTaskStore(terminals);
-    stores.push(store);
-    const task = store.create("ctx-took", "hermes", "took");
-    store.start(task.id);
-    if (code) {
-      vi.spyOn(terminals, "register").mockRejectedValue(Object.assign(new Error("full"), { code }));
-    }
-    fixture.dispatch.mockImplementation(async (turn) => dispatched(turn, "followup"));
-    await fixture.run({ store, taskId: task.id, messageId: "took" });
-    const callback = fixture.dispatch.mock.calls[0]![0].replyOptions!.onQueuedFollowupReplyBatch!;
-    callback.onYielded!("run");
-    await expect(
-      callback.deliverAfterCommands!({
-        kind: "queued-followup",
-        runId: "successor",
-        originatingChannel: "a2a",
-        payloads,
-        completion: { kind: "completed" },
-      }),
-    ).resolves.toBe(took);
-    expect(task.status.state).toBe(code ? "TASK_STATE_FAILED" : "TASK_STATE_COMPLETED");
   });
 
   it("propagates dispatch failure to the HTTP owner", async () => {

@@ -2,7 +2,6 @@ import {
   buildAgentRunTerminalOutcomeFromWaitResult,
   classifyAgentRunTerminalOutcome,
 } from "../../agents/agent-run-terminal-outcome.js";
-import { listYieldAwaitedCommands } from "../../agents/bash-process-registry.js";
 import { selectSourceDeliverablePayloads } from "../../agents/command/delivery-result.js";
 import { SessionFollowupCompletion } from "../../agents/subagents/completion/session-followup-completion.js";
 import { acquireTranscriptLease } from "../../config/sessions/transcript-lease.js";
@@ -14,7 +13,6 @@ import type { ReplyPayload } from "../reply-payload.js";
 import type { AgentTurnExecutionResult, AgentTurnParams } from "./agent-runner-execution.types.js";
 import { runOutsideAdmittedTurnScopes } from "./queue/drain-admission-scope.js";
 import { replyCallbackCustody } from "./reply-callback-custody.js";
-import { holdSourceReplyForCommands } from "./yielded-source-replies.js";
 
 export function prepareSourceReplyContinuation(
   params: Pick<AgentTurnParams, "followupRun" | "sessionKey" | "opts">,
@@ -31,7 +29,6 @@ export function prepareSourceReplyContinuation(
   ) {
     return undefined;
   }
-  const { deliverAfterCommands } = source.deliver;
   const suppressReply =
     source.sendPolicy !== "allow" ||
     (followupRun.currentInboundEventKind === "room_event" && !isInternalMessageChannel(channel));
@@ -50,8 +47,6 @@ export function prepareSourceReplyContinuation(
     },
     getSourceReplyDeliveryMode: () => followupRun.run.sourceReplyDeliveryMode ?? "automatic",
   });
-  const selectPayloads = (payloads: ReplyPayload[]) =>
-    suppressReply ? [] : selectSourceDeliverablePayloads(payloads, followupRun.run);
   const deliverRetainedReply = async (releaseCallbacks?: () => void) => {
     using resources = new DisposableStack();
     if (releaseCallbacks) {
@@ -73,7 +68,9 @@ export function prepareSourceReplyContinuation(
         resources.defer(transcript.release);
         completion.assertCurrent();
         transcript.assertCurrent();
-        payloads = selectPayloads(prepared.payloads);
+        if (!suppressReply) {
+          payloads = selectSourceDeliverablePayloads(prepared.payloads, followupRun.run);
+        }
         outcome = { kind: "completed" };
       } else {
         outcome =
@@ -105,11 +102,7 @@ export function prepareSourceReplyContinuation(
         return;
       }
       const settlement = await completion.settle(runId, { status: "ok", yielded: true });
-      const commands =
-        settlement.kind !== "yielded" && deliverAfterCommands
-          ? listYieldAwaitedCommands(runId, sessionKey)
-          : [];
-      if (settlement.kind !== "yielded" && commands.length === 0) {
+      if (settlement.kind !== "yielded") {
         return;
       }
       const releaseCallbacks = followupRun[replyCallbackCustody]?.retain();
@@ -118,36 +111,6 @@ export function prepareSourceReplyContinuation(
         void (async () => source.deliver.onYielded?.(runId))().catch((error: unknown) =>
           defaultRuntime.error?.(`source yield notification: ${formatErrorMessage(error)}`),
         );
-      }
-      if (deliverAfterCommands && commands.length > 0) {
-        completion.close();
-        holdSourceReplyForCommands({
-          runId,
-          commands,
-          signal,
-          deliver: async (reply, outcome) => {
-            try {
-              if (signal.aborted) {
-                return false;
-              }
-              const payloads = selectPayloads(reply);
-              const stored = await deliverAfterCommands({
-                kind: "queued-followup",
-                runId,
-                originatingChannel: channel,
-                payloads,
-                completion: outcome,
-              });
-              if (payloads.length > 0 && !stored) {
-                throw new Error("The request did not store the answer.");
-              }
-              return stored;
-            } finally {
-              releaseCallbacks?.();
-            }
-          },
-        });
-        return;
       }
       completion.finishExecution(runId);
       void runOutsideAdmittedTurnScopes(() => deliverRetainedReply(releaseCallbacks)).catch(

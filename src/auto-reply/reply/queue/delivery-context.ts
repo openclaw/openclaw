@@ -8,8 +8,6 @@ import { readToolAllowlistIntersection } from "../../../agents/tool-policy.js";
 import { normalizeChatType } from "../../../channels/chat-type.js";
 import { combineChannelAdmissionEvidence } from "../../../channels/message-access/admission-evidence.js";
 import { combineGatewayLocalUserIngress } from "../../../gateway/local-user-ingress.js";
-import { formatErrorMessage } from "../../../infra/errors.js";
-import { logWarn } from "../../../logger.js";
 import { channelRouteDedupeKey } from "../../../plugin-sdk/channel-route.js";
 import { resolveGlobalSingleton } from "../../../shared/global-singleton.js";
 import { normalizeMessageChannel } from "../../../utils/message-channel.js";
@@ -132,6 +130,9 @@ export function resolveFollowupDeliveryStorageKey(run: FollowupRun): string {
     execution.traceLevelOverride ?? "",
     execution.thinkLevel ?? "",
     execution.thinkLevelOverride ?? "",
+    execution.thinkLevelOverrideTarget?.provider ?? "",
+    execution.thinkLevelOverrideTarget?.model ?? "",
+    execution.normalizeThinkingLevelOverride === true,
     execution.fastMode ?? "",
     execution.fastModeOverride === true,
     execution.fastModeAutoOnSecondsOverride === true,
@@ -344,7 +345,6 @@ function collectReplyDisposition(
     return primary;
   }
   const deliver = primary?.kind === "deliver" ? primary.deliver : undefined;
-  const deliverAfterCommands = deliver?.deliverAfterCommands;
   return {
     kind: "deliver",
     deliver: Object.assign(
@@ -364,25 +364,6 @@ function collectReplyDisposition(
       },
       {
         ownsCompletion: deliver?.ownsCompletion,
-        deliverAfterCommands: deliverAfterCommands
-          ? async (batch: QueuedFollowupReplyBatch) => {
-              const [last, ...earlier] = await Promise.allSettled([
-                deliverAfterCommands(batch),
-                ...terminalRecipients.map(async (recipient) =>
-                  (recipient.deliverAfterCommands ?? recipient)({ ...batch, payloads: [] }),
-                ),
-              ]);
-              const stored = last.status === "fulfilled" && last.value;
-              const failure = [last, ...earlier].find((result) => result.status === "rejected");
-              if (failure && !stored) {
-                throw failure.reason;
-              }
-              if (failure) {
-                logWarn(`collected request settlement: ${formatErrorMessage(failure.reason)}`);
-              }
-              return stored;
-            }
-          : undefined,
         onYielded: deliver?.onYielded
           ? (runId: string) =>
               Promise.all(

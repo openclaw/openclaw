@@ -431,7 +431,6 @@ export async function executeFollowupTurn(params: {
       );
       turn.operation.setPhase("running");
       const gatewayOwnsCompletion =
-        !turn.queued.run.internalEventExecution &&
         turn.queued.queuedFollowupReplyDisposition?.kind === "deliver" &&
         turn.queued.queuedFollowupReplyDisposition.deliver.ownsCompletion?.(
           turn.queued.originatingChannel,

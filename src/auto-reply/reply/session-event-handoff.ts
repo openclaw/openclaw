@@ -126,7 +126,6 @@ import {
   settleSessionEventAttempt,
   type SessionEventReadmission,
 } from "./session-event-terminal.js";
-import { claimYieldedSourceReplies } from "./yielded-source-replies.js";
 
 export { assertSessionEventTargetCurrent, captureSessionEventTargetForHost };
 export { combineSessionEventTargetsForHost } from "./session-event-target.js";
@@ -690,10 +689,6 @@ export function enqueueSessionEventForHost(
       finish();
     }
   };
-  const yieldedReplies = claimYieldedSourceReplies(
-    options.source === "exec" && options.resumesRunId ? options.sourceRunId : undefined,
-    signal,
-  );
   const delivery = createSessionEventReplyDelivery({
     options,
     agentId,
@@ -709,8 +704,6 @@ export function enqueueSessionEventForHost(
       (options.execDelivery?.reportRoute !== undefined &&
         sourceReplyDelivery === "delivered" &&
         !hasUnansweredSteeredUserInput(operation)),
-    yieldedReplies: yieldedReplies.read,
-    newerInputJoined: () => hasUnansweredSteeredUserInput(operation),
     onDelivered: () => setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, false),
   });
   const deliveredReplies: ReplyPayload[] = [];
@@ -726,9 +719,8 @@ export function enqueueSessionEventForHost(
     }
   };
   const deliverReply = async (payload: ReplyPayload, kind: "block" | "final") => {
-    const outcome = await deliver(payload, kind);
+    await deliver(payload, kind);
     deliveredReplies.push(payload);
-    return outcome;
   };
   const deliver: typeof delivery.deliver = async (payload, kind) => {
     if (
@@ -736,9 +728,9 @@ export function enqueueSessionEventForHost(
       waitProgress?.carry() &&
       !hasUnansweredSteeredUserInput(operation)
     ) {
-      return undefined;
+      return;
     }
-    return delivery.deliver(payload, kind);
+    await delivery.deliver(payload, kind);
   };
   signal.addEventListener("abort", onAbort, { once: true });
   const execute = async () => {
@@ -969,10 +961,6 @@ export function enqueueSessionEventForHost(
         ),
         ...resolveSessionEventReplyOptions(options),
         disableBlockStreaming: exec.marked ? true : undefined,
-        ...(yieldedReplies.read() && {
-          disableBlockStreaming: true,
-          sourceReplyDeliveryMode: "automatic" as const,
-        }),
         operatorAuthority,
         admittedSessionSettings: settings,
         senderPermissionMode: permissionCeiling,
@@ -1206,7 +1194,7 @@ export function enqueueSessionEventForHost(
             }
           },
         },
-        onQueuedFollowupReplyBatch: yieldedReplies.bindDelivery(async (batch) => {
+        onQueuedFollowupReplyBatch: async (batch) => {
           if (batch.completion.kind === "failed") {
             failure ??= batch.completion.error;
           } else if (batch.completion.kind === "aborted") {
@@ -1230,7 +1218,7 @@ export function enqueueSessionEventForHost(
             failure ??= error instanceof Error ? error : String(error);
             throw error;
           }
-        }),
+        },
         turnAdoptionLifecycle: {
           admission: "exclusive",
           abortSignal: signal,

@@ -14,7 +14,6 @@ import {
 } from "../../agents/admitted-run-context.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { withAgentDeletion } from "../../agents/agent-lifecycle-registry.js";
-import { createProcessSessionFixture } from "../../agents/bash-process-registry.test-helpers.js";
 import { captureRequesterOrigin, type RequesterOrigin } from "../../agents/requester-origin.js";
 import {
   createAgentRunDirectAbortError,
@@ -92,7 +91,6 @@ import {
   readSessionEventTargetRequesterSteerEligible,
 } from "./session-event-target.js";
 import { drainFormattedSystemEvents } from "./session-system-events.js";
-import { holdSourceReplyForCommands } from "./yielded-source-replies.js";
 const dispatch = vi.hoisted(() =>
   vi.fn<typeof import("../dispatch.js").dispatchInboundMessageWithRoutedChannelDispatcher>(() => {
     throw new Error("Unexpected reply dispatch for a retired event target");
@@ -245,42 +243,6 @@ describe("session event target custody", () => {
       dispatch.mockResolvedValueOnce(dispatchResult);
       const receipt = enqueueCompletion(target);
       await expectStopped(receipt, "failed", `Final reply dispatch was ${refusal}`);
-    },
-  );
-
-  it.for([
-    ["resumes the yielded run", "source-run"],
-    ["is only a notice about its command", undefined],
-  ] as const)(
-    "answers a waiting request only when the exec event %s",
-    async ([_label, resumesRunId], { receiptState: { env } }) => {
-      const target = await captureTarget("main", sessionKey, { env });
-      const command = createProcessSessionFixture({ id: "held", backgrounded: true });
-      command.startedByRunId = "source-run";
-      const request = vi.fn(async () => true);
-      const channel = new AbortController();
-      holdSourceReplyForCommands({
-        runId: "source-run",
-        commands: [command],
-        signal: channel.signal,
-        deliver: request,
-      });
-      dispatch.mockImplementationOnce(async ({ replyOptions, dispatcherOptions }) => {
-        const resumed = resumesRunId !== undefined;
-        expect(replyOptions?.disableBlockStreaming).toBe(resumed ? true : undefined);
-        expect(replyOptions?.sourceReplyDeliveryMode).toBe(resumed ? "automatic" : undefined);
-        expect(replyOptions!.onQueuedFollowupReplyBatch!.ownsCompletion!("a2a")).toBe(resumed);
-        await dispatcherOptions.deliver({ text: "answer" }, { kind: "final" });
-        return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
-      });
-      try {
-        await enqueueCompletion(target, { sourceRunId: "source-run", resumesRunId }).settled;
-        expect(request.mock.calls).toEqual(
-          resumesRunId ? [[[{ text: "answer" }], { kind: "completed" }]] : [],
-        );
-      } finally {
-        channel.abort();
-      }
     },
   );
 

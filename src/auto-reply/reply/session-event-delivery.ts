@@ -12,7 +12,6 @@ import {
 import { checkExecReportRoute, resolveExecExitDelivery } from "./exec-exit-delivery.js";
 import type { SessionEventOptions, SessionEventTarget } from "./session-event-contract.js";
 import { getSessionEventRuntimeConfig } from "./session-event-target.js";
-import { settleYieldedReplies, type YieldedSourceReply } from "./yielded-source-replies.js";
 
 type RouteReplyParams = Parameters<typeof import("./route-reply.js").routeReply>[0];
 type SessionEventDeliveryParams = Pick<
@@ -68,10 +67,6 @@ export function createSessionEventReplyDelivery(params: {
   assertCurrent: () => void;
   assertEffectCurrent: () => void;
   sourceReplyDelivered: () => boolean;
-  /** Set when this turn answers waiting requests instead of the route. */
-  yieldedReplies?: () => readonly YieldedSourceReply[] | undefined;
-  /** True when a newer message joined this turn, so its last answer keeps the ordinary route. */
-  newerInputJoined?: () => boolean;
   onDelivered?: () => void;
 }) {
   const job = params.options.scheduledAutomation?.job;
@@ -98,7 +93,7 @@ export function createSessionEventReplyDelivery(params: {
     summary?: string;
     readonly channelRoute: DeliveryContext | undefined;
     readonly shownInSession: boolean;
-    deliver: (payload: ReplyPayload, kind: "tool" | "block" | "final") => Promise<unknown>;
+    deliver: (payload: ReplyPayload, kind: "tool" | "block" | "final") => Promise<void>;
   } = {
     delivered: false,
     deliveryAttempted: false,
@@ -126,26 +121,6 @@ export function createSessionEventReplyDelivery(params: {
         !metadata?.runFailureReply &&
         !metadata?.terminalProviderError &&
         !metadata?.continuationStatus;
-      const yieldedReplies =
-        metadata?.precedingInputAnswer || !params.newerInputJoined?.()
-          ? params.yieldedReplies?.()
-          : undefined;
-      if (yieldedReplies) {
-        if (kind !== "final") {
-          return { visibleReplySent: false };
-        }
-        const answers =
-          terminalAnswer && !isHostNoticePayload(payload) && payload.text?.trim()
-            ? await settleYieldedReplies(yieldedReplies, [payload], { kind: "completed" })
-            : false;
-        if (!answers) {
-          return { visibleReplySent: false, suppression: { reason: "channel_transform" } };
-        }
-        state.delivered = true;
-        state.answerConfirmed = true;
-        params.onDelivered?.();
-        return undefined;
-      }
       const saved = params.options.execDelivery;
       if (saved?.reportRoute !== undefined) {
         const target = params.target();
@@ -155,11 +130,11 @@ export function createSessionEventReplyDelivery(params: {
           !target ||
           metadata?.precedingInputAnswer
         ) {
-          return undefined;
+          return;
         }
         if (params.sourceReplyDelivered()) {
           params.onDelivered?.();
-          return undefined;
+          return;
         }
         route = resolveExecExitDelivery(
           params.options,
@@ -172,7 +147,7 @@ export function createSessionEventReplyDelivery(params: {
         ) {
           state.deliveryError =
             "Background command update withheld because the original conversation or its delivery policy changed.";
-          return undefined;
+          return;
         }
       } else {
         route = state.channelRoute;
@@ -197,14 +172,14 @@ export function createSessionEventReplyDelivery(params: {
           params.assertEffectCurrent();
           params.onDelivered?.();
         }
-        return undefined;
+        return;
       }
       if (
         (params.options.source === "cron_failure_repair" && payload.isCompactionNotice === true) ||
         (params.options.suppressErrorDelivery && payload.isError === true) ||
         (kind === "final" && params.sourceReplyDelivered())
       ) {
-        return undefined;
+        return;
       }
       const deliverReply = await prepareSessionEventDelivery(route, params.assertCurrent);
       state.deliveryAttempted = true;
@@ -217,7 +192,7 @@ export function createSessionEventReplyDelivery(params: {
         });
         if (stale) {
           state.deliveryError = stale;
-          return undefined;
+          return;
         }
       }
       const assertDeliveryCurrent = () => {
@@ -271,7 +246,6 @@ export function createSessionEventReplyDelivery(params: {
         }
         state.deliveryError = result.error ?? "Session event delivery failed";
       }
-      return undefined;
     },
   };
   return state;

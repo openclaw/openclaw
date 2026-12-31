@@ -9,6 +9,7 @@ import { listRegisteredPluginAgentPromptGuidance } from "../../../plugins/comman
 import { getCanonicalGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { hasDeliveryTargetFields } from "../../../utils/delivery-context.shared.js";
 import { runWithAgentToolSourceExecutionScope } from "../../agent-tool-source-execution-guard.js";
+import { reserveChildAdmissionSlot } from "../../child-admission.js";
 import { prepareNativeDelegatedToolPolicy } from "../../delegated-tool-policy.js";
 import { runSpawnPipeline, type SpawnBackendAdapter } from "../../spawn-pipeline.js";
 import { withGatewayToolOperatorContinuation } from "../../tools/gateway-caller-context.js";
@@ -536,22 +537,28 @@ export async function spawnSubagentDirect(
       },
     };
     cleanupUnlaunchedSession = undefined;
+    let collectorSlot: { release: () => void } | undefined;
     const runPipeline = () =>
       runSpawnPipeline({
         ...withExecRequestOwners({}, readExecRequestOwners(ctx)),
         adapter,
         assertActive,
-        admissionReservation,
+        admissionReservation: admissionReservation ?? { release: () => collectorSlot?.release() },
         progressOrigin,
         progressSessionKey: requesterInternalKey,
         buildRegistration: (_state, runId) => {
-          if (params.collect) {
-            const latestAdmission = resolveAdmission();
+          if (params.collect && swarmSchedulerGroupKey) {
+            const latestAdmission = reserveChildAdmissionSlot({
+              controllerSessionKey: swarmSchedulerGroupKey,
+              childSessionKey: runId,
+              resolveAdmission,
+            });
             if (!latestAdmission.ok) {
               throw Object.assign(new Error(latestAdmission.error), {
                 spawnStatus: "forbidden" as const,
               });
             }
+            collectorSlot = latestAdmission;
           }
           return {
             runId,

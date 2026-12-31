@@ -9,6 +9,7 @@ import type {
   SessionEventTarget,
 } from "../auto-reply/reply/session-event-contract.js";
 import type { QueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.codec.js";
+import type { DiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import type { EventSessionRoutingPolicy } from "../infra/event-session-routing.js";
 import {
   matchesExecRequestTurn,
@@ -103,6 +104,7 @@ export interface ProcessSession {
   eventRouting?: EventSessionRoutingPolicy;
   notifyDeliveryContext?: DeliveryContext;
   notifySessionTarget?: SessionEventTarget;
+  diagnosticTrace?: DiagnosticTraceContext;
   execDelivery?: ExecExitDelivery;
   // Null means this command already used its one stall notice.
   stallNotice?: SessionEventReceipt | null;
@@ -480,13 +482,6 @@ export function listOwnedYieldWaits(runId: string): ProcessSession[] {
       !session.independentService &&
       session.resumeOwnerRunId !== undefined &&
       yieldWaiters.get(session.resumeOwnerRunId)?.has(session),
-  );
-}
-
-/** The commands, not declared services, whose exit resumes this chat after the run's yield. */
-export function listYieldAwaitedCommands(runId: string, sessionKey: string): ProcessSession[] {
-  return [...(yieldWaiters.get(runId) ?? [])].flatMap(([session, target]) =>
-    target === sessionKey && !session.independentService ? [session] : [],
   );
 }
 

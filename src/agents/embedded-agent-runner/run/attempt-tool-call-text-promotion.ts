@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { providerRequestObservation, providerSnapshotText } from "@openclaw/ai/internal/shared";
+import { captureStreamToolTiming } from "@openclaw/llm-core/event-stream";
 import {
   createPromotedPlainTextToolCallEvents,
   normalizePlainTextToolCallStreamEvents,
@@ -24,13 +26,11 @@ import {
 type AssistantStream = Awaited<ReturnType<StreamFn>>;
 const STANDALONE_TEXT_TOOL_CALL_PROMOTION_STOP_REASONS = new Set<unknown>(["stop", "toolUse"]);
 
-function wrapStreamPromoteStandaloneTextToolCalls(
-  stream: AssistantStream,
+function createTextToolCallPolicy(
   context: Parameters<StreamFn>[1],
   allowedToolNames: Set<string>,
-  onResult?: (scrubbedEndingToolName: string | undefined) => void,
   guard?: ToolCallGuard,
-): AssistantStream {
+) {
   const resolveToolName = (name: string) => {
     const requested = name.trim();
     const declared = findDeclaredTool(requested, context.tools, guard);
@@ -50,6 +50,26 @@ function wrapStreamPromoteStandaloneTextToolCalls(
     hasNamePrefix: (prefix) => couldNormalizeToolNamePrefixToAllowedTool(prefix, allowedToolNames),
   };
   const resolveProtectedRanges = createCodeRegionResolver();
+  const scrub = (message: unknown, preserveEmptyTextBlocks?: boolean) =>
+    projectScrubbedPlainTextToolCallMessage({
+      forceIncompleteCandidates: true,
+      matcher,
+      message,
+      preserveEmptyTextBlocks,
+      resolveProtectedRanges,
+      requireAssistantRole: true,
+    });
+  return { allowedToolNames, matcher, resolveProtectedRanges, resolveToolName, scrub };
+}
+
+function wrapStreamPromoteStandaloneTextToolCalls(
+  stream: AssistantStream,
+  policy: ReturnType<typeof createTextToolCallPolicy>,
+  observeTools: boolean | undefined,
+  onResult?: (scrubbedEndingToolName: string | undefined) => void,
+): AssistantStream {
+  const { allowedToolNames, matcher, resolveProtectedRanges, resolveToolName, scrub } = policy;
+  const timing = captureStreamToolTiming(stream, observeTools);
   const promotedIdBySource = new Map<string, string>();
   let scrubbedEndingToolName: string | undefined;
   const normalizeTerminalMessage = (params: {
@@ -57,14 +77,7 @@ function wrapStreamPromoteStandaloneTextToolCalls(
     message: unknown;
     preserveEmptyTextBlocks?: boolean;
   }): PlainTextToolCallMessageNormalization => {
-    const scrubbed = projectScrubbedPlainTextToolCallMessage({
-      forceIncompleteCandidates: true,
-      matcher,
-      message: params.message,
-      preserveEmptyTextBlocks: params.preserveEmptyTextBlocks,
-      resolveProtectedRanges,
-      requireAssistantRole: true,
-    });
+    const scrubbed = scrub(params.message, params.preserveEmptyTextBlocks);
     scrubbedEndingToolName = scrubbed?.endingCall
       ? (parseStandalonePlainTextToolCallBlocks(scrubbed.endingCall)?.at(-1)?.name ??
         /^\s*(?:<function=([^<>\s]+)>|\[(?:tool:)?([^\]\s]+)\])/
@@ -126,6 +139,7 @@ function wrapStreamPromoteStandaloneTextToolCalls(
       [Symbol.asyncIterator]: () => sourceIterator,
     } as AsyncIterable<unknown>;
     const normalized = normalizePlainTextToolCallStreamEvents(source, {
+      ...timing,
       createPromotedToolCallEvents: createPromotedPlainTextToolCallEvents,
       matcher,
       normalizeTerminalMessage,
@@ -168,8 +182,30 @@ export function wrapStreamFnPromoteStandaloneTextToolCalls(
   if (!allowedToolNames || allowedToolNames.size === 0) {
     return baseFn;
   }
-  return (model, context, streamOptions) =>
-    mapAssistantMessageStream(baseFn(model, context, streamOptions), (stream) =>
-      wrapStreamPromoteStandaloneTextToolCalls(stream, context, allowedToolNames, onResult, guard),
+  return (model, context, streamOptions) => {
+    const policy = createTextToolCallPolicy(context, allowedToolNames, guard);
+    const options = providerSnapshotText.withProjection(streamOptions ?? {}, (text, partEnds) => {
+      const scrubbed = policy.scrub({ role: "assistant", content: text });
+      if (scrubbed && partEnds) {
+        partEnds.forEach((end, index) => {
+          partEnds[index] =
+            end -
+            scrubbed.ranges.reduce(
+              (removed, range) => removed + Math.max(0, Math.min(end, range.end) - range.start),
+              0,
+            );
+        });
+      }
+      const projected = scrubbed?.message.content;
+      return typeof projected === "string" ? projected : text;
+    });
+    return mapAssistantMessageStream(baseFn(model, context, options), (stream) =>
+      wrapStreamPromoteStandaloneTextToolCalls(
+        stream,
+        policy,
+        providerRequestObservation.timingInterest(streamOptions),
+        onResult,
+      ),
     );
+  };
 }

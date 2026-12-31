@@ -14,7 +14,7 @@ type RunCompletion = Exclude<QueuedReplyBatch["completion"], { kind: "progress" 
 type ActiveA2aRun = {
   finals: ReplyPayload[];
   completion?: RunCompletion;
-  steered: Array<(completion: RunCompletion) => Promise<boolean>>;
+  steered: Array<(completion: RunCompletion) => Promise<void>>;
 };
 const activeRuns = new Map<string, ActiveA2aRun>();
 
@@ -92,7 +92,7 @@ export async function dispatchA2aInbound(params: {
     conversation: {
       kind: "direct",
       id: params.contextId,
-      label: params.peerName,
+      label: `${params.peerName}: ${params.contextId}`,
     },
     route: {
       agentId: route.agentId,
@@ -115,15 +115,14 @@ export async function dispatchA2aInbound(params: {
   const settle = async (payloads: readonly ReplyPayload[], completion: RunCompletion) => {
     if (completion.kind !== "completed") {
       await params.store.fail(params.taskId, `Agent run ${completion.kind}`);
-      return false;
+      return;
     }
     const text = payloads
       .filter((payload) => filterA2aReplyPayload(payload) !== null)
       .map((payload) => payload.text)
       .filter(Boolean)
       .join("\n\n");
-    const task = await params.store.complete(params.taskId, text);
-    return Boolean(text.trim()) && task?.status.state === "TASK_STATE_COMPLETED";
+    await params.store.complete(params.taskId, text);
   };
   const run: ActiveA2aRun = { finals: [], steered: [] };
   let completionRetained = false;
@@ -144,24 +143,6 @@ export async function dispatchA2aInbound(params: {
     }
   };
   deliverQueuedReply.ownsCompletion = (channel) => channel === "a2a";
-  deliverQueuedReply.deliverAfterCommands = async ({ payloads, completion }) => {
-    if (completion.kind === "progress") {
-      return false;
-    }
-    run.finals.push(...payloads);
-    run.completion = completion;
-    const writes = await Promise.allSettled([
-      settle(payloads, completion),
-      ...run.steered.map((settleSteered) => settleSteered(completion)),
-    ]);
-    const stored = writes.some((write) => write.status === "fulfilled" && write.value);
-    const errors = writes.flatMap((write) => (write.status === "rejected" ? [write.reason] : []));
-    if (errors.length > 0 && !stored) {
-      throw errors[0];
-    }
-    errors.forEach(reportPersistenceError);
-    return stored;
-  };
   deliverQueuedReply.onYielded = () => {
     completionRetained = true;
     if (activeRuns.get(route.sessionKey) === run) {
