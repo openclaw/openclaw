@@ -372,9 +372,17 @@ export function SidebarAgentRoster(props: {
       const current = section();
       return current ? host().collapsedSessionSections.has(current.id) : false;
     });
-    const main = createParkedProjection(() => host().visibleHomeSession(card().id), presented);
+    const parkedMain = createParkedProjection(
+      () => host().visibleHomeSession(card().id),
+      presented,
+    );
+    const main = createMemo(() => parkedMain());
+    const summaryRows = createMemo(() => [
+      ...(main() ? [main()!] : []),
+      ...(section()?.rows ?? []),
+    ]);
     const headerSummary = createMemo<TeamSessionSlotsProps>(() => {
-      const rows = [...(main() ? [main()!] : []), ...(section()?.rows ?? [])];
+      const rows = summaryRows();
       return {
         rows,
         includeChildren: true,
