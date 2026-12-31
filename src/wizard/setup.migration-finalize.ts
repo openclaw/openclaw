@@ -1,4 +1,5 @@
 import path from "node:path";
+import { formatCliCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { writeMigrationReport } from "../plugin-sdk/migration-runtime.js";
@@ -232,7 +233,9 @@ export async function finalizeSetupMigrationPromotion(params: {
     t("wizard.migration.appliedTitle"),
   );
   if (!continuation.continueOnboarding) {
-    await params.prompter.outro(t("wizard.migration.complete"));
+    await params.prompter.outro(
+      t("wizard.migration.complete", { command: formatCliCommand("openclaw doctor") }),
+    );
   } else {
     await params.prompter.note(
       t("wizard.migration.continuing"),

@@ -129,7 +129,7 @@ export const zh_CN = {
       apply: "现在应用这次迁移？",
       appliedTitle: "迁移已应用",
       cancelled: "迁移已取消",
-      complete: "迁移完成。下一步运行 `openclaw doctor`。",
+      complete: "迁移完成。下一步运行 `{command}`。",
       continuing: "迁移完成。继续设置。",
       importFrom: "从 {source} 导入",
       importFromAnotherAgent: "从其他 agent 导入",

@@ -132,7 +132,7 @@ export const en = {
       apply: "Apply this migration now?",
       appliedTitle: "Migration applied",
       cancelled: "migration cancelled",
-      complete: "Migration complete. Run `openclaw doctor` next.",
+      complete: "Migration complete. Run `{command}` next.",
       continuing: "Migration complete. Continuing setup.",
       importFrom: "Import from {source}",
       importFromAnotherAgent: "Import from another agent",

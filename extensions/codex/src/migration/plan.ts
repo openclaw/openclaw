@@ -19,6 +19,7 @@ import type {
   MigrationProviderContext,
 } from "openclaw/plugin-sdk/plugin-entry";
 import { pathExists } from "openclaw/plugin-sdk/security-runtime";
+import { formatCliCommand } from "openclaw/plugin-sdk/setup-tools";
 import { asBoolean, isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { CODEX_PLUGINS_MARKETPLACE_NAME } from "../app-server/config.js";
 import { buildCodexAuthItems } from "./auth.js";
@@ -331,8 +332,7 @@ function buildPluginItems(
     items.push(
       createMigrationManualItem({
         ...manualItem,
-        recommendation:
-          "Review the plugin bundle first, then install trusted compatible plugins with openclaw plugins install <path> --force.",
+        recommendation: `Review the plugin bundle first, then install trusted compatible plugins with ${formatCliCommand("openclaw plugins install <path> --force")}.`,
       }),
     );
   }
@@ -572,7 +572,7 @@ export async function buildCodexMigrationPlan(
     nextSteps: memoryOnly
       ? []
       : [
-          "Run openclaw doctor after applying the migration.",
+          `Run ${formatCliCommand("openclaw doctor")} after applying the migration.`,
           "Review skipped or auth-required Codex plugin/config/hook items before exposing them in OpenClaw sessions.",
         ],
     metadata: {

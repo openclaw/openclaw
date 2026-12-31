@@ -2,7 +2,8 @@ import { expect, it } from "vitest";
 import { stripAnsi } from "../../../packages/terminal-core/src/ansi.js";
 import { summarizeMigrationItems } from "../../plugin-sdk/migration.js";
 import type { MigrationItem, MigrationPlan } from "../../plugins/types.js";
-import { formatMigrationPreview, formatMigrationResult } from "./output.js";
+import { withEnv } from "../../test-utils/env.js";
+import { assertConflictFreePlan, formatMigrationPreview, formatMigrationResult } from "./output.js";
 
 function item(kind: "skill" | "plugin", overrides: Partial<MigrationItem> = {}): MigrationItem {
   return {
@@ -102,4 +103,14 @@ it.each([
   });
   expect(output).not.toContain(secret);
   expectText(output, "Retry with [redacted]", "[redacted]");
+});
+
+it("keeps the selected profile in the conflict hint", () => {
+  const items = [item("skill", { status: "conflict" })];
+  const plan = { providerId: "hermes", source: "/tmp/hermes", items };
+  withEnv({ OPENCLAW_PROFILE: "work", OPENCLAW_CONTAINER_HINT: undefined }, () => {
+    expect(() =>
+      assertConflictFreePlan({ ...plan, summary: summarizeMigrationItems(items) }, "hermes"),
+    ).toThrow("after reviewing openclaw --profile work migrate plan hermes.");
+  });
 });

@@ -130,7 +130,7 @@ export const zh_TW = {
       apply: "現在套用這次遷移？",
       appliedTitle: "遷移已套用",
       cancelled: "遷移已取消",
-      complete: "遷移完成。下一步執行 `openclaw doctor`。",
+      complete: "遷移完成。下一步執行 `{command}`。",
       continuing: "遷移完成。繼續設定。",
       importFrom: "從 {source} 匯入",
       importFromAnotherAgent: "從其他 agent 匯入",

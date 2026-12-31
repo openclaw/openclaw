@@ -26,6 +26,7 @@ import type {
   MigrationProviderContext,
 } from "openclaw/plugin-sdk/plugin-entry";
 import { sleep } from "openclaw/plugin-sdk/runtime-env";
+import { formatCliCommand } from "openclaw/plugin-sdk/setup-tools";
 import { uniqueStrings } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { defaultCodexAppInventoryCache } from "../app-server/app-inventory-cache.js";
 import { resolveCodexAppServerAuthAccountCacheKey } from "../app-server/auth-bridge.js";
@@ -67,8 +68,7 @@ import {
 
 const CODEX_PLUGIN_AUTH_REQUIRED_REASON = "auth_required";
 const CODEX_PLUGIN_NOT_SELECTED_REASON = "not selected for migration";
-const CODEX_PLUGIN_LOAD_WARNING =
-  "Some Codex plugins could not be migrated. Run `openclaw migrate codex` after onboarding.";
+const CODEX_PLUGIN_LOAD_WARNING = `Some Codex plugins could not be migrated. Run \`${formatCliCommand("openclaw migrate codex")}\` after onboarding.`;
 const TARGET_CODEX_MARKETPLACE_DISCOVERY_POLL_MS = 250;
 const TARGET_CODEX_MARKETPLACE_DISCOVERY_TIMEOUT_MS = 30_000;
 const TARGET_CODEX_MARKETPLACE_DISCOVERY_TIMEOUT_ENV =

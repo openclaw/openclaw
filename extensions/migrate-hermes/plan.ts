@@ -15,6 +15,7 @@ import type {
   MigrationPlan,
   MigrationProviderContext,
 } from "openclaw/plugin-sdk/plugin-entry";
+import { formatCliCommand } from "openclaw/plugin-sdk/setup-tools";
 import {
   asNonArrayRecord,
   filterStringRecord,
@@ -348,7 +349,7 @@ export async function buildHermesPlan(ctx: MigrationProviderContext): Promise<Mi
     summary: summarizeMigrationItems(items),
     items,
     warnings,
-    nextSteps: ["Run openclaw doctor after applying the migration."],
+    nextSteps: [`Run ${formatCliCommand("openclaw doctor")} after applying the migration.`],
     metadata: { agentDir: targets.agentDir },
   };
 }
