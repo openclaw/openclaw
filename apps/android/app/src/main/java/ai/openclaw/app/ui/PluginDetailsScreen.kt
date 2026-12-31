@@ -323,7 +323,7 @@ internal fun ChatPluginScreen(
   var confirming by rememberSaveable { mutableStateOf(target.confirmingInstall) }
   LaunchedEffect(target, connection.isConnected) {
     if (!connection.isConnected) return@LaunchedEffect
-    catalogId?.let(viewModel::loadPluginListing)
+    if (state.installed(catalogId, target.pluginId)?.catalogId == null) catalogId?.let(viewModel::loadPluginListing)
     viewModel.refreshPlugins()
   }
   val installed = state.installed(catalogId, target.pluginId)

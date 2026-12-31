@@ -2827,6 +2827,16 @@ class NodeRuntime internal constructor(
   }
 
   fun openClawHubRelease(skill: GatewayClawHubSkillSummary) {
+    val installed =
+      skillsState.value.summary
+        .orEmpty()
+        .clawHubInstall(skill.reference, skill.version)
+    if (installed != null) {
+      val gatewayScope = captureGatewayDataScope() ?: return
+      val release = skill.toRelease(agentId = currentSkillsAgentId(), stage = GatewayClawHubReleaseStage.Installed(auditDetails = null)).copy(version = installed.clawHubInstalledVersion ?: skill.version)
+      updateClawHubSkills(gatewayScope) { it.copy(releases = it.releases + (skill.reference to release), openReference = skill.reference) }
+      return
+    }
     val current = _clawHubSkillSearchState.value.releases[skill.reference]
     val keepsOutcome =
       when (current?.stage) {

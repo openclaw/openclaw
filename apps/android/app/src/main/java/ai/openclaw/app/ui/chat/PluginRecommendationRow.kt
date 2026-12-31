@@ -97,7 +97,8 @@ internal fun ChatPluginHost(
   val adminAccess by viewModel.operatorAdminScopeAvailable.collectAsState()
   val gatewayName = settingsGatewayName(viewModel)
   val focusManager = LocalFocusManager.current
-  var opened by rememberSaveable(stateSaver = ChatPluginTarget.Saver) { mutableStateOf(null) }
+  val sessionKey by viewModel.chatSessionKey.collectAsState()
+  var opened by rememberSaveable(sessionKey, stateSaver = ChatPluginTarget.Saver) { mutableStateOf(null) }
   val access =
     remember(plugins, connected, adminAccess, gatewayName) {
       ChatPluginAccess(
