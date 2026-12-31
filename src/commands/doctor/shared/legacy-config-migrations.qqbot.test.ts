@@ -74,6 +74,38 @@ describe("Tencent QQBot 2.0 config migrations", () => {
     expect(JSON.stringify(config)).not.toContain("clientSecretFile");
   });
 
+  it.each([
+    ["empty", " ", "file"],
+    ["set", "synthetic", "setting"],
+    ["an incomplete reference", { source: "env", provider: "", id: "QQ_SECRET" }, "setting"],
+  ])("with clientSecret %s, keeps the login from the %s", (_name, clientSecret, kept) => {
+    const file = (path: string) => ({ clientSecret, clientSecretFile: path });
+    const { config, qqbot } = migrateChannel({
+      ...file("/run/secrets/root"),
+      accounts: { work: file("/run/secrets/work") },
+    });
+    const work = getRecord(getRecord(qqbot?.accounts)?.work);
+    const provider = (name: string) => ({ source: "file", provider: name, id: "value" });
+    expect([qqbot?.clientSecret, work?.clientSecret]).toEqual(
+      kept === "setting"
+        ? [clientSecret, clientSecret]
+        : [provider("qqbot-client-secret"), provider("qqbot-work-client-secret")],
+    );
+    expect(JSON.stringify(config)).not.toContain("clientSecretFile");
+  });
+
+  it("keeps the channel on for accounts.work when the root's clientSecret and file are empty", () => {
+    const work = { appId: "3", clientSecret: "synthetic" };
+    const { qqbot } = migrateChannel({
+      enabled: true,
+      clientSecret: "",
+      clientSecretFile: "",
+      accounts: { work },
+    });
+    expect(qqbot).toMatchObject({ enabled: true, clientSecret: "", accounts: { work } });
+    expect(qqbot).not.toHaveProperty("clientSecretFile");
+  });
+
   it("intersects normalized approvers with each account's chat access", () => {
     const { config, qqbot } = migrateChannel({
       allowFrom: ["chat-admin", "qqbot:shared-admin"],
