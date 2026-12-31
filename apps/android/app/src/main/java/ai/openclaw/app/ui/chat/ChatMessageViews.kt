@@ -48,6 +48,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -583,6 +584,8 @@ internal fun ChatMessageAttachmentGroup(
               imageLoadKey != null -> {
                 ChatManagedImage(
                   artifactId = imageLoadKey,
+                  historyWidth = part.width ?: 0,
+                  historyHeight = part.height ?: 0,
                   label = part.alt?.takeIf(String::isNotBlank) ?: part.fileName ?: nativeString("Image"),
                   resolverReady = resolverReady,
                   inboundMediaBasePath = inboundMediaBasePath,
@@ -630,6 +633,8 @@ internal fun ChatManagedImage(
   resolverReady: Boolean,
   inboundMediaBasePath: String? = null,
   compact: Boolean = false,
+  historyWidth: Int = 0,
+  historyHeight: Int = 0,
   loadImage: suspend (String) -> GatewayLoadedImage?,
 ) {
   val reloadPath = if (isInboundMediaSource(artifactId)) inboundMediaBasePath else null
@@ -678,6 +683,17 @@ internal fun ChatManagedImage(
         modifier = Modifier.fillMaxWidth(),
       ) {
         ChatImageStatus(nativeString("Image unavailable · Tap to retry"))
+      }
+    }
+
+    imageWidth == 0 && imageHeight == 0 && historyWidth > 0 && historyHeight > 0 -> {
+      val loadingLabel = nativeString("Loading image…")
+      Box(Modifier.chatImagePreviewSize(historyWidth, historyHeight, compact), contentAlignment = Alignment.Center) {
+        CircularProgressIndicator(
+          modifier = Modifier.size(18.dp).semantics { contentDescription = loadingLabel },
+          strokeWidth = 2.dp,
+          color = ClawTheme.colors.textMuted,
+        )
       }
     }
 

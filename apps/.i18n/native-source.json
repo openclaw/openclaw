@@ -794,6 +794,7 @@
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatScreen.kt","kind":"ui-call","surface":"android","id":"native.android.1da980212b1bf9c8","source":"Remove attachment"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatScreen.kt","kind":"ui-call","surface":"android","id":"native.android.7dcd219c88de7154","source":"Requires operator.admin"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatScreen.kt","kind":"ui-call","surface":"android","id":"native.android.f48f5f2e61a7282d","source":"Retry"},
+    {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatScreen.kt","kind":"ui-call","surface":"android","id":"native.android.ad699e1ff3be59dd","source":"Retry connection"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatScreen.kt","kind":"ui-call","surface":"android","id":"native.android.9ab8f013717a7061","source":"Review changes"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatScreen.kt","kind":"ui-call","surface":"android","id":"native.android.73e5e0e54c6de6ab","source":"Run without approval prompts, subject to host and tool policy."},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatScreen.kt","kind":"ui-call","surface":"android","id":"native.android.bcab8e57d5c3490d","source":"Search models"},

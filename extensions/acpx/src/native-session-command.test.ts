@@ -67,6 +67,8 @@ function sessionPage(prefix: string) {
 function controlsFor(prefix: string) {
   return {
     installed: vi.fn(() => true),
+    binding: vi.fn<AcpxSessionAgent["controls"]["binding"]>(),
+    refresh: vi.fn<AcpxSessionAgent["controls"]["refresh"]>(),
     list: vi.fn<AcpxSessionAgent["controls"]["list"]>(async () => sessionPage(prefix)),
     fork: vi.fn<AcpxSessionAgent["controls"]["fork"]>(async () => ({
       sessionId: `${prefix}-1-fork`,
@@ -130,6 +132,51 @@ async function setup(
 }
 
 describe("/acpx agent sessions", () => {
+  it("reserves a refresh only inside the admitted owner session operation", async () => {
+    const { piControls, run } = await setup({ agentHarnessId: "acp-pi" });
+    const assertCurrent = vi.fn();
+    const runtimeContext: PluginCommandContext["runtimeContext"] = {
+      withIdleSession: async (action) => action(assertCurrent),
+    };
+    expect(
+      await run("refresh initial request-1", { senderIsOwner: false, runtimeContext }),
+    ).toContain("requires an authorized chat owner");
+    expect(piControls.refresh).not.toHaveBeenCalled();
+    piControls.refresh.mockResolvedValue({
+      revision: "initial",
+      pending: {
+        expectedRevision: "initial",
+        operationId: "request-1",
+        candidateRevision: "candidate",
+      },
+    });
+    expect(
+      await run("refresh initial request-1", {
+        assertOwnerCurrent: assertCurrent,
+        runtimeContext,
+      }),
+    ).toContain("Refresh request-1 is queued");
+    expect(piControls.refresh).toHaveBeenCalledWith(chat, "initial", "request-1", assertCurrent);
+    const committed = {
+      expectedRevision: "initial",
+      operationId: "request-1",
+      candidateRevision: "candidate",
+    };
+    const pending = {
+      expectedRevision: "candidate",
+      operationId: "request-2",
+      candidateRevision: "candidate-two",
+    };
+    piControls.refresh.mockResolvedValue({ revision: "candidate", pending, committed });
+    piControls.binding.mockResolvedValue({ revision: "candidate", pending, committed });
+    const owner = { assertOwnerCurrent: assertCurrent, runtimeContext };
+    for (const args of ["refresh initial request-1", "binding"]) {
+      const status = await run(args, owner);
+      expect(status).toContain("Refresh request-1 committed.");
+      expect(status).toContain("Refresh request-2 is queued");
+    }
+  });
+
   it("lists the bound agent's sessions with resume hints", async () => {
     const { controls, run } = await setup();
     const lastPage = sessionPage("s");
@@ -405,7 +452,12 @@ describe("/acpx agent sessions", () => {
       controls.fork.mockImplementation((...args) => native.fork(...args));
       vi.mocked(forkAgentSession).mockResolvedValueOnce({ sessionId: "s-1-fork" });
       const timeout = vi.spyOn(AbortSignal, "timeout");
-      const text = await run("resume s-1 --fork");
+      const assertCurrent = vi.fn();
+      const text = await run("resume s-1 --fork", {
+        runtimeContext: { withIdleSession: async (action) => action(assertCurrent) },
+      });
+      expect(controls.binding).toHaveBeenCalledBefore(controls.fork);
+      expect(assertCurrent).toHaveBeenCalledBefore(controls.fork);
       expect(timeout.mock.calls).toEqual([[commandMs ?? 120_000]]);
       expect(forkAgentSession).toHaveBeenLastCalledWith(
         expect.objectContaining({
@@ -469,6 +521,27 @@ describe("/acpx agent sessions", () => {
     expect(await run("resume s-1 --fork")).toBe(
       "Forked into s-1-fork, but attaching it failed: Resource not found. Run /acpx resume s-1-fork to attach the fork.",
     );
+  });
+
+  it("refuses a pending refresh before requesting a native fork", async () => {
+    const { piControls, run } = await setup({ agentHarnessId: "acp-pi" });
+    const assertCurrent = vi.fn();
+    piControls.binding.mockResolvedValue({
+      revision: "initial",
+      pending: {
+        expectedRevision: "initial",
+        operationId: "refresh-1",
+        candidateRevision: "candidate-1",
+      },
+    });
+    expect(
+      await run("resume pi-1 --fork", {
+        assertOwnerCurrent: assertCurrent,
+        runtimeContext: { withIdleSession: async (action) => action(assertCurrent) },
+      }),
+    ).toContain("A native session refresh is pending.");
+    expect(piControls.fork).not.toHaveBeenCalled();
+    expect(piControls.bind).not.toHaveBeenCalled();
   });
 
   it("keeps --agent in the fork recovery hint and names an unsupported resume", async () => {

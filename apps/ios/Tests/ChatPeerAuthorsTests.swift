@@ -113,7 +113,9 @@ struct ChatPeerAuthorsTests {
         }
     }
 
-    @MainActor @Test func `history keeps message sides while presence is unavailable`() throws {
+    @MainActor @Test func `history keeps message sides while presence is unavailable`() async throws {
+        let registryIsolation = await GatewayRegistryTestIsolation()
+        defer { registryIsolation.restore() }
         let app = NodeAppModel(audioAdmissionInitiallyAllowed: false)
         app.apply(.connected(GatewaySessionInfo(profileID: "alpha")), to: .operator, route: nil)
         app.chatPresentation.sync(appModel: app)
@@ -125,7 +127,7 @@ struct ChatPeerAuthorsTests {
         model.healthOK = true
         model.sessionPresence.routeID = UUID()
         model.sessionPresence.viewerProfileID = "alpha"
-        model.applyTransportHealth(false)
+        model.resetSessionPresence()
         let history = OpenClawChatHistoryPayload(
             sessionKey: model.sessionKey, sessionId: "chat", messages: [], thinkingLevel: nil, hasMore: false)
         #expect(model.applyHistoryPayload(

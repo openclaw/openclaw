@@ -106,7 +106,7 @@ A command in `plugins.entries.acpx.config.agents.antigravity` replaces both laun
 
 ## Agent sessions in native chat
 
-Chats using an `acp-…` model can continue sessions saved by the agent, including terminal sessions. These commands require an owner or `operator.admin` connection:
+Chat owners and `operator.admin` connections can attach a saved native session to an `acp-…` chat:
 
 | Command                            | Effect                                                                                                         |
 | ---------------------------------- | -------------------------------------------------------------------------------------------------------------- |
@@ -114,13 +114,17 @@ Chats using an `acp-…` model can continue sessions saved by the agent, includi
 | `/acpx resume <session-id>`        | Attaches this chat to that session. Later messages use the agent's own history.                                |
 | `/acpx resume <session-id> --fork` | Forks the session and attaches to the fork. The original stays unchanged.                                      |
 
-- If this chat has not used an agent yet, add `--agent <id>`, for example `--agent antigravity`.
-- Attaching does not send this chat's earlier messages or startup instructions to the session, or import the agent's history into the transcript.
-- `/acpx resume` refuses while a turn is running. Try again when it finishes.
-- An agent that does not support ACP `session/list` or `session/fork` says so in the reply. Attaching needs `session/resume` or `session/load`.
-- The working directory is the session's own, else the OpenClaw agent's `cwd`, else its workspace. The `agents.entries` key must match the agent id exactly, including letter case; otherwise `agents.defaults.cwd` or the workspace is used.
-- When a chat's tool access is restricted, Antigravity uses a private session store instead of the attached session, and `/acpx` notes this.
+- In a chat that has not used an agent yet, add `--agent <id>`, for example `--agent antigravity`.
+- Attaching keeps the two histories separate and skips startup instructions.
+- Run `/acpx resume` after the active turn finishes. It needs ACP `session/resume` or `session/load`.
+- The working directory comes from the session, the agent's `cwd`, or its workspace, in that order. `agents.entries` keys match agent IDs case-sensitively.
+- Restricted Antigravity chats use a private session store. `/acpx` shows when this applies.
 - `/new` and `/reset` start a fresh agent session.
+
+Chat owners can check the binding revision and refresh status with `/acpx binding`.
+Run `/acpx refresh <revision> <operation-id>` to start the next turn in a fresh
+native session with the existing chat history. Use letters, digits, underscores
+or hyphens in the operation ID.
 
 <a id="tool-profiles-for-native-chat-runtimes" />
 

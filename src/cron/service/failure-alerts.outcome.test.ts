@@ -338,7 +338,7 @@ describe("cron failure alert outcome write-back", () => {
     await fail(operatorRefusalText("role-denies", "run this automation"), reminderAt + 120_000);
     expect(runtime.send).toHaveBeenCalledTimes(3);
     const roleAlert = runtime.send.mock.lastCall?.[0].payload.text;
-    expect(roleAlert).toContain("choose another owner on the Automations page");
+    expect(roleAlert).toContain("take it over on the Automations page");
     expect(roleAlert).not.toContain("role-denies");
   });
 

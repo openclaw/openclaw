@@ -87,6 +87,7 @@ import {
 import { readAcpSelectOption } from "./harness-config-option.js";
 import { harnessSessionKey } from "./harness-session-key.js";
 import { createAcpToolCallProjection } from "./harness-tool-calls.js";
+import { nativeBindingResource, type NativeSessionBindings } from "./native-session-binding.js";
 import {
   denyPermissionOnce,
   hostCapabilityApprovals,
@@ -575,6 +576,8 @@ export async function runAcpHarnessAttempt(params: {
   runtime: CompleteAcpRuntime;
   agent: string;
   harnessId: string;
+  bindings?: NativeSessionBindings;
+  assertRefreshLaunchCurrent?: () => void;
   label: string;
   command: string[];
   generationSignal: AbortSignal;
@@ -593,6 +596,12 @@ export async function runAcpHarnessAttempt(params: {
     throw new Error("ACP chat requires an owned OpenClaw session");
   }
   const ownerAgentId: string = agentId;
+  const bindingKey = harnessSessionKey(ownerAgentId, params.harnessId, input.sessionId);
+  let bindingResource = bindingKey;
+  let refresh: Awaited<ReturnType<NativeSessionBindings["read"]>>["pending"];
+  let refreshHandle: AcpRuntimeTurnInput["handle"] | undefined;
+  let publicationStarted = false;
+  let publicationCommitted = false;
   const startedAtMs = Date.now();
   const exec = input.execOverrides;
   const fullAccess =
@@ -961,7 +970,7 @@ export async function runAcpHarnessAttempt(params: {
   async function retryStaleHandle<A, T>(
     operation: (arg: A) => Promise<T>,
     arg: A,
-    refresh: () => Promise<unknown> | undefined,
+    refreshStaleHandle: () => Promise<unknown> | undefined,
   ): Promise<T> {
     try {
       return await operation(arg);
@@ -977,7 +986,7 @@ export async function runAcpHarnessAttempt(params: {
       assertActive();
       staleRetried = true;
       await abandonPreflight();
-      await refresh();
+      await refreshStaleHandle();
       assertActive();
       return await operation(arg);
     }
@@ -999,6 +1008,7 @@ export async function runAcpHarnessAttempt(params: {
       loopback = await input.hostCapabilities.openToolLoopback?.({
         ...(contained ? { hostOwnedTools: CONTAINED_HOST_OWNED_TOOLS } : {}),
         excludedTools: ["sessions_yield"],
+        ...(refresh && { toolCallsAllowed: () => publicationCommitted }),
       });
       assertActive();
       mcpServers = loopback
@@ -1016,13 +1026,12 @@ export async function runAcpHarnessAttempt(params: {
     if (toolsAtCreation) {
       await attachTools();
     }
-    const harnessKey = harnessSessionKey(ownerAgentId, params.harnessId, input.sessionId);
     const target = () => ({
       onPreflightRelease(release: () => Promise<void>) {
         releasePreflight = release;
       },
       agentId,
-      sessionKey: contained ? `${harnessKey}:contained` : harnessKey,
+      sessionKey: contained ? `${bindingResource}:contained` : bindingResource,
       agent: params.agent,
       agentCommand: contained?.command ?? params.command,
       mode: "persistent" as const,
@@ -1039,6 +1048,9 @@ export async function runAcpHarnessAttempt(params: {
       }),
     });
     let handle = await runtime.ensureSession(target());
+    if (refresh && !publicationStarted) {
+      refreshHandle = handle;
+    }
     assertActive();
     const supportsToolAttachment =
       (params.agent === "antigravity" && isNativeAgyLaunch(params.command)) ||
@@ -1140,14 +1152,56 @@ export async function runAcpHarnessAttempt(params: {
       await abandonPreflight();
       assertActive();
       handle = await runtime.ensureSession(target());
+      if (refresh && !publicationStarted) {
+        refreshHandle = handle;
+      }
       assertActive();
     }
     const advertisesAntigravity = await runtime.advertisesAntigravity({ handle });
     assertActive();
     return { handle, status, lastRequestId, mcpServers, advertisesAntigravity };
   }
+  async function retirePreviousBinding(revision: string) {
+    const resource = nativeBindingResource(bindingKey, revision);
+    for (const variant of params.containment ? ["", ":contained"] : [""]) {
+      try {
+        const handle = await runtime.findSession({
+          sessionKey: `${resource}${variant}`,
+          agentId: ownerAgentId,
+          agent: params.agent,
+        });
+        if (handle) {
+          const predecessor = {
+            ...handle,
+            bridgeSession: {
+              agentId: ownerAgentId,
+              sessionKey,
+              native: true,
+              ...(variant ? { contained: true } : {}),
+            },
+          };
+          await runtime.close({
+            handle: predecessor,
+            reason: "native-session-refreshed",
+            discardPersistentState: false,
+          });
+        }
+      } catch {
+        log.warn("Could not release the previous ACP session", { runId: input.runId });
+      }
+    }
+  }
   try {
     assertActive();
+    const binding = await params.bindings?.read(bindingKey);
+    assertActive();
+    refresh = binding?.pending;
+    if (binding) {
+      bindingResource = nativeBindingResource(
+        bindingKey,
+        refresh?.candidateRevision ?? binding.revision,
+      );
+    }
     activeAttachment = setActiveEmbeddedRun(
       input.sessionId,
       activeRun,
@@ -2132,6 +2186,21 @@ export async function runAcpHarnessAttempt(params: {
         ),
       };
     };
+    if (refresh) {
+      if (prepared.lastRequestId || prepared.status.sessionOrigin === "resume") {
+        throw new Error("Native session refresh candidate already has conversation state.");
+      }
+      const assertRefreshCurrent = () => {
+        assertActive();
+        params.assertRefreshLaunchCurrent?.();
+      };
+      assertRefreshCurrent();
+      publicationStarted = true;
+      await params.bindings?.publish(bindingKey, refresh, assertRefreshCurrent);
+      publicationCommitted = true;
+      void retirePreviousBinding(refresh.expectedRevision);
+      assertRefreshCurrent();
+    }
     let outcome = await retryStaleHandle(consumeAcpTurnStream, stream, async () => {
       const refreshed = await prepareSession(contained, systemPromptAppend, prepared);
       turn.handle = refreshed.handle;
@@ -2416,6 +2485,21 @@ export async function runAcpHarnessAttempt(params: {
     decideSteerGate("closed");
     clearTimeout(timer);
     if (failure || signal.aborted) {
+      if (refresh) {
+        try {
+          if (
+            await params.bindings?.abandon(bindingKey, refresh, () =>
+              params.generationSignal.throwIfAborted(),
+            )
+          ) {
+            if (refreshHandle) {
+              await runtime.close({ handle: refreshHandle, reason: "abandoned-session-refresh" });
+            }
+          }
+        } catch {
+          log.warn("Could not release an uncommitted ACP refresh", { runId: input.runId });
+        }
+      }
       await abandonPreflight();
     }
     toolFacts = (await closeLoopback()?.catch(() => undefined)) ?? toolFacts;
