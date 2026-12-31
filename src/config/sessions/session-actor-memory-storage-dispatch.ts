@@ -104,8 +104,6 @@ export function readSessionActorMemoryStorage(
       return readSessionActorMemoryEntryQuery(context, query);
     case "session.parentFork.source":
       return readSessionActorMemoryForkQuery(context, query);
-    case "session.metadata.mutation":
-      return createSessionActorMemoryMetadata(context).execute(query);
     case "session.pendingInput.read":
       return createSessionActorMemoryPending(context.state, context).read(query.input);
     case "session.pendingInput.history": {

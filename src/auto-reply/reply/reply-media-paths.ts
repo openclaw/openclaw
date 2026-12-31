@@ -1,5 +1,6 @@
+import fs from "node:fs/promises";
 import path from "node:path";
-import { sanitizeUntrustedFileName } from "@openclaw/fs-safe/advanced";
+import { isWindowsNetworkPath } from "@openclaw/fs-safe/advanced";
 import { mediaKindFromMime } from "@openclaw/media-core/constants";
 import { basenameFromAnyPath } from "@openclaw/media-core/file-name";
 import { isPassThroughRemoteMediaSource } from "@openclaw/media-core/media-source-url";
@@ -66,10 +67,10 @@ function resolveReplyMediaFailureLabel(media: string, index: number): string {
       source = new URL(trimmed).pathname;
     } catch {}
   }
-  return truncateUtf16Safe(
-    sanitizeUntrustedFileName(basenameFromAnyPath(source), `Attachment ${index + 1}`),
-    MAX_FAILURE_LABEL_LENGTH,
-  );
+  const label = basenameFromAnyPath(source)
+    .replace(/\p{Cc}/gu, "")
+    .trim();
+  return truncateUtf16Safe(label || `Attachment ${index + 1}`, MAX_FAILURE_LABEL_LENGTH);
 }
 
 function resolveReplyMediaFailureCode(error: unknown): ReplyMediaFailure["code"] {
@@ -153,6 +154,7 @@ type ReplyMediaSourcePreparationParams = {
   workspaceMediaAccess?: OutboundMediaAccess;
   htmlPublication?: "explicit";
   workspaceMediaRoot?: string;
+  sourceRoot?: string;
   localMediaMaxBytes?: number;
 };
 
@@ -187,7 +189,10 @@ export function createReplyMediaSourcePreparer(
         workspaceAccess: params.workspaceMediaAccess?.readFile ? "ro" : "none",
       })
     : undefined;
-  const persistedMediaBySource = new Map<string, Promise<{ path: string; contentType?: string }>>();
+  const persistedMediaBySource = new Map<
+    string,
+    { version?: string; saved: Promise<{ path: string; contentType?: string }> }
+  >();
 
   const resolveSandboxWorkspace = async () => {
     sandboxWorkspacePromise ??= import("../../agents/sandbox/context.js").then(
@@ -234,9 +239,16 @@ export function createReplyMediaSourcePreparer(
       throw new Error("Attachment path is outside the remote workspace.");
     }
     const cacheKey = JSON.stringify([media, sessionWorkspaceDir, workspaceDir, sourceRoot]);
+    const sandboxed = Boolean(await resolveSandboxWorkspace());
+    const sourcePath = resolveLocalMediaPath(media);
+    const stat =
+      sourcePath &&
+      !isWindowsNetworkPath(sourcePath) &&
+      (await fs.stat(sourcePath, { bigint: true }).catch(() => undefined));
+    const version = stat ? `${stat.size}:${stat.mtimeNs}` : undefined;
     const cached = persistedMediaBySource.get(cacheKey);
-    if (cached) {
-      return await cached;
+    if (cached && (!version || version === cached.version)) {
+      return await cached.saved;
     }
     const mediaAccess = resolveAgentScopedHostOutboundMediaAccess({
       cfg: params.cfg,
@@ -245,7 +257,7 @@ export function createReplyMediaSourcePreparer(
       sessionWorkspaceDir: sessionWorkspaceDir ?? params.sessionWorkspaceDir,
       workspaceOnly: params.workspaceOnly,
       allowHostWorkspace: params.allowHostWorkspace,
-      mediaSources: (await resolveSandboxWorkspace()) ? undefined : [media],
+      mediaSources: sandboxed ? undefined : [media],
       ...(sourceRoot ? { sourceRoot } : {}),
       mediaAccess: params.mediaAccess,
       workspaceMediaAccess: params.workspaceMediaAccess,
@@ -305,7 +317,7 @@ export function createReplyMediaSourcePreparer(
         persistedMediaBySource.delete(cacheKey);
         throw err;
       });
-    persistedMediaBySource.set(cacheKey, persistPromise);
+    persistedMediaBySource.set(cacheKey, { version, saved: persistPromise });
     return await persistPromise;
   };
 
@@ -313,7 +325,7 @@ export function createReplyMediaSourcePreparer(
     media: string,
     sessionWorkspaceDir?: string,
     workspaceDir?: string,
-    sourceRoot?: string,
+    sourceRoot = params.sourceRoot,
   ): Promise<PreparedReplyMediaSource> => {
     const persisted = await persistLocalReplyMedia(
       media,

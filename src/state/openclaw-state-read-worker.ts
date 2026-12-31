@@ -1,7 +1,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { stat } from "node:fs/promises";
+import { WorkerTaskQueueAbortError } from "@openclaw/worker-runtime";
 import { getDatabaseProcessRole } from "../infra/database-engine/admission-scope.js";
+import { createQueuedDiagnosticPhaseEmitter } from "../infra/diagnostic-events.js";
+import { getActiveDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
+import { capturePostgresTrace } from "../infra/diagnostic-trace-propagation.js";
 import { getPostgresPool } from "../infra/postgres-sync/pool.js";
+import { threadsShareHostClock } from "../infra/process-clock.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 import { captureRuntimeWorkerSource } from "../infra/runtime-worker-generation.js";
 import { acquireSqliteDatabaseAdmissionTurn } from "../infra/sqlite-database-admission-turn.js";
@@ -16,7 +21,10 @@ import { DEFAULT_WORKER_PENDING_TASKS } from "../infra/worker-task-capacity.js";
 import { WorkerTaskError } from "../infra/worker-task-pool.js";
 import { getPluginExecutionFrame } from "../plugins/plugin-instance-invocation.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
-import { prepareStateReadAdmission } from "./artifact-preserving-state-reads.js";
+import {
+  CLI_ADMISSION_BUDGET_REQUEST,
+  prepareStateReadAdmission,
+} from "./artifact-preserving-state-reads.js";
 import {
   registerOpenClawStateDatabaseAsyncResource,
   registerOpenClawStateDatabaseLifecycleListener,
@@ -287,8 +295,12 @@ class StateReadTransport {
     expectedIdentity?: string,
     snapshotRoot?: string,
     postgresSnapshot?: string,
+    checkSnapshotRequirement?: true,
   ) {
     const { onChunk, onChunkAsync } = this;
+    const trace = getActiveDiagnosticTraceContext();
+    const emitPhase = trace ? createQueuedDiagnosticPhaseEmitter() : undefined;
+    const postgresTrace = trace && emitPhase ? capturePostgresTrace(trace) : undefined;
     let releaseAdmission: (() => void) | undefined;
     const cleanup = { retire: true };
     try {
@@ -301,7 +313,13 @@ class StateReadTransport {
       ) {
         getPostgresPool();
       }
+      const deadline = authority.cliAdmissionDeadlineNs;
+      const hostBudget =
+        checkFreshAdmission && deadline !== undefined && !threadsShareHostClock
+          ? () => ({ input: deadline - process.hrtime.bigint() })
+          : undefined;
       const request: OpenClawStateReadRequest = {
+        ...(postgresTrace ? { postgresTrace } : {}),
         context: {
           databaseEngineSelection: context.databaseEngineSelection,
           environment: { ...context.environment },
@@ -310,11 +328,13 @@ class StateReadTransport {
           liveStateReads: context.liveStateReads,
         },
         databasePath: context.admission.databasePath,
+        cliAdmissionDeadlineNs: hostBudget ? "host" : deadline,
         location,
         checkFreshAdmission,
         expectedIdentity,
         snapshotRoot,
         postgresSnapshot,
+        checkSnapshotRequirement,
         command: readCommand,
       };
       const pool = readPool(this.source.state, this.source.ownsAdmission(), this.awaitedOnly);
@@ -361,11 +381,7 @@ class StateReadTransport {
         }
       };
       const task = pool.pool.runTask(
-        prepareStateReadAdmission(
-          context.admission.databasePath,
-          authority.signal,
-          prepareDispatch,
-        ),
+        prepareStateReadAdmission(context.admission.databasePath, authority, prepareDispatch),
         {
           signal: authority.signal,
           inputBytes: requestBytes(request),
@@ -376,9 +392,12 @@ class StateReadTransport {
                   value: unknown,
                   { signal: taskSignal }: { signal: AbortSignal },
                 ) => {
-                  authority.assertCurrent();
                   const signal = AbortSignal.any([authority.signal, taskSignal]);
                   signal.throwIfAborted();
+                  if (hostBudget && value === CLI_ADMISSION_BUDGET_REQUEST) {
+                    return hostBudget();
+                  }
+                  authority.assertCurrent();
                   this.pendingChunks += 1;
                   try {
                     await onChunkAsync(value, signal);
@@ -393,10 +412,17 @@ class StateReadTransport {
                   }
                 },
               }
-            : onChunk
+            : onChunk || hostBudget
               ? {
                   onRequestSync(value: unknown) {
+                    if (hostBudget && value === CLI_ADMISSION_BUDGET_REQUEST) {
+                      authority.signal.throwIfAborted();
+                      return hostBudget();
+                    }
                     authority.assertCurrent();
+                    if (!onChunk) {
+                      throw new Error("Unexpected state read chunk");
+                    }
                     onChunk(value);
                     return { input: null, timeoutMs: 300_000 };
                   },
@@ -409,19 +435,54 @@ class StateReadTransport {
         let outcome: OpenClawStateReadOutcome;
         try {
           const reply = await task.result;
-          cleanup.retire =
-            (retireAfterRead && !releaseInPlace) || Boolean(reply.nativeCleanupFailure);
+          const postgres = reply.postgres;
+          if (postgres) {
+            delete reply.postgres;
+          }
+          if (postgres && postgresTrace) {
+            const { startedAt, durationMs, ...batch } = postgres;
+            emitPhase?.(
+              {
+                name: "state.read",
+                startedAt,
+                endedAt: startedAt + durationMs,
+                durationMs,
+                details: { interval: true, outcome: reply.ok ? "ok" : "error" },
+              },
+              {
+                ...batch,
+                traceparent: postgresTrace.traceparent,
+                ...(!reply.ok ? { failed: true as const } : {}),
+              },
+            );
+          }
           outcome = decodeOpenClawStateReadReply(reply);
+          cleanup.retire =
+            (retireAfterRead && !releaseInPlace) ||
+            Boolean(reply.nativeCleanupFailure) ||
+            "error" in outcome;
         } catch (error) {
+          cleanup.retire = !(
+            error instanceof WorkerTaskQueueAbortError && error === authority.signal.reason
+          );
           outcome = { error };
         }
         releaseAdmission?.();
         releaseAdmission = undefined;
-        cleanup.retire ||= "error" in outcome;
-        if (retireAfterRead && !("error" in outcome)) {
-          await this.closeTask(task);
-          if (!cleanup.retire) {
-            await closeReadResources(pool.pool);
+        if (
+          !("error" in outcome) &&
+          (retireAfterRead || outcome.value.type === "source.snapshotRequired")
+        ) {
+          try {
+            await this.closeTask(task);
+            if (retireAfterRead && !cleanup.retire) {
+              await closeReadResources(pool.pool);
+            }
+          } catch (error) {
+            if (outcome.value.type === "source.snapshotRequired") {
+              return { error, sourceAdmitted: false };
+            }
+            throw error;
           }
         }
         return outcome;
@@ -465,6 +526,7 @@ class StateReadTransport {
       source.expectedIdentity,
       source.snapshotRoot,
       source.postgresSnapshot,
+      source.checkSnapshotRequirement,
     ).result;
   }
   startClose(): Promise<void> {

@@ -7,10 +7,7 @@ import {
 import { isInternalSessionEffectsKey } from "./internal-session-key.js";
 import type { MaterializedSessionStateDeletePlan } from "./session-accessor.sqlite-archive-types.js";
 import { readExactSessionEntryRowForCanonicalRepair } from "./session-accessor.sqlite-canonical-read.js";
-import {
-  sqliteSessionEntriesEqual,
-  type SqliteLifecycleTargetSnapshot,
-} from "./session-accessor.sqlite-entry-equality.js";
+import { sqliteSessionEntriesEqual } from "./session-accessor.sqlite-entry-equality.js";
 import { captureSessionEntrySnapshot } from "./session-accessor.sqlite-entry-snapshot.js";
 import {
   deleteLegacySessionEntryRows,
@@ -38,11 +35,11 @@ import {
 import { replaceSessionOwnerInTransaction } from "./session-accessor.sqlite-owner.js";
 import { appendSessionResetBoundary } from "./session-accessor.sqlite-reset-boundary.js";
 import type { ResolvedSqliteReadScope } from "./session-accessor.sqlite-scope.js";
-import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import { commitSessionCreationReceipt } from "./session-creation-receipts.js";
 import type { SessionEntryWritePostimages } from "./session-entry-write-postimage.js";
 import { SessionEntryLifecycleUpsertConflictError } from "./session-mutation-conflict-error.js";
 import { clearSessionPublicShare, resolveSessionPublicShare } from "./session-public-share.js";
+import { appendCreatedTranscriptInTransaction } from "./session-shared-fork.js";
 import type { SessionEntry } from "./types.js";
 
 type ProjectedLifecycleCommitOptions = Omit<ProjectedLifecycleCommitInput, "maintenance"> & {
@@ -53,7 +50,6 @@ type ProjectedLifecycleCommitOptions = Omit<ProjectedLifecycleCommitInput, "main
     postimages?: SessionEntryWritePostimages,
   ) => SessionEntryMaintenancePlan;
   postimages?: SessionEntryWritePostimages;
-  currentEntrySnapshot?: SqliteLifecycleTargetSnapshot[number];
   onArchived?: (sessionKey: string, previous: SessionEntry, current: SessionEntry) => void;
   onResetBoundary?: (facts: {
     sessionKey: string;
@@ -138,16 +134,15 @@ export function commitProjectedSessionEntryLifecycleMutationInDatabase(
     resetBoundary,
   } of projected.upsertedEntries) {
     const sameKeyRemoval = validatedRemovals.find((removal) => removal.sessionKey === sessionKey);
-    const retained = options.currentEntrySnapshot;
+    // A retained actor can supply the plan, never the commit check. A stale actor
+    // would accept its own old plan and reject fresh plans that read related rows.
     const currentRow = sameKeyRemoval
       ? validatedRemovalRows.get(sessionKey)
-      : retained?.sessionKey === sessionKey && retained.row
-        ? { entry: retained.entry, row: retained.row }
-        : options.allowCanonicalRepair
-          ? readExactSessionEntryRowForCanonicalRepair(database, sessionKey, {
-              allowMalformedRowRepair: true,
-            })
-          : readExactSessionEntryRow(database, sessionKey, "full", undefined, true);
+      : options.allowCanonicalRepair
+        ? readExactSessionEntryRowForCanonicalRepair(database, sessionKey, {
+            allowMalformedRowRepair: true,
+          })
+        : readExactSessionEntryRow(database, sessionKey, "full", undefined, true);
     const currentEntry = sameKeyRemoval
       ? validatedRemovalEntries.get(sessionKey)
       : currentRow?.entry;
@@ -244,11 +239,12 @@ export function commitProjectedSessionEntryLifecycleMutationInDatabase(
     commitSessionCreationReceipt(database, operation, sessionKey, entry);
   }
   if (options.creation?.preparedTranscript) {
-    const { sessionKey, sessionId, events } = options.creation.preparedTranscript;
-    appendTranscriptEventsInTransaction(
+    const { sessionKey, sessionId, events, sharedFork } = options.creation.preparedTranscript;
+    appendCreatedTranscriptInTransaction(
       database,
       { ...options.resetScope, sessionKey, sessionId },
       events,
+      sharedFork,
     );
   }
   if (options.creation?.ownerAssignment) {
@@ -312,7 +308,7 @@ export function commitPreparedSessionEntryLifecycleMutationInDatabase(
   removalPlans: MaterializedSessionStateDeletePlan[],
   options?: Pick<
     ProjectedLifecycleCommitOptions,
-    "resetScope" | "onResetBoundary" | "onArchived" | "postimages" | "currentEntrySnapshot"
+    "resetScope" | "onResetBoundary" | "onArchived" | "postimages"
   >,
 ): ProjectedLifecycleCommitResult {
   return commitProjectedSessionEntryLifecycleMutationInDatabase(database, {
@@ -321,7 +317,6 @@ export function commitPreparedSessionEntryLifecycleMutationInDatabase(
     resetScope: options?.resetScope ?? { agentId: database.agentId },
     onResetBoundary: options?.onResetBoundary,
     postimages: options?.postimages,
-    currentEntrySnapshot: options?.currentEntrySnapshot,
     onArchived: options?.onArchived,
     applyMaintenance: (current, postimages) => {
       const maintenance = input.maintenance;

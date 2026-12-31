@@ -181,7 +181,9 @@ describe("fresh producer results through persistence and model guards", () => {
           expect(text(toolResult(sent, 0))).toBe(firstSent);
           const finalText = text(toolResult(sent, 2));
           if (fail) {
-            expect(JSON.parse(finalText)).toMatchObject({ status: "failed" });
+            expect(finalText).toMatch(
+              /^exec failed \(internal_error, guest phase, tools may have run\): Error: DIAGNOSTIC/u,
+            );
           } else {
             expect(finalText).not.toMatch(/^\{"status"/);
           }

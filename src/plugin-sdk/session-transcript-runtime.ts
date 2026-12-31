@@ -96,6 +96,15 @@ export async function filterAnsweredChannelHistory(
   return runtime.filterAnsweredChannelHistory(params);
 }
 
+export async function shouldRecoverSessionContextRecord(
+  params: Parameters<
+    typeof import("../channels/inbound-event/session-transcript-context.runtime.js").shouldRecoverSessionContextRecord
+  >[0],
+): Promise<boolean> {
+  const runtime = await import("../channels/inbound-event/session-transcript-context.runtime.js");
+  return runtime.shouldRecoverSessionContextRecord(params);
+}
+
 export type {
   TranscriptEntryAnchor,
   TranscriptTurnAdmission,

@@ -1184,6 +1184,47 @@ function runSwiftPackageResolutionHarness() {
   return { result, resolvedFile };
 }
 
+describe.runIf(process.platform === "darwin")("package-mac-app release executables", () => {
+  it("drops debug maps but keeps local symbols in every shipped executable", () => {
+    const script = readFileSync(scriptPath, "utf8");
+    const copyBlock = script.slice(
+      script.indexOf('echo "🚚 Copying binary"'),
+      script.indexOf("SPARKLE_FRAMEWORK_PRIMARY="),
+    );
+    const root = tempDirs.make("openclaw-package-strip-");
+    writeFileSync(
+      path.join(root, "main.c"),
+      "__attribute__((noinline, used)) static int local_marker(int x) { return x * 3; }\nint main(int argc, char **argv) { return local_marker(argc); }\n",
+    );
+    for (const args of [
+      ["-g", "-c", "main.c", "-o", "main.o"],
+      ["main.o", "-o", "built"],
+    ]) {
+      expect(spawnSync("xcrun", ["clang", ...args], { cwd: root }).status).toBe(0);
+    }
+    const result = runShell(
+      `set -euo pipefail
+      APP_ROOT="$1/OpenClaw.app"; BIN_PRIMARY="$1/built"; BUILD_ARCHS=(arm64); PRIMARY_ARCH=arm64
+      BUILD_CONFIG=release; SKIP_MLX_TTS=0; MLX_TTS_HELPER_PRODUCT=openclaw-mlx-tts
+      mac_cli_bin_for_arch() { printf '%s\\n' "$BIN_PRIMARY"; }
+      helper_bin_for_arch() { printf '%s\\n' "$BIN_PRIMARY"; }
+      mkdir -p "$APP_ROOT/Contents/MacOS"
+      ${copyBlock}`,
+      [root],
+    );
+    expect(result.status, result.stderr).toBe(0);
+    for (const name of ["OpenClaw", "openclaw-mac", "openclaw-mlx-tts"]) {
+      const symbols = spawnSync(
+        "nm",
+        ["-ap", path.join(root, "OpenClaw.app/Contents/MacOS", name)],
+        { encoding: "utf8" },
+      ).stdout;
+      expect(symbols).toContain(" t _local_marker");
+      expect(symbols).not.toContain(" OSO ");
+    }
+  });
+});
+
 describe("package-mac-app plist stamping", () => {
   it.skipIf(process.platform === "win32").each(["debug", "release"] as const)(
     "checks release source before build work only for %s packaging",
@@ -1541,6 +1582,44 @@ describe("package-mac-app plist stamping", () => {
       expect(readFileSync(file), file).toEqual(expected);
       expect(statSync(file).mode & 0o777, file).toBe(0o755);
     }
+  });
+
+  it.each([
+    ["recovered", 1, 0],
+    ["persistent", 2, 42],
+    ["unrelated", 1, 42],
+    ["drift", 1, 1],
+  ] as const)("bounds MLX submodule resolution (%s)", (mode, attempts, status) => {
+    const result = runHelper(`
+      set -euo pipefail
+      source ${JSON.stringify(swiftScriptPath)}
+      SWIFT_WORK_ROOT="$HOME"
+      MLX_TTS_HELPER_ROOT="$HOME/helper"
+      MLX_TTS_HELPER_BUILD_ROOT="$HOME/build"
+      mkdir "$MLX_TTS_HELPER_ROOT"
+      echo locked > "$HOME/mlx-lock"
+      cp "$HOME/mlx-lock" "$MLX_TTS_HELPER_ROOT/Package.resolved"
+      arch=x86_64 SKIP_MLX_TTS=0 BUILD_CONFIG=release SWIFT_BUILD_JOBS=2 MLX_TTS_HELPER_PRODUCT=openclaw-mlx-tts
+      sleep() { :; }
+      swift() {
+        if [[ "$1" == build && -f "$HOME/calls" ]]; then echo built; return 0; fi
+        [[ "$1" == build || "$*" == "package --package-path $HOME/helper --scratch-path $HOME/build/x86_64 resolve --force-resolved-versions" ]] || return 99
+        echo resolve >> "$HOME/calls"
+        if [[ ${mode} == recovered && $(wc -l < "$HOME/calls") -eq 2 ]]; then return 0; fi
+        if [[ ${mode} == drift ]]; then echo changed > "$MLX_TTS_HELPER_ROOT/Package.resolved"; fi
+        if [[ ${mode} == unrelated ]]; then echo 'invalid package manifest' >&2; else
+          echo "Failed to clone 'Source/Cmlx/mlx' a second time, aborting" >&2
+        fi
+        return 42
+      }
+      package_helper() {
+        ${scriptBlock('if [[ "$SKIP_MLX_TTS" == "1" ]]', "\n}", swiftScriptPath)}
+      }
+      package_helper
+    `);
+    expect(result.status, result.stderr).toBe(status);
+    expect(result.stdout.includes("built")).toBe(mode === "recovered");
+    expect(result.stderr.match(/Failed to clone|invalid package manifest/g)).toHaveLength(attempts);
   });
 
   it("builds and locates the MLX helper with SwiftBuild without a legacy output alias", () => {
@@ -2067,6 +2146,7 @@ try {
         swift() {
           local operation
           case "$*" in
+            'package --package-path '*' resolve --force-resolved-versions') operation=helper-resolve ;;
             'package --scratch-path '*' resolve --force-resolved-versions') operation=locked-resolve ;;
             'package --scratch-path '*' edit Peekaboo --path '*) operation=edit ;;
             'package --scratch-path '*' resolve')
@@ -2105,7 +2185,7 @@ try {
         "compiled",
         "restore",
         "unedit",
-        ...(!skipMlx ? ["helper-build", "helper-products"] : []),
+        ...(!skipMlx ? ["helper-resolve", "helper-build", "helper-products"] : []),
       ];
       const failed = mutation !== "none";
       expect(result.status, result.stderr).toBe(failed ? 1 : 0);

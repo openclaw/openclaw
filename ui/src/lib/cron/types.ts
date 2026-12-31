@@ -1,4 +1,3 @@
-import type { CronScriptOffer } from "../../../../src/cron/script-offer.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type {
   CronJob,
@@ -84,6 +83,7 @@ export type CronFormState = {
   failureAlertAccountId: string;
   failureAlertThreadId: CronDelivery["threadId"] | undefined;
   timeoutSeconds: string;
+  tokenBudget: string;
 };
 
 export type CronFieldKey =
@@ -105,6 +105,7 @@ export type CronFieldKey =
   | "payloadModel"
   | "payloadThinking"
   | "timeoutSeconds"
+  | "tokenBudget"
   | "deliveryMode"
   | "deliveryDirectPolicy"
   | "deliveryTo"
@@ -142,6 +143,12 @@ export type CronJobsState<Row = CronJob> = {
 
 export type CronState<Row = CronJob> = CronJobsState<Row> & {
   canRefreshRuns?: () => boolean;
+  canExecuteJob?: (job: CronJob) => boolean;
+  cronEditingDisplayName?: boolean;
+  cronTransferConflict?: {
+    job: CronJob;
+    status: "current" | "unavailable" | "missing";
+  };
   cronStatus: CronStatus | null;
   cronScopedTotal: number | null;
   cronScopedNextWakeAtMs: number | null;
@@ -161,7 +168,6 @@ export type CronState<Row = CronJob> = CronJobsState<Row> & {
   cronRunsLoadingMore: boolean;
   cronRuns: CronRunLogEntry[];
   cronRunsHasMore: boolean;
-  cronRunsScriptOffer: CronScriptOffer | null;
   cronRunsNextOffset: number | null;
   cronRunsLimit: number;
   cronRunsScope: CronRunScope;

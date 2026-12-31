@@ -6,7 +6,10 @@ import { isApprovalNotFoundError, toErrorObject } from "openclaw/plugin-sdk/erro
 import { truncateWithMarker } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 
-type AgentHarnessHostCapabilities = EmbeddedRunAttemptParams["hostCapabilities"];
+type AgentHarnessHostCapabilities = Pick<
+  EmbeddedRunAttemptParams["hostCapabilities"],
+  "requestApproval" | "waitForApproval"
+>;
 
 const DEFAULT_CODEX_APPROVAL_TIMEOUT_MS = 120_000;
 const MAX_PLUGIN_APPROVAL_TITLE_LENGTH = 80;

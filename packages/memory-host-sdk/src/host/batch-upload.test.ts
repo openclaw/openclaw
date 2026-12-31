@@ -1,7 +1,10 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { uploadBatchJsonlFile } from "./batch-upload.js";
 import { withRemoteHttpResponse } from "./remote-http.js";
-import { expectPendingResponseAbort } from "./response-snippet.test-harness.js";
+import {
+  expectPendingResponseAbort,
+  streamingTextResponse,
+} from "./response-snippet.test-harness.js";
 
 vi.mock("./remote-http.js", () => ({
   withRemoteHttpResponse: vi.fn(),
@@ -20,21 +23,6 @@ function upload(options: Partial<Parameters<typeof uploadBatchJsonlFile>[0]> = {
 
 function respond(response: Response) {
   remoteHttpMock.mockImplementationOnce(async (params) => await params.onResponse(response));
-}
-
-function streamingTextResponse(params: {
-  body: string;
-  status: number;
-  headers?: HeadersInit;
-  onCancel: () => void;
-}): Response {
-  const stream = new ReadableStream<Uint8Array>({
-    start(controller) {
-      controller.enqueue(new TextEncoder().encode(params.body));
-    },
-    cancel: params.onCancel,
-  });
-  return new Response(stream, { status: params.status, headers: params.headers });
 }
 
 beforeEach(() => vi.clearAllMocks());

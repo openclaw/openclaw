@@ -628,7 +628,11 @@ it.for(["global", "unknown"] as const)(
           ).row?.lastMessagePreview,
         ).toBe(`${agentId} progress`);
       }
-      const active = await list(request);
+      const active = await list({ ...request, includeAgentActivity: true });
+      expect(active.agentActivity).toMatchObject([
+        { agentId: "ops", activeKeys: [sentinel, literalKey] },
+        { agentId: "research", activeKeys: [sentinel] },
+      ]);
       expect(active).toMatchObject({ count: 3, totalCount: 3, nextOffset: null });
       expect(active.sessions).toMatchObject([
         {

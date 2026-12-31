@@ -73,6 +73,7 @@ async function fixture(
       let child;
       const fork = childProcess.fork;
       childProcess.fork = (...args) => {
+        if (args[2]?.windowsHide) console.log("NO NEW CONSOLE");
         child = fork(...args);
         child.on("message", message => {
           if (message.type === "openclaw.trial") {
@@ -130,10 +131,14 @@ function start(
   env?: NodeJS.ProcessEnv,
   executable = process.execPath,
 ) {
-  const child = spawn(executable, [...(clock ? ["--import", clock] : []), launcher, ...args], {
-    stdio: "pipe",
-    env: { ...process.env, ...env, NODE_OPTIONS: "" },
-  });
+  const child = spawn(
+    executable,
+    [...(clock ? ["--import", pathToFileURL(clock).href] : []), launcher, ...args],
+    {
+      stdio: "pipe",
+      env: { ...process.env, ...env, NODE_OPTIONS: "" },
+    },
+  );
   let stdout = "";
   let stderr = "";
   child.stdout.on("data", (chunk) => {
@@ -449,6 +454,7 @@ describe("resident update launcher", () => {
       await output(run.child, `TIMER ${nextDelay}\n`, run.stdout);
       expect(run.stdout().match(/START/g)).toHaveLength(++starts);
     }
+    expect(run.stdout().match(/NO NEW CONSOLE/g) ?? []).toHaveLength(starts);
   });
 
   it("rolls back a trial whose new build refuses the configuration with exit 78", async () => {
@@ -489,6 +495,73 @@ describe("resident update launcher", () => {
     expect((await run.exited)[0]).toBe(23);
     expect(run.stdout()).toContain("STOP");
   });
+
+  it.skipIf(process.platform === "win32")(
+    "passes a dev reset only to the first Gateway start, including after a launcher reload",
+    async () => {
+      const { prefix, launcher } = await fixture(`
+        import fs from 'node:fs';
+        const count = new URL('../count', import.meta.url);
+        console.log('ARGV ' + JSON.stringify(process.argv.slice(2)));
+        if (fs.existsSync(count)) console.log('SECOND');
+        else {
+          fs.writeFileSync(count, 'once');
+          const file = new URL('../../../../openclaw-launcher.mjs', import.meta.url);
+          fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('\\n', "\\nconsole.log('LAUNCHER ' + JSON.stringify(process.argv.slice(3)));\\n"));
+          process.exit(0);
+        }
+      `);
+      await switchLink("releases/new/openclaw", prefix);
+      const argv = ["--dev", "gateway", "--reset", "--raw-stream-path", "--reset", "--reset"];
+      const run = start(launcher, argv);
+      await output(run.child, "SECOND", run.stdout);
+      expect(run.stdout().match(/^(?:ARGV|LAUNCHER) .*$/gm)).toEqual([
+        `ARGV ${JSON.stringify(argv)}`,
+        'LAUNCHER ["--dev","gateway","--raw-stream-path","--reset"]',
+        'ARGV ["--dev","gateway","--raw-stream-path","--reset"]',
+      ]);
+    },
+  );
+
+  it("drops a dev reset that an older launcher passes to its reloaded replacement", async () => {
+    const { launcher } = await fixture(
+      "",
+      "console.log('ARGV ' + JSON.stringify(process.argv.slice(2)));",
+    );
+    const run = start(launcher, ["--launcher-exited-ago=1", "--dev", "gateway", "--reset"]);
+    await output(run.child, "ARGV", run.stdout);
+    expect(run.stdout()).toContain('ARGV ["--dev","gateway"]\n');
+  });
+
+  it.skipIf(process.platform === "win32")("stops its Gateway on SIGQUIT", async () => {
+    const { launcher } = await fixture("");
+    const run = start(launcher);
+    await output(run.child, "READY", run.stdout);
+    run.child.kill("SIGQUIT");
+    expect(await run.exited).toEqual([23, null]);
+    expect(run.stdout()).toContain("STOP");
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "restarts through the service's Node link after its old target is removed",
+    async () => {
+      const { state, launcher } = await fixture(
+        "",
+        "console.log('OLD'); process.stdin.once('data', () => process.exit(0));",
+      );
+      const removed = path.join(state, "old-node");
+      const node = path.join(state, "node");
+      await fs.copyFile(process.execPath, removed);
+      await fs.symlink(removed, node);
+      const run = start(launcher, undefined, undefined, undefined, node);
+      await output(run.child, "OLD", run.stdout);
+      await fs.rm(node);
+      await fs.symlink(process.execPath, node);
+      await fs.rm(removed);
+      run.child.stdin.write("restart\n");
+      await output(run.child, "OLD\nOLD", run.stdout);
+    },
+  );
 
   it.skipIf(process.platform === "win32")(
     "reloads a rewritten launcher in the same process and keeps the trial's downtime",
@@ -656,24 +729,29 @@ describe("resident update launcher", () => {
     expect((await run.exited)[0]).toBe(0);
   });
 
-  it("leaves a pending trial for another profile untouched", async () => {
-    const { state, prefix, launcher } = await fixture("ready();");
-    const trial = {
-      ...(await pending(prefix)),
-      config: path.join(state, ".openclaw", "openclaw.json"),
-    };
-    await writeTrial(trial, prefix);
-    const run = start(launcher, ["--profile", "other", "gateway", "run"], undefined, {
-      OPENCLAW_HOME: state,
-      OPENCLAW_PROFILE: "default",
-      OPENCLAW_STATE_DIR: "",
-      OPENCLAW_CONFIG_PATH: "",
-    });
-    await output(run.child, "READY", run.stdout);
-    expect(run.stdout()).toContain("READY null");
-    expect(run.stdout()).toContain("OLD");
-    expect(await readTrial(prefix)).toEqual(trial);
-  });
+  it.each(["profile", "home"])(
+    "leaves a pending trial for another %s untouched",
+    async (selector) => {
+      const { state, prefix, launcher } = await fixture("ready();");
+      const trial = {
+        ...(await pending(prefix)),
+        config: path.join(state, ".openclaw", "openclaw.json"),
+      };
+      await writeTrial(trial, prefix);
+      const args =
+        selector === "profile" ? ["--profile", "other", "gateway", "run"] : ["gateway", "run"];
+      const run = start(launcher, args, undefined, {
+        OPENCLAW_HOME: selector === "home" ? path.join(state, "other") : state,
+        OPENCLAW_PROFILE: "default",
+        OPENCLAW_STATE_DIR: "",
+        OPENCLAW_CONFIG_PATH: "",
+      });
+      await output(run.child, "READY", run.stdout);
+      expect(run.stdout()).toContain("READY null");
+      expect(run.stdout()).toContain("OLD");
+      expect(await readTrial(prefix)).toEqual(trial);
+    },
+  );
 
   it("does not count attempts, commit, or roll back when another Gateway uses the trial slot", async () => {
     const { state, prefix, launcher, clock } = await fixture(`
@@ -723,7 +801,8 @@ describe("resident update launcher", () => {
         await fs.writeFile(path.join(state, stateDir, ".env"), dotenv + trial.config + "\n");
       }
       const run = start(launcher, undefined, undefined, {
-        OPENCLAW_HOME: state,
+        HOME: state,
+        OPENCLAW_HOME: "",
         OPENCLAW_PROFILE: "",
         OPENCLAW_STATE_DIR: stateDir && path.join(state, stateDir),
         OPENCLAW_CONFIG_PATH: configPath,
@@ -736,6 +815,58 @@ describe("resident update launcher", () => {
       });
     },
   );
+
+  it("ignores commented selectors in another profile's dotenv", async () => {
+    const { state, prefix, launcher } = await fixture("ready();");
+    const trial = { ...(await pending(prefix)), config: path.join(state, "owner.json") };
+    await writeTrial(trial, prefix);
+    const rescue = path.join(state, "rescue");
+    await fs.mkdir(rescue);
+    await fs.writeFile(
+      path.join(rescue, ".env"),
+      "# OPENCLAW_STATE_DIR=~/.openclaw\n# OPENCLAW_HOME=~\nLOG_LEVEL=info # OPENCLAW_CONFIG_PATH=/primary/openclaw.json\nNODE_ENV=production# OPENCLAW_HOME=/primary\n",
+    );
+    const run = start(launcher, undefined, undefined, {
+      HOME: state,
+      OPENCLAW_HOME: "",
+      OPENCLAW_PROFILE: "",
+      OPENCLAW_STATE_DIR: rescue,
+      OPENCLAW_CONFIG_PATH: "",
+    });
+    await output(run.child, "READY", run.stdout);
+    run.child.kill();
+    await run.exited;
+    expect(await readTrial(prefix)).toEqual(trial);
+  });
+
+  it("only lets the owning profile commit a pending trial with $include", async () => {
+    const { state, prefix, launcher } = await fixture("ready();");
+    const trial = {
+      ...(await pending(prefix)),
+      config: path.join(state, "primary", "openclaw.json"),
+    };
+    await writeTrial(trial, prefix);
+    for (const profile of ["rescue", "primary"]) {
+      const dir = path.join(state, profile);
+      const config = path.join(dir, "openclaw.json");
+      await fs.mkdir(dir);
+      await fs.writeFile(config, JSON.stringify({ $include: "settings.json" }));
+      await fs.writeFile(path.join(dir, "settings.json"), '{"gateway":{"mode":"local"}}');
+      const run = start(launcher, undefined, undefined, {
+        OPENCLAW_HOME: state,
+        OPENCLAW_STATE_DIR: dir,
+        OPENCLAW_CONFIG_PATH: config,
+      });
+      await output(run.child, "READY", run.stdout);
+      run.child.kill();
+      await run.exited;
+      if (profile === "rescue") {
+        expect(await readTrial(prefix)).toEqual(trial);
+        expect(run.stdout()).toContain("OLD");
+      }
+    }
+    expect(await readTrial(prefix)).toMatchObject({ phase: "committed", attempts: 1 });
+  });
 
   it("finishes a missing-link interruption and leaves non-Gateway commands outside the trial", async () => {
     const { prefix, launcher } = await fixture("ready();");
@@ -789,5 +920,69 @@ it("refreshes old format-4 content once without downgrading a newer launcher", a
     await writeLauncher(prefix);
     await writeGitReleaseLauncher(prefix);
     expect(await fs.readFile(launcher, "utf8")).toBe(content);
+  }
+});
+
+it.each([
+  ["starts the release when no other account can write to it", 0, "releases/new/openclaw", true],
+  [
+    "leaves the release alone when another account can write to it",
+    1,
+    "releases/new/openclaw",
+    false,
+  ],
+  ["refuses a folder outside releases", 0, "elsewhere/openclaw", false],
+  ["refuses a missing release", 0, "releases/missing/openclaw", false],
+  ["refuses a second link inside the path", 0, "releases/linked/openclaw", false],
+  ["refuses a deeper folder", 0, "releases/new/openclaw/dist/openclaw", false],
+] as const)("when Windows refuses the release link: %s", async (_name, status, target, starts) => {
+  const { state, prefix, launcher } = await fixture("ready();");
+  const slot = path.join(prefix, "openclaw");
+  for (const folder of ["elsewhere/openclaw/dist", "releases/new/openclaw/dist/openclaw/dist"]) {
+    await fs.mkdir(path.join(prefix, folder), { recursive: true });
+  }
+  await fs.symlink(
+    path.join(prefix, "releases", "new"),
+    path.join(prefix, "releases", "linked"),
+    "junction",
+  );
+  await fs.rm(slot);
+  await fs.symlink(path.join(prefix, target), slot, "junction");
+  const refuse = path.join(state, "refuse.mjs");
+  await fs.writeFile(
+    refuse,
+    `import fs from "node:fs"; import childProcess from "node:child_process"; import { syncBuiltinESMExports } from "node:module";
+      const lstat = fs.lstatSync;
+      fs.lstatSync = (file, ...rest) => {
+        if (file === ${JSON.stringify(path.join(slot, "dist"))}) throw Object.assign(new Error("refused"), { code: "UNKNOWN", errno: -4094 });
+        return lstat(file, ...rest);
+      };
+      process.on("exit", () => console.log("ROOT " + process.argv[1]));
+      childProcess.spawnSync = (_shell, args) => { console.log("CHECKED " + Buffer.from(args.at(-1).split("'")[1], "base64")); return { status: ${status} }; };
+      syncBuiltinESMExports();`,
+  );
+  const run = start(launcher, ["--version"], refuse);
+  await run.exited;
+  const printed = run.stdout();
+  const selected = path.join(prefix, target);
+  expect(printed.includes("CHECKED")).toBe(target === "releases/new/openclaw");
+  if (target === "releases/new/openclaw") {
+    expect(printed).toContain(
+      "CHECKED " +
+        [
+          prefix,
+          path.dirname(path.dirname(selected)),
+          path.dirname(selected),
+          selected,
+          path.join(selected, "dist"),
+        ].join("|"),
+    );
+  }
+  expect(printed.includes("ROOT " + path.join(selected, "dist", "entry.js"))).toBe(starts);
+  for (const command of ["update", "--update"]) {
+    const update = start(launcher, [command, "--yes"], refuse);
+    await expect(update.exited).resolves.toEqual(expect.arrayContaining([1]));
+    expect(update.stdout()).not.toContain("CHECKED");
+    expect(update.stderr()).toContain("Windows could not open the link needed for this update.");
   }
 });

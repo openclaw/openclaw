@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 import { createChannelHandler } from "../infra/outbound/deliver-channel.js";
 import { deliverOutboundPayloads } from "../infra/outbound/deliver.js";
 import { createChatChannelPlugin } from "../plugin-sdk/channel-core.js";
+import { readChannelRegistrationLookup } from "./channel-registration-lookup.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
 import { projectPluginContributions } from "./registry-contributions.js";
 import { markPluginRecordBorrowed } from "./registry-lifecycle.js";
@@ -102,9 +103,11 @@ it("admits and sends a normal outbound reply after an unrelated channel was disp
   builder.registry.plugins.push(local);
   builder.createApi(local, { config: {} });
   const borrower = getPluginInstance(local)!;
-  // The prepared request scope borrows IRC ahead of Signal; the active registry keeps its own entries.
   const [irc, signal] = builder.registry.channels;
-  const borrowed = { ...borrower.wrap(donor.wrap(irc!)), channelAliases: irc!.channelAliases };
+  const borrowed = {
+    ...borrower.wrap(donor.wrap(irc!)),
+    channelAliases: readChannelRegistrationLookup(irc!).channelAliases,
+  };
   const scope = { ...builder.registry, channels: [borrowed, signal!] };
   const previous = captureActivePluginRegistrySnapshot();
   try {
@@ -153,7 +156,6 @@ it("admits a live channel after a loader-projected channel stops accepting calls
   };
   const irc = register("irc");
   const signal = register("signal");
-  // The prepared loader borrows IRC through its contribution projection, ahead of live Signal.
   const target = createTestRegistry().registry;
   target.plugins.push(irc, signal);
   markPluginRecordBorrowed(target, irc);

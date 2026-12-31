@@ -5,8 +5,17 @@ const TOOL_DENY_BY_MESSAGE_PROVIDER: Readonly<Record<string, readonly string[]>>
   voice: ["tts"],
 };
 
+export const NODE_MESSAGE_PROVIDER_TOOLS = Object.freeze([
+  "canvas",
+  "pdf",
+  "tts",
+  "view_image",
+  "web_fetch",
+  "web_search",
+]);
+
 const TOOL_ALLOW_BY_MESSAGE_PROVIDER: Readonly<Record<string, readonly string[]>> = {
-  node: ["canvas", "pdf", "tts", "view_image", "web_fetch", "web_search"],
+  node: NODE_MESSAGE_PROVIDER_TOOLS,
 };
 
 export function isToolPolicyMessageProvider(messageProvider: string | undefined): boolean {

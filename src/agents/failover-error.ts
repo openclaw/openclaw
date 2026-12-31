@@ -41,7 +41,11 @@ import {
 } from "./harness/errors.js";
 import { IsolatedCompletionError } from "./isolated-completion-error.js";
 import { isRecordedModelFallbackStop } from "./model-fallback-stop.js";
-import { PreparedModelRuntimeOwnerNotPublishedError } from "./prepared-model-runtime.errors.js";
+import {
+  PreparedModelRuntimeOwnerNotPublishedError,
+  PreparedModelRuntimePluginGenerationSupersededError,
+  type PreparedPluginGenerationFailure,
+} from "./prepared-model-runtime-admission-errors.js";
 import { buildProviderReauthCommand } from "./provider-reauth-command.js";
 import {
   isSessionPlacementSettlementClosedError,
@@ -69,6 +73,7 @@ const RUNTIME_COORDINATION_ERROR_NAMES = new Set([
   "WorkerRunnerCapacityError",
   "WorkerWorkspaceReconciliationError",
   "ActiveTurnClaimError",
+  "SessionTranscriptProjectionUnavailableError",
   "CliHistoryOwnerChangedError",
   "SessionEntryChangedDuringReadError",
   "SessionTranscriptReadFenceError",
@@ -206,6 +211,10 @@ function readDirectStatusCode(err: unknown): number | undefined {
   return undefined;
 }
 
+export function getFailoverHttpStatus(err: unknown): number | undefined {
+  return findErrorProperty(err, readDirectStatusCode);
+}
+
 function readStableProviderErrorType(raw: string): string | undefined {
   const value = raw.trim();
   return /^[A-Z][A-Z0-9_:-]*$/.test(value) &&
@@ -320,10 +329,29 @@ function hasRuntimeCoordinationFailure(err: unknown): boolean {
   );
 }
 
-function hasPreparedModelRuntimeOwnerNotPublished(err: unknown): boolean {
-  return collectErrorGraphCandidates(err, resolveNestedErrors).some(
-    (candidate) => candidate instanceof PreparedModelRuntimeOwnerNotPublishedError,
-  );
+function resolvePreparedModelRuntimeFailure(
+  err: unknown,
+): ModelFallbackErrorResolution | undefined {
+  const candidates = collectErrorGraphCandidates(err, resolveNestedErrors);
+  if (
+    !candidates.some((candidate) => candidate instanceof PreparedModelRuntimeOwnerNotPublishedError)
+  ) {
+    return undefined;
+  }
+  const stop = { kind: "coordination", error: err } as const;
+  try {
+    const failure = candidates.find(
+      (candidate) => candidate instanceof PreparedModelRuntimePluginGenerationSupersededError,
+    )?.pluginGenerationFailure;
+    if (
+      failure === "owner_missing" ||
+      failure === "refresh_required" ||
+      failure === "generation_mismatch"
+    ) {
+      return { ...stop, pluginGenerationFailure: failure };
+    }
+  } catch {}
+  return stop;
 }
 
 function hasDirectProviderFailureIdentity(err: unknown): boolean {
@@ -537,6 +565,8 @@ export function buildFailoverRemediationHint(err: unknown): string | undefined {
 export function describeFailoverError(err: unknown): {
   message: string;
   rawError?: string;
+  timeout?: FailoverError["timeout"];
+  cliTimeout?: CliTimeoutContext;
   rateLimitRetriesExhausted?: number;
   rateLimitResetAt?: number;
   rateLimitAccounts?: FailoverError["rateLimitAccounts"];
@@ -561,6 +591,8 @@ export function describeFailoverError(err: unknown): {
     return {
       message: err.message,
       rawError: err.rawError,
+      timeout: err.timeout,
+      cliTimeout: err.cliTimeout,
       rateLimitRetriesExhausted: err.rateLimitRetriesExhausted,
       rateLimitResetAt: err.rateLimitResetAt,
       rateLimitAccounts: err.rateLimitAccounts,
@@ -601,7 +633,11 @@ type FailoverErrorContext = {
 type ModelFallbackErrorResolution =
   | { kind: "failover"; error: FailoverError }
   | { kind: "terminal"; error: unknown }
-  | { kind: "coordination"; error: unknown }
+  | {
+      kind: "coordination";
+      error: unknown;
+      pluginGenerationFailure?: PreparedPluginGenerationFailure;
+    }
   | { kind: "unknown"; error: unknown };
 
 export function coerceToFailoverError(
@@ -707,8 +743,9 @@ export function resolveModelFallbackError(
   ) {
     return { kind: "coordination", error: err };
   }
-  if (hasPreparedModelRuntimeOwnerNotPublished(err)) {
-    return { kind: "coordination", error: err };
+  const publicationFailure = resolvePreparedModelRuntimeFailure(err);
+  if (publicationFailure) {
+    return publicationFailure;
   }
   if (hasRuntimeCoordinationFailure(err) || findLocalWorkerTaskFailure(err)) {
     return { kind: "coordination", error: err };

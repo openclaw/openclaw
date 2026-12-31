@@ -15,6 +15,7 @@ import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../../test-utils/channel-plugins.js";
+import { expectPartialCall } from "../../test-utils/expect-partial-call.js";
 import { mockFirstRecordArg } from "../../test-utils/mock-call-assertions.js";
 import { createTempHomeEnv } from "../../test-utils/temp-home.js";
 import { OutboundDeliveryError } from "./deliver-types.js";
@@ -43,7 +44,7 @@ vi.mock("../../tts/tts.runtime.js", () => ({
 function registerPlugin(
   id: string,
   outbound: NonNullable<ChannelPlugin["outbound"]>,
-  overrides: Partial<ChannelPlugin> = {},
+  overrides: Partial<ChannelPlugin>,
 ) {
   const plugin = { ...createOutboundTestPlugin({ id, outbound }), ...overrides };
   setActivePluginRegistry(createTestRegistry([{ pluginId: id, source: "test", plugin }]));
@@ -153,12 +154,10 @@ describe("runMessageAction core send routing", () => {
     assert(staged);
     expect(path.isAbsolute(staged)).toBe(true);
     expect(staged).not.toBe(path.join(workspace, "report.txt"));
-    expect(request).toHaveBeenCalledWith(
-      expect.objectContaining({
-        method: "send",
-        params: expect.objectContaining({ mediaUrl: staged, mediaUrls: [staged] }),
-      }),
-    );
+    expectPartialCall(request, {
+      method: "send",
+      params: expect.objectContaining({ mediaUrl: staged, mediaUrls: [staged] }),
+    });
     await expect(fs.readFile(staged, "utf8")).resolves.toBe("report");
   });
 
@@ -398,6 +397,58 @@ describe("runMessageAction core send routing", () => {
     expect(mockFirstRecordArg(sendMedia, "send media").text ?? "").toBe("");
   });
 
+  it.each([
+    { from: "the Gateway hop", gatewayOwnedDelivery: true, spokenText: "" },
+    { from: "the model", gatewayOwnedDelivery: false, spokenText: undefined },
+  ])("marks speech only from $from", async ({ gatewayOwnedDelivery, spokenText }) => {
+    const sendPayload = vi.fn().mockResolvedValue(receipt("testchat", "voice-1", "c1"));
+    registerTestChatPlugin(
+      { deliveryMode: "direct", sendText: vi.fn(), sendPayload },
+      {
+        actions: {
+          describeMessageTool: () => ({ actions: ["send"] }),
+          prepareSendPayload: async ({ payload }) => payload,
+        },
+      },
+    );
+
+    await runMessageAction({
+      gatewayOwnedDelivery,
+      params: {
+        mediaUrl: "https://example.com/voice.ogg",
+        asVoice: true,
+        spokenText: "Only spoken",
+        presentation: {
+          blocks: [{ type: "buttons", buttons: [{ label: "Retry", value: "r" }] }],
+        },
+      },
+    });
+
+    expect(sendPayload).toHaveBeenCalledOnce();
+    expect(sendPayload.mock.calls[0]![0].payload).toMatchObject({ audioAsVoice: true });
+    expect(sendPayload.mock.calls[0]![0].payload.spokenText).toBe(spokenText);
+  });
+
+  it.each([
+    { prefix: " [Nexus]", message: " [Nexus] Your parcel", text: "[Nexus] Your parcel" },
+    { prefix: "  [Nexus]", message: "  [Nexus] Your parcel", text: "  [Nexus] Your parcel" },
+    { prefix: "  Bot", message: "Bot status", text: "  Bot Bot status" },
+    { prefix: "Bot ", message: "Botany update", text: "Bot  Botany update" },
+    { prefix: " Bot", message: "Botany update", text: " Bot Botany update" },
+  ])("adds prefix '$prefix' once at the Gateway hop: $message", async (testCase) => {
+    const sendText = vi.fn().mockResolvedValue(receipt("testchat", "t1", "c1"));
+    registerTestChatPlugin({ deliveryMode: "direct", sendText });
+
+    await runMessageAction({
+      cfg: { channels: { testchat: { enabled: true, responsePrefix: testCase.prefix } } },
+      gatewayOwnedDelivery: true,
+      params: { message: testCase.message },
+    });
+
+    expect(sendText).toHaveBeenCalledOnce();
+    expect(mockFirstRecordArg(sendText, "send text").text).toBe(testCase.text);
+  });
+
   it("preserves structured speech through response prefixes when automatic TTS is off", async () => {
     const sendMedia = vi.fn().mockResolvedValue(receipt("testchat", "voice-1", "c1"));
     ttsMocks.maybeApplyTtsToPayload.mockResolvedValueOnce({
@@ -426,16 +477,14 @@ describe("runMessageAction core send routing", () => {
       sessionKey: "agent:main:testchat:channel:abc",
     });
 
-    expect(ttsMocks.maybeApplyTtsToPayload).toHaveBeenCalledWith(
-      expect.objectContaining({
-        kind: "final",
-        channel: "testchat",
-        payload: expect.objectContaining({
-          text: "[Nexus] Visible greeting",
-          audioAsVoice: true,
-        }),
+    expectPartialCall(ttsMocks.maybeApplyTtsToPayload, {
+      kind: "final",
+      channel: "testchat",
+      payload: expect.objectContaining({
+        text: "[Nexus] Visible greeting",
+        audioAsVoice: true,
       }),
-    );
+    });
     const ttsPayload = mockFirstRecordArg(ttsMocks.maybeApplyTtsToPayload, "TTS payload").payload;
     expect(typeof ttsPayload === "object" && ttsPayload !== null).toBe(true);
     expect(getReplyPayloadMetadata(ttsPayload as object)?.tts).toEqual({

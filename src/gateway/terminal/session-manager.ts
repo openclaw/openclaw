@@ -55,6 +55,12 @@ function killTerminalBackend(backend: TerminalBackend): void {
   } catch {}
 }
 
+function gatewayLocalTerminalBlockReason(options: TerminalSessionManagerOptions) {
+  return options.disableGatewayLocalTerminals
+    ? "Gateway-local terminals are disabled by deployment policy; contact the Gateway deployment administrator to enable them."
+    : undefined;
+}
+
 export class TerminalSessionManager {
   private readonly sessions = new Map<string, TerminalSession>();
   private readonly pendingOpens = new Map<TerminalPendingOpen, TerminalOwner>();
@@ -74,13 +80,10 @@ export class TerminalSessionManager {
   private spawning = 0;
 
   constructor(options: TerminalSessionManagerOptions) {
-    void ensureTerminalUploadCleanup();
     this.emit = options.emit;
     this.getBufferedAmount = options.getBufferedAmount ?? (() => undefined);
     this.spawn = options.spawn ?? spawnTerminalPty;
-    this.gatewayLocalTerminalBlockReason = options.disableGatewayLocalTerminals
-      ? "Gateway-local terminals are disabled by deployment policy; contact the Gateway deployment administrator to enable them."
-      : undefined;
+    this.gatewayLocalTerminalBlockReason = gatewayLocalTerminalBlockReason(options);
     this.withOpenAdmission = options.withOpenAdmission;
     this.maxSessions = options.maxSessions ?? DEFAULT_MAX_SESSIONS;
     this.detachGraceMs = options.detachGraceMs ?? 0;
@@ -656,4 +659,33 @@ export class TerminalSessionManager {
       }
     }
   }
+}
+
+export function createGatewayTerminalSessions(
+  options: TerminalSessionManagerOptions,
+  isEnabled: () => boolean,
+) {
+  void ensureTerminalUploadCleanup();
+  let detachGraceMs = options.detachGraceMs;
+  const create = () => new TerminalSessionManager({ ...options, detachGraceMs });
+  let manager = isEnabled() ? create() : undefined;
+  return {
+    gatewayLocalTerminalBlockReason: gatewayLocalTerminalBlockReason(options),
+    get current() {
+      if (!manager && isEnabled()) {
+        manager = create();
+      }
+      return manager;
+    },
+    closeDisallowedAgents(isAllowed: (agentId: string) => boolean) {
+      manager?.closeDisallowedAgents(isAllowed);
+    },
+    updateDetachGraceMs(graceMs: number) {
+      detachGraceMs = graceMs;
+      manager?.updateDetachGraceMs(graceMs);
+    },
+    disposeAll() {
+      manager?.disposeAll();
+    },
+  };
 }

@@ -13,6 +13,7 @@ import {
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import { normalizeSqliteNumber as normalizeNumber } from "../../infra/sqlite-number.js";
 import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
+import { hashCronJobDefinition } from "../definition-hash.js";
 import { normalizeCronJobInput } from "../normalize.js";
 import { getInvalidPersistedCronJobReason } from "../persisted-shape.js";
 import { tryCronScheduleIdentity } from "../schedule-identity.js";
@@ -32,6 +33,7 @@ import {
   resolveCronJobGrantDefinitionRevision,
   stripJobRuntimeFields,
 } from "./job-config-codec.js";
+import { retireSavedCronLogin } from "./saved-login-retirement.js";
 import type {
   CronJobGenerationReadRow,
   CronJobInsert,
@@ -118,6 +120,7 @@ export function rowToCronJob(
   row: Pick<CronJobReadRow, "job_id" | "state_json" | "runtime_updated_at_ms" | "updated_at">,
   jobJson: Record<string, unknown>,
   createdAtMsFallback?: number,
+  retire?: typeof retireSavedCronLogin,
 ): CronStoredJob | null {
   const state = safeParseJsonRecord(row.state_json);
   const schedule = isRecord(jobJson.schedule) ? jobJson.schedule : undefined;
@@ -138,12 +141,13 @@ export function rowToCronJob(
     typeof jobJson.createdAtMs === "number" && Number.isFinite(jobJson.createdAtMs)
       ? jobJson.createdAtMs
       : (createdAtMsFallback ?? Date.now());
+  const decoded = decodeRuntimeCronJobConfig(jobJson, retire);
   const {
     notify: _legacyNotify,
     toolsAllowExecTarget: _rawToolsAllowExecTarget,
     toolsAllowExecTargetRequirement: _rawToolsAllowExecTargetRequirement,
     ...runtimeConfig
-  } = decodeRuntimeCronJobConfig(jobJson);
+  } = decoded.config;
   const payload = isRecord(runtimeConfig.payload) ? runtimeConfig.payload : undefined;
   const toolsAllow = Array.isArray(payload?.toolsAllow)
     ? payload.toolsAllow.filter((tool): tool is string => typeof tool === "string")
@@ -156,7 +160,7 @@ export function rowToCronJob(
   if (payload && runtimeToolsAllow) {
     runtimeConfig.payload = { ...payload, toolsAllow: runtimeToolsAllow };
   }
-  return {
+  const job = {
     ...runtimeConfig,
     id: row.job_id,
     ...(toolsAllowExecTarget ? { toolsAllowExecTarget } : {}),
@@ -164,8 +168,62 @@ export function rowToCronJob(
     createdAtMs,
     updatedAtMs:
       normalizeNumber(row.runtime_updated_at_ms) ?? normalizeNumber(row.updated_at) ?? createdAtMs,
-    state,
+    state: decoded.disabledError
+      ? { ...state, nextRunAtMs: undefined, lastError: decoded.disabledError }
+      : state,
   } as CronStoredJob;
+  const { review } = job.state;
+  const saved =
+    review && !retire && readJobWithSavedLogin({ ...row, job_json: JSON.stringify(jobJson) });
+  if (saved && review.configRevision === hashCronJobConfig(saved)) {
+    const configRevision = hashCronJobConfig(projectCronJobThroughStorageCodec(job));
+    job.state = { ...job.state, review: { ...review, configRevision } };
+  }
+  return job;
+}
+
+export function readJobWithSavedLogin(
+  row: Parameters<typeof rowToCronJob>[0] & Pick<CronJobRow, "job_json">,
+): CronStoredJob | null {
+  const stored = safeParseJsonRecord(row.job_json);
+  if (!stored || retireSavedCronLogin(stored).config === stored) {
+    return null;
+  }
+  const job = rowToCronJob(row, stored, undefined, ({ ownerTransferPending, ...config }) => ({
+    config:
+      ownerTransferPending && !config.useTransferredOwnerAccount
+        ? { ...config, ownerTransferPending }
+        : config,
+  }));
+  const operatorScript = isRecord(stored.payload) && stored.payload.kind === "operatorScript";
+  return (
+    job &&
+    Object.assign(job, {
+      ...(operatorScript ? { requiresOperatorSource: true } : {}),
+      ...(stored.streamSandbox ? { streamSandbox: stored.streamSandbox } : {}),
+    })
+  );
+}
+
+export function hashSavedLoginJob(jobId: string, stored: unknown): string | undefined {
+  const saved = readJobWithSavedLogin({
+    job_id: jobId,
+    job_json: JSON.stringify(stored),
+    state_json: "{}",
+    runtime_updated_at_ms: null,
+    updated_at: 0,
+  });
+  return saved ? hashCronJobConfig(saved) : undefined;
+}
+
+export function hashCronJobConfig(projected: CronStoredJob): string {
+  const {
+    pendingOwnerProfileId: _offer,
+    updatedAtMs: _updatedAtMs,
+    state: _state,
+    ...definition
+  } = projected;
+  return hashCronJobDefinition(definition);
 }
 
 export function projectCronJobThroughStorageCodec(job: CronStoredJob): CronStoredJob {
@@ -349,7 +407,7 @@ export function replaceCronRows(
     if (nextJobIds.has(row.job_id)) {
       continue;
     }
-    revokeCronJobStandingGrants(db, row.job_id);
+    revokeCronJobStandingGrants(db, row.job_id, "cron-job-deleted");
     executeSqliteQuerySync(
       db,
       getCronStoreKysely(db)
@@ -420,14 +478,22 @@ export function upsertCronJobRow(
   const existingDefinitionRevision = existingJob
     ? resolveCronJobGrantDefinitionRevision(existingJob)
     : null;
+  const saved = existingRow && readJobWithSavedLogin(existingRow);
+  if (existingRow && existingJob) {
+    rebindRunReceipts(db, existingRow, existingJob);
+  }
+  if (saved && existingJob && hasStandingGrantGenerationCompanion(db)) {
+    rebindStandingGrants(db, saved, existingJob);
+  }
   const generationPreservationGuard =
-    existingRow &&
+    existingRow?.grant_definition_revision &&
     existingDefinitionRevision === values.grant_definition_revision &&
-    existingRow.grant_definition_revision === existingDefinitionRevision &&
+    existingRow.grant_definition_revision ===
+      resolveCronJobGrantDefinitionRevision(existingJob!, saved && existingRow.job_json) &&
     existingRow.grant_definition_updated_at === existingRow.updated_at
       ? {
           jobJson: existingRow.job_json,
-          revision: existingDefinitionRevision,
+          revision: existingRow.grant_definition_revision,
           updatedAt: existingRow.updated_at,
         }
       : null;
@@ -521,6 +587,39 @@ export function upsertCronJobRow(
   return normalized;
 }
 
+export function rebindRunReceipts(db: EngineConnection, row: CronJobReadRow, job: CronStoredJob) {
+  const saved = readJobWithSavedLogin(row);
+  if (saved && tableExists(db, "cron_run_receipts")) {
+    for (const enabled of [true, false]) {
+      const current = projectCronJobThroughStorageCodec({ ...job, enabled });
+      executeSqliteQuerySync(
+        db,
+        getCronStoreKysely(db)
+          .updateTable("cron_run_receipts")
+          .set({ config_revision: hashCronJobConfig(current) })
+          .where("job_id", "=", job.id)
+          .where("config_revision", "=", hashCronJobConfig({ ...saved, enabled })),
+      );
+    }
+  }
+}
+
+function rebindStandingGrants(db: EngineConnection, saved: CronStoredJob, job: CronStoredJob) {
+  for (const enabled of [true, false]) {
+    const current = projectCronJobThroughStorageCodec({ ...job, enabled });
+    const { rows } = executeSqliteQuerySync(
+      db,
+      getCronStoreKysely(db)
+        .updateTable("operator_approval_standing_grants")
+        .set({ job_config_revision: hashCronJobConfig(current) })
+        .where("cron_job_id", "=", job.id)
+        .where("job_config_revision", "=", hashCronJobConfig({ ...saved, enabled }))
+        .returningAll(),
+    );
+    operatorStandingGrantPublication.stagePostimages(db, rows);
+  }
+}
+
 function hasStandingGrantGenerationCompanion(db: EngineConnection): boolean {
   return (
     tableExists(db, "operator_approval_standing_grants") &&
@@ -564,7 +663,7 @@ export function deleteCronJobRowInDatabase(
   storeKey: string,
   jobId: string,
 ): void {
-  revokeCronJobStandingGrants(db, jobId);
+  revokeCronJobStandingGrants(db, jobId, "cron-job-deleted");
   executeSqliteQuerySync(
     db,
     getCronStoreKysely(db)
@@ -581,17 +680,35 @@ export function deleteCronJobRowInDatabase(
   );
 }
 
-function revokeCronJobStandingGrants(db: EngineConnection, jobId: string): void {
+export function revokeCronJobStandingGrants(
+  db: EngineConnection,
+  jobId: string,
+  revokedBy: "cron-job-deleted" | "openclaw-id-reset",
+): void {
   if (tableExists(db, "operator_approval_standing_grants")) {
     const revoked = executeSqliteQuerySync(
       db,
       getCronStoreKysely(db)
         .updateTable("operator_approval_standing_grants")
-        .set({ revoked_at_ms: Date.now(), revoked_by: "cron-job-deleted" })
+        .set({ revoked_at_ms: Date.now(), revoked_by: revokedBy })
         .where("cron_job_id", "=", jobId)
         .where("revoked_at_ms", "is", null)
         .returningAll(),
     );
+    if (
+      revokedBy === "openclaw-id-reset" &&
+      revoked.rows.length > 0 &&
+      executeSqliteQuerySync(
+        db,
+        getCronStoreKysely(db)
+          .selectFrom("cron_jobs")
+          .select("store_key")
+          .where("job_id", "=", jobId)
+          .limit(2),
+      ).rows.length !== 1
+    ) {
+      throw new Error("Cannot associate automation approvals with a unique store for this reset.");
+    }
     operatorStandingGrantPublication.stagePostimages(db, revoked.rows);
   }
 }

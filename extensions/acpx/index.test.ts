@@ -182,7 +182,6 @@ describe("acpx plugin", () => {
     }
     let config: OpenClawPluginApi["config"] = {
       acp: { allowedAgents: ["codex"] },
-      plugins: { entries: { acpx: { config: { nativeAgents: { vibe: true } } } } },
     };
     const methods = vi.fn<OpenClawPluginApi["registerGatewayMethod"]>();
     const reload = vi.fn<OpenClawPluginApi["registerReload"]>();
@@ -420,9 +419,7 @@ export { sendReceipt };`,
         },
         runtime: createPluginRuntimeMock({
           config: {
-            current: () => ({
-              plugins: { entries: { acpx: { config: { nativeAgents: { vibe: true } } } } },
-            }),
+            current: () => ({}),
           },
           state: {
             resolveStateDir: () => {

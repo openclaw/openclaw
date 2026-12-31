@@ -52,15 +52,13 @@ describe("plugin install plan helpers", () => {
     },
   );
 
-  it.each([" ClAwHuB:demo@ "])(
-    "rejects the malformed explicit ClawHub selector %s before npm fallback",
-    (raw) => {
-      expect(resolvePluginInstallSourcePlan({ raw, mode: "install" })).toEqual({
-        ok: false,
-        error: `Unsupported ClawHub plugin spec: ${raw}`,
-      });
-    },
-  );
+  it("rejects the malformed explicit ClawHub selector  ClAwHuB:demo@  before npm fallback", () => {
+    const raw = " ClAwHuB:demo@ ";
+    expect(resolvePluginInstallSourcePlan({ raw, mode: "install" })).toEqual({
+      ok: false,
+      error: `Unsupported ClawHub plugin spec: ${raw}`,
+    });
+  });
 
   it("keeps explicit npm specs with local-looking suffixes on the registry path", () => {
     expect(resolvePluginInstallSourcePlan({ raw: "npm:plugin.js", mode: "install" })).toMatchObject(

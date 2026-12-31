@@ -107,7 +107,6 @@ it("admits the six-call census identity workload once and bounds its database wo
     receiptAndVersion: 6,
     coldVersion: 1,
     schemaVersion: 1,
-    integrity: 2,
     catalog: 5,
     identityRead: 6,
     identityInsert: 1,

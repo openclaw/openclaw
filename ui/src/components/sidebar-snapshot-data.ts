@@ -96,7 +96,7 @@ const sectionId = json.checked(
     typeof value === "string" &&
     /^(agent:|category:|person:|project:|catalog:|pinned$|ungrouped$|groups$|work$)/.test(value),
 );
-export const sidebarSnapshotSchema = json.object({
+const sidebarSnapshotSchema = json.object({
   routingDefaults: json.object({
     mainKey: text,
     scope: json.enumeration(["per-sender", "global"]),
@@ -115,6 +115,7 @@ export const sidebarSnapshotSchema = json.object({
     ),
   ),
   issuesCount: optionalNumber,
+  issuesNewCount: optionalNumber,
   sections: json.array(
     json.object({
       id: sectionId,

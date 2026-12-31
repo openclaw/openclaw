@@ -17,6 +17,7 @@ import type {
   OperatorApprovalLifecycleEvent,
 } from "./exec-approval-manager.js";
 import {
+  approvalSnapshotForReleasedClient,
   revealParticipationApprovalDetail,
   supportsApprovalReviewEvidence,
 } from "./exec-approval-participation-detail.js";
@@ -30,6 +31,10 @@ import {
   canAccessOperatorApproval,
   canReviewOperatorApproval,
 } from "./operator-approval-authorization.js";
+import {
+  isRemoteApprovalRequester,
+  listRemoteApprovalsOf,
+} from "./operator-approval-requester-access.js";
 import {
   matchesOperatorApprovalReviewerBinding,
   type OperatorApprovalExecSelection,
@@ -201,7 +206,13 @@ export function createOperatorApprovalSessionEventRuntime(params: {
         (scope.execApprovalSelection?.include.includes(event.record.id) ||
           scope.execApprovalSelection?.exclude.includes(event.record.id) ||
           scope.reviewerDeviceId === undefined ||
-          matchesOperatorApprovalReviewerBinding(event.record, scope.reviewerDeviceId))
+          matchesOperatorApprovalReviewerBinding(event.record, scope.reviewerDeviceId) ||
+          (scope.execApprovalSelection?.ordinary !== false &&
+            [...params.clients].some(
+              (client) =>
+                client.connect.device?.id?.trim() === scope.reviewerDeviceId &&
+                isRemoteApprovalRequester(event.record.id, client),
+            )))
       ) {
         scope.revision += 1;
         scope.preparation = undefined;
@@ -380,7 +391,7 @@ export function createOperatorApprovalSessionEventRuntime(params: {
       const deviceId = client?.connect.device?.id;
       const reviewerDeviceId = admin ? undefined : deviceId?.trim();
       const ordinaryReviewer = canReviewOperatorApproval(client);
-      const include: string[] = [];
+      const include = admin || !ordinaryReviewer ? [] : listRemoteApprovalsOf(client).toSorted();
       const exclude: string[] = [];
       for (const id of [...(participationApprovals.get(sessionKey) ?? [])].toSorted()) {
         const record =
@@ -486,15 +497,13 @@ export function createOperatorApprovalSessionEventRuntime(params: {
               : undefined;
             const turnActor = participationApprovalTurnActor(record);
             const canDecide = canResolveParticipationExecApproval(record, client) === true;
+            const current = supportsApprovalReviewEvidence(client?.connect.caps);
+            const revealed = canDecide
+              ? revealParticipationApprovalDetail(approval, record, current)
+              : approval;
             return Object.assign(
               {},
-              canDecide
-                ? revealParticipationApprovalDetail(
-                    approval,
-                    record,
-                    supportsApprovalReviewEvidence(client?.connect.caps),
-                  )
-                : approval,
+              current ? revealed : approvalSnapshotForReleasedClient(revealed),
               turnActor ? { turnActor } : {},
               record?.participation ? { canDecide } : {},
             );

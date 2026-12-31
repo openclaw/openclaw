@@ -135,6 +135,8 @@ suite.define(() => {
       const reopened = await context.newPage();
       await reopened.addInitScript(() => {
         const blockedTransactions = new WeakSet<IDBTransaction>();
+        const probe = { blockedCompletions: 0 };
+        Object.defineProperty(globalThis, "openclawDraftExpiryProbe", { value: probe });
         const originalOpenCursor = Object.getOwnPropertyDescriptor(
           IDBObjectStore.prototype,
           "openCursor",
@@ -151,8 +153,21 @@ suite.define(() => {
           listener: EventListenerOrEventListenerObject,
           options?: boolean | AddEventListenerOptions,
         ) {
-          if (type === "complete" && blockedTransactions.has(this)) {
-            return;
+          if (type === "complete") {
+            // Registration can precede cursor creation; decide at delivery so the
+            // fixture still blocks maintenance after listener-order refactors.
+            const guarded: EventListener = (event) => {
+              if (blockedTransactions.has(this)) {
+                probe.blockedCompletions += 1;
+                return;
+              }
+              if (typeof listener === "function") {
+                listener.call(this, event);
+              } else {
+                listener.handleEvent(event);
+              }
+            };
+            return EventTarget.prototype.addEventListener.call(this, type, guarded, options);
           }
           return EventTarget.prototype.addEventListener.call(this, type, listener, options);
         } as IDBTransaction["addEventListener"];
@@ -175,6 +190,18 @@ suite.define(() => {
         status: "found",
         draft: { text: "restore before maintenance" },
       });
+      await expect
+        .poll(() =>
+          reopened.evaluate(
+            () =>
+              (
+                globalThis as typeof globalThis & {
+                  openclawDraftExpiryProbe?: { blockedCompletions: number };
+                }
+              ).openclawDraftExpiryProbe?.blockedCompletions ?? 0,
+          ),
+        )
+        .toBe(1);
     });
   });
 

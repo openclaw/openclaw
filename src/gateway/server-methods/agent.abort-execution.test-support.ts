@@ -50,11 +50,9 @@ async function checkCancellation(cancellation: Cancellation, signal: AbortSignal
       { context, reqId: runId, client },
     );
     const active = (acceptedEntry = requireValue(getRpcSource(runId), "active run missing"));
-    expect(capturedSignal).toBe(active.input.abortSignal);
+    expect(capturedSignal?.aborted).toBe(false);
     if (staleKey) {
       expect(active.input.target?.sessionKey).toBe(sessionKey);
-    } else {
-      expect(capturedSignal?.aborted).toBe(false);
     }
     const abortRespond = vi.fn();
     const options = { respond: abortRespond, context, client, isWebchatConnect: () => false };

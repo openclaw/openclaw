@@ -7,7 +7,10 @@ import {
   getRuntimeConfigCapture,
 } from "./runtime-config-capture-state.js";
 import { getRuntimeConfigSnapshot, getRuntimeConfigSourceSnapshot } from "./runtime-snapshot.js";
-import { projectRuntimeChangesOntoSource } from "./source-value-projection.js";
+import {
+  projectRuntimeChangesOntoSource,
+  projectSetupConfigChanges,
+} from "./source-value-projection.js";
 import type { OpenClawConfig } from "./types.js";
 
 const immutableCaptures = new WeakMap<OpenClawConfig, OpenClawConfig>();
@@ -46,9 +49,6 @@ export function projectConfigOntoRuntimeSourceSnapshot(config: OpenClawConfig): 
   if (!runtimeConfigSnapshot || !runtimeConfigSourceSnapshot) {
     return config;
   }
-  if (config === runtimeConfigSnapshot) {
-    return runtimeConfigSourceSnapshot;
-  }
   const runtime = runtimeConfigSnapshot as Record<string, unknown>;
   const candidate = config as Record<string, unknown>;
   for (const key of Object.keys(runtime)) {
@@ -65,11 +65,7 @@ export function projectConfigOntoRuntimeSourceSnapshot(config: OpenClawConfig): 
       return config;
     }
   }
-  return projectRuntimeChangesOntoSource(
-    runtimeConfigSourceSnapshot,
-    runtimeConfigSnapshot,
-    config,
-  ) as OpenClawConfig;
+  return projectSetupConfigChanges(runtimeConfigSourceSnapshot, runtimeConfigSnapshot, config);
 }
 
 export function projectLegacyRuntimeConfigWrite(

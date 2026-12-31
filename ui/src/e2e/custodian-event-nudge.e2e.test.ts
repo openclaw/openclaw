@@ -50,7 +50,7 @@ async function disconnected(
 async function expectBlockedNudge(page: Page, gateway: Awaited<ReturnType<typeof install>>) {
   await disconnected(gateway, "discord");
   const nudge = page.getByRole("button", {
-    name: "Discord just disconnected — ask me what happened",
+    name: "Discord disconnected. Ask what happened.",
   });
   await nudge.waitFor();
   await expect.poll(() => nudge.isDisabled()).toBe(true);
@@ -147,7 +147,7 @@ suite.define(() => {
         await disconnected(gateway, "telegram");
 
         const nudge = page.getByRole("button", {
-          name: "Telegram just disconnected — ask me what happened",
+          name: "Telegram disconnected. Ask what happened.",
         });
         await nudge.waitFor();
 

@@ -1,8 +1,11 @@
 import { expect, it } from "vitest";
 import {
   complete,
+  finalMessage,
+  finish,
   notify,
   observe,
+  rawAssistant,
   result,
   start,
 } from "./event-projector.compact.test-support.js";
@@ -85,5 +88,45 @@ it.each([false, true])(
     expect(result(projector).attemptUsage?.input).toBe(hasPriorUsage ? 1000 : undefined);
     expect(result(projector).attemptUsage?.output).toBe(hasPriorUsage ? 10 : undefined);
     expect(result(projector).attemptUsage?.total).toBe(hasPriorUsage ? 1010 : undefined);
+  },
+);
+
+it("keeps the local compaction summary out of the visible reply", async () => {
+  const { projector } = await observe();
+  const item = { type: "contextCompaction", id: "compact-1" };
+  await start(projector, item);
+  await rawAssistant(projector, "**Task:** internal handoff summary", {
+    id: "summary-1",
+    phase: "final_answer",
+  });
+  await complete(projector, item);
+  const answer = finalMessage("answer-1", "ok 23");
+  await start(projector, answer);
+  await complete(projector, answer);
+  await rawAssistant(projector, "ok 23", { id: "answer-1", phase: "final_answer" });
+  await finish(projector, [answer]);
+
+  expect(result(projector).assistantTexts).toEqual(["ok 23"]);
+  expect(JSON.stringify(result(projector).messagesSnapshot)).not.toContain("handoff summary");
+});
+
+it.each(["before", "after"])(
+  "keeps a raw-only answer that arrives %s compaction",
+  async (position) => {
+    const { projector } = await observe();
+    const item = { type: "contextCompaction", id: "compact-1" };
+    const answer = () => rawAssistant(projector, "visible answer", { phase: "final_answer" });
+    if (position === "before") {
+      await answer();
+    }
+    await start(projector, item);
+    await rawAssistant(projector, "internal handoff summary", { phase: "final_answer" });
+    await complete(projector, item);
+    if (position === "after") {
+      await answer();
+    }
+    await finish(projector);
+
+    expect(result(projector).assistantTexts).toEqual(["visible answer"]);
   },
 );

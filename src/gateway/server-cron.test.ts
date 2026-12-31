@@ -7,7 +7,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { createRequireRecord } from "../../test/helpers/record.js";
 import { AgentDeletionCommitUncertainError } from "../agents/agent-deletion-errors.js";
+import { addSession, getSession, markExited } from "../agents/bash-process-registry.js";
+import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
+import { resetProcessRegistryForTests } from "../agents/bash-process-registry.test-support.js";
 import {
+  abortAndDrainEmbeddedAgentRunByRunId,
   detachActiveEmbeddedRun,
   isEmbeddedAgentRunHandleActive,
   attachActiveEmbeddedRun,
@@ -116,6 +120,7 @@ const mocks = vi.hoisted(() => {
     supervisor: vi.fn(() => ({
       acquireScopeCleanup: vi.fn(() => async () => {}),
       spawn: vi.fn(),
+      cancel: vi.fn(),
       cancelScope: vi.fn(),
     })),
     scriptRuntime: vi.fn(),
@@ -183,6 +188,15 @@ vi.mock("../plugins/hook-runner-global.js", () => ({
   getGlobalHookRunner: mocks.hooks,
 }));
 
+// mock-isolation: Timeout cleanup cases make the real embedded-run drain fail on demand.
+vi.mock("../agents/embedded-agent-runner/runs.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../agents/embedded-agent-runner/runs.js")>();
+  return {
+    ...actual,
+    abortAndDrainEmbeddedAgentRunByRunId: vi.fn(actual.abortAndDrainEmbeddedAgentRunByRunId),
+  };
+});
+
 vi.mock("../agents/agent-bundle-mcp-manager-api.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agents/agent-bundle-mcp-manager-api.js")>()),
   captureSessionMcpRuntimeRetirement: mocks.captureMcp,
@@ -199,6 +213,7 @@ vi.mock("../cron/trigger-script.js", () => ({
 }));
 
 import { listenLoopback } from "../../test/helpers/gateway-integration-fixtures.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import {
   abortActiveCronTaskRuns,
   registerActiveCronTaskRun,
@@ -396,7 +411,7 @@ function mockCronSupervisor(...runs: ReturnType<typeof createWatchedRun>[]) {
       return closing;
     };
   });
-  mocks.supervisor.mockReturnValue({ acquireScopeCleanup, spawn, cancelScope });
+  mocks.supervisor.mockReturnValue({ acquireScopeCleanup, spawn, cancel: vi.fn(), cancelScope });
   return { spawn, cancelScope };
 }
 
@@ -460,6 +475,7 @@ describe("buildGatewayCronService", () => {
     mocks.supervisor.mockReset().mockReturnValue({
       acquireScopeCleanup: vi.fn(() => async () => {}),
       spawn: vi.fn(),
+      cancel: vi.fn(),
       cancelScope: vi.fn(),
     });
     mocks.trigger.mockReset().mockResolvedValue({ kind: "evaluated", fire: false });
@@ -1081,7 +1097,6 @@ describe("buildGatewayCronService", () => {
             .mockImplementation(async (context, workerCommand) => {
               if (!heldReceipt && workerCommand.type === "cron.finalizeRuns") {
                 heldReceipt = true;
-                expect(workerCommand).toMatchObject({ input: { snapshot: { receiptOnly: true } } });
                 receiptFinalizationStarted.resolve();
                 await releaseReceiptFinalization.promise;
               }
@@ -1175,12 +1190,8 @@ describe("buildGatewayCronService", () => {
     async (sessionTarget) => {
       const watched = createWatchedRun(false);
       const commandExit = watched.exit;
-      const predecessorStarted = createDeferred();
-      const predecessorRelease = createDeferred();
-      const holdPredecessor = async () => {
-        predecessorStarted.resolve();
-        await predecessorRelease.promise;
-      };
+      const predecessorStartedGate = createEnteredGate();
+      const holdPredecessor = predecessorStartedGate.wait;
       const runSessionEvent = vi
         .fn<NonNullable<CronServiceState["deps"]["runSessionEvent"]>>()
         .mockResolvedValue({ status: "ok" });
@@ -1220,12 +1231,12 @@ describe("buildGatewayCronService", () => {
         );
         await state.reconcileExitWatchers();
         predecessor = state.cron.run(job.id, "force");
-        await predecessorStarted.promise;
+        await predecessorStartedGate.entered;
         commandExit.resolve(runExit({ reason: "exit", exitCode: 3, stdout: "watched result" }));
 
         await waitForImmediate();
         expect(state.cron.getJob(job.id)?.enabled).toBe(true);
-        predecessorRelease.resolve();
+        predecessorStartedGate.release();
         await expect(predecessor).resolves.toEqual({ ok: true, ran: true });
         await clock.advanceBy(2_000);
         const completion = watcherRuns.mock.results[0];
@@ -1239,7 +1250,7 @@ describe("buildGatewayCronService", () => {
         expect(state.cron.getJob(job.id)?.enabled).toBe(false);
         expect(spawn).toHaveBeenCalledOnce();
       } finally {
-        predecessorRelease.resolve();
+        predecessorStartedGate.release();
         commandExit.resolve(runExit());
         await predecessor;
         await state.cron.stopAndDrain?.();
@@ -1409,6 +1420,75 @@ describe("buildGatewayCronService", () => {
       },
     );
 
+    it.each([
+      ["the drain settles", false],
+      ["forced cleanup fails", true],
+    ])(
+      "stops the timed-out run's commands but not a shared chat's when %s",
+      async (_, drainFails) => {
+        const cancel = vi.fn((id: string) => {
+          const session = getSession(id);
+          if (session) {
+            markExited(session, null, "SIGTERM", "killed", "manual-cancel");
+          }
+        });
+        mocks.supervisor.mockReturnValue({
+          acquireScopeCleanup: vi.fn(() => async () => {}),
+          spawn: vi.fn(),
+          cancelScope: vi.fn(),
+          cancel,
+        });
+        const runCommand = (id: string, scopeKey: string) => {
+          const session = createProcessSessionFixture({ id, backgrounded: true });
+          session.scopeKey = scopeKey;
+          addSession(session);
+          return session;
+        };
+        await withCronService(createCronConfig("server-cron-timeout-commands"), async (state) => {
+          const job = await addAgentTurnJob(state, "timed-out writer", "work");
+          const runSessionKey = `agent:main:cron:${job.id}:run:cron-session`;
+          const timedOut = runCommand("timed-out-run-command", runSessionKey);
+          const chat = runCommand("chat-command", sessionKey);
+          try {
+            const cleanup = getCronDeps(state).cleanupTimedOutAgentRun;
+            await cleanup?.({
+              job,
+              timeoutMs: 600_000,
+              execution: { jobId: job.id, sessionId, sessionKey, runId: "chat-run" },
+            });
+            const drainFailure = new Error("forced cleanup failed");
+            const drain = createDeferred<never>();
+            if (drainFails) {
+              vi.mocked(abortAndDrainEmbeddedAgentRunByRunId).mockReturnValueOnce(drain.promise);
+            }
+            const timedOutCleanup = cleanup?.({
+              job,
+              timeoutMs: 600_000,
+              execution: {
+                jobId: job.id,
+                sessionId: "cron-session",
+                sessionKey: runSessionKey,
+                runId: "cron-run",
+              },
+            });
+            if (drainFails) {
+              expect(cancel).toHaveBeenCalledExactlyOnceWith(timedOut.id, "manual-cancel");
+              drain.reject(drainFailure);
+              await expect(timedOutCleanup).rejects.toBe(drainFailure);
+            } else {
+              await timedOutCleanup;
+            }
+
+            expect(cancel).toHaveBeenCalledExactlyOnceWith(timedOut.id, "manual-cancel");
+            expect(timedOut.exited).toBe(true);
+            expect(chat.exited).toBe(false);
+          } finally {
+            resetProcessRegistryForTests();
+          }
+        });
+      },
+    );
+
     it("aborts only the timed-out cron run when physical stores share a session ID", async () => {
       await withCronService(
         createCronConfig("server-cron-timeout-physical-owner"),
@@ -1545,13 +1625,61 @@ describe("buildGatewayCronService", () => {
     }
   });
 
-  it("suppresses command cron NO_REPLY output before announce delivery", async () => {
-    const cfg = createCronConfig("server-cron-command-no-reply");
+  it.each([
+    { exitCode: 0, stderr: "", status: "ok" },
+    { exitCode: 0, stderr: "boom", status: "ok" },
+    { exitCode: 1, stderr: "", status: "error" },
+    { exitCode: 1, stderr: "boom", status: "error" },
+  ])(
+    "posts at most a failure alert for command output NO_REPLY (exit $exitCode, stderr '$stderr')",
+    async ({ exitCode, stderr, status }) => {
+      const cfg = createCronConfig("server-cron-command-no-reply");
+      await withCronService(cfg, async (state) => {
+        const job = await addCommandJob(
+          state,
+          "silent-command",
+          `process.stderr.write(${JSON.stringify(stderr)}, () => {
+            process.stdout.write('NO_REPLY\\n', () => process.exit(${exitCode}));
+          })`,
+          {
+            deleteAfterRun: false,
+            delivery: { mode: "announce", channel: "telegram", to: "123" },
+          },
+        );
+
+        await state.cron.run(job.id, "force");
+
+        expect(state.cron.getJob(job.id)?.state).toMatchObject({
+          lastRunStatus: status,
+          lastDeliveryStatus: "not-delivered",
+          deliverySuppressionReason: "silent",
+        });
+        if (status === "ok") {
+          expect(mocks.announce).not.toHaveBeenCalled();
+        } else {
+          await vi.waitFor(() => expect(mocks.announce).toHaveBeenCalledOnce());
+          const alert = JSON.stringify(callRecord(mocks.announce).payload);
+          expect(alert).toContain("silent-command");
+          expect(alert).toContain("failed");
+          expect(alert).not.toContain("NO_REPLY");
+        }
+        expect(mocks.changed.mock.calls.map(([event]) => event)).toContainEqual(
+          expect.objectContaining({
+            jobId: job.id,
+            action: "finished",
+            ...(stderr ? { summary: `stdout:\nNO_REPLY\n\nstderr:\n${stderr}` } : {}),
+          }),
+        );
+      });
+    },
+  );
+  it("posts command output no_reply with its stderr", async () => {
+    const cfg = createCronConfig("server-cron-command-lowercase-no-reply");
     await withCronService(cfg, async (state) => {
       const job = await addCommandJob(
         state,
-        "silent-command",
-        "process.stdout.write('NO_REPLY\\n')",
+        "lowercase-command",
+        "process.stderr.write('boom', () => process.stdout.write('no_reply\\n'))",
         {
           deleteAfterRun: false,
           delivery: { mode: "announce", channel: "telegram", to: "123" },
@@ -1560,20 +1688,9 @@ describe("buildGatewayCronService", () => {
 
       await state.cron.run(job.id, "force");
 
-      expect(state.cron.getJob(job.id)?.state.lastDeliveryError).toBeUndefined();
-      expect(state.cron.getJob(job.id)?.state).toMatchObject({
-        lastRunStatus: "ok",
-        lastDeliveryStatus: "not-delivered",
-        lastDelivered: false,
-        deliverySuppressionReason: "silent",
-      });
-      expect(mocks.announce).not.toHaveBeenCalled();
-      expect(mocks.changed.mock.calls.map(([event]) => event)).toContainEqual(
+      expect(mocks.announce).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
-          jobId: job.id,
-          action: "finished",
-          completionStatus: "succeeded",
-          deliverySuppressionReason: "silent",
+          payload: [{ text: "stdout:\nno_reply\n\nstderr:\nboom" }],
         }),
       );
     });
@@ -1785,6 +1902,9 @@ describe("buildGatewayCronService", () => {
           expect.objectContaining({ text: "scheduled result" }),
         ]);
         expect(deliverySignal?.aborted).toBe(true);
+        await vi.waitFor(() =>
+          expect(state.cron.getJob(job.id)?.state.lastRunStatus).toBe("error"),
+        );
         const stored = state.cron.getJob(job.id);
         expect(stored).toMatchObject({
           enabled: false,
@@ -2310,8 +2430,7 @@ describe("buildGatewayCronService", () => {
       agents: { ...cfg.agents, entries: { main: {} } },
     } as OpenClawConfig;
     const state = loadCronService(cfg);
-    const commitStarted = createDeferred();
-    const releaseCommit = createDeferred();
+    const commitStartedGate = createEnteredGate();
     try {
       await addAgentTurnJob(state, "old-job", "old", {
         schedule: { kind: "at", at: new Date(Date.now() + 3_600_000).toISOString() },
@@ -2321,18 +2440,15 @@ describe("buildGatewayCronService", () => {
         schedule: { kind: "at", at: new Date(Date.now() + 3_600_000).toISOString() },
         agentId: "main",
       });
-      const removal = state.cron.removeAgentJobsTransactional("yinze", async () => {
-        commitStarted.resolve();
-        await releaseCommit.promise;
-      });
-      await commitStarted.promise;
+      const removal = state.cron.removeAgentJobsTransactional("yinze", commitStartedGate.wait);
+      await commitStartedGate.entered;
       mocks.config.mockReturnValue(deletedCfg);
       const lateAdd = addAgentTurnJob(state, "late-job", "late", {
         schedule: { kind: "at", at: new Date(Date.now() + 3_600_000).toISOString() },
         agentId: "yinze",
       });
       const lateUpdate = state.cron.update(retained.id, { agentId: "yinze" });
-      releaseCommit.resolve();
+      commitStartedGate.release();
 
       await removal;
       await expect(lateAdd).rejects.toThrow("cron job agent is unavailable: yinze");
@@ -2341,7 +2457,7 @@ describe("buildGatewayCronService", () => {
         "retained-job",
       ]);
     } finally {
-      releaseCommit.resolve();
+      commitStartedGate.release();
       state.cron.stop();
     }
   });

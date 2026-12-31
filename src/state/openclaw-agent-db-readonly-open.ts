@@ -2,6 +2,7 @@ import fs from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import { isMainThread } from "node:worker_threads";
 import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
+import { registerSessionTranscriptSearchSqlite } from "../config/sessions/session-transcript-search-sqlite.js";
 import { isDeletedAgentDatabasePath } from "../infra/agent-database-readers.js";
 import { assertEngineStoreExecutionAllowed } from "../infra/database-engine/admission-scope.js";
 import { observeConnection } from "../infra/database-engine/observation.js";
@@ -17,6 +18,7 @@ import {
 import { SqliteSchemaMismatchError } from "../infra/sqlite-schema-issues.js";
 import { openSqliteReadOnlyDatabase } from "../infra/sqlite-snapshot-source.js";
 import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
+import { applySqlitePerformancePragmas } from "../infra/sqlite-wal.js";
 import { resolveAgentCreationClaimAgentId } from "./agent-creation-claim.js";
 import { prepareAgentDeletionJournalStatus } from "./agent-deletion-journal-status.js";
 import { isArtifactPreservingStateRead } from "./artifact-preserving-state-reads.js";
@@ -223,8 +225,10 @@ export function openOpenClawAgentDatabaseReadOnly(
       registerOpenClawAgentDatabaseIdentity(selected);
       database = { agentId, db: selected, path: pathname, close };
     } else {
+      registerSessionTranscriptSearchSqlite(db);
       observeConnection(db);
       enableNodeSqliteKyselyStatementCache(db);
+      applySqlitePerformancePragmas(db, { databasePath: pathname });
       registerOpenClawAgentDatabaseIdentity(db);
       const privatePath = isArtifactPreservingStateRead("agent", pathname)
         ? db.location()

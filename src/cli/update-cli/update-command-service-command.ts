@@ -13,11 +13,17 @@ import { withGatewayServiceOperationLock } from "../../daemon/service-operation-
 import { GatewayServiceDefinitionBackupReceiptSchema } from "../../daemon/service-stage.js";
 import {
   resolveManagedGatewayServiceCommand,
+  type GatewayServiceControlArgs,
   type GatewayServiceRestartResult,
 } from "../../daemon/service-types.js";
 import { GATEWAY_UPDATE_EXECUTOR_CONTRACT } from "../../daemon/service-update-authority.js";
 import { resolveGatewayService } from "../../daemon/service.js";
+import { readSystemdUserGatewayCommand } from "../../daemon/systemd-scope.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import {
+  assertGatewayServiceMutationAllowed,
+  resolveGatewayServiceInspectionIdentity,
+} from "../../infra/gateway-supervision.js";
 import {
   GIT_RELEASE_LAUNCHER,
   resolveGitReleaseLauncherForEntrypoint,
@@ -304,7 +310,7 @@ export async function runUpdatedInstallGatewayCommand(
   }
   args.push("--json");
   const nodeRunner = params.nodeRunner ?? resolveNodeRunner();
-  const commandEnv = stripGatewayServiceMarkerEnv(
+  const requestedEnv = stripGatewayServiceMarkerEnv(
     resolveUpdatedInstallCommandEnv({
       processEnv: installing
         ? (params.serviceInstallEnv ?? params.invocationEnv)
@@ -313,6 +319,19 @@ export async function runUpdatedInstallGatewayCommand(
       invocationCwd: params.invocationCwd,
     }),
   );
+  const commandEnv = resolveGatewayServiceInspectionIdentity(requestedEnv);
+  if (commandEnv !== requestedEnv) {
+    const user = await readSystemdUserGatewayCommand(commandEnv);
+    assertGatewayServiceMutationAllowed(
+      "manage the gateway service during update",
+      requestedEnv,
+      undefined,
+      user
+        ? { unitName: user.unitName, savedUnit: user.command.environment?.OPENCLAW_SYSTEMD_UNIT }
+        : undefined,
+    );
+    assertCurrent();
+  }
   if (executor) {
     commandEnv.OPENCLAW_NO_RESPAWN = "1";
   }
@@ -517,6 +536,7 @@ export async function runUpdatedInstallGatewayCommand(
 }
 
 export async function restartRetainedUpdateGatewayService(params: {
+  updateUserUnit?: GatewayServiceControlArgs["updateUserUnit"];
   run: NonNullable<UpdateCommandOptions["run"]>;
   root: string;
   env: NodeJS.ProcessEnv;
@@ -535,6 +555,7 @@ export async function restartRetainedUpdateGatewayService(params: {
       return await resolveGatewayService().restart({
         stdout: params.stdout,
         env,
+        updateUserUnit: params.updateUserUnit,
         beforeMutation: params.revalidate,
         onRestartAttempted: params.onGatewayStartAttempted,
         assertCurrent: () => {

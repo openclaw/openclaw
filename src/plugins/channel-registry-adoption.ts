@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { createRuntimePluginManifestLookup } from "./active-runtime-registry.js";
+import { readChannelRegistrationLookup } from "./channel-registration-lookup.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
 import {
   capturePluginLifecycleAuthority,
@@ -114,10 +115,9 @@ export function adoptRuntimeChannelRegistrations(
     }
     const scoped = local.wrap(runtime.wrap(registration));
     changed = true;
-    // Core-owned lookup metadata stays readable after the borrowed view retires.
     return {
       ...scoped,
-      channelAliases: registration.channelAliases,
+      channelAliases: readChannelRegistrationLookup(registration).channelAliases,
       borrowedRuntimeRecord: donorRecord,
     };
   });

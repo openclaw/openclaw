@@ -46,6 +46,8 @@ export function createAcpToolCallProjection(params: {
   label: string;
   emit: (event: AgentEvent) => Promise<void>;
   openclawToolTitles?: ReadonlyMap<string, string>;
+  /** Reports whether assistant text was published since the previous tool start. */
+  takeFollowsAssistantText?: () => boolean;
 }) {
   const calls = new Map<string, ToolCall>();
   const names = new Set(params.openclawToolTitles?.values());
@@ -100,7 +102,7 @@ export function createAcpToolCallProjection(params: {
       }),
     });
   };
-  const publishStart = async (call: ToolCall) => {
+  const publishStart = async (call: ToolCall, followsAssistantText = false) => {
     call.started = true;
     const meta = call.title ? { meta: call.title } : {};
     await params.emit({
@@ -122,6 +124,8 @@ export function createAcpToolCallProjection(params: {
         name: call.name,
         args: call.args,
         ...meta,
+        // Lets clients show the text streamed before this tool as commentary.
+        ...(followsAssistantText ? { followsAssistantText: true } : {}),
       },
     });
   };
@@ -162,7 +166,7 @@ export function createAcpToolCallProjection(params: {
       const terminal = event.status === "completed" || event.status === "failed";
       const resolving = call.unwrapped ? call.awaitingArgs : call.envelope;
       if (!call.started && (terminal || !resolving)) {
-        await publishStart(call);
+        await publishStart(call, params.takeFollowsAssistantText?.() === true);
       }
       if (call.result || !terminal) {
         return;

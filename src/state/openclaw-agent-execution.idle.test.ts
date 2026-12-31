@@ -31,7 +31,11 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
     cleanup();
   }),
 );
-const opened: { agentId: string; close: ReturnType<typeof vi.fn<() => Promise<void>>> }[] = [];
+const opened: {
+  agentId: string;
+  lose(): void;
+  close: ReturnType<typeof vi.fn<() => Promise<void>>>;
+}[] = [];
 let env: NodeJS.ProcessEnv;
 
 beforeEach(() => {
@@ -50,10 +54,19 @@ beforeEach(() => {
       _assertCleanupOwned,
       _expectedIdentity,
       acceptFileIdentity,
+      onTerminal,
     ) => {
       const close = vi.fn(async () => {});
       let prepared = false;
-      opened.push({ agentId, close });
+      let lost = false;
+      opened.push({
+        agentId,
+        close,
+        lose() {
+          lost = true;
+          onTerminal(new Error("worker stopped"));
+        },
+      });
       return {
         close,
         run: async () => {
@@ -70,7 +83,7 @@ beforeEach(() => {
           prepared = true;
           return undefined;
         },
-        failure: () => undefined,
+        failure: () => (lost ? "lost" : undefined),
         isPrepared: () => prepared,
         getPendingNativeOpen: () => undefined,
         getPendingPreparation: () => undefined,
@@ -213,14 +226,29 @@ it("keeps a reborrow live while another idle executor is being evicted", async (
   await borrowed.release();
 });
 
-it("retains failed eviction custody without retaining a fifth idle executor", async () => {
+it("closes a lost idle generation immediately and a borrowed one on release", async () => {
+  const borrowed = capture("held");
+  await borrowed.prepare(source);
+  await use("idle");
+  const [held, idle] = opened;
+  assert(held && idle);
+  held.lose();
+  idle.lose();
+  expect(closedAgents()).toEqual(["idle"]);
+  await borrowed.release();
+  expect(closedAgents()).toEqual(["held", "idle"]);
+});
+
+it("evicts the next healthy worker without retrying a failed close for another agent", async () => {
   await fillIdlePool();
   const first = opened[0];
   assert(first);
   first.close.mockRejectedValueOnce(new Error("synthetic cleanup failure"));
   await use("fifth");
-  expect(closedAgents()).toEqual(["first", "fifth"]);
+  expect(closedAgents()).toEqual(["first"]);
   await use("sixth");
+  expect(first.close).toHaveBeenCalledOnce();
+  expect(closedAgents()).toEqual(["first", "second"]);
+  await use("first");
   expect(first.close).toHaveBeenCalledTimes(2);
-  expect(closedAgents()).toEqual(["first", "fifth"]);
 });

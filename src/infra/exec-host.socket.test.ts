@@ -9,6 +9,7 @@ import path from "node:path";
 import timers from "node:timers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { resolveNodeExecTimeouts } from "../agents/exec-tool-timeout.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { requestExecHostViaSocket, type ExecHostRequest } from "./exec-host.js";
 
@@ -144,6 +145,7 @@ describe.runIf(process.platform !== "win32")("exec host real UDS boundary", () =
   it.each([
     [30_000, 45_000],
     [1_000, 20_000],
+    [5_000, 11_000],
   ])(
     "receives a late reply within command budget %s plus approval and grace",
     async (timeoutMs, elapsed) => {
@@ -153,6 +155,8 @@ describe.runIf(process.platform !== "win32")("exec host real UDS boundary", () =
           received.resolve(socket);
         });
         const controller = new AbortController();
+        const { invokeDeadlineMs } = resolveNodeExecTimeouts(timeoutMs / 1000, 1800, "app");
+        const deadline = setTimeout(() => controller.abort(), invokeDeadlineMs);
         const completed = vi.fn();
         const pending = requestExecHostViaSocket({
           socketPath,
@@ -167,11 +171,12 @@ describe.runIf(process.platform !== "win32")("exec host real UDS boundary", () =
           socket.end(`${JSON.stringify({ type: "exec-res", ...success })}\n`);
           await pending;
           expect(completed).toHaveBeenCalledExactlyOnceWith(success);
-          expect(vi.getTimerCount()).toBe(0);
         } finally {
+          clearTimeout(deadline);
           controller.abort();
           await pending;
         }
+        expect(vi.getTimerCount()).toBe(0);
       });
     },
   );

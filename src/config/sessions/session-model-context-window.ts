@@ -13,6 +13,7 @@ export type ModelContextRequest = {
   placement?: ContextEntry;
   omitCheckpoint: boolean;
   toolResultOmission?: string;
+  beforePromptBoundary?: true;
 };
 
 export type ModelContextPrefix = {

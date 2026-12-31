@@ -14,6 +14,7 @@ import {
   fsSafeEnvInput,
   normalizeFsSafeNativeEnv,
 } from "../../infra/fs-safe-env.js";
+import { initializeGatewayResourceProfile } from "../../infra/gateway-resource-profile.js";
 import { applyProcessEnvKeys } from "../../infra/process-env.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { ExitError, type RuntimeEnv } from "../../runtime.js";
@@ -640,6 +641,11 @@ export async function prepareGatewayRunBootstrap(params: GatewayRunGuardParams):
       selectionSignature: resolveGatewayConfigSelectionSignature(process.env),
       snapshot,
     };
+  }
+  if (preparedGatewayRunBootstrap?.snapshot.valid) {
+    initializeGatewayResourceProfile(
+      preparedGatewayRunBootstrap.snapshot.config.gateway?.resources,
+    );
   }
   return preparedGatewayRunBootstrap !== undefined;
 }

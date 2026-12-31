@@ -208,6 +208,71 @@ it.each(
   },
 );
 
+it.each([{ accountIds: [] }, { accountIds: ["work"] }])(
+  "keeps default-account pairings of a configured external channel with accounts $accountIds",
+  async ({ accountIds }) => {
+    const state = await fixture(
+      {
+        "custom-channel-default-allowFrom.json": ["paired-user"],
+        "custom-channel-removed-allowFrom.json": ["former-user"],
+      },
+      accounts({ "custom-channel": accountIds }, ["custom-channel"]),
+    );
+    state.migrate();
+    expect(readPairing("custom-channel", state.env).allowFrom).toEqual({
+      default: ["paired-user"],
+    });
+    expect(fs.readdirSync(state.sourceDir)).toEqual([
+      "custom-channel-removed-allowFrom.json.migrated",
+    ]);
+  },
+);
+
+it("continues past an unreadable default-account file of an external channel", async () => {
+  const filename = "custom-channel-default-allowFrom.json";
+  const state = await fixture(
+    { [filename]: "{broken\n", "custom-channel-work-allowFrom.json": ["paired-user"] },
+    accounts({ "custom-channel": ["work"] }, ["custom-channel"]),
+  );
+  const result = await runWithLaterRepair(state.migrate);
+  expect(result.receipts.map((receipt) => receipt.outcome)).toEqual(["warning", "completed"]);
+  expect(result.receipts[0]?.warnings.join("\n")).toContain(path.join(state.sourceDir, filename));
+  expect(state.read(filename)).toBe("{broken\n");
+  expect(readPairing("custom-channel", state.env).allowFrom).toEqual({ work: ["paired-user"] });
+});
+
+it("prefers an exact account over another channel's default account", async () => {
+  const state = await fixture(
+    { "telegram-business-default-allowFrom.json": ["paired-user"] },
+    accounts({ telegram: ["business-default"], "telegram-business": ["work"] }, [
+      "telegram",
+      "telegram-business",
+    ]),
+  );
+  const result = await runWithLaterRepair(state.migrate);
+  expect(result.receipts.map((receipt) => receipt.outcome)).toEqual(["completed", "completed"]);
+  expect(readPairing("telegram", state.env).allowFrom).toEqual({
+    "business-default": ["paired-user"],
+  });
+  expect(readPairing("telegram-business", state.env).allowFrom).toEqual({});
+});
+
+it.each<[string, Record<string, string[]>]>([
+  ["configured", { telegram: ["work"], "telegram-business": ["work"] }],
+  ["unconfigured", { "telegram-business": ["work"] }],
+])("archives a default-account file that could belong to a %s channel", async (_, accountIds) => {
+  const filename = "telegram-business-default-allowFrom.json";
+  const state = await fixture(
+    { [filename]: ["paired-user"] },
+    accounts(accountIds, Object.keys(accountIds)),
+  );
+  const result = await runWithLaterRepair(state.migrate);
+  expect(result.receipts.map((receipt) => receipt.outcome)).toEqual(["warning", "completed"]);
+  expect(fs.existsSync(path.join(state.sourceDir, `${filename}.migrated`))).toBe(true);
+  expect(readPairing("telegram", state.env).allowFrom).toEqual({});
+  expect(readPairing("telegram-business", state.env).allowFrom).toEqual({});
+});
+
 it("imports requests and exact scoped accounts", async () => {
   const state = await fixture(
     {

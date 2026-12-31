@@ -619,6 +619,42 @@ describe("GitHub detail public read boundary", () => {
 });
 
 describe("progressive GitHub documents", () => {
+  it.each([
+    [undefined, 100, 5],
+    ["checks", 100, 2],
+  ] as const)(
+    "overlaps independent %s reads and keeps one live credential check per request",
+    async (section, elapsedMs, overlapped) => {
+      vi.useFakeTimers();
+      try {
+        let active = 0;
+        let peak = 0;
+        const { read, fetchMock, selected } = fixture("pull", fullPull(), async (path) => {
+          if (!/\/(comments|files|check-runs|status)$/u.test(path)) {
+            return undefined;
+          }
+          active += 1;
+          peak = Math.max(peak, active);
+          await new Promise((resolve) => {
+            setTimeout(resolve, 100);
+          });
+          active -= 1;
+          return undefined;
+        });
+        const started = Date.now();
+        const pending = read(section);
+        await vi.runAllTimersAsync();
+        const document = await pending;
+        expect(Date.now() - started).toBe(elapsedMs);
+        expect(peak).toBe(overlapped);
+        expect(document.checks).toMatchObject({ state: "neutral", commit: sha });
+        expect(selected.revalidate).toHaveBeenCalledTimes(fetchMock.mock.calls.length + 1);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it.each([200, 503])("overlaps comment reads (HTTP %s)", async (status) => {
     vi.useFakeTimers();
     try {

@@ -32,6 +32,29 @@ function mockAudioResponse() {
   return release;
 }
 
+async function withSpeechDefaults(
+  overrides: { voice?: string; outputFormat?: string },
+  check: (provider: ReturnType<typeof buildDeepInfraSpeechProvider>) => Promise<void>,
+) {
+  vi.resetModules();
+  vi.doMock("./model-profiles/speech.generated.js", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("./model-profiles/speech.generated.js")>();
+    return {
+      ...actual,
+      DEEPINFRA_SPEECH_DEFAULTS: { ...actual.DEEPINFRA_SPEECH_DEFAULTS, ...overrides },
+    };
+  });
+  try {
+    const { default: catalog } = await import("./capability-catalog.js");
+    const [provider] = catalog.speechProviders;
+    assert(provider);
+    await check(provider);
+  } finally {
+    vi.doUnmock("./model-profiles/speech.generated.js");
+    vi.resetModules();
+  }
+}
+
 describe("deepinfra speech provider", () => {
   afterEach(() => {
     for (const mock of Object.values(http)) {
@@ -166,15 +189,7 @@ describe("deepinfra speech provider", () => {
   );
 
   it("uses the generated voice for listing and synthesis on a different model", async () => {
-    vi.resetModules();
-    vi.doMock("./model-profiles/speech.generated.js", async (importOriginal) => ({
-      ...(await importOriginal<typeof import("./model-profiles/speech.generated.js")>()),
-      DEEPINFRA_SPEECH_DEFAULTS: { voice: "fixture-voice" },
-    }));
-    try {
-      const { default: catalog } = await import("./capability-catalog.js");
-      const [provider] = catalog.speechProviders;
-      assert(provider);
+    await withSpeechDefaults({ voice: "fixture-voice" }, async (provider) => {
       expect(await provider.listVoices?.({})).toEqual([
         { id: "fixture-voice", name: "fixture-voice" },
       ]);
@@ -202,9 +217,82 @@ describe("deepinfra speech provider", () => {
         },
       });
       expect(release).toHaveBeenCalledOnce();
-    } finally {
-      vi.doUnmock("./model-profiles/speech.generated.js");
-      vi.resetModules();
-    }
+    });
+  });
+
+  it("uses the generated format below explicit config and preserves Talk and target semantics", async () => {
+    await withSpeechDefaults({ outputFormat: "wav" }, async (provider) => {
+      expect(provider.resolveConfig?.({ ...context, rawConfig: {} })).toHaveProperty(
+        "responseFormat",
+        undefined,
+      );
+      const explicit = provider.resolveConfig?.({
+        ...context,
+        rawConfig: { providers: { deepinfra: { responseFormat: " OPUS " } } },
+      });
+      expect(explicit).toMatchObject({ responseFormat: "opus" });
+      const talk = provider.resolveTalkConfig?.({
+        ...context,
+        baseTtsConfig: { providers: { deepinfra: { responseFormat: "opus" } } },
+        talkProviderConfig: { responseFormat: " " },
+      });
+      expect(talk).toMatchObject({ responseFormat: "opus" });
+
+      for (const [config, overrides, target, outputFormat, voiceCompatible] of [
+        [{}, undefined, "audio-file", "wav", false],
+        [{}, { responseFormat: "opus" }, "voice-note", "wav", false],
+        [explicit, { responseFormat: "invalid" }, "audio-file", "opus", true],
+        [talk, undefined, "voice-note", "opus", true],
+        [{ responseFormat: "mp3" }, { responseFormat: "wav" }, "audio-file", "mp3", true],
+      ] as const) {
+        http.postJsonRequest.mockClear();
+        const release = mockAudioResponse();
+        const result = await provider.synthesize({
+          ...context,
+          text: "hello",
+          providerConfig: { ...config, apiKey: "test-key" },
+          providerOverrides: overrides,
+          target,
+        });
+        expectMediaRequest(http.postJsonRequest, {
+          path: "/audio/speech",
+          apiKey: "test-key",
+          timeoutMs: context.timeoutMs,
+          body: { model, input: "hello", voice, response_format: outputFormat },
+        });
+        expect(result).toMatchObject({
+          audioBuffer: Buffer.from([1, 2, 3]),
+          outputFormat,
+          fileExtension: `.${outputFormat}`,
+          voiceCompatible,
+        });
+        expect(release).toHaveBeenCalledOnce();
+      }
+
+      http.postJsonRequest.mockClear();
+      expect(() =>
+        provider.resolveConfig?.({
+          ...context,
+          rawConfig: { providers: { deepinfra: { responseFormat: "invalid" } } },
+        }),
+      ).toThrow("Invalid DeepInfra speech responseFormat: invalid");
+      expect(() =>
+        provider.resolveTalkConfig?.({
+          ...context,
+          baseTtsConfig: { providers: { deepinfra: { responseFormat: "opus" } } },
+          talkProviderConfig: { responseFormat: "invalid" },
+        }),
+      ).toThrow("Invalid DeepInfra speech responseFormat: invalid");
+      await expect(
+        provider.synthesize({
+          ...context,
+          text: "hello",
+          providerConfig: { apiKey: "test-key", responseFormat: "invalid" },
+          providerOverrides: { responseFormat: "wav" },
+          target: "voice-note",
+        }),
+      ).rejects.toThrow("Invalid DeepInfra speech responseFormat: invalid");
+      expect(http.postJsonRequest).not.toHaveBeenCalled();
+    });
   });
 });

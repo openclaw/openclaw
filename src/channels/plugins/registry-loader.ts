@@ -1,17 +1,19 @@
+import { readChannelRegistrationLookup } from "../../plugins/channel-registration-lookup.js";
 import type { PluginChannelRegistration, PluginRegistry } from "../../plugins/registry-types.js";
 import { getActivePluginRegistry } from "../../plugins/runtime.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import type { ChannelId } from "./channel-id.types.js";
 
-// A retired borrowed view throws on any plugin read, so match on registration metadata.
 export function channelRegistrationId(entry: PluginChannelRegistration): string {
-  return entry.channelId ?? entry.plugin.id;
+  return readChannelRegistrationLookup(entry).channelId ?? entry.plugin.id;
 }
 
 export function channelRegistrationAliases(
   entry: PluginChannelRegistration,
 ): readonly string[] | undefined {
-  return entry.channelId === undefined ? entry.plugin.meta.aliases : entry.channelAliases;
+  return readChannelRegistrationLookup(entry).channelId === undefined
+    ? entry.plugin.meta.aliases
+    : readChannelRegistrationLookup(entry).channelAliases;
 }
 
 export function findChannelRegistration(

@@ -13,7 +13,7 @@ import {
   createSelectedNodeTestShardBundles,
   type CompactNodeTestShard,
 } from "../../scripts/lib/ci-node-test-plan.mts";
-import { PR_PROTECTED_RUNTIME_TEST_FILES } from "../../scripts/lib/ci-proof-test-inventory.mts";
+import { getPrProtectedRuntimeTestFiles } from "../../scripts/lib/ci-proof-test-inventory.mts";
 import { createNestedGitEnv } from "../helpers/temp-repo.js";
 
 type Shards = ReturnType<typeof createChangedNodeTestShards>;
@@ -184,7 +184,7 @@ export function expectProtectedOwnerExpansion(
   ownerAreas: readonly string[],
 ) {
   const files = selectedFiles(shards);
-  const allowed = new Set([...required, ...PR_PROTECTED_RUNTIME_TEST_FILES]);
+  const allowed = new Set([...required, ...getPrProtectedRuntimeTestFiles()]);
   expect(files.filter((file) => required.includes(file)).toSorted()).toEqual(
     [...required].toSorted(),
   );

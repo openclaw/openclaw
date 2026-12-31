@@ -1,3 +1,4 @@
+import { readChannelRegistrationLookup } from "./channel-registration-lookup.js";
 import { projectPluginHttpRoutes } from "./http-route-owner.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
 import { invalidateProviderRegistryIndex } from "./provider-registry-index.js";
@@ -58,9 +59,12 @@ export function projectPluginContributions(
           }
           return run();
         });
-        // Core-owned lookup metadata stays readable after the borrowed view retires.
         for (const entry of channels) {
-          target.channels.push({ ...wrap(entry), channelAliases: entry.channelAliases });
+          const projected = {
+            ...wrap(entry),
+            channelAliases: readChannelRegistrationLookup(entry).channelAliases,
+          };
+          target.channels.push(projected);
         }
       }
     } else {
