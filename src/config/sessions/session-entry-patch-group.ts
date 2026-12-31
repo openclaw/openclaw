@@ -27,7 +27,6 @@ import {
 import type {
   SessionEntryPatchCommitted,
   SessionEntryPatchGroupCommitted,
-  SessionEntryPatchGuard,
   SessionEntryPatchReduction,
 } from "./session-entry-patch.types.js";
 import { collectSessionEntryLookupKeys } from "./store-entry.js";
@@ -53,9 +52,6 @@ type SessionEntryPatchGroupRequest = {
   reentrant?: boolean;
   reduction: SessionEntryPatchReduction;
   assertCurrent: () => void;
-  assertCommitAllowed?: () => void;
-  shouldCommit?: () => boolean;
-  guard?: SessionEntryPatchGuard;
   runAlone: () => Promise<SessionEntryPatchGroupOutcome>;
 };
 
@@ -85,11 +81,6 @@ export function commitSessionEntryPatchInGroup({
 }: SessionEntryPatchGroupRequest): Promise<SessionEntryPatchGroupOutcome> {
   const inCallerContext = AsyncLocalStorage.snapshot();
   const databaseOptions = toDatabaseOptions(scope);
-  const assertCommitAllowed = request.assertCommitAllowed;
-  const shouldCommit = request.shouldCommit;
-  const guard = request.guard;
-  const guardAssertCurrent = guard?.assertCurrent;
-  const guardAssertMutationAllowed = guard?.assertMutationAllowed;
   let standaloneCensus: ReturnType<typeof registerSessionPatchEntry>;
   const member: GroupMember = {
     ...request,
@@ -117,19 +108,6 @@ export function commitSessionEntryPatchInGroup({
       });
     },
     assertCurrent: () => inCallerContext(request.assertCurrent),
-    assertCommitAllowed: assertCommitAllowed
-      ? () => inCallerContext(assertCommitAllowed)
-      : undefined,
-    shouldCommit: shouldCommit ? () => inCallerContext(shouldCommit) : undefined,
-    guard: guard
-      ? {
-          ...guard,
-          assertCurrent: guardAssertCurrent ? () => inCallerContext(guardAssertCurrent) : undefined,
-          assertMutationAllowed: guardAssertMutationAllowed
-            ? () => inCallerContext(guardAssertMutationAllowed)
-            : undefined,
-        }
-      : undefined,
   };
   return runGroupedSqliteSessionWrite(
     scope,
@@ -248,10 +226,7 @@ function isCurrent(member: GroupMember, identity: AgentDatabaseExecutionFileIden
     member.assertBorrower(identity);
     member.assertAdmitted();
     member.assertCurrent();
-    member.guard?.assertCurrent?.();
-    member.assertCommitAllowed?.();
-    member.guard?.assertMutationAllowed?.();
-    return member.shouldCommit?.() !== false;
+    return true;
   } catch {
     return false;
   }
@@ -290,31 +265,21 @@ async function commitGroup(members: GroupMember[]): Promise<void> {
         for (const member of admitted) {
           member.assertAdmitted();
           member.assertCurrent();
-          member.guard?.assertCurrent?.();
         }
       },
       assertPrepared() {
         for (const member of admitted) {
           member.assertAdmitted();
-          member.guard?.assertCurrent?.();
         }
       },
       onTransactionFacts(value) {
         if (value === undefined) {
-          for (const member of admitted) {
-            if (member.shouldCommit?.() === false) {
-              throw new Error("Session entry patch group member was cancelled before mutation");
-            }
-          }
           return true;
         }
         if (isRecord(value) && value.kind === "session-entry-patch-group-validated") {
           for (const member of admitted) {
             member.assertAdmitted();
             member.assertCurrent();
-            member.guard?.assertCurrent?.();
-            member.assertCommitAllowed?.();
-            member.guard?.assertMutationAllowed?.();
           }
           return true;
         }
@@ -326,9 +291,6 @@ async function commitGroup(members: GroupMember[]): Promise<void> {
           if (patch.entry !== null) {
             member.assertAdmitted();
             member.assertCurrent();
-            member.assertCommitAllowed?.();
-            member.guard?.assertCurrent?.();
-            member.guard?.assertMutationAllowed?.();
           }
         }
       },
@@ -353,9 +315,6 @@ async function commitGroup(members: GroupMember[]): Promise<void> {
                 member.assertAdmitted();
                 member.assertCurrent();
               },
-              assertCommitAllowed: member.assertCommitAllowed,
-              shouldCommit: member.shouldCommit,
-              guard: member.guard,
               hasObservers: false,
             });
             if (fastPath.resolved) {

@@ -118,7 +118,7 @@ it("groups independent queued entry patches into one SQLite transaction and spli
   });
 });
 
-it("falls back individually when one grouped patch refuses commit and keeps distinct group kinds isolated", async () => {
+it("falls back individually when one grouped patch refuses in the worker and keeps distinct group kinds isolated", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const storePath = path.join(state.agentDir("main"), "openclaw-agent.sqlite");
     const keys = ["agent:main:fb-a", "agent:main:fb-b", "agent:main:fb-c"];
@@ -127,7 +127,6 @@ it("falls back individually when one grouped patch refuses commit and keeps dist
 
     const { gate, hold } = await holdWriter(storePath);
     let turnFollowingCount = -1;
-    let refusals = 0;
     try {
       const a = applySessionEntryOperation(
         { agentId: "main", sessionKey: keys[0]!, storePath, env: state.env },
@@ -140,11 +139,11 @@ it("falls back individually when one grouped patch refuses commit and keeps dist
         {
           preserveActivity: true,
           skipMaintenance: true,
-          assertCommitAllowed() {
-            refusals++;
-            if (refusals >= 2) {
-              throw new Error("refused-b");
-            }
+          workerGuard: {
+            conversation: {
+              conversationRef: "missing-conversation",
+              expectedRouteFingerprint: "stale-route",
+            },
           },
         },
       );
@@ -166,7 +165,9 @@ it("falls back individually when one grouped patch refuses commit and keeps dist
       const [resA, resB, resTurn, resC] = await Promise.allSettled([a, b, turnBarrier, c]);
       expect(resA.status).toBe("fulfilled");
       expect(resB.status).toBe("rejected");
-      expect(resB.status === "rejected" ? String(resB.reason) : "").toContain("refused-b");
+      expect(resB.status === "rejected" ? String(resB.reason) : "").toContain(
+        "missing-conversation",
+      );
       expect(resTurn.status).toBe("fulfilled");
       expect(turnFollowingCount).toBe(0);
       expect(resC.status).toBe("fulfilled");
@@ -194,14 +195,17 @@ it("falls back individually when one grouped patch refuses commit and keeps dist
   });
 });
 
-it("keeps abortable and observer-bearing patches on the individual path in FIFO order", async () => {
+it("keeps host commit guards, observers, and abortable patches on the individual path in FIFO order", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const storePath = path.join(state.agentDir("main"), "openclaw-agent.sqlite");
     const keys = [
       "agent:main:iso-a",
       "agent:main:iso-b",
-      "agent:main:iso-c",
+      "agent:main:iso-guard",
+      "agent:main:iso-before-live",
       "agent:main:iso-live",
+      "agent:main:iso-after-live",
+      "agent:main:iso-abort",
     ];
     await seedWarmSessions(storePath, state.env, keys);
     const delivery = getSessionEntryPatchDelivery();
@@ -210,6 +214,7 @@ it("keeps abortable and observer-bearing patches on the individual path in FIFO 
     const controller = new AbortController();
     const liveController = new AbortController();
     const events: string[] = [];
+    let guardCalls = 0;
     try {
       const a = applySessionEntryOperation(
         { agentId: "main", sessionKey: keys[0]!, storePath, env: state.env },
@@ -233,42 +238,81 @@ it("keeps abortable and observer-bearing patches on the individual path in FIFO 
           },
         },
       );
-      const liveSignal = applySessionEntryOperation(
+      const oneShotGuard = applySessionEntryOperation(
+        { agentId: "main", sessionKey: keys[2]!, storePath, env: state.env },
+        { kind: "fields", patch: { totalTokens: 603 } },
+        {
+          preserveActivity: true,
+          skipMaintenance: true,
+          assertCommitAllowed() {
+            guardCalls++;
+            if (guardCalls > 1) {
+              throw new Error("guard-called-twice");
+            }
+          },
+        },
+      );
+      const beforeLive = applySessionEntryOperation(
         { agentId: "main", sessionKey: keys[3]!, storePath, env: state.env },
+        { kind: "fields", patch: { totalTokens: 604 } },
+        { preserveActivity: true, skipMaintenance: true },
+      );
+      const liveSignal = applySessionEntryOperation(
+        { agentId: "main", sessionKey: keys[4]!, storePath, env: state.env },
         { kind: "fields", patch: { totalTokens: 605 } },
         { preserveActivity: true, skipMaintenance: true, signal: liveController.signal },
       );
+      const afterLive = applySessionEntryOperation(
+        { agentId: "main", sessionKey: keys[5]!, storePath, env: state.env },
+        { kind: "fields", patch: { totalTokens: 606 } },
+        { preserveActivity: true, skipMaintenance: true },
+      );
       const abortable = applySessionEntryOperation(
-        { agentId: "main", sessionKey: keys[2]!, storePath, env: state.env },
-        { kind: "fields", patch: { totalTokens: 604 } },
+        { agentId: "main", sessionKey: keys[6]!, storePath, env: state.env },
+        { kind: "fields", patch: { totalTokens: 607 } },
         { preserveActivity: true, skipMaintenance: true, signal: controller.signal },
       );
-      await waitForQueued(4);
+      await waitForQueued(7);
       controller.abort(new Error("caller-aborted"));
       gate.resolve();
       await hold;
-      const [resA, resB, resLive, resAbort] = await Promise.allSettled([
-        a,
-        b,
-        liveSignal,
-        abortable,
-      ]);
+      const [resA, resB, resGuard, resBeforeLive, resLive, resAfterLive, resAbort] =
+        await Promise.allSettled([
+          a,
+          b,
+          oneShotGuard,
+          beforeLive,
+          liveSignal,
+          afterLive,
+          abortable,
+        ]);
       expect(resA.status).toBe("fulfilled");
       expect(resB.status).toBe("fulfilled");
+      expect(resGuard.status).toBe("fulfilled");
+      expect(guardCalls).toBe(1);
+      expect(resBeforeLive.status).toBe("fulfilled");
       expect(resLive.status).toBe("fulfilled");
+      expect(resAfterLive.status).toBe("fulfilled");
       expect(resAbort.status).toBe("rejected");
       expect(events).toEqual(["a:onCommitted", "b:onCommittedSource"]);
       expect(delivery.commands).toEqual([
         "session.entry.patch.commit",
         "session.entry.patch.commit",
         "session.entry.patch.commit",
+        "session.entry.patch.commit",
+        "session.entry.patch.commit",
+        "session.entry.patch.commit",
       ]);
       expect(
-        loadSessionEntry({ agentId: "main", sessionKey: keys[3]!, storePath, env: state.env })
+        loadSessionEntry({ agentId: "main", sessionKey: keys[2]!, storePath, env: state.env })
+          ?.totalTokens,
+      ).toBe(603);
+      expect(
+        loadSessionEntry({ agentId: "main", sessionKey: keys[4]!, storePath, env: state.env })
           ?.totalTokens,
       ).toBe(605);
       expect(
-        loadSessionEntry({ agentId: "main", sessionKey: keys[2]!, storePath, env: state.env })
+        loadSessionEntry({ agentId: "main", sessionKey: keys[6]!, storePath, env: state.env })
           ?.totalTokens,
       ).toBe(10);
     } finally {
