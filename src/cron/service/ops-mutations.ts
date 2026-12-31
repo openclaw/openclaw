@@ -212,14 +212,15 @@ export async function add(
     const matchingJobIds = opts?.matchesExisting
       ? (state.store?.jobs.filter(opts.matchesExisting).map((job) => job.id) ?? [])
       : undefined;
-    const declared =
+    const matches =
       declarationKey && !opts?.keepDeclarationFor
-        ? state.store?.jobs.find(
+        ? state.store?.jobs.filter(
             (job) =>
               job.declarationKey === declarationKey &&
               (!matchingJobIds || matchingJobIds.includes(job.id)),
           )
         : undefined;
+    const declared = matches?.length === 1 ? matches[0] : undefined;
     const hasAlertAccount = [declared?.failureAlert, normalizedInput.failureAlert].some(
       (alert) => alert && alert.accountId,
     );
@@ -252,7 +253,12 @@ export async function add(
       deliveryChannel: opts?.deliveryChannel,
       deliveryRead:
         declared && hasAlertAccount
-          ? prepareLastCronChannel(state, declared, { delivery: normalizedInput.delivery })
+          ? prepareLastCronChannel(
+              state,
+              declared,
+              { delivery: normalizedInput.delivery },
+              { sessionTarget: declared.sessionTarget, sessionKey: declared.sessionKey },
+            )
           : undefined,
       prepareDelivery(storedJob, nextJob, lastChannel) {
         const previousJob = withKnownLastChannel(storedJob, nextJob, lastChannel);
@@ -369,7 +375,12 @@ export async function removeStaleJobFamily(
   });
 }
 
-function prepareLastCronChannel(state: CronServiceState, job: CronStoredJob, patch: CronJobPatch) {
+function prepareLastCronChannel(
+  state: CronServiceState,
+  job: CronStoredJob,
+  patch: CronJobPatch,
+  session: Parameters<typeof resolveCronDeliverySessionKey>[0] = job,
+) {
   const defaultAgentId = state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId;
   const defaults = resolveCronDeliveryDefaultsScope(state.deps.cronConfig, job, defaultAgentId);
   if (
@@ -381,7 +392,7 @@ function prepareLastCronChannel(state: CronServiceState, job: CronStoredJob, pat
   }
   const route = {
     agentId: tryResolveCronJobEffectiveAgentId(job, defaultAgentId),
-    sessionKey: resolveCronDeliverySessionKey(job),
+    sessionKey: resolveCronDeliverySessionKey(session),
   };
   return {
     job,

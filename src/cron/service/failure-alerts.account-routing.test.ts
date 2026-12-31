@@ -481,6 +481,28 @@ it.each([
   });
 });
 
+it("keeps the alert account when only the chat that created the report was on another channel", async () => {
+  const routes = {
+    "agent:main:slack": slackReports,
+    "agent:main:telegram": { channel: "telegram", to: "7" },
+  };
+  await withLastChats(routes, async (fixture) => {
+    const input = makeCronJob({
+      id: crypto.randomUUID(),
+      agentId: "main",
+      sessionKey: "agent:main:telegram",
+      declarationKey: "report",
+      delivery: { mode: "announce", channel: "last" },
+      failureAlert: { after: 4, accountId: "ops" },
+    });
+    const sourceConversation = { sessionKey: "agent:main:slack", sessionId: "made" };
+    const { id } = await fixture.cron.add(input, { sourceConversation });
+    const moved = { ...input, delivery: { mode: "announce" as const, ...toTelegram.delivery } };
+    expect(await fixture.cron.add(moved)).toMatchObject({ id, updated: true });
+    expect((await readJob(fixture, id))?.failureAlert).toEqual(input.failureAlert);
+  });
+});
+
 it("refuses a re-declaration when the report is edited while its last chat is read", async () => {
   await withLastChats({ "agent:main:slack": slackReports }, async (fixture) => {
     const input = makeCronJob({
