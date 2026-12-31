@@ -21,7 +21,20 @@ const chat = createChatFixture("long-user-messages-compaction", {
     smallModelRef = `${model.providerId}/${SMALL_MODEL}`;
     return {
       ...config,
-      agents: { ...config.agents, ownership: "explicit", entries: { main: {} } },
+      agents: {
+        ...config.agents,
+        ownership: "explicit",
+        defaults: {
+          ...config.agents?.defaults,
+          models: Object.fromEntries(
+            [model.modelRef, smallModelRef].map((ref) => [
+              ref,
+              { params: { transport: "sse", openaiWsWarmup: false } },
+            ]),
+          ),
+        },
+        entries: { main: {} },
+      },
       tools: { profile: "minimal" },
       models: {
         mode: "replace",
