@@ -123,7 +123,7 @@ suite.define(() => {
         await route.fulfill({ contentType: "text/plain", body: legacyFile });
       });
       const history = [
-        ...Array.from({ length: 30 }, (_, index) => ({
+        ...Array.from({ length: 160 }, (_, index) => ({
           role: index % 2 === 0 ? "user" : "assistant",
           content: `Deployment checkpoint ${index + 1}. Review the service health before proceeding.`,
         })),
@@ -133,7 +133,7 @@ suite.define(() => {
           content: "",
           __openclaw: {
             id: "legacy-comment",
-            seq: 32,
+            seq: 162,
             media: [
               {
                 kind: "file",
@@ -144,6 +144,10 @@ suite.define(() => {
             ],
           },
         },
+        ...Array.from({ length: 30 }, (_, index) => ({
+          role: index % 2 === 0 ? "assistant" : "user",
+          content: `Deployment follow-up ${index + 1}. Record the result of this step.`,
+        })),
       ];
       await openChat(page, passage, history);
       const inlineSelector = ".chat-sent-comments-inline";
@@ -154,13 +158,31 @@ suite.define(() => {
           inlineSelector,
         );
       const quote = inline.getByRole("button", { name: passage, exact: true });
-      await quote.waitFor();
+      const thread = page.locator(".chat-thread");
+      const showComment = async () => {
+        await thread.evaluate((element) => {
+          element.scrollTop = element.scrollHeight;
+        });
+        await expect
+          .poll(async () => {
+            if (await inline.count()) {
+              return true;
+            }
+            await thread.evaluate((element) => {
+              element.scrollTop -= 600;
+            });
+            return false;
+          })
+          .toBe(true);
+        await inline.scrollIntoViewIfNeeded();
+        await quote.waitFor();
+      };
+      await showComment();
       await waitForChatScrollIdle(page);
       expect(await inline.textContent()).toContain(comment);
       const readsBeforeRemount = initialReads.length;
       const beforeHeight = await bubbleHeight();
       expect(beforeHeight).toBeGreaterThan(0);
-      const thread = page.locator(".chat-thread");
       const observation = await page.evaluateHandle(() => {
         let loading = false;
         const observer = new MutationObserver(() => {
@@ -182,10 +204,7 @@ suite.define(() => {
             element.scrollTop = 0;
           });
           await inline.waitFor({ state: "detached" });
-          await thread.evaluate((element) => {
-            element.scrollTop = element.scrollHeight;
-          });
-          await quote.waitFor();
+          await showComment();
           expect(await inline.textContent()).toContain(comment);
           expect(await bubbleHeight()).toBe(beforeHeight);
           expect(await observation.evaluate((state) => state.sawLoading())).toBe(false);
@@ -340,7 +359,13 @@ suite.define(() => {
       await input.fill("Check the rollback plan.");
       const thread = page.locator(".chat-thread");
       await scrollChatThreadToTop(page);
-      await source.waitFor({ state: "detached" });
+      await expect
+        .poll(async () => {
+          const box = await source.boundingBox();
+          const view = (await thread.boundingBox())!;
+          return box !== null && box.y < view.y + view.height;
+        })
+        .toBe(false);
       await pin.waitFor({ state: "hidden" });
       expect(await input.isVisible()).toBe(true);
       expect(await focused(input)).toBe(true);

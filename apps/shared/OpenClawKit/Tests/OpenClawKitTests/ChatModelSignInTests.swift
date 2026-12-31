@@ -152,6 +152,63 @@ struct ChatModelSignInTests {
         }
     }
 
+    enum Refusal: CaseIterable {
+        case expired, movedOn, stillWaiting, refusedAgain
+    }
+
+    @Test(arguments: Refusal.allCases)
+    func `a refused answer asks the Gateway where the sign-in stands`(_ kind: Refusal) async throws {
+        var reads = 0
+        let context = OpenClawChatModelSignInContext(agentID: "fixture-agent", request: { method, params in
+            func step(_ id: String) -> Data {
+                Data(#"{"done":false,"step":{"id":"\#(id)","type":"text","executor":"client"}}"#.utf8)
+            }
+            let refusal = GatewayResponseError(
+                method: method, code: "INVALID_REQUEST", message: "wizard not running", details: nil)
+            switch method {
+            case "models.authStatus":
+                return Data(
+                    #"{"providers":[],"providerCapabilities":[{"loginOptions":[{"id":"fixture/key","label":"Sign in"}]}]}"#
+                        .utf8)
+            case "models.authLogin":
+                return try JSONEncoder().encode(WizardStartResult(
+                    sessionid: #require(params["sessionId"]?.stringValue), done: false,
+                    step: WizardStep(id: "paste", type: AnyCodable("text"), executor: AnyCodable("client"))))
+            case "wizard.next" where params["answer"] != nil:
+                throw refusal
+            case "wizard.next":
+                reads += 1
+                switch kind {
+                case .expired: return Data(#"{"done":true,"status":"cancelled","error":"cancelled"}"#.utf8)
+                case .movedOn: return step("code")
+                case .stillWaiting: return step("paste")
+                case .refusedAgain: throw refusal
+                }
+            default:
+                throw CancellationError()
+            }
+        }, isCurrent: { true })
+        let model = ChatModelSignInModel(context: context, onAuthChanged: {})
+        await model.refresh()
+        try await model.start(#require(model.authStatus?.loginOptions.first))
+        #expect(model.step?.id == "paste")
+        await model.answer()
+
+        #expect(reads == 1)
+        #expect(!model.busy)
+        switch kind {
+        case .expired:
+            #expect(model.outcome == .ended(status: nil, error: nil))
+            #expect(model.sessionID == nil)
+        case .movedOn:
+            #expect(model.outcome == nil)
+            #expect(model.step?.id == "code")
+        case .stillWaiting, .refusedAgain:
+            #expect(model.outcome == .stopped)
+            #expect(model.step?.id == "paste")
+        }
+    }
+
     enum Leaving: CaseIterable {
         case cancel, close, cancelWhileReconnecting, cancelForgotten
     }

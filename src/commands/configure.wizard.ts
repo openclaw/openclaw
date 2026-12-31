@@ -8,17 +8,13 @@ import {
   tryResolveLegacyCompatibilityAgentId,
 } from "../agents/agent-scope-config.js";
 import { describeCodexNativeWebSearch } from "../agents/codex-native-web-search.shared.js";
-import { formatCliCommand, formatRecoveryCommand } from "../cli/command-format.js";
-import { compareCliGatewayStateDirs, type GatewayHello } from "../cli/state-dir-gateway-check.js";
+import { formatCliCommand } from "../cli/command-format.js";
 import { readConfigFileSnapshotForWrite, resolveGatewayPort } from "../config/config.js";
 import { ConfigWritePostCommitError } from "../config/io.write-errors.js";
 import { logConfigUpdated } from "../config/logging.js";
-import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createChannelSetupHooks, setupChannels } from "../flows/channel-setup.js";
-import { callGateway } from "../gateway/call.js";
 import { validateGatewayPortInput } from "../gateway/gateway-config-prompts.shared.js";
-import { ADMIN_SCOPE } from "../gateway/method-scopes.js";
 import { resolveGatewayProbeAuthSafeWithSecretInputs } from "../gateway/probe-auth.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { canAccess } from "../infra/path-existence.js";
@@ -407,10 +403,9 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
     let didPersistConfig = false;
     let daemonSetupOutcome: DaemonSetupOutcome | undefined;
     let healthCheckOutcome: GatewayHealthCheckOutcome | undefined;
-    let unsavedPort: { port: number; previous: number | undefined } | undefined;
     const channelSetup = createChannelSetupHooks({ runtime });
 
-    const persistPendingConfig = async (baseHash?: string) => {
+    const persistPendingConfig = async () => {
       if (!hasPendingConfig) {
         return;
       }
@@ -426,7 +421,6 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
       const committed = await writeWizardConfigFile(nextConfig, {
         mergeBase: mergeBaseConfig,
         writeOptions: configWriteOwnership,
-        baseHash,
       });
       mergeBaseConfig = structuredClone(committed.nextConfig);
       await channelSetup.runPostWriteHooks(committed.path);
@@ -436,61 +430,12 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
       logConfigUpdated(runtime);
     };
 
-    const saveDaemonPort = async (port: number, previous: number | undefined) => {
-      try {
-        let live: GatewayHello["snapshot"] | undefined;
-        await callGateway({
-          method: "status",
-          params: { includeChannelSummary: false },
-          config: nextConfig,
-          localPortOverride: port,
-          scopes: [ADMIN_SCOPE],
-          sharedStateMode: "read-only",
-          onHelloOk: (hello) => {
-            live = hello.snapshot;
-          },
-        }).catch((error: unknown) => {
-          if (!live?.stateDir) {
-            throw error;
-          }
-        });
-        if (!live?.stateDir || !live.configPath) {
-          throw new Error("The Gateway did not report its state directory and config path.");
-        }
-        const match = compareCliGatewayStateDirs({
-          cliStateDir: resolveStateDir(process.env),
-          cliConfigPath: resolveConfigPath(process.env),
-          gatewayStateDir: live.stateDir,
-          gatewayConfigPath: live.configPath,
-          source: "live Gateway",
-          mode: "warn",
-        });
-        if (match.kind !== "allow") {
-          throw new Error(match.message);
-        }
-      } catch (error) {
-        note(
-          [
-            `gateway.port was not changed because this Gateway could not be confirmed on port ${port}.`,
-            formatErrorMessage(error),
-            `Inspect the service with ${formatRecoveryCommand("openclaw gateway status --deep")}. If another Gateway is using this state directory, stop it. Then run Daemon setup again, enter ${port}, and choose Reinstall.`,
-          ].join("\n"),
-          "Gateway",
-        );
-        return;
-      }
+    const saveDaemonPort = async () => {
       const previousConfig = nextConfig;
+      nextConfig = { ...nextConfig, gateway: { ...nextConfig.gateway, port: gatewayPort } };
+      hasPendingConfig = true;
       try {
-        const { snapshot: current } = await readConfigFileSnapshotForWrite();
-        const savedPort = current.sourceConfig.gateway?.port;
-        if (savedPort !== previous && savedPort !== port) {
-          throw new Error(
-            `gateway.port changed to ${savedPort ?? "unset"} while this wizard was open.`,
-          );
-        }
-        nextConfig = { ...nextConfig, gateway: { ...nextConfig.gateway, port } };
-        hasPendingConfig = true;
-        await persistPendingConfig(current.hash);
+        await persistPendingConfig();
       } catch (error) {
         if (error instanceof ConfigWritePostCommitError && error.rollbackStatus !== "restored") {
           throw error;
@@ -498,18 +443,18 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
         nextConfig = previousConfig;
         hasPendingConfig = false;
         note(
-          `The Gateway uses port ${port}, but gateway.port was not saved, so other commands may not find it. ${formatErrorMessage(error)}`,
+          `The service uses port ${gatewayPort}, but gateway.port was not saved, so other commands may not find it. ${formatErrorMessage(error)}`,
           "Gateway",
         );
         return;
       }
-      const selectedPort = resolveGatewayPort(nextConfig);
-      note(
-        selectedPort === port
-          ? `Saved gateway.port ${port}. The Gateway may restart once to load it; if a command cannot connect, try again in a few seconds.`
-          : `Saved gateway.port ${port}, but OPENCLAW_GATEWAY_PORT currently selects port ${selectedPort}; set it to ${port} so other commands find this Gateway.`,
-        "Gateway",
-      );
+      const activePort = resolveGatewayPort(nextConfig);
+      if (activePort !== gatewayPort) {
+        note(
+          `OPENCLAW_GATEWAY_PORT currently selects port ${activePort}; set it to ${gatewayPort} so other commands find this Gateway.`,
+          "Gateway",
+        );
+      }
     };
 
     const configureWorkspace = async () => {
@@ -609,7 +554,6 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
         nextConfig = gateway.config;
         gatewayPort = gateway.port;
         didConfigureGateway = true;
-        unsavedPort = undefined;
       },
       channels: configureChannelsSection,
       plugins: async () => {
@@ -637,13 +581,11 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
           });
           gatewayPort = parseTcpPort(portInput) ?? gatewayPort;
         }
-        daemonSetupOutcome = await maybeInstallDaemon({ port: gatewayPort });
-        if (daemonSetupOutcome === "succeeded") {
-          unsavedPort =
-            !didConfigureGateway && gatewayPort !== resolveGatewayPort(nextConfig)
-              ? { port: gatewayPort, previous: nextConfig.gateway?.port }
-              : undefined;
-        }
+        const isNewPort = !didConfigureGateway && gatewayPort !== resolveGatewayPort(nextConfig);
+        daemonSetupOutcome = await maybeInstallDaemon({
+          port: gatewayPort,
+          savePort: isNewPort ? saveDaemonPort : undefined,
+        });
       },
       health: async () => {
         healthCheckOutcome = await runGatewayHealthCheck({
@@ -722,18 +664,16 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
       ...(daemonSetupOutcome === "failed" ? ["daemon setup"] : []),
       ...(healthCheckOutcome === "failed" ? ["health check"] : []),
     ];
-    const completionMessage = () => {
-      if (failedSideEffects.length > 0) {
-        return `${didPersistConfig ? "Configuration updated" : "Configuration unchanged"}, but ${failedSideEffects.join(" and ")} failed.`;
-      }
-      if (!didPersistConfig && healthCheckOutcome) {
-        return `Health check ${healthCheckOutcome === "succeeded" ? "completed" : "skipped"}.`;
-      }
-      if (!didPersistConfig && daemonSetupOutcome) {
-        return `Daemon setup ${daemonSetupOutcome === "succeeded" ? "completed" : "skipped"}.`;
-      }
-      return didPersistConfig ? "Configuration updated." : "No configuration changes selected.";
-    };
+    let completionMessage = didPersistConfig
+      ? "Configuration updated."
+      : "No configuration changes selected.";
+    if (failedSideEffects.length > 0) {
+      completionMessage = `${didPersistConfig ? "Configuration updated" : "Configuration unchanged"}, but ${failedSideEffects.join(" and ")} failed.`;
+    } else if (!didPersistConfig && healthCheckOutcome) {
+      completionMessage = `Health check ${healthCheckOutcome === "succeeded" ? "completed" : "skipped"}.`;
+    } else if (!didPersistConfig && daemonSetupOutcome) {
+      completionMessage = `Daemon setup ${daemonSetupOutcome === "succeeded" ? "completed" : "skipped"}.`;
+    }
 
     if (shouldSkipGatewaySummary) {
       const remoteUrl = normalizeOptionalString(nextConfig.gateway?.remote?.url);
@@ -745,7 +685,7 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
           "Gateway",
         );
       }
-      outro(completionMessage());
+      outro(completionMessage);
       return;
     }
 
@@ -794,9 +734,6 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
         });
       }
     }
-    if (unsavedPort) {
-      await saveDaemonPort(unsavedPort.port, unsavedPort.previous);
-    }
     const gatewayStatusLine = probeAuth.warning
       ? "Gateway: auth unavailable (check skipped)"
       : gatewayProbe.ok
@@ -815,7 +752,7 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
       "Control UI",
     );
 
-    outro(completionMessage());
+    outro(completionMessage);
   } catch (err) {
     if (err instanceof WizardCancelledError) {
       runtime.exit(1);

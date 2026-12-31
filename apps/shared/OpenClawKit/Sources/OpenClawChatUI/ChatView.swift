@@ -1075,7 +1075,6 @@ extension OpenClawChatView {
         inputs: ChatRowPassInputs) -> some View
     {
         let key = ChatReadingRowKey(cell)
-        let bottom = spacing.bottom(cell)
         let working = cell.id == .live && self.showsWorkingIndicator
         return Group {
             if cell.group.runID != nil || cell.isTurnLine {
@@ -1094,7 +1093,7 @@ extension OpenClawChatView {
             }
         }
         .padding(.top, spacing.top(cell))
-        .padding(.bottom, bottom - (working ? ChatTypingIndicatorBubble.inspectionPadding : 0))
+        .padding(.bottom, spacing.bottom(cell) - (working ? ChatTypingIndicatorBubble.inspectionPadding : 0))
         .background(ChatReadingRowMarker(
             key: key,
             owner: self.scroll.readingPosition,
@@ -1269,6 +1268,9 @@ extension OpenClawChatView {
                     artifactId: artifactId,
                     kind: kind,
                     playback: playback)
+            },
+            loadProfileAvatar: { [weak viewModel] id, revision in
+                await viewModel?.transport.loadProfileAvatar(id: id, revision: revision)
             },
             loadImageThumbnail: { [weak viewModel] id in
                 guard let viewModel else { return nil }
@@ -1674,7 +1676,9 @@ extension OpenClawChatView {
         #if os(iOS)
         if let snapshot = self.scroll.pinnedHistory {
             return snapshot.presentation(
-                current: current, deletionRevision: self.viewModel.readerHistoryDeletionRevision)
+                current: current,
+                deletionRevision: self.viewModel.readerHistoryDeletionRevision,
+                previous: self.projectedHistory.previousMessages(for: self.viewModel))
         }
         #endif
         return current
@@ -2119,10 +2123,11 @@ extension OpenClawChatView {
         guard self.showsComposer, self.isComposerEnabled, !self.interactionsDisabled,
               !self.viewModel.usesSuggestionComposer else { return nil }
         return { excerpt, destination in
-            let target = OpenClawChatReplyTarget(
+            var target = OpenClawChatReplyTarget(
                 messageID: message.id,
                 excerpt: excerpt,
                 senderLabel: self.viewModel.replySenderLabel(for: message, assistantName: self.assistantName))
+            if destination != .newChat { target.avatar = ChatReplyAvatarSource(message) }
             if destination == .newChat, !self.viewModel.startNewChatDraft() { return }
             self.selectedText = nil
             self.viewModel.replyTarget = target
@@ -2197,6 +2202,9 @@ extension OpenClawChatView {
         if self.showsComposer, content.canReply {
             Button {
                 self.viewModel.setReplyTarget(message, assistantName: self.assistantName)
+                #if os(iOS)
+                self.composerFocusRequest += 1
+                #endif
             } label: {
                 chatActionLabel(Text(String(localized: "Reply")), systemImage: "arrowshape.turn.up.left")
             }

@@ -1,8 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { GatewayHello } from "../cli/state-dir-gateway-check.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { ConfigWritePostCommitError } from "../config/io.write-errors.js";
-import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { WizardCancelledError } from "../wizard/prompts.js";
 import type { WizardSection } from "./configure.shared.js";
@@ -15,17 +13,6 @@ import {
   wizardTestMocks as mocks,
 } from "./configure.wizard.test-support.js";
 import { resolveGatewayStartupTiming } from "./gateway-startup-timing.js";
-
-type DaemonPortCall = {
-  localPortOverride?: number;
-  onHelloOk?: (hello: { snapshot: Partial<GatewayHello["snapshot"]> }) => void;
-};
-const callGateway = vi.hoisted(() => vi.fn<(call: DaemonPortCall) => Promise<unknown>>());
-// mock-isolation: The Daemon port check must not reach a Gateway on the test machine.
-vi.mock("../gateway/call.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../gateway/call.js")>()),
-  callGateway,
-}));
 
 const { maybeInstallDaemon } = mocks;
 
@@ -112,6 +99,87 @@ it("commits every interactive section before running the next section", async ()
 
   expect(events).toEqual(["model", "commit", "gateway", "commit", "channels", "commit"]);
   expect(mocks.writeConfigFile).toHaveBeenCalledTimes(3);
+});
+
+it("saves a new Daemon port and lets a later Gateway section change it back", async () => {
+  setupBaseWizardState({ gateway: { mode: "local", port: 18789 } });
+  mocks.resolveGatewayPort.mockImplementation(
+    (cfg?: OpenClawConfig) => cfg?.gateway?.port ?? 18789,
+  );
+  mocks.writeConfigFile.mockImplementation(async (config) => {
+    mocks.readConfigFileSnapshot.mockResolvedValue({ ...EMPTY_CONFIG_SNAPSHOT, config });
+  });
+  queueWizardPrompts({
+    select: ["local", "daemon", "daemon", "gateway", "__continue"],
+    confirm: [],
+    text: "19500",
+  });
+  maybeInstallDaemon.mockImplementation(async ({ savePort }) => {
+    await savePort?.();
+    return "succeeded";
+  });
+  mocks.promptGatewayConfig.mockImplementationOnce(async (config: OpenClawConfig) => ({
+    config: { ...config, gateway: { ...config.gateway, port: 18789 } },
+    port: 18789,
+  }));
+
+  await configure();
+
+  expect(maybeInstallDaemon.mock.calls).toEqual([
+    [{ port: 19500, savePort: expect.any(Function) }],
+    [{ port: 19500 }],
+  ]);
+  expect(mocks.writeConfigFile.mock.calls.map(([config]) => config.gateway?.port)).toEqual([
+    19500, 18789,
+  ]);
+});
+
+it("keeps the installed service when its new port cannot be saved", async () => {
+  localGateway();
+  queueWizardPrompts({ select: ["local"], confirm: [], text: "19500" });
+  mocks.writeConfigFile.mockRejectedValueOnce(new Error("config is read-only"));
+  maybeInstallDaemon.mockImplementationOnce(async ({ savePort }) => {
+    await savePort?.();
+    return "succeeded";
+  });
+
+  await configure(["daemon"]);
+
+  expect(noted("Gateway")).toContain("gateway.port was not saved");
+  expect(noted("Gateway")).toContain("config is read-only");
+  expect(mocks.clackOutro).toHaveBeenCalledWith("Daemon setup completed.");
+});
+
+it("stops when a new Daemon port may already be in the config file", async () => {
+  localGateway();
+  queueWizardPrompts({ select: ["local"], confirm: [], text: "19500" });
+  const error = new ConfigWritePostCommitError({
+    configPath: "openclaw.json",
+    rollbackStatus: "unknown",
+    cause: new Error("disk error"),
+  });
+  mocks.writeConfigFile.mockRejectedValueOnce(error);
+  maybeInstallDaemon.mockImplementationOnce(async ({ savePort }) => {
+    await savePort?.();
+    return "succeeded";
+  });
+
+  await expect(configure(["daemon"])).rejects.toBe(error);
+});
+
+it("says when OPENCLAW_GATEWAY_PORT overrides the saved Daemon port", async () => {
+  localGateway();
+  mocks.resolveGatewayPort.mockReturnValue(19001);
+  queueWizardPrompts({ select: ["local"], confirm: [], text: "19500" });
+  maybeInstallDaemon.mockImplementationOnce(async ({ savePort }) => {
+    await savePort?.();
+    return "succeeded";
+  });
+
+  await configure(["daemon"]);
+
+  expect(written().gateway?.port).toBe(19500);
+  expect(noted("Gateway")).toContain("OPENCLAW_GATEWAY_PORT currently selects port 19001");
 });
 
 it.each([
@@ -323,179 +391,3 @@ it.each(["health", "daemon"] as const)(
     );
   },
 );
-
-function enterDaemonPort(...ports: string[]) {
-  mocks.resolveGatewayPort.mockImplementation(
-    (cfg?: OpenClawConfig) => cfg?.gateway?.port ?? 18789,
-  );
-  for (const port of ports) {
-    mocks.clackText.mockResolvedValueOnce(port);
-  }
-  maybeInstallDaemon.mockResolvedValue("succeeded");
-}
-function gatewayRunsOn(port: number, snapshot: Partial<GatewayHello["snapshot"]> = {}) {
-  callGateway.mockImplementation(async ({ localPortOverride, onHelloOk }) => {
-    if (localPortOverride !== port) {
-      throw new Error("connect ECONNREFUSED");
-    }
-    onHelloOk?.({
-      snapshot: {
-        stateDir: resolveStateDir(process.env),
-        configPath: resolveConfigPath(process.env),
-        ...snapshot,
-      },
-    });
-  });
-}
-
-it("saves a new Daemon port after the health check, once its Gateway answers there", async () => {
-  localGateway();
-  queue("local");
-  enterDaemonPort("19500");
-  gatewayRunsOn(19500);
-  mocks.healthCommand.mockImplementation(async () => {
-    expect(mocks.writeConfigFile).not.toHaveBeenCalled();
-  });
-
-  await configure(["daemon", "health"]);
-
-  expect(mocks.healthCommand).toHaveBeenCalledOnce();
-  expect(mocks.writeConfigFile).toHaveBeenCalledOnce();
-  expect(written().gateway?.port).toBe(19500);
-  expect(noted("Gateway")).toContain("may restart once");
-  expect(mocks.clackOutro).toHaveBeenCalledWith("Configuration updated.");
-});
-
-it.each([
-  { gateway: "stays on the old port", port: 18789, reason: "ECONNREFUSED" },
-  { gateway: "uses another state directory", snapshot: { stateDir: "/other" }, reason: "/other" },
-  { gateway: "uses another config", snapshot: { configPath: "/b.json" }, reason: "/b.json" },
-  { gateway: "hides its state directory", snapshot: { stateDir: undefined }, reason: "not report" },
-])("keeps the config when the Gateway $gateway", async ({ port = 19500, snapshot, reason }) => {
-  localGateway();
-  queue("local");
-  enterDaemonPort("19500");
-  gatewayRunsOn(port, snapshot);
-  vi.stubEnv("OPENCLAW_PROFILE", "default");
-
-  await configure(["daemon"]);
-
-  expect(mocks.writeConfigFile).not.toHaveBeenCalled();
-  expect(noted("Gateway")).toContain("could not be confirmed on port 19500");
-  expect(noted("Gateway")).toContain(reason);
-  expect(noted("Gateway")).toContain("openclaw --profile default gateway status --deep");
-  expect(mocks.clackOutro).toHaveBeenCalledWith("Daemon setup completed.");
-});
-
-it("saves a new Daemon port when its Gateway identifies itself but the status call fails", async () => {
-  localGateway();
-  queue("local");
-  enterDaemonPort("19500");
-  gatewayRunsOn(19500);
-  const answer = callGateway.getMockImplementation()!;
-  callGateway.mockImplementationOnce(async (call) => {
-    await answer(call);
-    throw new Error("status timed out");
-  });
-
-  await configure(["daemon"]);
-
-  expect(written().gateway?.port).toBe(19500);
-});
-
-it.each(["skipped", "failed"] as const)(
-  "saves the installed Daemon port when a second port is %s",
-  async (outcome) => {
-    setupBaseWizardState({ gateway: { mode: "local", port: 18789 } });
-    queue("local", "daemon", "daemon", "__continue");
-    enterDaemonPort("19500", "19501");
-    maybeInstallDaemon.mockResolvedValueOnce("succeeded").mockResolvedValueOnce(outcome);
-    gatewayRunsOn(19500);
-
-    await configure();
-
-    expect(maybeInstallDaemon).toHaveBeenCalledTimes(2);
-    expect(written().gateway?.port).toBe(19500);
-  },
-);
-
-it("keeps the running service when its new port cannot be saved", async () => {
-  localGateway();
-  queue("local");
-  enterDaemonPort("19500");
-  gatewayRunsOn(19500);
-  mocks.writeConfigFile.mockRejectedValueOnce(new Error("config is read-only"));
-
-  await configure(["daemon"]);
-
-  expect(noted("Gateway")).toContain("gateway.port was not saved");
-  expect(noted("Gateway")).toContain("config is read-only");
-  expect(mocks.clackOutro).toHaveBeenCalledWith("Daemon setup completed.");
-});
-
-it.each([
-  { rollbackStatus: "unknown", stops: true },
-  { rollbackStatus: "restored", stops: false },
-] as const)(
-  "handles a Daemon port write with rollback $rollbackStatus",
-  async ({ rollbackStatus, stops }) => {
-    localGateway();
-    queue("local");
-    enterDaemonPort("19500");
-    gatewayRunsOn(19500);
-    const failure = new ConfigWritePostCommitError({
-      configPath: "openclaw.json",
-      rollbackStatus,
-      cause: new Error("disk error"),
-    });
-    mocks.writeConfigFile.mockRejectedValueOnce(failure);
-
-    if (stops) {
-      await expect(configure(["daemon"])).rejects.toBe(failure);
-      expect(mocks.clackOutro).not.toHaveBeenCalled();
-    } else {
-      await configure(["daemon"]);
-      expect(noted("Gateway")).toContain("gateway.port was not saved");
-    }
-  },
-);
-
-it.each([
-  { when: "before", reads: 0, reason: "gateway.port changed to 20000" },
-  { when: "during", reads: 1, reason: "config changed since last load" },
-])("keeps a port saved elsewhere $when the Daemon port save", async ({ reads, reason }) => {
-  localGateway();
-  queue("local");
-  enterDaemonPort("19500");
-  gatewayRunsOn(19500);
-  maybeInstallDaemon.mockImplementationOnce(async () => {
-    const current = await mocks.readConfigFileSnapshot();
-    mocks.readConfigFileSnapshot.mockResolvedValue({
-      ...EMPTY_CONFIG_SNAPSHOT,
-      hash: "changed",
-      config: { gateway: { mode: "local", port: 20000 } },
-    });
-    for (let i = 0; i < reads; i += 1) {
-      mocks.readConfigFileSnapshot.mockResolvedValueOnce({ ...current, hash: "loaded" });
-    }
-    return "succeeded";
-  });
-
-  await configure(["daemon"]);
-
-  expect(mocks.writeConfigFile).not.toHaveBeenCalled();
-  expect(noted("Gateway")).toContain(reason);
-});
-
-it("says when OPENCLAW_GATEWAY_PORT overrides the saved Daemon port", async () => {
-  localGateway();
-  queue("local");
-  enterDaemonPort("19500");
-  gatewayRunsOn(19500);
-  mocks.resolveGatewayPort.mockReturnValue(19001);
-
-  await configure(["daemon"]);
-
-  expect(written().gateway?.port).toBe(19500);
-  expect(noted("Gateway")).toContain("OPENCLAW_GATEWAY_PORT currently selects port 19001");
-});

@@ -1491,8 +1491,22 @@ const targetNodeTestShards = compatibilityTarget
     })
   : rawNodeTestShards;
 const nodeTestGroupsCodecPath = "./scripts/lib/ci-node-test-groups-codec.mts";
+const frozenUiPlanPath = "./scripts/lib/ci-ui-test-plan.mts";
+const frozenRealGatewayPlan =
+  runUiRealGateway &&
+  frozenTarget &&
+  !releaseGate &&
+  !compatibilityTarget &&
+  existsSync("test/vitest/vitest.ui-e2e-prebuilt.config.ts") &&
+  existsSync(nodeTestGroupsCodecPath) &&
+  existsSync(frozenUiPlanPath)
+    ? await import(fromTarget(frozenUiPlanPath))
+    : null;
+const realGatewayGroups =
+  uiTestGroups?.e2e ?? frozenRealGatewayPlan?.createUiTestShardGroups?.().e2e;
 const nodeTestGroupsCodec =
-  (targetNodeTestShards.length > 0 || uiTestGroups !== null) && existsSync(nodeTestGroupsCodecPath)
+  (targetNodeTestShards.length > 0 || uiTestGroups !== null || realGatewayGroups) &&
+  existsSync(nodeTestGroupsCodecPath)
     ? await importTargetPlan(nodeTestGroupsCodecPath)
     : null;
 const encodeNodeTestGroups = (groups) => {
@@ -1510,16 +1524,17 @@ if (
 ) {
   throw new Error("Current PR CI requires target-owned real-Gateway groups");
 }
+const realGatewayPlan = frozenRealGatewayPlan ?? uiTestPlan;
 const plannedUiRealGatewayShards =
   runUiRealGateway &&
-  uiTestGroups &&
-  (!frozenTarget || releaseGate) &&
-  typeof uiTestPlan.createUiRealGatewayTestShards === "function"
-    ? uiTestPlan.createUiRealGatewayTestShards(
-        uiTestGroups.e2e,
+  realGatewayGroups &&
+  typeof realGatewayPlan.createUiRealGatewayTestShards === "function"
+    ? realGatewayPlan.createUiRealGatewayTestShards(
+        realGatewayGroups,
         process.env,
         mainValidation ||
           releaseGate ||
+          frozenTarget ||
           (workflowEventName === "workflow_dispatch" &&
             process.env.OPENCLAW_CI_TARGET_CONTEXT_TARGET === "true")
           ? 3
