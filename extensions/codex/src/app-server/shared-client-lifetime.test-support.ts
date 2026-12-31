@@ -48,7 +48,15 @@ export function registerSharedClientLifetimeTests(
   registerSharedClientThreadHandoffTests(sendInitializeResult);
 
   it("retires a health-observed client after real work drains without blocking the next startup", async () => {
-    const old = createClientHarness();
+    const confirm = createDeferred<() => void>();
+    const old = createClientHarness({
+      onWrite(line, send) {
+        const request = JSON.parse(line);
+        if (request.method === "thread/unsubscribe") {
+          confirm.resolve(() => send({ id: request.id, result: { status: "notSubscribed" } }));
+        }
+      },
+    });
     const replacement = createClientHarness();
     vi.spyOn(CodexAppServerClient, "start").mockResolvedValueOnce(old.client);
     const healthy = createDeferred<void>();
@@ -113,6 +121,7 @@ export function registerSharedClientLifetimeTests(
           }),
       });
       await releasedSubscription.promise;
+      const confirmRelease = await confirm.promise;
       successor = withCodexAppServerThreadMutation("health-retirement-thread", async () => {
         successorEntered = true;
       });
@@ -124,6 +133,9 @@ export function registerSharedClientLifetimeTests(
         withCodexAppServerThreadMutation("unrelated-thread", async () => "works"),
       ).resolves.toBe("works");
       releasePeer?.();
+      // Dropping the peer is not evidence that this thread was detached.
+      expect(successorEntered).toBe(false);
+      confirmRelease();
       await expect(handoff).resolves.toBe(false);
       await successor;
       expect(settled).toBe(true);

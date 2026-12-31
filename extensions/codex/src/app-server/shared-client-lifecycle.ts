@@ -329,6 +329,20 @@ export function waitForCodexAppServerClientExit(client: CodexAppServerClient): P
   return exited;
 }
 
+function isSocketClient(client: CodexAppServerClient): boolean {
+  const transport =
+    getSharedCodexAppServerClientState().startMetadata.get(client)?.startOptions.transport;
+  return transport === "websocket" || transport === "unix";
+}
+
+/** Retirement can begin while the caller is releasing its warm owner. */
+export function isRetiringSharedCodexSocket(client: CodexAppServerClient): boolean {
+  return (
+    getSharedCodexAppServerClientState().entriesByClient.get(client)?.closeWhenIdle === true &&
+    isSocketClient(client)
+  );
+}
+
 /** Acquire the recorded owner atomically, or join its exit before a replacement writes. */
 export async function retainSharedCodexAppServerClientByInstanceId(clientId: string | undefined) {
   const id = clientId?.trim();
@@ -346,6 +360,7 @@ export async function retainSharedCodexAppServerClientByInstanceId(clientId: str
       return undefined;
     }
     const release = retainSharedClientEntry(entry);
+    const socket = isSocketClient(client);
     return {
       client,
       // Process-owned writers still require the physical-exit fence. A confirmed
@@ -353,10 +368,7 @@ export async function retainSharedCodexAppServerClientByInstanceId(clientId: str
       // the whole connection would also wait for unrelated, possibly persistent
       // sibling work. Socket exit does not own the remote process in any case.
       release: (waitForRetirement = false, options?: { subscriptionReleased: boolean }) => {
-        const transport = state.startMetadata.get(client)?.startOptions.transport;
-        const releasedSocketSubscription =
-          options?.subscriptionReleased === true &&
-          (transport === "websocket" || transport === "unix");
+        const releasedSocketSubscription = options?.subscriptionReleased === true && socket;
         release();
         return client.getCloseError() ||
           (waitForRetirement && entry.closeWhenIdle && !releasedSocketSubscription)

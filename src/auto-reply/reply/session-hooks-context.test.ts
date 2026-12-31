@@ -1,8 +1,13 @@
 // Tests context passed to session lifecycle hooks.
 import fs from "node:fs/promises";
 import path from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { withinTest } from "../../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import * as sessionAccessor from "../../config/sessions/session-accessor.js";
@@ -23,6 +28,7 @@ import {
   resetGatewayWorkAdmission,
   tryBeginGatewayRootWorkAdmission,
 } from "../../process/gateway-work-admission.js";
+import { beginSessionWorkAdmission } from "../../sessions/session-lifecycle-admission.js";
 import { AsyncWorkScope, trackAsyncWork } from "../../shared/async-work-scope.js";
 import { createSuiteTempRootTracker } from "../../test-helpers/temp-dir.js";
 import { emitResetCommandHooks } from "./commands-reset-hooks.js";
@@ -545,6 +551,54 @@ describe("session hook context wiring", () => {
         spy.mockRestore();
       }
     }
+  });
+
+  it("keeps a slow reset fenced to its session without blocking unrelated admissions", async ({
+    signal,
+  }) => {
+    const sessionKey = "agent:main:resetting";
+    const { storePath } = await createStoredSession({
+      prefix: "openclaw-session-hook-slow-reset",
+      sessionKey,
+      sessionId: "retiring",
+    });
+    const entered = createDeferred();
+    const resume = createDeferred();
+    sessionCleanupMocks.resetRegisteredAgentHarnessSessions.mockImplementationOnce(async () => {
+      entered.resolve();
+      await resume.promise;
+      return undefined;
+    });
+    const reset = initSessionState({
+      ctx: { Body: "/new", SessionKey: sessionKey },
+      cfg: { session: { store: storePath } },
+      commandAuthorized: true,
+    });
+    await withinTest(
+      awaitGateBeforeSettlement(entered.promise, reset, "expected harness cleanup"),
+      signal,
+    );
+    const started: string[] = [];
+    const admit = async (key: string) => {
+      const lease = await beginSessionWorkAdmission({
+        scope: storePath,
+        identities: [key],
+        assertAllowed: () => {},
+      });
+      started.push(key);
+      lease.release();
+    };
+    // Both a chat and a job use the same store. Neither may wait for an
+    // unrelated native thread, but the replacement must not outrun cleanup.
+    const work = [sessionKey, "agent:main:other", "agent:main:cron:check"].map(admit);
+    try {
+      await setImmediate();
+      expect(started.toSorted()).toEqual(["agent:main:cron:check", "agent:main:other"]);
+    } finally {
+      resume.resolve();
+      await withinTest(Promise.all([reset, ...work]), signal);
+    }
+    expect(started.at(-1)).toBe(sessionKey);
   });
 
   it("hands rollover hooks off after restart drain closes admission", async () => {

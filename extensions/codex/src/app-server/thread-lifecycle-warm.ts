@@ -39,6 +39,7 @@ import type {
   CodexThreadFinalConfigPatchResult,
 } from "./thread-lifecycle-types.js";
 import {
+  finishCodexThreadHandoff,
   isSameCodexAppServerThreadOwner,
   retainCodexAppServerBindingSubscription,
 } from "./thread-ownership.js";
@@ -154,7 +155,7 @@ export async function releaseCodexBoundLiveThread(
     return false;
   }
   const client = previous?.client ?? options.client;
-  let subscriptionReleased = false;
+  let subscriptionReleased: boolean | undefined;
   try {
     if (isCodexAppServerLiveThreadClaimed(client, options.threadId)) {
       throw new Error(`Codex thread ${options.threadId} is claimed by active work; stop it first.`);
@@ -175,12 +176,9 @@ export async function releaseCodexBoundLiveThread(
     });
     return subscriptionReleased;
   } finally {
-    // A confirmed socket unsubscribe must free this thread's lane without
-    // waiting for sibling conversations to release the old shared connection.
-    // Unconfirmed releases and process-owned writers retain their exit fence.
-    await previous?.release(!isCodexAppServerLiveThreadClaimed(client, options.threadId), {
-      subscriptionReleased,
-    });
+    if (previous) {
+      await finishCodexThreadHandoff(previous, options.threadId, subscriptionReleased, options);
+    }
   }
 }
 

@@ -7,9 +7,12 @@ import {
   unsubscribeCodexThreadBestEffort,
 } from "./attempt-client-cleanup.js";
 import {
+  hasCodexAppServerLiveThread,
   isCodexAppServerLiveThreadClaimed,
+  isCodexAppServerLiveThreadProtected,
   releaseCodexAppServerLiveThread,
   retainCodexAppServerLiveThread,
+  unsubscribeCodexAppServerLiveThread,
 } from "./client-runtime.js";
 import type { CodexAppServerLiveThreadOwnership } from "./client-thread-owner.js";
 import type { CodexAppServerClient } from "./client.js";
@@ -18,6 +21,7 @@ import type {
   CodexAppServerBindingStore,
   CodexAppServerThreadBinding,
 } from "./session-binding.js";
+import { isRetiringSharedCodexSocket } from "./shared-client-lifecycle.js";
 import { retainSharedCodexAppServerClientByInstanceId } from "./shared-client.js";
 import { withCodexAppServerThreadMutation } from "./thread-ownership-queue.js";
 
@@ -150,6 +154,61 @@ export async function rollbackCodexAppServerBindingSubscription(
   }
 }
 
+/** Finish a handoff under the binding and physical thread fences, before a new owner can resume. */
+export async function finishCodexThreadHandoff(
+  lease: NonNullable<Awaited<ReturnType<typeof retainSharedCodexAppServerClientByInstanceId>>>,
+  threadId: string,
+  released: boolean | undefined,
+  options: {
+    assertCurrent?: () => void;
+    withCurrent?: (write: () => void) => Promise<void>;
+    retainedClientId?: string;
+  },
+): Promise<void> {
+  const { client } = lease;
+  // A same-client caller holds its outer lease until this cleanup returns.
+  const wait =
+    (options.retainedClientId === undefined ||
+      client.getInstanceId() !== options.retainedClientId) &&
+    !isCodexAppServerLiveThreadClaimed(client, threadId);
+  if (!wait || released || !isRetiringSharedCodexSocket(client)) {
+    await lease.release(wait, { subscriptionReleased: released === true });
+    return;
+  }
+
+  try {
+    // Undefined means the caller is already unwinding a failure. Never turn it
+    // into permission to resume, or wait for unrelated socket users to leave.
+    if (released === undefined) {
+      return;
+    }
+    // Idle eviction can finish before or during handoff. A cache miss isn't
+    // proof of release. Codex's thread/unsubscribe is connection-scoped and
+    // acknowledges notSubscribed/notLoaded too. Reconfirm on the exact old
+    // socket with the normal deadline; never close a sibling's connection.
+    options.assertCurrent?.();
+    if (
+      hasCodexAppServerLiveThread(client, threadId) ||
+      isCodexAppServerLiveThreadProtected(client, threadId)
+    ) {
+      throw new Error(
+        `Codex thread ${threadId} still has an owner; stop it before handing it off.`,
+      );
+    }
+    await unsubscribeCodexAppServerLiveThread(
+      client,
+      threadId,
+      CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
+      options.assertCurrent,
+      options.withCurrent,
+    );
+  } finally {
+    // A failed confirmation rejects the handoff. Only release our temporary
+    // retain; the next attempt must obtain its own proof before it can write.
+    await lease.release();
+  }
+}
+
 /** Releases only the physical client and native thread recorded by the displaced binding owner. */
 export async function releaseCodexAppServerBindingSubscription(
   binding: Pick<CodexAppServerThreadBinding, "threadId" | "clientId">,
@@ -165,15 +224,16 @@ export async function releaseCodexAppServerBindingSubscription(
   if (!clientLease) {
     return;
   }
-  let subscriptionReleased = false;
+  let subscriptionReleased: boolean | undefined;
   try {
-    subscriptionReleased = await releaseCodexAppServerLiveThread(
+    const released = await releaseCodexAppServerLiveThread(
       clientLease.client,
       binding.threadId,
       options.assertCurrent,
       options.withCurrent,
     );
-    if (subscriptionReleased) {
+    if (released) {
+      subscriptionReleased = true;
       return;
     }
     options.assertCurrent?.();
@@ -185,6 +245,7 @@ export async function releaseCodexAppServerBindingSubscription(
       );
     }
     if (!options.allowUntracked) {
+      subscriptionReleased = false;
       return;
     }
     const unsubscribed = await unsubscribeCodexThreadBestEffort(clientLease.client, {
@@ -201,12 +262,7 @@ export async function releaseCodexAppServerBindingSubscription(
     }
     subscriptionReleased = true;
   } finally {
-    // A same-client caller releases its outer lease only after this cleanup returns.
-    await clientLease.release(
-      binding.clientId !== options.retainedClientId &&
-        !isCodexAppServerLiveThreadClaimed(clientLease.client, binding.threadId),
-      { subscriptionReleased },
-    );
+    await finishCodexThreadHandoff(clientLease, binding.threadId, subscriptionReleased, options);
   }
 }
 
