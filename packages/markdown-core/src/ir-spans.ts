@@ -155,7 +155,10 @@ function compareStyleSpans(a: MarkdownStyleSpan, b: MarkdownStyleSpan): number {
   return a.start - b.start || a.end - b.end || a.style.localeCompare(b.style);
 }
 
-function mergeOwnedStyleSpans(spans: MarkdownStyleSpan[]): MarkdownStyleSpan[] {
+function mergeOwnedStyleSpans(
+  spans: MarkdownStyleSpan[],
+  phase: "parse" | "project" = "project",
+): MarkdownStyleSpan[] {
   if (spans.length < 2) {
     return spans;
   }
@@ -179,8 +182,13 @@ function mergeOwnedStyleSpans(spans: MarkdownStyleSpan[]): MarkdownStyleSpan[] {
       span.style === "strikethrough" ||
       span.style === "spoiler";
     const key = span.language === undefined ? span.style : `${span.style}\0${span.language}`;
+    // After parsing, two quotes may become neighbors when an intervening
+    // decoration disappears. Their overlap encodes nesting, even if a slice
+    // clips both to the same range. Only the parser coalesces raw quotes.
+    const preserveQuote = phase === "project" && span.style === "blockquote";
     const previous = decoration ? inline.get(key) : last;
     if (
+      !preserveQuote &&
       previous &&
       previous.style === span.style &&
       previous.language === span.language &&
@@ -214,8 +222,9 @@ export function sliceStyleSpans(
   spans: MarkdownStyleSpan[],
   start: number,
   end: number,
+  phase: "parse" | "project" = "project",
 ): MarkdownStyleSpan[] {
-  return mergeOwnedStyleSpans(clipSpans(spans, start, end, createStyleSpan));
+  return mergeOwnedStyleSpans(clipSpans(spans, start, end, createStyleSpan), phase);
 }
 
 export function sliceLinkSpans(

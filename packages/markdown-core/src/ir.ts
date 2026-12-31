@@ -1380,7 +1380,7 @@ export function markdownToIRWithMeta(
 
   const ir: MarkdownIR = {
     text: finalText,
-    styles: sliceStyleSpans(state.styles, 0, finalLength),
+    styles: sliceStyleSpans(state.styles, 0, finalLength, "parse"),
     links: sliceLinkSpans(state.links, 0, finalLength),
     ...(annotations.length > 0 ? { annotations } : {}),
     ...(listItems.length > 0 ? { listItems } : {}),

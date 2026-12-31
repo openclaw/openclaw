@@ -583,3 +583,18 @@ it("preserves separate code fences on opposite sides of a quote boundary", () =>
     { start: 8, end: 15, style: "blockquote" },
   ]);
 });
+
+it("retains nested quote depth when slicing normalized decorations again", () => {
+  const ir = markdownToIR("> **Hello __bold__**\n>\n> > inner\n\n## Title", {
+    headingStyle: "rich",
+  });
+  const start = ir.text.indexOf("inner");
+  const quotes = (value: MarkdownIR) => value.styles.filter((span) => span.style === "blockquote");
+  expect(quotes(ir)).toHaveLength(2);
+  const full = sliceMarkdownIR(ir, 0, ir.text.length);
+  expect(quotes(full)).toEqual(quotes(ir));
+  expect(quotes(sliceMarkdownIR(full, start, start + 5))).toEqual([
+    { start: 0, end: 5, style: "blockquote" },
+    { start: 0, end: 5, style: "blockquote" },
+  ]);
+});

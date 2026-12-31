@@ -20,6 +20,12 @@ const DIALECT_FIXTURES = [
 ] as const;
 
 describe("formatGoogleChatText", () => {
+  it("preserves nested quotes when the heading falls back to bold", () => {
+    const text = formatGoogleChatText("> **Hello __bold__**\n>\n> > inner\n\n## Title");
+    expect(text.split("\n")).toContain("> > inner");
+    expect(text).toContain("*Title*");
+  });
+
   it.each(DIALECT_FIXTURES)("$name: $before -> $after", ({ input, after }) => {
     expect(formatGoogleChatText(input)).toBe(after);
   });
