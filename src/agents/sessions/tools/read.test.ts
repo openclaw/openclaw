@@ -248,7 +248,7 @@ console.log("headless-read-ok");`,
     const text = textContent(await executeRead(tool, { path: name }));
     expect(text.length).toBeLessThan(200);
     expect(text).toBe(
-      "Read did not return file contents because it detected a media container [video/webm]. Attach the file for media understanding. For audio only, convert it to WAV or MP3 for native audio input.",
+      "Read cannot open this media container as text [video/webm]. For a voice recording, convert it to WAV or MP3 and attach the converted audio for transcription.",
     );
   });
 
@@ -460,6 +460,25 @@ console.log("headless-read-ok");`,
       expect(result.details.kind).toBe("text");
     },
   );
+
+  it.each([0, 5_000])("does not decode ZIP archive bytes with %i extra lines", async (padding) => {
+    const zip = new JSZip();
+    zip.file("notes.txt", "hello from the archive\n");
+    if (padding) {
+      zip.file("padding.txt", "synthetic archive line\n".repeat(padding));
+    }
+    const bytes = await zip.generateAsync({ type: "nodebuffer", compression: "STORE" });
+    const { tool } = await fileFixture("archive.bin", bytes);
+    const result = await executeRead(tool, { path: "archive.bin" });
+    const preview = textContent(result);
+    const notice =
+      "Skipped binary archive [application/zip]. List or extract its files with an archive tool.";
+    expect({
+      start: preview.slice(0, notice.length),
+      bytes: Buffer.byteLength(preview),
+      hasMemberText: preview.includes("hello from the archive"),
+    }).toEqual({ start: notice, bytes: Buffer.byteLength(notice), hasMemberText: false });
+  });
 
   it("counts filename-resolution notes inside the complete 50 KiB read ceiling", async () => {
     const { tool } = await fileFixture(

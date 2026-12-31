@@ -658,11 +658,18 @@ function createReadToolDefinitionInternal(
                   text: `Read did not return file contents because it detected a binary document [${attachment.mime ?? "unknown"}]. Use an available document parser or converter, or convert the file to text, Markdown, or CSV, then read the converted file.`,
                 },
               ];
+            } else if (attachment?.class === "archive") {
+              content = [
+                {
+                  type: "text",
+                  text: `Skipped binary archive${attachment.mime ? ` [${attachment.mime}]` : ""}. List or extract its files with an archive tool.`,
+                },
+              ];
             } else if (attachment?.class === "video") {
               content = [
                 {
                   type: "text",
-                  text: `Read did not return file contents because it detected a media container [${attachment.mime ?? "unknown"}]. Attach the file for media understanding. For audio only, convert it to WAV or MP3 for native audio input.`,
+                  text: `Read cannot open this media container as text [${attachment.mime ?? "unknown"}]. For a voice recording, convert it to WAV or MP3 and attach the converted audio for transcription.`,
                 },
               ];
             } else if (mimeType) {
