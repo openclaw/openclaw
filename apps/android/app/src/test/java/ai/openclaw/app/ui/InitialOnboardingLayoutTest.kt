@@ -1055,7 +1055,6 @@ class InitialOnboardingLayoutTest {
     assertTrue("$label should stay inside the viewport's right edge", child.right <= parent.right)
     assertTrue("$label should stay inside the viewport's bottom edge", child.bottom <= parent.bottom)
   }
-
 }
 
 private class OnboardingApprovalGateway(

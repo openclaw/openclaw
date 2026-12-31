@@ -478,7 +478,7 @@ fun OnboardingFlow(
           modifier = modifier,
           onBack = ::goBack,
           onManual = {
-              val nearbyGateway = gateways.firstOrNull()
+            val nearbyGateway = gateways.firstOrNull()
             if (nearbyGateway == null) {
               attemptedGatewayName = null
             } else {
