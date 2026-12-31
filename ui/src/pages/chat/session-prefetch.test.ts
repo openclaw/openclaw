@@ -205,7 +205,8 @@ describe("saved chat refresh", () => {
       row(keys[0], NOW),
       { ...row("agent:main:running", NOW), hasActiveRun: true },
       { ...row("agent:main:archived", NOW), archived: true },
-      row("agent:main:incognito:private", NOW),
+      row("agent:main:dashboard:incognito-private", NOW),
+      { ...row("agent:main:marked-private", NOW), incognito: true as const },
     ];
     const state = prefetchState(request, rows);
     updatePrefetch(state);

@@ -98,22 +98,22 @@ it("excludes the Home pane beside the page without borrowing another app's panes
   expect(request.mock.calls.map(sessionKeyFromCall)).toEqual(["agent:main:recent"]);
 });
 
-it.each(["commit", "remove"])(
-  "waits for the sibling Home transcript and resumes on %s",
-  async (completion) => {
-    const home = mountPane();
-    home.transcriptLoading = true;
+it.each([
+  ["commit", "agent:main:recent"],
+  ["remove", "agent:main:main"],
+])("waits for the sibling Home transcript and resumes on %s", async (completion, refreshed) => {
+  const home = mountPane();
+  home.transcriptLoading = true;
+  home.dispatchEvent(new Event("openclaw-chat-transcript-loading-changed", { bubbles: true }));
+  await advance();
+  expect(request).not.toHaveBeenCalled();
+  if (completion === "commit") {
+    home.transcriptLoading = false;
     home.dispatchEvent(new Event("openclaw-chat-transcript-loading-changed", { bubbles: true }));
-    await advance();
-    expect(request).not.toHaveBeenCalled();
-    if (completion === "commit") {
-      home.transcriptLoading = false;
-      home.dispatchEvent(new Event("openclaw-chat-transcript-loading-changed", { bubbles: true }));
-    } else {
-      home.remove();
-      shell.dispatchEvent(new Event("openclaw-chat-pane-lifecycle-changed"));
-    }
-    await advance();
-    expect(request.mock.calls.map(sessionKeyFromCall)).toEqual(["agent:main:recent"]);
-  },
-);
+  } else {
+    home.remove();
+    shell.dispatchEvent(new Event("openclaw-chat-pane-lifecycle-changed"));
+  }
+  await advance();
+  expect(request.mock.calls.map(sessionKeyFromCall)).toEqual([refreshed]);
+});

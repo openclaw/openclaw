@@ -141,20 +141,21 @@ suite.define(() => {
       ...chatMessage(seq % 2 ? "user" : "assistant", content),
       __openclaw: { id: `report-${seq}`, seq },
     });
+    const savedHistory = {
+      sessionId: report.sessionId,
+      sessionInfo: report,
+      messages: [entry(1, "Saved question"), entry(2, "Saved answer")],
+      deltaCursor: "saved-cursor",
+      completeSnapshot: true,
+      hasMore: false,
+    };
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const gateway = await installMockGateway(page, {
         sessionKey: workKey,
         methodResponses: { "sessions.list": sessionsListResponse([workspace, report]) },
         sessionTranscripts: {
           [workKey]: { messages: [{ role: "assistant", content: "Workspace ready." }] },
-          [reportKey]: {
-            sessionId: report.sessionId,
-            sessionInfo: report,
-            messages: [entry(1, "Saved question"), entry(2, "Saved answer")],
-            deltaCursor: "saved-cursor",
-            completeSnapshot: true,
-            hasMore: false,
-          },
+          [reportKey]: savedHistory,
         },
       });
       const pane = page.locator('openclaw-chat-pane[aria-hidden="false"]');
