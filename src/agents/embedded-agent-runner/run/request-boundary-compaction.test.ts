@@ -8,7 +8,7 @@ import {
 import type { Model, ProviderReplayState, StreamFn } from "@openclaw/llm-core";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { Type } from "typebox";
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { isPendingBackgroundResultMessage } from "../../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { configureAiTransportHost, getAiTransportHost } from "../../../../packages/ai/src/host.js";
 import { streamSimpleAnthropic } from "../../../../packages/ai/src/providers/anthropic.js";
@@ -992,6 +992,7 @@ describe("history guard compaction at the request boundary", () => {
     Object.assign(getProviderPromptState("warm-run"), {
       persistentReasoning: { recordCompaction },
     });
+    onTestFinished(() => clearProviderPromptState("warm-run"));
     const cutAt: number[] = [];
     let earlier: string[] = [];
     for (let turn = 0; turn < 24; turn++) {
