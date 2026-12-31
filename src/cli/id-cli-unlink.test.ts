@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ExpectedCliError } from "./expected-cli-error.js";
 import { callGatewayFromCli } from "./gateway-rpc.js";
 import { describePendingUnlinks, runUnlink } from "./id-cli-unlink.js";
-import { promptYesNo } from "./prompt.js";
+import { PromptInputClosedError, promptYesNo } from "./prompt.js";
 
 vi.mock(import("./gateway-rpc.js"), async (importOriginal) => ({
   ...(await importOriginal()),
@@ -25,11 +26,14 @@ const preview = {
 let output: string;
 let actions: unknown[];
 let discovery: string;
+let stdinTty: PropertyDescriptor | undefined;
 
 beforeEach(() => {
   output = "";
   actions = [];
   discovery = "pending";
+  stdinTty = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+  Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: true });
   vi.mocked(promptYesNo).mockReset();
   vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
     output += String(chunk);
@@ -46,6 +50,11 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  if (stdinTty) {
+    Object.defineProperty(process.stdin, "isTTY", stdinTty);
+  } else {
+    Reflect.deleteProperty(process.stdin, "isTTY");
+  }
   vi.restoreAllMocks();
   process.exitCode = undefined;
 });
@@ -117,5 +126,35 @@ describe("openclaw id unlink", () => {
     expect(promptYesNo).not.toHaveBeenCalled();
     expect(actions).toEqual(["unlink_preview", `unlink:${"c".repeat(32)}`]);
     await expect(runUnlink({ json: true }, write)).rejects.toThrow("--json needs --yes");
+  });
+
+  it.each([
+    { piped: "an unanswered close", confirm: null },
+    { piped: "a piped decline", confirm: false },
+    { piped: "a piped confirmation", confirm: true },
+  ])("keeps asking over non-terminal stdin, refusing only $piped", async ({ confirm }) => {
+    Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: false });
+    if (confirm === null) {
+      vi.mocked(promptYesNo).mockRejectedValue(new PromptInputClosedError());
+    } else {
+      vi.mocked(promptYesNo).mockResolvedValue(confirm);
+    }
+    const error = await runUnlink({}, write).catch((caught: unknown) => caught);
+    if (confirm === null) {
+      expect(error).toBeInstanceOf(ExpectedCliError);
+      expect((error as Error).message).toContain("stdin closed before an answer was received");
+      expect((error as Error).message).toContain("add `--yes` to your original command");
+      expect((error as Error).message).not.toContain("openclaw id unlink");
+    } else {
+      expect(error).toBeUndefined();
+    }
+    expect(promptYesNo).toHaveBeenCalledTimes(1);
+    expect(actions).toEqual(
+      confirm === true ? ["unlink_preview", `unlink:${"c".repeat(32)}`] : ["unlink_preview"],
+    );
+    expect(output).toContain("lose access now");
+    if (confirm === false) {
+      expect(output).toContain("Not unlinked. Nothing changed.");
+    }
   });
 });

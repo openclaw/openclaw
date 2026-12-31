@@ -128,7 +128,9 @@ it("delivers bounded, redacted MCP diagnostics to the worker tool and hides unex
     new Error("MCP_TOOL_ERROR: Error POSTing to endpoint (HTTP 500): [redacted response body]"),
   );
 
-  callMcpTool.mockResolvedValueOnce({ content: [], structuredContent: [42] });
+  callMcpTool.mockResolvedValueOnce({
+    content: [{ type: "text", text: "x", annotations: { priority: 5 } }],
+  });
   await expect(run()).rejects.toThrow(/MCP_SDK_RESULT_UNREPRESENTABLE: MCP tools\/call/);
 
   callMcpTool.mockRejectedValueOnce(

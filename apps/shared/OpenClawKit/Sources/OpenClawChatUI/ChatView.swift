@@ -99,6 +99,7 @@ public struct OpenClawChatView: View {
     private let composerChrome: ComposerChrome
     private let showsComposer: Bool
     private let isComposerEnabled: Bool
+    private let allowsOfflineDraft: Bool
     private let isAttachmentInputEnabled: Bool
     private let messagePlaceholder: String?
     private let compactMessagePlaceholder: String?
@@ -142,6 +143,7 @@ public struct OpenClawChatView: View {
         composerChrome: ComposerChrome = .full,
         showsComposer: Bool = true,
         isComposerEnabled: Bool = true,
+        allowsOfflineDraft: Bool = false,
         isAttachmentInputEnabled: Bool? = nil,
         messagePlaceholder: String? = nil,
         compactMessagePlaceholder: String? = nil,
@@ -174,6 +176,7 @@ public struct OpenClawChatView: View {
         self.composerChrome = composerChrome
         self.showsComposer = showsComposer
         self.isComposerEnabled = isComposerEnabled
+        self.allowsOfflineDraft = allowsOfflineDraft
         self.isAttachmentInputEnabled = isAttachmentInputEnabled ?? isComposerEnabled
         self.messagePlaceholder = messagePlaceholder
         self.compactMessagePlaceholder = compactMessagePlaceholder
@@ -366,12 +369,13 @@ extension OpenClawChatView {
                     .disabled(self.interactionsDisabled)
             }
         })
-        .overlayPreferenceValue(ChatSlashPanelAnchor.self) { panel in
-            if let panel {
+        .overlayPreferenceValue(ChatSlashPanelAnchor.self) { anchors in
+            if let panel = anchors.panel {
                 GeometryReader { proxy in
                     let editor = proxy[panel.editor]
+                    let bottom = anchors.pills.map { proxy[$0].minY } ?? editor.minY
                     panel.composer.slashCommandPanel
-                        .frame(width: editor.width, height: max(0, editor.minY - 8), alignment: .bottom)
+                        .frame(width: editor.width, height: max(0, bottom - 8), alignment: .bottom)
                         .offset(x: editor.minX)
                         .disabled(self.interactionsDisabled)
                 }
@@ -441,32 +445,14 @@ extension OpenClawChatView {
             }
             if self.showsComposer {
                 ChatActivityDock(
-                    self.viewModel,
-                    self.composerAccessory,
-                    column,
-                    self.$dismissedProgressCards,
-                    sheet: self.$activitySheet)
-                #if os(iOS)
-                ChatQueuedMessagesStrip(viewModel: self.viewModel) { self.composerFocusRequest += 1 }
-                    .chatColumn(column)
-                ChatTypingRow(viewModel: self.viewModel).chatColumn(column)
-                ChatMentionPickerList(viewModel: self.viewModel).chatColumn(column)
-                #endif
-                #if os(iOS)
-                if self.composerIsReplaced || self.viewModel.usesSuggestionComposer,
-                   self.talkControl?.isEnabled == true, let showCall = self.talkControl?.showCall
-                {
-                    Button(action: showCall) {
-                        Label("Return to call", systemImage: "phone.fill")
-                            .font(OpenClawChatTypography.body)
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("chat-show-talk")
-                    .chatColumn(column)
-                }
-                #endif
+                    viewModel: self.viewModel,
+                    accessory: self.composerAccessory,
+                    column: column,
+                    dismissedProgressCards: self.$dismissedProgressCards,
+                    sheet: self.$activitySheet,
+                    composerIsReplaced: self.composerIsReplaced,
+                    talkControl: self.talkControl,
+                    onEdit: { self.composerFocusRequest += 1 })
                 let inset = OpenClawChatComposer.surfaceInset(style: self.style, chrome: self.composerChrome)
                 if self.composerIsReplaced {
                     // Nothing to write into: the status strip above stands in the composer's place.
@@ -546,6 +532,7 @@ extension OpenClawChatView {
             composerChrome: self.composerChrome,
             // The attachments a send took left the composer at the tap; it stays open for the next message.
             isComposerEnabled: self.isComposerEnabled,
+            allowsOfflineDraft: self.allowsOfflineDraft,
             isAttachmentInputEnabled: self.isAttachmentInputEnabled && !self.viewModel.usesSuggestionComposer,
             messagePlaceholder: self.viewModel.usesSuggestionComposer ? String(localized: "Suggest a message") : self
                 .messagePlaceholder,
@@ -798,7 +785,7 @@ extension OpenClawChatView {
                 self.jumpToLatestButton
             }
         }
-        .onChange(of: self.viewModel.errorText) { _, text in
+        .onChange(of: self.viewModel.errorText, initial: self.viewModel.hasChatLoadFailure) { _, text in
             self.postErrorToast(text, transcriptHasContent: hasVisibleContent)
         }
         #if os(iOS)

@@ -31,6 +31,7 @@ import { findModelByNativeAlias, findModelInCatalog } from "../../agents/model-c
 import { assertParticipationRuntime } from "../../agents/participation-ceiling.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
+import { resolveCronSavedSubscription } from "../../cron/inference-binding.js";
 import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import { promptAudioInput } from "../../media/prompt-image-input.js";
 import { shouldPreserveUserFacingSessionStateForInputProvenance } from "../../sessions/input-provenance.js";
@@ -251,10 +252,18 @@ export async function runCliFallbackCandidate(
           resolveCollapsedSessionAuthPinSource(sessionEntry) === "user";
         const authProfileId = allowCliAuthProfileForwarding
           ? await resolveCliExecutionAuthProfileId({
+              signal: params.runAbortSignal,
+              assertRefreshAdmission: assertSettlementCurrent,
+              modelId: params.model,
               cliExecutionProvider: params.cliExecutionProvider,
               authProfileProvider: params.provider,
               config: params.runtimeConfig,
               agentDir: params.candidateRun.agentDir,
+              savedSubscription: resolveCronSavedSubscription(
+                params.candidateRun.scheduledAutomation?.job,
+                params.provider,
+                params,
+              ),
               selected: sessionPinned
                 ? params.candidateRun
                 : resolveRunAuthProfile(params.candidateRun, params.provider, {

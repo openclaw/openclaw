@@ -11,6 +11,7 @@ import {
   type FollowupRun,
 } from "../auto-reply/reply/queue/types.js";
 import { captureGatewayScopeMatcher } from "../gateway/session-runtime-scope.js";
+import { runWithDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
 import {
   bindGatewayContextResolver,
@@ -407,13 +408,15 @@ function claimSessionControllerMailboxSelection(
     logSessionControllerSourceClaim(input, "selected");
   }
   notifyGatewayWorkMetricsChanged(first.mailbox.owner.aliases);
-  if (first.ready) {
-    first.ready(claim);
-  } else if (first.task) {
-    first.task(claim);
-  } else {
-    void mailbox.dispatch!(claim);
-  }
+  runWithDiagnosticTraceContext(inputs.at(-1)?.diagnosticTrace, () => {
+    if (first.ready) {
+      first.ready(claim);
+    } else if (first.task) {
+      first.task(claim);
+    } else {
+      void mailbox.dispatch!(claim);
+    }
+  });
 }
 
 function disposeSessionControllerMailbox(mailbox: SessionControllerMailbox): void {

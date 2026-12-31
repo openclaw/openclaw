@@ -6,6 +6,7 @@ import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { isRecord } from "../packages/normalization-core/src/record-coerce.ts";
 import {
   type ProbeFrame,
   type ProbeLog,
@@ -247,10 +248,9 @@ for (;;) {
   await delay(2000);
 }
 
-const axe = path.join(
-  run("brew", ["--prefix", "mobilebuildmcp"]).stdout.trim(),
-  "libexec/bundled/axe",
-);
+const axe =
+  process.env.MOBILEBUILDMCP_AXE_PATH ||
+  path.join(run("brew", ["--prefix", "mobilebuildmcp"]).stdout.trim(), "libexec/bundled/axe");
 
 const ui = (args: string[], options: { allowFailure?: boolean } = {}) =>
   run("mobilebuildmcp", ["ui-automation", ...args, "--simulator-id", sim], options);
@@ -294,6 +294,7 @@ const keyboardShown = () => ui(["snapshot-ui", "--style", "minimal"]).stdout.inc
 
 async function enterText(text: string) {
   spawnSync("xcrun", ["simctl", "pbcopy", sim], { input: text });
+  tap(/chat-message-input/);
   ui(["long-press", "--element-ref", ref(/chat-message-input/), "--duration", "900"]);
   await delay(800);
   const paste = axFrame((node) => node.AXLabel === "Paste") ?? fail("the edit menu has no Paste.");
@@ -302,28 +303,22 @@ async function enterText(text: string) {
 }
 
 async function hideKeyboard() {
-  const transcript =
-    axFrame((node) => node.AXUniqueId === "chat-transcript") ??
-    fail("no chat transcript on screen.");
+  const transcript = currentLayout().transcript ?? fail("no chat transcript on screen.");
   tapAt(transcript.x + transcript.width / 2, transcript.y + transcript.height * 0.85);
   await delay(1000);
 }
 
-async function waitForText(text: string, totalMs: number) {
+async function waitForReply(totalMs: number) {
   const deadline = Date.now() + totalMs;
   while (Date.now() < deadline) {
-    const waited = ui(
-      ["wait-for-ui", "--predicate", "textContains", "--text", text, "--timeout-ms", "25000"],
-      { allowFailure: true },
-    );
-    if (waited.ok) {
+    if (currentLayout().finished) {
       return;
     }
     await delay(250);
   }
   const screenshot = path.join(outDir, "timeout.png");
   run("xcrun", ["simctl", "io", sim, "screenshot", screenshot], { allowFailure: true });
-  fail(`"${text}" did not appear within ${totalMs} ms; screen: ${screenshot}`);
+  fail(`reply did not finish within ${totalMs} ms; screen: ${screenshot}`);
 }
 
 function launch(session: string) {
@@ -461,16 +456,23 @@ for (const [tool, source] of [
   run("xcrun", ["swiftc", "-O", "-o", tool, path.join(repoRoot, "scripts", source)]);
 }
 
-type Layout = Omit<ScreenSample, "png">;
+type Layout = Omit<ScreenSample, "png"> & { finished: boolean };
 
 function readLayout(roots: AxNode[]): Layout {
   let transcript: Rect | undefined;
   let composerTop = Infinity;
   const exclude: Rect[] = [];
   let plan: string | undefined;
+  let idle = false;
+  let hasEnd = false;
   const walk = (node: AxNode) => {
     const id = node.AXUniqueId ?? "";
     const text = node.AXLabel ?? "";
+    idle ||= id === "chat-realtime-control";
+    if (id === "chat-user-message-body" || id === "chat-assistant-run") {
+      hasEnd = false;
+    }
+    hasEnd ||= text === END_MARKER;
     if (node.frame) {
       if (id === "chat-transcript" && (!transcript || node.frame.height > transcript.height)) {
         transcript = node.frame;
@@ -478,11 +480,11 @@ function readLayout(roots: AxNode[]): Layout {
       if (id === "chat-composer-surface" || id === "chat-message-input") {
         composerTop = Math.min(composerTop, node.frame.y);
       }
-      if (id.startsWith("chat-progress-card") || /^(Plan, |Done in )/.test(text)) {
-        exclude.push(node.frame);
-      }
-      if (text.startsWith("Plan, ")) {
+      if (id === "chat-activity-pill-progress" || text.startsWith("Plan, ")) {
         plan = text;
+        exclude.push(node.frame);
+      } else if (id.startsWith("chat-progress-card")) {
+        exclude.push(node.frame);
       }
     }
     node.children?.forEach(walk);
@@ -493,13 +495,16 @@ function readLayout(roots: AxNode[]): Layout {
     const bottom = Math.min(transcript.y + transcript.height, composerTop);
     transcript = { ...transcript, height: Math.max(0, bottom - transcript.y) };
   }
-  return { screen, transcript, exclude, plan };
+  return { screen, transcript, exclude, plan, finished: hasEnd && idle };
 }
 
 const MIN_SCREEN_SHOTS = 3;
 
-async function watchScreen(label: string, ms: number): Promise<ScreenSample[]> {
-  const until = Date.now() + ms;
+async function watchScreen(
+  label: string,
+  duration: number | Promise<boolean>,
+): Promise<ScreenSample[]> {
+  let until = typeof duration === "number" ? Date.now() + duration : Infinity;
   const timed = async <T,>(work: Promise<T>) => {
     const start = Date.now();
     const value = await work;
@@ -508,6 +513,11 @@ async function watchScreen(label: string, ms: number): Promise<ScreenSample[]> {
   const layouts: { t: number; layout: Layout }[] = [];
   const shots: { t: number; png: string }[] = [];
   await Promise.all([
+    typeof duration === "number"
+      ? undefined
+      : duration.finally(() => {
+          until = Date.now();
+        }),
     (async () => {
       do {
         const { t, value } = await timed(runAsync(axe, ["describe-ui", "--udid", sim]));
@@ -631,7 +641,7 @@ function streamCase(keyboardUp: boolean): Case {
       }
       const keyboardAtSend = keyboardShown();
       tap(/chat-send-message/);
-      await waitForText("Done in", 90_000);
+      await waitForReply(90_000);
       await delay(2000);
       const end = Date.now();
       const log = await readProbe(file);
@@ -691,9 +701,9 @@ function streamCase(keyboardUp: boolean): Case {
         view.frames,
         (frame) => (frame.f.live?.[1] ?? 0) > (frame.f.composer?.[0] ?? Infinity),
       );
-      const footerTop = (frame: ProbeFrame) => (frame.f.live?.[1] ?? 0) - 44;
+      const stableBottom = (frame: ProbeFrame) => (frame.f.live?.[1] ?? 0) - 44;
       const early = view.frames.find(
-        (frame) => frame.t >= sentAt + 1000 && footerTop(frame) - transcript.y >= 120,
+        (frame) => frame.t >= sentAt + 1000 && stableBottom(frame) - transcript.y >= 120,
       );
       const jump = axFrame((node) => node.AXLabel === "Jump to latest reply");
       return {
@@ -714,7 +724,7 @@ function streamCase(keyboardUp: boolean): Case {
           {
             from: early?.t ?? end,
             to: filled === undefined ? end : filled + 500,
-            area: { ...transcript, height: early ? footerTop(early) - transcript.y : 0 },
+            area: { ...transcript, height: early ? stableBottom(early) - transcript.y : 0 },
             screenWidth: layout.screen.width,
           },
           {
@@ -833,7 +843,7 @@ const cases: Record<string, Case> = {
     async run(session, file) {
       launch(session);
       await send("UXSTREAM chunks=150 interval=0");
-      await waitForText(END_MARKER, 60_000);
+      await waitForReply(60_000);
       await send("UXSTREAM chunks=2000 interval=40");
       await delay(2000);
       await hideKeyboard();
@@ -884,7 +894,7 @@ const cases: Record<string, Case> = {
     async run(session, file) {
       launch(session);
       await send("UXSTREAM chunks=150 interval=0");
-      await waitForText(END_MARKER, 60_000);
+      await waitForReply(60_000);
       await hideKeyboard();
       const before = Date.now();
       tap(/chat-message-input/);
@@ -923,7 +933,7 @@ const cases: Record<string, Case> = {
     async run(session, file) {
       launch(session);
       await send("UXSTREAM chunks=150 interval=0");
-      await waitForText(END_MARKER, 60_000);
+      await waitForReply(60_000);
       const launches = [];
       for (let attempt = 1; attempt <= 3; attempt += 1) {
         const startedAt = launch(session);
@@ -1277,6 +1287,51 @@ const cases: Record<string, Case> = {
   ...blankMatrix(),
 };
 
+async function recordedReply(sessionKey: string, sentAt: number) {
+  const output = await runAsync("node", [
+    "openclaw.mjs",
+    "--profile",
+    profile,
+    "gateway",
+    "call",
+    "chat.history",
+    "--params",
+    JSON.stringify({ sessionKey, limit: 1, maxChars: 500_000 }),
+    "--json",
+  ]);
+  const history: unknown = JSON.parse(output);
+  if (!isRecord(history) || !Array.isArray(history.messages)) {
+    fail("chat.history did not return messages for the behavior case.");
+  }
+  const reply: unknown = history.messages.at(-1);
+  return (
+    isRecord(reply) &&
+    reply.role === "assistant" &&
+    typeof reply.timestamp === "number" &&
+    reply.timestamp >= sentAt &&
+    reply.stopReason === "stop" &&
+    Array.isArray(reply.content) &&
+    reply.content.some(
+      (part) => isRecord(part) && typeof part.text === "string" && part.text.includes(END_MARKER),
+    )
+  );
+}
+
+async function waitForRecordedReply(chat: string, sentAt: number) {
+  const until = sentAt + 90_000;
+  for (;;) {
+    const remaining = until - Date.now();
+    if (remaining > 0) {
+      await delay(Math.min(2000, remaining));
+    }
+    const finalRead = Date.now() >= until;
+    const replied = await recordedReply(chat, sentAt);
+    if (replied || finalRead) {
+      return replied;
+    }
+  }
+}
+
 function blankMatrix(): Record<string, Case> {
   const matrix: Record<string, Case> = {};
   for (const keyboard of ["up", "down"] as const) {
@@ -1298,15 +1353,12 @@ function blankMatrix(): Record<string, Case> {
             }
             const keyboardAtSend = keyboardShown();
             const focused = await watchScreen("focus", 3000);
-            tap(/chat-send-message/);
-            const sent: ScreenSample[][] = [];
-            const until = Date.now() + 90_000;
-            let replied = false;
-            while (!replied && Date.now() < until) {
-              sent.push(await watchScreen("send", 2000));
-              replied =
-                axFrame((node) => node.AXLabel?.startsWith("Done in") ?? false) !== undefined;
-            }
+            const sentAt = Date.now();
+            run(axe, ["tap", "--id", "chat-send-message", "--udid", sim]);
+            const completion = waitForRecordedReply(chat, sentAt);
+            const shots = await watchScreen("send", completion);
+            const replied = await completion;
+            const sent = [shots];
             if (replied) {
               sent.push(await watchScreen("done", 3000));
             }
@@ -1320,7 +1372,7 @@ function blankMatrix(): Record<string, Case> {
                 .flat()
                 .some(
                   (sample) =>
-                    /^Plan, (\d+) of \1 steps done/.test(sample.plan ?? "") &&
+                    /\b(\d+) of \1 (?:steps done|completed)\b/.test(sample.plan ?? "") &&
                     sample.plan?.includes(AGENT_REPLY_LABEL),
                 );
             }
