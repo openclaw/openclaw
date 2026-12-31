@@ -51,7 +51,10 @@ import {
   sendHttpImageResponse,
 } from "./http-image-response.js";
 import type { GatewayHttpRequestAuthOptions } from "./http-request-authority.js";
-import { getRemoteControlUiIngressContext } from "./ingress-attribution.js";
+import {
+  getRemoteControlUiIngressContext,
+  readPreparedGatewayIngressAttribution,
+} from "./ingress-attribution.js";
 import {
   readControlUiRootAsset,
   type ControlUiRootState,
@@ -471,7 +474,8 @@ export async function handleControlUiHttpRequest(
         opts?.sessionEntryPath,
         () => opts?.isSessionEntryCurrent?.() !== false,
         opts?.auth?.mode === "trusted-proxy" ||
-          bootstrap?.requestAuth.authMethod === "tailscale",
+          (opts?.auth?.allowTailscale === true &&
+            readPreparedGatewayIngressAttribution(req)?.kind === "tailscale-serve"),
         bootstrap?.config,
       );
       return true;

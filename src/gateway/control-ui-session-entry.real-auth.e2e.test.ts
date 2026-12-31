@@ -350,6 +350,24 @@ describe("real HTTP authentication to canonical thread app delivery", () => {
     },
   );
 
+  it("marks the root document for address-bar Tailscale Serve opens but not the ordinary listener", async () => {
+    auth = { mode: "token", token: "synthetic-token", allowTailscale: true };
+    whois.mockResolvedValue({ login: memberEmail, name: "Member" });
+    const headers = {
+      ...proxyHeaders,
+      "x-forwarded-for": "100.64.0.10",
+      "x-forwarded-host": "threads.example.test",
+      "sec-fetch-site": "none",
+      "tailscale-user-login": memberEmail,
+    };
+    const serveRoot = await request(basePath + "/", headers, listeners[1]!.claim.port);
+    expect(serveRoot.status).toBe(200);
+    expect(serveRoot.body).toContain('data-openclaw-proxy-session-entry="true"');
+    const ordinaryRoot = await request(basePath + "/", headers);
+    expect(ordinaryRoot.status).toBe(200);
+    expect(ordinaryRoot.body).not.toContain('data-openclaw-proxy-session-entry="true"');
+  });
+
   it("ignores spoofed identity on anonymous canonical documents while protecting the handoff", async () => {
     for (const [route, status] of [
       [publicPath, 200],
