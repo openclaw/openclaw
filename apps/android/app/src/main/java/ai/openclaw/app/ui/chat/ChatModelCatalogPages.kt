@@ -165,6 +165,7 @@ internal fun ChatModelList(
   onSelect: (String) -> Unit,
   onOpenProviders: (String) -> Unit,
   onToggleFavorite: (String) -> Unit,
+  footer: (@Composable () -> Unit)?,
   modifier: Modifier = Modifier,
 ) {
   val state = rememberLazyListState()
@@ -176,7 +177,7 @@ internal fun ChatModelList(
     val index = if (revealSelection && !searching) ordered.indexOfFirst { it.ref == selectedRef } else 0
     state.scrollToItem(index.coerceAtLeast(0))
   }
-  LazyColumn(modifier = modifier.fillMaxWidth(), state = state, contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
+  LazyColumn(modifier = modifier.fillMaxWidth(), state = state, contentPadding = PaddingValues(bottom = if (footer == null) 12.dp else 0.dp)) {
     if (scope == CHAT_MODEL_FAVORITES && !searching && ordered.isNotEmpty()) {
       item(key = "favorites") { ChatModelSectionLabel(nativeString("Favorites")) }
     }
@@ -195,12 +196,13 @@ internal fun ChatModelList(
     if (ordered.isEmpty()) {
       item(key = "empty") { ClawEmptyState(nativeString("No models found"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_search_off)) }
     }
+    footer?.let { item(key = "controls") { Box(Modifier.padding(top = 12.dp)) { it() } } }
   }
 }
 
 @Composable
 private fun ChatModelSectionLabel(text: String) {
-  ClawSectionLabel(text, Modifier.padding(start = 8.dp, top = 20.dp, end = 8.dp, bottom = 6.dp))
+  ClawSectionLabel(text, Modifier.padding(start = 20.dp, top = 20.dp, end = 20.dp, bottom = 6.dp))
 }
 
 @Composable
@@ -220,7 +222,7 @@ private fun ChatModelRow(
   val status = chatModelRowStatus(model)
   val spoken = listOfNotNull(model.name, route.source, status).joinToString(", ")
   Row(
-    modifier = Modifier.fillMaxWidth().background(if (selected) ClawTheme.colors.surfacePressed else Color.Transparent, shape),
+    modifier = Modifier.padding(horizontal = 12.dp).fillMaxWidth().background(if (selected) ClawTheme.colors.surfacePressed else Color.Transparent, shape),
     verticalAlignment = Alignment.CenterVertically,
   ) {
     Row(

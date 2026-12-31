@@ -3,7 +3,13 @@ package ai.openclaw.app.ui
 import ai.openclaw.app.i18n.nativeString
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.AlertDialogDefaults
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -32,6 +38,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.PopupProperties
 import androidx.compose.material3.AlertDialog as PlatformAlertDialog
@@ -147,7 +154,7 @@ internal fun AppModalBottomSheet(
     sheetState = sheetState,
     containerColor = containerColor,
     contentColor = contentColor,
-    modifier = modifier.then(SheetSurfaceElement(surface)),
+    modifier = modifier.then(SheetSurfaceElement(surface)).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)).padding(top = 16.dp),
     shape = shape,
     dragHandle = dragHandle,
     scrimColor = MaterialTheme.colorScheme.scrim,
