@@ -200,6 +200,10 @@ fun OnboardingFlow(
       if (step == OnboardingStep.Gateway && setupMethods.back()) return
       val previous = onboardingStepAfterBack(step, lastGatewayInputSource, accessStage) ?: return
       permissionState.cancelRequest()
+      val checkingAccess = viewModel.nodeCapabilityApproval.value == GatewayNodeCapabilityApproval.Loading
+      if (step == OnboardingStep.Recovery && (checkingAccess || !canFinishOnboarding(viewModel.gatewayConnectionDisplay.value, onboardingTarget))) {
+        viewModel.disconnect()
+      }
       step = previous
     }
 
@@ -416,7 +420,10 @@ fun OnboardingFlow(
         prompt = prompt,
         onAccept = { viewModel.acceptGatewayTrustPrompt(prompt, it) },
         onUseSystemTrust = { viewModel.useSystemGatewayTrustPrompt(prompt) },
-        onDecline = { viewModel.declineGatewayTrustPrompt(prompt) },
+        onDecline = {
+          viewModel.declineGatewayTrustPrompt(prompt)
+          if (step == OnboardingStep.Recovery) goBack()
+        },
       )
     }
 
@@ -544,10 +551,7 @@ fun OnboardingFlow(
               gatewayName,
               reached = partial || recoveryState == GatewayRecoveryUiState.Pairing,
               paired = partial,
-              onCancel = {
-                viewModel.disconnect()
-                goBack()
-              },
+              onCancel = ::goBack,
               modifier = modifier,
             )
             return@ClawDesignTheme
