@@ -1169,7 +1169,7 @@ export const en = {
       helpCopyToken: "3. Copy the token (starts with 'oauth:') and Client ID",
       helpCreateApp: "1. Create a Twitch application at https://dev.twitch.tv/console",
       helpEnvVars: "Env vars supported: OPENCLAW_TWITCH_ACCESS_TOKEN",
-      helpGenerateToken: "2. Generate a token with scopes: chat:read and chat:write",
+      helpGenerateToken: "2. Generate a token with scopes: chat:read and chat:edit",
       helpRequiresBot: "Twitch requires a bot account with OAuth token.",
       helpTokenTools: "   Use https://twitchtokengenerator.com/ or https://twitchapps.com/tmi/",
       oauthTokenPrompt: "Twitch OAuth token (oauth:...)",

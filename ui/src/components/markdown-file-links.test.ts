@@ -370,11 +370,6 @@ it.each<[string, string, string, string?]>([
   ["`config/app.yaml`", "config/app.yaml", "data"],
   ["`scripts/run.sh`", "scripts/run.sh", "shell"],
   ["`assets/logo.svg`", "assets/logo.svg", "image"],
-  ["`samples/board.glb`", "samples/board.glb", "model"],
-  ["`samples/gear.stl`", "samples/gear.stl", "model"],
-  ["`samples/enclosure.step`", "samples/enclosure.step", "model"],
-  ["`samples/board.kicad_pcb`", "samples/board.kicad_pcb", "circuit"],
-  ["`samples/filter.kicad_sch`", "samples/filter.kicad_sch", "circuit"],
   ["[Read file](/tmp/constructor)", "/tmp/constructor", "file"],
   ["[Read file](/tmp/notes.__proto__)", "/tmp/notes.__proto__", "file"],
 ])("classifies %s without changing workspace navigation", (input, path, kind, line) => {

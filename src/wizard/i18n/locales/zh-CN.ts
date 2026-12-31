@@ -1126,7 +1126,7 @@ export const zh_CN = {
       helpCopyToken: "3. 复制 token（以 'oauth:' 开头）和 Client ID",
       helpCreateApp: "1. 在 https://dev.twitch.tv/console 创建 Twitch 应用",
       helpEnvVars: "支持环境变量：OPENCLAW_TWITCH_ACCESS_TOKEN",
-      helpGenerateToken: "2. 生成带 chat:read 和 chat:write scopes 的 token",
+      helpGenerateToken: "2. 生成带 chat:read 和 chat:edit scopes 的 token",
       helpRequiresBot: "Twitch 需要一个带 OAuth token 的 bot 账号。",
       helpTokenTools: "   可使用 https://twitchtokengenerator.com/ 或 https://twitchapps.com/tmi/",
       oauthTokenPrompt: "Twitch OAuth token（oauth:...）",

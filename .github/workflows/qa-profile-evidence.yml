@@ -629,6 +629,8 @@ jobs:
           OPENCLAW_QA_CREDENTIAL_ACQUIRE_TIMEOUT_MS: "120000"
           OPENCLAW_QA_CREDENTIAL_ROLE: ci
           OPENCLAW_QA_CREDENTIAL_SOURCE: convex
+          OPENCLAW_QA_ALLOW_SYSTEMD_RECOVERY: ${{ contains(matrix.scenarioIds, 'doctor-gateway-startup-recovery') && '1' || '' }}
+          OPENCLAW_TESTBOX: ${{ contains(matrix.scenarioIds, 'gateway-ssh-tunnels') && '1' || '' }}
         working-directory: selected
         run: |
           set -euo pipefail

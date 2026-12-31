@@ -135,6 +135,7 @@ export async function buildClaudePlan(ctx: MigrationProviderContext): Promise<Mi
   }
   const targets = resolvePlannedMigrationTargets(ctx);
   const items: MigrationItem[] = [];
+  const skillWarnings: string[] = [];
   const memoryOnly =
     ctx.itemKinds !== undefined &&
     ctx.itemKinds.length > 0 &&
@@ -218,7 +219,14 @@ export async function buildClaudePlan(ctx: MigrationProviderContext): Promise<Mi
       }
     }
 
-    items.push(...(await buildSkillItems({ source, targets, overwrite: ctx.overwrite })));
+    items.push(
+      ...(await buildSkillItems({
+        source,
+        targets,
+        overwrite: ctx.overwrite,
+        warnings: skillWarnings,
+      })),
+    );
     for (const archivePath of source.archivePaths) {
       addArchiveItem(items, {
         id: archivePath.id,
@@ -251,6 +259,7 @@ export async function buildClaudePlan(ctx: MigrationProviderContext): Promise<Mi
   }
 
   const warnings = [
+    ...skillWarnings,
     ...(items.some((item) => item.status === "conflict")
       ? [
           "Conflicts were found. Re-run with --overwrite to replace conflicting targets after item-level backups.",

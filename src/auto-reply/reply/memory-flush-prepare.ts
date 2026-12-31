@@ -5,6 +5,7 @@ import type { MemoryFlushToolRunContext } from "../../agents/agent-tools.memory-
 import { filterToolsByMessageProvider } from "../../agents/agent-tools.message-provider-policy.js";
 import { prepareConversationCapabilityProfile } from "../../agents/conversation-capability-profile.js";
 import { projectConversationToolNames } from "../../agents/conversation-tool-policy-pipeline.js";
+import { readOwedNotesSource } from "../../agents/prompt-cache-idle-summary-store.js";
 import type { ServedAccount } from "../../agents/prompt-cache-keep-warm-candidates.js";
 import type { SandboxToolPolicy } from "../../agents/sandbox/types.js";
 import { createSessionMaintenanceFollowup } from "../../agents/session-maintenance/run.js";
@@ -30,6 +31,7 @@ import {
 import {
   assertMemoryFlushTargetPath,
   deriveMemoryFlushId,
+  openSummarizedHistory,
   prepareMemoryFlushSession,
 } from "./memory-flush-session.js";
 import type { FollowupRun } from "./queue.js";
@@ -207,17 +209,22 @@ export async function prepareMemoryFlushAttempt(params: {
           assertCallerCurrent: params.assertCurrent,
         })
       : undefined;
+    const summarized = isToolsMemoryFlushPlan(plan)
+      ? await openSummarizedHistory(sessionEntry, params.abortSignal)
+      : undefined;
+    params.assertCurrent();
     const memoryFlushTools: MemoryFlushToolRunContext | undefined = isToolsMemoryFlushPlan(plan)
       ? {
           flushId: deriveMemoryFlushId({
             sourceSessionId: sessionEntry.sessionId,
             sourceLifecycleRevision: sessionEntry.lifecycleRevision,
             compactionCount: params.compactionCount,
+            summarizedThrough: readOwedNotesSource(sessionEntry)?.entryId,
           }),
           resolveUserMessageExcerpt: captureUserMessageExcerptResolver(
-            Array.from(
-              iterateSessionContextMessages(
-                memorySession.sessionManager[sessionManagerReadTranscriptBranch](),
+            [memorySession.sessionManager, ...(summarized ? [summarized] : [])].flatMap((manager) =>
+              Array.from(
+                iterateSessionContextMessages(manager[sessionManagerReadTranscriptBranch]()),
               ),
             ),
           ),

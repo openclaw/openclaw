@@ -375,9 +375,9 @@ describe("tui session actions", () => {
     ]).toEqual([undefined, undefined, undefined]);
   });
 
-  it("returns success after applying a normalized fresh agent roster", async () => {
+  it("keeps the fresh agent roster when an older picker response arrives last", async () => {
     const agentNames = new Map([["cached", "Cached Agent"]]);
-    const { state, refreshAgents, spies } = createHarness({
+    const { client, state, refreshAgents, spies } = createHarness({
       state: { agents: [{ id: "cached", name: "Cached Agent" }], currentAgentId: "cached" },
       backend: {
         listAgents: vi.fn().mockResolvedValue({
@@ -399,7 +399,17 @@ describe("tui session actions", () => {
       }),
     });
 
+    const picker = createDeferred<Awaited<ReturnType<TuiBackend["listAgents"]>>>();
+    vi.mocked(client.listAgents).mockReturnValueOnce(picker.promise);
+    const pending = refreshAgents();
     await expect(refreshAgents()).resolves.toBe(true);
+    picker.resolve({
+      defaultId: "cached",
+      mainKey: "main",
+      scope: "per-sender",
+      agents: [{ id: "cached", name: "Cached Agent" }],
+    });
+    await pending;
     expect(state).toMatchObject({
       agentDefaultId: "team-lead",
       sessionMainKey: "primary",
@@ -416,6 +426,33 @@ describe("tui session actions", () => {
       ["system-agent", "System Agent"],
     ]);
     expectCalls(1, spies.updateHeader, spies.updateFooter);
+  });
+
+  it("loads the replacement chat when the picker sees removal first", async () => {
+    const { client, refreshAgents } = createHarness({
+      state: { currentAgentId: "removed", currentSessionKey: "agent:removed:main" },
+      context: {
+        resolveSessionSelection: (_raw, agentId = "removed") => ({
+          key: `agent:${agentId}:main`,
+          agentId,
+        }),
+      },
+    });
+    const removal = createDeferred<Awaited<ReturnType<TuiBackend["listAgents"]>>>();
+    const roster = {
+      defaultId: "main",
+      mainKey: "main",
+      scope: "per-sender" as const,
+      agents: [{ id: "main" }],
+    };
+    vi.mocked(client.listAgents).mockReturnValueOnce(removal.promise).mockResolvedValue(roster);
+    const change = refreshAgents(undefined, { event: "config.changed" });
+    await refreshAgents();
+    removal.resolve(roster);
+    await change;
+    expect(client.loadHistory).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ sessionKey: "agent:main:main" }),
+    );
   });
 
   it.each(["success", "failure"])(

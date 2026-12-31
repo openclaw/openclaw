@@ -34,11 +34,13 @@ function AccountReading(props: { snapshot: ProviderUsageSnapshot; grouped?: bool
     windows: props.snapshot.windows.filter((window) => window.groupLabel),
     billing: props.snapshot.billing?.filter((entry) => entry !== balance()),
     costHistory: props.snapshot.costHistory,
+    updatedAt: props.snapshot.updatedAt,
   }));
   const primary = createMemo(() => ({
     windows: props.grouped ? [] : props.snapshot.windows.filter((window) => !window.groupLabel),
     error: props.grouped ? undefined : props.snapshot.error,
     summary: props.snapshot.summary,
+    updatedAt: props.snapshot.updatedAt,
   }));
   const inlineDetails = () => props.grouped || !hasProviderUsageDetails(primary());
   return (
