@@ -940,9 +940,10 @@ class ChatController internal constructor(
 
   // Advances when the visible session changes. Sends use it to detect A -> B -> A switches
   // across durable outbox suspension points; same-owner history reloads keep their projection.
-  private var newChatFocusGeneration: Long? = null
   private val chatSelectionGeneration = MutableStateFlow(0L)
   internal val selectionGeneration: StateFlow<Long> = chatSelectionGeneration.asStateFlow()
+  private var newChatFocusGeneration: Long? = null
+  private var focusNewChatOnSuccess = false
 
   // Cursor reads serialize through publication: request order cannot order two
   // deltas read from the same cursor. Existing generations still retire routes.
@@ -2626,6 +2627,13 @@ class ChatController internal constructor(
     }.getOrElse { cachedSessions.takeIf { requestCacheScope == currentCacheScope() } }
   }
 
+  internal fun cancelNewChatFocus() {
+    synchronized(gatewayScopeApplyLock) {
+      focusNewChatOnSuccess = false
+      newChatFocusGeneration = null
+    }
+  }
+
   internal fun takeNewChatFocus(generation: Long): Boolean =
     synchronized(gatewayScopeApplyLock) {
       if (generation != chatSelectionGeneration.value || generation != newChatFocusGeneration) return@synchronized false
@@ -2662,8 +2670,10 @@ class ChatController internal constructor(
       updateLocalizedErrorText(nativeText("Wait for the current response to finish before starting a new chat."))
       return false
     }
-    if (!_isCreatingSession.compareAndSet(false, true)) {
-      return false
+    synchronized(gatewayScopeApplyLock) {
+      if (!_isCreatingSession.compareAndSet(false, true)) return false
+      focusNewChatOnSuccess = true
+      newChatFocusGeneration = null
     }
     val lease = captureRequestLease(createGatewayScope)
 
@@ -2712,7 +2722,7 @@ class ChatController internal constructor(
             ownerAgentId = ownerAgentId,
             rememberSelection = true,
           ).also {
-            if (createdKey != parentKey) newChatFocusGeneration = chatSelectionGeneration.value
+            if (focusNewChatOnSuccess && createdKey != parentKey) newChatFocusGeneration = chatSelectionGeneration.value
           }
         } ?: return false
       bootstrap(sessionKey = createdKey, generation = generation).await()

@@ -792,6 +792,9 @@ internal fun ChatScreen(
     composerFocus = target
   }
 
+  DisposableEffect(viewModel) {
+    onDispose { viewModel.cancelNewChatFocus() }
+  }
   LaunchedEffect(composerOwner, selectionGeneration, composerOwnerReady) {
     if (composerOwnerReady && viewModel.takeNewChatFocus(composerOwner, selectionGeneration)) focusComposer(ComposerFocus.End)
   }
@@ -1254,7 +1257,7 @@ internal fun ChatScreen(
       },
       progressCard = progressCard,
       progressCardPaused = progressCard?.let { progressCardIsPaused(it, selectedActiveRun.count, activeSession) } == true,
-      focusRequest = composerFocus.takeIf { foreground && chatUnobscured },
+      focusRequest = composerFocus?.takeIf { foreground && chatUnobscured && pickers.none { it.visible != null } },
       onFocusHandled = { composerFocus = null },
       onFocusEnd = { focusComposer(ComposerFocus.End) },
       readValue = { inputDrafts[composerOwner] },
@@ -3767,8 +3770,10 @@ private fun ChatComposer(
               if (focusRequest == ComposerFocus.End) {
                 updateTextFieldValue(textFieldValue.copy(selection = TextRange(value.length), composition = null))
               }
-              if (focusRequester.requestFocus()) keyboard?.show()
-              onFocusHandled()
+              if (focusRequester.requestFocus()) {
+                keyboard?.show()
+                onFocusHandled()
+              }
             }
             val scroll = rememberScrollState()
             var textLayout by remember { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }

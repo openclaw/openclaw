@@ -2116,6 +2116,10 @@ class MainViewModel internal constructor(
 
   fun abortChat(): Unit = ensureRuntime().chat.abort()
 
+  internal fun cancelNewChatFocus() {
+    runtimeRef.value?.chat?.cancelNewChatFocus()
+  }
+
   internal fun takeNewChatFocus(
     owner: ChatComposerOwner,
     generation: Long,

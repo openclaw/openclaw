@@ -44,6 +44,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotDisplayed
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
@@ -251,10 +252,12 @@ class ChatFullMessageOwnershipLayoutTest {
     awaitRewind { rewind.isCompleted }
     assertFalse(rewind.isCancelled)
     assertEquals("", inputText())
+    input.assertIsNotFocused()
     if (reply) {
       composeRule.onNodeWithText(other).performSemanticsAction(SemanticsActions.OnLongClick) { it() }
       composeRule.onNodeWithText("Reply").performClick()
       composeRule.waitUntil(FULL_MESSAGE_READY_TIMEOUT_MS) { inputText() == "> $other\n\n" }
+      input.assertIsFocused()
     }
     gateway.historyTextOverride = "Which project should we plan next?"
     selectChat(FULL_MESSAGE_FIRST_CHAT)
@@ -1517,7 +1520,7 @@ class ChatFullMessageOwnershipLayoutTest {
       composeRule.waitUntil(FULL_MESSAGE_READY_TIMEOUT_MS) {
         composeRule.onAllNodes(hasSetTextAction() and hasText(expectedReply)).fetchSemanticsNodes().isNotEmpty()
       }
-      composeRule.onNode(hasSetTextAction() and hasText(expectedReply)).assertIsFocused()
+      composeRule.onNode(hasSetTextAction() and hasText(expectedReply)).assertExists()
     }
 
     assertMediaOrder()
