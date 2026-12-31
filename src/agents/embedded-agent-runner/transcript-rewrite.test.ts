@@ -1046,10 +1046,61 @@ describe("rewriteTranscriptEntriesInSessionManager", () => {
         return;
       }
       const refused =
-        "Cannot restore replaced messages after the saved chat was rewritten or moved";
+        "The saved chat was rewritten or moved to another branch. Refresh the chat and try again.";
       expect(() => bounded.branch(kept)).toThrow(refused);
       await expect(bounded.branchAsync(kept)).rejects.toThrow(refused);
       expect(bounded.getEntries()).toEqual(loaded);
+    },
+  );
+
+  it.each(["branchAsync", "branch", "rewrite", "label"])(
+    "restores replaced messages when an unreadable record ends the branch: %s",
+    async (kind) => {
+      const { directory, target } = await persistedTarget("unreadable-end");
+      const full = await SessionManager.openAsync(target, directory);
+      const ids: string[] = [];
+      for (const text of ["beyond", "replaced", "kept"]) {
+        ids.push((await full.appendMessageAsync(makeUserMessage(text, 1)))!);
+      }
+      const [, replaced, kept] = ids as [string, string, string];
+      const summary = await full.appendCompactionAsync("Earlier work.", kept, 100);
+      const timestamp = new Date(1).toISOString();
+      const end = "unreadable";
+      replaceTranscriptEventsSync(target, [
+        full.getHeader()!,
+        ...full.getEntries(),
+        { type: "future-metadata", id: end, parentId: summary, timestamp },
+        { type: "leaf", id: "end", parentId: end, targetId: end, appendParentId: end, timestamp },
+      ]);
+      await waitForSessionTranscriptProjection(target);
+      const limits = { maxBytes: 65_536, maxEvents: 4, omitReplacedMessages: true as const };
+      const bounded = await SessionManager.openAsync(target, directory, limits);
+      expect(bounded.getEntry(kept)).toBeDefined();
+      expect(bounded.getEntry(replaced)).toBeUndefined();
+      expect(bounded.getAppendParentId()).toBe(end);
+      if (kind === "rewrite") {
+        await rewrite(bounded, replaced, makeUserMessage("rewritten", 1));
+      } else if (kind === "label") {
+        await bounded.appendLabelChangeAsync(replaced, "noted");
+      } else if (kind === "branch") {
+        bounded.branch(kept);
+      } else {
+        await bounded.branchAsync(kept);
+      }
+      if (kind.startsWith("branch")) {
+        expect(getBranchMessages(bounded)).toMatchObject([
+          { content: "replaced" },
+          { content: "kept" },
+        ]);
+        return;
+      }
+      const reopened = await SessionManager.openAsync(target, directory);
+      expect(getBranchMessages(reopened)).toMatchObject([
+        { content: "beyond" },
+        { content: kind === "rewrite" ? "rewritten" : "replaced" },
+        { content: "kept" },
+      ]);
+      expect(reopened.getLabel(replaced)).toBe(kind === "label" ? "noted" : undefined);
     },
   );
 
