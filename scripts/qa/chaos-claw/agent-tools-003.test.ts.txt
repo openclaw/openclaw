@@ -127,6 +127,7 @@ it(TITLE,{timeout:150000,retry:0},async ctx=>{
         hash(out.message),hash(expected)];tick("roster");
     }catch{fail("native-tool");}
   });
+  let state:Awaited<ReturnType<typeof createOpenClawTestState>>|undefined;
   let roster:O|undefined,model:Awaited<ReturnType<typeof startOpenAiResponsesModelServer>>|undefined,gw:Awaited<ReturnType<typeof startGatewayWithClient>>|undefined;
   function view(a:O[],modelId:string){
     const spy=rspy?.mock;need(spy);const matches=spy.results.flatMap((r,i)=>r.type==="return" && r.value.model===modelId && same(JSON.parse(JSON.stringify(r.value.input)),a)?[i]:[]);
@@ -156,6 +157,7 @@ it(TITLE,{timeout:150000,retry:0},async ctx=>{
     return {actual:users[0]!.text[0]!,facts:{run:hash(run),key:hash(sessionKey),sid:hash(sessionId),row:hash(saved[0]!.id),source:hash(msg.idempotencyKey!),canonical:hash(msg.content),typed:hash(body),wire:hash(users[0]!.text[0]!)}};
   }
   try{
+    state=await createOpenClawTestState({label:"folio-paused-child"});
     rspy=observeRequests();sspy=observeSpawns();cspy=observeContext();
     model=await startOpenAiResponsesModelServer({modelId:PARENT,bindError:"Folio model unavailable",onRequest:async(req,res)=>{
       let step="http";
@@ -267,5 +269,5 @@ it(TITLE,{timeout:150000,retry:0},async ctx=>{
   }finally{firstStop||=stage==="complete"?"none":stage;closing=true;try{writeFileSync("/evidence/diagnostic.json",JSON.stringify({...binding,stage,firstStop,broken,
     published:!!published,parked:!!t.publishedPause,starts:Math.min(2,starts),results:Math.min(2,results),paired:!!t.pair,resumed:!!t.resumed,delivered:!!t.delivered}));}
     finally{stopper.abort();gate.resolve(false);bound.resolve(false);offPub();offChanges();offNative();rspy?.mockRestore();sspy?.mockRestore();cspy?.mockRestore();
-      try{if(gw)await disconnectGatewayClient(gw.client);}finally{try{if(gw)await gw.server.close({reason:"folio case complete"});}finally{try{await model?.close();}finally{await state.cleanup();}}}}}
+      try{if(gw)await disconnectGatewayClient(gw.client);}finally{try{if(gw)await gw.server.close({reason:"folio case complete"});}finally{try{await model?.close();}finally{if(state)await state.cleanup();}}}}}
 });

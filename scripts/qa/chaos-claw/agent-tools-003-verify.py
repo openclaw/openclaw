@@ -2,13 +2,16 @@
 import base64,hashlib,json,os,re,stat,sys,time
 from pathlib import Path
 PROFILE="agent-tools-003"
-PARENT="074f0d6023693e10bbb96b345e2c7246261bc934"
+PARENT="9f20df7cf8df5ea91e850f24190728cba31f51c7"
 PRODUCT="6103ff30fed8e906b5b1f86cd35d9762acf2e74d"
 TREE="b19f4fe10f3dd3abae571ab461adf46c26f24081"
 SUITE="src/gateway/server.agent-tools-003.product.test.ts"
 TITLE="reports an earlier paused child without yielding and delivers its resumed task result to the parent"
-PRIOR={"run":"53031245052","head":PARENT,"attempt":1,"authorization":"164207945936","trial":"164208028526","totalJobs":34,"skippedJobs":32,
+PRIOR={"run":"53031245052","head":"074f0d6023693e10bbb96b345e2c7246261bc934","attempt":1,"authorization":"164207945936","trial":"164208028526","totalJobs":34,"skippedJobs":32,
        "artifact":"18357004382","zipSha256":"757e592ef95077275bc110215e0e88fbdba2f4a2883b75a279dc79ae066ad8cf","outcome":"pass"}
+TRIAL1={"run":"53036952935","head":PARENT,"attempt":1,"authorization":"164226838793","trial":"164226912002","totalJobs":36,"skippedJobs":34,
+       "artifact":"18359034959","zipSha256":"5e697d056b26dec2a74c7da046022a06f78db6c70d93340cad247c853410b52a",
+       "receiptSha256":"0e7207c7bd915c82f2b6d9c695f3c0753586860933c931594da0343dcfbdfab1","outcome":"inconclusive"}
 def need(x):
     if not x:raise ValueError("incomplete evidence")
 def h(s):return base64.urlsafe_b64encode(hashlib.sha256(s.encode()).digest()).rstrip(b"=").decode()
@@ -66,7 +69,7 @@ def main():
     need(env["GITHUB_RUN_ATTEMPT"]=="1" and re.fullmatch("[0-9a-f]{40}",env["GITHUB_SHA"]) and env["GITHUB_SHA"]!=PARENT and
          re.fullmatch("[1-9][0-9]{0,18}",env["GITHUB_RUN_ID"]))
     result=dict(profile=PROFILE,validation=env["GITHUB_SHA"],parent=PARENT,product=PRODUCT,tree=TREE,run=env["GITHUB_RUN_ID"],
-                attempt=1,prior=PRIOR,suite=SUITE,title=TITLE,outcome="inconclusive")
+                attempt=1,prior=PRIOR,trial1=TRIAL1,suite=SUITE,title=TITLE,outcome="inconclusive")
     stage="selection"
     try:
         p=data/"vitest.json";b=raw(p,1_000_000);rep=json.loads(b);suite,=rep["testResults"];test,=suite["assertionResults"]
