@@ -279,6 +279,7 @@ private fun TalkReadiness(
         icon = ImageVector.vectorResource(R.drawable.ic_symbol_cloud_off),
         actionLabel = nativeString("Retry"),
         onAction = onReconnect,
+        actionPadding = 8.dp,
       )
     }
 
@@ -290,6 +291,7 @@ private fun TalkReadiness(
         status = ClawStatus.Danger,
         actionLabel = nativeString("Retry"),
         onAction = onRefresh,
+        actionPadding = 8.dp,
       )
     }
 
