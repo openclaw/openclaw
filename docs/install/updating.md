@@ -121,7 +121,7 @@ from `plugins.load.paths` yourself.
 | Docker, Podman, Kubernetes                                            | Replace the image. The first start migrates supported state.                                                                 |
 | [Standalone builds](/install/standalone#update-the-complete-artifact) | Update the desktop app that contains it, or replace the complete directory.                                                  |
 | Distro packages, bootc, rpm-ostree                                    | See [System-package and image-based installs](/install/updating/update-methods#system-package-and-image-based-installs).     |
-| Linux system service (root-owned package)                             | See [below](#linux-system-service-run-by-another-account).                                                                   |
+| Linux system service (root-owned npm install)                         | See [below](#linux-system-service-run-by-another-account).                                                                   |
 
 For the macOS app, official container images, and standalone builds, `openclaw update`
 and `openclaw update repair` change nothing and print how to update. Packagers mark an
@@ -205,10 +205,10 @@ including any `--tag` or `--channel`. No reinstall is needed.
 
 ## Linux system service run by another account
 
-Update root-owned packages as root. State stays in the
-service account's `HOME` or `OPENCLAW_STATE_DIR`. Select versions with `--tag <version>`.
+For Bun or pnpm, see the [package-manager guidance](/install/updating/update-methods#alternative-manual-npm-pnpm-or-bun).
 
-Bun or pnpm: run that installation's `openclaw update --yes`. For global npm:
+Update root-owned global npm installs as root. State stays in the service
+account's `HOME` or `OPENCLAW_STATE_DIR`. Select versions with `--tag <version>`.
 
 - Standard prefix: `sudo openclaw update --yes`. For multiple units, use
   `sudo env OPENCLAW_SYSTEMD_UNIT=<unit> openclaw update --yes`.
@@ -236,8 +236,8 @@ sudo systemctl status openclaw-gateway.service
 sudo journalctl -u openclaw-gateway.service
 ```
 
-`ExecStart=` must start with an absolute Node or compatible Bun path, not the
-`openclaw` launcher or a wrapper. See [launcher recovery](/gateway#supervision-and-service-lifecycle).
+For npm updates, `ExecStart=` must start with an absolute Node or compatible Bun path,
+not a launcher or wrapper. See [launcher recovery](/gateway#supervision-and-service-lifecycle).
 Move environment-only wrapper values to an operator-owned `EnvironmentFile=`
 drop-in; for other wrappers, follow the refused update's instructions.
 

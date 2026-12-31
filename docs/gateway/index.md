@@ -259,11 +259,9 @@ User=gateway
 ExecStart="/path/to/openclaw" gateway --port 18789
 ```
 
-For root updates of any root-owned package (including shared Bun or pnpm installs), replace the launcher in `ExecStart=` with the absolute Node or compatible Bun path, followed by the package's absolute `openclaw.mjs` path and the Gateway arguments. Quote both paths.
+The launcher can start the Gateway, but root package updates require `ExecStart=` to begin with an absolute Node or compatible Bun path. For Bun or pnpm updates, see the [package-manager guidance](/install/updating/update-methods#alternative-manual-npm-pnpm-or-bun).
 
 **Root-owned global npm installs only**
-
-Root updates require an absolute Node or compatible Bun executable first. The launcher can start the Gateway but fails this check.
 
 For Node, use the installation's root login environment throughout. For a custom `--prefix`, first run `export npm_config_prefix="/your/install/prefix"`.
 
