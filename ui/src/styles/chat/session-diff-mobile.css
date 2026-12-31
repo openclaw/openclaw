@@ -238,17 +238,10 @@ openclaw-session-diff:has(> :is(.session-diff--desktop, .session-diff--mobile)) 
 }
 
 .session-diff--mobile .session-diff__file :is(.chat-diff, .session-diff-split) {
-  margin: 0;
   padding-block: 6px 8px;
   border: 0;
-  border-radius: 0;
   background: transparent;
-  font-size: 12px;
   line-height: 20px;
-}
-
-.session-diff--mobile :is(.chat-diff__gutter, .session-diff-split__gutter) {
-  font-variant-numeric: tabular-nums;
 }
 
 .session-diff--mobile.session-diff--wrap
@@ -300,9 +293,7 @@ openclaw-session-diff:has(> :is(.session-diff--desktop, .session-diff--mobile)) 
 }
 
 .session-diff--mobile .chat-diffstat {
-  gap: 5px;
   font-size: 12px;
-  font-variant-numeric: tabular-nums;
 }
 
 .session-diff-mobile__rail .btn {

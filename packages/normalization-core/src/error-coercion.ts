@@ -74,10 +74,11 @@ function readErrorText(value: object, key: "message" | "name"): string | undefin
   return typeof field === "string" ? field : undefined;
 }
 
-function formatStatusAndCode(value: unknown, omitCode?: string): string | undefined {
-  if ((typeof value !== "object" || value === null) && typeof value !== "function") {
-    return undefined;
-  }
+function stringifyCodeOrStatus(value: unknown): string | undefined {
+  return typeof value === "string" || typeof value === "number" ? String(value) : undefined;
+}
+
+function formatStatusAndCode(value: object, omitCode?: string): string | undefined {
   try {
     if (Object.keys(value).some((key) => key !== "status" && key !== "code")) {
       return undefined;
@@ -89,18 +90,18 @@ function formatStatusAndCode(value: unknown, omitCode?: string): string | undefi
   if (statusValue === undefined && codeValue === undefined) {
     return undefined;
   }
-  const statusText =
-    typeof statusValue === "string" || typeof statusValue === "number"
-      ? String(statusValue)
-      : "unknown";
-  const codeText =
-    typeof codeValue === "string" || typeof codeValue === "number" ? String(codeValue) : "unknown";
+  const statusText = stringifyCodeOrStatus(statusValue) ?? "unknown";
+  const codeText = stringifyCodeOrStatus(codeValue) ?? "unknown";
   return `status=${statusText} code=${codeText}`;
 }
 
-function stringifyUnknown(value: unknown, omitCode?: string): string {
+function formatNonError(value: unknown, omitCode?: string): string {
   if (value === null || (typeof value !== "object" && typeof value !== "function")) {
     return String(value);
+  }
+  const status = formatStatusAndCode(value, omitCode);
+  if (status !== undefined) {
+    return status;
   }
   try {
     const json = JSON.stringify(
@@ -158,11 +159,14 @@ export function formatErrorMessage(
       formatted += ` | ${message}`;
       seenMessages.add(message);
     };
-    if (options.includeCode) {
-      const code = readProperty(value, "code");
-      if (code !== options.omitCode && (typeof code === "string" || typeof code === "number")) {
-        appendCauseMessage(String(code));
+    const appendCode = (error: Error): void => {
+      const code = readProperty(error, "code");
+      if (code !== options.omitCode) {
+        appendCauseMessage(stringifyCodeOrStatus(code));
       }
+    };
+    if (options.includeCode) {
+      appendCode(value);
     }
     const causes = collectErrorGraphCandidates(value, readErrorCauses);
     for (const cause of causes.slice(1)) {
@@ -173,21 +177,15 @@ export function formatErrorMessage(
         } else {
           appendCauseMessage(message);
         }
-        const code = readProperty(cause, "code");
-        if (code !== options.omitCode && (typeof code === "string" || typeof code === "number")) {
-          appendCauseMessage(String(code));
-        }
+        appendCode(cause);
       } else if (typeof cause === "string") {
         appendCauseMessage(cause);
       } else {
-        appendCauseMessage(
-          formatStatusAndCode(cause, options.omitCode) ?? stringifyUnknown(cause, options.omitCode),
-        );
+        appendCauseMessage(formatNonError(cause, options.omitCode));
       }
     }
   } else {
-    formatted =
-      formatStatusAndCode(value, options.omitCode) ?? stringifyUnknown(value, options.omitCode);
+    formatted = formatNonError(value, options.omitCode);
   }
   return options.redact ? options.redact(formatted) : formatted;
 }
@@ -295,8 +293,7 @@ export function extractErrorCode(err: unknown): string | undefined {
   if (!err || typeof err !== "object") {
     return undefined;
   }
-  const code = readProperty(err, "code");
-  return typeof code === "string" || typeof code === "number" ? String(code) : undefined;
+  return stringifyCodeOrStatus(readProperty(err, "code"));
 }
 
 export function readErrorName(err: unknown): string {
