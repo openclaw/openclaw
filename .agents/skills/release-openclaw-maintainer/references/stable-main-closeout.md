@@ -113,7 +113,10 @@ ClawHub work and its owner/run/attempt as a separate follow-up.
    each set to its distinct `run_id/attempt`. Do not enable failed-parent recovery.
    This requires supported pinned workflow sources, successful approval and activation
    jobs, the original failed publisher, and independent successful npm and Docker proof.
-   The waiting job supplies no publication proof. Replay requires successful
+   The duplicate approval supplies no publication proof. For checksum repair, repeat
+   the same inputs even if that approval has settled. Only existing-manifest replay
+   accepts a completed parent with a matching duplicate approval outcome; the job
+   IDs and recorded recovery must remain unchanged. Replay requires successful
    stable/full evidence with soak and blocking performance. Complete
    manifest/checksum pairs remain recorded without rewriting. Historical
    candidate-side skip-waiver receipt replay and repair remain unsupported: the original

@@ -43,9 +43,9 @@ function id(value) {
 function sha256(bytes) {
   return createHash("sha256").update(bytes).digest("hex");
 }
-function command(name, args, maxBuffer = 20 * 1024 * 1024) {
+function command(name, args, maxBuffer = 20 * 1024 * 1024, encoding = "utf8") {
   return execFileSync(name, args, {
-    encoding: "utf8",
+    encoding,
     maxBuffer,
     timeout: 120_000,
     stdio: ["ignore", "pipe", "pipe"],
@@ -201,10 +201,11 @@ function historicalPublishStepLog(logs, job, step) {
         ),
         "historical whole-job log",
       )[1]
-    : execFileSync(
+    : command(
         "gh",
         ["api", "--allow-escape-sequences", `repos/${REPOSITORY}/actions/jobs/${id(job.id)}/logs`],
-        { maxBuffer: 20 * 1024 * 1024, timeout: 120_000 },
+        20 * 1024 * 1024,
+        "buffer",
       );
   const lines = new TextDecoder("utf-8", { fatal: true }).decode(bytes).split("\n");
   const groups = [];
@@ -611,7 +612,34 @@ function parseResume(inputs) {
   return runs;
 }
 
-function activationJobs(jobs, run, tag) {
+export function duplicateDockerApproval(jobs, run, tag, settledReplay) {
+  const name = `Publish Docker images / Approve Docker images for ${tag}`;
+  const pending = one(
+    jobs.filter((job) => (settledReplay ? job.name === name : job.status !== "completed")),
+    "duplicate Docker approval",
+  );
+  requireValue(
+    pending.run_id === run.id &&
+      pending.run_attempt === run.run_attempt &&
+      pending.head_sha === run.head_sha &&
+      pending.name === name &&
+      (settledReplay
+        ? run.status === "completed" &&
+          pending.status === "completed" &&
+          ["success", "failure", "cancelled"].includes(run.conclusion) &&
+          pending.conclusion === run.conclusion
+        : pending.status === "waiting" && pending.conclusion === null) &&
+      jobs.every(
+        (job) =>
+          job === pending ||
+          (job.status === "completed" && ["success", "skipped"].includes(job.conclusion)),
+      ),
+    "unexpected pending or failed activation job.",
+  );
+  return pending;
+}
+
+function activationJobs(jobs, run, tag, settledReplay = false) {
   const publish = requireRecoveryJob(jobs, run, "Publish plugins, then OpenClaw");
   const approval = requireRecoveryJob(jobs, run, "Approve GitHub release before Docker");
   const activation = requireRecoveryJob(jobs, run, "Activate GitHub release before Docker");
@@ -631,36 +659,36 @@ function activationJobs(jobs, run, tag) {
       Date.parse(approval.completed_at) <= Date.parse(activation.started_at),
     "activation approval missing or out of order.",
   );
-  const pending = one(
-    jobs.filter((job) => job.status !== "completed"),
-    "pending Docker approval",
-  );
-  requireValue(
-    pending.run_id === run.id &&
-      pending.run_attempt === run.run_attempt &&
-      pending.head_sha === run.head_sha &&
-      pending.name === `Publish Docker images / Approve Docker images for ${tag}` &&
-      pending.status === "waiting" &&
-      pending.conclusion === null &&
-      jobs.every((job) => job === pending || ["success", "skipped"].includes(job.conclusion)),
-    "unexpected pending or failed activation job.",
-  );
+  const pending = duplicateDockerApproval(jobs, run, tag, settledReplay);
   return { publish, approval, activation, pending };
 }
 
-function verifyActivation(runs, evidence, sourceSha, validationInputs) {
-  const expected = {
-    ...runs.activation,
+function activationRun(raw, expected, replayConclusion) {
+  return validateRecoveryRun(raw, {
+    ...expected,
     sha: ACTIVATION_TOOLING,
     workflow: PUBLISH_WORKFLOW,
-    status: "waiting",
-    conclusion: null,
-  };
+    status: replayConclusion ? "completed" : "waiting",
+    conclusion: replayConclusion,
+  });
+}
+
+function verifyActivation(runs, evidence, sourceSha, validationInputs, replayConclusion) {
+  const expected = runs.activation;
   const endpoint = `actions/runs/${expected.id}`;
-  const run = validateRecoveryRun(api(`${endpoint}/attempts/${expected.attempt}`), expected);
+  const run = activationRun(
+    api(`${endpoint}/attempts/${expected.attempt}`),
+    expected,
+    replayConclusion,
+  );
   const record = dispatch(run, sourceSha);
   const jobs = inventory(`${endpoint}/attempts/${expected.attempt}/jobs`, "jobs");
-  const { publish, approval, activation, pending } = activationJobs(jobs, run, evidence.releaseTag);
+  const { publish, approval, activation, pending } = activationJobs(
+    jobs,
+    run,
+    evidence.releaseTag,
+    Boolean(replayConclusion),
+  );
   const plugin = one(
     evidence.workflowRuns.filter((entry) => entry.label === "Plugin NPM Release"),
     "plugin evidence",
@@ -699,6 +727,7 @@ export async function verifyStablePublishRecovery({
   sourceSha,
   tag,
   resumedActivation,
+  activationReplayConclusion = null,
 }) {
   const runs = resumedActivation ? parseResume(resumedActivation) : null;
   requireValue(
@@ -822,7 +851,9 @@ export async function verifyStablePublishRecovery({
       PREPARED_MANIFEST_SHA256: prepared.preparedManifestSha256,
     },
   );
-  const activation = runs ? verifyActivation(runs, evidence, sourceSha, validationInputs) : null;
+  const activation = runs
+    ? verifyActivation(runs, evidence, sourceSha, validationInputs, activationReplayConclusion)
+    : null;
   if (runs) {
     requireRecoveryJob(dockerJobs, docker, "record_docker_only_scope");
   }
@@ -875,17 +906,16 @@ export async function verifyStablePublishRecovery({
         workflow: PUBLISH_WORKFLOW,
         conclusion: "failure",
       });
-      const current = validateRecoveryRun(api(`actions/runs/${runs.activation.id}`), {
-        ...runs.activation,
-        sha: ACTIVATION_TOOLING,
-        workflow: PUBLISH_WORKFLOW,
-        status: "waiting",
-        conclusion: null,
-      });
+      const current = activationRun(
+        api(`actions/runs/${runs.activation.id}`),
+        runs.activation,
+        activationReplayConclusion,
+      );
       const jobs = activationJobs(
         inventory(`actions/runs/${current.id}/attempts/${current.run_attempt}/jobs`, "jobs"),
         current,
         tag,
+        Boolean(activationReplayConclusion),
       );
       requireValue(
         id(jobs.publish.id) === activation.publishJobId &&

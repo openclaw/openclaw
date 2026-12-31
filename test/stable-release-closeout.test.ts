@@ -1,6 +1,9 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { verifyStablePublishRecovery } from "../scripts/lib/stable-publish-recovery.mjs";
+import {
+  duplicateDockerApproval,
+  verifyStablePublishRecovery,
+} from "../scripts/lib/stable-publish-recovery.mjs";
 import {
   extractStableChangelogSection,
   findAppcastWithdrawal,
@@ -450,6 +453,41 @@ describe("stable release closeout", () => {
       errors.platform,
       "Recorded aggregate app state does not match canonical release asset digests.",
     );
+  });
+
+  it("preserves duplicate approval identity only on settled checksum replay", () => {
+    const tag = "v2026.6.8";
+    const parent = { id: 16, run_attempt: 1, head_sha: "b".repeat(40) };
+    const waiting = {
+      id: 162,
+      run_id: 16,
+      run_attempt: 1,
+      head_sha: parent.head_sha,
+      name: `Publish Docker images / Approve Docker images for ${tag}`,
+      status: "waiting",
+      conclusion: null,
+    };
+    const initial = duplicateDockerApproval(
+      [waiting],
+      { ...parent, status: "waiting", conclusion: null },
+      tag,
+      false,
+    );
+    for (const conclusion of ["cancelled", "failure", "success"]) {
+      const settled = { ...waiting, status: "completed", conclusion };
+      const run = { ...parent, status: "completed", conclusion };
+      expect(duplicateDockerApproval([settled], run, tag, true).id).toBe(initial.id);
+      expect(() => duplicateDockerApproval([settled], run, tag, false)).toThrow();
+      for (const jobs of [
+        [waiting],
+        [settled, settled],
+        [{ ...settled, run_attempt: 2 }],
+        [{ ...settled, conclusion: "skipped" }],
+        [settled, { ...settled, name: "another job", conclusion: "failure" }],
+      ]) {
+        expect(() => duplicateDockerApproval(jobs, run, tag, true)).toThrow();
+      }
+    }
   });
 
   it("rejects incomplete, reused, or unbound resumed attempts before fetching publication proof", async () => {

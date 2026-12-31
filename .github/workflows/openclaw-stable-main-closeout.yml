@@ -473,6 +473,7 @@ jobs:
           FULL_RELEASE_VALIDATION_RUN_ID: ${{ needs.resolve.outputs.full_release_validation_run_id }}
           FULL_RELEASE_VALIDATION_RUN_ATTEMPT: ${{ needs.resolve.outputs.full_release_validation_run_attempt }}
           RELEASE_PUBLISH_RUN_ID: ${{ needs.resolve.outputs.release_publish_run_id }}
+          REPAIR_PARTIAL_CLOSEOUT: ${{ needs.resolve.outputs.repair_partial_closeout }}
           RESUME_ORIGINAL: ${{ inputs.resume_original }}
           RESUME_NPM: ${{ inputs.resume_npm }}
           RESUME_DOCKER: ${{ inputs.resume_docker }}
@@ -610,6 +611,7 @@ jobs:
           import { basename } from "node:path";
           const run = JSON.parse(readFileSync(process.argv[2], "utf8"));
           const resumed = process.env.RECOVER_RESUMED_ACTIVATION === "true";
+          const settledReplay = resumed && process.env.REPAIR_PARTIAL_CLOSEOUT === "true" && run.status === "completed";
           const inputs = {
             original: process.env.RESUME_ORIGINAL, npm: process.env.RESUME_NPM,
             docker: process.env.RESUME_DOCKER, activation: process.env.RESUME_ACTIVATION,
@@ -620,15 +622,15 @@ jobs:
           for (const [key, expected] of [
             ["path", ".github/workflows/openclaw-release-publish.yml"],
             ["event", "workflow_dispatch"],
-            ["status", resumed ? "waiting" : "completed"],
+            ["status", resumed && !settledReplay ? "waiting" : "completed"],
           ]) {
             if (run[key] !== expected) {
               throw new Error(`OpenClaw Release Publish must have ${key}=${expected}, got ${run[key] ?? "<missing>"}.`);
             }
           }
           const recoveryRequested = process.env.ALLOW_FAILED_PUBLISH_RECOVERY === "true";
-          if (resumed && (recoveryRequested || run.conclusion || process.env.FAST_TRACK_REQUEST_JSON)) {
-            throw new Error("Resumed activation requires a waiting parent and a distinct recovery mode.");
+          if (resumed && (recoveryRequested || (settledReplay ? !["success", "failure", "cancelled"].includes(run.conclusion) : run.conclusion) || process.env.FAST_TRACK_REQUEST_JSON)) {
+            throw new Error("Resumed activation requires a waiting parent outside replay and a distinct recovery mode.");
           }
           if (recoveryRequested && run.conclusion !== "failure") {
             throw new Error(
@@ -657,6 +659,7 @@ jobs:
             const recovery = await verifyStablePublishRecovery({
               evidence: recoveryEvidence,
               resumedActivation: resumed ? inputs : undefined,
+              activationReplayConclusion: settledReplay ? run.conclusion : null,
               manifest: JSON.parse(readFileSync(process.argv[3], "utf8")),
               sourceSha: process.env.SOURCE_SHA,
               tag: process.env.RELEASE_TAG,
