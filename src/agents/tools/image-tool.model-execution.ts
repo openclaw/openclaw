@@ -27,6 +27,7 @@ import {
   type AdmittedRunOperatorAuthority,
 } from "../admitted-run-context.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
+import { resolveBundledStaticCatalogModel } from "../embedded-agent-runner/model.static-catalog.js";
 import { resolveImageCompressionModelPolicy } from "../image-compression-policy.js";
 import { findModelInCatalog } from "../model-catalog-lookup.js";
 import {
@@ -87,7 +88,19 @@ export async function prepareImageCompressionPolicy(params: {
         provider,
       )?.models?.find((entry) => entry.id === model);
       const prepared = catalog && findModelInCatalog(catalog.entries, provider, model);
-      return { ...prepared?.mediaInput?.image, ...configured?.mediaInput?.image };
+      // A loopback viewer can run without a prepared model catalog. Use
+      // the same manifest limits as execution without starting provider hooks.
+      const defaults =
+        prepared?.mediaInput?.image ??
+        resolveBundledStaticCatalogModel({
+          provider,
+          modelId: model,
+          cfg: params.cfg,
+          workspaceDir: params.workspaceDir,
+          includeRuntimeDiscovery: true,
+          ...(runtime ? { metadataSnapshot: runtime.metadataSnapshot } : {}),
+        })?.mediaInput?.image;
+      return { ...defaults, ...configured?.mediaInput?.image };
     });
     return { imageCount: params.imageCount, models, ...(quality ? { quality } : {}) };
   }

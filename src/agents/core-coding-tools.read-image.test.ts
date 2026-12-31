@@ -28,6 +28,7 @@ function imageTools(
   mediaMaxMb?: number,
   model?: { maxBytes: number; auto?: boolean; fallbackBytes?: number },
   codingRoot = root,
+  imageModel = "proof/vision",
 ) {
   const config: import("../config/config.js").OpenClawConfig = {
     agents: {
@@ -35,7 +36,7 @@ function imageTools(
         model: { primary: "proof/text" },
         imageModel: model?.auto
           ? undefined
-          : { primary: "proof/vision", fallbacks: model?.fallbackBytes ? ["proof/strict"] : [] },
+          : { primary: imageModel, fallbacks: model?.fallbackBytes ? ["proof/strict"] : [] },
         mediaMaxMb,
       },
     },
@@ -187,6 +188,31 @@ it.each([false, true])(
     expect(await allowed.notice("model.gif")).toContain('view_image with {"path":"./model.gif"}');
   },
 );
+
+it("checks the bundled image model side limit without a prepared catalog", async () => {
+  const root = tempDirs.make("read-manifest-gif-");
+  const { withViewer, notice } = imageTools(
+    root,
+    undefined,
+    undefined,
+    undefined,
+    root,
+    "anthropic/claude-haiku-4-5",
+  );
+  finalizeAgentToolAvailability(withViewer);
+  // A one-pixel frame on a larger GIF logical screen.
+  const gif = Buffer.from("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==", "base64");
+  gif.writeUInt16LE(1000, 8);
+  gif.writeUInt16LE(1568, 6);
+  await fs.writeFile(path.join(root, "fits.gif"), gif);
+  gif.writeUInt16LE(1600, 6);
+  await fs.writeFile(path.join(root, "wide.gif"), gif);
+  const runtime = await import("./embedded-agent-runner/model.js");
+  using resolve = vi.spyOn(runtime, "resolveModelAsync");
+  expect(await notice("fits.gif")).toContain('view_image with {"path":"./fits.gif"}');
+  expect(await notice("wide.gif")).not.toContain("view_image");
+  expect(resolve).not.toHaveBeenCalled();
+});
 
 it("uses local limits without starting provider resolution to suggest a GIF", async () => {
   const root = tempDirs.make("read-local-gif-");
