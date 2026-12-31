@@ -18,6 +18,7 @@ export type MemoryFlushRunParams = {
   backgroundMaintenance?: true;
   recoveryContextTokenBudget?: number;
   compactionPending?: true;
+  replacedUserExcerpt?: (excerpt: string) => string | undefined;
   preflightAdmission?: UserTurnTranscriptAdmissionReceipt;
   onlyAccount?: ServedAccount;
   servedSpeed?: ServedRoute;

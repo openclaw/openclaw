@@ -453,7 +453,7 @@ export function scheduleSessionMaintenance(
                               );
                               const compactionPending =
                                 request.compactionPending ??
-                                (notesOwed ||
+                                (notesOwed !== undefined ||
                                   (held?.notesDue &&
                                     request.earlySummaryReady === (entry.compactionCount ?? 0)));
                               if (held && !held.notesDue && !compactionPending) {
@@ -465,6 +465,9 @@ export function scheduleSessionMaintenance(
                                 followupRun,
                                 promptForEstimate: "",
                                 ...(compactionPending ? { compactionPending } : {}),
+                                ...(notesOwed
+                                  ? { replacedUserExcerpt: notesOwed.replacedUserExcerpt }
+                                  : {}),
                                 defaultModel: followupRun.run.model,
                                 resolvedVerboseLevel: followupRun.run.verboseLevel ?? "off",
                                 sessionEntry: entry,

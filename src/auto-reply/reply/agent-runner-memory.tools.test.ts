@@ -281,6 +281,7 @@ describe("provider-owned memory flush", () => {
     };
     const retained = "Keep the Cedar project receipt.";
     const pending = "Waiting to change the project name.";
+    const replaced = "Ship the Cedar project on Friday.";
     await createUserTurnTranscriptRecorder({
       input: { text: retained },
       target: { ...target, sessionEntry: entry },
@@ -315,6 +316,7 @@ describe("provider-owned memory flush", () => {
       const { context } = resolveOpenClawPluginToolInputs({ options: { memoryFlush } });
       expect(context.resolveUserMessageExcerpt?.(retained)).toBe(retained);
       expect(context.resolveUserMessageExcerpt?.(pending)).toBeUndefined();
+      expect(context.resolveUserMessageExcerpt?.(replaced)).toBe(replaced);
       const manager = params.sessionManager;
       const source = manager?.[sessionManagerReadTranscriptBranch]().find(
         (item) => item.type === "message" && item.message.role === "user",
@@ -341,6 +343,7 @@ describe("provider-owned memory flush", () => {
 
     const result = await runDefaultMemoryFlush(entry, {
       ...overrides,
+      replacedUserExcerpt: (excerpt) => (excerpt === replaced ? replaced : undefined),
       preflightAdmission: waiting.getAdmissionReceipt(),
       cfg: {
         agents: { defaults: { sandbox: { mode: "all", workspaceAccess: "ro" } } },

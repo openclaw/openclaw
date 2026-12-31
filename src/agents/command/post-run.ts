@@ -346,7 +346,7 @@ export async function finalizeEmbeddedAgentCommand(params: {
       !result.meta.aborted &&
       ((compactionFact?.count ?? 0) === 0 ||
         (sessionKey !== undefined &&
-          owesSummaryNotes(sessionAgentId, sessionKey, runOwnedSessionId))) &&
+          owesSummaryNotes(sessionAgentId, sessionKey, runOwnedSessionId) !== undefined)) &&
       !params.preserveUserFacingSessionModelState &&
       params.opts.modelRun !== true &&
       params.opts.promptMode !== "none";

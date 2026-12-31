@@ -117,9 +117,20 @@ type PreparedSlot = {
   writing?: SummarizedPrefix;
 };
 
-export function owesSummaryNotes(agentId: string, sessionKey: string, sessionId: string): boolean {
-  const key = promptCacheKeepWarmCandidateKey(agentId, sessionKey);
-  return promptCacheKeepWarmState.notesOwed.get(key) === sessionId;
+type SummaryNotesOwed = {
+  sessionId: string;
+  replacedUserExcerpt: (excerpt: string) => string | undefined;
+};
+
+export function owesSummaryNotes(
+  agentId: string,
+  sessionKey: string,
+  sessionId: string,
+): SummaryNotesOwed | undefined {
+  const owed = promptCacheKeepWarmState.notesOwed.get(
+    promptCacheKeepWarmCandidateKey(agentId, sessionKey),
+  );
+  return owed?.sessionId === sessionId ? owed : undefined;
 }
 
 type SessionKeyChange = Extract<SessionRowChange, { sessionKey: string }>;
@@ -333,7 +344,7 @@ export const promptCacheKeepWarmState = resolveGlobalSingleton(
     /** Chats whose last early summary was unusable, by the time of the next attempt. */
     earlyPausedUntil: new Map<string, number>(),
     nearHistoryGuard: new Set<string>(),
-    notesOwed: new Map<string, string>(),
+    notesOwed: new Map<string, SummaryNotesOwed>(),
     notedSkips: new Map<string, string>(),
     served: new Map<string, { route: ServedRoute; at: number }>(),
     recoverAtMs: 0,

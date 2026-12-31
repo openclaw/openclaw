@@ -3749,7 +3749,10 @@ describe("idle summary held by keep-warm", () => {
     expectDefined(heldFor(f.manager), "held summary").notesDue = "return";
     await f.submit("what is the codeword?");
     expect(checkpoint).not.toHaveBeenCalled();
-    expect([...promptCacheKeepWarmState.notesOwed.values()]).toEqual([f.manager.getSessionId()]);
+    const [owed] = promptCacheKeepWarmState.notesOwed.values();
+    expect(owed?.sessionId).toBe(f.manager.getSessionId());
+    expect(owed?.replacedUserExcerpt("remember copper")).toBe("remember copper");
+    expect(owed?.replacedUserExcerpt("Old detail.")).toBeUndefined();
     expect(compactionEntries(f.manager)).toMatchObject([{ summary: heldSummary }]);
   });
 

@@ -22,6 +22,10 @@ import { isCurrentSessionControllerOperation } from "../../sessions/session-cont
 import { createDeferredCore } from "../../shared/deferred.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
+import {
+  promptCacheKeepWarmCandidateKey,
+  promptCacheKeepWarmState,
+} from "../prompt-cache-keep-warm-candidates.js";
 import { waitForSessionMaintenance } from "./coordinator.js";
 import { createSessionMaintenanceFollowup, scheduleSessionMaintenance } from "./run.js";
 import { blockFlush, expectEffects, memory, setup } from "./run.test-support.js";
@@ -111,6 +115,28 @@ it.each([false, true])(
       }
     }),
 );
+
+it("gives the notes owed after an idle summary the user quotes it replaced", () =>
+  withOpenClawTestState({ label: "maintenance-owed-notes" }, async ({ env }) => {
+    const { scope, schedule } = await setup(env, "maintenance-owed-notes");
+    const key = promptCacheKeepWarmCandidateKey("main", scope.sessionKey);
+    const replacedUserExcerpt = (excerpt: string) => excerpt;
+    promptCacheKeepWarmState.notesOwed.set(key, {
+      sessionId: scope.sessionId,
+      replacedUserExcerpt,
+    });
+    try {
+      schedule();
+      await waitForSessionMaintenance(scope.sessionKey);
+      expect(memory.runMemoryFlushIfNeeded.mock.calls[0]?.[0]).toMatchObject({
+        compactionPending: true,
+        replacedUserExcerpt,
+      });
+      expect(promptCacheKeepWarmState.notesOwed.has(key)).toBe(false);
+    } finally {
+      promptCacheKeepWarmState.notesOwed.delete(key);
+    }
+  }));
 
 it("admits maintenance on its Gateway successor after the foreground plugin scope closes", async () => {
   await withOpenClawTestState({ label: "maintenance-plugin-handoff" }, async ({ env }) => {

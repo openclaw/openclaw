@@ -55,6 +55,7 @@ export async function prepareMemoryFlushAttempt(params: {
   abortSignal?: AbortSignal;
   assertCurrent: () => void;
   recordPersistenceToolSuccess: () => void;
+  replacedUserExcerpt?: (excerpt: string) => string | undefined;
 }) {
   params.assertCurrent();
   const { resolution } = params;
@@ -220,6 +221,7 @@ export async function prepareMemoryFlushAttempt(params: {
                 memorySession.sessionManager[sessionManagerReadTranscriptBranch](),
               ),
             ),
+            params.replacedUserExcerpt,
           ),
           ownerPluginId: resolution.pluginId,
           persistenceToolNames: plan.persistenceToolNames,
