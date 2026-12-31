@@ -314,8 +314,8 @@ Commands OpenClaw cannot analyze never match automatically. [Some always fail](/
 
 Replace unrestricted `python3` rules to allow only `python3 safe.py`.
 
-Pause delegated wrapper jobs. Update nodes first, then the Gateway and companion.
-An older macOS companion can deny `nice` from updated nodes despite both approvals.
+Pause delegated wrapper jobs. Update nodes before the Gateway and companion.
+Older companions can deny approved wrappers.
 
 - Pause jobs relying solely on generated `cwd-argv:v1` rules marked `renew` by
   `openclaw approvals get` on macOS/Linux (`renew on POSIX` for unknown targets).
@@ -358,14 +358,15 @@ In allowlist mode:
 - Shell wrappers like `bash -c` keep only `TERM`, `LANG`, `LC_*`, `COLORTERM`,
   `NO_COLOR` and `FORCE_COLOR` overrides.
 
-Approve wrappers (`flock`, `nice`, `sandbox-exec`) separately, even around safe bins.
+Approve wrappers separately, even around safe bins.
 Unmodified verified system `env` needs only child approval.
 Approve absolute paths and arguments for wrapped Windows shells.
 Unattended private wrappers and interpreters need exact paths, arguments and directories.
 If `env`, `nice` or POSIX paths containing `..` cannot be verified, update nodes
 or specify authorized absolute paths without `..`. Older Gateways may miss node-only paths.
 
-macOS wrapper approvals require read access.
+macOS wrapper approvals require read access. For `sandbox-exec -f`, review
+the command again after changing the profile's path or contents.
 Shell `nice` or `env` may offer only **Allow once** and **Deny**.
 
 After `-` or `--`, only the selected script counts.

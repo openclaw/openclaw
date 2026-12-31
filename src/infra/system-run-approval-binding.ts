@@ -13,12 +13,14 @@ import { analyzeArgvCommand } from "./exec-argv-analysis.js";
 import { planShellAuthorization, resolveShellScriptPath } from "./exec-authorization-plan.js";
 import { hasUnquotedShellExpansionSource } from "./exec-authorization-risks.js";
 import {
+  bindSandboxProfile,
   isPosixScriptShell,
   isTransparentEnv,
   realpathForExec,
   resolveExternalLauncher,
   resolveExternalLaunchers,
   resolveCommandResolutionFromArgv,
+  type ShellLauncher,
 } from "./exec-command-resolution.js";
 import { resolveExecWrapperTrustPlan } from "./exec-wrapper-trust-plan.js";
 import { normalizeHostOverrideEnvVarKey } from "./host-env-security.js";
@@ -471,6 +473,7 @@ export async function resolvePreparedFileOperandSnapshot(
     invocation: operand.executable ? operand.invocationPath : undefined,
     path: operand.snapshot.path,
     sha256: operand.snapshot.sha256,
+    profile: operand.profile?.profileArgPattern,
   }));
   if (script?.argvIndex === childIndex) {
     const child = positions[resolution.dispatch.length];
@@ -479,7 +482,12 @@ export async function resolvePreparedFileOperandSnapshot(
     }
     child.sha256 = script.sha256;
   } else if (script) {
-    positions.push({ invocation: undefined, path: script.path, sha256: script.sha256 });
+    positions.push({
+      invocation: undefined,
+      path: script.path,
+      sha256: script.sha256,
+      profile: undefined,
+    });
   }
   return {
     ok: true,
@@ -516,7 +524,11 @@ export async function revalidateApprovedMutableFileOperand(params: {
 export type SystemRunMutableFileBinding = {
   commands: string[][];
   operands: Array<
-    { argv: string[]; pathSearch?: { path?: string; pathExt?: string } } & (
+    {
+      argv: string[];
+      pathSearch?: { path?: string; pathExt?: string };
+      profile?: ShellLauncher;
+    } & (
       | {
           kind: "mutable";
           snapshot: SystemRunApprovalFileOperand;
@@ -930,7 +942,7 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
         external.push(receiver);
       }
     }
-    for (const execution of [...external, primary]) {
+    for (const [index, execution] of [...external, primary].entries()) {
       if (!execution) {
         continue;
       }
@@ -972,7 +984,16 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
               ".EXE;.CMD;.BAT;.COM",
           }
         : undefined;
+      const launcher = external[index];
+      if (launcher && !(await bindSandboxProfile(launcher, params.cwd))) {
+        return {
+          ok: false,
+          message:
+            "SYSTEM_RUN_DENIED: check the selected sandbox profile file and read access before approval",
+        };
+      }
       const identity = {
+        ...(launcher?.profileArgPattern ? { profile: launcher } : {}),
         executable: true as const,
         literalArgv: !params.shellCommand,
         argv:
@@ -1118,6 +1139,9 @@ export async function revalidateSystemRunMutableFileBinding(params: {
   for (const operand of params.binding.operands) {
     if (!operand.executable) {
       continue;
+    }
+    if (operand.profile && !(await bindSandboxProfile(operand.profile, params.cwd))) {
+      return { ok: false, message: "SYSTEM_RUN_DENIED: sandbox profile changed before execution" };
     }
     const env = operand.pathSearch
       ? {

@@ -223,6 +223,7 @@ enum ExecApprovalEvaluator {
         cwd: String?,
         envOverrides: [String: String]?,
         agentId: String?,
+        approvedRequest: Bool = false,
         skillBinsCache: SkillBinsCache = .shared) async -> ExecApprovalEvaluation
     {
         let searchPaths = await self.searchPaths.value
@@ -246,7 +247,8 @@ enum ExecApprovalEvaluator {
             command: command,
             rawCommand: allowlistRawCommand,
             cwd: effectiveCwd,
-            env: env)
+            env: env,
+            bindProfiles: security == .allowlist || ask != .off || approvedRequest)
         let boundCommand = ExecCommandResolution.bindForAllowlistExecution(
             command: command,
             rawCommand: allowlistRawCommand,

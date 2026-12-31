@@ -1643,6 +1643,26 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
+it.skipIf(process.platform !== "darwin")(
+  "uses the node's sandbox profile for unattended approval",
+  async () => {
+    const file = path.join(request.workdir, "job.sb");
+    await fs.writeFile(file, "(version 1)(allow default)(deny file-write*)");
+    const command = `/usr/bin/sandbox-exec -f job.sb ${request.command}`;
+    savePolicy({ security: "allowlist", ask: "off" });
+    resolveDecision({ decision: "allow-always" });
+    expect((await executeWithApproval({ command })).details.status).toBe("completed");
+    expect(calledRpc("exec.approval.request")).toBe(true);
+    rpc.mockClear();
+    const run = () => execute({ security: "allowlist", ask: "off", command });
+    expect((await run()).details.status).toBe("completed");
+    await fs.writeFile(file, "(version 1)(allow default)");
+    await expect(run()).rejects.toThrow("allowlist");
+    expect(invokeCount).toBe(2);
+    expect(calledRpc("exec.approval.request")).toBe(false);
+  },
+);
+
 it.skipIf(process.platform === "win32")(
   "checks the prepared wrapper chain before dispatch",
   async () => {

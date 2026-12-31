@@ -4,6 +4,32 @@ import Testing
 @testable import OpenClaw
 
 struct ExecHostRequestEvaluatorTests {
+    @Test func `sandbox profile changes stop an approved launch`() async throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        let file = root.appendingPathComponent("job.sb")
+        let marker = root.appendingPathComponent("started")
+        try "(version 1)(deny default)".write(to: file, atomically: true, encoding: .utf8)
+        let command = ["/usr/bin/sandbox-exec", "-f", "job.sb", "/usr/bin/touch", marker.path]
+        let cwd = try #require(ExecCommandResolution.captureApprovalCwdSnapshot(root.path))
+        let positions = ExecCommandResolution.resolveForAllowlist(
+            command: command, rawCommand: nil, cwd: cwd.path, env: nil)
+        let snapshots = ExecCommandResolution.captureApprovalExecutables(positions)
+        try "(version 1)(allow default)".write(to: file, atomically: false, encoding: .utf8)
+        let result = await ExecHostExecutor.runApprovedCommand(
+            authorization: .currentPolicy(evaluatedSecurity: .full, evaluatedAsk: .off, basis: nil),
+            command: command,
+            cwd: cwd,
+            env: [:],
+            timeout: 2,
+            executableSnapshots: snapshots,
+            profiles: positions.compactMap(\.sandboxProfile))
+        #expect(result.preflightError?.contains("sandbox profile changed") == true)
+        #expect(!files.fileExists(atPath: marker.path))
+    }
+
     @Test(arguments: ["unchanged", "retarget", "edit", "replace"])
     func `retained launcher preflight`(change: String) async throws {
         let files = FileManager.default

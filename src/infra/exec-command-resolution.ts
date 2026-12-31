@@ -34,7 +34,58 @@ export type ExecutableResolution = {
   executableName: string;
 };
 
-export type ShellLauncher = ExecutableResolution & { argv: string[] };
+export type ShellLauncher = ExecutableResolution & { argv: string[]; profileArgPattern?: string };
+
+export function sandboxProfileOperand(argv: readonly string[]) {
+  if (normalizeExecutableToken(argv[0] ?? "") !== "sandbox-exec") {
+    return undefined;
+  }
+  for (let i = 1; i < argv.length; i += 2) {
+    if (argv[i] === "-f") {
+      return argv[i + 1];
+    }
+    if (argv[i] !== "-D") {
+      break;
+    }
+  }
+  return undefined;
+}
+
+export async function bindSandboxProfile(launcher: ShellLauncher, cwd = process.cwd()) {
+  const file = sandboxProfileOperand(launcher.argv);
+  if (file === undefined) {
+    return launcher.profileArgPattern === undefined;
+  }
+  try {
+    const selected = await realpathForExec(path.isAbsolute(file) ? file : `${cwd}/${file}`);
+    const handle = await fsp.open(
+      selected,
+      fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | fs.constants.O_NOFOLLOW,
+    );
+    try {
+      if (!(await handle.stat()).isFile()) {
+        return false;
+      }
+      const hash = crypto.createHash("sha256");
+      for await (const chunk of handle.createReadStream({ autoClose: false })) {
+        hash.update(chunk);
+      }
+      const pattern = buildCwdBoundHashedArgPattern(
+        launcher.argv,
+        cwd,
+        process.platform,
+        launcher,
+        `sandbox\0${selected}\0${hash.digest("hex")}\0`,
+      );
+      launcher.profileArgPattern ??= pattern;
+      return pattern === launcher.profileArgPattern;
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return false;
+  }
+}
 
 export function installedNodeLauncherName(launcher: ExecutableResolution) {
   const raw = launcher.rawExecutable;
@@ -73,6 +124,7 @@ export function preparedLauncherBinding(
         launcher.resolvedPath,
         launcher.resolvedRealPath,
         ...(rawTarget ? [rawTarget] : []),
+        ...(launcher.profileArgPattern ? [launcher.profileArgPattern] : []),
       ]),
     )
     .digest("hex");
@@ -638,6 +690,7 @@ export function buildCwdBoundHashedArgPattern(
   cwd: string,
   platform?: string | null,
   invocation?: ExecutableResolution,
+  profile = "",
 ): string {
   const windows = usesWindowsGrants(platform);
   const normalizedCwd = windows
@@ -648,7 +701,7 @@ export function buildCwdBoundHashedArgPattern(
   if (invocation?.resolvedPath && invocation.resolvedPath !== invocation.resolvedRealPath) {
     hash.update(`alias\0${invocation.resolvedPath}\0`);
   }
-  const digest = hash.update(subject, "utf8").digest("hex");
+  const digest = hash.update(profile).update(subject, "utf8").digest("hex");
   return (windows ? CWD_ARG_V1 : CWD_ARG_V2) + digest;
 }
 
@@ -738,6 +791,7 @@ export function* matchingAllowlistEntries(
   platform?: string | null,
   cwd?: string,
   retainInvocation = false,
+  profileArgPattern?: string,
 ): Generator<ExecAllowlistEntry, void> {
   if (!entries.length) {
     return;
@@ -758,7 +812,7 @@ export function* matchingAllowlistEntries(
   const allowBasename = !hasPathSelector(resolution.rawExecutable);
   let resolvedBasename: string | undefined;
   let pathOnlyMatch: ExecAllowlistEntry | null = null;
-  let cwdBoundHash: string | undefined;
+  let cwdBoundHash = profileArgPattern;
   for (const entry of entries) {
     const pattern = entry.pattern?.trim();
     if (!pattern) {

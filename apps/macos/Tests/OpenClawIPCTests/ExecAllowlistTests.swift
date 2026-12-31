@@ -779,7 +779,7 @@ struct ExecAllowlistTests {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let tool = "/usr/bin/printf"
         let child = ExecAllowlistEntry(pattern: tool)
-        for name in ["env", "sh", "nice"] {
+        for name in ["env", "sh", "nice", "flock", "timeout"] {
             let launcher = root.appendingPathComponent(name)
             let target = root.appendingPathComponent("launcher-\(name)")
             try Self.makeExecutable(at: target)
@@ -787,6 +787,8 @@ struct ExecAllowlistTests {
             let command = switch name {
             case "env": [launcher.path, "--", "/usr/bin/env", tool, "ok"]
             case "nice": [launcher.path, "-n", "1", tool, "ok"]
+            case "flock": [launcher.path, "-xn", "job.lock", tool, "ok"]
+            case "timeout": [launcher.path, "--kill-after=1", "2", tool, "ok"]
             default: [launcher.path, "-c", "\(tool) ok"]
             }
             let resolutions = ExecCommandResolution.resolveForAllowlist(
@@ -856,8 +858,13 @@ struct ExecAllowlistTests {
             ["/usr/bin/nice"],
             ["/usr/bin/nice", "-n", "1"],
             ["/usr/bin/nice", "-n3", "--"],
+            ["/usr/bin/nohup"],
+            ["/usr/bin/nohup", "--"],
+            ["/usr/bin/time", "-p"],
+            ["/usr/bin/caffeinate", "-i", "-t", "1"],
+            ["/usr/bin/arch", "-arm64"],
+            ["/usr/bin/stdbuf", "-o", "L"],
             ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)"],
-            ["/usr/bin/sandbox-exec", "-D", "NAME=value", "-f", "job.sb", "--"],
         ] {
             let launcher = ExecAllowlistEntry(pattern: prefix[0])
             let command = prefix + ["printf", "ok"]
@@ -871,6 +878,33 @@ struct ExecAllowlistTests {
                 command: command, rawCommand: nil, resolutions: positions) == prefix + [tool, "ok"])
             #expect(ExecCommandResolution.captureApprovalExecutables(positions).map(\.path) == [prefix[0], tool])
         }
+    }
+
+    @Test func `saved sandbox permissions follow the selected policy`() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        let file = root.appendingPathComponent("job.sb")
+        let command = ["/usr/bin/sandbox-exec", "-D", "NAME=value", "-f", "job.sb", "--", "/usr/bin/printf", "ok"]
+        let original = "(version 1)(deny default)"
+        try original.write(to: file, atomically: true, encoding: .utf8)
+        let grants = ExecCommandResolution.resolveAllowAlwaysPatterns(command: command, cwd: root.path, env: nil)
+            .map { ExecAllowlistEntry(pattern: $0.pattern, source: "allow-always", argPattern: $0.argPattern) }
+        #expect(grants.count == 2)
+        func matches() -> Bool {
+            let positions = ExecCommandResolution.resolveForAllowlist(
+                command: command, rawCommand: nil, cwd: root.path, env: nil)
+            return ExecAllowlistMatcher.matchAll(entries: grants, resolutions: positions).count == 2
+        }
+        #expect(matches())
+        try "(version 1)(allow default)".write(to: file, atomically: false, encoding: .utf8)
+        #expect(!matches())
+        try original.write(to: file, atomically: true, encoding: .utf8)
+        #expect(matches())
+        try files.removeItem(at: file)
+        #expect(!matches())
+        #expect(ExecCommandResolution.resolveAllowAlwaysPatterns(command: command, cwd: root.path, env: nil).isEmpty)
     }
 
     @Test func `shell comments and unbound dispatch wrappers cannot receive reusable binding`() {
@@ -888,6 +922,9 @@ struct ExecAllowlistTests {
         for command in [
             ["/usr/bin/nice", "-n", "1"],
             ["/usr/bin/nice", "-n", "bad", "/usr/bin/printf", "ok"],
+            ["/usr/bin/nohup", "-x", "/usr/bin/printf"],
+            ["/usr/bin/time", "-o", "log", "/usr/bin/printf"],
+            ["/usr/bin/arch", "-e", "PATH=.", "/usr/bin/printf"],
             ["/usr/bin/nice", "-n", "1", "/bin/sh", "-c", "echo ok"],
             ["/usr/bin/sandbox-exec", "-p", "/usr/bin/printf"],
             ["/usr/bin/sandbox-exec", "-D", "NAME=value", "/usr/bin/printf"],

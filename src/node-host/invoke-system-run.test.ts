@@ -1928,6 +1928,32 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     });
   });
 
+  it.skipIf(process.platform === "win32")(
+    "rechecks a sandbox profile after authorization commit",
+    async () => {
+      const cwd = fixtureDir("dispatch-profile-");
+      const launcher = executable(cwd, "sandbox-exec");
+      const child = executable(cwd, "report");
+      const file = path.join(cwd, "job.sb");
+      fs.writeFileSync(file, "(version 1)(deny default)");
+      const command = [launcher, "-f", "job.sb", child];
+      const allowlist = [{ pattern: launcher }, { pattern: child }];
+      approvalsStore.saveExecApprovals(policy("allowlist", "off", "deny", { main: { allowlist } }));
+      const request = { security: "allowlist", ask: "off", command, cwd } as const;
+      expect(runArgv((await runLocal(request)).runCommand)).toEqual(command);
+      const changed = await runLocal({
+        ...request,
+        commitExecAuthorization: async (params) => {
+          const assertCurrent = await commitExecAuthorizationLocked(params);
+          fs.writeFileSync(file, "(version 1)(allow default)");
+          return assertCurrent;
+        },
+      });
+      expect(changed.runCommand).not.toHaveBeenCalled();
+      expectError(changed.sendInvokeResult, "changed before execution");
+    },
+  );
+
   it("checks a private PowerShell receiver on fresh dispatch through authorization commit", async () => {
     const cwd = fixtureDir("dispatch-receiver-");
     const wrapper = executable(cwd, "nice");

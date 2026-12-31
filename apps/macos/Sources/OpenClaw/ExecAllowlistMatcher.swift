@@ -105,8 +105,8 @@ enum ExecAllowlistMatcher {
         let current = ExecCommandResolution.cwdBoundArgPatternPrefix
         if argPattern.hasPrefix(current) || argPattern.hasPrefix(self.v1ArgPatternPrefix) {
             guard let cwd = resolution.cwd else { return false }
-            let expected = ExecCommandResolution.cwdBoundArgPattern(
-                argv: argv, cwd: cwd, alias: resolution.aliasPath)
+            if let profile = resolution.sandboxProfile, profile.binding == nil { return false }
+            let expected = resolution.approvalPattern(argv: argv, cwd: cwd)
             return argPattern == expected || argPattern == self.v1ArgPatternPrefix + expected.dropFirst(current.count)
         }
         if argPattern.hasPrefix(self.legacyArgPatternPrefix) {

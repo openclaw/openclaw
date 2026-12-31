@@ -26,7 +26,8 @@ enum ExecHostExecutor {
             displayCommand: validatedRequest.displayCommand,
             cwd: effectiveCwd,
             envOverrides: request.env,
-            agentId: request.agentId)
+            agentId: request.agentId,
+            approvedRequest: validatedRequest.approvalSource != nil || request.approvalDecision != nil)
         guard !Task.isCancelled else { return self.cancelledResponse() }
         if let reason = context.unavailableReason {
             return self.errorResponse(
@@ -63,8 +64,9 @@ enum ExecHostExecutor {
         if executableSnapshots.isEmpty, context.allowlistResolutions.contains(where: \.retainsInvocation) {
             return self.errorResponse(
                 code: "UNAVAILABLE",
-                message: "SYSTEM_RUN_DENIED: cannot verify the selected executables. " +
-                    "Check each program path and execute permission. Approval also requires read access.",
+                message: "SYSTEM_RUN_DENIED: cannot verify the selected command. " +
+                    "Check program paths and execute permission. Approval requires read access " +
+                    "to the programs and any sandbox profile file.",
                 reason: "approval-required")
         }
         if case .requiresPrompt = policy {
@@ -142,6 +144,7 @@ enum ExecHostExecutor {
             delayedPolicySnapshot: validatedRequest.delayedPolicySnapshot)
         let timeoutSec = request.timeoutMs.flatMap { Double($0) / 1000.0 }
         let env = context.env
+        let profiles = context.allowlistResolutions.compactMap(\.sandboxProfile)
         if case let .failure(error) = await ExecApprovalsStore.commitExecution(executionCommit) {
             return self.errorResponse(
                 code: "UNAVAILABLE",
@@ -159,7 +162,8 @@ enum ExecHostExecutor {
                 cwd: approvedCwdSnapshot,
                 env: env,
                 timeout: timeoutSec,
-                executableSnapshots: executableSnapshots)
+                executableSnapshots: executableSnapshots,
+                profiles: profiles)
         }
         return await self.commandResponse(execution: execution)
     }
@@ -170,7 +174,8 @@ enum ExecHostExecutor {
         cwd: ExecApprovalCwdSnapshot,
         env: [String: String],
         timeout: Double?,
-        executableSnapshots: [ExecApprovalExecutableSnapshot] = []) async -> ShellExecutor.ShellResult
+        executableSnapshots: [ExecApprovalExecutableSnapshot] = [],
+        profiles: [ExecCommandResolution.SandboxProfile] = []) async -> ShellExecutor.ShellResult
     {
         await ShellExecutor.runDetailed(
             command: command,
@@ -183,6 +188,9 @@ enum ExecHostExecutor {
                     ExecCommandResolution.revalidateApprovalExecutable($0, cwd: cwd.path, env: env)
                 }) else {
                     return "SYSTEM_RUN_DENIED: approved executable changed before execution"
+                }
+                guard profiles.allSatisfy(\.isCurrent) else {
+                    return "SYSTEM_RUN_DENIED: sandbox profile changed before execution"
                 }
                 // Local policy is committed, but Gateway-derived trust can retire
                 // while the command waits for application launch admission.

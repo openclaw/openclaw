@@ -1626,6 +1626,29 @@ it("persists the zsh script that runs after a value-free -O option", async () =>
   ]);
 });
 
+it.skipIf(process.platform === "win32")(
+  "binds a saved sandbox policy to the selected file",
+  async () => {
+    const f = fixture();
+    const launcher = f.exe("sandbox-exec");
+    const child = f.exe("report");
+    const original = "(version 1)(deny default)";
+    const file = f.write("job.sb", original);
+    const argv = [launcher, "-D", "NAME=value", "-f", "job.sb", child, "ok"];
+    const rules = await f.patterns(await f.analyze(argv));
+    expect(rules.map((rule) => rule.pattern)).toEqual([launcher, child]);
+    const matches = async () => f.allowed(await f.analyze(argv), [...rules]);
+    expect(await matches()).toBe(true);
+    fs.writeFileSync(file, "(version 1)(allow default)");
+    expect(await matches()).toBe(false);
+    fs.writeFileSync(file, original);
+    expect(await matches()).toBe(true);
+    fs.unlinkSync(file);
+    expect(await matches()).toBe(false);
+    expect(await f.patterns(await f.analyze(argv))).toEqual([]);
+  },
+);
+
 it.each([
   ["/usr/bin/caffeinate -d -w 42"],
   [

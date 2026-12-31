@@ -41,6 +41,7 @@ import {
 import {
   type CommandResolution,
   type ShellLauncher,
+  bindSandboxProfile,
   hasLauncherParent,
   isInstalledGitExecutable,
   installedNodeLauncherName,
@@ -54,6 +55,7 @@ import {
   requiresExecApprovalRenewal,
   resolveExecutableRealPath,
   resolveExternalLaunchers,
+  sandboxProfileOperand,
 } from "./exec-command-resolution.js";
 import {
   DEFAULT_SAFE_BINS,
@@ -395,6 +397,17 @@ async function matchDispatch(
     const rules = trusted
       ? context.allowlist
       : context.allowlist.filter((entry) => entry.pattern === target || entry.pattern === "*");
+    if (!rules.length) {
+      return null;
+    }
+    if (
+      sandboxProfileOperand(launcher.argv) !== undefined &&
+      !(context.preparedDispatch || context.remoteAbsolutePaths
+        ? prepared?.profileArgPattern
+        : await bindSandboxProfile(launcher, context.cwd))
+    ) {
+      return null;
+    }
     const match = matchAllowlist(
       rules,
       remote ? { ...launcher, resolvedPath: target, resolvedRealPath: target } : launcher,
@@ -402,6 +415,7 @@ async function matchDispatch(
       context.platform,
       context.cwd,
       true,
+      launcher.profileArgPattern,
     );
     if (!match) {
       return null;
@@ -1673,18 +1687,19 @@ export async function resolveAllowAlwaysPatternEntries(params: {
       if (await isTransparentEnv(launcher)) {
         continue;
       }
-      if (!launcher.resolvedRealPath) {
+      if (!launcher.resolvedRealPath || !(await bindSandboxProfile(launcher, params.cwd))) {
         return [];
       }
       addAllowAlwaysPattern(
         patterns,
         launcher.resolvedRealPath,
-        buildCwdBoundHashedArgPattern(
-          launcher.argv,
-          params.cwd ?? process.cwd(),
-          params.platform,
-          launcher,
-        ),
+        launcher.profileArgPattern ??
+          buildCwdBoundHashedArgPattern(
+            launcher.argv,
+            params.cwd ?? process.cwd(),
+            params.platform,
+            launcher,
+          ),
       );
     }
     for (const entry of child) {

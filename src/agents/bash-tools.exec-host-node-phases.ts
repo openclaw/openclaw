@@ -44,6 +44,7 @@ import {
   installedNodeLauncherName,
   matchesCwdBoundArgPattern,
   preparedLauncherBinding,
+  sandboxProfileOperand,
   type ShellLauncher,
 } from "../infra/exec-command-resolution.js";
 import { isWindowsShellWrapperAllowlistBlocked } from "../infra/exec-policy.js";
@@ -200,7 +201,8 @@ function resolveNodeDispatch(
     const { rawExecutable, argv } = launcher;
     const claim = claims?.[index];
     const parent = hasLauncherParent(rawExecutable);
-    if (parent && !claim) {
+    const fileProfile = sandboxProfileOperand(argv) !== undefined;
+    if ((parent || fileProfile) && !claim) {
       return null;
     }
     const absolute = path.posix.isAbsolute(rawExecutable);
@@ -215,11 +217,23 @@ function resolveNodeDispatch(
       const explicitPath = rawExecutable.includes("/");
       const requested = explicitPath ? path.posix.resolve(cwd, rawExecutable) : rawExecutable;
       const reported = explicitPath ? invocation : path.posix.basename(invocation);
-      if (
-        reported !== requested ||
-        claim.binding !==
-          preparedLauncherBinding(prepared.argv, cwd, index, selected, parent ? target : undefined)
-      ) {
+      if (reported !== requested) {
+        return null;
+      }
+      const matchesBinding = (position: ShellLauncher) =>
+        claim.binding ===
+        preparedLauncherBinding(prepared.argv, cwd, index, position, parent ? target : undefined);
+      if (fileProfile) {
+        selected.profileArgPattern = coverage?.patterns.find(
+          (entry) =>
+            entry.pattern === target &&
+            entry.argPattern &&
+            matchesBinding({ ...selected, profileArgPattern: entry.argPattern }),
+        )?.argPattern;
+        if (!selected.profileArgPattern) {
+          return null;
+        }
+      } else if (!matchesBinding(selected)) {
         return null;
       }
     }
@@ -231,7 +245,8 @@ function resolveNodeDispatch(
           entry.pattern === target &&
           matchesCwdBoundArgPattern(
             entry,
-            buildCwdBoundHashedArgPattern(argv, cwd, platform, selected),
+            selected.profileArgPattern ??
+              buildCwdBoundHashedArgPattern(argv, cwd, platform, selected),
           ),
       );
     if (!covered && !((claim || absolute) && installedNodeLauncherName(selected) === "env")) {
@@ -945,6 +960,7 @@ export async function analyzeNodeApprovalRequirement(params: {
   const inspection = segmentsForInspection(autoReviewBindingEval.segments);
   const oneShotLauncher =
     (params.prepared.execHost === "app" && isNodeTransport && dispatch.length > 0) ||
+    (!coversDispatch && dispatch.some(({ argv }) => sandboxProfileOperand(argv) !== undefined)) ||
     (windowsDispatch && !coversDispatch);
   const coverage = params.prepared.allowAlwaysCoverage;
   const legacyLauncher =
