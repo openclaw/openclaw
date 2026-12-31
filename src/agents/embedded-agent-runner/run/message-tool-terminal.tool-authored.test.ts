@@ -8,10 +8,8 @@ import {
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { MessagingToolSourceReplyPayload } from "../../embedded-agent-messaging.types.js";
 import { Agent, type AgentTool } from "../../runtime/index.js";
-import {
-  consumeSwarmStructuredOutput,
-  createStructuredOutputTool,
-} from "../../tools/structured-output-tool.js";
+import { consumeSwarmStructuredOutput } from "../../subagents/swarm/swarm-structured-output.js";
+import { createStructuredOutputTool } from "../../tools/structured-output-tool.js";
 import {
   installSwarmCollectorTerminalHook,
   installToolAuthoredSourceReplyTerminalHook,

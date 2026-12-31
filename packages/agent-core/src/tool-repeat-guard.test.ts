@@ -1100,6 +1100,40 @@ describe("agent loop repeat guard", () => {
     },
   );
 
+  it("accepts a restored custom prompt only once recovery has settled", async () => {
+    const executed: string[] = [];
+    const tools = [makeTool("read", executed)];
+    const first = captureAgent(tools, {}, [
+      Array.from({ length: 19 }, (_, i) => makeCall("read", String(i))),
+      [makeCall("read", "denied")],
+      answer,
+    ]);
+    setInternalToolRepeatPolicy(first.agent, { enabled: true, recoveryAttempts: 1 });
+    await first.agent.prompt("Check.");
+    const saved = first.agent.state.messages;
+    expect(saved.at(-1)).toMatchObject({ role: "assistant", stopReason: "stop", content: answer });
+    const prompt = {
+      role: "custom" as const,
+      customType: "fixture-context",
+      content: "Next task.",
+      display: true,
+      timestamp: 4,
+    };
+    const restored = captureAgent(tools, {}, [answer]);
+    restored.agent.state.messages = structuredClone(saved.slice(0, -1));
+    await expect(restored.agent.prompt(prompt)).rejects.toMatchObject({ role: "custom" });
+    expect(restored.requests).toHaveLength(0);
+    restored.agent.state.messages = structuredClone(saved);
+    await restored.agent.prompt(prompt);
+    expect(restored.requests).toHaveLength(1);
+    expect(restored.agent.state.messages.at(-2)).toEqual(prompt);
+    expect(restored.agent.state.messages.at(-1)).toMatchObject({
+      role: "assistant",
+      content: answer,
+    });
+    expect(executed).toHaveLength(19);
+  });
+
   it("requires retained recovery after an internal retry pauses on an independent result", async () => {
     const state = createToolRepeatState();
     const executed: string[] = [];

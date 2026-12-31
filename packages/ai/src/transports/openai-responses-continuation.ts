@@ -985,24 +985,26 @@ export class PersistentResponsesTurn {
         .filter(
           (item) => item.type === "function_call" || ("role" in item && item.role === "assistant"),
         );
-      const history = input
-        .slice(0, start)
-        .flatMap((item) =>
-          "role" in item && (item.role === "user" || item.role === "assistant") ? [item.role] : [],
-        );
-      return { history, items: projectJsonObject(normalizeAssistantReplayInput(items)) };
+      return {
+        prefix: input.slice(0, start),
+        items: projectJsonObject(normalizeAssistantReplayInput(items)),
+      };
     };
     const original = activeRound(request);
     return (payload: ResponsesContinuationRequest) => {
       const current = activeRound(payload);
-      if (current.history.at(-1) === "assistant") {
-        let cursor = 0;
-        for (const role of current.history) {
-          const slot = original.history.indexOf(role, cursor);
-          if (slot < 0) {
-            throw persistentChainLostError();
-          }
-          cursor = slot + 1;
+      const boundary = current.prefix.findLastIndex(
+        (item) => !("role" in item && item.role === "assistant"),
+      );
+      const adjacent = current.prefix.length - boundary - 1;
+      if (adjacent) {
+        const anchor = current.prefix[boundary];
+        const retained = anchor ? original.prefix.lastIndexOf(anchor) : -1;
+        const available = original.prefix
+          .slice(retained + 1)
+          .filter((item) => "role" in item && item.role === "assistant");
+        if (adjacent > available.length) {
+          throw persistentChainLostError();
         }
       }
       if (!projectedJsonEqual(original.items, current.items)) {

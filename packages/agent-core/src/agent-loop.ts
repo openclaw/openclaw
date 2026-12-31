@@ -112,7 +112,13 @@ export async function runAgentLoop(
     !repeatState.recovery &&
     context.messages.findLast(
       (message) =>
-        isUserInput(message) || (message.role === "toolResult" && message.openclawRecoveryPending),
+        isUserInput(message) ||
+        (message.role === "assistant" &&
+          (message.openclawToolTurnEnded ||
+            (message.stopReason === "stop" &&
+              message.endTurn !== false &&
+              !message.content.some((item) => item.type === "toolCall")))) ||
+        (message.role === "toolResult" && message.openclawRecoveryPending),
     )?.role === "toolResult";
   if (missingRecovery && !inputPrompts.some(isUserInput)) {
     throw new TranscriptNotContinuableError(context.messages.at(-1)?.role ?? "toolResult");

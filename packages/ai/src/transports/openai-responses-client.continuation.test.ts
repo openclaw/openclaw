@@ -1835,6 +1835,7 @@ describe("native OpenAI Responses SSE continuation", () => {
       "remove historical user",
       "rewrite historical reply and remove user",
       "add developer and remove historical user",
+      "prepend older user and remove historical user",
       "normalize draft metadata",
       "lost state",
       "lost with guidance",
@@ -1897,6 +1898,8 @@ describe("native OpenAI Responses SSE continuation", () => {
                 payload.input.splice(2, 1);
                 if (change === "add developer and remove historical user") {
                   payload.input.unshift({ role: "developer", content: "Keep it short." });
+                } else if (change === "prepend older user and remove historical user") {
+                  payload.input.unshift({ role: "user", content: "Earlier context." });
                 }
               }
               if (change === "normalize draft metadata" && Array.isArray(payload.input)) {
