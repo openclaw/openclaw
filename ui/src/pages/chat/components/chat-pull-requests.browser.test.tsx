@@ -481,7 +481,7 @@ it("continues keyboard focus into revealed pull requests and keeps the active pu
       return (
         <>
           <style>{baseStyles + componentsStyles + layoutStyles + detailsStyles}</style>
-          <section class="chat-details" style="position:relative;width:360px">
+          <section class="chat-details" style={{ position: "relative", width: "360px" }}>
             <ChatPullRequests
               compact
               previewLimit={5}
