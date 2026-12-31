@@ -45,6 +45,16 @@ const catalog = {
         "The reply ended before the message could join it. The message remains queued.",
       steerUnconfirmed:
         "Couldn’t confirm whether this message joined the reply. Check its position before trying again.",
+      steerLabel: {
+        queued: "Not joined",
+        busy: "Still being handled",
+        incompatible: "Waits for next turn",
+        refused: "Couldn’t steer",
+        no_active_run: "No active reply",
+        target_ended: "Reply ended",
+        unconfirmed: "Not confirmed",
+      },
+      steerWhy: "Why?",
       reason,
       heldReason,
       heldResult: {

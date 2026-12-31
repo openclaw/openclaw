@@ -26,7 +26,7 @@ import { chatOutboxItemMatchesPane } from "./chat-outbox-owner.projection.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import type { ChatRetryIntent } from "./chat-outbox-readiness.ts";
 import { flushChatQueueForEvent } from "./chat-outbox-resume.ts";
-import { queuedSteerNoteKey } from "./chat-pending-input-display.ts";
+import { describeQueuedSteer } from "./chat-pending-input-display.ts";
 import {
   describeFailedSteer,
   getChatPendingInputs,
@@ -115,7 +115,7 @@ export async function steerQueuedChatMessage(host: ChatHost, id: string): Promis
     } else if (result.status === "queued") {
       setSteerFeedback(view, runId, {
         kind: "queued",
-        text: t(queuedSteerNoteKey(result.reason)),
+        ...describeQueuedSteer(result.reason, t),
       });
       show(steering, { ...steering, steerOutcome: result });
     }

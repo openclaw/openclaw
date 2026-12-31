@@ -200,7 +200,12 @@ export function describeFailedSteer(
   previousOutcome: ChatPendingInputView["queuedInputs"][number]["steerOutcome"],
 ): ChatSteerNote {
   if (isGatewayRestartUnavailableError(error) || isGatewaySuspendUnavailableError(error)) {
-    return { kind: "refused", text: t("chat.pendingInputs.steerUnavailable"), previousOutcome };
+    return {
+      kind: "refused",
+      label: t("chat.pendingInputs.steerLabel.refused"),
+      text: t("chat.pendingInputs.steerUnavailable"),
+      previousOutcome,
+    };
   }
   const detail = error === undefined ? "" : formatUiError(error);
   const refused =
@@ -212,6 +217,7 @@ export function describeFailedSteer(
     : t("chat.pendingInputs.steerUnconfirmed");
   return {
     kind: refused ? "refused" : "unconfirmed",
+    label: t(`chat.pendingInputs.steerLabel.${refused ? "refused" : "unconfirmed"}`),
     text: [outcome, detail].filter(Boolean).join("\n"),
     previousOutcome,
   };

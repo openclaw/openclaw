@@ -1,4 +1,4 @@
-import { For, createMemo, createUniqueId, onSettled } from "solid-js";
+import { For, createMemo, createSignal, createUniqueId, onSettled } from "solid-js";
 import "../../../styles/chat/composer-queue-content.css";
 import { IconButton } from "../../../components/solid/icon-button.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
@@ -413,6 +413,9 @@ function ChatQueueItem(rowProps: {
     (item().waitingForInjection &&
       !isFollowUpQueueMode(item().queueMode) &&
       (item().sendState === "submitting" || item().sendState === "sending"));
+  const reasonId = `chat-queue-reason-${createUniqueId()}`;
+  const [reasonOpen, setReasonOpen] = createSignal(false);
+  const reason = () => (editing() || paused() ? undefined : item().steerNote);
   const stateLabel = (): string | null => {
     if (steering()) {
       return t("chat.pendingInputs.steering");
@@ -715,7 +718,21 @@ function ChatQueueItem(rowProps: {
                 {t("chat.queue.steer")}
               </span>
             ) : null}
-            {stateLabel() && (!failed() || !item().sendError) ? (
+            {reason() ? (
+              <button
+                class="chat-queue__state chat-queue__reason"
+                type="button"
+                aria-label={reason()!.label}
+                aria-expanded={reasonOpen() ? "true" : "false"}
+                aria-controls={reasonOpen() ? reasonId : undefined}
+                title={reason()!.text}
+                onClick={() => setReasonOpen((open) => !open)}
+                onDblClick={(event: MouseEvent) => event.stopPropagation()}
+              >
+                <span class="chat-queue__reason-label">{reason()!.label}</span>
+                <span class="chat-queue__reason-why">{t("chat.pendingInputs.steerWhy")}</span>
+              </button>
+            ) : stateLabel() && (!failed() || !item().sendError) ? (
               <span
                 class={{
                   "chat-queue__badge": failed() || reconnecting(),
@@ -851,6 +868,11 @@ function ChatQueueItem(rowProps: {
           />
         )}
       </span>
+      {reason() && reasonOpen() ? (
+        <span class="chat-queue__reason-text" id={reasonId}>
+          {reason()!.text}
+        </span>
+      ) : null}
       {item().sendError && !reconnecting() ? (
         <span class="chat-queue__error">
           {failed() && stateLabel() ? <span class="chat-queue__badge">{stateLabel()}</span> : null}

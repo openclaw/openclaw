@@ -84,14 +84,38 @@ const rowNotes = (view: ChatPendingInputView) =>
     collectUnreadSteers(new Map(), [...view.queuedInputs, ...view.page.items], "active-run"),
     view.cancelling,
     view.steerFeedback,
-  ).map(({ sendError }) => sendError);
+  ).map(({ steerNote: note }) => note?.text);
 
 const queuedNotes = (view: ChatPendingInputView) =>
   buildPendingInputQueueItems(view.queuedInputs, view.cancelling, view.steerFeedback).map(
-    ({ sendError }) => sendError,
+    ({ steerNote: note }) => note?.text,
   );
 
 describe("chat composer steering queue", () => {
+  it("opens the reason a message waits only on request", async () => {
+    const [a, b] = ["The reply ended first.", "No reply to guide."];
+    const queue = [
+      { ...waiting("a", 1), serverQueued: true as const, steerNote: { label: "Ended", text: a } },
+      { ...waiting("b", 2), serverQueued: true as const, steerNote: { label: "None", text: b } },
+      { ...waiting("c", 3), serverQueued: true as const },
+    ];
+    const { container } = renderQueue({ queue });
+    const reasons = all(container, "reason") as HTMLButtonElement[];
+    expect(reasons.map((button) => [button.ariaLabel, button.title])).toEqual([
+      ["Ended", a],
+      ["None", b],
+    ]);
+    expect(find(container, "reason-text")).toBeNull();
+    reasons[0]!.click();
+    await waitForSolid(() => expect(find(container, "reason-text")?.textContent).toBe(a));
+    expect(reasons.map((button) => button.getAttribute("aria-expanded"))).toEqual([
+      "true",
+      "false",
+    ]);
+    reasons[0]!.click();
+    await waitForSolid(() => expect(find(container, "reason-text")).toBeNull());
+  });
+
   it("highlights selected people and known skills without promoting plain tokens", async () => {
     const originalCommands = [...SLASH_COMMANDS];
     onTestFinished(() => replaceSlashCommands(originalCommands));
@@ -236,7 +260,7 @@ describe("chat composer steering queue", () => {
         view.steerFeedback,
       ),
     });
-    expect(text(container, "error-text")).toBe(t("chat.pendingInputs.steerBusy"));
+    expect(find(container, "reason")?.title).toBe(t("chat.pendingInputs.steerBusy"));
     expect(host.chatError).toBeNull();
     expect(host.request.mock.calls.map(([method]) => method)).toEqual([
       "chat.steerNow",

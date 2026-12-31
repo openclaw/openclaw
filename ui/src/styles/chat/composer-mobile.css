@@ -234,6 +234,14 @@
     overscroll-behavior: contain;
   }
 
+  .chat-queue__reason-label {
+    display: none;
+  }
+
+  .chat-queue__reason-why {
+    display: inline;
+  }
+
   &[data-composer-resting="true"] .agent-chat__input-btn--attach {
     width: 32px;
     min-width: 32px;
