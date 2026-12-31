@@ -20,6 +20,7 @@ import {
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { requesterTurnEnd } from "./subagent-requester-turn-liveness.js";
 import { getSubagentRunRuntimeKey } from "./subagent-run-generation.js";
+import { subagentStopsFinished } from "./subagent-stop-mark.js";
 
 export const resumeAncestorCleanup = (
   context: SubagentLifecycleAnnounceCleanupContext,
@@ -156,6 +157,9 @@ export const startSubagentAnnounceCleanupFlow = (
       );
       if (isGatewayRestartDraining()) {
         return;
+      }
+      if (!resultsBeingRead.has(entry.runId)) {
+        await subagentStopsFinished(entry);
       }
     }
     if (!(await isStillCurrent())) {

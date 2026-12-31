@@ -1,6 +1,7 @@
 // oxfmt-ignore
 import { runSubagentStateWorkerOperation, useSubagentControlFixture } from "./subagent-control.test-support.js";
 import { existsSync } from "node:fs";
+import { setTimeout as sleep } from "node:timers/promises";
 import {
   afterEach,
   assert,
@@ -32,6 +33,7 @@ import { chatRef } from "../../../sessions/chat-ref.js";
 import { readPendingOwed } from "../../../sessions/owed.js";
 import { withSessionTurn } from "../../../sessions/session-controller.admission.js";
 import * as lifecycle from "../../../sessions/session-controller.lifecycle.js";
+import * as wakeLoop from "../../../sessions/wake.js";
 import { trackAsyncWork } from "../../../shared/async-work-scope.js";
 import { resolveOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db.paths.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
@@ -49,6 +51,7 @@ import { abortControlledSubagents } from "../cancel-descendants.js";
 import { resolveStoredSubagentCapabilities } from "../spawn/subagent-capabilities.js";
 import { withPreparedSessionCapabilityRead } from "../spawn/subagent-session-store.js";
 import { holdQueuedSwarmRun, releaseSwarmRun, reserveSwarmRun } from "../swarm/swarm-scheduler.js";
+import * as dropResults from "./subagent-control-drop-results.js";
 import { killSessionSubagentRuns, killSubagentRunAdmin } from "./subagent-control-kill.js";
 import { joinSubagentProgressDraft } from "./subagent-live-progress.js";
 import { adoptSubagentProgressDraft } from "./subagent-progress-draft.js";
@@ -920,21 +923,137 @@ describe("subagent progress drafts", () => {
     },
   );
 
+  const STOP_ORDERS = ["the wait for the parent ends", "Stop saves"] as const;
+  function forceStopOrder(first: (typeof STOP_ORDERS)[number]) {
+    const waitEnded = sync.createDeferred();
+    const saved = sync.createDeferred();
+    const wakeForOwed = wakeLoop.wakeForOwed;
+    vi.spyOn(wakeLoop, "wakeForOwed").mockImplementation((owed) => {
+      const receipt = wakeForOwed(owed);
+      void receipt.settled.then(() => waitEnded.resolve());
+      return first === "Stop saves"
+        ? { ...receipt, settled: saved.promise.then(() => receipt.settled) }
+        : receipt;
+    });
+    const drop = dropResults.dropUndeliveredSubagentResults;
+    vi.spyOn(dropResults, "dropUndeliveredSubagentResults").mockImplementation(async (params) => {
+      if (first === "the wait for the parent ends") {
+        await waitEnded.promise;
+        await sleep(500);
+      }
+      try {
+        return await drop(params);
+      } finally {
+        saved.resolve();
+      }
+    });
+  }
+
   it("does not save a result that Stop took back unread as delivered", async () => {
     await adoptCohort(["a"]);
     const turns = keepRequesterBusy();
+    forceStopOrder("the wait for the parent ends");
     emitEnd("a");
     await vi.waitFor(() => expect(turns).toHaveBeenCalled(), { timeout: 10_000 });
-    fixture.rejectRegistryWrites(
-      (row) => row.suppressCompletionDelivery === true,
-      "stop write rejected",
-    );
 
-    expect(await abortControlledSubagents(stopParams())).toMatchObject({ status: "error" });
+    expect(await abortControlledSubagents(stopParams())).toMatchObject({
+      status: "ok",
+      unaddedResults: 1,
+    });
     await fixture.settle();
 
     expect(turns).toHaveBeenCalledOnce();
-    expect(loadSubagentRegistryFromSqlite().get("a")?.delivery?.status).not.toBe("delivered");
+    expect(loadSubagentRegistryFromSqlite().get("a")?.delivery?.status).toBe("not_required");
+  });
+
+  async function prepareDeletableHelper() {
+    const scope = {
+      agentId: "main",
+      storePath: storePath(),
+      sessionKey: childKey("a"),
+      sessionId: "a-session",
+    };
+    const deleted: unknown[] = [];
+    fixture.gateway.mockImplementation(async (request) => {
+      if (request.method !== "sessions.delete") {
+        return await new Promise<never>(() => {});
+      }
+      deleted.push(request.params);
+      await sessions.deleteSessionEntryLifecycle({
+        agentId: scope.agentId,
+        storePath: scope.storePath,
+        target: { canonicalKey: scope.sessionKey, storeKeys: [scope.sessionKey] },
+        archiveTranscript: false,
+        deleteTranscriptWithoutArchive: true,
+      });
+      return { ok: true };
+    });
+    await yieldCohort("parent-turn", ["a"], undefined, undefined, "delete");
+    await sessions.appendTranscriptMessage(scope, {
+      message: { role: "assistant", content: CHILD_RESULT, stopReason: "stop" },
+    });
+    return {
+      deleted,
+      chat: () => sessions.loadSessionEntry(scope),
+      answer: async () => JSON.stringify(await sessions.loadTranscriptEvents(scope)),
+    };
+  }
+
+  it.each(STOP_ORDERS)(
+    "keeps the chat of a helper whose unread result Stop took back when %s first",
+    async (first) => {
+      const helper = await prepareDeletableHelper();
+      const turns = keepRequesterBusy();
+      forceStopOrder(first);
+      emitEnd("a");
+      await vi.waitFor(() => expect(turns).toHaveBeenCalled(), { timeout: 10_000 });
+
+      const stopped = await abortControlledSubagents(stopParams());
+      await fixture.settle();
+
+      expect(helper.deleted).toEqual([]);
+      expect(helper.chat()).toMatchObject({ sessionId: "a-session" });
+      expect(await helper.answer()).toContain(CHILD_RESULT);
+      expect(stopped).toMatchObject({ status: "ok", unaddedResults: 1 });
+      expect(loadSubagentRegistryFromSqlite().get("a")).toMatchObject({
+        delivery: { status: "not_required", discardedAt: expect.any(Number) },
+        cleanupCompletedAt: expect.any(Number),
+      });
+    },
+  );
+
+  it("deletes the chat of a helper once its result was read", async () => {
+    const helper = await prepareDeletableHelper();
+    expect(await helper.answer()).toContain(CHILD_RESULT);
+    const wakes = answerWakes(newDraft());
+
+    await endRun("a");
+    await vi.waitFor(() => expect(subagentRuns.has("a")).toBe(false), { timeout: 30_000 });
+
+    expect(wakes).toHaveLength(1);
+    expect(helper.deleted).toEqual([expect.objectContaining({ key: childKey("a") })]);
+    expect(helper.chat()).toBeUndefined();
+    expect(await helper.answer()).not.toContain(CHILD_RESULT);
+  });
+
+  it("saves a result as delivered when the turn that read it was cancelled", async () => {
+    await adoptCohort(["a"]);
+    vi.spyOn(sessionEvents, "enqueueSessionEventForHost").mockImplementation((_text, options) => ({
+      id: "requester-cancelled",
+      cancel: () => false,
+      accepted: Promise.resolve({ ok: true }),
+      settled: (async () => {
+        await options.onAdopted?.();
+        return { status: "cancelled", executionStarted: true, delivered: false } as const;
+      })(),
+    }));
+
+    await endRun("a");
+
+    expect(loadSubagentRegistryFromSqlite().get("a")).toMatchObject({
+      delivery: { status: "delivered" },
+      cleanupCompletedAt: expect.any(Number),
+    });
   });
 
   it("shows a child stopped while its sibling runs as stopped, not failed", async () => {
