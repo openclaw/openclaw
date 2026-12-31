@@ -17,10 +17,10 @@ type SessionContextReportTarget = {
   sessionKey: string;
   agentId?: string;
   sessionId?: string;
-  model?: string;
-  provider?: string;
   activeModel?: string;
   activeProvider?: string;
+  model?: string;
+  provider?: string;
   used: number;
 };
 export type SessionCostTotal = {

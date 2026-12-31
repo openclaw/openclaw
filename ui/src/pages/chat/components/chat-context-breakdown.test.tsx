@@ -192,6 +192,46 @@ it("shows context from the provider that answered after a model fallback", async
     .toBeGreaterThan(0);
 });
 
+it.each([
+  {
+    model: "accounts/fireworks/routers/example-router",
+    modelProvider: "fireworks",
+    activeModel: "example-router",
+    activeModelProvider: "fireworks",
+  },
+  {
+    model: "example-model",
+    modelProvider: "anthropic",
+    activeModel: "example-model",
+    activeModelProvider: "claude-cli",
+  },
+  {
+    model: "configured-model",
+    modelProvider: "example-provider",
+    activeModel: "active-model",
+    reportModel: "active-model",
+  },
+])("loads a $modelProvider report while the run uses a runtime identity", async (fixture) => {
+  const { reportModel, ...identity } = fixture;
+  const request = createGatewayRequestMock().mockResolvedValue(
+    usage("first", "first", {
+      ...report,
+      provider: identity.modelProvider,
+      model: reportModel ?? identity.model,
+    }),
+  );
+  const { gateway } = usageGateway(request);
+  const view = mountPage(gateway, "first", { identity });
+  try {
+    await expect.poll(() => categoryButton(view.container, "files")?.disabled).toBe(false);
+    categoryButton(view.container, "files").click();
+    flush();
+    expect(view.container.textContent).toContain("AGENTS.md");
+  } finally {
+    view.unmount();
+  }
+});
+
 it("keeps one pending read while the token count moves and shows its breakdown", async () => {
   const pending = createDeferredCore<ReturnType<typeof usage>>();
   const request = createGatewayRequestMock()
@@ -535,36 +575,6 @@ it.each([
     view.unmount();
   }
 });
-
-it.each([
-  {
-    model: "accounts/fireworks/routers/example-router",
-    modelProvider: "fireworks",
-    activeModel: "example-router",
-    activeModelProvider: "fireworks",
-  },
-  {
-    model: "example-model",
-    modelProvider: "anthropic",
-    activeModel: "example-model",
-    activeModelProvider: "claude-cli",
-  },
-])("loads a $modelProvider report while the run uses a runtime identity", async (identity) => {
-  const request = createGatewayRequestMock().mockResolvedValue(
-    usage("first", "first", { ...report, provider: identity.modelProvider, model: identity.model }),
-  );
-  const { gateway } = usageGateway(request);
-  const view = mountPage(gateway, "first", { identity });
-  try {
-    await expect.poll(() => categoryButton(view.container, "files")?.disabled).toBe(false);
-    categoryButton(view.container, "files").click();
-    flush();
-    expect(view.container.textContent).toContain("AGENTS.md");
-  } finally {
-    view.unmount();
-  }
-});
-
 
 const promptUsage = (promptTokens: number) => ({
   contextUsage: { state: "available", promptTokens, totalTokens: promptTokens + 10 },

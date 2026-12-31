@@ -58,7 +58,7 @@ export function ChatContextReport(
         sessionKey: key,
         agentId: props.agentId,
         sessionId,
-        model,
+        model: activeModel && !activeModelProvider ? activeModel : model,
         provider: modelProvider,
         activeModel: hasAlternateRoute ? activeModel : undefined,
         activeProvider: hasAlternateRoute ? activeModelProvider : undefined,
