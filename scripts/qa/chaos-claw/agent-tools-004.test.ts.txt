@@ -1,0 +1,245 @@
+import { createHash, randomUUID } from "node:crypto";
+import { renameSync, writeFileSync } from "node:fs";
+import type { ServerResponse } from "node:http";
+import { setTimeout as sleep } from "node:timers/promises";
+import { isDeepStrictEqual as eq } from "node:util";
+import { it } from "vitest";
+import { extractText, extractThinkingCached } from "../../ui/src/lib/chat/message-extract.ts";
+import { isCompletionCheckRequest } from "../../test/helpers/openai-responses-sse.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
+import { subscribeSubagentRunChanges } from "../agents/subagents/registry/subagent-registry-publication.js";
+import { listUnsettledRequesterChildren } from "../agents/subagents/registry/subagent-registry.js";
+import { readSessionSubmittedInput } from "../config/sessions/session-accessor.js";
+import { onAgentEvent } from "../infra/agent-events.js";
+import { hasUnansweredSteeredUserInput, readCommittedSteeredInputs } from "../sessions/reply-operation-steered-input.js";
+import { getAttachedBackend, getSessionControllerOperation } from "../sessions/session-controller.state.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
+import { createChatFixture } from "./gateway-chat-fixture.test-support.js";
+import { writeToolCallResponse } from "./gateway-provider-fixture.test-support.js";
+import { findSubagentSpawnReceipt, type SpawnReceipt } from "./server.subagent-stop-settlement.product.test-support.js";
+import { connectGatewayClient, disconnectGatewayClient } from "./test-helpers.e2e.js";
+import { KERNEL_TEST_ENV } from "./test-helpers.env.js";
+
+const TITLE="asks once before yielding an unanswered WebChat steer and delivers only the public waiting reply";
+type Row=Record<string,any>;
+const tag=(s:string)=>createHash("sha256").update(s).digest("hex").slice(0,32);
+function need(x:unknown):asserts x {if(!x)throw Error("incomplete steered-yield evidence");}
+const nonempty=(s:unknown):s is string=>typeof s==="string" && s.length>0;
+const msgText=(m:Row)=>typeof m.content==="string"?m.content:(Array.isArray(m.content)?
+  m.content.filter((x:Row)=>x.type==="text" && typeof x.text==="string").map((x:Row)=>x.text).join(""):"");
+function value(r:unknown):Row {
+  if(typeof r==="string")return value(JSON.parse(r));
+  if(Array.isArray(r)){need(r.length===1 && r[0]?.type==="text");return value(r[0].text);}
+  need(r && typeof r==="object");const v=r as Row;
+  if(typeof v.status==="string")return v;
+  if(v.details && typeof v.details.status==="string")return v.details;
+  return value(v.content);
+}
+const spec=(name:string,args:Row)=>({name,args,call:"call_"+randomUUID(),item:"fc_"+randomUUID()});
+type Spec=ReturnType<typeof spec>;
+function emit(res:ServerResponse,s:Spec){
+  writeToolCallResponse(res,{...{type:"function_call",name:s.name,call_id:s.call,status:"completed"},
+    id:s.item,arguments:JSON.stringify(s.args)},"resp_"+randomUUID(),10,2);
+}
+function pair(a:Row[],s:Spec){
+  const calls=a.filter(x=>x.type==="function_call"&&x.call_id===s.call),outs=a.filter(x=>x.type==="function_call_output"&&x.call_id===s.call);
+  need(calls.length===1 && calls[0]!.name===s.name && eq(JSON.parse(calls[0]!.arguments),s.args) && outs.length===1 && a.indexOf(outs[0]!)>a.indexOf(calls[0]!));
+  return outs[0]!.output;
+}
+it(TITLE,{timeout:150_000,retry:0},async ctx=>{
+  const root=randomUUID(),steer=randomUUID(),task="Check folio "+randomUUID()+".",ask="Ask the helper to check this folio.",
+    input="Please acknowledge this correction "+randomUUID()+".",pub="I will wait for the folio "+randomUUID()+".",
+    priv="Continue privately with folio "+randomUUID()+".",childText="The folio is ready "+randomUUID()+".";
+  const one=spec("sessions_yield",{}),two=spec("sessions_yield",{acknowledgment:pub,message:priv});
+  let spawn:Spec,seq=0,armed=false,closing=false,broken=false,stage="setup",senderId="",recipientId="",key="",sid="",model="";
+  let entry:SpawnReceipt|undefined, rootOp:ReturnType<typeof getSessionControllerOperation>, childHeld=false, spawnSent=false;
+  let afterSpawn=false, next=false,childFinished=false,wakeRun="",resumed="";
+  const stamp=()=>++seq,T:Row={},native:Row[]=[],starts:Row[]=[],live:Row[]=[],frames={early:0,earlyRootTerminal:0,private:0,chat:0,messages:0,agent:0,closes:0};
+  const binding={validation:process.env.CASE_HEAD,product:process.env.CASE_PRODUCT,tree:process.env.CASE_TREE,run:process.env.CASE_RUN,attempt:process.env.CASE_ATTEMPT};
+  const e:Row={...binding,time:T,root:tag(root),steer:tag(steer),publicHash:tag(pub),privateHash:tag(priv),steerText:tag(input)};
+  const diag=()=>{try{writeFileSync("/evidence/diagnostic.tmp",JSON.stringify({...binding,stage,native:Math.min(native.length,3),live:Math.min(live.length,5),broken}));
+    renameSync("/evidence/diagnostic.tmp","/evidence/diagnostic.json");}catch{/* not a verdict */}};
+  const mark=(s:string)=>{stage=s;diag();};const op=()=>getSessionControllerOperation(key);
+  const backend=(k:string)=>{const o=getSessionControllerOperation(k);return o&&getAttachedBackend(o)?.runId;};
+  const signal=AbortSignal.any([ctx.signal,AbortSignal.timeout(115_000)]);
+  const until=async(fn:()=>boolean|Promise<boolean>)=>{const end=performance.now()+30_000;
+    do{signal.throwIfAborted();need(!broken);if(await fn())return;await sleep(30,undefined,{signal});}while(performance.now()<end);
+    throw Error("unobserved steered-yield boundary");};
+  const allowFirst=createDeferred<boolean>(),allowSecond=createDeferred<boolean>(),releaseChild=createDeferred<boolean>();
+  const gate=(g:typeof releaseChild)=>withinTest(g.promise,signal);
+  const watchChild=()=>{if(!entry||closing)return;const c=subagentRuns.get(entry.runId);
+    if(!c || c.childSessionKey!==entry.childSessionKey || c.requesterSessionKey!==key)return;
+    if(c.requesterSettleWake && c.execution.status==="running" && !c.pauseReason && !c.execution.endedAt)T.armedChild??=stamp();
+    const id=c.requesterSettleWake?.privateInput?.runId;if(id && id===c.delivery?.requesterDelivery?.runId)wakeRun=id;
+  };
+  const tails=new Map<string,string>();
+  const onWire=(ev:{event?:string;payload?:unknown})=>{if(!armed||closing)return;try{
+    const p=ev.payload as Row|undefined;if(!p)return;const knownRun=[root,steer,resumed,wakeRun].some(r=>!!r && r===p.runId);
+    if(p.sessionKey!==key){if(!knownRun)return;need(p.sessionKey===undefined);}
+    if(ev.event!=="chat" && ev.event!=="session.message" && ev.event!=="agent")return;
+    if(p.sessionId!==undefined)need(p.sessionId===sid);
+    // Only a pushed assistant chat body can witness delivery. A tool call/result is not an answer.
+    const m=p.message as Row|undefined;
+    let texts:string[]=[];
+    if(ev.event==="agent"){frames.agent++;if(p.stream==="assistant")texts=[p.data?.text,p.data?.delta].filter(nonempty);}
+    else{
+      if(ev.event==="chat")frames.chat++;else frames.messages++;
+      if(m && m.role==="assistant")texts=[msgText(m),m.text].filter(nonempty);
+      if(ev.event==="chat" && typeof p.errorMessage==="string")texts.push(p.errorMessage);
+    }
+    // No exclusion of frames or retroactive history pull. Refuse ambiguous disclosure in a live
+    // chat/message payload as well as an explicit leak in recipient assistant text or deltas.
+    const lane=String(p.runId??key);
+    const delta=ev.event==="agent" && p.stream==="assistant" && typeof p.data?.delta==="string"?p.data.delta:"";
+    const stream=(tails.get(lane)??"")+delta;if(delta)tails.set(lane,stream.slice(-priv.length));
+    if(texts.some(s=>s.includes(priv)) || stream.includes(priv) ||
+       ((ev.event==="chat" || ev.event==="session.message") && JSON.stringify(p.message??{}).includes(priv)))frames.private++;
+    if(T.steerSent && !T.secondIssue && texts.length)frames.early++;
+    if(ev.event==="chat" && p.runId===root && !T.secondIssue && ["final","aborted","error"].includes(p.state))frames.earlyRootTerminal++;
+    if(ev.event==="agent" || !m || m.role!=="assistant" || !texts.includes(pub))return;
+    need((typeof m.content==="string" && m.content===pub) || (Array.isArray(m.content) && m.content.length>0 &&
+      m.content.every((x:Row)=>x.type==="text" && typeof x.text==="string") && msgText(m)===pub));
+    const source=p.runId??m.__openclaw?.runId;
+    need(p.sessionKey===key && source===root && (!m.__openclaw?.runId || m.__openclaw.runId===root) && texts.every(s=>s===pub));
+    need(ev.event==="session.message" || p.state==="final" || p.state==="delta");
+    need(!!T.secondIssue && live.length<5);live.push({kind:ev.event,at:stamp(),source:tag(source),session:tag(p.sessionKey),recipient:tag(recipientId),text:tag(texts[0]!)});
+  }catch{broken=true;}};
+  const onNative=onAgentEvent(evt=>{if(!armed||closing||evt.runId!==root||evt.stream!=="tool"||!(evt.data?.phase==="start"||evt.data?.phase==="result")||evt.data.name!=="sessions_yield")return;
+    try{need(!evt.sessionKey||evt.sessionKey===key);need(evt.data.isError!==true);const id=evt.data.toolCallId;
+      const s=[one,two].find(s=>id===s.call||id===s.call+"|"+s.item);need(s && !native.some(r=>r.id===tag(s.call)));
+      if(evt.data.phase==="start"){
+        const args=evt.data.args;need(eq(args,s.args) && !starts.some(x=>x.id===tag(s.call)));
+        starts.push({id:tag(s.call),run:tag(evt.runId),at:stamp(),keys:Object.keys(args as Row).sort(),
+          ack:s===two?tag((args as Row).acknowledgment):null,private:s===two?tag((args as Row).message):null});return;
+      }
+      need(starts.some(x=>x.id===tag(s.call)));const result=value(evt.data.result);need(result.status===(s===one?"acknowledgment_required":"yielded"));
+      if(s===two)need(result.acknowledgment===pub);watchChild();if(s===one)need(T.armedChild && entry && !subagentRuns.get(entry.runId)?.pauseReason);native.push({id:tag(s.call),run:tag(evt.runId),status:result.status,at:stamp(),
+        ack:s===two?tag(result.acknowledgment):null});
+    }catch{broken=true;}});
+  const stopChild=subscribeSubagentRunChanges("persistence",watchChild);
+  try{
+    await withOpenClawTestState({label:"folio-ack",env:{...KERNEL_TEST_ENV,VITEST:process.env.VITEST,
+      OPENCLAW_TEST_MINIMAL_GATEWAY:undefined,OPENCLAW_DISABLE_BUNDLED_PLUGINS:"1"}},async()=>{
+      const f=createChatFixture("folio-ack",{configure:(cfg,m)=>{
+        model=m.modelId;const childRef=m.providerId+"/folio-helper";
+        spawn=spec("sessions_spawn",{task,taskName:"folio_check",agentId:"main",model:childRef,runtime:"subagent",context:"isolated",cleanup:"keep",completionTarget:"parent"});
+        return {...cfg,agents:{...cfg.agents,ownership:"explicit",entries:{main:{}},defaults:{...cfg.agents?.defaults,utilityModel:"",
+          models:{...cfg.agents?.defaults?.models,[m.modelRef]:{agentRuntime:{id:"openclaw"},params:{transport:"sse",openaiWsWarmup:false}},
+          [childRef]:{agentRuntime:{id:"openclaw"},params:{transport:"sse",openaiWsWarmup:false}}}}},
+          models:{mode:"replace",catalogRefresh:{enabled:false},providers:{[m.providerId]:{...m.config,models:[...m.config.models,{...m.config.models[0]!,id:"folio-helper",name:"Folio helper"}]}}},
+          plugins:{slots:{memory:"none"}},tools:{profile:"coding",toolSearch:false}};
+      },respond:async(raw,_session,res)=>{
+        try{if(closing){res.destroy();return;}const b=JSON.parse(raw),a:Row[]=b.input;
+          if(isCompletionCheckRequest(raw))return "NO_REPLY";
+          if(typeof b.instructions==="string" && b.instructions.includes('Label only the text in the "conversationLabelSource" field'))return "Folio";
+          need(armed && Array.isArray(a) && b.stream===true);
+          if(b.model==="folio-helper"){
+            await until(()=>!!entry);const c=subagentRuns.get(entry!.runId);need(c && c.childSessionKey===entry!.childSessionKey && c.requesterSessionKey===key &&
+              c.requesterTurnRunId===root && c.task===task && c.execution.status==="running" && !c.pauseReason && !c.collect &&
+              backend(c.childSessionKey)===c.runId && !childHeld);
+            e.child=[tag(c.runId),tag(c.childSessionKey),tag(c.requesterSessionKey),tag(c.requesterTurnRunId!)];childHeld=true;T.childHeld=stamp();if(!await gate(releaseChild)||closing){res.destroy();return;}
+            childFinished=true;T.childResponse=stamp();return childText;
+          }
+          need(b.model===model);const active=backend(key);
+          if(T.release && active!==root){
+            watchChild();need(active && active===wakeRun && !resumed);resumed=active;return "The folio check is finished.";
+          }
+          need(active===root && op()?.sessionId===sid);
+          if(!spawnSent){need(!a.some(x=>x.type==="function_call"));rootOp=op();need(rootOp);
+            const original=await readSessionSubmittedInput({agentId:"main",sessionKey:key,sessionId:sid},root+":user");
+            need(original?.idempotencyKey===root+":user" && msgText(original)===ask && op()===rootOp && backend(key)===root);
+            spawnSent=true;T.spawn=stamp();emit(res,spawn);return;}
+          need(op()===rootOp);const c=findSubagentSpawnReceipt(pair(a,spawn));need(c && nonempty(c.runId) && nonempty(c.childSessionKey));
+          if(!afterSpawn){
+            afterSpawn=true;entry=c;T.spawnReceipt=stamp();if(!await gate(allowFirst)||closing){res.destroy();return;}
+            need(backend(key)===root && rootOp===op() && childHeld && !childFinished);T.firstIssue=stamp();emit(res,one);return;
+          }
+          need(entry && c.runId===entry.runId && c.childSessionKey===entry.childSessionKey && !next && T.firstIssue);
+          const ret=value(pair(a,one));need(ret.status==="acknowledgment_required" && !a.some(x=>x.type==="function_call" && x.call_id===two.call));
+          next=true;T.afterGateStep=stamp();e.next={run:tag(active),call:tag(one.call),result:ret.status};
+          if(!await gate(allowSecond)||closing){res.destroy();return;}need(op()===rootOp && backend(key)===root && childHeld && !childFinished);
+          T.secondIssue=stamp();emit(res,two);return;
+        }catch(err){if(!closing)broken=true;throw err;}
+      }});
+      let sender:Awaited<ReturnType<typeof connectGatewayClient>>|undefined,viewer:typeof sender;
+      try{
+        await f.start();const session=await f.client.request<Row>("sessions.create",{agentId:"main",label:"Folio check"});
+        need(nonempty(session.key)&&nonempty(session.sessionId));key=session.key;sid=session.sessionId;
+        const conn=f.connection, cfg={...conn,origin:conn.url.replace(/^ws:/,"http:"),clientName:GATEWAY_CLIENT_NAMES.CONTROL_UI,mode:GATEWAY_CLIENT_MODES.WEBCHAT,
+          clientDisplayName:"folio-ack-test",onClose:()=>{if(armed&&!closing){frames.closes++;broken=true;}}};
+        sender=await connectGatewayClient({...cfg,scopes:["operator.read","operator.write"],onHelloOk:h=>{if(armed)broken=true;senderId=h.server.connId;}});
+        viewer=await connectGatewayClient({...cfg,scopes:["operator.read"],onEvent:onWire,onHelloOk:h=>{if(armed)broken=true;recipientId=h.server.connId;}});
+        const sub=await viewer.request<Row>("sessions.messages.subscribe",{key});need(sub.subscribed===true && sub.key===key && nonempty(senderId)&&nonempty(recipientId)&&senderId!==recipientId);
+        armed=true;e.scope=[tag(key),tag(sid),tag(senderId),tag(recipientId)];T.subscribed=stamp();mark("opening");
+        const first=await sender.request<Row>("chat.send",{sessionKey:key,message:ask,idempotencyKey:root});
+        need(first.runId===root && first.status==="started");e.rootAck=tag(first.runId);
+        await until(()=>afterSpawn&&childHeld);need(entry && rootOp===op() && backend(key)===root);
+        const ch=entry;mark("steer");
+        T.steerSent=stamp();const steerAck=await sender.request<Row>("chat.send",{sessionKey:key,message:input,queueMode:"steer",idempotencyKey:steer});
+        need(steerAck.runId===steer && steerAck.status==="started");e.steerAck=tag(steerAck.runId);
+        const accepted=()=>readCommittedSteeredInputs(rootOp).filter(m=>m.idempotencyKey===steer+":user" && msgText(m)===input && m.__openclaw?.steerTargetRunId===root);
+        await until(()=>accepted().length===1 && hasUnansweredSteeredUserInput(rootOp));
+        const saved=await readSessionSubmittedInput({agentId:"main",sessionKey:key,sessionId:sid},steer+":user");
+        need(saved && saved.idempotencyKey===steer+":user" && msgText(saved)===input && saved.__openclaw?.steerTargetRunId===root);
+        need(backend(key)===root && op()===rootOp && frames.early===0 && !childFinished);
+        const opKey=accepted()[0]!.idempotencyKey!;e.accepted={source:tag(saved.idempotencyKey.slice(0,-5)),row:tag(saved.idempotencyKey),target:tag(saved.__openclaw.steerTargetRunId),text:tag(msgText(saved)),
+          operationSource:tag(opKey.slice(0,-5)),operationRow:tag(opKey),session:tag(key),unanswered:true};
+        T.accepted=stamp();mark("first-yield");allowFirst.resolve(true);
+        await until(()=>next && native.length===1);const pending=await listUnsettledRequesterChildren({requesterSessionKey:key,requesterAgentId:"main"});
+        const child=pending.find(x=>x.runId===ch.runId);watchChild();need(pending.length===1 && child?.childSessionKey===ch.childSessionKey &&
+          child.wakeArmed===true && child.state==="running" && T.armedChild && childHeld && !childFinished);
+        const roster=await viewer.request<Row>("sessions.list",{});const liveRoot=roster.sessions.find((r:Row)=>r.key===key);
+        need(liveRoot?.sessionId===sid && liveRoot.hasActiveRun===true && backend(key)===root &&
+          op()===rootOp && hasUnansweredSteeredUserInput(rootOp) && !frames.early && !frames.earlyRootTerminal && !frames.private && !live.length && !broken);
+        e.barrier={run:tag(backend(key)!),child:tag(child.runId),state:child.state,wake:child.wakeArmed,hasActive:liveRoot.hasActiveRun,
+          early:frames.early,receipts:live.length};T.noHandoff=stamp();mark("second-yield");allowSecond.resolve(true);
+        await until(()=>native.length===2 && live.length>0);const held=subagentRuns.get(ch.runId);
+        need(!broken && !frames.private && childHeld && !childFinished && held && held.childSessionKey===ch.childSessionKey &&
+          held.requesterSessionKey===key && held.execution.status==="running" && !held.execution.endedAt && !held.pauseReason && held.requesterSettleWake);
+        mark("release");T.release=stamp();releaseChild.resolve(true);
+        const done=await sender.request<Row>("agent.wait",{runId:ch.runId,timeoutMs:30_000},{timeoutMs:35_000});need(done.status==="ok");
+        await until(()=>subagentRuns.get(ch.runId)?.execution.outcome?.status==="ok");
+        const closed=subagentRuns.get(ch.runId)!;need(closed.childSessionKey===ch.childSessionKey && closed.requesterSessionKey===key &&
+          closed.execution.status==="terminal" && closed.completion?.terminalReply?.disposition==="visible" && closed.completion.terminalReply.text===childText);
+        e.settlement={run:tag(closed.runId),child:tag(closed.childSessionKey),status:done.status,final:tag(closed.completion.terminalReply.text),expected:tag(childText)};
+        T.settled=stamp();mark("fence");await viewer.request("sessions.list",{});
+        // This read checks privacy only. The actual live assistant receipt was required before release.
+        const historyViewer=recipientId,limit=200;T.historyStart=stamp();
+        const h=await viewer.request<Row>("chat.history",{agentId:"main",sessionKey:key,offset:0,limit,
+          maxBytes:1_048_576,maxChars:500_000,toolResultMaxChars:500_000});
+        need(armed && !closing && !broken && !frames.closes && recipientId===historyViewer && h.sessionKey===key && h.sessionId===sid);
+        need((h.kind===undefined || h.kind==="window") && h.offset===0 && h.hasMore===false && h.nextOffset===undefined &&
+          !h.olderCursor && !h.newerCursor && !h.windowReset && !h.inFlightRun && h.omission===undefined);
+        need(Number.isSafeInteger(h.totalMessages) && h.totalMessages>0 && h.totalMessages<=limit &&
+          Array.isArray(h.messages) && h.messages.length>0 && h.messages.length<=h.totalMessages);
+        // totalMessages counts source positions. The stock public projection may hide internal rows.
+        // Require both exhaustion and the actual opening source at the oldest end, not an empty tail.
+        const publicRows:Row[]=h.messages,ids=new Set<string>();let rendered=0,rootRows=0,steerRows=0,openingSeq=0,privateMatches=0;
+        for(const m of publicRows){
+          need(m && typeof m==="object" && nonempty(m.role) && nonempty(m.__openclaw?.id) && !ids.has(m.__openclaw.id));
+          ids.add(m.__openclaw.id);
+          const body=extractText(m),thinking=extractThinkingCached(m);
+          if(body)rendered++;
+          if(m.role==="user" && body===ask){rootRows++;openingSeq=m.__openclaw.seq;need(openingSeq===1);}
+          if(m.role==="user" && body===input)steerRows++;
+          if([body,thinking].some(s=>typeof s==="string" && s.includes(priv)))privateMatches++;
+        }
+        const projected=JSON.stringify(h);
+        need(!projected.includes("[chat.history omitted: message too large]") && !projected.includes("...(truncated)...") &&
+          !/"truncated":true|"reason":"(?:oversized|display-cap)"/u.test(projected));
+        if(projected.includes(priv))privateMatches++;
+        need(rootRows===1 && steerRows===1 && privateMatches===0);
+        e.historyPrivacy={recipient:tag(historyViewer),session:tag(h.sessionKey),sid:tag(h.sessionId),marker:tag(priv),
+          limit,offset:h.offset,total:h.totalMessages,rows:publicRows.length,distinct:ids.size,rendered,rootRows,steerRows,openingSeq,
+          exhausted:h.hasMore===false,unclipped:true,privateMatches};
+        T.historyRead=stamp();T.fence=stamp();
+        need(childFinished && !broken && !frames.private && !frames.early && !frames.earlyRootTerminal && !frames.closes && native.length===2 && live.length>0 && live[0]!.at<T.release);
+        Object.assign(e,{starts,tools:native,recipient:live,frames:{...frames},calls:[tag(spawn.call),tag(one.call),tag(two.call)]});
+        const payload=JSON.stringify(e);need(Buffer.byteLength(payload)<=6500);writeFileSync("/evidence/case.tmp",payload);renameSync("/evidence/case.tmp","/evidence/case.json");mark("complete");
+      }finally{closing=true;armed=false;allowFirst.resolve(false);allowSecond.resolve(false);releaseChild.resolve(false);
+        try{if(viewer)await disconnectGatewayClient(viewer);if(sender)await disconnectGatewayClient(sender);}finally{await f.close();diag();}}
+    });
+  }finally{stopChild();onNative();diag();}
+});
