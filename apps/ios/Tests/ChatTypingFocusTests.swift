@@ -547,6 +547,12 @@ final class ChatTypingFocusTests: XCTestCase {
     }
 
     private func checkCommandDesktopReplacement(reconnect: Bool, delayOwner: Bool = false) async throws {
+        try await withUserDefaults(["node.displayName": "Desktop Test Node"]) {
+            try await self.runCommandDesktopReplacement(reconnect: reconnect, delayOwner: delayOwner)
+        }
+    }
+
+    private func runCommandDesktopReplacement(reconnect: Bool, delayOwner: Bool) async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive })
         let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
@@ -558,7 +564,11 @@ final class ChatTypingFocusTests: XCTestCase {
         } else {
             app.enterScreenshotFixtureMode()
         }
-        let config = try Self.gatewayConfig(token: "synthetic-desktop-session")
+        let gatewayController = GatewayConnectionController(appModel: app, startDiscovery: false)
+        var config = try Self.gatewayConfig(token: "synthetic-desktop-session")
+        config.nodeOptions = await gatewayController.makeConnectOptions(deviceAuthGatewayID: nil)
+        var replacementConfig = try Self.gatewayConfig(token: "synthetic-pending-session")
+        replacementConfig.nodeOptions = config.nodeOptions
         app.activeGatewayConnectConfig = config
         let owner = app.chatPresentation
         owner.sync(appModel: app)
@@ -566,7 +576,6 @@ final class ChatTypingFocusTests: XCTestCase {
         defer { model.detachTransport() }
         await model.bootstrapTask?.value
         let presentationID = owner.presentationID
-        let gatewayController = GatewayConnectionController(appModel: app, startDiscovery: false)
         let rootCover = RootSidebarPresentation(isPresented: false)
         let renderedOwner = ChatTypingRenderedOwner(rootCover: rootCover)
         let controller = UIHostingController(rootView: renderedOwner
@@ -661,7 +670,7 @@ final class ChatTypingFocusTests: XCTestCase {
         if delayOwner {
             // RootTabs can still be reconciling the same route as the cover lifts.
             // The stale owner must neither open nor consume this confirmed request.
-            app.activeGatewayConnectConfig = try Self.gatewayConfig(token: "synthetic-pending-session")
+            app.activeGatewayConnectConfig = replacementConfig
             XCTAssertEqual(owner.ownerID, app.chatViewModelOwnerID)
             XCTAssertFalse(owner.isCurrent(appModel: app))
         }
@@ -710,7 +719,7 @@ final class ChatTypingFocusTests: XCTestCase {
         XCTAssertEqual(model.visibleQuestionCards.first?.status(), .pending)
 
         guard delayOwner else { return }
-        app.activeGatewayConnectConfig = try Self.gatewayConfig(token: "synthetic-pending-session")
+        app.activeGatewayConnectConfig = replacementConfig
         owner.sync(appModel: app)
         let replacement = try XCTUnwrap(owner.viewModel)
         defer { replacement.detachTransport() }
@@ -797,9 +806,19 @@ final class ChatTypingFocusTests: XCTestCase {
             "The typing test requires an active app scene; an offscreen host cannot establish keyboard focus.")
         let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
         let appModel = NodeAppModel()
-        appModel.enterScreenshotFixtureMode()
+        if changesAccount { appModel.enterScreenshotFixtureMode() }
         appModel.gatewayDefaultAgentId = nil
         appModel.activeGatewayConnectConfig = try Self.gatewayConfig(token: "synthetic-first-account")
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        if !changesAccount {
+            let databases = try OpenClawClientDatabases(directoryURL: directory)
+            let restore = ChatLaunchRestore()
+            restore.finish(.init(databases: databases, snapshot: nil, portraits: [:]))
+            appModel.finishChatLaunchRestore(restore, within: .seconds(5))
+            appModel.apply(.attemptStarted, to: .operator, route: nil)
+            XCTAssertFalse(appModel.hasVerifiedChatOfflineRoutingIdentity)
+        }
         let owner = appModel.chatPresentation
         defer { owner.viewModel?.detachTransport() }
         owner.sync(appModel: appModel)
@@ -852,6 +871,9 @@ final class ChatTypingFocusTests: XCTestCase {
             return
         }
 
+        if !changesAccount {
+            appModel.apply(.connected(GatewaySessionInfo(hasAdminScope: true)), to: .operator, route: nil)
+        }
         appModel.gatewayDefaultAgentId = "main"
         if changesAccount {
             appModel.activeGatewayConnectConfig = try Self.gatewayConfig(token: "synthetic-second-account")

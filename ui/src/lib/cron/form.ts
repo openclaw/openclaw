@@ -13,6 +13,7 @@ import {
   parseStaggerSchedule,
   resolveCronScheduleAt,
 } from "./form-schedule.ts";
+import { parseCronTokenBudget } from "./payload.ts";
 import type { CronFieldErrors, CronFormState } from "./types.ts";
 import { resolveCronWebhookDeliveryError } from "./webhook-url.ts";
 
@@ -216,6 +217,9 @@ export function validateCronForm(
         errors.timeoutSeconds = "cron.errors.timeoutInvalid";
       }
     }
+    if (form.sessionTarget === "isolated" && parseCronTokenBudget(form.tokenBudget) === "invalid") {
+      errors.tokenBudget = "cron.errors.tokenBudgetInvalid";
+    }
   }
   if (!form.deliveryMode) {
     errors.deliveryMode = "cron.errors.deliveryModeRequired";
@@ -283,10 +287,10 @@ export function jobToForm(job: CronJob, prev: CronFormState): CronFormState {
     name: job.name,
     description: job.description ?? "",
     agentId: job.agentId ?? "",
-    ownerProfileId: job.ownerProfileId ?? "",
     sessionKey: job.sessionKey ?? "",
     clearAgent: false,
     enabled: job.enabled,
+    lifetime: job.lifetime,
     deleteAfterRun: job.deleteAfterRun === true,
     scheduleKind: job.schedule.kind,
     eventSource: "mcp-events",
@@ -352,6 +356,7 @@ export function jobToForm(job: CronJob, prev: CronFormState): CronFormState {
     failureAlertThreadId: failureAlert?.threadId,
     timeoutSeconds:
       typeof agentTurn?.timeoutSeconds === "number" ? String(agentTurn.timeoutSeconds) : "",
+    tokenBudget: typeof agentTurn?.tokenBudget === "number" ? String(agentTurn.tokenBudget) : "",
   };
 
   if (job.schedule.kind === "event") {

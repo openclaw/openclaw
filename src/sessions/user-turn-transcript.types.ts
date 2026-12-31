@@ -46,6 +46,7 @@ type UserTurnBeforeMessageWrite = (params: {
 export type UserTurnTranscriptTarget = {
   sessionId: string;
   expectedSessionId?: string;
+  recordingLeaf?: string | null;
   initialSessionEntry?: SessionEntry;
   sessionKey: string;
   sessionEntry: SessionEntry | undefined;
@@ -177,7 +178,7 @@ export type UserTurnTranscriptRecorder = {
     recoverQueuedInput?: Pick<
       import("../config/sessions/session-pending-input.types.js").SessionPendingInputRow,
       "input_id" | "request_hash" | "message_json"
-    >;
+    > & { failedTask?: true };
     retryCancelled?: boolean;
     storageTarget?: UserTurnPersistenceOptions["storageTarget"];
     lifecycleAdmission?: SessionInputLifecycleAdmission;

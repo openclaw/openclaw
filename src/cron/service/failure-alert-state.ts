@@ -2,6 +2,8 @@ import type { CronJob } from "../types.js";
 
 const SAME_FAILURE_REMINDER_MS = 24 * 60 * 60_000;
 
+export const OWNER_TOLD_SIGNATURE = "owner-told";
+
 export type FailureAlertIncident = NonNullable<CronJob["state"]["failureAlertIncident"]>;
 type RenewalAlert = NonNullable<FailureAlertIncident["renewalAlert"]>;
 
@@ -49,6 +51,15 @@ export function reserveRenewalNotice(
   outcomes[notice.scope] = { id, atMs: now, signature: notice.signature };
   return true;
 }
+
+export const resolvedFailure = {
+  consecutiveErrors: 0,
+  failureAlertIncident: undefined,
+  lastError: undefined,
+  lastFailureAlertAtMs: undefined,
+  lastRunStatus: undefined,
+  lastStatus: undefined,
+};
 
 export function resetFailureNotificationDelivery(job: CronJob): void {
   job.state.lastFailureNotificationDelivered = undefined;

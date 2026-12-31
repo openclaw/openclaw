@@ -212,6 +212,134 @@ describe("runCliAgent spawn path", () => {
     expect(result.text).toBe("ok");
   });
 
+  it("drives a backend input session over the process's open stdin", async () => {
+    const images = [{ type: "image" as const, data: "aW1hZ2U=", mimeType: "image/png" }];
+    const context = buildPreparedCliRunContext({
+      prompt: "inspect",
+      backend: { args: ["--prompt", "{prompt}"], output: "text" },
+    });
+    const sent: string[] = [];
+    let cwd: string | undefined;
+    context.backendResolved.openInputSession = (input) => ({
+      output: "jsonl",
+      args: (args) => ["--protocol", ...args.filter((arg) => !arg.includes("prompt"))],
+      start: (io) => {
+        cwd = io.cwd;
+        io.stdin.write(JSON.stringify({ prompt: input.prompt, images: input.images }));
+        expect(input.cwd).toBe(io.cwd);
+        io.promptSubmitted();
+      },
+      readStdout: (chunk) =>
+        chunk === "protocol reply"
+          ? `${JSON.stringify({ type: "system", subtype: "init" })}\n${CLAUDE_OK_JSONL}`
+          : "",
+    });
+    const stdin = { write: (data: string | Buffer) => sent.push(String(data)), end: () => {} };
+    supervisorSpawnMock.mockResolvedValueOnce({
+      ...createManagedRun({ ...createSuccessfulProcessExit(), stdout: "protocol reply" }),
+      stdin,
+    });
+    const result = await executePreparedCliRun(context, undefined, { promptImages: images });
+    const input = mockCallArg(supervisorSpawnMock) as {
+      argv: string[];
+      input?: string;
+      stdinMode?: string;
+    };
+    expect(input.stdinMode).toBe("pipe-open");
+    expect(input.input).toBeUndefined();
+    expect(input).not.toHaveProperty("onInputSubmitted");
+    expect(input.argv[1]).toBe("--protocol");
+    expect(input.argv.filter((arg) => arg.includes("prompt"))).toEqual([]);
+    expect(sent.map((data) => JSON.parse(data))).toEqual([{ prompt: "inspect", images }]);
+    expect(cwd).toBe(context.cwd ?? context.workspaceDir);
+    expect(result.text).toBe("ok");
+  });
+
+  it("stops a lingering process after its input session finishes", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const context = buildPreparedCliRunContext({
+      prompt: "inspect",
+      backend: { args: [], output: "text" },
+    });
+    context.backendResolved.openInputSession = () => ({
+      output: "jsonl",
+      args: (args) => args,
+      start: (io) => {
+        io.promptSubmitted();
+        io.finished();
+      },
+      readStdout: (chunk) => chunk,
+    });
+    let settle: (exit: ReturnType<typeof createSuccessfulProcessExit>) => void = () => {};
+    const run = {
+      ...createManagedRun(createSuccessfulProcessExit()),
+      stdin: { write: () => {}, end: () => {} },
+      wait: vi.fn(
+        () =>
+          new Promise<ReturnType<typeof createSuccessfulProcessExit>>((resolve) => {
+            settle = resolve;
+          }),
+      ),
+      cancel: vi.fn(() => {
+        onCancel?.("manual-cancel");
+        settle({
+          ...createSuccessfulProcessExit(),
+          reason: "manual-cancel",
+          exitCode: null,
+          exitSignal: "SIGKILL",
+          stdout: `${JSON.stringify({ type: "system", subtype: "init" })}\n${CLAUDE_OK_JSONL}`,
+        });
+      }),
+    };
+    let onCancel: ((reason: "manual-cancel") => void) | undefined;
+    supervisorSpawnMock.mockImplementationOnce(async (input) => {
+      onCancel = input.onCancel;
+      return run;
+    });
+    const pending = executePreparedCliRun(context, undefined, {
+      promptImages: [{ type: "image", data: "aW1hZ2U=", mimeType: "image/png" }],
+    });
+    const state = { settled: false };
+    void pending.finally(() => {
+      state.settled = true;
+    });
+    const deadline = Date.now() + 30_000;
+    while (!state.settled && Date.now() < deadline) {
+      await vi.advanceTimersByTimeAsync(500);
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+    }
+    await expect(pending).resolves.toMatchObject({ text: "ok" });
+    expect(run.cancel).toHaveBeenCalledWith("manual-cancel");
+  });
+
+  it("stops the process when a backend input session fails to start", async () => {
+    const context = buildPreparedCliRunContext({
+      prompt: "inspect",
+      backend: { args: [], output: "text" },
+    });
+    context.backendResolved.openInputSession = () => ({
+      args: (args) => args,
+      start: () => {
+        throw new Error("protocol start failed");
+      },
+      readStdout: () => "",
+    });
+    const run = {
+      ...createManagedRun(createSuccessfulProcessExit()),
+      stdin: { write: () => {}, end: () => {} },
+    };
+    supervisorSpawnMock.mockResolvedValueOnce(run);
+    await expect(
+      executePreparedCliRun(context, undefined, {
+        promptImages: [{ type: "image", data: "aW1hZ2U=", mimeType: "image/png" }],
+      }),
+    ).rejects.toThrow("protocol start failed");
+    expect(run.cancel).toHaveBeenCalledWith("manual-cancel");
+    expect(run.wait).toHaveBeenCalled();
+  });
+
   it("streams a node-placed Claude resume through the normal JSONL parser", async ({
     onTestFinished,
   }) => {

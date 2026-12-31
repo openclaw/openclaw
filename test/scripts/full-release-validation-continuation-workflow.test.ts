@@ -109,6 +109,15 @@ it("binds both release callers to the admitted managed Boat watcher", () => {
   ).toBeUndefined();
 });
 
+const controllerCheckouts = new Map([
+  ["evidence_reuse", step("evidence_reuse", "Checkout trusted workflow helper")],
+  [
+    "release_execution_plan",
+    step("release_execution_plan", "Checkout release execution plan tooling"),
+  ],
+  ["summary", step("summary", "Checkout release state verifier")],
+]);
+
 it("runs release tooling only from the trusted revision without persisted credentials", () => {
   const tooling = allSteps.filter((entry) =>
     /^Checkout (?:trusted workflow|.*tooling|release state verifier)/u.test(String(entry.name)),
@@ -122,7 +131,7 @@ it("runs release tooling only from the trusted revision without persisted creden
         : "${{ github.sha }}";
     expect(checkout).toMatchObject({ ref, "persist-credentials": false });
     const sparseCheckout = checkout["sparse-checkout"];
-    if (sparseCheckout !== undefined && entry.name !== "Checkout release state verifier") {
+    if (sparseCheckout !== undefined && ![...controllerCheckouts.values()].includes(entry)) {
       assert(typeof sparseCheckout === "string");
       expect(sparseCheckout.split(/\s+/u).map((path) => path.replace(/^\/|\/$/gu, ""))).toContain(
         "scripts",
@@ -134,12 +143,33 @@ it("runs release tooling only from the trusted revision without persisted creden
     "sparse-checkout": expect.stringContaining("/extensions/*/package.json"),
   });
   const verifier = "Checkout admitted qualification verifier";
-  const full = step("evidence_reuse", verifier);
-  expect(full.with).not.toHaveProperty("sparse-checkout");
+  const reuse = step("evidence_reuse", verifier);
+  const {
+    "sparse-checkout": paths,
+    "sparse-checkout-cone-mode": cone,
+    ...identity
+  } = reuse.with as Record<string, unknown>;
+  expect(cone).toBe(false);
+  expect(String(paths).trim().split("\n")).toEqual([
+    "/*",
+    "!/*/",
+    "/scripts/",
+    "/src/shared/",
+    "/src/utils/",
+    "/packages/",
+    "/patches/",
+    "/extensions/*/package.json",
+    "/examples/*/package.json",
+    "/ui/package.json",
+    "/tools/solid-lint/package.json",
+  ]);
+  for (const name of ["release_execution_plan", "summary"]) {
+    expect(step(name, verifier).with, name).toEqual(reuse.with);
+  }
   for (const [name, job] of Object.entries(workflow.jobs)) {
     if (job.steps?.some((entry) => entry.name === "Checkout child waiver and reuse tooling")) {
       const child = step(name, verifier);
-      expect(child, name).toMatchObject({ if: full.if, with: full.with });
+      expect(child, name).toMatchObject({ if: reuse.if, with: identity });
       expect(child.with, name).toHaveProperty("sparse-checkout", "scripts");
     }
   }
@@ -587,17 +617,16 @@ describe("full release same-parent recovery workflow", () => {
           expectedCheckout ? verifierSha : "",
         );
       }
-      if (summary) {
-        const subdir = expectedCheckout ? "qualification-verifier" : ".";
-        const controller = step(jobName, "Checkout release state verifier").with as Record<
-          string,
-          unknown
-        >;
+      if (jobName !== "watch") {
+        const controller = controllerCheckouts.get(jobName)?.with as Record<string, unknown>;
         expect(evaluate(controller.ref)).toBe(workflowSha);
         expressionEnv.RELEASE_STATE_TOOLING = job.env?.RELEASE_STATE_TOOLING;
         expect(evaluate(controller["sparse-checkout"])).toBe(
           expectedCheckout ? "scripts\n.github/actions/setup-pnpm-store-cache" : "",
         );
+      }
+      if (summary) {
+        const subdir = expectedCheckout ? "qualification-verifier" : ".";
         const setup = step(jobName, "Setup qualification verifier dependencies").with as Record<
           string,
           unknown

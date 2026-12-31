@@ -210,7 +210,7 @@ it.each(["missing", "malformed", "newer-schema", "changed-during-capture"] as co
     const operatorInclude = '{"level":"debug"}\n';
     const completeGraph = includeState === "newer-schema";
     const databasePath = resolveOpenClawStateSqlitePath(env);
-    const newerSchema = OPENCLAW_STATE_SCHEMA_VERSION + 1;
+    const newerSchema = OPENCLAW_STATE_SCHEMA_VERSION + 2;
     await fs.writeFile(env.OPENCLAW_CONFIG_PATH, originalRaw);
     if (includeState === "malformed") {
       await fs.writeFile(includePath, '{"level": }\n');

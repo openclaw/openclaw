@@ -1,6 +1,8 @@
 import type { MessagePort } from "node:worker_threads";
 import type { VaultAccess } from "./access.js";
 import { catalogFacts } from "./catalog.js";
+import { createHostGit } from "./git-command.js";
+import { GitHistory } from "./git-history.js";
 import { SqliteIdentityStore } from "./identity-store.js";
 import { inspectRecord, inspectOntology } from "./inspection.js";
 import { LiveState } from "./live-state.js";
@@ -249,11 +251,8 @@ export const operations = {
       }
       return result;
     }),
-  memoryCandidates: (
-    s: Storage,
-    a: Access,
-    input: { kind: "trigger" | "project"; limit: number },
-  ) => s.memoryCandidates(input, a),
+  memoryCandidates: (s: Storage, a: Access, input: In<Storage["memoryCandidates"]>) =>
+    s.memoryCandidates(input, a),
   memoryIndex: (s: Storage, a: Access, input: In<Storage["memoryIndex"]>) =>
     s.memoryIndex(input, a),
   gateIndex: (s: Storage, a: Access) => s.gateIndex(a),
@@ -276,7 +275,18 @@ export function serve(
   init: { config: StoreConfig; signal: SharedArrayBuffer; watch?: boolean },
 ) {
   const store = new SqliteIdentityStore(init.config.statePath, { keepOpenMs: 60_000 }),
-    storage = new KnowledgeStorage(init.config, store),
+    storage = new KnowledgeStorage(
+      init.config,
+      store,
+      undefined,
+      new GitHistory(
+        init.config.root,
+        undefined,
+        createHostGit((channel) =>
+          port.postMessage(channel satisfies WorkerMessage, [channel.port]),
+        ),
+      ),
+    ),
     live = new LiveState(init.config.root, () =>
       port.postMessage({ type: "changed" } satisfies WorkerMessage),
     ),

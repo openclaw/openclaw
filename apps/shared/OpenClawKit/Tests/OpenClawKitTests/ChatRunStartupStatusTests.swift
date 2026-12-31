@@ -288,6 +288,20 @@ struct ChatRunStartupTransportTests {
             decodedMessages: []))
     }
 
+    @Test func `opening a chat mid-reply keeps what woke it`() throws {
+        let model = self.model()
+        defer { model.clearPendingRuns() }
+        let events = #"""
+        [{"runId":"r","seq":1,"ts":1000,"stream":"lifecycle",
+          "data":{"phase":"start","continuation":{"source":"exec"}}}]
+        """#
+        try self.replay(events, model: model)
+        let wake = try #require(model.liveWake)
+        #expect(wake.runID == "r" && wake.source == "exec" && wake.at == 1000)
+        try self.replay(events, model: model)
+        #expect(model.liveWake == wake)
+    }
+
     @Test func `history restores startup and orders replayed output before retry`() throws {
         let model = self.model()
         defer { model.clearPendingRuns() }
