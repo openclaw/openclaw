@@ -1,3 +1,6 @@
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
+import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { shouldForwardModelCommandToServer } from "../../../../src/auto-reply/commands-registry.shared.js";
 import {
   captureChatWorkContext,
@@ -21,6 +24,7 @@ import { resolveCurrentUserIdentity } from "../../lib/chat/current-user-identity
 import { trimHumanMentions } from "../../lib/chat/human-mentions.ts";
 import { outboxStorageScope } from "../../lib/chat/outbox-store-scope.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
+import { recordingTarget } from "../../lib/chat/recording-target.ts";
 import { captureMcpAppContext } from "../../lib/mcp-app-context.ts";
 import { scopedAgentIdForSession, visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import {
@@ -123,13 +127,43 @@ async function waitForSubmittedRoute(host: ChatHost, sessionKey: string): Promis
   return host.sessionKey === sessionKey;
 }
 
+function recordingSubmissionId(
+  host: ChatHost,
+  override: string | undefined,
+  opts: ChatSendSubmitOptions,
+) {
+  const draft = override == null ? host.chatAttachments : opts.attachmentsOverride;
+  const recording = recordingTarget(draft);
+  const text = override ?? host.chatMessage;
+  if (!recording || !draft || opts.intent || isChatStopCommand(text)) {
+    return undefined;
+  }
+  const reply = override == null ? host.chatReplyTarget : opts.replyTargetOverride;
+  const mentions = override == null ? host.chatMentions : opts.mentionsOverride;
+  if (!text && draft.length === 1 && !reply && !mentions?.length) {
+    return recording.runId;
+  }
+  const parts = snapshotChatAttachments(draft).map((clip) => [
+    clip.recordingTarget?.runId ?? clip.dataUrl,
+    clip.fileName,
+    clip.mimeType,
+    clip.selectionAnnotation,
+    clip.workContext,
+    clip.browserAnnotation,
+  ]);
+  const identity = stableStringify([text, reply?.messageId, mentions ?? [], parts]);
+  return bytesToHex(sha256(new TextEncoder().encode(identity)));
+}
+
 export async function handleSendChat(
   host: ChatHost,
   messageOverride?: string,
   opts: ChatSendSubmitOptions = {},
   submissionAction?: Event,
 ) {
-  const sendRunId = opts.recoveryRunId ? `retry:${opts.recoveryRunId}` : generateUUID();
+  const sendRunId = opts.recoveryRunId
+    ? `retry:${opts.recoveryRunId}`
+    : (recordingSubmissionId(host, messageOverride, opts) ?? generateUUID());
   const releaseTrace = captureChatSend(sendRunId);
   try {
     return await submitChat(host, messageOverride, opts, submissionAction, sendRunId);
@@ -688,6 +722,7 @@ async function submitChat(
       return false;
     }
     const admission = captureChatOutboxAdmission(host, host.sessionKey, undefined, inlineFailures);
+    const target = recordingTarget(attachments);
     const sender = resolveCurrentUserIdentity(host.hello, host.client?.instanceId, host.selfUser);
     const offlineTarget =
       inlineEdit?.source.offlineTarget === "captured"
@@ -722,6 +757,7 @@ async function submitChat(
             expectedLeafEntryId: offlineTarget.expectedLeafEntryId,
           }
         : {}),
+      ...(target ? { sessionId: target.sessionId } : {}),
       ...(intent && expectedLeafEntryId !== undefined ? { expectedLeafEntryId } : {}),
       sendSubmittedAtMs: submittedAtMs,
       ...admission.scope,
@@ -743,7 +779,12 @@ async function submitChat(
         return false;
       }
       if (payload.status === "failed") {
-        setChatError(host, outboxPayloadError(payload.reason));
+        setChatError(
+          host,
+          target && payload.reason !== "missing"
+            ? t("chat.queue.recordingStorageFull")
+            : outboxPayloadError(payload.reason),
+        );
         return false;
       }
       queued = { ...queued, ...payload.update };

@@ -775,6 +775,9 @@ export async function handleChatSendWithStorage(
     }
     await handleChatSendSetupError({
       cacheResult: !inputAdmissionAttempted,
+      recording: request.normalizedAttachments.some(
+        (attachment) => attachment.type === "native-audio",
+      ),
       committedInput,
       admission,
       context,

@@ -107,7 +107,7 @@ async function preparePayload(
   if (!attachments) {
     return { status: "failed", reason: "missing" };
   }
-  const result = await writeOutboxPayload(owner, attachments);
+  const result = await writeOutboxPayload(owner, attachments, item);
   if (result.status === "failed") {
     return result;
   }

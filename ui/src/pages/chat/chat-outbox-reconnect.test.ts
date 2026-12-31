@@ -137,11 +137,12 @@ function subscribeWithPeer(host: ReturnType<typeof makeChatHost>) {
   return { owner, peer };
 }
 
-async function saveOfflineRecording() {
+async function saveOfflineRecording(recordingTarget?: ChatAttachment["recordingTarget"]) {
   const content = "UklGRiYAAABXQVZFZm10IBAAAAABAAEAIlYAAESsAAACABAAZGF0YQIAAAAAAA==";
   const attachments: ChatAttachment[] = [
     {
       id: "pending-clip",
+      ...(recordingTarget ? { recordingTarget, recordingRevision: "destination" } : {}),
       fileName: "mic.wav",
       mimeType: "audio/wav",
       dataUrl: `data:audio/wav;base64,${content}`,
@@ -164,6 +165,119 @@ async function saveOfflineRecording() {
   });
   return { prior, saved, attachments, content };
 }
+
+it.each(["anchor", "later"])(
+  "keeps an interrupted recording bound to its original version when reconnecting at %s",
+  async (leaf) => {
+    const runId = crypto.randomUUID();
+    const { saved, attachments, content } = await saveOfflineRecording({
+      runId,
+      sessionId: "original",
+      leaf: "anchor",
+    });
+    reloadChatDocumentStorage(attachments);
+    const host = makeAnchoredHost({ "chat.send": ack("ok") });
+    host.chatDisplayedLeafEntryId = leaf;
+    await subscribeAndResumeIdle(host);
+    if (leaf === "later") {
+      expect(host.chatQueue[0]).toMatchObject({ savedRecording: "local", sendState: "failed" });
+      await retryQueuedChatMessage(host, saved.id, { source: "user" });
+      expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+      return;
+    }
+    expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toMatchObject([
+      {
+        idempotencyKey: runId,
+        expectedSessionId: "original",
+        expectedLeafEntryId: "anchor",
+        attachments: [{ type: "native-audio", content }],
+      },
+    ]);
+  },
+);
+
+it("keeps a recording playable after an uncertain storage write instead of prompting another send", async () => {
+  const { saved, attachments } = await saveOfflineRecording({
+    runId: crypto.randomUUID(),
+    sessionId: "original",
+    leaf: "anchor",
+  });
+  reloadChatDocumentStorage(attachments);
+  const host = makeAnchoredHost({
+    "chat.send": () => {
+      throw new GatewayRequestError({
+        code: "UNAVAILABLE",
+        message: "Uncertain write",
+        retryable: false,
+        details: { code: "session_actor_reconciliation" },
+      });
+    },
+  });
+  await subscribeAndResumeIdle(host);
+  expect(host.chatQueue[0]).toMatchObject({
+    sendState: "failed",
+    savedRecording: "local",
+    attachments: [{ recordedAudio: true }],
+  });
+  expect(host.chatError).toBeFalsy();
+  await retryQueuedChatMessage(host, saved.id, { source: "user" });
+  expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+});
+
+it("matches restored copies without retiring edited text or another clip on the first receipt", async () => {
+  const target = { runId: crypto.randomUUID(), sessionId: "original", leaf: "anchor" };
+  const { attachments, saved } = await saveOfflineRecording(target);
+  const submit = async (text: string, extra = false) => {
+    const host = makeAnchoredHost({ "chat.send": ack("ok") });
+    host.connected = false;
+    host.chatMessage = text;
+    const clip = { ...attachments[0]!, id: crypto.randomUUID() };
+    host.chatAttachments = extra
+      ? [
+          clip,
+          {
+            ...clip,
+            id: crypto.randomUUID(),
+            recordingTarget: { ...target, runId: crypto.randomUUID() },
+          },
+        ]
+      : [clip];
+    await handleSendChat(host);
+    const id = host.chatQueue.at(-1)?.sendRunId;
+    expect(id).toBeTruthy();
+    return id;
+  };
+  const edited = await submit("Listen to the second part");
+  expect(edited).not.toBe(saved.sendRunId);
+  expect(await submit("Listen to the second part")).toBe(edited);
+  expect(await submit("", true)).not.toBe(saved.sendRunId);
+});
+
+it("uses a fresh submission only after the Gateway cancels a recording", async () => {
+  const runId = crypto.randomUUID();
+  const { saved, attachments } = await saveOfflineRecording({
+    runId,
+    sessionId: "original",
+    leaf: "anchor",
+  });
+  reloadChatDocumentStorage(attachments);
+  const send = vi.fn(ack("ok")).mockRejectedValueOnce(
+    new GatewayRequestError({
+      code: "INVALID_REQUEST",
+      message: "Cancelled",
+      details: { reason: "chat-input-cancelled" },
+    }),
+  );
+  const host = makeAnchoredHost({ "chat.send": send });
+  await subscribeAndResumeIdle(host);
+  expect(send).toHaveBeenCalledOnce();
+  expect(host.chatQueue[0]?.sendState).toBe("failed");
+  await retryQueuedChatMessage(host, saved.id, { source: "user" });
+  expect(send.mock.calls.map(([params]) => requireRecord(params, "send").idempotencyKey)).toEqual([
+    runId,
+    `retry:${runId}`,
+  ]);
+});
 
 it("keeps a saved recording without a destination until the user retries it", async () => {
   const { saved, attachments, content } = await saveOfflineRecording();
