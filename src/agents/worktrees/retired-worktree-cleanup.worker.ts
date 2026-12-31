@@ -3,7 +3,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { promisify } from "node:util";
+import { readRegularFileSync } from "@openclaw/fs-safe/advanced";
 import { isPathInside } from "@openclaw/fs-safe/path";
+import { hasErrnoCode } from "../../infra/errno.js";
 import { createHostIoPressureProbe } from "../../infra/host-io-pressure.js";
 import { isWorktreePermissionError, RetiredCheckoutInUseError } from "./removal-errors.js";
 import { scanRetiredCheckoutBacklog } from "./retired-worktree-backlog.js";
@@ -17,26 +19,20 @@ import { inspectIdleRetiredCheckout } from "./retired-worktree-process-use.js";
 
 const run = promisify(execFile);
 const directory = process.argv[2] ?? "";
-if (!directory) {
-  throw new Error("Retired checkout path is required");
-}
-
-if (process.argv[3] === "backlog") {
-  process.stdout.write(JSON.stringify(scanRetiredCheckoutBacklog(directory)));
-} else {
-  try {
-    if (process.argv[3] === "preflight") {
-      await inspectIdleRetiredCheckout(directory);
-    } else {
-      await cleanup();
-    }
-  } catch (error) {
-    if (!(error instanceof RetiredCheckoutInUseError)) {
-      throw error;
-    }
-    process.stderr.write(error.message);
-    process.exitCode = RETIRED_CHECKOUT_IN_USE;
+try {
+  if (!directory) {
+    throw new Error("Retired checkout path is required");
   }
+  if (process.argv[3] === "backlog") {
+    process.stdout.write(JSON.stringify(scanRetiredCheckoutBacklog(directory)));
+  } else if (process.argv[3] === "preflight") {
+    await inspectIdleRetiredCheckout(directory);
+  } else {
+    await cleanup();
+  }
+} catch (error) {
+  process.stderr.write(error instanceof Error ? error.message : String(error));
+  process.exitCode = error instanceof RetiredCheckoutInUseError ? RETIRED_CHECKOUT_IN_USE : 1;
 }
 
 function hasTrustedSubvolumeParents(target: string, uid: number): boolean {
@@ -112,6 +108,7 @@ async function cleanup(): Promise<void> {
     if (!stat) {
       return true;
     }
+    let marker: string | undefined;
     if (stat.isDirectory()) {
       if ((stat.mode & 0o200) === 0 && stat.uid === process.getuid?.()) {
         const fd = fs.openSync(
@@ -143,6 +140,10 @@ async function cleanup(): Promise<void> {
       try {
         let child;
         while ((child = handle.readSync())) {
+          if (target === directory && child.name === ".git" && child.isFile()) {
+            marker = path.join(target, child.name);
+            continue;
+          }
           if (!(await remove(path.join(target, child.name), deadline))) {
             return false;
           }
@@ -151,8 +152,12 @@ async function cleanup(): Promise<void> {
         handle.closeSync();
       }
     }
-    const size = stat.isFile() ? stat.size : 0;
-    if (entries && (entries >= MAX_ENTRIES || bytes + size > MAX_BYTES)) {
+    const pointer = marker
+      ? readRegularFileSync({ filePath: marker, maxBytes: 32_768 })
+      : undefined;
+    const size = stat.isFile() ? stat.size : (pointer?.buffer.length ?? 0);
+    const cost = marker ? 2 : 1;
+    if (entries && (entries + cost > MAX_ENTRIES || bytes + size > MAX_BYTES)) {
       await pause(100);
       if ((pressured = await hasIoPressure())) {
         return false;
@@ -164,37 +169,46 @@ async function cleanup(): Promise<void> {
       return false;
     }
     if (stat.isDirectory()) {
-      fs.rmdirSync(target);
+      if (marker) {
+        fs.unlinkSync(marker);
+      }
+      try {
+        fs.rmdirSync(target);
+      } catch (error) {
+        if (marker && pointer) {
+          fs.writeFileSync(marker, pointer.buffer, { flag: "wx", mode: pointer.stat.mode });
+        }
+        if (!hasErrnoCode(error, "ENOTEMPTY")) {
+          throw error;
+        }
+        throw new RetiredCheckoutInUseError("Files appeared during retired checkout cleanup");
+      }
     } else {
       fs.unlinkSync(target);
     }
-    entries++;
+    entries += cost;
     bytes += size;
     return true;
   }
 
   try {
-    if ((pressured = await hasIoPressure())) {
+    pressured = await hasIoPressure();
+    if (pressured && removalRoot?.ino !== 256) {
       process.exitCode = RETIRED_CHECKOUT_PRESSURE;
       return;
     }
     const subvolume = await inspectIdleRetiredCheckout(directory);
     if (process.platform === "linux") {
-      if ((pressured = await hasIoPressure())) {
-        process.exitCode = RETIRED_CHECKOUT_PRESSURE;
+      pressured = (await hasIoPressure()) || pressured;
+      if (subvolume && (await removeSubvolume(subvolume))) {
+        if (pressured || (await hasIoPressure())) {
+          process.exitCode = RETIRED_CHECKOUT_COMPLETE_WITH_PRESSURE;
+        }
         return;
       }
-      if (subvolume) {
-        if (await removeSubvolume(subvolume)) {
-          if (await hasIoPressure()) {
-            process.exitCode = RETIRED_CHECKOUT_COMPLETE_WITH_PRESSURE;
-          }
-          return;
-        }
-        if ((pressured = await hasIoPressure())) {
-          process.exitCode = RETIRED_CHECKOUT_PRESSURE;
-          return;
-        }
+      if (pressured || (subvolume && (pressured = await hasIoPressure()))) {
+        process.exitCode = RETIRED_CHECKOUT_PRESSURE;
+        return;
       }
     }
     const deadline = process.platform === "linux" ? performance.now() + 30_000 : Infinity;

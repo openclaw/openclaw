@@ -13,6 +13,7 @@ import {
   captureOperatorToolGatewayContinuationContext,
   captureOperatorToolGatewayRequestContinuationContext,
 } from "../../gateway/server-plugin-in-process-dispatch.js";
+import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import {
   execRequestAbortSignal,
@@ -40,7 +41,7 @@ import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.
 import { createToolTurnHandoff } from "../agent-tools.abort.js";
 import { buildSessionToolHandoffNotice } from "../sessions-yield-context.js";
 import { isToolResultValueDelivery } from "../tool-result-limits.js";
-import { jsonResult, ToolInputError } from "./common.js";
+import { jsonResult, textResult, ToolInputError } from "./common.js";
 import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import type { SessionsYieldCallback } from "./sessions-yield-tool.js";
 
@@ -59,6 +60,7 @@ type HandoffWork =
 export async function handoffSessionTool(
   params: HandoffWork & {
     name: string;
+    cronInlineTimeoutMs?: number;
     fenceSuccessors?: true;
     yield?: "conditional" | "after_turn";
     terminal?: true;
@@ -72,6 +74,10 @@ export async function handoffSessionTool(
     onYield?: SessionsYieldCallback;
     signal?: AbortSignal;
     formatResult: (payload: Record<string, unknown>) => string;
+    formatUndeliveredNotice?: (
+      result: Record<string, unknown> | undefined,
+      workError: unknown,
+    ) => string;
     completedToolCall?: (payload: Record<string, unknown>) => InputProvenance["completedToolCall"];
   },
 ) {
@@ -87,7 +93,33 @@ export async function handoffSessionTool(
   }
   const caller = getGatewayToolCallerIdentity();
   const operation = params.operation;
+  const ownsSession = params.sessionId && operation?.hasOwnedSessionId(params.sessionId);
   if (isCronRunSessionKey(caller?.sessionKey)) {
+    if (
+      params.run &&
+      params.cronInlineTimeoutMs &&
+      caller &&
+      params.sessionId &&
+      (!operation || ownsSession)
+    ) {
+      const signal = AbortSignal.any([
+        AbortSignal.timeout(params.cronInlineTimeoutMs),
+        ...(params.signal ? [params.signal] : []),
+        ...(operation ? [operation.abortSignal] : []),
+        ...(caller.approvalSignals ?? []),
+        ...(params.requestOwners ?? []).map((owner) => owner.signal),
+      ]);
+      const assertCurrent = () => {
+        signal.throwIfAborted();
+        caller.receiptAuthority?.();
+        if (operation) {
+          assertSessionControllerOperation(operation);
+        }
+      };
+      assertCurrent();
+      const result = await params.run({ assertCurrent, signal });
+      return textResult(params.formatResult(result), result);
+    }
     throw new ToolInputError(
       `${params.name} did not start. This automation run ends when this turn ends, so nothing could continue it with the result. Ask for it in a chat session instead.`,
     );
@@ -96,7 +128,8 @@ export async function handoffSessionTool(
     !caller ||
     !params.onYield ||
     !params.sessionId ||
-    !operation?.hasOwnedSessionId(params.sessionId) ||
+    !operation ||
+    !ownsSession ||
     !isCurrentSessionControllerOperation(operation) ||
     operation.result
   ) {
@@ -107,6 +140,8 @@ export async function handoffSessionTool(
   if (pending.has(operation)) {
     throw new ToolInputError(`This turn already handed off a ${params.name.toLowerCase()}.`);
   }
+  const runId = caller.operationalRunInstance?.runId ?? params.runId;
+  const handoffLane = runId ? getAgentRunContext(runId)?.replyLane : undefined;
   pending.add(operation);
   const handoffSettled = createDeferredCore();
   let continuation:
@@ -229,6 +264,7 @@ export async function handoffSessionTool(
     const enqueue = enqueueDeferred;
     const contextKey = "tool-handoff:" + randomUUID();
     let result: Record<string, unknown> | undefined;
+    let workError: unknown;
     void runInDetachedAsyncContext(() =>
       runWithGatewayDetachedWorkContinuation(
         () =>
@@ -271,6 +307,7 @@ export async function handoffSessionTool(
                   destination.release();
                 }
               } catch (error) {
+                workError = error;
                 result = {
                   ok: false,
                   error: formatErrorMessage(error),
@@ -314,6 +351,8 @@ export async function handoffSessionTool(
                     agentId: caller.agentId,
                     sessionKey: caller.sessionKey,
                     source: "tool_handoff",
+                    sourceRunId: runId,
+                    handoffLane,
                     contextKey,
                     ...(completedToolCall ? { completedToolCall } : {}),
                     expectedTarget: target,
@@ -350,10 +389,11 @@ export async function handoffSessionTool(
             expectedLifecycleRevision: target.lifecycleRevision ?? null,
             idempotencyKey: contextKey + ":undelivered",
             text:
+              params.formatUndeliveredNotice?.(result, workError) ??
               `${params.name} could not continue this conversation automatically: ${reason}. ` +
-              (result
-                ? `Its result: ${params.formatResult(result)}. Send a message to continue from it; do not repeat it.`
-                : "Send a message to retry."),
+                (result
+                  ? `Its result: ${params.formatResult(result)}. Send a message to continue from it; do not repeat it.`
+                  : "Send a message to retry."),
           }).catch((noticeError: unknown) => ({
             ok: false,
             reason: formatErrorMessage(noticeError),

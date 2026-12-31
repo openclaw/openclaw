@@ -16,7 +16,6 @@ describe("ClawSweeper review regressions, round 2", () => {
     });
     for (const op of ["__proto__", "constructor", "toString", "hasOwnProperty"]) {
       const forged = { ...change, body: { ...change.body, target: { op } } };
-      expect(() => parseStatement(forged, "MembershipChange")).not.toThrow();
       expect(parseStatement(forged, "MembershipChange")).toMatchObject({
         ok: false,
         code: "malformed",

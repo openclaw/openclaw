@@ -20,6 +20,7 @@ import type {
   PluginApprovalRequest,
   PluginApprovalRequestPayload,
 } from "../../infra/plugin-approvals.js";
+import type { UsageCostRefreshRequest } from "../../infra/session-cost-usage-refresh.types.js";
 import type {
   SystemAgentApprovalRequest,
   SystemAgentApprovalRequestPayload,
@@ -129,10 +130,11 @@ type SystemAgentReply = {
 };
 
 export type GatewaySystemAgentSession = {
+  workerSession?: import("../../system-agent/worker-session.js").SystemAgentWorkerSession;
   engine: {
     handle: (
       message: string,
-      options?: { uiContext?: { page: string } },
+      options?: import("../../system-agent/chat-engine.js").SystemAgentChatTurnOptions,
     ) => Promise<SystemAgentReply>;
     answerWizard: (answer: WizardAnswer) => Promise<SystemAgentReply>;
     cancelWizard: (cancel: SystemAgentWizardCancel) => Promise<SystemAgentReply>;
@@ -185,7 +187,9 @@ type GatewayKernelContext = {
   cron: GatewayCronServiceContract;
   cronStorePath: string;
   getRuntimeConfig: () => OpenClawConfig;
+  requestUsageBackfill?: (request: UsageCostRefreshRequest) => void;
   isSessionOrchestrator?: (agentId: string) => boolean;
+  startupRequiredAgentId?: string;
   agentDatabaseStartup?: import("../../state/agent-database-preparation-context.js").AgentDatabasePreparation;
   restartResumeWindows?: import("../../infra/gateway-boot-lifecycle.js").GatewayRestartResumeWindows;
   restartLoopBreakerTripped?: boolean;
@@ -357,6 +361,7 @@ type GatewayTransportContext = {
   }) => void;
   disconnectClientsUsingSharedGatewayAuth?: () => void;
   terminalSessions?: TerminalSessionManager;
+  gatewayLocalTerminalBlockReason?: string;
   subscribeSessionEvents: (connId: string) => void;
   unsubscribeSessionEvents: (connId: string) => void;
   forgetConnectionAncestors: (connId: string) => void;
@@ -436,6 +441,7 @@ export type GatewayRequestContext = GatewayKernelContext &
   GatewayResidentBridgeContext & {
     trackExecution: typeof import("../../shared/async-work-scope.js").trackAsyncWork;
     localEmbedded?: true;
+    oneShotCliSessionKey?: string;
     loadReplyDispatchRuntime?: (params: {
       agentId: string;
       abortSignal?: AbortSignal;
@@ -466,6 +472,10 @@ export type GatewayRequestOptions = {
   methodRegistry?: GatewayMethodRegistryView;
   expectedProfileBinding?: import("../expected-profile.js").ExpectedProfileBinding;
   prepareDispatchCurrent?: () => Promise<void>;
+  onSessionQueueClearApplied?: () => void;
+  onSessionLabelCommitted?: () => void;
+  onSessionMessageSubscriptionApplied?: () => void;
+  takeSessionInterventionDecision?: () => (() => void) | undefined;
   /**
    * In-process Gateway lifetime guard composed into durable session mutations.
    * @deprecated For approval persistence use api.runtime.gateway.request with host-bound authority;
@@ -555,7 +565,10 @@ export type GatewayRequestHandlerOptions = Omit<
     assertCurrent: () => void;
     resolveOnly?: true;
   }) => Promise<void>;
+  /** Commit resolved for this opening turn, never a pin loaded from an earlier attempt. */
+  resolvedWorktreeBase?: string;
   sessionCreationOperation?: import("../../config/sessions/session-creation-operation.js").SessionCreationOperation;
+  markSessionCreateEffects?: () => void;
   withSessionTurnAuthority?: <T>(
     target: { sessionKey: string; agentId?: string; sessionId: string },
     consume: (entry: import("../../config/sessions/types.js").InternalSessionEntry) => T,
@@ -620,6 +633,7 @@ export type NotificationRunFacts = Readonly<{
   > & { sessionId: string; sessionKey: string; agentId?: string };
   automation: boolean;
   replied?: true;
+  hiddenHelper?: boolean;
   replyOrigin?: Readonly<{ channel: string; accountId?: string; to?: string }>;
 }>;
 
@@ -634,6 +648,7 @@ export type GatewayBroadcastOpts = {
   sessionSubscriptionVerified?: boolean;
   questionRecipient?: (client: GatewayClient) => boolean;
   questionPending?: () => boolean;
+  ordinaryQuestionNotice?: true;
   questionRequesterSessionKey?: (client: GatewayClient) => string | null | undefined;
   participationApprovalRecipient?: (client: GatewayClient) => boolean;
   stateVersion?: GatewayBroadcastStateVersion;

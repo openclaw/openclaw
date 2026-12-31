@@ -14,6 +14,7 @@ import {
   bumpCanvasWidgetFrameConnectionGeneration,
   getCanvasWidgetFrameConnectionGeneration,
 } from "../lib/chat/canvas-widget-frame-generation.ts";
+import { gatewayEventFrame } from "../test-helpers/gateway-frames.test-support.ts";
 import { gatewayHelloForMethods } from "../test-helpers/gateway-methods.ts";
 import { mountSolid } from "../test-helpers/mount-solid.ts";
 import {
@@ -688,11 +689,9 @@ describe("Canvas widget view", () => {
     await settle(view);
     for (let i = 0; i < 12; i += 1) {
       commitWidget(view);
-      gateways.get(view)!.emit({
-        type: "event",
-        event: "chat",
-        payload: { sessionKey: view.sessionKey, state: "final" },
-      });
+      gateways
+        .get(view)!
+        .emit(gatewayEventFrame("chat", { sessionKey: view.sessionKey, state: "final" }));
       await settle(view);
       view.remove();
       await settle(view);

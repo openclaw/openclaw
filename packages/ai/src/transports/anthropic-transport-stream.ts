@@ -5,6 +5,7 @@ import {
   type StreamFn,
 } from "@openclaw/llm-core";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { racePromiseWithAbortSignal } from "../../../retry/src/index.js";
@@ -21,8 +22,10 @@ import {
   supportsClaudeAdaptiveThinking,
 } from "../providers/anthropic-model-contract.js";
 import { redactDiagnosticText } from "../utils/credential-redaction.js";
+import { resolveAnthropicBaseUrl, resolveAnthropicMessagesUrl } from "./anthropic-endpoint.js";
 import {
   isDirectAnthropicModel,
+  resolveAnthropicRequestCache,
   supportsAnthropicServerSideFallback,
 } from "./anthropic-payload-policy.js";
 import { runAnthropicStreamLifecycle } from "./anthropic-stream-lifecycle.js";
@@ -34,8 +37,10 @@ import { buildGuardedModelFetch } from "./host-policy.js";
 import { withModelRequestBodyBytes } from "./model-request-body.js";
 import { resolveOpencodeSessionHeaders } from "./session-affinity.js";
 import {
+  coalesceSseReadEvents,
   createWritableTransportEventStream,
-  iterateSseFrames,
+  decodeSseFrames,
+  iterateSseEvents,
   mergeTransportHeaders,
 } from "./transport-stream-shared.js";
 import {
@@ -49,16 +54,7 @@ const ANTHROPIC_MESSAGES_ERROR_BODY_MAX_CHARS = 400;
 const ANTHROPIC_MESSAGES_SSE_PENDING_BUFFER_MAX_CHARS = 16 * 1024 * 1024;
 type AnthropicTransportModel = Model<"anthropic-messages">;
 
-const DEFAULT_ANTHROPIC_BASE_URL = "https://api.anthropic.com";
-
-function resolveAnthropicBaseUrl(baseUrl?: string): string {
-  return baseUrl?.trim() || process.env.ANTHROPIC_BASE_URL?.trim() || DEFAULT_ANTHROPIC_BASE_URL;
-}
-
-export function resolveAnthropicMessagesUrl(baseUrl?: string): string {
-  const normalized = resolveAnthropicBaseUrl(baseUrl).replace(/\/+$/, "");
-  return normalized.endsWith("/v1") ? `${normalized}/messages` : `${normalized}/v1/messages`;
-}
+export { resolveAnthropicMessagesUrl };
 
 function withEffectiveAnthropicBaseUrl(model: AnthropicTransportModel): AnthropicTransportModel {
   const baseUrl = resolveAnthropicBaseUrl(model.baseUrl);
@@ -73,50 +69,84 @@ function parseAnthropicSseEventData(data: string): Record<string, unknown> {
   }
 }
 
+type AnthropicSseTextDelta = Record<string, unknown> & {
+  index: number;
+  delta: { text: string };
+};
+
+const ignoredAnthropicFrame = Symbol("ignored Anthropic SSE frame");
+
+function isAnthropicSseTextDelta(event: unknown): event is AnthropicSseTextDelta {
+  if (
+    !isRecord(event) ||
+    event.type !== "content_block_delta" ||
+    !Number.isSafeInteger(event.index)
+  ) {
+    return false;
+  }
+  const delta = event.delta;
+  return (
+    isRecord(delta) &&
+    delta.type === "text_delta" &&
+    typeof delta.text === "string" &&
+    delta.reasoning_content === undefined
+  );
+}
+
 async function* parseAnthropicSseBody(
   body: ReadableStream<Uint8Array>,
   signal?: AbortSignal,
 ): AsyncIterable<Record<string, unknown>> {
   const reader = body.getReader();
   let completed = false;
-  try {
-    for await (const { frame, terminated } of iterateSseFrames(
-      async () => {
-        const chunk = await (signal
-          ? racePromiseWithAbortSignal(
-              () =>
-                reader.read().catch((error: unknown) => {
-                  throw toErrorObject(error, "Non-Error rejection");
-                }),
-              signal,
-              (abortedSignal) => {
-                const reason = abortedSignal.reason;
-                if (reason instanceof Error) {
-                  return reason;
-                }
-                return createNamedAbortError(
-                  "Request was aborted",
-                  reason === undefined ? undefined : { cause: reason },
-                );
-              },
-            )
-          : reader.read());
-        completed = chunk.done;
-        return chunk;
-      },
-      {
-        max: ANTHROPIC_MESSAGES_SSE_PENDING_BUFFER_MAX_CHARS,
-        unit: "characters",
-        message: `Anthropic Messages SSE response exceeded max pending buffer size (${ANTHROPIC_MESSAGES_SSE_PENDING_BUFFER_MAX_CHARS} chars) without event boundary`,
-      },
-    )) {
+  const frames = decodeSseFrames(
+    (frame, terminated) => {
       const data = (terminated ? frame : frame.trim())
         .split(/\r\n|\n|\r/)
         .filter((line) => line.startsWith("data:"))
         .map((line) => line.slice(5).trimStart())
         .join("\n");
-      if (data && data !== "[DONE]") {
-        yield parseAnthropicSseEventData(data);
+      return data && data !== "[DONE]" ? parseAnthropicSseEventData(data) : ignoredAnthropicFrame;
+    },
+    {
+      max: ANTHROPIC_MESSAGES_SSE_PENDING_BUFFER_MAX_CHARS,
+      unit: "characters",
+      message: `Anthropic Messages SSE response exceeded max pending buffer size (${ANTHROPIC_MESSAGES_SSE_PENDING_BUFFER_MAX_CHARS} chars) without event boundary`,
+    },
+  );
+  const events = coalesceSseReadEvents(frames, isAnthropicSseTextDelta, (previous, current) => {
+    if (previous.index !== current.index) {
+      return false;
+    }
+    previous.delta.text += current.delta.text;
+    return true;
+  });
+  try {
+    for await (const event of iterateSseEvents(async () => {
+      const chunk = await (signal
+        ? racePromiseWithAbortSignal(
+            () =>
+              reader.read().catch((error: unknown) => {
+                throw toErrorObject(error, "Non-Error rejection");
+              }),
+            signal,
+            (abortedSignal) => {
+              const reason = abortedSignal.reason;
+              if (reason instanceof Error) {
+                return reason;
+              }
+              return createNamedAbortError(
+                "Request was aborted",
+                reason === undefined ? undefined : { cause: reason },
+              );
+            },
+          )
+        : reader.read());
+      completed = chunk.done;
+      return chunk;
+    }, events)) {
+      if (event !== ignoredAnthropicFrame) {
+        yield event;
       }
     }
   } finally {
@@ -170,7 +200,11 @@ export function createAnthropicMessagesTransportStreamFn(): StreamFn {
           throw new Error(`No API key for provider: ${model.provider}`);
         }
         const transportOptions = resolveAnthropicTransportOptions(model, options, apiKey);
-        const requestContext = prepareClaudeNoPrefillRequestContext(model, context);
+        const requestContext = prepareClaudeNoPrefillRequestContext(
+          model,
+          context,
+          transportOptions,
+        );
         const optionHeaders = resolveOpencodeSessionHeaders(model, transportOptions);
         const needsInterleavedBeta =
           (transportOptions.interleavedThinking ?? true) && !supportsClaudeAdaptiveThinking(model);
@@ -227,8 +261,8 @@ export function createAnthropicMessagesTransportStreamFn(): StreamFn {
                 "anthropic-dangerous-direct-browser-access": "true",
                 ...(betaHeader ? { "anthropic-beta": betaHeader } : {}),
                 ...(transportOptions.sessionId &&
-                transportOptions.cacheRetention !== "none" &&
-                model.compat?.sendSessionAffinityHeaders === true
+                model.compat?.sendSessionAffinityHeaders === true &&
+                resolveAnthropicRequestCache(model, transportOptions, "transport").cacheControl
                   ? { "x-session-affinity": transportOptions.sessionId }
                   : {}),
               },

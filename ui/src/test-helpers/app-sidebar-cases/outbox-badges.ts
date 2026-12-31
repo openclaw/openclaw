@@ -45,7 +45,6 @@ describe("AppSidebar outbox attention badges", () => {
       sidebar.querySelector(`[data-session-key="${plainKey}"] .session-row-badge--draft`),
     ).toBeNull();
     const incognitoRow = sidebar.querySelector(`[data-session-key="${incognitoKey}"]`);
-    expect(incognitoRow).not.toBeNull();
     expect(incognitoRow?.querySelector(".session-row-badge--draft")).toBeNull();
     expect(sidebar.querySelector(".sidebar-footer-bar__home .session-row-badge--draft")).toBeNull();
   });

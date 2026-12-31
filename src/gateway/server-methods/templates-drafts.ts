@@ -256,6 +256,7 @@ async function reviewTemplateDraft(
     items: snapshot.items,
     files: snapshot.files,
     scope: snapshot.scope,
+    ...(snapshot.skippedBinaryFiles ? { skippedBinaryFiles: snapshot.skippedBinaryFiles } : {}),
     ...(snapshot.iconUrl ? { iconUrl: snapshot.iconUrl } : {}),
     ...(publicationState ? { publicationState } : {}),
   };
@@ -390,6 +391,13 @@ function draftAuthority(
 
 function draftError(error: unknown, publishing = false, publicationStarted = false) {
   const known = error instanceof TemplateProjectError || error instanceof TemplatesDisabledError;
+  if (publishing && !publicationStarted && !known) {
+    return errorShape(
+      ErrorCodes.INVALID_REQUEST,
+      "The Template was not uploaded. Check your ClawHub connection and draft, then try again.",
+      { retryable: true, details: { templatePublication: { effect: "none" } } },
+    );
+  }
   const code = error instanceof TemplateProjectError ? error.code : "templates_disabled";
   const unconfirmed = publicationStarted || code === "publication_unconfirmed";
   const publication =

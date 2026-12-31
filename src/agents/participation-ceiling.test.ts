@@ -10,7 +10,12 @@ import {
   prepareSystemAgentRunAdmission,
   readAdmittedRunOperatorAuthority,
 } from "./admitted-run-context.js";
-import { finalizeAgentToolAvailability } from "./agent-tool-availability.js";
+import {
+  executeAgentToolGate,
+  finalizeAgentToolAvailability,
+  isInertAgentToolGate,
+} from "./agent-tool-availability.js";
+import { copyAgentToolMetadata } from "./agent-tool-metadata.js";
 import { projectAgentToolsExecPolicy } from "./agent-tools.execution-policy.js";
 import { resolveTurnToolSurface } from "./agent-tools.turn-authority.js";
 import { resolveConversationCapabilityProfile } from "./conversation-capability-profile.js";
@@ -25,6 +30,7 @@ import { resolveExecDefaults } from "./exec-defaults.js";
 import { gateBoundTool } from "./harness/host-bound-tool.js";
 import { resolveExecToolConfig } from "./lazy-exec-tool.js";
 import { createRequesterYieldCallback } from "./openclaw-tools.requester-yield.js";
+import { holdParticipationTool, rebindHeldParticipationTool } from "./participation-access-hold.js";
 import {
   createParticipationToolGate,
   DEFAULT_PARTICIPATION_TOOLS,
@@ -237,6 +243,37 @@ it("names every retained tool list and the permission in the participant access 
   });
   expect(note).toContain("[read, ls]; [read]");
   expect(note).toContain("permission is read-only");
+});
+
+it("keeps a held participant gate held across copies and inert where it cannot be decided", async () => {
+  const execute = vi.fn();
+  const browser = { ...createStubTool("browser"), execute };
+  const gated = holdParticipationTool(browser, ceiling, browser);
+  expect(isInertAgentToolGate(gated)).toBe(false);
+  expect(isInertAgentToolGate(gateParticipationTool(createStubTool("browser"), ceiling))).toBe(
+    true,
+  );
+  const copied = copyAgentToolMetadata(gated, { ...gated, parameters: { type: "object" } });
+  const wrap = vi.fn((source: ReturnType<typeof createStubTool>) => source);
+  expect(rebindHeldParticipationTool(copied, wrap)).toBe(true);
+  expect(wrap).toHaveBeenCalledOnce();
+  const bound = gateBoundTool(
+    gated,
+    () => {},
+    () => {},
+  );
+  expect(rebindHeldParticipationTool(bound, wrap)).toBe(true);
+  expect(isInertAgentToolGate(bound)).toBe(false);
+  expect(isParticipationGatedTool(bound)).toBe(true);
+  expect((await executeAgentToolGate(gated, "call", {})).details).toMatchObject({
+    participation: { status: "requestable", tool: "browser" },
+  });
+  const [capped] = gateEmbeddedAttemptToolsAllow([gated], ["read"]);
+  expect(isInertAgentToolGate(capped!)).toBe(true);
+  expect(JSON.stringify(await capped!.execute("call", {}))).toContain(
+    "outside the tools this run allows",
+  );
+  expect(execute).not.toHaveBeenCalled();
 });
 
 describe("participation permission intersection", () => {

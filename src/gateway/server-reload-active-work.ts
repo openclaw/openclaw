@@ -40,13 +40,20 @@ export function createGatewayActiveWorkTracker(options: {
       [counts.acpRuns, "ACP turn(s)"],
       [counts.mediaRuns, "media generation(s)"],
       [counts.cronRuns, "cron run(s)"],
+      [counts.sessionAdmissions, "admitted session turn(s)"],
+      [counts.sessionMutations, "session lifecycle mutation(s)"],
+      [counts.chatRuns, "chat run(s)"],
+      [counts.queuedTurns, "queued chat turn(s)"],
+      [counts.terminalPersistence, "terminal session write(s)"],
+      [counts.terminalSessions, "open terminal session(s)"],
+      [counts.lifecycleWrites, "backup or migration write(s)"],
     ] as const;
     return details.filter(([count]) => count > 0).map(([count, label]) => `${count} ${label}`);
   };
   const formatDeferredWorkStatus = (status: "active" | "still active") => {
     try {
       const details = formatActiveDetails(getActiveCounts()).join(", ");
-      return `${details} ${status}`;
+      return details ? `${details} ${status}` : "no active work";
     } catch (err) {
       return `pending work unknown (${String(err)})`;
     }

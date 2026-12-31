@@ -5,10 +5,13 @@ import { emitAgentEvent } from "../../infra/agent-events.js";
 import { formatErrorMessageForDisplay } from "../../infra/error-diagnostics.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { readSessionStallFields } from "../../sessions/session-controller.watchdog-error.js";
+import { resolveSettledProviderRefusalNotice } from "../../shared/assistant-error-format.js";
 import type { AgentRunTerminalOutcome } from "../agent-run-terminal-outcome.js";
 import { resolveCompactionRecoveryLifecycleError } from "../compaction-recovery-lifecycle-error.js";
 import type { EmbeddedAgentRunEntryTerminal } from "../embedded-agent-runner/run-entry.js";
 import { isFailoverError } from "../failover-error.js";
+import { appendFailoverErrorDetail } from "../failover/assistant-request-failure-copy.js";
 import { isContextOverflowErrorFromTables } from "../failover/context-overflow-tables.js";
 import { getFailoverErrorCode } from "../failover/error.js";
 import { resolveReplyFailoverFacts } from "../failover/request-error-facts.js";
@@ -45,7 +48,7 @@ export function resolveAgentRunFailureNotice(error: unknown, config?: OpenClawCo
     attempts: isFailoverError(error) ? error.attempts : undefined,
     config,
   });
-  return summary ? { errorNotice: summary.text } : {};
+  return summary ? { errorNotice: appendFailoverErrorDetail(summary.text, error) } : {};
 }
 
 function resolveTerminalLogLevel(
@@ -78,24 +81,31 @@ export function createAgentCommandLifecycle(params: {
       !isContextOverflowErrorFromTables(compactionRecoveryError)
     );
   };
-  const resolveResultError = (runResult: AgentAttemptResult, includeErrorPayload: boolean) =>
-    resolveCompactionRecoveryError(runResult) ??
-    params.state.lifecycleError ??
-    (includeErrorPayload
-      ? runResult.payloads?.find(
-          (payload) => payload.isError === true && typeof payload.text === "string",
-        )?.text
-      : undefined) ??
-    (runResult.meta.error ? runResult.meta.error.message.trim() || "Agent run failed" : undefined);
+  const resolveResultError = (runResult: AgentAttemptResult, includeErrorPayload: boolean) => {
+    const settledError = runResult.meta.error?.message.trim();
+    const provisionalError =
+      params.state.lifecycleError ??
+      (includeErrorPayload
+        ? runResult.payloads?.find(
+            (payload) => payload.isError === true && typeof payload.text === "string",
+          )?.text
+        : undefined);
+    return (
+      resolveCompactionRecoveryError(runResult) ??
+      resolveSettledProviderRefusalNotice(settledError, provisionalError) ??
+      provisionalError ??
+      (runResult.meta.error ? settledError || "Agent run failed" : undefined)
+    );
+  };
   const resolveTerminalError = (
     runResult: AgentAttemptResult,
     fallbackExhausted: boolean,
     terminal: EmbeddedAgentRunEntryTerminal,
   ) =>
-    resolveCompactionRecoveryError(runResult) ??
-    params.state.lifecycleError ??
     (terminal.outcome.status === "timeout"
-      ? terminal.outcome.error
+      ? (resolveCompactionRecoveryError(runResult) ??
+        params.state.lifecycleError ??
+        terminal.outcome.error)
       : resolveResultError(runResult, fallbackExhausted)) ??
     (fallbackExhausted ? "All model fallback candidates failed" : "Agent run failed");
   const emitError = (error: unknown, extraData?: Record<string, unknown>) => {
@@ -112,6 +122,7 @@ export function createAgentCommandLifecycle(params: {
         startedAt: startedAt(),
         endedAt: Date.now(),
         error: formatLifecycleError(error),
+        ...readSessionStallFields(params.abortSignal?.reason),
         ...extraData,
         executionSettled: true,
       },
@@ -155,6 +166,7 @@ export function createAgentCommandLifecycle(params: {
           ? { errorObservation: params.state.lifecycleErrorObservation }
           : {}),
         ...(phase !== "finishing" ? { executionSettled: true } : {}),
+        ...readSessionStallFields(params.abortSignal?.reason),
         ...(terminalDelivery ? { terminalDelivery } : {}),
         ...(terminalReceipt ? { terminalReceipt } : {}),
         ...(terminalReply ? { terminalReply } : {}),

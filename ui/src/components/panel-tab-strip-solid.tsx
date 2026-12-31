@@ -26,6 +26,7 @@ export type PanelTabStripProps<T extends SolidPanelTabStripTab> = {
   tabs: T[];
   renderIcon?: (tab: Accessor<T>) => SolidJSX.Element;
   activeId: string | null;
+  ariaLabel: string;
   ariaControls: string | ((tab: T) => string);
   onSelect: (id: string, event: MouseEvent | KeyboardEvent) => void;
   focusOwner?: TabFocus;
@@ -198,6 +199,7 @@ function TabGroupView<T extends SolidPanelTabStripTab>(
         ref={groupRef}
         class={["oc-tabs tabstrip", { "tabstrip--desktop": props.presentation === "desktop" }]}
         role="tablist"
+        aria-label={props.ariaLabel}
         aria-orientation="horizontal"
         onScroll={() => scheduleMeasurement()}
       >
@@ -258,6 +260,25 @@ function TabGroupView<T extends SolidPanelTabStripTab>(
             );
             return (
               <>
+                <Show when={tab().audio}>
+                  {(audio) => (
+                    <button
+                      id={`${tab().domId}-audio`}
+                      type="button"
+                      class={[
+                        "tabstrip-tab__audio",
+                        { "is-visible": audio().muted || audio().audible },
+                      ]}
+                      title={audio().label}
+                      aria-label={`${audio().label}: ${tab().label}`}
+                      onClick={() => void audio().toggle()}
+                    >
+                      <Icon
+                        name={audio().muted ? "volumeX" : audio().audible ? "volume2" : "volume"}
+                      />
+                    </button>
+                  )}
+                </Show>
                 <button
                   type="button"
                   role="tab"
@@ -359,6 +380,7 @@ function TabGroupView<T extends SolidPanelTabStripTab>(
         role="group"
         style={{ display: "contents" }}
         aria-owns={[
+          ...props.tabs.filter((tab) => tab.audio).map((tab) => `${tab.domId}-audio`),
           ...props.tabs.filter((tab) => tab.closable !== false).map((tab) => `${tab.domId}-close`),
           ...(props.newControl === null ? [] : [`${props.tabs[0]?.domId}-new`]),
         ].join(" ")}

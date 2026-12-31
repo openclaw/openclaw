@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 import { createOpenClawCodingToolsInternal } from "./agent-tools.js";
 import * as pluginTools from "./openclaw-plugin-tools.js";
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
+import { createPluginOnlyToolConstructionPlan } from "./test-helpers/tool-construction-plan.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
 async function observeCallerIdentity(senderId: string, toolPolicyScope: "conversation" | "turn") {
@@ -26,13 +27,7 @@ async function observeCallerIdentity(senderId: string, toolPolicyScope: "convers
       senderId,
       toolPolicyScope,
       includeCoreTools: false,
-      toolConstructionPlan: {
-        includeBaseCodingTools: false,
-        includeShellTools: false,
-        includeChannelTools: false,
-        includeOpenClawTools: false,
-        includePluginTools: true,
-      },
+      toolConstructionPlan: createPluginOnlyToolConstructionPlan(),
     });
     await tools.find((tool) => tool.name === "file_fetch")?.execute?.("tool-call", {});
     return identity;

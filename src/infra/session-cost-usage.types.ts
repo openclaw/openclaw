@@ -19,6 +19,7 @@ export type UsageCostTranscriptFile = {
   eventCount?: number;
   maxSeq?: number;
   generation?: string | null;
+  rewriteUpdatedAtMs?: number;
   cold?: boolean;
 };
 
@@ -74,6 +75,7 @@ export type CostUsageSummary = {
     refreshedAt?: number;
     partial?: { reason: "aggregate-boundary"; message: string };
   };
+  partial?: { reason: "time-budget"; message: string };
 };
 
 export type UsageCacheStatus = NonNullable<CostUsageSummary["cacheStatus"]>;
@@ -102,6 +104,7 @@ export type SessionUtcQuarterHourMessageCounts = SessionMessageCounts & {
 export type SessionUtcQuarterHourTokenUsage = {
   date: string;
   quarterIndex: number;
+  cacheUnmeasuredInput?: number;
   input: number;
   output: number;
   cacheRead: number;

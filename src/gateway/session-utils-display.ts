@@ -10,8 +10,10 @@ import {
   resolveSessionGoalDisplayState,
   type InternalSessionEntry as SessionEntry,
 } from "../config/sessions.js";
+import { projectSessionGoal } from "../config/sessions/goals-transitions.js";
 import { buildGroupDisplayName, buildGroupDisplayTitle } from "../config/sessions/group-display.js";
 import { isRouteIdentityOriginLabel } from "../config/sessions/metadata-projection.js";
+import { matchesPersistedClientRunId } from "../config/sessions/terminal-status.js";
 import {
   type prepareProjectedAgentRunProgressState,
   resolveProjectedAgentRunProgressState,
@@ -196,9 +198,20 @@ export function projectGatewaySessionRunState(params: {
             typeof fields.endedAt === "number"
           ? "historical"
           : "interrupted";
+    const runId = entry?.lifecycleRunId ?? entry?.lastRunId;
+    const collectorStatus =
+      typeof endedAt === "number" &&
+      runId !== undefined &&
+      (matchesPersistedClientRunId(runId, subagent.runId) ||
+        (subagent.swarmRunId !== undefined &&
+          matchesPersistedClientRunId(runId, subagent.swarmRunId)))
+        ? subagent.collectorStatus
+        : undefined;
     fields.status = liveSubagentRunActive
       ? subagentStatus
-      : (fields.status ?? (typeof endedAt === "number" ? subagentStatus : undefined));
+      : (collectorStatus ??
+        fields.status ??
+        (typeof endedAt === "number" ? subagentStatus : undefined));
     const fallbackEndedAt =
       typeof fields.startedAt === "number" &&
       typeof endedAt === "number" &&
@@ -230,11 +243,14 @@ export function resolveGatewaySessionGoal(
     | Pick<SessionEntry, "totalTokens" | "totalTokensFresh" | "totalTokensVersion">
     | undefined = entry,
 ) {
-  return entry?.goal
-    ? resolveSessionGoalDisplayState({ ...usage, goal: entry.goal }, now, {
-        adoptFreshBaseline: false,
-      })
+  const goal = entry?.goal
+    ? resolveSessionGoalDisplayState(
+        { ...usage, goal: entry.goal, agentHarnessId: entry.agentHarnessId },
+        now,
+        { adoptFreshBaseline: false },
+      )
     : undefined;
+  return goal && projectSessionGoal(goal);
 }
 
 export function projectGatewaySessionActiveRun(

@@ -12,7 +12,7 @@ const helperDigest = "e08dfc1fb3ba7962f9e01d7a6770117c6cd77406b3fa4f7ba94788a670
 const legacyWarning =
   "legacy package record settled by identity and version; content could not be re-verified";
 
-async function fixture(selected = "previous", linked = false) {
+async function fixture(selected: string, linked = false) {
   const parent = dirs.make("publication-legacy-");
   const root = path.join(parent, "package");
   await writePackageRoot(root, "2026.9.8");

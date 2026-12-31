@@ -34,7 +34,7 @@ import {
   resolveMediaRuntimeTimeoutMs,
   resolveModelEntries,
 } from "./resolve.js";
-import type { MediaRequestOverrides } from "./runner.entries.js";
+import { trimOutput, type MediaRequestOverrides } from "./runner.entries.js";
 import {
   buildProviderRegistry,
   createMediaAttachmentCache,
@@ -253,7 +253,9 @@ function resolvePinnedImageEntry(
     providerRegistry,
     modelOverride,
   });
-  return selected?.entry;
+  return selected?.configuredModelIndex === undefined
+    ? selected?.entry
+    : cfg.tools?.media?.models?.[selected.configuredModelIndex];
 }
 
 export async function prepareImageDescriptionInput(
@@ -327,7 +329,7 @@ export async function describePreparedImageWithModel(
   if ((params.image.originalByteLength ?? params.image.buffer.length) > maxBytes) {
     throw maxBytesError({ attachmentIndex: 0, maxBytes });
   }
-  const { timeoutMs, prompt } = resolveEntryRunOptions({
+  const { maxChars, timeoutMs, prompt } = resolveEntryRunOptions({
     capability: "image",
     cfg: params.cfg,
     entry: entry ?? {},
@@ -355,7 +357,7 @@ export async function describePreparedImageWithModel(
     params.resolveModelRequest,
   );
   assertMediaExecutionCurrent(execution);
-  return await describeImage({
+  const result = await describeImage({
     requestEndpoint,
     profile: entry?.profile,
     preferredProfile: entry?.preferredProfile,
@@ -364,7 +366,7 @@ export async function describePreparedImageWithModel(
     mime: image.mime,
     provider: params.provider,
     model: params.model,
-    prompt: params.prompt ?? prompt,
+    prompt,
     maxTokens: params.maxTokens,
     timeoutMs,
     ...(execution ? { signal: execution.signal } : {}),
@@ -373,6 +375,7 @@ export async function describePreparedImageWithModel(
     agentDir,
     ...(params.workspaceDir ? { workspaceDir: params.workspaceDir } : {}),
   });
+  return { ...result, text: trimOutput(result.text, maxChars) };
 }
 
 export async function describeImageFileWithModel(params: DescribeImageFileWithModelParams) {

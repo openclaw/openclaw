@@ -7,6 +7,7 @@ type RelayToolCallEntry = {
   agentCompleted?: true;
   providerCompleted?: true;
   cancelledTurnId?: string;
+  stopped?: true;
 };
 
 export class RelayToolCallLedger {
@@ -94,6 +95,20 @@ export class RelayToolCallLedger {
     for (const entry of this.entries.values()) {
       delete entry.providerCompleted;
     }
+  }
+
+  isStopped(callId: string): boolean {
+    return this.entries.get(callId)?.stopped === true;
+  }
+
+  clearStopped(callId: string): void {
+    delete this.entries.get(callId)?.stopped;
+  }
+
+  markStopped(callIds: Iterable<string>): boolean {
+    return this.mark(callIds, (entry) => {
+      entry.stopped = true;
+    });
   }
 
   hasCancelled(callId: string): boolean {

@@ -10,7 +10,6 @@ import { withRecovery } from "../../gateway/operator-run-recovery.test-support.j
 import { rolePolicyConfig } from "../../gateway/session-sharing.test-utils.js";
 import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { resetCommandQueueStateForTest } from "../../process/command-queue.test-support.js";
-import { createDeferredCore } from "../../shared/deferred.js";
 import {
   createAdmittedRunOperatorAuthority,
   prepareSystemAgentRunAdmission,
@@ -22,6 +21,7 @@ import {
   attachCompactionAccountingRecorder,
   readCompactionAccountingRecorder,
 } from "../embedded-agent-runner/run/compaction-accounting-bridge.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import {
   participationAllowsTool,
   type BoundParticipationCeiling,
@@ -169,15 +169,13 @@ it.each([
         const commitTurn = vi.fn<NonNullable<ContextEngine["commitTurn"]>>(async () => {
           throw new Error("hold persisted turn");
         });
-        const entered = createDeferredCore();
-        const finish = createDeferredCore();
+        const gate = createEnteredGate();
         let maintenanceContext: ContextEngineRuntimeContext | undefined;
         let settledCeiling: BoundParticipationCeiling | undefined;
         const maintain = vi.fn<NonNullable<ContextEngine["maintain"]>>(async (params) => {
           if (params.sessionId === target.sessionId) {
             maintenanceContext = params.runtimeContext;
-            entered.resolve();
-            await finish.promise;
+            await gate.hold();
             const source = readCompactionAccountingRecorder(
               params.runtimeContext,
             )?.operatorAuthority;
@@ -275,7 +273,7 @@ it.each([
             () => finalizeAcceptedContextEngineTurn({ facts: triggerFacts, lease, config, warn }),
           );
           await Promise.race([
-            entered.promise,
+            gate.entered,
             completion.then(async () => {
               await waitForSessionMaintenance(target.sessionKey);
             }),
@@ -311,7 +309,7 @@ it.each([
             await completion;
             expect(() => authority?.retain?.()?.()).not.toThrow();
           }
-          finish.resolve();
+          gate.release();
           await completion;
           await waitForSessionMaintenance(target.sessionKey);
           await Promise.all(lease.deferDisposalUntil.mock.calls.map(([promise]) => promise));
@@ -325,7 +323,7 @@ it.each([
             readCompactionAccountingRecorder(ordinary.runtimeContext)?.operatorAuthority,
           ).toBeUndefined();
         } finally {
-          finish.resolve();
+          gate.release();
           original.close();
           restored.release();
           await waitForSessionMaintenance(target.sessionKey);

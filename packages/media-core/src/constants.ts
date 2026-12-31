@@ -5,6 +5,17 @@ export const MAX_DOCUMENT_BYTES = 100 * 1024 * 1024;
 
 export type MediaKind = "image" | "audio" | "video" | "document" | "sticker" | "unknown";
 
+export function isNativeAudioMime(mime: string | undefined): mime is "audio/wav" | "audio/mpeg" {
+  return mime === "audio/wav" || mime === "audio/mpeg";
+}
+
+const SUPPORTED_MODEL_DOCUMENT_MIMES = new Set([
+  "model/gltf-binary",
+  "model/stl",
+  "model/obj",
+  "model/step",
+]);
+
 export function mediaKindFromMime(mime?: string | null): MediaKind | undefined {
   if (!mime) {
     return undefined;
@@ -23,6 +34,10 @@ export function mediaKindFromMime(mime?: string | null): MediaKind | undefined {
   }
   if (mime.startsWith("application/")) {
     return "document";
+  }
+  if (mime.startsWith("model/")) {
+    const normalized = mime.split(";", 1)[0]?.trim().toLowerCase();
+    return normalized && SUPPORTED_MODEL_DOCUMENT_MIMES.has(normalized) ? "document" : undefined;
   }
   return undefined;
 }

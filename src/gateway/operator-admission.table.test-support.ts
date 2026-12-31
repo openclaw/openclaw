@@ -9,7 +9,7 @@ import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { TEST_TLS_CERT_PEM } from "../../test/helpers/tls-fixture.js";
 import type { TurnGrant } from "../agents/admitted-run-operator-authority.types.js";
 import type { FollowupRun } from "../auto-reply/reply/queue/types.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot, writeConfigFile } from "../config/config.js";
+import { clearRuntimeConfigSnapshot, writeConfigFile } from "../config/config.js";
 import {
   attachRuntimeConfigWriteApplication,
   createRuntimeConfigWriteApplication,
@@ -132,7 +132,6 @@ export class AdmissionFixture {
   async start(waitReady = true) {
     await this.state.writeConfig(this.config);
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
     const create = vi.isMockFunction(kernelModule.createGatewayKernel)
       ? vi.mocked(kernelModule.createGatewayKernel).getMockImplementation()
       : kernelModule.createGatewayKernel;

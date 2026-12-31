@@ -458,13 +458,19 @@ describe("scripts/lib/ci-node-test-plan.mts", () => {
               groups.length * retrySeconds <= timeoutMinutes * 60,
           }),
     };
+    const projected = packCompactNodeTestJobsToCapacity(jobs, {
+      ...packingOptions,
+      projectSelectedOwners: true,
+    });
     if (!scenario.admitted) {
       expect(() => packCompactNodeTestJobsToCapacity(jobs, packingOptions)).toThrow(
         /no compatible bundles fit the existing limits/,
       );
+      expect(projected).toEqual(jobs);
       return;
     }
     const packed = packCompactNodeTestJobsToCapacity(jobs, packingOptions);
+    expect(projected).toEqual(packed);
     expect(packed).toHaveLength(1);
     expect(packed[0]).toMatchObject({
       predictedSeconds: 360,

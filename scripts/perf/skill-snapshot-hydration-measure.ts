@@ -10,6 +10,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { writeHeapSnapshot } from "node:v8";
 import type { SkillSnapshot } from "../../src/skills/types.js";
+import { activateBenchmarkBaseline } from "../lib/benchmark-baseline.ts";
 import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
@@ -50,10 +51,7 @@ Object.assign(process.env, {
   OPENCLAW_BUNDLED_SKILLS_DIR: path.join(fixture, "bundled-skills"),
   OPENCLAW_BUNDLED_PLUGINS_DIR: path.join(fixture, "bundled-plugins"),
 });
-if (values["baseline-dir"]) {
-  process.env.OPENCLAW_BENCH_BASELINE_DIR = path.resolve(values["baseline-dir"]);
-  await import("./worker-retained-heap-preload.ts");
-}
+await activateBenchmarkBaseline(values["baseline-dir"]);
 const { resolveReusableWorkspaceSkillSnapshot } =
   await import("../../src/skills/runtime/session-snapshot.js");
 const { closeSkillsWatchers } = await import("../../src/skills/runtime/refresh.js");

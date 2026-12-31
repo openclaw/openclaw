@@ -281,6 +281,7 @@ export class SqliteWorkerBroker {
         nativeStopped: nativeStopped.promise,
         markNativeStopped: nativeStopped.resolve,
         id: ++this.nextActor,
+        databaseEngine: options.databaseEngine,
         key,
         identity,
         pathReferences: new Map([...admittedPaths].map((pathname) => [pathname, 1])),

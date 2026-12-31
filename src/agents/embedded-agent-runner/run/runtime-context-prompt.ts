@@ -89,21 +89,31 @@ export async function appendWorkspaceDependencyNotice(
   context: CurrentInboundPromptContext | undefined,
   sandbox: SandboxContext | null | undefined,
 ) {
-  if (
-    sandbox?.workspaceSource !== "managed-worktree" ||
-    (await lstatIfExists(path.join(sandbox.workspaceDir, "node_modules"))) ||
-    !(await lstatIfExists(path.join(sandbox.workspaceDir, "pnpm-lock.yaml")))?.isFile()
-  ) {
+  if (sandbox?.workspaceSource !== "managed-worktree") {
+    return context;
+  }
+  const lockfile = await lstatIfExists(path.join(sandbox.workspaceDir, "pnpm-lock.yaml"));
+  if (!lockfile?.isFile()) {
+    return context;
+  }
+  // A sandbox cloned from an older template keeps that template's install; checking out the
+  // session commit rewrites a changed lockfile, so it is newer than pnpm's install record.
+  const missing = !(await lstatIfExists(path.join(sandbox.workspaceDir, "node_modules")));
+  const installed = missing
+    ? undefined
+    : await lstatIfExists(path.join(sandbox.workspaceDir, "node_modules", ".modules.yaml"));
+  if (!missing && (!installed || installed.mtimeMs >= lockfile.mtimeMs)) {
     return context;
   }
   const installCommand =
     sandbox.docker.network === "none"
       ? "pnpm install --offline --frozen-lockfile"
       : "pnpm install --frozen-lockfile";
+  const state = missing ? "not installed" : "older than pnpm-lock.yaml";
   return appendCurrentInboundContext(context, [
     {
       kind: "runtime-instruction",
-      text: `At the start of this turn, dependencies are not installed in this workspace. If you need them, run \`${installCommand}\` from the repository root.`,
+      text: `At the start of this turn, dependencies are ${state} in this workspace. If you need them, run \`${installCommand}\` from the repository root.`,
     },
   ]);
 }

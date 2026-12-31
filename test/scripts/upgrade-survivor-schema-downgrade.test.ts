@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { watch } from "node:fs/promises";
 import { createConnection } from "node:net";
@@ -14,8 +15,10 @@ import {
   inspectFixtureStores,
   readSqliteStoreFacts,
 } from "../../scripts/e2e/lib/upgrade-survivor/schema-store-facts.mjs";
+import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { acquireTestPortBlock } from "../../src/test-utils/port-claims.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { createNestedGitEnv } from "../helpers/temp-repo.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const barrier = resolve("scripts/e2e/lib/upgrade-survivor/schema-downgrade-barrier.mjs");
@@ -273,6 +276,41 @@ describe("schema downgrade controller classification", () => {
   });
 
   it.each([
+    { role: "global", from: 43, to: 42, final: 43, result: "passed" },
+    { role: "global", from: 43, to: 42, final: 42, result: "failed" },
+    { role: "global", from: 43, to: 41, final: 43, result: "failed" },
+    { role: "global", from: 44, to: 42, final: 44, result: "failed" },
+    { role: "agent", from: 43, to: 42, final: 43, result: "failed" },
+  ] as const)(
+    "reports $result when a $role store goes from $from to $to and back to $final",
+    ({ role, from, to, final, result }) => {
+      const root = tempDirs.make("schema-withdrawn-");
+      const [before, after, rolledBack] = [from, to, final].map((version, step) => {
+        const state = join(root, String(step));
+        writeStore(
+          join(state, "state", "openclaw.sqlite"),
+          "global",
+          role === "global" ? version : 42,
+        );
+        writeStore(
+          join(state, "agents", "ops", "agent", "openclaw-agent.sqlite"),
+          "agent",
+          role === "agent" ? version : 42,
+        );
+        return inspectFixtureStores(state, join(root, `inspection-${step}`));
+      });
+      const receipt = classifySchemaDowngrade({
+        before: before!,
+        after: after!,
+        rolledBack,
+        schemaVersions: { state: 42, agent: 42 },
+        smoke: { status: "passed" },
+      });
+      expect(receipt.gate.result).toBe(result);
+    },
+  );
+
+  it.each([
     { store: "ops", field: "version", value: 7 },
     { store: "ops", field: "minReader", value: 5 },
     { store: "ops", field: "role", value: "shared" },
@@ -390,6 +428,55 @@ describe("schema downgrade controller classification", () => {
 
 describe("downgrade diff selection", () => {
   const manifest = { openclaw: { schemaVersions: { state: 41, agent: 42 } } };
+  it("records every path across a large fork diff without quoting or collapsing moves", () => {
+    const cwd = tempDirs.make("schema-downgrade-diff-");
+    const env = createNestedGitEnv();
+    const git = (args: string[], input?: string) =>
+      execFileSync("git", args, { cwd, env, input, encoding: "utf8" }).trim();
+    const commit = () => {
+      git([
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-qm",
+        "fixture",
+      ]);
+      return git(["rev-parse", "HEAD"]);
+    };
+    git(["init", "-q", "--object-format=sha1"]);
+    git(["config", "diff.renames", "true"]);
+    writeFileSync(join(cwd, "package.json"), JSON.stringify(manifest));
+    writeFileSync(join(cwd, "before.txt"), "moved");
+    git(["add", "package.json", "before.txt"]);
+    const base = commit();
+
+    // Build a real fork range in the index without creating thousands of files.
+    const blob = git(["rev-parse", "HEAD:package.json"]);
+    const paths = Array.from(
+      { length: 6000 },
+      (_, i) => `src/state/${String(i).padStart(5, "0")}-${"x".repeat(169)}.test.ts`,
+    );
+    paths.push("src/state/naïve.test.ts");
+    expect(Buffer.byteLength(paths.join("\0"))).toBeGreaterThan(1024 * 1024);
+    git(["mv", "before.txt", " after.txt"]);
+    git(
+      ["update-index", "--add", "-z", "--index-info"],
+      paths.map((p) => `100644 ${blob}\t${p}\0`).join(""),
+    );
+    const head = commit();
+
+    const script = resolve("scripts/e2e/lib/upgrade-survivor/schema-downgrade-source.mjs");
+    execFileSync(resolveTestNodeExecPath(), [script, cwd, "unused.tgz", cwd, base], { cwd, env });
+    expect(JSON.parse(readFileSync(join(cwd, "downgrade-source.json"), "utf8"))).toEqual({
+      selected: false,
+      previousSource: base,
+      candidateSource: head,
+      changedPaths: [" after.txt", "before.txt", ...paths],
+    });
+  });
+
   it("selects a schema version or production migration, not test or unrelated state work", () => {
     expect(
       needsSchemaDowngrade(

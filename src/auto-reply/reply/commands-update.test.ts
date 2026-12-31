@@ -169,6 +169,26 @@ it("does not update when ingress adoption was lost to another owner", async () =
   expect(callGatewayTool).not.toHaveBeenCalled();
 });
 
+it("persists the webchat command before the Gateway posts its acknowledgement", async () => {
+  params.command.channel = "webchat";
+  const order: string[] = [];
+  const { createUserTurnTranscriptRecorder } =
+    await import("../../sessions/user-turn-transcript.js");
+  const recorder = createUserTurnTranscriptRecorder({ target: () => undefined });
+  vi.spyOn(recorder, "persistApproved").mockImplementation(async () => {
+    await Promise.resolve();
+    order.push("command");
+    return undefined;
+  });
+  params.opts = { userTurnTranscriptRecorder: recorder };
+  dispatch.mockImplementationOnce(async () => {
+    order.push("acknowledgement");
+    return startedHandoff({ ackDelivered: true });
+  });
+  await expectStopped();
+  expect(order).toEqual(["command", "acknowledgement"]);
+});
+
 it("acknowledges an accepted OCM webchat update without waiting for readback", async () => {
   params.command.surface = "webchat";
   params.command.channel = "webchat";
@@ -249,6 +269,10 @@ it.each([
   [
     "external-supervisor-update-required",
     "The update didn’t start. Use the service that manages this Gateway to update OpenClaw and restart the Gateway.",
+  ],
+  [
+    "launcher-node-unavailable",
+    "The Gateway launcher's Node.js is missing or can't run OpenClaw. Restart the Gateway with a supported Node.js installation, then retry the update.",
   ],
   [
     "restart-unavailable",

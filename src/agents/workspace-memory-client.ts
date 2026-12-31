@@ -1,5 +1,4 @@
 import path from "node:path";
-import { currentMemoryReadObserver } from "../../packages/memory-host-sdk/src/host/read-source.js";
 import type {
   MemoryWorkspaceFiles,
   MemoryWorkspaceMaintenance,
@@ -79,31 +78,16 @@ export function createWorkspaceMemoryFileClient(options: {
       mkdir: (directory) => maintain("mkdir", host(directory)),
       rename: (from, to) => maintain("rename", host(from), host(to)),
       resolveWritePath: async (file) => gateway(await maintain("resolveWritePath", host(file))),
-      commitContent: (params) =>
-        maintain("commitContent", { ...params, filePath: host(params.filePath) }),
-      resolveDreamsPath: async () => gateway(await maintain("resolveDreamsPath")),
-      readDreams: (file) => maintain("readDreams", host(file)),
-      writeDreams: (file, content, assertCurrent, workspaceFileMode) =>
+      commitContent: (params, assertCurrent) =>
         call(
           {
             operation: "maintenance",
-            method: "writeDreams",
-            args: [host(file), content, ...(workspaceFileMode ? [workspaceFileMode] : [])],
+            method: "commitContent",
+            args: [{ ...params, filePath: host(params.filePath) }],
           },
           assertCurrent,
         ),
-      replaceReport: (file, content, workspaceFileMode) =>
-        maintain(
-          "replaceReport",
-          host(file),
-          content,
-          ...(workspaceFileMode ? [workspaceFileMode] : []),
-        ),
-      appendCorpus: (file, content, assertCurrent) =>
-        call(
-          { operation: "maintenance", method: "appendCorpus", args: [host(file), content] },
-          assertCurrent,
-        ),
+      readDreams: (file) => maintain("readDreams", host(file)),
     },
     assertCurrent: () => options.signal.throwIfAborted(),
     async listFiles(_workspace, extraPaths, multimodal, skipped, excludePaths) {
@@ -132,21 +116,10 @@ export function createWorkspaceMemoryFileClient(options: {
         extraPaths: extra(extraPaths),
         relPath: path.isAbsolute(relPath) ? host(relPath) : relPath,
       };
-      const observe = currentMemoryReadObserver();
-      if (!observe) {
-        return await call<Awaited<ReturnType<MemoryWorkspaceFiles["readFile"]>>>({
-          operation: "read",
-          params: read,
-        });
-      }
-      const { result, source } = await call<{
-        result: Awaited<ReturnType<MemoryWorkspaceFiles["readFile"]>>;
-        source?: { relativePath: string; fileHash: string };
-      }>({ operation: "readForRecall", params: read });
-      if (source) {
-        observe({ ...source, workspaceDir });
-      }
-      return result;
+      return await call<Awaited<ReturnType<MemoryWorkspaceFiles["readFile"]>>>({
+        operation: "read",
+        params: read,
+      });
     },
     readForIndexing: (file) => call({ operation: "readForIndexing", filePath: host(file) }),
     buildMultimodalChunk: (entry) =>

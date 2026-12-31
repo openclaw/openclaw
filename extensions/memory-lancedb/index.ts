@@ -19,7 +19,12 @@ import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { textResult } from "openclaw/plugin-sdk/tool-results";
 import { Type } from "typebox";
-import { type MemoryConfig, memoryConfigSchema, vectorDimsForModel } from "./config.js";
+import {
+  type MemoryConfig,
+  memoryConfigSchema,
+  resolveMemoryDbPath,
+  vectorDimsForModel,
+} from "./config.js";
 import {
   buildMemoryRecallUnavailableResult,
   createEmbeddings,
@@ -132,8 +137,7 @@ export default definePluginEntry({
       });
       return;
     }
-    const dbPath = cfg.dbPath!;
-    const resolvedDbPath = dbPath.includes("://") ? dbPath : api.resolvePath(dbPath);
+    const resolvedDbPath = resolveMemoryDbPath(cfg.dbPath, api.resolvePath);
     const { model, dimensions } = cfg.embedding;
     const disabledHookCfg = { ...cfg, autoCapture: false, autoRecall: false };
 
@@ -188,7 +192,6 @@ export default definePluginEntry({
       }
       const currentCfg = memoryConfigSchema.parse({
         embedding: { ...cfg.embedding, baseUrl: cfg.embedding.baseUrl || undefined },
-        dreaming: cfg.dreaming,
         dbPath: cfg.dbPath,
         autoCapture: cfg.autoCapture,
         autoRecall: cfg.autoRecall,
@@ -294,6 +297,7 @@ export default definePluginEntry({
           search: (vector, timeoutMs) =>
             db.search(agentId, vector, limit + DEFAULT_TOOL_RECALL_OVERFETCH_EXTRA, 0.1, {
               timeoutMs,
+              omitReplyRetries: true,
             }),
         });
         let recall: Awaited<typeof recallOperation.result>;
@@ -530,7 +534,10 @@ export default definePluginEntry({
               embeddings.embed(agentId, recallQuery, currentCfg.embedding, timeoutMs()),
             beforeSearch: () => toolAuthority.assertActive(),
             search: (vector, timeoutMs) =>
-              db.search(agentId, vector, AUTO_RECALL_OVERFETCH_LIMIT, 0.3, { timeoutMs }),
+              db.search(agentId, vector, AUTO_RECALL_OVERFETCH_LIMIT, 0.3, {
+                timeoutMs,
+                omitReplyRetries: true,
+              }),
           });
           const recall = await recallOperation.result;
           toolAuthority.assertActive();
@@ -573,10 +580,11 @@ export default definePluginEntry({
     );
 
     api.on("agent_end", async (event, ctx) => {
+      const captureAllowed = ctx.toolNames?.includes("memory_store") === true;
       if (
         captureStopped ||
         !ctx.agentId?.trim() ||
-        !event.success ||
+        (!event.success && captureAllowed) ||
         !event.messages?.length ||
         isIncognitoSessionKey(ctx.sessionKey)
       ) {
@@ -591,7 +599,7 @@ export default definePluginEntry({
           key: cursorKey ?? agentId,
           task: async () => {
             const currentCfg = resolveCurrentHookConfig();
-            if (captureStopped || !currentCfg.autoCapture || !resolveEnabledAgentId(agentId)) {
+            if (captureStopped || !currentCfg.autoCapture) {
               return;
             }
             const session: AutoCaptureSession = (cursorKey
@@ -605,6 +613,15 @@ export default definePluginEntry({
             const { completedTexts } = session;
             if (cursorKey) {
               autoCaptureSessions.set(cursorKey, session);
+            }
+            if (!captureAllowed) {
+              for (const entry of session.messages) {
+                entry.visited = true;
+              }
+              return;
+            }
+            if (!resolveEnabledAgentId(agentId)) {
+              return;
             }
             let stored = 0;
             let capturableSeen = 0;

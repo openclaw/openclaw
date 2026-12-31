@@ -47,6 +47,7 @@ export type InitSessionStateParams = {
   signal?: AbortSignal;
   bindSessionCreation?: SessionEventExecution["bindSessionCreation"];
   onSessionCreated?: InternalGetReplyOptions["onSessionCreated"];
+  adoptConcurrentSessionCreation?: InternalGetReplyOptions["adoptConcurrentSessionCreation"];
 };
 
 export type InitSessionStateAttemptContext = {
@@ -197,6 +198,7 @@ export async function prepareReplySessionInitialization(
     {
       reader,
       includeColdMetadata: true,
+      readerSnapshotFields: [],
       assertCurrent,
     },
   );
@@ -246,6 +248,9 @@ export function resolveReplySessionInitializationOptions(
     bindSessionCreation:
       opts?.internalEventExecution?.bindSessionCreation ?? opts?.bindSessionCreation,
     onSessionCreated: opts?.onSessionCreated,
+    adoptConcurrentSessionCreation: opts?.internalEventExecution?.bindSessionCreation
+      ? undefined
+      : opts?.adoptConcurrentSessionCreation,
     requestedSessionId: opts?.requestedSessionId,
     resumeRequestedSession: opts?.resumeRequestedSession,
     signal: opts?.abortSignal,

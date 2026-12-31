@@ -110,7 +110,7 @@ it("readmits persisted participant work after restart without substituting the c
       const jobs = (await loadCronJobsStore()).jobs;
       expect(jobs, JSON.stringify(outputs)).toHaveLength(1);
       const job = jobs[0]!;
-      expect(job.operatorSource?.source.snapshot.participationCeiling).toMatchObject({
+      expect(job.guestLimit).toMatchObject({
         profileId: carol.id,
         sessionKey: key,
         source: { agentId: "main" },
@@ -310,17 +310,15 @@ it("readmits persisted participant work after restart without substituting the c
         providerReplies.reply = undefined;
       });
       await withinTest(recovery.promise, signal);
-      await vi.waitFor(async () => {
-        const pending = await listSessionPendingInputs({ ...target, sessionId });
-        expect(pending.items.find((item) => item.id === inputId)).toMatchObject({
-          state: "cancelled",
-          endCause: "revoked",
-        });
-        const history = await fixture.sender.request("chat.history", target, { signal });
-        expect(JSON.stringify(history)).toContain("this run could not resume");
+      const pending = await listSessionPendingInputs({ ...target, sessionId });
+      expect(pending.items.find((item) => item.id === inputId)).toMatchObject({
+        state: "cancelled",
+        endCause: "revoked",
       });
+      const history = await fixture.sender.request("chat.history", target, { signal });
+      expect(JSON.stringify(history)).toContain("this run could not resume");
       expect(providerRequests).toHaveLength(beforeRestart);
-      expect((await loadCronJobsStore()).jobs[0]?.operatorSource).toEqual(job.operatorSource);
+      expect((await loadCronJobsStore()).jobs[0]?.guestLimit).toEqual(job.guestLimit);
       const activeSender = fixture.sender;
       let lastAlertId = job.state.lastFailureNotificationId;
       const runRefusedOccurrence = async () => {
@@ -342,7 +340,7 @@ it("readmits persisted participant work after restart without substituting the c
             { signal },
           );
           expect(receipt).toMatchObject({
-            run: { status: "error", error: expect.stringContaining("authority") },
+            run: { status: "error", error: expect.stringMatching(/invit/i) },
           });
           expect(await withinTest(alertDelivered.promise, signal)).toBe(true);
           return receipt;

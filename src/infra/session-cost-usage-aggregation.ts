@@ -29,6 +29,7 @@ export async function refreshCostUsageCacheForAgent(params: {
   background?: true;
   maxFiles?: number;
   onMissingTranscripts?: (files: string[]) => void;
+  onUnreadableTranscripts?: (files: string[]) => void;
   onBusyContinuation?: (sessionFiles: string[] | undefined) => void;
   onRemaining?: (files: UsageCostPendingFile[]) => void;
   forkRecount?: string[];
@@ -39,6 +40,7 @@ export async function refreshCostUsageCacheForAgent(params: {
   rebuildRows?: SessionCostUsageRollupRow[];
   sessionActor?: SessionActorStorageBinding;
   waitForRefresh?: boolean;
+  publish?: boolean;
 }): Promise<"refreshed" | "busy"> {
   const prepared = prepareUsageCostWorker(params);
   const agentId = normalizeAgentId(params.agentId);
@@ -75,18 +77,22 @@ export async function refreshCostUsageCacheForAgent(params: {
       if (result.kind !== "refresh") {
         throw new Error("Invalid usage refresh worker result");
       }
-      if (result.changed) {
+      if (result.changed || params.publish) {
         publishSessionCostUsageUpdated(agentId);
       }
       if (result.missingTranscripts) {
         params.onMissingTranscripts?.(result.missingTranscripts);
       }
+      if (result.unreadableFiles?.length) {
+        params.onUnreadableTranscripts?.(result.unreadableFiles.map((file) => file.sessionFile));
+      }
       for (const { sessionFile, message } of result.unreadableFiles ?? []) {
         if (!reportedUnreadableFiles.has(sessionFile)) {
           reportedUnreadableFiles.add(sessionFile);
-          logger.warn(`kept the last usage for an archive that cannot be decoded: ${message}`, {
-            sessionFile,
-          });
+          logger.warn(
+            `usage is incomplete for a transcript that cannot be read; reports keep any usage saved for it: ${message}`,
+            { sessionFile },
+          );
         }
       }
       if (result.disappearedDuringScan?.length) {

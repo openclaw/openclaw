@@ -239,6 +239,7 @@ async function runWithAdvisoryLimits(
     let stderr = "";
     let overflow = false;
     let capturedBytes = 0;
+    const nativeStartedAt = evidenceEnabled && parity ? performance.now() : undefined;
     const status = await runManagedCommand({
       ...command,
       args: format.replace("json"),
@@ -282,6 +283,8 @@ async function runWithAdvisoryLimits(
         }
       },
     });
+    const nativeElapsedMs =
+      nativeStartedAt === undefined ? undefined : Math.round(performance.now() - nativeStartedAt);
     if (overflow) {
       if (advisoryConfig) {
         reportLimitViolations(
@@ -319,16 +322,21 @@ async function runWithAdvisoryLimits(
     const limits = report.diagnostics.filter((diagnostic) =>
       LIMIT_RULES.has(/^eslint\(([^)]+)\)$/u.exec(diagnostic.code ?? "")?.[1] ?? ""),
     );
-    if (
-      parity &&
-      !(await checkLintParity(
+    let parityElapsedMs: number | undefined;
+    if (parity) {
+      const parityStartedAt = evidenceEnabled ? performance.now() : undefined;
+      const matches = await checkLintParity(
         format.replace("json"),
         env,
         { status, stdout: output },
         MAX_REPORT_BYTES,
-      ))
-    ) {
-      return { status: 1 };
+      );
+      if (!matches) {
+        return { status: 1 };
+      }
+      if (parityStartedAt !== undefined) {
+        parityElapsedMs = Math.round(performance.now() - parityStartedAt);
+      }
     }
     reportLimitViolations(
       limits.map((diagnostic) => ({
@@ -364,27 +372,31 @@ async function runWithAdvisoryLimits(
       );
     }
     const diagnostics = evidenceEnabled ? parseStaticDiagnostics(output, "oxlint") : null;
-    return {
-      status,
-      ...(evidenceEnabled &&
+    if (
+      evidenceEnabled &&
       stderr === "" &&
       diagnostics !== null &&
       (status === 0 ? diagnostics.length === 0 : diagnostics.length > 0)
-        ? {
-            evidence: {
-              version: 1,
-              id: evidenceId,
-              config:
-                oxlintOption(args, "--tsconfig", "").value ??
-                configOption.value ??
-                ".oxlintrc.json",
-              exitCode: status,
-              stdout: output,
-              stderr,
-            },
-          }
-        : {}),
-    };
+    ) {
+      if (nativeElapsedMs !== undefined && parityElapsedMs !== undefined) {
+        console.error(
+          `[oxlint:timing] id=${evidenceId} native_ms=${nativeElapsedMs} parity_ms=${parityElapsedMs}`,
+        );
+      }
+      return {
+        status,
+        evidence: {
+          version: 1,
+          id: evidenceId,
+          config:
+            oxlintOption(args, "--tsconfig", "").value ?? configOption.value ?? ".oxlintrc.json",
+          exitCode: status,
+          stdout: output,
+          stderr,
+        },
+      };
+    }
+    return { status };
   } finally {
     for (const remove of outputListeners) {
       remove();

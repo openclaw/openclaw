@@ -9,6 +9,7 @@ import type { SessionConnectionScope } from "./session-types.ts";
 
 export function createSessionEventSubscriptionOwner(params: {
   isCurrent: (scope: SessionConnectionScope) => boolean;
+  schedule: (scope: SessionConnectionScope, task: () => Promise<void>) => Promise<void>;
   onError: (scope: SessionConnectionScope, error: string | null) => void;
   retryDelayMs: (error: unknown) => number | null;
 }) {
@@ -71,7 +72,7 @@ export function createSessionEventSubscriptionOwner(params: {
         retryTimer = globalThis.setTimeout(() => {
           retryTimer = null;
           if (params.isCurrent(scope)) {
-            void ensure(scope);
+            void params.schedule(scope, () => ensure(scope));
           }
         }, delayMs);
       }

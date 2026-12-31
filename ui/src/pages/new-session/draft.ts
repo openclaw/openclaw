@@ -157,6 +157,7 @@ export class NewSessionDraft {
           recoveryScope: "",
         },
         agentsHydrated: this.place?.agentsHydrated ?? false,
+        agentId: this.place?.agentId,
         runtimeId: this.place?.devicePlacementRuntime()?.id ?? "",
       }),
       {

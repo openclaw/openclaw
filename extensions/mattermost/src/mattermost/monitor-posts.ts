@@ -22,6 +22,7 @@ import {
   uniqueStrings,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { MattermostPostSchema } from "./client.js";
+import { createMattermostGroupHistory } from "./group-history.js";
 import { normalizeMattermostAllowEntry } from "./ingress-identity.js";
 import {
   formatMattermostDirectMessageDropLog,
@@ -35,7 +36,7 @@ import {
   shouldDropEmptyMattermostBody,
 } from "./monitor-helpers.js";
 import type { MattermostIngressLifecycle, MattermostIngressPost } from "./monitor-ingress.js";
-import { resolveOncharPrefixes, stripOncharPrefix } from "./monitor-onchar.js";
+import { resolveOncharPrefixes, stripBatchedOncharPrefixes } from "./monitor-onchar.js";
 import {
   formatMattermostInboundMediaText,
   formatMattermostPendingMediaText,
@@ -53,7 +54,10 @@ import {
 import { sendMessageMattermost } from "./send.js";
 import { hasMattermostThreadParticipationWithPersistence } from "./thread-participation.js";
 
-export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
+export function createMattermostPostHandler(
+  monitor: MattermostMonitorContext,
+  groupHistory = createMattermostGroupHistory(),
+) {
   const { account, botUserId, botUsername, cfg, core, groupPolicy, pairing, resources } = monitor;
   const groups = resolveChannelGroups(cfg, "mattermost", account.accountId);
   const groupsConfigPath = resolveChannelGroupsConfigPath({
@@ -63,7 +67,7 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
     groups,
   });
   const { resolveMattermostMedia, resolveUserInfo } = resources;
-  const channelHistories = new Map<string, HistoryEntry[]>();
+  const channelHistories = groupHistory.histories;
   const historyLimit = resolvePromptHistoryLimit(
     account.config.historyLimit ?? cfg.messages?.groupChat?.historyLimit,
     DEFAULT_GROUP_HISTORY_LIMIT,
@@ -75,7 +79,7 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
     post: MattermostIngressPost,
     payload: MattermostEventPayload,
     turnAdoptionLifecycle?: MattermostIngressLifecycle,
-    messageIds?: string[],
+    batchedPosts?: MattermostIngressPost[],
   ) => {
     const channelId = post.channel_id ?? payload.data?.channel_id ?? payload.broadcast?.channel_id;
     if (!channelId) {
@@ -86,7 +90,8 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
       monitor.logVerboseMessage("mattermost: drop post (missing message id)");
       return;
     }
-    const allMessageIds = messageIds?.length ? messageIds : [post.id];
+    const sourcePosts = batchedPosts?.length ? batchedPosts : [post];
+    const allMessageIds = sourcePosts.map((source) => source.id);
     const senderId = post.user_id;
     if (senderId === botUserId) {
       monitor.logVerboseMessage(`mattermost: drop post (self sender=${senderId})`);
@@ -142,19 +147,33 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
     const nativeMedia = fileIds.map(() => ({}));
     const pendingBody = formatMattermostPendingMediaText({ body: rawText, media: nativeMedia });
     const recordPendingHistory = () => {
-      const trimmed = pendingBody.trim();
+      const body = pendingBody.trim();
+      if (!historyKey || !body || !historyLimit) {
+        return;
+      }
+      const entry = {
+        sender: senderName,
+        body,
+        timestamp: post.create_at ?? undefined,
+        messageId: post.id,
+      };
+      if (
+        kind !== "direct" &&
+        allMessageIds.length === 1 &&
+        !fileIds.length &&
+        !normalizeOptionalString(post.type)
+      ) {
+        groupHistory.sources.set(entry, {
+          channelId,
+          senderId,
+          rootId: normalizeOptionalString(post.root_id),
+          editedAt: typeof post.edit_at === "number" ? post.edit_at : undefined,
+        });
+      }
       createChannelHistoryWindow({ historyMap: channelHistories }).record({
         limit: historyLimit,
-        historyKey: historyKey ?? "",
-        entry:
-          historyKey && trimmed
-            ? {
-                sender: senderName,
-                body: trimmed,
-                timestamp: post.create_at ?? undefined,
-                messageId: post.id,
-              }
-            : null,
+        historyKey,
+        entry,
       });
     };
     const allowTextCommands = core.channel.commands.shouldHandleTextCommands({
@@ -278,7 +297,10 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
     const oncharEnabled = account.chatmode === "onchar" && kind !== "direct";
     const oncharPrefixes = oncharEnabled ? resolveOncharPrefixes(account.oncharPrefixes) : [];
     const oncharResult = oncharEnabled
-      ? stripOncharPrefix(rawText, oncharPrefixes)
+      ? stripBatchedOncharPrefixes(
+          sourcePosts.map((source) => normalizeOptionalString(source.message) ?? ""),
+          oncharPrefixes,
+        )
       : { triggered: false, stripped: rawText };
     const oncharTriggered = oncharResult.triggered;
     const canDetectMention = Boolean(botUsername) || mentionRegexes.length > 0;
@@ -393,12 +415,16 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
 
     const mediaList = await resolveMattermostMedia(fileIds);
     const bodySource = oncharTriggered ? oncharResult.stripped : rawText;
-    const baseText = formatMattermostInboundMediaText({
-      body: bodySource,
-      nativeMedia,
-      materializedMedia: mediaList,
-    });
-    const bodyText = normalizeMention(baseText, botUsername);
+    const formatBodyText = (body: string) =>
+      normalizeMention(
+        formatMattermostInboundMediaText({
+          body,
+          nativeMedia,
+          materializedMedia: mediaList,
+        }),
+        botUsername,
+      );
+    const bodyText = formatBodyText(bodySource);
     if (
       mediaList.length === 0 &&
       shouldDropEmptyMattermostBody({ bodyText, rawText: rawPostText, botUsername })
@@ -521,6 +547,7 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
         MessageSidLast:
           allMessageIds.length > 1 ? allMessageIds[allMessageIds.length - 1] : undefined,
         CommandSource: commandAuthorized && isControlCommand ? ("text" as const) : undefined,
+        CommandInterpretationSuppressed: oncharTriggered && !isControlCommand ? true : undefined,
       },
     });
     const pinnedMainDmOwner =
@@ -561,9 +588,56 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
       historyLimit,
       channelHistories,
       capturedHistory,
+      pendingGroupHistory: historyKey
+        ? groupHistory.pending(
+            historyKey,
+            historyLimit,
+            turnHistories.get(historyKey) ?? [],
+            inboundHistory,
+          )
+        : undefined,
       pinnedMainDmOwner,
       botLoopProtection,
       turnAdoptionLifecycle,
+      queuedMessage:
+        kind === "direct" && allMessageIds.length === 1 && !isControlCommand
+          ? {
+              original: bodyForAgent.trim(),
+              read: async (signal) => {
+                try {
+                  const result = MattermostPostSchema.safeParse(
+                    await monitor.client.request<unknown>(`/posts/${encodeURIComponent(post.id)}`, {
+                      signal,
+                    }),
+                  );
+                  if (!result.success) {
+                    return undefined;
+                  }
+                  const latest = result.data;
+                  const latestFiles = uniqueStrings(
+                    normalizeTrimmedStringList(latest.file_ids ?? []),
+                  );
+                  if (
+                    latest.id !== post.id ||
+                    latest.user_id !== senderId ||
+                    latest.channel_id !== channelId ||
+                    normalizeOptionalString(latest.root_id) !== nativeThreadRootId ||
+                    normalizeOptionalString(latest.type) !== normalizeOptionalString(post.type) ||
+                    Boolean(latest.delete_at) ||
+                    typeof latest.message !== "string" ||
+                    latestFiles.length !== fileIds.length ||
+                    latestFiles.some((id, index) => id !== fileIds[index])
+                  ) {
+                    return undefined;
+                  }
+                  const text = latest.message.trim();
+                  return formatBodyText(text).trim() || text;
+                } catch {
+                  return undefined;
+                }
+              },
+            }
+          : undefined,
     });
   };
 }

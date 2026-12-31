@@ -12,6 +12,7 @@ import { captureAsyncWorkTracker } from "../../shared/async-work-scope.js";
 import {
   assembleHarnessContextEngine,
   bootstrapHarnessContextEngine,
+  isActiveHarnessContextEngine,
 } from "../harness/context-engine-lifecycle.js";
 import { beginContextEngineLogicalTurn } from "../harness/context-engine-turn-begin.js";
 import { runCliCleanup } from "./cleanup.js";
@@ -123,7 +124,10 @@ export async function startCliContextEngineTurn(context: PreparedCliRunContext) 
       contextEngineHostSupport,
       transcriptReadFence,
       prompt: context.contextEngineTurnPrompt,
-      beforePrompt: params.beforePrompt ? beforePrompt : undefined,
+      beforePrompt:
+        params.beforePrompt && isActiveHarnessContextEngine(contextEngine)
+          ? beforePrompt
+          : undefined,
     });
     context.contextEngineSystemPromptAddition =
       assembled?.systemPromptAddition?.trim() || undefined;

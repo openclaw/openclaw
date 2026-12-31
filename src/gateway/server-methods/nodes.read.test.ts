@@ -91,6 +91,7 @@ function invoke(
     expectDefined(handlers[method], method),
     {
       nodeRegistry: registry,
+      getRuntimeConfig: () => ({}),
       broadcast: vi.fn(),
       logGateway: { warn: vi.fn() },
     } as unknown as GatewayRequestHandlerOptions["context"],

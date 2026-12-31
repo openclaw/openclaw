@@ -7,6 +7,7 @@ import {
 } from "../../infra/sqlite-lifecycle-errors.js";
 import { retainSqliteWorkerErrorCode } from "../../infra/sqlite-worker-contract.js";
 import { captureOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
+import { holdsOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
 import { captureSessionPendingInputWorkerCustody } from "./session-accessor.sqlite-pending-inputs.js";
 import { withSessionEntryWorker } from "./session-accessor.sqlite-replacement-worker.js";
 import {
@@ -40,6 +41,7 @@ import {
   acceptSessionTurnFreshAuthority,
   prepareSessionTurnMention,
 } from "./session-turn-fresh-authority.js";
+import { commitSessionTurnInGroup } from "./session-turn-group.js";
 import {
   completeSessionTurnPublication,
   publishCommittedSessionTurn,
@@ -98,6 +100,7 @@ export async function appendSessionTurnInWorker(
     messages,
     config: _config,
     ownerSource: _ownerSource,
+    groupCommit,
     ...serializable
   } = options;
   const plan: SessionTurnPlan = {
@@ -138,7 +141,6 @@ export async function appendSessionTurnInWorker(
   const fixedMessages =
     !actor &&
     !memory &&
-    !custody &&
     !options.sessionLifecyclePatch &&
     !options.initialSessionEntry &&
     messages.every(
@@ -149,9 +151,9 @@ export async function appendSessionTurnInWorker(
         !message.prepareMessageAfterIdempotencyCheck &&
         !message.beforeFreshMessageCommit &&
         !message.shouldAppendInTransaction &&
-        !message.predicate,
+        (!message.predicate || message.predicate.kind === "message-unsaved"),
     );
-  const fixedVoiceTranscript = fixedMessages && Boolean(options.voiceTranscript);
+  const fixedVoiceTranscript = fixedMessages && !custody && Boolean(options.voiceTranscript);
   const prepareColdTranscript =
     !memory &&
     !fixedVoiceTranscript &&
@@ -169,6 +171,18 @@ export async function appendSessionTurnInWorker(
   }
   const restoreOnCold =
     fixedMessages && !options.voiceTranscript && !prepareColdTranscript && messages.length > 0;
+  if (restoreOnCold) {
+    plan.custody = undefined;
+    plan.relocation = undefined;
+  }
+  const groupExecution =
+    groupCommit &&
+    restoreOnCold &&
+    !options.resolveRuntimeTarget &&
+    !options.onCommittedSource &&
+    !holdsOpenClawAgentWriteAdmission(database)
+      ? execution
+      : undefined;
   let outcome = await (async () => {
     const restore = async () => {
       if (memory) {
@@ -191,6 +205,7 @@ export async function appendSessionTurnInWorker(
           assertOwnerCurrent();
         },
         plan.options.initialSessionEntry,
+        inputActor?.restoreSignal,
       );
     };
     if (!prepareColdTranscript && !restoreOnCold) {
@@ -549,14 +564,41 @@ export async function appendSessionTurnInWorker(
           },
         );
       }
-      return runSessionEntryWorkerOperation<SessionTurnCommitted, TurnResult>({
-        ...operation,
-        run: (worker, commit) =>
-          operation.run(
-            () => worker.execute({ type: "session.turn.prepare", input: plan }),
-            () => commit(() => worker.execute({ type: "session.turn.commit", input: plan })),
-          ),
-      });
+      const runAlone = (prepared?: true) =>
+        runSessionEntryWorkerOperation<SessionTurnCommitted, TurnResult>({
+          ...operation,
+          run: (worker, commit) => {
+            const commitTurn = () =>
+              commit(() => worker.execute({ type: "session.turn.commit", input: plan }));
+            return prepared
+              ? commitTurn()
+              : operation.run(
+                  () => worker.execute({ type: "session.turn.prepare", input: plan }),
+                  commitTurn,
+                );
+          },
+        });
+      return groupExecution
+        ? operation.run(
+            () => Promise.reject(new Error("Grouped session turn requires no preparation")),
+            () =>
+              commitSessionTurnInGroup<TurnResult>(database, {
+                plan,
+                execution: groupExecution,
+                workspaceEvidence: operation.workspaceEvidence,
+                readCustody: operation.readCustody,
+                assertCurrent,
+                assertOwnerCurrent,
+                acceptOwnerValidation(validation) {
+                  if (ownerSource) {
+                    acceptSessionSourceValidation(ownerSource, validation);
+                  }
+                },
+                publish: (turn) => operation.onAcknowledged(turn),
+                runAlone: () => runAlone(true),
+              }),
+          )
+        : runAlone();
     };
     for (let restorations = 0; ; restorations++) {
       let result: TurnResult;

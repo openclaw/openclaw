@@ -197,7 +197,7 @@ function PinnedSessionSection(params: { host: SidebarSessionListHost }) {
       if (!result) {
         return undefined;
       }
-      const zone = params.host.reconciledSidebarZone();
+      const zone = params.host.sidebarZone();
       const listed = new Set(result.sessions.map((row) => row.key));
       const outside = zone.entries.flatMap((entry) => {
         const row =
@@ -219,7 +219,7 @@ function PinnedSessionSection(params: { host: SidebarSessionListHost }) {
   );
   const section = createMemo((): RenderableSessionSection | undefined => {
     const host = params.host;
-    const zone = host.reconciledSidebarZone();
+    const zone = host.sidebarZone();
     const sessions = host.sessionDataContext?.sessions;
     const gatewayTime = host.gatewayPinTime;
     const now = gatewayTime ?? Date.now();

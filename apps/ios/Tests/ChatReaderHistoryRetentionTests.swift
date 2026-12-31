@@ -241,6 +241,83 @@ final class ChatReaderHistoryRetentionTests: XCTestCase {
         XCTAssertEqual(collection.indexPathsForVisibleItems.sorted(), visible)
     }
 
+    func testOpeningChatListsOlderRowsOnceItIsUncovered() async throws {
+        let model = OpenClawChatViewModel(
+            sessionKey: "main", transport: LocalFixtureChatTransport(fixture: .appleReviewDemo))
+        defer { model.detachTransport() }
+        let text = String(repeating: "The river path stays open after rain. ", count: 40)
+        func messages(_ range: Range<Int>) -> [OpenClawChatMessage] {
+            range.map { index in
+                OpenClawChatMessage(
+                    role: index.isMultiple(of: 2) ? "user" : "assistant",
+                    content: [.init(type: "text", text: "\(index) \(text)")],
+                    timestamp: Double(index))
+            }
+        }
+        model.replaceMessages(messages(0..<60))
+        let cover = OpenClawChatCover()
+        let chat = OpenClawChatView(viewModel: model, loadsOnAppear: false, showsComposer: false)
+        let host = UIHostingController(rootView: chat.environment(\.openClawChatCover, cover))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 680))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        func find(in view: UIView) -> UICollectionView? {
+            if let collection = view as? UICollectionView { return collection }
+            return view.subviews.lazy.compactMap { find(in: $0) }.first
+        }
+        func settle() async throws {
+            for _ in 0..<15 {
+                host.view.layoutIfNeeded()
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        func rows(_ list: UICollectionView) -> Int {
+            (0..<list.numberOfSections).reduce(0) { $0 + list.numberOfItems(inSection: $1) }
+        }
+        func distanceFromEnd(_ list: UICollectionView) -> CGFloat {
+            list.contentSize.height + list.adjustedContentInset.bottom - list.bounds.maxY
+        }
+        try await settle()
+        let list = try XCTUnwrap(find(in: host.view))
+        XCTAssertLessThan(rows(list), 12)
+        XCTAssertGreaterThan(list.contentSize.height, list.bounds.height)
+        XCTAssertEqual(distanceFromEnd(list), 0, accuracy: 1)
+
+        var isTouched = true
+        model.olderHistoryCanPublish = { !isTouched }
+        cover.isCovered = false
+        try await settle()
+        let listed = rows(list)
+        XCTAssertLessThan(listed, 12)
+        model.replaceMessages(model.messages + messages(60..<64))
+        try await settle()
+        XCTAssertEqual(rows(list), listed + 4)
+        model.replaceMessages(Array(model.messages.prefix(63 - listed)))
+        try await settle()
+        XCTAssertEqual(rows(list), 3)
+        model.replaceMessages(messages(0..<64))
+        try await settle()
+
+        chat.scroll.followTarget = nil
+        list.contentOffset.y -= 300
+        try await settle()
+        let distance = distanceFromEnd(list)
+        XCTAssertGreaterThan(distance, 50)
+        let visible = list.indexPathsForVisibleItems.sorted()
+        XCTAssertFalse(visible.isEmpty)
+        isTouched = false
+        try await settle()
+        try await settle()
+        XCTAssertGreaterThanOrEqual(rows(list), model.messages.count)
+        XCTAssertEqual(distanceFromEnd(list), distance, accuracy: 1)
+        XCTAssertEqual(list.indexPathsForVisibleItems.sorted(), visible)
+
+        cover.isCovered = true
+        try await settle()
+        XCTAssertGreaterThanOrEqual(rows(list), model.messages.count)
+    }
+
     func testMountedReaderReleasesSupersededReplies() async throws {
         final class Detail {
             weak var value: NSString?
@@ -322,6 +399,18 @@ final class ChatReaderHistoryRetentionTests: XCTestCase {
         XCTAssertNil(middle.value)
     }
 
+    func testFirstSendKeepsTheSameReplyFollowingModeAsLaterSends() {
+        let reader = ChatReadingPosition()
+        let first = OpenClawChatMessage(role: "user", content: [.init(type: "text", text: "First")], timestamp: 1)
+        let next = OpenClawChatMessage(role: "user", content: [.init(type: "text", text: "Next")], timestamp: 2)
+        for messages in [[first], [first, next]] {
+            reader.turnSent(in: messages, keyboardUp: true)
+            XCTAssertEqual(reader.mode, .latest)
+            reader.turnSent(in: messages, keyboardUp: false)
+            XCTAssertEqual(reader.mode, messages.last.map { .turn($0.presentationID) })
+        }
+    }
+
     func testAlreadyLoadedChatAnchorsTheFirstSend() async throws {
         let model = OpenClawChatViewModel(
             sessionKey: "main", transport: LocalFixtureChatTransport(fixture: .appleReviewDemo))
@@ -381,10 +470,79 @@ final class ChatReaderHistoryRetentionTests: XCTestCase {
                 .map(\.id),
             [a.id, b.id])
         vm.replaceMessages([a, b])
+        let readRevision = vm.fullMessageRevision(for: "m1")
         vm.removeCanceledOutboxMessage(a.id)
+        XCTAssertEqual(vm.fullMessageRevision(for: "m1"), readRevision)
         XCTAssertEqual(
             snapshot.presentation(current: vm.transcriptMessages, deletionRevision: vm.readerHistoryDeletionRevision)
                 .map(\.id),
             [b.id])
+    }
+
+    func testFullMessageReloadsWithoutReplacingSheetOnCanonicalHistoryChanges() {
+        let model = OpenClawChatViewModel(
+            sessionKey: "main", transport: LocalFixtureChatTransport(fixture: .appScreenshots))
+        defer { model.detachTransport() }
+        func reply(_ text: String) -> OpenClawChatMessage {
+            OpenClawChatMessage(
+                role: "assistant", content: [.init(type: "text", text: text)], timestamp: 1, transcriptMessageID: "m1")
+        }
+        func apply(_ page: [OpenClawChatMessage], replacing: Bool, hasMore: Bool) {
+            if replacing { model.invalidateHistoryCursor(replacingCanonicalHistory: true) }
+            let payload = OpenClawChatHistoryPayload(
+                sessionKey: "main", sessionId: "main", messages: [], thinkingLevel: nil, hasMore: hasMore)
+            XCTAssertTrue(model.applyHistoryPayload(
+                payload,
+                for: model.beginHistoryRequest(),
+                preservingOptimisticLocalMessages: false,
+                decodedMessages: page))
+        }
+
+        let old = reply("Old")
+        model.replaceMessages([old])
+        let request = ChatFullMessageReaderRequest(viewModel: model, messageID: "m1")
+        let initial = model.fullMessageRevision(for: "m1")
+        apply([old], replacing: false, hasMore: true)
+        XCTAssertEqual(model.fullMessageRevision(for: "m1"), initial)
+        apply([reply("Corrected")], replacing: true, hasMore: true)
+        XCTAssertNotEqual(model.fullMessageRevision(for: "m1"), initial)
+        XCTAssertEqual(ChatFullMessageReaderRequest(viewModel: model, messageID: "m1").id, request.id)
+        let corrected = model.fullMessageRevision(for: "m1")
+        apply([], replacing: true, hasMore: false)
+        XCTAssertNotEqual(model.fullMessageRevision(for: "m1"), corrected)
+        XCTAssertTrue(model.messages.isEmpty)
+    }
+
+    func testCachedPageOnlyInvalidatesChangedAndRemovedFullMessages() {
+        let model = OpenClawChatViewModel(
+            sessionKey: "main", transport: LocalFixtureChatTransport(fixture: .appScreenshots))
+        defer { model.detachTransport() }
+        func reply(_ id: String) -> OpenClawChatMessage {
+            var message = OpenClawChatMessage(
+                role: "assistant", content: [.init(type: "text", text: "Old")], timestamp: 1, transcriptMessageID: id)
+            message.isTruncated = true
+            return message
+        }
+        let changed = reply("changed")
+        let kept = reply("kept")
+        var corrected = changed
+        corrected.content = [.init(type: "text", text: "Corrected")]
+        let initial = model.fullMessageRevision(for: "confirmed")
+        model.invalidateChangedFullMessages(
+            provisional: [changed, kept, reply("removed")],
+            canonical: [kept, corrected])
+        XCTAssertEqual(model.fullMessageRevision(for: "confirmed"), initial)
+        XCTAssertEqual(model.fullMessageRevision(for: "kept"), initial)
+        XCTAssertNotEqual(model.fullMessageRevision(for: "removed"), initial)
+        let revised = model.fullMessageRevision(for: "changed")
+        XCTAssertNotEqual(revised, initial)
+
+        var page = [kept]
+        let payload = OpenClawChatHistoryPayload(
+            sessionKey: "main", sessionId: "main", messages: [], thinkingLevel: nil, hasMore: true)
+        model.applyOlderHistoryBoundary(
+            payload, page: [kept], isDelta: false, replacingCanonicalHistory: true, to: &page)
+        XCTAssertNotEqual(model.fullMessageRevision(for: "changed"), revised)
+        XCTAssertNotEqual(model.fullMessageRevision(for: "confirmed"), initial)
     }
 }

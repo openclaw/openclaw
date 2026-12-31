@@ -13,6 +13,7 @@ import { VENICE_BASE_URL, VENICE_MODEL_DISCOVERY_OPTIONS } from "./models.js";
 import { applyVeniceConfig } from "./onboard.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { buildStaticVeniceProvider } from "./provider-catalog.js";
+import { resolveModelProfileClasses } from "./provider-policy-api.js";
 import { createVeniceStreamWrapper } from "./stream.js";
 
 const PROVIDER_ID = "venice";
@@ -50,6 +51,7 @@ export default defineSingleProviderPluginEntry({
       buildProvider: buildStaticVeniceProvider,
       liveModelDiscovery: VENICE_MODEL_DISCOVERY_OPTIONS,
     },
+    resolveModelProfileClasses,
     normalizeResolvedModel: ({ modelId, model }) => {
       const normalized = normalizeLowercaseStringOrEmpty(modelId).includes("grok")
         ? applyModelCompatPatch(model, {

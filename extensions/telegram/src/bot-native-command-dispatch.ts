@@ -17,7 +17,7 @@ import type { TelegramBotOptions } from "./bot.types.js";
 import {
   buildTelegramThreadParams,
   extractTelegramForumFlag,
-  resolveTelegramBotHasTopicsEnabled,
+  usesTelegramDmTopics,
   resolveTelegramForumFlag,
   resolveTelegramGroupAllowFromContext,
   resolveTelegramMessageThreadSpec,
@@ -103,6 +103,7 @@ export type TelegramCommandDispatch = TelegramCommandExecutorParams &
     runtimeTelegramCfg: TelegramAccountConfig;
     nativeCommandRuntime: TelegramNativeCommandRuntime;
     deliveryOptions: DeliveryBaseOptions;
+    transcript: { storePath: string; sessionId?: string; authProfileId?: string };
     loadDeliveryRuntime: () => Promise<TelegramNativeCommandDeliveryRuntime>;
     recordDeliveredReply: (
       commandText: string,
@@ -174,7 +175,7 @@ async function resolveTelegramCommandAuth(params: {
     isGroup,
     senderId,
     dmThreadId: threadSpec.scope === "dm" ? threadSpec.id : undefined,
-    botHasTopicsEnabled: resolveTelegramBotHasTopicsEnabled(params.botUser),
+    botHasTopicsEnabled: usesTelegramDmTopics(msg, params.botUser),
   });
   const ingressParams = {
     cfg,
@@ -452,13 +453,12 @@ export async function prepareTelegramCommandDispatch(
   const storePath = nativeCommandRuntime.resolveStorePath(runtimeCfg.session?.store, {
     agentId: route.agentId,
   });
-  let transcriptSessionId = (
-    await nativeCommandRuntime.getSessionEntryAsync({
-      agentId: route.agentId,
-      sessionKey: auth.targetSessionKey,
-      storePath,
-    })
-  )?.sessionId;
+  const entry = await nativeCommandRuntime.getSessionEntryAsync({
+    agentId: route.agentId,
+    sessionKey: auth.targetSessionKey,
+    storePath,
+  });
+  let transcriptSessionId = entry?.sessionId?.trim() || undefined;
   return {
     ...params,
     runtimeCfg,
@@ -466,6 +466,11 @@ export async function prepareTelegramCommandDispatch(
     ...auth,
     nativeCommandRuntime,
     deliveryOptions,
+    transcript: {
+      storePath,
+      sessionId: transcriptSessionId,
+      authProfileId: entry?.authProfileOverride,
+    },
     loadDeliveryRuntime: loadTelegramNativeCommandDeliveryRuntime,
     recordDeliveredReply: async (commandText, replyText, replyId) => {
       const result = await nativeCommandRuntime.recordDeliveredCommandExchange({

@@ -47,7 +47,7 @@ struct ChatPeerAuthorsTests {
             spacing.bottom(cells[index]) + spacing.top(cells[index + 1])
         }
         #expect(gap(after: 0) == 3)
-        #expect(gap(after: 3) == 18)
+        #expect(gap(after: 3) == 24)
         #expect(gap(after: 4) == gap(after: 3))
         #expect(gap(after: 5) == gap(after: 3))
 
@@ -111,6 +111,39 @@ struct ChatPeerAuthorsTests {
             model.setReplyTarget(message, assistantName: nil)
             #expect(model.replyTarget?.senderLabel == label)
         }
+    }
+
+    @MainActor @Test func `history keeps message sides while presence is unavailable`() throws {
+        let app = NodeAppModel(audioAdmissionInitiallyAllowed: false)
+        app.apply(.connected(GatewaySessionInfo(profileID: "alpha")), to: .operator, route: nil)
+        app.chatPresentation.sync(appModel: app)
+        let model = try #require(app.chatPresentation.viewModel)
+        defer { model.detachTransport() }
+        let own = try Self.message("a", sender: ("alpha", "Alex"))
+        let peer = try Self.message("b", sender: ("beta", "Blair"))
+        let unknown = try Self.message("c")
+        model.healthOK = true
+        model.sessionPresence.routeID = UUID()
+        model.sessionPresence.viewerProfileID = "alpha"
+        model.applyTransportHealth(false)
+        let history = OpenClawChatHistoryPayload(
+            sessionKey: model.sessionKey, sessionId: "chat", messages: [], thinkingLevel: nil, hasMore: false)
+        #expect(model.applyHistoryPayload(
+            history,
+            for: model.beginHistoryRequest(),
+            preservingOptimisticLocalMessages: false,
+            decodedMessages: [own, peer, unknown]))
+        #expect(model.sessionPresence.routeID == nil)
+        let rows = model.messages.map(ChatTranscriptRow.message)
+        let placements = ChatPeerAuthorship.placements(in: rows, model: model)
+        #expect(placements[own.presentationID] == nil)
+        #expect(placements[peer.presentationID]?.showsAuthor == true)
+        #expect(placements[unknown.presentationID]?.author == .unattributed)
+
+        app.apply(.connected(GatewaySessionInfo(profileID: "beta")), to: .operator, route: nil)
+        let switched = ChatPeerAuthorship.placements(in: rows, model: model)
+        #expect(switched[own.presentationID]?.showsAuthor == true)
+        #expect(switched[peer.presentationID] == nil)
     }
 
     @Test func `the hue matches the web's identity hue`() {

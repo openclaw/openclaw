@@ -18,11 +18,12 @@ export function createCarrierApi(
   const request = <T = unknown>(
     endpoint: string,
     body: ApiRequest["body"],
-    params?: Partial<Pick<ApiRequest, "method" | "allowNotFound">>,
+    params?: Partial<Pick<ApiRequest, "method" | "allowNotFound" | "timeoutMs">>,
   ): Promise<T> =>
     guardedJsonApiRequest<T>({
       method: params?.method ?? "POST",
       allowNotFound: params?.allowNotFound,
+      timeoutMs: params?.timeoutMs,
       body,
       url: `${baseUrl}${endpoint}`,
       headers: { ...headers, "Content-Type": options.contentType ?? "application/json" },

@@ -1,5 +1,4 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import type { SessionTranscriptDisplayDeltaResult } from "../config/sessions/session-accessor.sqlite-history-query.js";
 import type {
   SessionHistoryDelta,
   SessionHistorySubagentFacts,
@@ -13,7 +12,10 @@ import {
 import { createChatHistoryRecoveryProjection } from "./chat-display-projection.core.js";
 import { createSubagentCoordinationHistoryProjection } from "./chat-display-projection.history.js";
 import { projectTranscriptEntryMessage } from "./session-transcript-entry-message.js";
-import type { SubagentCoordinationDisplayResolver } from "./session-transcript-read.types.js";
+import type {
+  SessionTranscriptDisplayDeltaResult,
+  SubagentCoordinationDisplayResolver,
+} from "./session-transcript-read.types.js";
 
 export function isAppendOnlySessionHistoryDelta(
   delta: SessionTranscriptDisplayDeltaResult,

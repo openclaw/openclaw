@@ -1,6 +1,7 @@
 import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-key.js";
 import type { ApplicationContext } from "../../app/context.ts";
 import { t } from "../../i18n/index.ts";
+import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { resolveChatModelSelectValues } from "../../lib/chat/model-select-state.ts";
 import type { SessionMethodAccess } from "../../lib/session-method-access.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
@@ -19,7 +20,7 @@ type SessionOperation = {
   onSessionChange: (nextSessionKey: string) => boolean | void;
 };
 
-export type HarnessUpdateSessionTarget = {
+type HarnessUpdateSessionTarget = {
   agentId: string;
   sourceSessionKey: string;
   model: string | undefined;
@@ -63,6 +64,8 @@ export async function createCapturedChatSession({
   preservesBoard,
   createParams,
   harnessUpdateSummary,
+  newCommandText,
+  newCommandAttachments = [],
   readCreateAccess,
   confirmReset,
   signal,
@@ -72,6 +75,8 @@ export async function createCapturedChatSession({
   preservesBoard: boolean;
   createParams: Parameters<ApplicationContext["sessions"]["create"]>[0] & { agentId: string };
   harnessUpdateSummary?: string;
+  newCommandText?: string;
+  newCommandAttachments?: readonly ChatAttachment[];
   readCreateAccess: () => SessionMethodAccess;
   confirmReset: () => Promise<boolean>;
   signal: AbortSignal;
@@ -138,7 +143,29 @@ export async function createCapturedChatSession({
   setChatError(state, null);
   if (clearChatHistory) {
     const resetResult = await clearChatHistory(state);
-    return resetResult !== "failed";
+    if (resetResult === "failed") {
+      return false;
+    }
+    if (!newCommandText) {
+      return true;
+    }
+    if (
+      signal.aborted ||
+      !isCurrent() ||
+      !areUiSessionKeysEquivalent(state.sessionKey, previousSessionKey)
+    ) {
+      return false;
+    }
+    state.chatAttachments = [
+      ...state.chatAttachments,
+      ...cloneChatAttachmentsForIndependentOwner(newCommandAttachments),
+    ];
+    state.handleChatDraftChange(newCommandText, []);
+    state.composerDraftChanged?.();
+    if (resetResult === "completed") {
+      await state.handleSendChat();
+    }
+    return true;
   }
   const nextSessionKey = await sessions.create(createParams, {
     signal,
@@ -162,13 +189,17 @@ export async function createCapturedChatSession({
     return false;
   }
   preparePaneSessionHandoff(context, paneId, nextSessionKey, {
-    attachments: cloneChatAttachmentsForIndependentOwner(state.chatAttachments),
-    draft: state.chatMessage,
-    ...(state.chatMentions?.length
+    attachments: cloneChatAttachmentsForIndependentOwner([
+      ...state.chatAttachments,
+      ...newCommandAttachments,
+    ]),
+    draft: newCommandText ?? state.chatMessage,
+    ...(!newCommandText && state.chatMentions?.length
       ? { mentions: state.chatMentions.map((mention) => ({ ...mention })) }
       : {}),
     ...(state.chatGoalDraftMode ? { goalMode: state.chatGoalDraftMode } : {}),
     ...(state.chatReplyTarget ? { replyTarget: state.chatReplyTarget } : {}),
+    ...(newCommandText ? { send: true } : {}),
   });
   return true;
 }

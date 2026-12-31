@@ -35,6 +35,7 @@ import {
 } from "./chat-pane.test-support.ts";
 import { enqueueChatMessage } from "./chat-queue.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
+import { nativeMessage, untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { getChatComposerState, resetChatComposerState } from "./components/chat-composer-state.ts";
 import {
   dismissConfirmedActionPopovers,
@@ -312,12 +313,11 @@ it.each([
   ["live", undefined],
   [
     "cached receipt",
-    {
-      role: "user",
-      content: "keep the first prompt visible",
-      timestamp: 2,
-      __openclaw: { id: "persisted-first", idempotencyKey: "initial-run:user", seq: 1 },
-    },
+    nativeMessage("user", "keep the first prompt visible", 2, {
+      id: "persisted-first",
+      idempotencyKey: "initial-run:user",
+      seq: 1,
+    }),
   ],
 ] as const)(
   "claims the connected client's first message before attaching the pane (%s)",
@@ -785,15 +785,11 @@ it("shows only live author resolutions, closes dismissed chips, and retires acce
   await pane.refreshSessionSuggestions();
   expect(visible()).toEqual([pending.id, accepted.id]);
   state.chatMessages = [
-    {
-      role: "user",
-      content: accepted.text,
-      __openclaw: {
-        id: "accepted-turn",
-        idempotencyKey: "session-suggestion:accepted:user",
-        seq: 1,
-      },
-    },
+    untimedMessage("user", accepted.text, {
+      id: "accepted-turn",
+      idempotencyKey: "session-suggestion:accepted:user",
+      seq: 1,
+    }),
   ];
   expect(visible()).toEqual([pending.id]);
   pane.resetSessionSuggestions();

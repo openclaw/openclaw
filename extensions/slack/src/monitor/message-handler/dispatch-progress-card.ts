@@ -78,9 +78,16 @@ export function createSlackDraftProgressCardRuntime(params: {
     return [{ url: url.toString(), text: "Open in OpenClaw" }];
   };
 
+  const captureWork = () => ({
+    toolCalls: params.progressWorkCounter?.toolCalls,
+    elapsedSeconds: params.progressWorkCounter?.elapsedSeconds,
+    sessionLinks: resolveSessionLinks(),
+  });
+
   const resolvePresentation = (
     snapshot: ChannelProgressDraftCompositorSnapshot,
     state: DraftProgressCardState,
+    work = captureWork(),
   ) => {
     const narration = [
       { text: snapshot.statusHeadline ?? "", format: snapshot.statusHeadlineFormat },
@@ -95,9 +102,8 @@ export function createSlackDraftProgressCardRuntime(params: {
       lines: resolveStructuredProgressLines(snapshot.lines),
       maxLineChars: params.maxLineChars,
       diffStat: snapshot.diffStat,
-      toolCalls: params.progressWorkCounter?.toolCalls,
-      elapsedSeconds: params.progressWorkCounter?.elapsedSeconds,
-      sessionLinks: state === "working" ? [] : resolveSessionLinks(),
+      ...work,
+      sessionLinks: state === "working" ? [] : work.sessionLinks,
     });
   };
 
@@ -171,6 +177,7 @@ export function createSlackDraftProgressCardRuntime(params: {
         }
       }
     },
+    captureWork,
     resolvePresentation,
     resolveCardText,
     finalize,

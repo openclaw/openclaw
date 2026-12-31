@@ -40,6 +40,37 @@ function projectModel(model: Model, patch: Partial<Model>): Model {
   return getAiTransportHost().inheritManagedTransport(model, { ...model, ...patch });
 }
 
+// One registry entry can serve many preparations of the same route. Keep the selected
+// stream on its model through object spreads, outside the serialized provider payload.
+const PREPARED_STREAM = Symbol.for("openclaw.ai.simpleCompletionStream");
+type PreparedModel = Model & { [PREPARED_STREAM]?: { api: Api; stream: StreamFn } };
+
+const dispatchPreparedStream: StreamFn = (runtimeModel: PreparedModel, context, options) => {
+  const { [PREPARED_STREAM]: binding, ...model } = runtimeModel;
+  if (!binding || binding.api !== model.api) {
+    throw new Error(
+      "Simple completion is missing its prepared stream. Prepare the model before sending.",
+    );
+  }
+  return binding.stream(
+    getAiTransportHost().inheritManagedTransport(runtimeModel, model),
+    context,
+    options,
+  );
+};
+
+function bindPreparedStream(
+  registry: ApiRegistry,
+  model: Model,
+  api: Api,
+  stream: StreamFn,
+): Model | undefined {
+  if (!registerCustomApi(registry, api, dispatchPreparedStream)) {
+    return undefined;
+  }
+  return Object.assign(projectModel(model, { api }), { [PREPARED_STREAM]: { api, stream } });
+}
+
 function resolveAnthropicVertexSimpleApi(baseUrl?: string): Api {
   const suffix = baseUrl?.trim() ? encodeURIComponent(baseUrl.trim()) : "default";
   return `openclaw-anthropic-vertex-simple:${suffix}`;
@@ -124,23 +155,19 @@ export function prepareModelForSimpleCompletion<TApi extends Api>(params: {
   agentDir?: string;
 }): Model {
   const { apiRegistry, model, cfg, auth, agentId, agentDir } = params;
-  const wrap = (prepared: Model): Model => {
+  const wrap = (prepared: Model, selected?: StreamFn): Model => {
     const hookSourceApi = model.api;
     if (prepared.api.startsWith(PROVIDER_SIMPLE_COMPLETION_API_PREFIX)) {
       return prepared;
     }
-    const sourceProvider = apiRegistry.getApiProvider(prepared.api);
-    if (!sourceProvider) {
+    const source = selected ?? apiRegistry.getApiProvider(prepared.api)?.streamSimple;
+    if (!source) {
       return prepared;
     }
-
-    const dispatchApi = prepared.api;
-    const sourceStreamFn: StreamFn = (runtimeModel, context, options) =>
-      sourceProvider.streamSimple(
-        projectModel(runtimeModel, { api: dispatchApi }),
-        context,
-        options,
-      );
+    const sourceStreamFn: StreamFn =
+      selected ??
+      ((runtimeModel, context, options) =>
+        source(projectModel(runtimeModel, { api: prepared.api }), context, options));
     const streamFn = getAiTransportHost().plugin.wrapSimpleCompletionStream({
       provider: prepared.provider,
       config: cfg,
@@ -157,7 +184,9 @@ export function prepareModelForSimpleCompletion<TApi extends Api>(params: {
       },
     });
     if (!streamFn) {
-      return prepared;
+      return selected
+        ? (bindPreparedStream(apiRegistry, model, prepared.api, selected) ?? model)
+        : prepared;
     }
 
     const registeredStreamFn: StreamFn = (runtimeModel, context, options) =>
@@ -175,9 +204,10 @@ export function prepareModelForSimpleCompletion<TApi extends Api>(params: {
     const api = `${PROVIDER_SIMPLE_COMPLETION_API_PREFIX}${parts
       .map((part) => encodeURIComponent(part))
       .join(":")}`;
-    return registerCustomApi(apiRegistry, api, registeredStreamFn)
-      ? projectModel(prepared, { api })
-      : prepared;
+    return (
+      bindPreparedStream(apiRegistry, prepared, api, registeredStreamFn) ??
+      (selected ? model : prepared)
+    );
   };
 
   const pluginModel = resolveModelTransportSentinels(
@@ -210,9 +240,7 @@ export function prepareModelForSimpleCompletion<TApi extends Api>(params: {
     const sourceApi = model.api;
     const sourceStreamFn: StreamFn = (runtimeModel, context, options) =>
       streamFn(projectModel(runtimeModel, { api: sourceApi }), context, options);
-    if (registerCustomApi(apiRegistry, api, sourceStreamFn)) {
-      return wrap(api === model.api ? model : projectModel(model, { api }));
-    }
+    return wrap(api === model.api ? model : projectModel(model, { api }), sourceStreamFn);
   }
 
   if (model.provider === "openai" && model.api === "openai-chatgpt-responses") {
