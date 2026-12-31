@@ -51,16 +51,8 @@ export type CliPreToolText = Pick<
   offset: number;
 };
 
-export type CliInterruptedInterim = {
-  partIndex: number;
-  line: number;
-  timestamp: number;
-  tainted?: boolean;
-};
-
 export type CliOutput = {
   text: string;
-  interruptedInterims?: CliInterruptedInterim[];
   preToolText?: CliPreToolText[];
   textParts?: string[];
   streamedTextParts?: string[];

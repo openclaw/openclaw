@@ -9,14 +9,10 @@ import * as processSupervisor from "../../process/supervisor/index.js";
 import { createProcessSupervisor } from "../../process/supervisor/supervisor.js";
 import { restoreTimersAndMocks } from "../../test-utils/mock-cleanup.js";
 import * as execApprovalRequests from "../bash-tools.exec-approval-request.js";
-import { claudeMessageStart, claudeTextDelta } from "../cli-output.test-helpers.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
 import * as failoverErrors from "../failover-error.js";
 import { CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE } from "../failover/error.js";
-import {
-  createAgentRunDirectAbortError,
-  createAgentRunRestartAbortError,
-} from "../run-termination.js";
+import { createAgentRunDirectAbortError } from "../run-termination.js";
 import { buildContext } from "./execute-events.tool-result-args.test-support.js";
 import { executePreparedCliRun as executePreparedCliRunImpl } from "./execute.js";
 import { wrapPreparedCliRunWithTestAdmission } from "./execute.test-support.js";
@@ -181,31 +177,6 @@ describe("CLI execution cancellation", () => {
   });
 
   afterEach(restoreTimersAndMocks);
-
-  it("returns the text streamed after an interim plugin result on restart", async () => {
-    configurePlugin(
-      context,
-      async function* () {
-        yield { type: "init", session_id: "native" };
-        yield claudeMessageStart();
-        yield claudeTextDelta("Interim.");
-        yield { type: "result", result: "Interim.", openclaw_interim_result: true };
-        yield claudeMessageStart();
-        yield claudeTextDelta("Second interim.");
-        yield { type: "result", result: "Second interim.", openclaw_interim_result: true };
-        yield claudeMessageStart();
-        yield claudeTextDelta("Still working.");
-        controller.abort(createAgentRunRestartAbortError());
-        throw new Error("Interrupted fixture");
-      },
-      process.execPath,
-    );
-    await expect(executePreparedCliRun(context)).resolves.toMatchObject({
-      text: "Interim.\nSecond interim.\n\nStill working.",
-      rawFinalText: "Still working.",
-      terminalInterruption: { reason: "aborted" },
-    });
-  });
 
   it.each([true, false])(
     "marks only rejected protocol on interruption (protocol=%s)",

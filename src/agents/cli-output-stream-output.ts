@@ -1,9 +1,5 @@
 import { findCodeRegions, isInsideCode } from "../shared/text/code-regions.js";
-import type {
-  CliJsonlStreamingParserOptions,
-  CliOutput,
-  CliPreToolText,
-} from "./cli-output-contracts.js";
+import type { CliJsonlStreamingParserOptions, CliOutput } from "./cli-output-contracts.js";
 import { claudeVisibleText } from "./cli-output-events.js";
 import { isGeminiStreamJsonDialect, supportsCliJsonlToolEvents } from "./cli-output-records.js";
 import { withCliRawFinalText } from "./cli-output-results.js";
@@ -29,8 +25,6 @@ type StreamOutputState = {
   finalStreamedMessageText: () => string;
 };
 
-type InterruptedClaudeSegment = { segmentStart: number; preToolText?: CliPreToolText[] };
-
 type ParsedOutput = CliOutput & { partialOutputRejected?: true };
 
 export function resolveCliStreamOutput(
@@ -39,7 +33,6 @@ export function resolveCliStreamOutput(
     parseErrorText: string;
     diagnosticUsage?: CliOutput["diagnosticUsage"];
     pendingNativeText?: string;
-    interrupted?: InterruptedClaudeSegment;
   },
 ): ParsedOutput | null {
   const { output, sessionId, usage, diagnosticUsage, parseErrorText } = state;
@@ -52,10 +45,7 @@ export function resolveCliStreamOutput(
       errorText: parseErrorText,
     };
   }
-  const current =
-    state.interrupted && !output?.errorText && !output?.terminalFailure
-      ? resolveInterruptedClaudeOutput(state, output, state.interrupted)
-      : (output ?? resolveIncompleteCliStreamOutput(state));
+  const current = output ?? resolveIncompleteCliStreamOutput(state);
   const pending = claudeVisibleText(state.pendingNativeText ?? "");
   return current && (diagnosticUsage || pending)
     ? {
@@ -64,44 +54,6 @@ export function resolveCliStreamOutput(
         ...(pending ? { pendingNativeText: pending } : {}),
       }
     : current;
-}
-
-function resolveInterruptedClaudeOutput(
-  state: StreamOutputState,
-  output: CliOutput | null,
-  { segmentStart, preToolText }: InterruptedClaudeSegment,
-): ParsedOutput | null {
-  if (output && !state.assistantText.trim()) {
-    return output;
-  }
-  const partial = resolveIncompleteCliStreamOutput(state);
-  if (!partial || partial.errorText || partial.terminalFailure) {
-    return partial;
-  }
-  if (!output && !preToolText?.length) {
-    return partial;
-  }
-  const previous = output?.streamedTextParts ?? output?.textParts ?? [];
-  const offset = previous.reduce((length, part) => length + part.length + 2, 0) - segmentStart;
-  const narration: CliPreToolText[] = [];
-  for (const part of preToolText ?? []) {
-    if (part.offset >= segmentStart) {
-      narration.push(offset ? { ...part, offset: part.offset + offset } : part);
-    }
-  }
-  return withCliRawFinalText(
-    {
-      ...output,
-      ...partial,
-      text: output?.text ? [output.text, partial.text].join("\n\n") : partial.text,
-      ...(output?.textParts && { textParts: [...output.textParts, partial.text] }),
-      ...(narration.length && {
-        streamedTextParts: [...previous, state.assistantText],
-        preToolText: [...(output?.preToolText ?? []), ...narration],
-      }),
-    },
-    state.finalStreamedMessageText(),
-  );
 }
 
 function resolveIncompleteCliStreamOutput(state: StreamOutputState): ParsedOutput | null {

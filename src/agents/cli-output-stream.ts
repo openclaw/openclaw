@@ -72,7 +72,6 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let currentClaudeMessageId: string | undefined;
   let currentClaudeMessageText = "";
   let pendingNativeText: string | undefined;
-  let interruptedInterims: CliOutput["interruptedInterims"];
   const nativeReplies = createClaudeNativeReplies(
     params,
     () => assistantText.length + pendingClaudeText.length,
@@ -387,7 +386,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         parsed,
         sessionId,
         nativeId,
-        preToolText || output?.preToolText || interruptedInterims ? rawLines : undefined,
+        preToolText || output?.preToolText ? rawLines : undefined,
       );
       if (nativeSource) {
         pendingNativeText = "";
@@ -556,14 +555,6 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       }
       output = withCliRawFinalText(settled, finalMessageText);
       if (completedInterim) {
-        if (params.onNativeReply && settled.answerTextParts?.includes(partIndex)) {
-          (interruptedInterims ??= []).push({
-            partIndex,
-            line: rawLines,
-            timestamp: Date.now(),
-            tainted: params.turnTaint?.observed,
-          });
-        }
         params.onCompletedReply?.(completedInterim, partIndex);
       }
       resetReplySegment();
@@ -829,17 +820,15 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     hasTerminalResult() {
       return terminalResultCount > 0;
     },
-    getOutput(options?: { interrupted?: boolean }) {
-      const interrupted = options?.interrupted && claudeStreamJson && !terminalResultCount;
-      const result = resolveCliStreamOutput({
+    getOutput: () =>
+      resolveCliStreamOutput({
         params,
         output,
         parseErrorText,
-        interrupted: interrupted ? { segmentStart, preToolText } : undefined,
         diagnosticUsage: usageObserver.diagnosticUsage(),
         pendingNativeText,
         texts,
-        assistantText: assistantText.slice(interrupted ? segmentStart : nativeReplies.rejectedAt),
+        assistantText: assistantText.slice(nativeReplies.rejectedAt),
         afterRejection: nativeReplies.rejectedAt !== undefined,
         sessionId,
         usage,
@@ -849,10 +838,6 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         sawGeminiStructuredOutput,
         claudeStreamJson,
         finalStreamedMessageText,
-      });
-      return interrupted && result && interruptedInterims
-        ? { ...result, interruptedInterims }
-        : result;
-    },
+      }),
   };
 }

@@ -1,25 +1,19 @@
 import { markdownToIR } from "../../../packages/markdown-core/src/ir.js";
 import { prepareAgentRunTerminalReply } from "../agent-run-terminal-reply.js";
-import type {
-  CliInterruptedInterim,
-  CliNativeReply,
-  CliOutput,
-  CliPreToolText,
-} from "../cli-output-contracts.js";
+import type { CliNativeReply, CliOutput, CliPreToolText } from "../cli-output-contracts.js";
 import { missingMessageBoundarySeparator } from "../cli-output-records.js";
-import { omitCliPreToolText } from "../cli-output-results.js";
 import { cliNativeReplyKey } from "./assistant-identity.js";
 
 function includeStreamedNarration(
   replies: CliNativeReply[],
+  terminal: Pick<CliNativeReply, "cliSessionId" | "externalId" | "text">,
   delivery: string,
   observations: CliPreToolText[],
-  terminal?: Pick<CliNativeReply, "cliSessionId" | "externalId" | "text">,
 ): (CliNativeReply | CliPreToolText)[] {
-  if (terminal && (!terminal.text || delivery === terminal.text)) {
+  if (!terminal.text || delivery === terminal.text) {
     return replies;
   }
-  const terminalKey = terminal && cliNativeReplyKey(terminal);
+  const terminalKey = cliNativeReplyKey(terminal);
   const late = replies.filter(
     (reply) => reply.sourceText !== undefined && cliNativeReplyKey(reply) !== terminalKey,
   );
@@ -51,81 +45,6 @@ function includeStreamedNarration(
   return missing.length
     ? [...replies, ...missing].toSorted((a, b) => (a.line ?? 0) - (b.line ?? 0))
     : replies;
-}
-
-export function resolveCliRestartAssistantRows(params: {
-  output: CliOutput;
-  nativeReplies: Iterable<CliNativeReply>;
-  suppressFinal: boolean;
-  privateCompletion?: boolean;
-}) {
-  const { output } = params;
-  const replies = [...params.nativeReplies];
-  const mirrored = new Set(
-    output.messagingToolSourceReplyPayloads?.map((reply) => reply.text?.trim()),
-  );
-  const visible = (text: string) => !mirrored.has(text.trim());
-  if (!replies.length) {
-    const text = output.textParts?.filter(visible).join("\n\n") ?? output.text;
-    return { text: !params.suppressFinal && visible(text) ? text : "", nativeReplies: [] };
-  }
-  const rows =
-    !params.privateCompletion && output.preToolText?.length
-      ? includeStreamedNarration(
-          replies,
-          (output.streamedTextParts ?? output.textParts)?.join("\n\n") ?? output.text,
-          output.preToolText,
-        )
-      : replies;
-  const ordered: (
-    | CliNativeReply
-    | CliPreToolText
-    | (CliInterruptedInterim & { text: string; start: number })
-  )[] = [];
-  let index = 0;
-  for (const part of output.interruptedInterims ?? []) {
-    const text = output.textParts?.[part.partIndex] ?? "";
-    const streamed = output.streamedTextParts?.[part.partIndex];
-    const omittedNotes = streamed !== undefined && streamed !== text;
-    const delivered = !visible(text);
-    let start = 0;
-    const appendGap = (end: number) => {
-      const gap = text.slice(start, end).replace(/^\n+|\n+$/gu, "");
-      if (!delivered && !params.suppressFinal && gap.trim() && visible(gap)) {
-        ordered.push({ ...part, text: gap, start });
-      }
-    };
-    while (index < rows.length && (rows[index]?.line ?? 0) <= part.line) {
-      const row = rows[index++]!;
-      const excluded = omittedNotes && ("offset" in row || row.phase === "commentary");
-      if (excluded) {
-        const retained = omitCliPreToolText(row.text, "");
-        if (retained && text.startsWith(retained, start)) {
-          start += retained.length;
-        }
-      }
-      const at = excluded ? -1 : text.indexOf(row.text, start);
-      if (at >= 0) {
-        appendGap(at);
-        start = at + row.text.length;
-      }
-      if ((!delivered || at < 0) && visible(row.text)) {
-        ordered.push(row);
-      }
-    }
-    appendGap(text.length);
-  }
-  let tail = output.pendingNativeText ?? "";
-  const lastNativeLine = replies.at(-1)?.line ?? 0;
-  for (const row of rows.slice(index)) {
-    if ("offset" in row && row.line > lastNativeLine && tail.startsWith(row.text)) {
-      tail = tail.slice(row.text.length);
-    }
-    if (visible(row.text)) {
-      ordered.push(row);
-    }
-  }
-  return { text: !params.suppressFinal && visible(tail) ? tail : "", nativeReplies: ordered };
 }
 
 function isStandaloneVisibleText(text: string): boolean {
@@ -233,7 +152,7 @@ export function resolveCliAssistantRows(params: {
       !params.sourceReplyWasDelivered &&
       !output.terminalInterruption &&
       !output.yielded
-        ? includeStreamedNarration(replies, params.deliveryText, output.preToolText, terminal)
+        ? includeStreamedNarration(replies, terminal, params.deliveryText, output.preToolText)
         : replies,
   };
 }
