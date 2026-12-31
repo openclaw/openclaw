@@ -735,29 +735,27 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
         logMcpLoopbackTraffic("request-failed", { message });
         if (res.headersSent) {
           endResponse(jsonRpcInternalError(parsed));
+        } else if (
+          isRequestBodyLimitError(error, "PAYLOAD_TOO_LARGE") ||
+          isRequestBodyLimitError(error, "REQUEST_BODY_TIMEOUT")
+        ) {
+          const tooLarge = error.code === "PAYLOAD_TOO_LARGE";
+          void sendHttpRequestRejection(
+            req,
+            res,
+            tooLarge ? 413 : 408,
+            JSON.stringify({ error: tooLarge ? "payload_too_large" : "request_body_timeout" }),
+            "application/json",
+          );
+        } else if (isRecord(error) && error.code === "mcp_json_parse_error") {
+          writeJsonWithoutCharset(res, 400, jsonRpcError(null, -32700, "Parse error"));
         } else {
-          if (
-            isRequestBodyLimitError(error, "PAYLOAD_TOO_LARGE") ||
-            isRequestBodyLimitError(error, "REQUEST_BODY_TIMEOUT")
-          ) {
-            const tooLarge = error.code === "PAYLOAD_TOO_LARGE";
-            void sendHttpRequestRejection(
-              req,
-              res,
-              tooLarge ? 413 : 408,
-              JSON.stringify({ error: tooLarge ? "payload_too_large" : "request_body_timeout" }),
-              "application/json",
-            );
-          } else if (isRecord(error) && error.code === "mcp_json_parse_error") {
-            writeJsonWithoutCharset(res, 400, jsonRpcError(null, -32700, "Parse error"));
+          const internalError = jsonRpcInternalError(parsed);
+          if (internalError === null) {
+            res.writeHead(202);
+            res.end();
           } else {
-            const internalError = jsonRpcInternalError(parsed);
-            if (internalError === null) {
-              res.writeHead(202);
-              res.end();
-            } else {
-              writeJsonWithoutCharset(res, 500, internalError);
-            }
+            writeJsonWithoutCharset(res, 500, internalError);
           }
         }
       } finally {

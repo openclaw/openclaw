@@ -511,7 +511,7 @@ describe("MCP HTTP keepalive", () => {
 
   it("cancels a disconnected SSE call and serves the next distinct call as fast JSON", async () => {
     const client = await streamClient();
-    const cancelled = createDeferred<void>();
+    const cancelled = createDeferred();
     const gate = createEnteredGate();
     const acknowledged = vi.fn();
     execute
