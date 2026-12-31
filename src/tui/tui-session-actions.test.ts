@@ -1472,17 +1472,25 @@ describe("tui session actions", () => {
     },
   );
 
-  it.each(["error", "peer"])(
-    "keeps the live reply when the %s event evicts the saved row",
-    async (kind) => {
-      const { chatLog, events, prefix } = await loadBoundedHistory(1, 18);
+  it.each([
+    { kind: "error", later: 18, tail: "\n\nNOTE-2" },
+    { kind: "peer", later: 18, tail: "\n\nNOTE-2" },
+    { kind: "error", later: 19, tail: "" },
+    { kind: "peer", later: 19, tail: "" },
+    { kind: "tool", later: 19, tail: "" },
+    { kind: "tool", later: 18, tail: "" },
+  ])(
+    "keeps the live reply before the $kind event with $later later rows and tail $tail",
+    async ({ kind, later, tail }) => {
+      const { chatLog, events, prefix } = await loadBoundedHistory(1, later);
       const handlers = events();
-      const text = prefix + "\n\nNOTE-2";
+      const text = prefix + tail;
+      const expected = tail ? ["NOTE-1", "NOTE-2"] : ["NOTE-1"];
       const order = () =>
         renderChat(chatLog).match(/NOTE-\d|provider failed|Peer message|probe\.txt/g);
       try {
         handlers.handleChatEvent(assistantEvent("active", mainSession.key, 1, "delta", text));
-        expect(order()).toEqual(["NOTE-1", "NOTE-2"]);
+        expect(order()).toEqual(expected);
         if (kind === "error") {
           handlers.handleChatEvent({
             runId: "active",
@@ -1491,19 +1499,24 @@ describe("tui session actions", () => {
             state: "error",
             errorMessage: "provider failed",
           });
-          expect(order()).toEqual(["NOTE-1", "NOTE-2", "provider failed"]);
-        } else {
+          expect(order()).toEqual([...expected, "provider failed"]);
+          return;
+        }
+        if (kind === "peer") {
           handlers.handleSessionMessageEvent({
             sessionKey: mainSession.key,
             message: userMessage("Peer message", "peer", 30),
           });
-          expect(order()).toEqual(["NOTE-1", "NOTE-2", "Peer message"]);
-          chatLog.startTool("check", "read_file", { path: "probe.txt" }, "active");
-          handlers.handleChatEvent(
-            assistantEvent("active", mainSession.key, 2, "delta", text + "\n\nNOTE-3"),
-          );
-          expect(order()).toEqual(["NOTE-1", "NOTE-2", "Peer message", "probe.txt", "NOTE-3"]);
+          expected.push("Peer message");
+          expect(order()).toEqual(expected);
         }
+        chatLog.startTool("check", "read_file", { path: "probe.txt" }, "active");
+        const next = tail ? "NOTE-3" : "NOTE-2";
+        handlers.handleChatEvent(
+          assistantEvent("active", mainSession.key, 2, "delta", text + "\n\n" + next),
+        );
+        expect(order()).toEqual([...expected, "probe.txt", next]);
+        expect(chatLog.children.length).toBeLessThanOrEqual(20);
       } finally {
         handlers.dispose();
       }

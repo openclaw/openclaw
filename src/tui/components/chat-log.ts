@@ -437,6 +437,7 @@ export class ChatLog extends Container {
       !run.streaming &&
       run.frozen.size === 0 &&
       run.finalized.size === 0 &&
+      !run.savedPrefix &&
       run.committedText === undefined &&
       run.latestText === undefined
     ) {
@@ -504,7 +505,9 @@ export class ChatLog extends Container {
     const rows = new Set(this.children.filter((row) => prefix.rows.has(row)));
     if (rows.size > 0) {
       this.getAssistantRun(runId).savedPrefix = { text: prefix.text, rows };
-      this.updateAssistant(prefix.text + tail, runId);
+      if (tail) {
+        this.updateAssistant(prefix.text + tail, runId);
+      }
     } else if (tail) {
       this.updateAssistant(tail, runId);
     }
@@ -520,12 +523,13 @@ export class ChatLog extends Container {
       run.savedPrefix = undefined;
     }
     run.latestText = text;
-    const segmentText = this.resolveAssistantSegment(run, text, reserveEmpty);
+    const keepSlot = reserveEmpty || run.committedText === undefined;
+    const segmentText = this.resolveAssistantSegment(run, text, keepSlot);
     if (run.streaming) {
       run.streaming.setText(segmentText);
       return;
     }
-    if (!reserveEmpty && !segmentText && (run.savedPrefix || run.committedText !== undefined)) {
+    if (!keepSlot && !segmentText) {
       return;
     }
     run.finalized.clear();
