@@ -172,24 +172,7 @@ export async function acquireTtsRequest(
         !overrideProvider && !preferredProvider ? config.provider : undefined,
         ...catalog.map((provider) => provider.id),
       ];
-      const providerIndex = buildCapabilityProviderIndex(
-        await queries.resolveProviders({ cfg }),
-        "canonical",
-      );
-      const voiceModels = resolveVoiceModelRefs(cfg.agents?.defaults?.voiceModel);
-      for (const { provider: providerId } of voiceModels) {
-        const provider = await queries.resolveProvider({ providerId, cfg });
-        const canonical = normalizeSpeechProviderId(provider?.id);
-        if (
-          provider &&
-          canonical &&
-          !providerIndex.has(canonical) &&
-          resolveConfiguredSpeechVoiceModelRefs(cfg, [provider]).length > 0
-        ) {
-          providerIndex.set(canonical, provider);
-        }
-      }
-      const providers = [...providerIndex.values()];
+      const providers = [...(await queries.resolveProviders({ cfg }))];
       const lookups = new Map<string, SpeechProviderPlugin | undefined>();
       const requested = new Set(
         [...requestedInputs, ...providers.map((provider) => provider.id)].flatMap((id) => {
@@ -222,6 +205,20 @@ export async function acquireTtsRequest(
         params.isTalk ? undefined : prefs,
         providerRegistry,
       );
+      const voiceModels = resolveVoiceModelRefs(cfg.agents?.defaults?.voiceModel);
+      for (const { provider: providerId } of voiceModels) {
+        const fallback = await queries.resolveProvider({ providerId, cfg });
+        const canonical = normalizeSpeechProviderId(fallback?.id);
+        if (
+          fallback &&
+          canonical &&
+          !providers.some((entry) => normalizeSpeechProviderId(entry.id) === canonical) &&
+          resolveConfiguredSpeechVoiceModelRefs(cfg, [fallback]).length > 0
+        ) {
+          providers.push(fallback);
+          lookups.set(canonical, fallback);
+        }
+      }
       return {
         chosenProvider,
         savedKeyEligibleProviders: resolveTtsSavedKeyEligibleProviders(

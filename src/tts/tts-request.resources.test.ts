@@ -327,6 +327,37 @@ describe.each([
     },
   );
 
+  it.each([false, true])(
+    "keeps the cold primary ahead of a directly discovered fallback (primaryFails=%s)",
+    async (primaryFails) => {
+      const primary = createFixture("catalog-voice", primaryFails);
+      const fallback = createFixture("fallback-voice");
+      primary.resume();
+      fallback.resume();
+      await withFixtures([primary, fallback], async () => {
+        const cfg = combineConfig(primary, [fallback]);
+        cfg.tts = { providers: { [primary.id]: {} } };
+        cfg.agents = { defaults: { voiceModel: { fallbacks: ["fallback-voice/native-model"] } } };
+        const result = await primary.run({ cfg, timeoutMs: undefined });
+        expect(result).toMatchObject({
+          success: true,
+          provider: primaryFails ? "fallback-voice" : "catalog-voice",
+          attemptedProviders: primaryFails
+            ? ["catalog-voice", "fallback-voice"]
+            : ["catalog-voice"],
+          audioBuffer: pcm,
+        });
+        expect(primary.state.connections.flatMap((entry) => entry.requests)).toMatchObject([
+          { selectedExplicitly: false },
+        ]);
+        expect(fallback.state.connections.flatMap((entry) => entry.requests)).toMatchObject(
+          primaryFails ? [{ selectedExplicitly: false }] : [],
+        );
+        expectDisposed([primary, fallback]);
+      });
+    },
+  );
+
   it("keeps preference-only direct providers out of the override fallback catalog", async () => {
     const catalog = createFixture("catalog-voice", false, 20);
     const override = createFixture("override-voice", true, 10);
