@@ -204,7 +204,7 @@ Tasks run with the tools and permissions of their routed agent. Work that needs 
 | Message text             | 64 KiB; longer text is shortened with a marker                            |
 | Request rate             | 30 per minute per peer (`rateLimitPerMinute`), including invalid requests |
 
-Set `rateLimitPerMinute` to `0` only on a separately protected network. Rate-limited requests return a JSON-RPC error with HTTP status 200 and `error.data.reason` set to `"rate_limited"`.
+Set `rateLimitPerMinute` to `0` only on a separately protected network. Rate-limited requests return a JSON-RPC error with HTTP status 200.
 
 Outbound messages go only to the peer URLs you configure. Inbound callers cannot redirect them.
 

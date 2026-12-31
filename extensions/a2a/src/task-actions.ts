@@ -10,7 +10,7 @@ import { isTransientNetworkError } from "openclaw/plugin-sdk/retry-runtime";
 import { z } from "zod";
 import { A2aPeerReadError, requestA2aPeer, resolveA2aOutboundPeer } from "./outbound.js";
 import { extractA2aMessageText } from "./protocol.js";
-import { getTaskReceipt } from "./task-receipts.js";
+import { getTaskReceipt, settlePeerReports } from "./task-receipts.js";
 
 const TaskSchema = z.object({
   id: z.string().min(1),
@@ -51,6 +51,8 @@ export async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
   const peer = resolveA2aOutboundPeer({ cfg: ctx.cfg, accountId: ctx.accountId, to });
   const timeoutMs = clampPositiveTimerTimeoutMs(readPositiveIntegerParam(ctx.params, "timeoutMs"));
   const directOperator = ctx.conversationReadOrigin === "direct-operator";
+  await settlePeerReports(peer.scope);
+  ctx.abortSignal?.throwIfAborted();
   assertAuthority?.();
   ctx.assertDirectAdapterHandoff?.();
   const issued = getTaskReceipt(messageId);

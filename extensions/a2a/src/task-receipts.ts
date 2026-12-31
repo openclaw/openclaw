@@ -11,6 +11,7 @@ type TaskReceipt = {
 };
 
 const receipts = new Map<string, TaskReceipt>();
+const pendingReports = new Map<string, Set<Promise<void>>>();
 const MAX_RECEIPTS = 500;
 const RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_PEER_ID_BYTES = 512;
@@ -65,6 +66,25 @@ export function revokeTaskReceipts(peerScope: string, taskId: string): void {
     if (receipt.peerScope === peerScope && receipt.taskId === taskId) {
       receipts.delete(readId);
     }
+  }
+}
+
+/** Holds back reads from a peer until its rejected send is checked for a reassigned task. */
+export function trackPeerReport(peerScope: string, report: Promise<void>): void {
+  const reports = pendingReports.get(peerScope) ?? new Set();
+  pendingReports.set(peerScope, reports.add(report));
+  void report.finally(() => {
+    reports.delete(report);
+    if (reports.size === 0) {
+      pendingReports.delete(peerScope);
+    }
+  });
+}
+
+export async function settlePeerReports(peerScope: string): Promise<void> {
+  const reports = pendingReports.get(peerScope);
+  if (reports) {
+    await Promise.all(reports);
   }
 }
 

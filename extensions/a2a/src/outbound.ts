@@ -17,10 +17,12 @@ import {
   isStorablePeerId,
   issueTaskReadId,
   revokeTaskReceipts,
+  trackPeerReport,
 } from "./task-receipts.js";
 
 const A2A_OUTBOUND_TIMEOUT_MS = 30_000;
 const A2A_TASK_READ_MAX_BYTES = 1024 * 1024;
+const A2A_ERROR_REPORT_TIMEOUT_MS = 2_000;
 
 const A2aOutboundResponseSchema = z.object({
   id: z.unknown().optional(),
@@ -28,7 +30,6 @@ const A2aOutboundResponseSchema = z.object({
     .object({
       code: z.number(),
       message: z.string(),
-      data: z.unknown().optional(),
     })
     .optional(),
   result: z.unknown().optional(),
@@ -85,12 +86,8 @@ export function resolveA2aOutboundPeer(params: {
   };
 }
 
-function taskReadRejection(error: { code: number; message: string; data?: unknown }) {
-  const { code, message, data } = error;
-  const rateLimited =
-    code === -32000 &&
-    (z.object({ reason: z.literal("rate_limited") }).safeParse(data).success ||
-      (data === undefined && message === "Peer is rate limited"));
+function taskReadRejection({ code, message }: { code: number; message: string }) {
+  const rateLimited = code === -32000 && message === "Peer is rate limited";
   const reason = rateLimited
     ? "A2A task read rate limited; wait for the peer's limit to clear"
     : code === -32001
@@ -101,6 +98,29 @@ function taskReadRejection(error: { code: number; message: string; data?: unknow
 
 function reportedResult(body: unknown): unknown {
   return z.object({ result: z.unknown() }).safeParse(body).data?.result;
+}
+
+/** Reads an HTTP error's body for a task it names, after the caller already has the error. */
+async function reconcileHttpError(params: {
+  response: Response;
+  release: () => Promise<void>;
+  onRejectedResult: (result: unknown) => void;
+}): Promise<void> {
+  let released: Promise<void> | undefined;
+  const release = () => (released ??= params.release().catch(() => undefined));
+  const deadline = setTimeout(() => void release(), A2A_ERROR_REPORT_TIMEOUT_MS);
+  try {
+    const body = await readProviderJsonResponse(params.response, "A2A error response", {
+      chunkTimeoutMs: A2A_ERROR_REPORT_TIMEOUT_MS,
+      maxBytes: A2A_TASK_READ_MAX_BYTES,
+    });
+    params.onRejectedResult(reportedResult(body));
+  } catch {
+    // Most HTTP errors carry a proxy's page or nothing, so they name no task.
+  } finally {
+    clearTimeout(deadline);
+    await release();
+  }
 }
 
 export async function requestA2aPeer(params: {
@@ -146,8 +166,16 @@ export async function requestA2aPeer(params: {
         body: JSON.stringify(request),
       },
     });
+    let releaseInBackground = false;
     try {
       if (!response.ok) {
+        if (params.onRejectedResult) {
+          releaseInBackground = true;
+          trackPeerReport(
+            peer.scope,
+            reconcileHttpError({ response, release, onRejectedResult: params.onRejectedResult }),
+          );
+        }
         const message = `outbound A2A request to peer ${peer.name} failed (HTTP ${response.status})`;
         throw reading
           ? new A2aPeerReadError(message, [408, 429, 500, 502, 503, 504].includes(response.status))
@@ -194,7 +222,9 @@ export async function requestA2aPeer(params: {
 
       return { result, correlated };
     } finally {
-      await release();
+      if (!releaseInBackground) {
+        await release();
+      }
     }
   }
 

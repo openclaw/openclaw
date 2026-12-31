@@ -427,61 +427,56 @@ describe("A2A task reads", () => {
     },
   );
 
-  it.each([
-    {
-      name: "structured",
-      message: "private peer detail",
-      data: { reason: "rate_limited", secret: "private-data" },
-    },
-    { name: "released receiver", message: "Peer is rate limited", data: undefined },
-  ])("keeps a $name throttled read retryable without resending", async ({ message, data }) => {
+  it("keeps a throttled read retryable without resending", async () => {
     const f = fixture();
     await handleA2aTaskAction(f.context);
     f.fetchMock.mockClear().mockImplementationOnce(async (_url, init) => {
       const rpc = JSON.parse(requestBodyText(init?.body)) as { id: string; params: { id: string } };
       expect(rpc.params.id).toBe("task-1");
-      return Response.json({ jsonrpc: "2.0", id: rpc.id, error: { code: -32000, message, data } });
+      return Response.json({
+        jsonrpc: "2.0",
+        id: rpc.id,
+        error: { code: -32000, message: "Peer is rate limited" },
+      });
     });
     const error = await f.read().catch((failure: unknown) => failure);
     expect(String(error)).toMatch(
       /rate limited.*limit to clear.*Retry the same read.*do not resend/i,
     );
-    expect(String(error)).not.toMatch(/private peer detail|private-data/);
     expect(f.fetchMock).toHaveBeenCalledOnce();
     expect((await f.read()).details).toMatchObject({ taskId: "task-1" });
     expect(f.fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it.each([
-    { code: -32000, message: "other failure", data: { reason: "other", secret: "private-data" } },
-    { code: -32000, message: "Peer is rate limited", data: { reason: "other" } },
-    { code: -32602, message: "other failure", data: { reason: "rate_limited" } },
-  ])("does not classify unrelated RPC errors as throttling", async ({ code, message, data }) => {
+    { code: -32000, message: "other failure" },
+    { code: -32602, message: "Peer is rate limited" },
+  ])("does not classify unrelated RPC errors as throttling", async ({ code, message }) => {
     const f = fixture();
     await handleA2aTaskAction(f.context);
     f.fetchMock.mockClear().mockImplementationOnce(async (_url, init) => {
       const rpc = JSON.parse(requestBodyText(init?.body)) as { id: string };
-      return Response.json({ jsonrpc: "2.0", id: rpc.id, error: { code, message, data } });
+      return Response.json({ jsonrpc: "2.0", id: rpc.id, error: { code, message } });
     });
     const error = await f.read().catch((failure: unknown) => failure);
     expect(String(error)).toMatch(/operator to reconcile.*do not resend/i);
-    expect(String(error)).not.toMatch(/Retry reading|private-data|other failure/);
+    expect(String(error)).not.toMatch(/Retry the same read|other failure/);
     expect(f.fetchMock).toHaveBeenCalledOnce();
   });
 
-  it("does not trust a throttling marker without a correlated response", async () => {
+  it("does not trust a throttling error without a correlated response", async () => {
     const f = fixture();
     await handleA2aTaskAction(f.context);
     f.fetchMock.mockClear().mockResolvedValueOnce(
       Response.json({
         jsonrpc: "2.0",
         id: "another-request",
-        error: { code: -32000, message: "private peer detail", data: { reason: "rate_limited" } },
+        error: { code: -32000, message: "Peer is rate limited" },
       }),
     );
     const error = await f.read().catch((failure: unknown) => failure);
     expect(String(error)).toMatch(/uncorrelated.*operator to reconcile/i);
-    expect(String(error)).not.toMatch(/Retry reading|private peer detail/);
+    expect(String(error)).not.toMatch(/Retry the same read|rate limited/);
     expect(f.fetchMock).toHaveBeenCalledOnce();
   });
 
@@ -808,6 +803,42 @@ describe("A2A task reads", () => {
     await expect(f.read()).rejects.toThrow("requires the readId");
     expect(f.fetchMock).not.toHaveBeenCalled();
   });
+
+  it("holds a read until an HTTP error's late body reports its task as reassigned", async () => {
+    const f = fixture();
+    await handleA2aTaskAction(f.context);
+    let finishBody: (() => void) | undefined;
+    f.fetchMock.mockImplementationOnce(async (_url, init) => {
+      const { id } = JSON.parse(requestBodyText(init?.body)) as { id: string };
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          finishBody = () => {
+            const result = { task: { id: "task-1", contextId: "ctx-oc-alpha" } };
+            controller.enqueue(
+              new TextEncoder().encode(JSON.stringify({ jsonrpc: "2.0", id, result })),
+            );
+            controller.close();
+          };
+        },
+      });
+      return new Response(body, { status: 500 });
+    });
+    const other = { sessionKey: "agent:main:webchat:other", sessionId: "incarnation-5" };
+    await expect(handleA2aTaskAction({ ...f.context, ...other })).rejects.toThrow("HTTP 500");
+    f.fetchMock.mockClear();
+    const read = f.read();
+    finishBody!();
+    await expect(read).rejects.toThrow("requires the readId");
+    expect(f.fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("reads again after an HTTP error's stalled page runs out of time", async () => {
+    const f = fixture();
+    await handleA2aTaskAction(f.context);
+    f.fetchMock.mockResolvedValueOnce(new Response(new ReadableStream(), { status: 502 }));
+    await expect(handleA2aTaskAction(f.context)).rejects.toThrow("HTTP 502");
+    expect((await f.read()).details).toMatchObject({ taskId: "task-1" });
+  }, 10_000);
 
   it("gives the peer the read's own deadline and keeps the default for sends", async () => {
     const f = fixture();
