@@ -2,7 +2,6 @@ import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { readNodePermissionRequest } from "../../../../packages/gateway-protocol/src/node-permissions.js";
-import { isSilentReplyText } from "../../../../src/auto-reply/tokens.js";
 import {
   type ContextHandoffFact,
   readContextHandoffFact,
@@ -24,6 +23,7 @@ import {
   normalizeRoleForGrouping,
 } from "../../lib/chat/message-normalizer.ts";
 import { pluginInlineViewItems } from "../../lib/chat/plugin-inline-views.ts";
+import { sentSessionMessages } from "../../lib/chat/sent-session-messages.ts";
 import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
 import { formatCompactTokenCount } from "../../lib/format.ts";
 import { placeAutomationCardsAtTurnEnd } from "./chat-automation-card-placement.ts";
@@ -48,7 +48,10 @@ import {
   pendingSessionsYield,
   toolCardNeedsUserAction,
 } from "./chat-sessions-yield.ts";
-import { projectChatSystemNotice } from "./chat-system-notice.ts";
+import {
+  createSubmittedModelNoticeProjector,
+  projectChatSystemNotice,
+} from "./chat-system-notice.ts";
 import type { BuildChatItemsProps } from "./chat-thread-build.types.ts";
 import {
   attachCanvasToTurn,
@@ -98,7 +101,7 @@ import {
   createStreamSegmentProjector,
 } from "./chat-thread-stream-projection.ts";
 import {
-  messageStartsProjectedTurnBoundary,
+  chatItemStartsDisplayTurn,
   readProjectedContinuation,
   safeNormalizeMessage,
 } from "./chat-turn-boundary.ts";
@@ -114,6 +117,7 @@ export function buildChatItems(
 ): Array<ChatItem | MessageGroup> {
   const items: ChatItem[] = [];
   const inlineInvocations = new Set<string>();
+  const sentMessages = sentSessionMessages(chatItemStartsDisplayTurn);
   const tools =
     mode === "history"
       ? []
@@ -204,9 +208,10 @@ export function buildChatItems(
   let hasPersistedCompaction = false;
   let latestResetAt: number | undefined;
   let lastModelTransition = facts?.seed?.fallback;
-  let lastAnsweredModel = facts?.seed?.model;
-  const answerKey = (route: string) =>
-    route.replace(/^claude-cli\//, "anthropic/").replace(/^google-gemini-cli\//, "google/");
+  const projectSubmittedModel = createSubmittedModelNoticeProjector(facts?.seed?.model);
+  // A recorded switch view relabels the turn's last model change into the model that received it
+  // (a fallback after a selected model, when both happen); a fallback notice may follow the reply
+  // that records the view. A view with no change shown in its turn (a changed default) adds one.
   type Transition = {
     index: number;
     timestamp: number;
@@ -247,10 +252,16 @@ export function buildChatItems(
     transitions = [];
     handoffs.clear();
   };
-  const addModelChange = (from: string | undefined, to: string, key: string, timestamp: number) => {
-    if (from && transitions.at(-1)?.to !== to) {
-      lastModelTransition = undefined;
-      const change = { from, to };
+  const addHandoff = (
+    handoff: ContextHandoffFact & { reason?: string },
+    shown: { detail: string } | { metric: string },
+    key: string,
+    timestamp: number,
+  ) => {
+    handoffs.set(handoff.route, { ...handoff, ...shown });
+    const to = handoff.route;
+    if (handoff.previousModel && !transitions.some((entry) => entry.to === to)) {
+      const change = { from: handoff.previousModel, to };
       const index = transitions.length === 0 && turnStart !== undefined ? turnStart : items.length;
       transitions.push({ index, timestamp, ...change, added: true });
       items.splice(index, 0, {
@@ -284,55 +295,19 @@ export function buildChatItems(
     });
   for (const [i, item] of historyItems.entries()) {
     const { message: msg, key: itemKey } = item;
-    const raw = asRecord(msg) ?? {};
-    const marker = asRecord(raw["__openclaw"]);
-    if (facts && msg === facts.probe) {
-      facts.modelBefore = lastAnsweredModel;
-      facts.fallbackBefore = lastModelTransition;
-    }
-    const reset = marker?.kind === "reset";
-    if (reset) {
-      lastAnsweredModel = undefined;
-      lastModelTransition = undefined;
-    }
-    if (
-      reset ||
-      (raw.role === "user" && marker?.lateMedia !== true && !persistedSteerTargetRunId(msg))
-    ) {
-      settleHandoff();
-      turnStart = reset ? undefined : items.length;
-    } else if (messageStartsProjectedTurnBoundary(msg)) {
-      settleHandoff();
-      turnStart = undefined;
-    }
-    if (lastModelTransition && raw.role === "user" && marker?.lateMedia !== true) {
-      const pick = asRecord(marker?.modelSelection);
-      const previous = asRecord(pick?.previous);
-      if (previous && (pick?.provider !== previous.provider || pick?.model !== previous.model)) {
-        lastModelTransition = undefined;
+    const record = asRecord(msg);
+    if (record?.role === "user") {
+      // Late media and input steered into the running request stay within its turn.
+      if (asRecord(record["__openclaw"])?.lateMedia !== true && !persistedSteerTargetRunId(msg)) {
+        settleHandoff();
+        turnStart = items.length;
       }
-    }
-    const fallback = readModelFallbackNotice(msg);
-    const abort = raw.model === "gateway-injected" ? asRecord(raw.openclawAbort) : null;
-    const writer = abort?.aborted === true ? abort : raw;
-    if (
-      raw.role === "assistant" &&
-      (marker?.importedFrom !== "claude-cli" || raw.api === "cli") &&
-      (writer.provider !== "openclaw" || fallback)
-    ) {
-      const provider = normalizeOptionalString(writer.provider);
-      const model = normalizeOptionalString(writer.model);
-      const route = provider && model ? `${provider}/${model}` : undefined;
-      const failed = marker?.failedAttempt === true || raw.stopReason === "error";
-      const interrupted = failed || raw.stopReason === "aborted" || abort?.aborted === true;
-      const handoff = interrupted ? undefined : readContextHandoffFact(msg);
-      const matchesLive =
-        live &&
-        (interrupted ? route : handoff?.route) === live.route &&
-        readChatThreadMessageIdentity(msg)?.runId === live.runId;
+    } else {
+      // Every reply of the request records its view, failed attempts included.
+      const handoff = readContextHandoffFact(msg);
       // The view records the prompt it replaced; the reply recording it reports the prompt sent.
       const before = handoff?.promptTokensBefore;
-      const after = before === undefined ? undefined : promptTokens(raw);
+      const after = before === undefined ? undefined : promptTokens(record!);
       const sizes = formatSizes(before, after);
       // A cold return of the same model has no change to relabel; its turn gets its own line.
       if (handoff?.idle && !handoffs.has("idle")) {
@@ -343,35 +318,19 @@ export function buildChatItems(
           sizes,
         );
       } else if (handoff && !handoffs.has(handoff.route)) {
-        handoffs.set(handoff.route, {
-          ...handoff,
-          ...(matchesLive ? { reason: live?.reason } : {}),
-          ...(sizes
+        const matchesLive =
+          live?.route === handoff.route && readChatThreadMessageIdentity(msg)?.runId === live.runId;
+        addHandoff(
+          matchesLive ? { ...handoff, reason: live?.reason } : handoff,
+          sizes
             ? { metric: t("chat.systemNotice.contextHandoffSizes", sizes) }
-            : { detail: t("chat.systemNotice.contextHandoffDone") }),
-        });
-        addModelChange(
-          handoff.previousModel,
-          handoff.route,
+            : { detail: t("chat.systemNotice.contextHandoffDone") },
           `notice:context-handoff:${itemKey}`,
           rawMessageTimestamp(msg) ?? Date.now(),
         );
-      }
-      if (matchesLive) {
-        live = undefined;
-      }
-      const replyText = !failed && !fallback && extractTextCached(msg)?.trim();
-      if (route && replyText && !isSilentReplyText(replyText)) {
-        if (lastAnsweredModel && answerKey(lastAnsweredModel) !== answerKey(route)) {
-          addModelChange(
-            lastAnsweredModel,
-            route,
-            `notice:model-change:${itemKey}`,
-            rawMessageTimestamp(msg) ?? Date.now(),
-          );
+        if (matchesLive) {
+          live = undefined;
         }
-        lastAnsweredModel = route;
-        turnStart = undefined;
       }
     }
     for (const card of automation?.cards.get(msg) ?? []) {
@@ -388,10 +347,36 @@ export function buildChatItems(
       items.push(buildActivityBoundary(item));
       continue;
     }
+    const raw = asRecord(msg) ?? {};
+    const marker = asRecord(raw["__openclaw"]);
+    if (facts && msg === facts.probe) {
+      facts.modelBefore = projectSubmittedModel.state();
+      facts.fallbackBefore = lastModelTransition;
+    }
+    const modelNotice = projectSubmittedModel(item);
+    if (modelNotice) {
+      items.push(modelNotice);
+      if (modelNotice.kind === "notice" && modelNotice.modelChange) {
+        transitions.push({
+          index: items.length - 1,
+          timestamp: modelNotice.timestamp,
+          ...modelNotice.modelChange,
+        });
+      }
+    }
+    const reset = marker?.kind === "reset";
+    if (
+      modelNotice ||
+      reset ||
+      (raw.role === "custom" && raw.customType === "session-model-change")
+    ) {
+      lastModelTransition = undefined;
+    }
+    const fallback = readModelFallbackNotice(msg);
     if (fallback) {
       const restored = fallback.phase === "restored";
       const speed = restored ? fallbackSpeedLabel(fallback.requestedFastMode) : undefined;
-      const transition = `${fallback.phase ?? "fallback"}:${fallback.fromModel}:${fallback.toModel}:${speed ?? ""}`;
+      const transition = `${fallback.phase ?? "fallback"}:${fallback.toModel}:${speed ?? ""}`;
       if (transition === lastModelTransition) {
         items.push(buildActivityBoundary(item));
         continue;
@@ -399,7 +384,7 @@ export function buildChatItems(
       lastModelTransition = transition;
       const reason = fallbackDescription(fallback.reason);
       // A change added for the reply this notice follows takes the notice's place.
-      const added = transitions.findLast((entry) => entry.added && entry.to === fallback.toModel);
+      const added = transitions.find((entry) => entry.added && entry.to === fallback.toModel);
       const timestamp = added?.timestamp ?? rawMessageTimestamp(msg) ?? Date.now();
       const index = added?.index ?? items.length;
       transitions = transitions.filter((entry) => entry !== added);
@@ -529,21 +514,23 @@ export function buildChatItems(
       hideSearchMiss(msg, itemKey);
       items.push(...projectChatSystemNotice(item, normalized, undefined, props.showToolCalls));
     }
-    for (const inline of pluginInlineViewItems(item, inlineInvocations)) {
+    for (const inline of [
+      ...pluginInlineViewItems(item, inlineInvocations),
+      ...sentMessages(item),
+    ]) {
       facts?.firsts.set(inline.key, msg);
       hideSearchMiss(inline.message, inline.key);
       items.push(inline);
     }
   }
   if (facts) {
-    facts.end = { model: lastAnsweredModel, fallback: lastModelTransition };
+    facts.end = { model: projectSubmittedModel.state(), fallback: lastModelTransition };
   }
   // The latest turn shows the view its running request was sent until a saved reply records it.
   if (live && (!props.runId || props.runId === live.runId) && !handoffs.has(live.route)) {
-    handoffs.set(live.route, { ...live, detail: t("chat.systemNotice.contextHandoffSent") });
-    addModelChange(
-      live.previousModel,
-      live.route,
+    addHandoff(
+      live,
+      { detail: t("chat.systemNotice.contextHandoffSent") },
       `notice:context-handoff:${live.runId}`,
       live.sentAt,
     );
@@ -817,7 +804,10 @@ export function buildChatItems(
     toolItems.map((tool) => tool.projection),
   );
   for (const { projection, runId, afterSend } of toolItems) {
-    const views = pluginInlineViewItems(projection.item, inlineInvocations);
+    const views = [
+      ...pluginInlineViewItems(projection.item, inlineInvocations),
+      ...sentMessages(projection.item),
+    ];
     let index =
       props.showToolCalls && views.length
         ? projections.indexOf(projection) + 1

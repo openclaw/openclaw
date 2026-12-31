@@ -53,7 +53,7 @@ function roster<Row extends object, Defaults extends object>(
 }
 
 suite.define(() => {
-  it("confirms remote model changes and shows the answering model on reload", async () => {
+  it("confirms remote model changes and records the submitted selection on reload", async () => {
     const page = await newChatPage(suite, {
       ...createControlUiE2eContextOptions(),
       hasTouch: true,
@@ -61,13 +61,7 @@ suite.define(() => {
     const session = sessionInfo("model-target-proof", "demo-a");
     const history = [
       { role: "user", content: "Plan a small herb garden.", timestamp: 1 },
-      {
-        role: "assistant",
-        provider: "openai",
-        model: "demo-a",
-        content: "Start with basil, mint, and parsley.",
-        timestamp: 2,
-      },
+      { role: "assistant", content: "Start with basil, mint, and parsley.", timestamp: 2 },
     ];
     const gateway = await installMockGateway(page, {
       sessionKey: session.key,
@@ -140,20 +134,15 @@ suite.define(() => {
       __openclaw: {
         id: "model-input",
         seq: 3,
+        modelSelection: {
+          provider: "openai",
+          model: "demo-b",
+          previous: { provider: "openai", model: "demo-a" },
+        },
       },
     };
     await gateway.setMethodResponse("chat.history", {
-      messages: sanitizeChatHistoryMessages([
-        ...history,
-        sent,
-        {
-          role: "assistant",
-          provider: "openai",
-          model: "demo-b",
-          content: "Water when the top inch of soil is dry.",
-          timestamp: 4,
-        },
-      ]),
+      messages: sanitizeChatHistoryMessages([...history, sent]),
       sessionId: session.sessionId,
     });
     await gateway.emitGatewayEvent("chat", {

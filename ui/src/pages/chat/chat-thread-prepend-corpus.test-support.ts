@@ -57,9 +57,19 @@ function shapedTurn(index: number, options: CorpusOptions): Message[] {
         ? people[2]
         : {}
       : people[index % people.length];
+    const selects = collision === "model" ? index < 10 || index === 30 : edges;
+    const modelSelection = selects
+      ? {
+          modelSelection: {
+            provider: "openai",
+            model: index % 16 < 8 !== (index === 30) ? "gpt-a" : "gpt-b",
+          },
+        }
+      : {};
     const metadata = meta(`m-${index}-user-${seq}`, {
       idempotencyKey: `${runId}:user`,
       ...sender,
+      ...modelSelection,
       ...(collision === "prompt" && index === 29 ? { runId: "run-9" } : {}),
     });
     return { role: "user", content: text, timestamp: metadata.seq, __openclaw: metadata, ...extra };
@@ -70,10 +80,6 @@ function shapedTurn(index: number, options: CorpusOptions): Message[] {
     const metadata = meta(`m-${index}-${id}`, { runId: run });
     return {
       role: "assistant",
-      ...((collision === "model" ? index < 10 || index === 30 : edges) && {
-        provider: "openai",
-        model: index % 16 < 8 !== (index === 30) ? "gpt-a" : "gpt-b",
-      }),
       content,
       timestamp: metadata.seq,
       runId: run,

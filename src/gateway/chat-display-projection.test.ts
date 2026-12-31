@@ -1164,12 +1164,7 @@ it("shows one settled notice while preserving each attempt's partial output", ()
     { runId: "run-a", summary: "The request failed after retries." },
   ]);
   expect(projected.filter((message) => message.role === "assistant")).toEqual([
-    {
-      ...partial,
-      __openclaw: { ...partial["__openclaw"], failedAttempt: true },
-      stopReason: undefined,
-      errorMessage: undefined,
-    },
+    { ...partial, stopReason: undefined, errorMessage: undefined },
   ]);
   expect(projected.at(-1)).toMatchObject({ role: "custom", content: receipt.content });
   expect(JSON.stringify(projected)).not.toContain("PRIVATE_PROVIDER_ERROR");

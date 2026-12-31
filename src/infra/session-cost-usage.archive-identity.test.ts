@@ -2,7 +2,8 @@ import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { resolveSessionArchiveReadPath } from "../../test/helpers/session-archive.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
@@ -27,6 +28,7 @@ import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sql
 import { resolveSessionColdArchivePath } from "../config/sessions/session-cold-storage-codec.js";
 import { readSessionColdTranscript as readCold } from "../config/sessions/session-cold-storage-state.js";
 import { runSessionColdStorageMaintenance as maintainCold } from "../config/sessions/session-cold-storage.js";
+import { costRefreshLane } from "../config/sessions/session-transcript-worker-resources.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { UNKNOWN_USAGE_CREATOR_KEY } from "../shared/usage-aggregates.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
@@ -53,8 +55,12 @@ import {
 import {
   createUsageCostPublicationDeadline,
   loadUsageOverviewSqlFromCache,
+  requestCostUsageCacheRefresh,
 } from "./session-cost-usage-cache-runtime.js";
-import { createUsageCacheWrite } from "./session-cost-usage-cache.fixtures.test-support.js";
+import {
+  acquireUsageLock,
+  createUsageCacheWrite,
+} from "./session-cost-usage-cache.fixtures.test-support.js";
 import { writeSessionCostUsageRollupsInDatabase } from "./session-cost-usage-cache.kernel.js";
 import { readSessionCostUsageRollupRows as readRollups } from "./session-cost-usage-cache.test-support.js";
 import { createUsageArchiveIndex } from "./session-cost-usage-collection.js";
@@ -694,6 +700,22 @@ describe("usage archive identity", () => {
     await expectTotal("main", 17);
     await expectDiscovery("worker", sessionId, workerArchive);
     await expectTotal("worker", 100);
+
+    const worker = await import("./session-cost-usage-worker-runtime.js");
+    const run = worker.runUsageCostWorker;
+    const recheck = vi
+      .spyOn(worker, "runUsageCostWorker")
+      .mockImplementationOnce((prepared, op, wait) => {
+        if (op.kind !== "summary") {
+          throw new Error("Expected an aggregate summary");
+        }
+        return run(prepared, { ...op, recheckArchives: [sessionId] }, wait);
+      });
+    await expectFreshTotal(
+      loadCostUsageSummaryFromCache({ ...usageRange("main"), requestRefresh: false }),
+      17,
+    );
+    expect(recheck).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the first billing path order when timeline timestamps tie", async () => {
@@ -1346,6 +1368,958 @@ describe("usage archive identity", () => {
         (await resolveTranscript(sessionFile))?.filePath,
       ]);
       expect(carried[0]!.updatedAt).toBe(rows[0]!.updatedAt);
+    },
+  );
+
+  it.for([
+    "cold",
+    "queued",
+    "restored",
+    "before-reselect",
+    "winner-only",
+    "direct",
+    "fallback",
+    "exact",
+    "equivalent",
+    "lost-selector",
+  ] as const)(
+    "repairs a %s archive selector when retention removes its winner during refresh",
+    async (mode) => {
+      const { manager, sessionFile, sessionId } = await archiveFixture();
+      const siblingArchive =
+        mode === "lost-selector"
+          ? await writeArchive(manager, {
+              reason: "deleted",
+              generated: true,
+              mtime: archiveTime + 500,
+            })
+          : undefined;
+      manager.appendMessage(assistant(29));
+      const winner = await writeArchive(manager, { reason: "deleted", mtime: archiveTime + 1000 });
+      const opened: string[] = [];
+      const winnerOnly = mode === "winner-only";
+      const early = winnerOnly || mode === "before-reselect" || mode === "direct";
+      const losses: unknown[] = [];
+      let dirty = "";
+      const restore = async () => {
+        expect(await writeArchive(manager, { reason: "deleted", mtime: archiveTime + 2000 })).toBe(
+          winner,
+        );
+      };
+      const run = costRefreshLane.pool.run;
+      using _ = vi.spyOn(costRefreshLane.pool, "run").mockImplementation(async (input, options) => {
+        const reply = await run(input, {
+          ...options,
+          onRequest: async (value, context) => {
+            if (isRecord(value) && value.kind === "refresh-session" && isRecord(value.input)) {
+              const source = value.input.sourcePath ?? value.input.sessionFile;
+              if (early && source === dirty && opened.length === 1) {
+                await restore();
+              }
+              if (source === winner || source === sessionFile) {
+                opened.push(source);
+                if (source === winner && opened.length === 1) {
+                  await fs.unlink(winner);
+                  if (winnerOnly) {
+                    await fs.unlink(sessionFile);
+                  }
+                }
+              }
+            }
+            return options.onRequest!(value, context);
+          },
+        });
+        if (
+          siblingArchive &&
+          reply.ok &&
+          reply.value.kind === "refresh" &&
+          reply.value.disappearedDuringScan?.includes(winner)
+        ) {
+          await fs.unlink(siblingArchive);
+        }
+        if (
+          (mode === "restored" || early) &&
+          reply.ok &&
+          reply.value.kind === "refresh" &&
+          reply.value.disappearedDuringScan?.includes(winner)
+        ) {
+          losses.push({
+            missingTranscripts: reply.value.missingTranscripts ?? [],
+            remainingFiles: reply.value.remainingFiles,
+          });
+          if (!early) {
+            await restore();
+          }
+        }
+        return reply;
+      });
+      const restored = early || mode === "restored";
+      const totalTokens = restored ? 46 : 17;
+      const lookup = { ...usageLookup(sessionFile), sessionId };
+      if (mode === "fallback" || mode === "exact" || mode === "equivalent" || siblingArchive) {
+        const requested =
+          siblingArchive ??
+          (mode === "equivalent" ? `${path.dirname(winner)}/./${path.basename(winner)}` : winner);
+        const refresh = refreshCostUsageCacheForAgent({
+          ...main,
+          sessionFiles: mode === "fallback" ? [sessionFile] : [sessionFile, requested],
+        });
+        if (mode !== "fallback") {
+          await expect(refresh).rejects.toMatchObject({ sessionFiles: [siblingArchive ?? winner] });
+        } else {
+          await expect(refresh).resolves.toBe("refreshed");
+        }
+      } else if (mode === "cold") {
+        await expect(sessionSummary(lookup)).resolves.toMatchObject({
+          sessionFile,
+          totalTokens: 17,
+        });
+      } else {
+        const other = transcript(11);
+        if (early) {
+          dirty = path.join(
+            state.sessionsDir(),
+            `${other.getSessionId()}.jsonl.reset.${archiveStamp}`,
+          );
+          await fs.writeFile(dirty, serialize(other));
+          expect((await fs.stat(dirty)).size).toBeGreaterThan((await fs.stat(winner)).size);
+        } else {
+          dirty = await writeArchive(other);
+        }
+        const target = { ...main, storePath: path.join(state.sessionsDir(), "sessions.json") };
+        if (mode === "direct") {
+          await expect(
+            refreshCostUsageCacheForAgent({ ...target, sessionFiles: [sessionFile, dirty] }),
+          ).resolves.toBe("refreshed");
+        } else {
+          await withWork(async (work) => {
+            const [report, selected, exact, sibling] = await work.track(() => {
+              requestCostUsageCacheRefresh({
+                ...target,
+                sessionFiles: [dirty, sessionFile, winner],
+              });
+              requestCostUsageCacheRefresh({ ...target, sessionFiles: [dirty], coalesce: true });
+              const read = (file: string, id = sessionId) =>
+                cachedSessions({
+                  ...main,
+                  sessions: [{ sessionId: id, sessionFile: file }],
+                  requestRefresh: false,
+                });
+              return Promise.all([
+                loadCostUsageSummaryFromCache({ ...usageRange("main"), requestRefresh: false }),
+                read(sessionFile),
+                read(winner),
+                early ? read(dirty, other.getSessionId()) : undefined,
+              ]);
+            });
+            if (early) {
+              expect(sibling?.summaries).toMatchObject([{ totalTokens: 11 }]);
+            }
+            expect(report.totals.totalTokens).toBe(11 + totalTokens);
+            expect(report.cacheStatus?.status).not.toBe("partial");
+            expect(selected.summaries).toMatchObject([winnerOnly ? null : { totalTokens }]);
+            expect(selected.cacheStatus.status === "partial").toBe(winnerOnly);
+            if (restored) {
+              expect(exact).toMatchObject({
+                summaries: [{ totalTokens }],
+                cacheStatus: { status: "fresh" },
+              });
+            } else {
+              expect(exact).toMatchObject({
+                summaries: [null],
+                cacheStatus: { status: "partial" },
+              });
+            }
+          });
+        }
+      }
+      if (restored) {
+        expect(losses).toMatchObject([
+          {
+            missingTranscripts: [],
+            remainingFiles: [{ sessionFile, ...(early ? { sourcePath: winner } : {}) }],
+          },
+        ]);
+      }
+      const remaining = winnerOnly ? winner : sessionFile;
+      await expect(sessionSummary({ ...lookup, sessionFile: remaining })).resolves.toMatchObject({
+        sessionFile: remaining,
+        totalTokens,
+      });
+      expect(opened).toEqual([winner, restored ? winner : sessionFile]);
+    },
+  );
+
+  function reportDeadline(calls: Parameters<typeof setTimeout>[], afterMs: number) {
+    const [expire] = expectDefined(
+      calls.find(([, ms]) => ms !== undefined && ms > afterMs && ms <= 10_000),
+      "usage publication deadline",
+    );
+    if (typeof expire !== "function") {
+      throw new Error("Expected a publication timer");
+    }
+    return () => expire();
+  }
+
+  it("continues an explicit archive retry after the last report times out", async () => {
+    const { manager, sessionId, sessionFile } = await archiveFixture();
+    manager.appendMessage(assistant(29));
+    const newer = await writeArchive(manager, { reason: "deleted", mtime: archiveTime + 1000 });
+    const selector = path.join(state.statePath(), path.basename(sessionFile));
+    const winner = path.join(state.statePath(), path.basename(newer));
+    await fs.rename(sessionFile, selector);
+    await fs.rename(newer, winner);
+    const opened: string[] = [];
+    const refresh = costRefreshLane.pool.run;
+    using _ = vi.spyOn(costRefreshLane.pool, "run").mockImplementation((input, options) =>
+      refresh(input, {
+        ...options,
+        onRequest: async (value, context) => {
+          if (isRecord(value) && value.kind === "refresh-session" && isRecord(value.input)) {
+            const file = value.input.sourcePath ?? value.input.sessionFile;
+            if (file === winner || file === selector) {
+              opened.push(file);
+              if (file === winner) {
+                await fs.unlink(winner);
+              }
+            }
+          }
+          return options.onRequest!(value, context);
+        },
+      }),
+    );
+    const worker = await import("./session-cost-usage-worker-runtime.js");
+    const run = worker.runUsageCostWorker;
+    const batches: (string[] | undefined)[] = [];
+    using timer = vi.spyOn(globalThis, "setTimeout");
+    let report: ReturnType<typeof sessionSummary>;
+    const replies: unknown[] = [];
+    vi.spyOn(worker, "runUsageCostWorker").mockImplementation(async (...args) => {
+      const [, operation] = args;
+      const expire =
+        operation.kind === "refresh" && batches.length === 0
+          ? reportDeadline(timer.mock.calls, 0)
+          : undefined;
+      const result = await run(...args);
+      if (operation.kind === "sessions") {
+        timer.mockClear();
+      }
+      if (operation.kind === "refresh" && result.kind === "refresh") {
+        batches.push(operation.sessionFiles);
+        if (result.disappearedDuringScan?.includes(winner)) {
+          expectDefined(expire, "first publication deadline")();
+          replies.push([result.remainingFiles, await report]);
+        }
+      }
+      return result;
+    });
+    await withWork(async (work) => {
+      report = work.track(() => sessionSummary({ ...usageLookup(selector), sessionId }));
+      await report;
+      await work.runWhenIdle(() => undefined);
+    });
+    expect(replies).toMatchObject([[[{ sessionFile: selector, reselected: true }], null]]);
+    expect(batches).toStrictEqual([[selector], [selector], undefined]);
+    expect(opened).toEqual([winner, selector]);
+  });
+
+  it.for(["kept", "gone"] as const)(
+    "checks the %s winner after a late reader loses the selector",
+    async (retention) => {
+      const { manager, sessionFile } = await archiveFixture();
+      const other = new AsyncWorkScope();
+      onTestFinished(() => other.drain());
+      const target = { ...main, storePath: path.join(state.sessionsDir(), "sessions.json") };
+      const worker = await import("./session-cost-usage-worker-runtime.js");
+      const run = worker.runUsageCostWorker;
+      let winner: string | undefined;
+      let missed: string[] | undefined;
+      vi.spyOn(worker, "runUsageCostWorker").mockImplementation(async (...args) => {
+        if (args[1].kind === "summary" && winner) {
+          await other.runWhenIdle(() => undefined);
+        }
+        const result = await run(...args);
+        if (result.kind === "summary" && !winner) {
+          expect(result.staleSessionFiles).toEqual([sessionFile]);
+          manager.appendMessage(assistant(29));
+          winner = await writeArchive(manager, { reason: "deleted", mtime: archiveTime + 1000 });
+        } else if (result.kind === "refresh") {
+          if (winner && result.archiveSources?.get(sessionFile) === winner) {
+            await fs.unlink(sessionFile);
+            if (retention === "gone") {
+              await fs.unlink(winner);
+            }
+            other.run(() =>
+              requestCostUsageCacheRefresh({ ...target, sessionFiles: [sessionFile] }),
+            );
+          } else if (result.missingTranscripts) {
+            missed = result.missingTranscripts;
+          }
+        }
+        return result;
+      });
+      await withWork(async (work) => {
+        const report = await work.track(() => loadCostUsageSummaryFromCache(usageRange("main")));
+        expect(missed).toEqual([sessionFile]);
+        expect(report).toMatchObject({
+          totals: { totalTokens: retention === "kept" ? 46 : 0 },
+          cacheStatus: { status: retention === "kept" ? "fresh" : "partial" },
+        });
+      });
+    },
+  );
+
+  it("bounds a selector retry when retention keeps changing the winner", async () => {
+    const { sessionFile, manager } = await archiveFixture();
+    const winner = await writeArchive(manager, { reason: "deleted", mtime: archiveTime + 1000 });
+    const next = await writeArchive(manager, {
+      reason: "deleted",
+      generated: true,
+      mtime: archiveTime + 2000,
+    });
+    const worker = await import("./session-cost-usage-worker-runtime.js");
+    const lost = (previous: string, sourcePath: string) => ({
+      kind: "refresh" as const,
+      changed: false,
+      disappearedDuringScan: [previous],
+      archiveSources: new Map([[sessionFile, previous]]),
+      remainingFiles: [{ sessionFile, sourcePath, rollupId: sessionFile, reselected: true }],
+    });
+    const run = vi
+      .spyOn(worker, "runUsageCostWorker")
+      .mockResolvedValueOnce(lost(winner, next))
+      .mockResolvedValueOnce(lost(next, winner))
+      .mockRejectedValue(new Error("unexpected third scan"));
+    await expect(
+      refreshCostUsageCacheForAgent({ ...main, sessionFiles: [sessionFile] }),
+    ).rejects.toMatchObject({
+      sessionFiles: expect.arrayContaining([sessionFile, winner, next]),
+    });
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(run.mock.calls[1]?.[1]).toMatchObject({
+      deferredArchives: new Map([[sessionFile, next]]),
+    });
+  });
+
+  it("reports a damaged archive to the requested alias without extending backoff on reuse", async () => {
+    const { manager, sessionFile: older } = await archiveFixture();
+    const current = await writeArchive(manager, { reason: "deleted", mtime: archiveTime + 1000 });
+    await sessionSummary(usageLookup(current));
+    await fs.writeFile(current, "not a zstd frame");
+    const onUnreadableTranscripts = vi.fn();
+    const refresh = () =>
+      refreshCostUsageCacheForAgent({ ...main, sessionFiles: [older], onUnreadableTranscripts });
+    await expect(refresh()).resolves.toBe("refreshed");
+    await expect(refresh()).resolves.toBe("refreshed");
+    expect(onUnreadableTranscripts.mock.calls).toEqual([
+      [[current], [older]],
+      [[], [older]],
+    ]);
+  });
+
+  async function archivePairs(count: number) {
+    const pairs = new Map<string, { manager: SessionManager; sourcePath: string }>();
+    for (let i = 0; i < count; i++) {
+      const { manager, sessionFile } = await archiveFixture();
+      manager.appendMessage(assistant(29));
+      const sourcePath = await writeArchive(manager, {
+        reason: "deleted",
+        mtime: archiveTime + 1000,
+      });
+      pairs.set(sessionFile, { manager, sourcePath });
+    }
+    return pairs;
+  }
+
+  it("follows retention after a clean alias publication while a second archive refreshes", async () => {
+    const pairs = await archivePairs(2);
+    const worker = await import("./session-cost-usage-worker-runtime.js");
+    const run = worker.runUsageCostWorker;
+    let published = "";
+    const spy = vi.spyOn(worker, "runUsageCostWorker");
+    spy.mockImplementationOnce(async (prepared, operation, wait) => {
+      if (operation.kind !== "refresh") {
+        throw new Error("Expected targeted refresh");
+      }
+      const result = await run(prepared, { ...operation, maxFiles: 1 }, wait);
+      if (result.kind !== "refresh" || result.remainingFiles?.length !== 1) {
+        throw new Error("Expected a deferred archive");
+      }
+      published = expectDefined(
+        [...pairs.keys()].find((file) => file !== result.remainingFiles?.[0]?.sessionFile),
+        "published selector",
+      );
+      expect(result.archiveSources?.get(published)).toBe(pairs.get(published)?.sourcePath);
+      return result;
+    });
+    spy.mockImplementationOnce(async (...args) => {
+      expect(args[1].kind).toBe("refresh");
+      await fs.rm(published);
+      await fs.rm(expectDefined(pairs.get(published), "published archive").sourcePath);
+      return run(...args);
+    });
+    await withWork(async (work) => {
+      const report = await work.track(() => {
+        requestCostUsageCacheRefresh({
+          ...main,
+          storePath: path.join(state.sessionsDir(), "sessions.json"),
+          sessionFiles: [...pairs.keys()],
+          coalesce: true,
+        });
+        return loadCostUsageSummaryFromCache({ ...usageRange("main"), requestRefresh: false });
+      });
+      expect(report).toMatchObject({
+        totals: { totalTokens: 46 },
+        cacheStatus: { status: "fresh" },
+      });
+    });
+  });
+
+  it.for(["expired", "disappeared", "superseded"] as const)(
+    "reports archive coverage after two budget yields (%s)",
+    async (loss) => {
+      const pairs = await archivePairs(3);
+      const worker = await import("./session-cost-usage-worker-runtime.js");
+      const run = worker.runUsageCostWorker;
+      const spy = vi.spyOn(worker, "runUsageCostWorker");
+      let selector = "";
+      let primary = "";
+      const joined: ReturnType<typeof cachedSessions>[] = [];
+      const single: ReturnType<typeof sessionSummary>[] = [];
+      const lane = costRefreshLane.pool.run;
+      using _ =
+        loss === "disappeared"
+          ? vi.spyOn(costRefreshLane.pool, "run").mockImplementation((input, options) =>
+              lane(input, {
+                ...options,
+                onRequest: async (value, context) => {
+                  if (
+                    isRecord(value) &&
+                    value.kind === "refresh-session" &&
+                    isRecord(value.input) &&
+                    (value.input.sourcePath ?? value.input.sessionFile) === selector
+                  ) {
+                    await fs.unlink(selector);
+                  }
+                  return options.onRequest!(value, context);
+                },
+              }),
+            )
+          : undefined;
+      spy.mockImplementationOnce(async (prepared, operation, wait) => {
+        if (operation.kind !== "refresh") {
+          throw new Error("Expected targeted refresh");
+        }
+        const result = await run(prepared, { ...operation, maxFiles: 1 }, wait);
+        if (result.kind !== "refresh" || result.remainingFiles?.length !== 2) {
+          throw new Error("Expected two deferred archives");
+        }
+        selector = result.remainingFiles[0]!.sessionFile;
+        const { manager, sourcePath } = expectDefined(pairs.get(selector), "deferred archive");
+        expect(result.remainingFiles[0]).toMatchObject({ sourcePath });
+        primary = path.join(state.sessionsDir(), manager.getSessionId() + ".jsonl");
+        await fs.writeFile(primary, serialize(manager));
+        if (loss === "disappeared") {
+          await fs.unlink(selector);
+        }
+        return result;
+      });
+      spy.mockImplementationOnce(async (prepared, operation, wait) => {
+        if (operation.kind !== "refresh") {
+          throw new Error("Expected deferred refresh");
+        }
+        const { sourcePath, manager } = expectDefined(pairs.get(selector), "previous winner");
+        if (loss === "superseded") {
+          const captured = Promise.withResolvers<void>();
+          const read = sessionSummary({
+            ...main,
+            sessionFile: sourcePath,
+            onSourceCaptured: captured.resolve,
+          });
+          single.push(read);
+          await Promise.race([captured.promise, read]);
+          joined.push(
+            cachedSessions({
+              ...main,
+              sessions: [{ sessionId: manager.getSessionId(), sessionFile: sourcePath }],
+            }),
+          );
+        }
+        const result = await run(prepared, { ...operation, maxFiles: 1 }, wait);
+        if (loss === "superseded") {
+          await fs.rm(sourcePath);
+          return result;
+        }
+        await fs.rm(primary);
+        await fs.rm(sourcePath);
+        if (loss === "disappeared") {
+          expect(await writeArchive(manager)).toBe(selector);
+        } else {
+          await fs.rm(selector);
+        }
+        return result;
+      });
+      await withWork(async (work) => {
+        const report = await work.track(() => {
+          requestCostUsageCacheRefresh({
+            ...main,
+            storePath: path.join(state.sessionsDir(), "sessions.json"),
+            sessionFiles: [...pairs.keys()],
+            coalesce: true,
+          });
+          return loadCostUsageSummaryFromCache({ ...usageRange("main"), requestRefresh: false });
+        });
+        expect(spy.mock.settledResults[1]).toMatchObject({
+          type: "fulfilled",
+          value: {
+            remainingFiles: [{ sessionFile: selector, sourcePath: primary }],
+            ...(loss === "disappeared"
+              ? { missingArchivePaths: new Map([[selector, undefined]]) }
+              : {}),
+          },
+        });
+        if (loss === "superseded") {
+          expect(await Promise.all(single)).toEqual([null]);
+          expect(await Promise.all(joined)).toMatchObject([
+            { summaries: [null], cacheStatus: { status: "partial" } },
+          ]);
+          expect(report.totals.totalTokens).toBe(138);
+          expect(report.cacheStatus?.status).toBe("fresh");
+          await work.runWhenIdle(() => undefined);
+          expect(spy.mock.calls.filter(([, op]) => op.kind === "refresh")).toHaveLength(3);
+          return;
+        }
+        expect(spy.mock.settledResults[2]).toMatchObject({
+          type: "fulfilled",
+          value:
+            loss === "disappeared"
+              ? {
+                  disappearedDuringScan: [selector],
+                  missingArchivePaths: new Map([[primary, undefined]]),
+                }
+              : {
+                  missingTranscripts: [selector],
+                  missingArchivePaths: new Map([
+                    [selector, undefined],
+                    [primary, undefined],
+                  ]),
+                },
+        });
+        expect(report.totals.totalTokens).toBe(92);
+        expect(report.cacheStatus?.status).toBe("partial");
+      });
+    },
+  );
+
+  it.for(["kept", "removed"] as const)("rechecks a %s archive source", async (source) => {
+    const lead = await archiveFixture();
+    const retained = await archiveFixture();
+    const dirty = await archiveFixture();
+    retained.manager.appendMessage(assistant(29));
+    const expired = await writeArchive(retained.manager, {
+      reason: "deleted",
+      mtime: archiveTime + 1000,
+    });
+    const target = { ...main, storePath: path.join(state.sessionsDir(), "sessions.json") };
+    const requestDirty = () =>
+      requestCostUsageCacheRefresh({
+        ...target,
+        sessionFiles: [dirty.sessionFile],
+        coalesce: true,
+      });
+    const bounded = new AsyncWorkScope();
+    onTestFinished(() => bounded.drain());
+    let expire: (() => void) | undefined;
+    const short: ReturnType<typeof loadCostUsageSummaryFromCache>[] = [];
+    const reports: ReturnType<typeof loadCostUsageSummaryFromCache>[] = [];
+    const exact: ReturnType<typeof cachedSessions>[] = [];
+    const worker = await import("./session-cost-usage-worker-runtime.js");
+    const run = worker.runUsageCostWorker;
+    const spy = vi.spyOn(worker, "runUsageCostWorker");
+    spy.mockImplementationOnce(async (prepared, operation, wait) => {
+      if (operation.kind !== "refresh") {
+        throw new Error("Expected a targeted refresh");
+      }
+      const pricing = await import("./session-cost-usage-pricing-context.js");
+      using priced = vi.spyOn(pricing, "resolveUsageCostPricingFingerprint");
+      requestDirty();
+      reports.push(loadCostUsageSummaryFromCache({ ...usageRange("main"), requestRefresh: false }));
+      await expectDefined(priced.mock.results[0], "aggregate pricing").value;
+      requestCostUsageCacheRefresh({
+        ...target,
+        sessionFiles: [retained.sessionFile],
+        coalesce: true,
+      });
+      using timer = vi.spyOn(globalThis, "setTimeout");
+      short.push(
+        bounded.track(() =>
+          loadCostUsageSummaryFromCache({
+            ...usageRange("main"),
+            publicationDeadline: createUsageCostPublicationDeadline(),
+          }),
+        ),
+      );
+      await expectDefined(priced.mock.results[1], "bounded pricing").value;
+      expire = reportDeadline(timer.mock.calls, 5_000);
+      const reply = await run(prepared, { ...operation, maxFiles: 1 }, wait);
+      await fs.rm(expired);
+      return reply;
+    });
+    spy.mockImplementationOnce(async (prepared, operation, wait) => {
+      const reply = await run(prepared, operation, wait);
+      if (source === "removed") {
+        await fs.rm(retained.sessionFile);
+      }
+      requestDirty();
+      requestCostUsageCacheRefresh({ ...target, sessionFiles: [expired] });
+      exact.push(
+        cachedSessions({
+          ...main,
+          sessions: [{ sessionId: retained.sessionId, sessionFile: expired }],
+          requestRefresh: false,
+        }),
+      );
+      return reply;
+    });
+    spy.mockImplementationOnce(async (prepared, operation, wait) => {
+      if (operation.kind !== "refresh") {
+        throw new Error("Expected a queued replacement");
+      }
+      expectDefined(expire, "bounded aggregate deadline")();
+      await Promise.all(short);
+      return run(prepared, operation, wait);
+    });
+    await withWork(async (work) => {
+      const detail = await work.track(() => {
+        requestCostUsageCacheRefresh(target);
+        return cachedSessions({
+          ...main,
+          sessions: [lead, retained].map(({ sessionId, sessionFile }) => ({
+            sessionId,
+            sessionFile,
+          })),
+          requestRefresh: false,
+        });
+      });
+      expect(detail.summaries).toMatchObject([
+        { totalTokens: 17 },
+        source === "removed" ? null : { totalTokens: 17 },
+      ]);
+      const aggregate = await Promise.all(reports);
+      expect(await Promise.all(exact)).toMatchObject([
+        { summaries: [null], cacheStatus: { status: "partial" } },
+      ]);
+      await work.runWhenIdle(() => undefined);
+      const batches = spy.mock.calls.flatMap(([, op], index) =>
+        op.kind === "refresh"
+          ? [{ files: op.sessionFiles, result: spy.mock.settledResults[index] }]
+          : [],
+      );
+      expect(batches[0]?.result).toMatchObject({
+        type: "fulfilled",
+        value: { remainingFiles: [{ sessionFile: retained.sessionFile, sourcePath: expired }] },
+      });
+      expect(batches[1]?.files).toEqual([retained.sessionFile, dirty.sessionFile]);
+      expect(batches[2]).toMatchObject({
+        files: [dirty.sessionFile, expired],
+        result: { type: "fulfilled", value: { missingTranscripts: [expired] } },
+      });
+      if (source === "removed") {
+        expect(aggregate).toMatchObject([
+          { totals: { totalTokens: 34 }, cacheStatus: { status: "partial" } },
+        ]);
+      } else {
+        expect(aggregate).toMatchObject([{ totals: { totalTokens: 51 } }]);
+        expect(aggregate[0]?.cacheStatus?.status).not.toBe("partial");
+      }
+      expect(await Promise.all(short)).toMatchObject([
+        {
+          totals: { totalTokens: source === "removed" ? 34 : 51 },
+          cacheStatus: { status: source === "removed" ? "partial" : "fresh" },
+        },
+      ]);
+    });
+  });
+
+  const retentionChanges = [
+    "selector",
+    "winner",
+    "primary",
+    "both",
+    "damaged",
+    "queued selector",
+    "queued both",
+    "restored winner",
+    "restored under primary",
+    "requeued selector",
+    "requeued winner",
+    "queued winner",
+    "discovered",
+    "busy",
+  ] as const;
+  it.each(retentionChanges)(
+    "resumes a deferred archive after retention changes (%s)",
+    async (change) => {
+      const bothExpired = change === "queued both";
+      const underPrimary = change === "restored under primary";
+      const restored = change === "restored winner" || underPrimary;
+      const lostWinner =
+        change === "winner" ||
+        change === "queued winner" ||
+        change === "requeued winner" ||
+        restored;
+      const requeue = change === "requeued selector" || change === "requeued winner" || restored;
+      let removed = "";
+      const fixtures = new Map<
+        string,
+        { sourcePath: string; rollupId: string; manager: SessionManager }
+      >();
+      for (let i = 0; i < 2; i++) {
+        const { manager, sessionFile } = await archiveFixture();
+        manager.appendMessage(assistant(29));
+        const sourcePath = await writeArchive(manager, {
+          reason: "deleted",
+          mtime: archiveTime + 1000,
+        });
+        const rollupId = expectDefined(
+          await resolveTranscript(sourcePath),
+          "selected archive",
+        ).filePath;
+        fixtures.set(sessionFile, { sourcePath, rollupId, manager });
+        if (change === "discovered") {
+          await fs.rm(sourcePath);
+        }
+      }
+      const sessionFiles = [...fixtures.keys()];
+      const worker = await import("./session-cost-usage-worker-runtime.js");
+      const run = worker.runUsageCostWorker;
+      let selector = "";
+      let firstBatch = sessionFiles;
+      const spy = vi.spyOn(worker, "runUsageCostWorker");
+      if (change === "discovered") {
+        spy.mockImplementationOnce(async (...args) => {
+          const summary = await run(...args);
+          if (summary.kind !== "summary") {
+            throw new Error("Expected archive discovery");
+          }
+          expect(summary.staleSessionFiles.toSorted()).toEqual(sessionFiles.toSorted());
+          firstBatch = summary.staleSessionFiles.slice();
+          for (const { manager, sourcePath } of fixtures.values()) {
+            expect(
+              await writeArchive(manager, { reason: "deleted", mtime: archiveTime + 1000 }),
+            ).toBe(sourcePath);
+          }
+          return summary;
+        });
+      }
+      spy.mockImplementationOnce(async (prepared, operation, wait) => {
+        if (operation.kind !== "refresh") {
+          throw new Error("Expected a targeted refresh");
+        }
+        const result = await run(prepared, { ...operation, maxFiles: 1 }, wait);
+        if (result.kind !== "refresh" || result.remainingFiles?.length !== 1) {
+          throw new Error("Expected one deferred archive");
+        }
+        const item = result.remainingFiles[0]!;
+        selector = item.sessionFile;
+        const { sourcePath, rollupId, manager } = expectDefined(
+          fixtures.get(selector),
+          "requested archive",
+        );
+        expect(item).toMatchObject({ rollupId, sourcePath });
+        removed = lostWinner ? sourcePath : selector;
+        await fs.rm(removed);
+        if (change === "both" || bothExpired) {
+          await fs.rm(sourcePath);
+        } else if (change === "damaged") {
+          await fs.writeFile(sourcePath, "not a zstd frame");
+        } else if (change === "primary") {
+          manager.appendMessage(assistant(13));
+          await fs.writeFile(
+            path.join(state.sessionsDir(), manager.getSessionId() + ".jsonl"),
+            serialize(manager),
+          );
+        }
+        return result;
+      });
+      const read = () =>
+        loadCostUsageSummaryFromCache({ ...usageRange("main"), requestRefresh: false });
+      if (change === "queued selector" || change === "queued winner" || bothExpired || requeue) {
+        const reads: ReturnType<typeof cachedSessions>[] = [];
+        const target = { ...main, storePath: path.join(state.sessionsDir(), "sessions.json") };
+        spy.mockImplementationOnce(async (prepared, operation, wait) => {
+          const { sourcePath, manager } = expectDefined(fixtures.get(selector), "deferred archive");
+          expect(operation).toMatchObject({
+            kind: "refresh",
+            sessionFiles: [selector],
+            deferredArchives: new Map([[selector, sourcePath]]),
+          });
+          for (const sessionFile of [selector, sourcePath]) {
+            reads.push(
+              cachedSessions({
+                ...main,
+                sessions: [{ sessionId: manager.getSessionId(), sessionFile }],
+                requestRefresh: false,
+              }),
+            );
+          }
+          const reply = await run(prepared, operation, wait);
+          if (!requeue) {
+            const requested = bothExpired ? [selector, sourcePath] : [removed];
+            await expect(
+              cachedSessions({
+                ...main,
+                sessions: requested.map((sessionFile) => ({ sessionFile })),
+                maxPublicationWaitMs: 0,
+              }),
+            ).resolves.toMatchObject({
+              summaries: requested.map(() => null),
+              cacheStatus: { status: "refreshing", staleFiles: requested.length },
+            });
+          }
+          if (restored) {
+            expect(
+              await writeArchive(manager, { reason: "deleted", mtime: archiveTime + 2000 }),
+            ).toBe(removed);
+            if (underPrimary) {
+              manager.appendMessage(assistant(13));
+              await fs.writeFile(
+                path.join(state.sessionsDir(), manager.getSessionId() + ".jsonl"),
+                serialize(manager),
+              );
+            }
+          }
+          if (requeue) {
+            requestCostUsageCacheRefresh({ ...target, sessionFiles: [removed] });
+          }
+          return reply;
+        });
+        await withWork(async (work) => {
+          const report = await work.track(() => {
+            requestCostUsageCacheRefresh({
+              ...target,
+              sessionFiles,
+              coalesce: true,
+            });
+            return read();
+          });
+          const totalTokens = underPrimary ? 59 : lostWinner && !restored ? 17 : 46;
+          const current = { summaries: [{ totalTokens }], cacheStatus: { status: "fresh" } };
+          const missing = { summaries: [null], cacheStatus: { status: "partial" } };
+          if (bothExpired) {
+            expect(await Promise.all(reads)).toMatchObject([missing, missing]);
+            expect(report.totals.totalTokens).toBe(46);
+          } else {
+            expect(await Promise.all(reads)).toMatchObject(
+              restored ? [current, current] : lostWinner ? [current, missing] : [missing, current],
+            );
+            expect(report.totals.totalTokens).toBe(46 + totalTokens);
+            expect(report.cacheStatus?.status).not.toBe("partial");
+          }
+          await work.runWhenIdle(() => undefined);
+        });
+        const batches = spy.mock.calls.flatMap(([, op], index) =>
+          op.kind === "refresh" ? [spy.mock.settledResults[index]] : [],
+        );
+        const pair = expectDefined(fixtures.get(selector), "retried archive");
+        if (bothExpired) {
+          expect(batches[1]).toMatchObject({
+            type: "fulfilled",
+            value: {
+              missingTranscripts: [selector],
+              missingArchivePaths: new Map([
+                [selector, undefined],
+                [pair.sourcePath, undefined],
+              ]),
+            },
+          });
+        } else {
+          expect(batches[1]).toMatchObject({
+            type: "fulfilled",
+            value: {
+              kind: "refresh",
+              missingArchivePaths: new Map([[removed, lostWinner ? selector : pair.sourcePath]]),
+              archiveSources: lostWinner ? new Map() : new Map([[selector, pair.sourcePath]]),
+            },
+          });
+          expect(batches[1]).not.toHaveProperty("value.missingTranscripts");
+        }
+        if (requeue && !restored) {
+          expect(batches[2]).toMatchObject({
+            type: "fulfilled",
+            value: { kind: "refresh", missingTranscripts: [removed] },
+          });
+        }
+      } else if (change === "discovered") {
+        await withWork(async (work) => {
+          const result = await work.track(() =>
+            loadCostUsageSummaryFromCache({ ...usageRange("main"), requestRefresh: true }),
+          );
+          expect(result.totals.totalTokens).toBe(92);
+          expect(result.cacheStatus?.status).toBe("fresh");
+        });
+      } else if (change === "busy") {
+        spy.mockImplementationOnce(async (...args) => {
+          await using _ = await acquireUsageLock("main");
+          return await run(...args);
+        });
+        const onBusyContinuation = vi.fn();
+        await expect(
+          refreshCostUsageCacheForAgent({ ...main, sessionFiles, onBusyContinuation }),
+        ).resolves.toBe("busy");
+        expect(onBusyContinuation.mock.calls).toEqual([[undefined]]);
+      } else {
+        const onMissingTranscripts = vi.fn();
+        const onUnreadableTranscripts = vi.fn();
+        const sources = new Map<string, string>();
+        await expect(
+          refreshCostUsageCacheForAgent({
+            ...main,
+            sessionFiles,
+            onMissingTranscripts,
+            onUnreadableTranscripts,
+            onArchiveSources: (archives) => {
+              for (const [file, source] of archives) {
+                sources.set(file, source);
+              }
+            },
+          }),
+        ).resolves.toBe("refreshed");
+        expect(onMissingTranscripts.mock.calls).toEqual(change === "both" ? [[[selector]]] : []);
+        const { manager, sourcePath } = expectDefined(fixtures.get(selector), "archive");
+        expect(sources.get(selector)).toBe(
+          change === "winner"
+            ? undefined
+            : change === "primary"
+              ? path.join(state.sessionsDir(), manager.getSessionId() + ".jsonl")
+              : sourcePath,
+        );
+        expect(onUnreadableTranscripts.mock.calls).toEqual(
+          change === "damaged"
+            ? [[[expectDefined(fixtures.get(selector), "winner").sourcePath], [selector]]]
+            : [],
+        );
+      }
+      expect(
+        spy.mock.calls.flatMap(([, op]) => (op.kind === "refresh" ? [op.sessionFiles] : [])),
+      ).toEqual(
+        bothExpired
+          ? [firstBatch, [selector], undefined]
+          : restored
+            ? [firstBatch, [selector], [removed]]
+            : requeue
+              ? [firstBatch, [selector], [removed], undefined]
+              : [firstBatch, [selector]],
+      );
+      if (bothExpired) {
+        expect(readRollups("main")).toHaveLength(1);
+        await expectFreshTotal(read(), 46);
+      } else if (change !== "both" && change !== "damaged" && change !== "busy") {
+        expect(readRollups("main")).toHaveLength(2);
+        const tokens =
+          lostWinner && !restored ? 17 : change === "primary" || underPrimary ? 59 : 46;
+        await expect(read()).resolves.toMatchObject({ totals: { totalTokens: 46 + tokens } });
+      }
     },
   );
 

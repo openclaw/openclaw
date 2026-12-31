@@ -379,7 +379,6 @@ export function isPendingAssistantError(value: unknown): boolean {
 function projectAssistantAttemptContent(message: Record<string, unknown>) {
   const diagnosticOnly = isDiagnosticOnlyAssistantError(message);
   const next = sanitizeAssistantErrorDisplayMessage(message, false);
-  next["__openclaw"] = { ...asOptionalRecord(next["__openclaw"]), failedAttempt: true };
   delete next.stopReason;
   delete next.openclawRunError;
   if (diagnosticOnly) {

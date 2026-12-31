@@ -791,31 +791,81 @@ describe("skill review notices", () => {
   });
 });
 
-it("ignores old model change rows and selection stamps until another model answers", () => {
-  const legacy = {
-    role: "custom",
-    customType: "session-model-change",
-    content: "Model changed",
-    details: { from: "fixture/a", to: "fixture/b" },
-    timestamp: 2,
-  };
-  const sent = nativeMessage("user", "Keep going", 3, {
-    id: "next",
-    modelSelection: {
-      provider: "fixture",
-      model: "b",
-      previous: { provider: "fixture", model: "a" },
-    },
-  });
+it("records only submitted model transitions and coalesces repeated queued selections", () => {
+  const submitted = (id: string, model: string, previous = "a") =>
+    nativeMessage("user", id, Number(id), {
+      id,
+      modelSelection: {
+        provider: "fixture",
+        model,
+        previous: { provider: "fixture", model: previous },
+      },
+    });
+  const labels = (messages: unknown[]) =>
+    render(messages, []).flatMap((item) =>
+      item.kind === "notice" && item.icon === "brain" ? [item.label] : [],
+    );
+
+  expect(labels([submitted("1", "a")])).toEqual([]);
   const before = {
     role: "assistant",
     provider: "fixture",
     model: "a",
-    content: "Ready",
-    timestamp: 1,
+    content: "Previous answer",
+    timestamp: 0,
   };
-  expect(render([before, legacy, sent], [])).toMatchObject([
-    { kind: "group", role: "assistant", messages: [{ message: before }] },
-    { kind: "group", role: "user" },
+  const first = submitted("2", "c");
+  expect(labels([before, first])).toEqual(["Model changed from fixture/a to fixture/c."]);
+  expect(labels([{ ...before, model: "fallback-b" }, submitted("2", "a")])).toEqual([]);
+  const lateMedia = submitted("3", "a");
+  const history = [
+    before,
+    first,
+    { ...lateMedia, __openclaw: { ...lateMedia["__openclaw"], lateMedia: true } },
+    submitted("5", "c"),
+    submitted("6", "b"),
+  ];
+  expect(labels(history)).toEqual([
+    "Model changed from fixture/a to fixture/c.",
+    "Model changed from fixture/c to fixture/b.",
   ]);
+  expect(labels([submitted("3", "c"), submitted("4", "c")])).toEqual([]);
+});
+
+it.each([
+  ["accepted steer", "run", false, "b", 4],
+  ["switch back", "run", false, "a", null],
+  ["history starts at the steer", "run", true, "b", 4],
+  ["queued as a normal prompt", undefined, false, "b", 2],
+] as const)("places the model notice for %s", (_, target, truncated, model, expected) => {
+  const a = { provider: "fixture", model: "a" };
+  const b = { provider: "fixture", model: "b" };
+  const history = [
+    nativeMessage("user", "start", 1, { modelSelection: a }),
+    nativeMessage("assistant", "working", 2, { runId: "run" }),
+    nativeMessage("user", "follow-up", 3, {
+      modelSelection: { ...b, previous: a },
+      ...(target ? { steerTargetRunId: target } : {}),
+    }),
+    nativeMessage("assistant", "done", 4, { runId: target ?? "other" }),
+    nativeMessage("user", "next", 5, { modelSelection: { ...b, model, previous: b } }),
+  ];
+  const items = render(truncated ? history.slice(2) : history, []);
+  const notices = items.flatMap((item, index) => {
+    const next = items[index + 1];
+    return item.kind === "notice" && item.modelChange
+      ? [[item.label, next?.kind === "group" && next.messages[0]?.message]]
+      : [];
+  });
+  expect(notices).toEqual(
+    expected === null ? [] : [["Model changed from fixture/a to fixture/b.", history[expected]]],
+  );
+});
+
+it("does not invent a model change without a previous selection", () => {
+  const first = nativeMessage("user", "First input", 1, {
+    id: "first",
+    modelSelection: { provider: "fixture", model: "a" },
+  });
+  expect(render([first], []).some((item) => item.kind === "notice")).toBe(false);
 });

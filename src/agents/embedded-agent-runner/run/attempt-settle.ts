@@ -294,6 +294,8 @@ async function runSettledPhase(
         (slot) => slot.completed && Boolean(slot.params),
       ),
     });
+    markReplyRunStep(attempt.replyOperation, "sandbox-workspace-sync");
+    await input.setup.sandbox?.workspaceSync?.finish();
     markReplyRunStep(attempt.replyOperation, "after-turn");
     await completeEmbeddedAttemptAfterTurn(input, settledStream, {
       yieldAborted: promptState.yieldAborted,

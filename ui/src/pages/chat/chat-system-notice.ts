@@ -24,12 +24,86 @@ import { normalizeRoleForGrouping } from "../../lib/chat/message-normalizer.ts";
 import { optionalBoundaryIdentity } from "./chat-thread-run-identity.ts";
 import { safeNormalizeMessage } from "./chat-turn-boundary.ts";
 import { isErrorCustomMessage } from "./components/chat-message-sender.ts";
+import { steerTargetRunId } from "./stream-causal-boundary.ts";
 import { readNoticeContent, type PendingInputStatus } from "./system-notice-kinds.ts";
 import { workspaceResultConflictFromTranscript } from "./workspace-conflict.ts";
 
 registerChatMessageMetadataEnglish();
 registerChatSessionEnglish();
 registerChatSystemNoticeEnglish();
+
+type SubmittedModel = { provider: string; model: string };
+
+function readSubmittedModel(value: unknown): SubmittedModel | undefined {
+  const model = asRecord(value);
+  return typeof model?.provider === "string" &&
+    model.provider.length > 0 &&
+    typeof model.model === "string" &&
+    model.model.length > 0
+    ? { provider: model.provider, model: model.model }
+    : undefined;
+}
+
+export function createSubmittedModelNoticeProjector(seed = "[null,false]") {
+  let [previous, hasConversation]: [SubmittedModel | null | undefined, boolean] = JSON.parse(seed);
+  const project = (item: Extract<ChatItem, { kind: "message" }>): ChatItem | undefined => {
+    const raw = asRecord(item.message);
+    const metadata = asRecord(raw?.["__openclaw"]);
+    if (metadata?.kind === "reset") {
+      previous = undefined;
+      hasConversation = false;
+      return undefined;
+    }
+    if (
+      !raw ||
+      raw.display === false ||
+      raw.excludeFromContext === true ||
+      metadata?.lateMedia === true
+    ) {
+      return undefined;
+    }
+    if (raw.role === "assistant") {
+      hasConversation = true;
+      return undefined;
+    }
+    if (raw.role !== "user") {
+      return undefined;
+    }
+    const selection = asRecord(metadata?.modelSelection);
+    if (steerTargetRunId(item.message)) {
+      previous ??= readSubmittedModel(selection?.previous);
+      hasConversation = true;
+      return undefined;
+    }
+    const selected = readSubmittedModel(selection);
+    if (!selected) {
+      hasConversation = true;
+      return undefined;
+    }
+    const from =
+      previous ?? (hasConversation ? readSubmittedModel(selection?.previous) : undefined);
+    previous = selected;
+    hasConversation = true;
+    if (!from || (from.provider === selected.provider && from.model === selected.model)) {
+      return undefined;
+    }
+    const modelChange = {
+      from: `${from.provider}/${from.model}`,
+      to: `${selected.provider}/${selected.model}`,
+    };
+    return {
+      kind: "notice",
+      key: `model-selection:${item.key}`,
+      timestamp: safeNormalizeMessage(item.message)?.timestamp ?? 0,
+      icon: "brain",
+      label: t("chat.systemNotice.modelChanged", modelChange),
+      modelChange,
+      text: "",
+    };
+  };
+  const state = () => JSON.stringify([previous, hasConversation]);
+  return Object.assign(project, { state });
+}
 
 export function projectChatSystemNotice(
   item: Extract<ChatItem, { kind: "message" }>,
@@ -83,7 +157,18 @@ export function projectChatSystemNotice(
     }
   }
   if (raw?.role === "custom" && raw.customType === "session-model-change") {
-    return [];
+    const details = asRecord(raw.details);
+    if (typeof details?.from === "string" && typeof details.to === "string") {
+      const modelChange = { from: details.from, to: details.to };
+      return [
+        buildNotice({
+          icon: "brain",
+          label: t("chat.systemNotice.modelChanged", modelChange),
+          modelChange,
+          text: "",
+        }),
+      ];
+    }
   }
   if (raw?.role === "custom" && raw.customType === "openclaw.project-move") {
     const project = asRecord(raw.details)?.projectName;

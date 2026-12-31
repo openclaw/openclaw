@@ -286,8 +286,10 @@ function* conversation(seed: number, count: number): Generator<BuildChatItemsPro
     } else if (action === 15) {
       save("assistant", "", fallback(next(2) ? "gpt-a" : "gpt-b"));
     } else if (action === 16) {
+      const provider = "openai";
       const model = next(2) ? "gpt-a" : "gpt-b";
-      save("assistant", `Answer from ${model}`, { provider: "openai", model });
+      run += 1;
+      save("user", `With ${model}`, { meta: { modelSelection: { provider, model } } });
     } else if (action === 17) {
       save("assistant", "", completion(next(2) ? "early" : `late-${step}`));
     } else if (action === 18) {

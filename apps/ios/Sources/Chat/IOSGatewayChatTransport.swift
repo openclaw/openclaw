@@ -259,11 +259,11 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
                     ifCurrentRoute: route,
                     distinguishPreDispatchRouteChange: true)
             },
-            requestHistoryWithReceipts: { sessionKey, agentID, runIDs in
+            requestHistoryWithReceipts: { sessionKey, agentID, cursor, runIDs in
                 try await self.outboxHistory(
                     sessionKey: sessionKey,
                     agentID: agentID,
-                    cursor: nil,
+                    cursor: cursor,
                     inputRunIDs: runIDs,
                     route: route)
             },
@@ -1107,7 +1107,7 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
         } == true
     }
 
-    private static func isUnsupportedHistoryMaxBytesError(_ error: any Error) -> Bool {
+    static func isUnsupportedHistoryMaxBytesError(_ error: any Error) -> Bool {
         guard let error = error as? GatewayResponseError,
               error.method == "chat.history", error.code == "INVALID_REQUEST" else { return false }
         return error.message == "invalid chat.history params: at root: unexpected property 'maxBytes'"

@@ -99,7 +99,6 @@ export function captureAbortedPartial(params: {
   agentId?: string;
   text: string;
   displayText?: string;
-  replyModel?: { provider: string; model: string };
   abortOrigin: ChatAbortOrigin;
   session?: ChatAbortSessionSnapshot;
 }) {
@@ -131,7 +130,7 @@ export function captureAbortedPartial(params: {
         message: params.text,
         ...(params.displayText === undefined ? {} : { displayMessage: params.displayText }),
         idempotencyKey: chatAbortMessageKey(runId),
-        abortMeta: { aborted: true, origin: abortOrigin, runId, replyModel: params.replyModel },
+        abortMeta: { aborted: true, origin: abortOrigin, runId },
       },
     } as const;
   } catch (error) {
@@ -179,7 +178,6 @@ export function armAbortedPartialFallback(params: {
         return;
       }
       const { sessionKey, sessionId, agentId } = getRpcSourceIdentity(entry);
-      const { replyModel } = entry.adapter;
       const target = entry.input.target;
       const abortOrigin: ChatAbortOrigin =
         asOptionalRecord(reason)?.gatewayStopReason === "stop" ? "stop-command" : "rpc";
@@ -203,7 +201,6 @@ export function armAbortedPartialFallback(params: {
             agentId,
             text,
             displayText,
-            replyModel,
             abortOrigin,
             session: selected,
           });

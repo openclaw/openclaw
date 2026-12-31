@@ -1,6 +1,5 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { HEARTBEAT_PROMPT } from "../../../../src/auto-reply/heartbeat.ts";
 import { projectChatDisplayMessages } from "../../../../src/gateway/chat-display-projection.ts";
 import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import { buildItems } from "./chat-thread.test-support.ts";
@@ -211,233 +210,6 @@ describe("model fallback transcript dividers", () => {
       buildItems({ messages }).flatMap((item) =>
         item.kind === "notice" || item.kind === "divider" ? [item] : [],
       );
-
-    const a = reply("a", 1000);
-    const pickB = switchTo("b", "a", 2000);
-    const b = reply("b", 3000);
-    const c = reply("c", 4000);
-    const view = { previousModel: "fixture/a", omitted: 1 };
-    const failed = {
-      ...reply("b", 2500),
-      content: "Partial answer",
-      stopReason: "error",
-      __openclaw: {
-        id: "partial",
-        runId: "run-1",
-        contextHandoff: view,
-      },
-    };
-    const stopped = { ...failed, content: [], stopReason: "aborted" };
-    const abort = { aborted: true, origin: "rpc", runId: "run-1" };
-    const savedStop = {
-      ...b,
-      provider: "openclaw",
-      model: "gateway-injected",
-      api: "openai-responses",
-      content: [...b.content, { type: "text", text: "[Response interrupted]" }],
-      openclawDisplayContent: b.content,
-      openclawAbort: { ...abort, provider: "fixture", model: "b" },
-    };
-    const tool = {
-      ...reply("b", 2200),
-      content: [{ type: "toolCall", id: "call-1", name: "read", arguments: {} }],
-      stopReason: "toolUse",
-    };
-    const liveBackup = {
-      runId: "run-1",
-      route: "fixture/c",
-      previousModel: "fixture/b",
-      omitted: 1,
-      sentAt: 3500,
-    };
-    const cli = {
-      ...b,
-      api: "cli",
-      provider: "claude-cli",
-      __openclaw: {
-        id: "cli",
-        runId: "run-1",
-        importedFrom: "claude-cli",
-        cliSessionId: "session",
-        externalId: "native",
-      },
-    };
-    const cliHandoff = { ...cli, __openclaw: { ...cli["__openclaw"], contextHandoff: view } };
-    const partial = projectChatDisplayMessages([a, pickB, failed]);
-    const liveLabel = "Context handoff fixture/b → fixture/c";
-    const changeB = "Model changed from fixture/a to fixture/b.";
-    const changeC = "Model changed from fixture/a to fixture/c.";
-    const bToC = "Model changed from fixture/b to fixture/c.";
-    const backup = "Model fallback: fixture/b → fixture/c";
-    const toC = fallback(3500, "fixture/b", "fixture/c");
-    const steer = { ...pickB, __openclaw: { ...pickB["__openclaw"], steerTargetRunId: "running" } };
-    const silentAck = { ...b, content: "HEARTBEAT_OK" };
-    const heartbeat = { role: "user", content: HEARTBEAT_PROMPT, timestamp: 2000 };
-    it.each([
-      ["first answer", [a, pickB, b], [changeB], pickB],
-      ["steer stays on A", [a, steer, reply("a", 2500)], []],
-      ["B answers the next prompt", [a, steer, reply("a", 2500), userTurn(2700), b], [changeB]],
-      ["B takes over mid-turn", [a, steer, reply("a", 2500), b], [changeB], b],
-      ["queued selections", [a, pickB, switchTo("c", "b", 2500), c], [changeC]],
-      ["back to A", [a, pickB, switchTo("a", "b", 2500), reply("a", 3000)], []],
-      ["tool still running", [a, pickB, tool], []],
-      ["stopped after tool", [a, pickB, tool, stopped], []],
-      ["stopped after text", projectChatDisplayMessages([a, pickB, savedStop]), [changeB], pickB],
-      [
-        "old stop",
-        projectChatDisplayMessages([a, pickB, { ...savedStop, openclawAbort: abort }]),
-        [],
-      ],
-      [
-        "stopped on a backup",
-        projectChatDisplayMessages([
-          a,
-          switchTo("x", "a", 2000),
-          fallback(2400, "fixture/x", "fixture/b"),
-          savedStop,
-          userTurn(3500),
-          c,
-        ]),
-        ["Model fallback: fixture/x → fixture/b", bToC],
-      ],
-      [
-        "tool then fallback",
-        projectChatDisplayMessages([a, pickB, tool, failed, toC, c]),
-        [backup],
-      ],
-      ["silent run", [a, heartbeat, tool, { ...b, content: "NO_REPLY" }], []],
-      ["tool then text", [a, pickB, tool, b], [changeB], pickB],
-      ["failed partial", partial, []],
-      ["early fallback", projectChatDisplayMessages([a, pickB, failed, toC, c]), [backup]],
-      [
-        "late fallback",
-        projectChatDisplayMessages([a, pickB, failed, c, fallback(4500, "fixture/b", "fixture/c")]),
-        [backup],
-      ],
-      ["live handoff after failed B", partial, [liveLabel], undefined, liveBackup],
-      ["live handoff after stopped B", [a, pickB, stopped], [liveLabel], undefined, liveBackup],
-      [
-        "return in one turn",
-        [a, pickB, b, c, reply("b", 5000)],
-        [changeB, bToC, "Model changed from fixture/c to fixture/b."],
-      ],
-      [
-        "Claude CLI round trip",
-        projectChatDisplayMessages([a, pickB, cli, userTurn(3500), c]),
-        [
-          "Model changed from fixture/a to claude-cli/b.",
-          "Model changed from claude-cli/b to fixture/c.",
-        ],
-      ],
-      [
-        "Claude CLI stop on the same Anthropic model",
-        projectChatDisplayMessages([
-          cli,
-          userTurn(3200),
-          {
-            ...savedStop,
-            timestamp: 3300,
-            openclawAbort: { ...abort, provider: "anthropic", model: "b" },
-          },
-          userTurn(3500),
-          { ...cli, timestamp: 4000, __openclaw: { ...cli["__openclaw"], id: "again" } },
-        ]),
-        [],
-      ],
-      [
-        "Claude CLI handoff",
-        projectChatDisplayMessages([a, pickB, cliHandoff]),
-        ["Context handoff fixture/a → claude-cli/b"],
-      ],
-      [
-        "late media does not repeat a fallback",
-        [
-          a,
-          pickB,
-          toC,
-          {
-            ...pickB,
-            content: "",
-            __openclaw: { ...pickB["__openclaw"], id: "late", lateMedia: true },
-          },
-          fallback(3800, "fixture/b", "fixture/c"),
-          c,
-        ],
-        [backup],
-      ],
-      [
-        "repeat fallback only after a new pick",
-        [
-          a,
-          pickB,
-          toC,
-          c,
-          switchTo("b", "b", 4500),
-          fallback(5000, "fixture/b", "fixture/c"),
-          reply("c", 5500),
-          switchTo("c", "b", 6000),
-          reply("c", 6500),
-          switchTo("b", "c", 7000),
-          fallback(7500, "fixture/b", "fixture/c"),
-          reply("c", 8000),
-        ],
-        [backup, backup],
-      ],
-      [
-        "same backup from a different model",
-        [a, toC, c, userTurn(5000), fallback(5500, "fixture/x", "fixture/c"), reply("c", 6000)],
-        [backup, "Model fallback: fixture/x → fixture/c"],
-      ],
-      [
-        "visible heartbeat",
-        projectChatDisplayMessages([a, heartbeat, b, userTurn(3500), c]),
-        [changeB, bToC],
-      ],
-      [
-        "silent heartbeat",
-        projectChatDisplayMessages([a, heartbeat, silentAck, userTurn(3500), c]),
-        [changeC],
-      ],
-      [
-        "resumed work",
-        [a, { ...c, __openclaw: { turnBoundary: true, continuation: { source: "exec" } } }],
-        [changeC],
-      ],
-      ["partial history", [pickB, b], []],
-      [
-        "new session",
-        [a, { role: "system", __openclaw: { kind: "reset" }, timestamp: 1500 }, pickB, b],
-        [],
-      ],
-      ["no selection stamp", [a, userTurn(2000), b], [changeB]],
-      [
-        "request route only",
-        [
-          a,
-          { ...b, provider: "openclaw" },
-          { ...cli, api: "anthropic-messages" },
-          { ...reply("a", 5000), responseModel: "a-2026-01-01" },
-        ],
-        [],
-      ],
-    ] as const)(
-      "uses the answering model: %s",
-      (_name, messages, labels, next?: object, liveContextHandoff?: typeof liveBackup) => {
-        const items = buildItems({ messages: [...messages], liveContextHandoff });
-        expect(
-          items.flatMap((item) =>
-            (item.kind === "notice" && item.modelChange) ||
-            (item.kind === "divider" && item.fallback)
-              ? [item.label]
-              : [],
-          ),
-        ).toEqual(labels);
-        if (next) {
-          const following = items[items.findIndex((item) => item.kind === "notice") + 1];
-          expect(following?.kind === "group" && following.messages[0]?.message).toBe(next);
-        }
-      },
-    );
 
     const prompt = (message: object, tokens: number) => ({
       ...message,
@@ -685,7 +457,9 @@ describe("model fallback transcript dividers", () => {
           handoffDetail: "Context handoff sent",
         }),
       ]);
-      expect(build(running, "run-other")).toEqual([]);
+      expect(build(running, "run-other")).toEqual([
+        expect.objectContaining({ label: "Model changed from fixture/a to fixture/b." }),
+      ]);
       expect(build([prompt(reply("a", 1000), 182_400), userTurn(2000)], "run-live")).toEqual([
         expect.objectContaining({
           label: "Context handoff fixture/a → fixture/b",
@@ -749,7 +523,7 @@ describe("model fallback transcript dividers", () => {
         // The failed model's error reply records its view too; the fallback after the answer that
         // records the next view takes one divider with its reason still shown.
         switchTo("b", "a", 6000),
-        { ...reply("b", 6500, { previousModel: "fixture/a", omitted: 8 }), stopReason: "error" },
+        reply("b", 6500, { previousModel: "fixture/a", omitted: 8 }),
         reply("c", 7000, { previousModel: "fixture/b", omitted: 9 }),
         fallback(8000, "fixture/b", "fixture/c"),
         // A fallback to a model that read the whole history keeps its plain divider, while the
@@ -772,6 +546,7 @@ describe("model fallback transcript dividers", () => {
       expect(items).toEqual([
         handoff("a", "b", 12),
         expect.objectContaining({ label: "Model changed from fixture/b to fixture/a." }),
+        expect.objectContaining({ label: "Model changed from fixture/a to fixture/b." }),
         handoff("b", "c", 9, { description: "Reason: empty response" }),
         handoff("c", "b", 12),
         expect.objectContaining({

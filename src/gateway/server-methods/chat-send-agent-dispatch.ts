@@ -635,7 +635,6 @@ function dispatchChatInScope(params: StartChatDispatchParams): Promise<void> {
                       runId: clientRunId,
                       resolveGatewayContext: context.resolveGatewayContext,
                       providerId: modelSelection.provider,
-                      model: modelSelection.model,
                       authProviderId: resolveProviderIdForAuth(modelSelection.provider, {
                         config: cfg,
                       }),

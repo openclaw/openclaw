@@ -27,7 +27,6 @@ export type RpcSourceAdapter = SessionControllerSourceAdapter & {
   questionRequester?: Readonly<{ agentId: string; sessionKey: string }>;
   agentRunDelegatedAuthority?: AgentRunDelegatedAuthority;
   providerId?: string;
-  replyModel?: { provider: string; model: string };
   authProviderId?: string;
   abortStopReason?: string;
   abortDiagnosticReason?: ChatAbortDiagnosticReason;
