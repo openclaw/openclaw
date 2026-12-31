@@ -526,7 +526,13 @@ describe("CronService failure repair", () => {
       repair = getActiveDiagnosticTraceContext();
     };
     await runPostPersistCronNotifications(state, structuredClone(deferredNotifications));
-    expect(record).toHaveBeenCalledExactlyOnceWith(expect.anything(), runningAtMs, 1_000, "check");
+    expect(record).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      runningAtMs,
+      1_000,
+      "check",
+      job.id,
+    );
     const parent = record.mock.calls[0]![0];
     expect(repair).toMatchObject({ traceId: parent.traceId, parentSpanId: parent.spanId });
   });

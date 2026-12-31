@@ -64,6 +64,7 @@ export type DiagnosticTracePropagationBridge<TEvent, TMetadata> = Readonly<{
     startedAtMs: number,
     durationMs: number,
     kind: "run" | "check",
+    jobId: string,
   ) => void;
   startGatewayHttpSpan?: (
     trace: DiagnosticTraceContext,
@@ -122,9 +123,9 @@ export function runWithCronAttemptTrace<T>(jobId: string, startedAtMs: number, r
     : run();
 }
 
-export function noteCronAttemptTrace(trace: DiagnosticTraceContext | undefined, jobId?: string) {
+export function noteCronAttemptTrace(trace: DiagnosticTraceContext | undefined, jobId: string) {
   const attempt = cronAttempt.getStore();
-  if (attempt && trace?.spanId && (jobId === undefined || jobId === attempt.jobId)) {
+  if (attempt?.jobId === jobId && trace?.spanId) {
     attempt.trace = trace;
   }
 }
@@ -151,7 +152,7 @@ export function captureCronNoticeTrace(
     const { startedAt, endedAt, kind } = occurrence;
     const trace = createDiagnosticTraceContext();
     try {
-      bridge.recordCronFailure(trace, startedAt, Math.max(0, endedAt - startedAt), kind);
+      bridge.recordCronFailure(trace, startedAt, Math.max(0, endedAt - startedAt), kind, jobId);
     } catch {
       return run();
     }

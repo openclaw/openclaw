@@ -17,10 +17,7 @@ import {
   freezeDiagnosticTraceContext,
   runWithDiagnosticTraceContext,
 } from "../infra/diagnostic-trace-context.js";
-import {
-  hasDiagnosticTracePropagationConsumer,
-  noteCronAttemptTrace,
-} from "../infra/diagnostic-trace-propagation.js";
+import { hasDiagnosticTracePropagationConsumer } from "../infra/diagnostic-trace-propagation.js";
 import { captureDiagnosticToolProgress } from "../logging/diagnostic-run-activity.js";
 import {
   getPluginOriginalValue,
@@ -316,7 +313,6 @@ export function wrapToolWithBeforeToolCallHook(
           hasDiagnosticTracePropagationConsumer()
         ) {
           trace = freezeDiagnosticTraceContext(createDiagnosticTraceContextFromActiveScope());
-          noteCronAttemptTrace(trace);
         }
       }
       const buildEventBase = (toolParams: unknown) => ({

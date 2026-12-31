@@ -29,6 +29,7 @@ import {
   normalizeOptionalString,
   readNonBlankString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { cronJobSpanAttributes } from "./service-attributes.js";
 import { hasPreloadedOtelSdk } from "./service-content-normalization.js";
 import type { ControlUiTelemetryRelay } from "./service-control-ui-relay.js";
 import { createDiagnosticsEventHandler, type DiagnosticHandlers } from "./service-events.js";
@@ -723,10 +724,10 @@ export function createDiagnosticsOtelService(
             startSessionObserver: startBackgroundCompletion,
             startBackgroundCompletion,
             postgresTraceComment: otel.postgresTraceComment === true,
-            recordCronFailure(context, startedAtMs, durationMs, kind) {
+            recordCronFailure(context, startedAtMs, durationMs, kind, jobId) {
               const span = diagnosticsTrace.spanWithDuration(
                 kind === "check" ? "openclaw.cron.check" : "openclaw.cron.run",
-                { "error.type": "_OTHER" },
+                { ...cronJobSpanAttributes({ id: jobId }), "error.type": "_OTHER" },
                 undefined,
                 { parentContext: ROOT_CONTEXT, startTimeMs: startedAtMs },
               );

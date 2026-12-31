@@ -53,7 +53,7 @@ it.for([
   ["targeted next-heartbeat", "isolated", target, "next-heartbeat", true, false, "off"],
   ["default owner", "isolated", undefined, "now", false, false, "harness"],
   ["failed trigger", "isolated", undefined, "now", false, false, "trigger"],
-  ["unresolved pre-start exec", "isolated", undefined, "now", false, false, "unresolved"],
+  ["unresolved attempt span", "isolated", undefined, "now", false, false, "unresolved"],
   ["deferred default owner", "isolated", undefined, "next-heartbeat", false, false, "off"],
   ["owner-targeted session", "isolated", target, "now", true, true, "harness"],
 ] as const)(
@@ -143,9 +143,9 @@ it.for([
           storePath: state.statePath("cron", "jobs.json"),
           cronEnabled: false,
           cronConfig: { triggers: { enabled: true }, failureAlert: { enabled: true, after: 1 } },
-          evaluateCronTrigger: async () => {
+          evaluateCronTrigger: async ({ job }) => {
             if (traceMode === "unresolved") {
-              noteCronAttemptTrace(failedRun);
+              noteCronAttemptTrace(failedRun, job.id);
               throw new Error("exec preparation failed");
             }
             throw new CronAgentSelectionRequiredError();
