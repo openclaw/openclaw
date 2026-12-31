@@ -8,14 +8,9 @@ import { isBillingErrorMessage } from "../src/agents/failover/classify.js";
 import { collectProviderApiKeys } from "../src/agents/live-auth-keys.js";
 import { isLiveProfileKeyModeEnabled, isLiveTestEnabled } from "../src/agents/live-test-helpers.js";
 import { resolveApiKeyForProviderCore } from "../src/agents/model-auth.js";
-import { applyAgentDefaultModelConfig } from "../src/agents/tools/model-config.helpers.js";
 import { loadConfig, type OpenClawConfig } from "../src/config/config.js";
 import { DEFAULT_LIVE_IMAGE_MODELS } from "../src/image-generation/live-test-helpers.js";
-import {
-  generateImage,
-  type GenerateImageParams,
-  resolveImageGenerationModelCapabilities,
-} from "../src/image-generation/runtime.js";
+import { resolveImageGenerationModelCapabilities } from "../src/image-generation/runtime.js";
 import { isTruthyEnvValue } from "../src/infra/env.js";
 import { getShellEnvAppliedKeys } from "../src/infra/shell-env.js";
 import {
@@ -187,27 +182,6 @@ async function resolveLiveImageProvider(
   return { provider, providerModel };
 }
 
-async function runRegisteredImageCase(
-  provider: Awaited<ReturnType<typeof resolveLiveImageProvider>>["provider"],
-  request: GenerateImageParams,
-  modelRef?: string,
-) {
-  const scoped = { ...provider, isConfiguredAsync: async () => true };
-  const primary = modelRef
-    ? `${provider.id}/${resolveProviderModelForLiveTest(provider.id, modelRef)}`
-    : undefined;
-  return generateImage(
-    {
-      ...request,
-      cfg:
-        applyAgentDefaultModelConfig(request.cfg, "image", { primary, fallbacks: [] }) ??
-        request.cfg,
-      autoProviderFallback: !primary,
-    },
-    { listProviders: () => [scoped], getProvider: (id) => (id === scoped.id ? scoped : undefined) },
-  );
-}
-
 function formatProviderFilter(filter: Set<string> | null): string {
   return filter ? [...filter].toSorted((a, b) => a.localeCompare(b)).join(", ") : "";
 }
@@ -333,7 +307,9 @@ describeLive("image generation live (provider sweep)", () => {
             `[live:image-generation] starting ${testCase.id} model=${providerModel} auth=${authLabel}`,
           );
           try {
-            const request = {
+            const result = await provider.generateImage({
+              provider: providerCase.providerId,
+              model: providerModel,
               prompt: testCase.prompt,
               cfg,
               agentDir,
@@ -342,14 +318,7 @@ describeLive("image generation live (provider sweep)", () => {
               resolution: testCase.resolution,
               inputImages: testCase.inputImages,
               timeoutMs: LIVE_IMAGE_GENERATION_TIMEOUT_MS,
-            };
-            const result = providerCase.useRegisteredDefault
-              ? await runRegisteredImageCase(provider, request, modelRef)
-              : await provider.generateImage({
-                  ...request,
-                  provider: providerCase.providerId,
-                  model: providerModel,
-                });
+            });
 
             expect(result.images.length).toBeGreaterThan(0);
             expect(result.images[0]?.mimeType.startsWith("image/")).toBe(true);
@@ -397,27 +366,10 @@ describe("image generation live provider filter coverage", () => {
     };
     const stable = "google/gemini-3.1-flash-image";
     expect((await resolveLiveImageProvider(entry, {})).providerModel).toBe(stable);
-    expect((await resolveLiveImageProvider(entry, cfg)).providerModel).toBe(stable);
-    const preview = `${stable}-preview`;
-    for (const [config, pin, expected] of [
-      [{}, undefined, stable],
-      [{}, `openrouter/${preview}`, stable],
-      [cfg, `openrouter/${preview}`, preview],
-    ] as const) {
-      const { provider } = await resolveLiveImageProvider(entry, config, pin);
-      const result = await runRegisteredImageCase(
-        {
-          ...provider,
-          generateImage: async ({ model }) => ({
-            model,
-            images: [{ buffer: Buffer.from("png"), mimeType: "image/png", fileName: "sample.png" }],
-          }),
-        },
-        { cfg: config, prompt: "draw a sticker" },
-        pin,
-      );
-      expect(result.model).toBe(expected);
-    }
+    expect((await resolveLiveImageProvider(entry, cfg)).providerModel).toBe(`${stable}-preview`);
+    expect((await resolveLiveImageProvider(entry, cfg, `openrouter/${stable}`)).providerModel).toBe(
+      stable,
+    );
   });
 
   it("fails filtered sweeps when no requested provider is attempted", () => {

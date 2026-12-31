@@ -77,6 +77,7 @@ async function runImageGeneration(
   deps: ImageGenerationRuntimeDeps,
 ): Promise<GenerateImageRuntimeResult> {
   const getProvider = deps.getProvider ?? getImageGenerationProvider;
+  const listProviders = deps.listProviders ?? listImageGenerationProviders;
   const logger = deps.log ?? log;
   const requestedTimeoutMs =
     params.timeoutMs ??
@@ -84,14 +85,10 @@ async function runImageGeneration(
 
   return runMediaGenerationCandidates({
     request: params,
-    listProviders: () => listRuntimeImageGenerationProviders({ config: params.cfg }, deps),
+    listProviders,
     getProviderEnvVars: deps.getProviderEnvVars,
     capability: "image",
     getProvider: (providerId) => getProvider(providerId, params.cfg),
-    resolveModelAlias: (provider, model) =>
-      provider.resolveModelAlias?.(model, params.cfg) ?? model,
-    resolveLegacyDefault: (provider, model) =>
-      provider.defaultModel === model ? provider.resolveLegacyDefault?.(params.cfg) : undefined,
     operatorAuthority: deps.operatorAuthority,
     onFailure: (attempt) => {
       logger.warn(

@@ -673,7 +673,9 @@ export default defineSingleProviderPluginEntry({
   register(api) {
     api.registerDecisionProvider(buildOpenRouterDecisionProvider());
     api.registerMediaUnderstandingProvider(openrouterMediaUnderstandingProvider);
-    api.registerImageGenerationProvider(buildOpenRouterImageGenerationProvider());
+    api.registerImageGenerationProvider(
+      buildOpenRouterImageGenerationProvider(api.config.models?.providers?.openrouter?.baseUrl),
+    );
     api.registerMusicGenerationProvider(buildOpenRouterMusicGenerationProvider());
     api.registerVideoGenerationProvider(buildOpenRouterVideoGenerationProvider());
     api.registerModelCatalogProvider({

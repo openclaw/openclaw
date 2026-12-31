@@ -27,8 +27,7 @@ import {
 } from "../agents/model-auth-failure-provenance.js";
 import type { FallbackAttempt } from "../agents/model-fallback.types.js";
 import { resolveConfiguredModelRef } from "../agents/model-selection-shared.js";
-import { isOperatorModelAliasDenied } from "../agents/operator-model-policy.js";
-import { ProviderHttpError, readProviderHttpRejection } from "../agents/provider-http-errors.js";
+import { ProviderHttpError } from "../agents/provider-http-errors.js";
 import {
   resolveAgentModelFallbackValues,
   resolveAgentModelPrimaryValue,
@@ -139,64 +138,22 @@ function buildCapabilityCandidateFailure(
   };
 }
 
-function rejectedDefaultModel(error: unknown, model: string): boolean {
-  if (!(error instanceof ProviderHttpError) || (error.status !== 400 && error.status !== 404)) {
-    return false;
-  }
-  if (
-    error.errorType &&
-    !["invalid_request_error", "not_found_error", "model_not_found"].includes(error.errorType)
-  ) {
-    return false;
-  }
-  const missingModel = error.code === "model_not_found";
-  const rejection = readProviderHttpRejection(error);
-  if (!rejection) {
-    return missingModel;
-  }
-  if (
-    (!missingModel && error.code && error.code !== String(error.status)) ||
-    (rejection.numericCode !== undefined && rejection.numericCode !== error.status)
-  ) {
-    return false;
-  }
-  if (
-    missingModel &&
-    /^(?:the )?(?:requested )?model (?:does not exist|(?:was )?not found|(?:is )?unavailable)[.!]?$/i.test(
-      rejection.message,
-    )
-  ) {
-    return true;
-  }
-  const match =
-    /^(?:the )?model ["'`]?([^"'` ]+)["'`]? (does not exist|(?:was )?not found|is unavailable)[.!]?$/i.exec(
-      rejection.message,
-    );
-  return match?.[1] === model && (missingModel || match[2]?.toLowerCase() !== "is unavailable");
-}
-
 type PreparedMediaGenerationCandidate<TResult> =
   | string
   | ((attempts: FallbackAttempt[]) => Promise<TResult>);
 
-export async function runMediaGenerationCandidates<
-  TProvider extends CapabilityModelProviderCandidate,
-  TResult,
->(params: {
+export async function runMediaGenerationCandidates<TProvider extends object, TResult>(params: {
   request: {
     cfg: OpenClawConfig;
     agentDir?: string;
     authStore?: AuthProfileStore;
     modelOverride?: string;
     autoProviderFallback?: boolean;
-    implicitModel?: boolean;
   };
   capability: "image" | "music" | "video";
   listProviders: (cfg?: OpenClawConfig) => CapabilityProviderCandidate[];
   getProviderEnvVars?: typeof getProviderEnvVarsCore;
   getProvider: (providerId: string) => TProvider | undefined;
-  resolveModelAlias?: (provider: TProvider, model: string) => string;
-  resolveLegacyDefault?: (provider: TProvider, model: string) => string | undefined;
   prepareCandidate: (
     candidate: ParsedProviderModelRef,
     provider: TProvider,
@@ -206,44 +163,13 @@ export async function runMediaGenerationCandidates<
   onFailure?: (attempt: FallbackAttempt) => void;
   operatorAuthority?: AdmittedRunOperatorAuthority;
 }): Promise<TResult> {
-  const modelConfig = params.request.cfg.agents?.defaults?.mediaModels?.[params.capability];
-  const resolveAlias = params.resolveModelAlias;
-  const resolved = new Map<string, TProvider>();
-  const getProvider = (id: string) => {
-    const provider = resolved.get(id) ?? params.getProvider(id);
-    if (
-      provider &&
-      resolveAlias &&
-      "resolveModelAlias" in provider &&
-      typeof provider.resolveModelAlias === "function"
-    ) {
-      resolved.set(provider.id, provider);
-    }
-    return provider;
-  };
-  const selection = await resolveCandidatesWithOrigin({
+  let candidates = await resolveCapabilityModelCandidatesAsync({
     ...params.request,
-    modelConfig,
-    resolveModelAlias: resolveAlias
-      ? (candidate) => {
-          const provider = getProvider(candidate.provider);
-          return provider ? resolveAlias(provider, candidate.model) : candidate.model;
-        }
-      : undefined,
-    parseModelRef: (raw) => {
-      const ref = parseGenerationModelRef(raw);
-      if (!ref || !resolveAlias) {
-        return ref;
-      }
-      const provider = getProvider(ref.provider);
-      return provider && resolved.has(provider.id)
-        ? { provider: provider.id, model: ref.model }
-        : ref;
-    },
+    modelConfig: params.request.cfg.agents?.defaults?.mediaModels?.[params.capability],
+    parseModelRef: parseGenerationModelRef,
     capability: params.capability,
     listProviders: params.listProviders,
   });
-  let { candidates } = selection;
   if (candidates.length === 0) {
     throw new Error(
       buildNoCapabilityModelConfiguredMessage({
@@ -256,66 +182,12 @@ export async function runMediaGenerationCandidates<
       }),
     );
   }
-  const generatedConfig =
-    params.request.implicitModel && !normalizeOptionalString(params.request.modelOverride);
-  const automatic = new Set(candidates.slice(generatedConfig ? 0 : selection.configuredCount));
   const policy = params.operatorAuthority?.modelPolicy;
-  const deniedAlias = (candidate: ParsedProviderModelRef) => {
-    const provider = resolved.get(candidate.provider);
-    if (!policy || !resolveAlias || !provider) {
-      return false;
-    }
-    const denied = (model: string) =>
-      (model !== candidate.model &&
-        isOperatorModelAliasDenied(policy, { provider: provider.id, model })) ||
-      provider.aliases?.some((alias) =>
-        isOperatorModelAliasDenied(policy, { provider: alias, model }),
-      );
-    return (
-      denied(candidate.model) ||
-      provider.models?.some(
-        (model) =>
-          model !== candidate.model &&
-          resolveAlias(provider, model) === candidate.model &&
-          denied(model),
-      )
-    );
-  };
-  const allowedLegacyDefault = (
-    candidate: ParsedProviderModelRef,
-    provider: TProvider | undefined,
-  ) => {
-    if (!automatic.has(candidate) || !provider) {
-      return undefined;
-    }
-    const model = params.resolveLegacyDefault?.(provider, candidate.model);
-    if (
-      !model ||
-      candidates.some((entry) => entry.provider === candidate.provider && entry.model === model)
-    ) {
-      return undefined;
-    }
-    const legacy = { provider: candidate.provider, model };
-    return !policy ||
-      (!deniedAlias(legacy) && policy.allows({ ...legacy, configuredDefault: true }))
-      ? legacy
-      : undefined;
-  };
   if (policy) {
     const configuredDefault = !normalizeOptionalString(params.request.modelOverride);
-    candidates = candidates.flatMap((candidate) => {
-      if (deniedAlias(candidate)) {
-        return [];
-      }
-      if (policy.allows({ ...candidate, configuredDefault })) {
-        return [candidate];
-      }
-      const legacy =
-        automatic.has(candidate) && params.resolveLegacyDefault
-          ? allowedLegacyDefault(candidate, getProvider(candidate.provider))
-          : undefined;
-      return legacy ? [legacy] : [];
-    });
+    candidates = candidates.filter((candidate) =>
+      policy.allows({ ...candidate, configuredDefault }),
+    );
     assertOperatorModelAllowed(
       params.operatorAuthority,
       candidates[0] && { ...candidates[0], configuredDefault },
@@ -323,8 +195,8 @@ export async function runMediaGenerationCandidates<
   }
   const attempts: FallbackAttempt[] = [];
   let lastError: unknown;
-  for (const [index, candidate] of candidates.entries()) {
-    const provider = getProvider(candidate.provider);
+  for (const candidate of candidates) {
+    const provider = params.getProvider(candidate.provider);
     const preparation = provider
       ? params.prepareCandidate(candidate, provider)
       : `No ${params.capability}-generation provider registered for ${candidate.provider}`;
@@ -362,12 +234,6 @@ export async function runMediaGenerationCandidates<
       const attempt = buildCapabilityCandidateFailure(candidate, error);
       attempts.push(attempt);
       params.onFailure?.(attempt);
-      if (automatic.has(candidate) && provider && rejectedDefaultModel(error, candidate.model)) {
-        const legacy = allowedLegacyDefault(candidate, provider);
-        if (legacy) {
-          candidates.splice(index + 1, 0, legacy);
-        }
-      }
     }
   }
   return throwCapabilityGenerationFailure({
@@ -439,7 +305,6 @@ function buildAutoCapabilityFallbackRefs(
 type CapabilityModelCandidatesParams = {
   cfg: OpenClawConfig;
   modelConfig: AgentModelConfig | undefined;
-  resolveModelAlias?: (candidate: ParsedProviderModelRef) => string;
   modelOverride?: string;
   parseModelRef: (raw: string | undefined) => ParsedProviderModelRef | null;
   agentDir?: string;
@@ -465,17 +330,15 @@ function prepareCapabilityModelCandidates(params: CapabilityModelCandidatesParam
     if (!trimmed) {
       return null;
     }
-    const candidate = !useProviderMetadata
-      ? params.parseModelRef(raw)
-      : resolveCapabilityModelRefForProviders({
-          raw: trimmed,
-          requireUniqueProvider: params.capability === "video",
-          providers: getProviders(),
-          parseModelRef: params.parseModelRef,
-        });
-    return candidate && params.resolveModelAlias
-      ? { ...candidate, model: params.resolveModelAlias(candidate) }
-      : candidate;
+    if (!useProviderMetadata) {
+      return params.parseModelRef(raw);
+    }
+    return resolveCapabilityModelRefForProviders({
+      raw: trimmed,
+      requireUniqueProvider: params.capability === "video",
+      providers: getProviders(),
+      parseModelRef: params.parseModelRef,
+    });
   };
   const add = (raw: string | undefined, useProviderMetadata: boolean) => {
     const candidate = resolveCandidate(raw, useProviderMetadata);
@@ -575,12 +438,7 @@ function isAutoCapabilityFallbackCandidate(
 export async function resolveCapabilityModelCandidatesAsync(
   params: CapabilityModelCandidatesParams,
 ): Promise<ParsedProviderModelRef[]> {
-  return (await resolveCandidatesWithOrigin(params)).candidates;
-}
-
-async function resolveCandidatesWithOrigin(params: CapabilityModelCandidatesParams) {
   const prepared = prepareCapabilityModelCandidates(params);
-  const configuredCount = prepared.candidates.length;
   const fallbackParams = prepared.fallbackParams;
   if (fallbackParams) {
     const configuredProviders: CapabilityProviderCandidate[] = [];
@@ -609,7 +467,7 @@ async function resolveCandidatesWithOrigin(params: CapabilityModelCandidatesPara
       prepared.add(ref, false);
     }
   }
-  return { candidates: prepared.candidates, configuredCount };
+  return prepared.candidates;
 }
 
 export function throwCapabilityGenerationFailure(params: {

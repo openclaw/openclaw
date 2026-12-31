@@ -1,5 +1,4 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { imageProviderForListing } from "../../image-generation/provider-list.js";
 import type { ImageGenerationProvider } from "../../image-generation/provider-types.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import {
@@ -116,7 +115,6 @@ export async function createImageGenerateListActionResult(params: {
 }): Promise<MediaGenerateActionResult> {
   return createMediaGenerateProviderListActionResult({
     ...params,
-    providers: params.providers.map((provider) => imageProviderForListing(provider, params.cfg)),
     kind: "image_generation",
     emptyText: "No image-generation providers are registered.",
     listModes: (provider) => [

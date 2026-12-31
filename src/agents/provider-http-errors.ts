@@ -168,6 +168,10 @@ export function truncateErrorDetail(detail: string, limit = 220): string {
   return detail.length <= limit ? detail : `${truncateUtf16Safe(detail, limit - 1)}…`;
 }
 
+function redactProviderErrorBody(body: string): string {
+  return truncateErrorDetail(redactSensitiveText(body), ERROR_BODY_METADATA_LIMIT);
+}
+
 export async function readResponseTextLimited(
   response: Response,
   limitBytes = 16 * 1024,
@@ -204,11 +208,7 @@ type ProviderErrorPayloadMetadata = {
   type?: string;
 };
 
-type ProviderRejection = Readonly<{ message: string; numericCode?: number }>;
-
-function resolveProviderErrorPayloadMetadata(
-  payload: unknown,
-): ProviderErrorPayloadMetadata & { rejection?: ProviderRejection } {
+function resolveProviderErrorPayloadMetadata(payload: unknown): ProviderErrorPayloadMetadata {
   const root = asOptionalRecord(payload);
   const detailObject = asOptionalRecord(root?.detail);
   const subject = asOptionalRecord(root?.error) ?? detailObject ?? root;
@@ -226,8 +226,7 @@ function resolveProviderErrorPayloadMetadata(
     trimToUndefined(root?.error) ??
     trimToUndefined(root?.detail);
   const type = trimToUndefined(subject.type);
-  const rawCode = subject.code;
-  const code = trimToUndefined(rawCode) ?? trimToUndefined(subject.status) ?? oauthCode;
+  const code = trimToUndefined(subject.code) ?? trimToUndefined(subject.status) ?? oauthCode;
   const metadata = [type ? `type=${type}` : undefined, code ? `code=${code}` : undefined]
     .filter((value): value is string => Boolean(value))
     .join(", ");
@@ -236,14 +235,7 @@ function resolveProviderErrorPayloadMetadata(
     : metadata
       ? `[${metadata}]`
       : undefined;
-  return {
-    detail,
-    code,
-    type,
-    rejection: message
-      ? { message, numericCode: typeof rawCode === "number" ? rawCode : undefined }
-      : undefined,
-  };
+  return { detail, code, type };
 }
 
 export function formatProviderErrorPayload(payload: unknown): string | undefined {
@@ -259,7 +251,7 @@ type ProviderHttpErrorInfo = ProviderErrorPayloadMetadata & {
 async function extractProviderErrorInfo(
   response: Response,
   options?: ProviderHttpErrorOptions,
-): Promise<ProviderHttpErrorInfo & { rejection?: ProviderRejection }> {
+): Promise<ProviderHttpErrorInfo> {
   const bodyTimeoutMs = options?.bodyTimeoutMs;
   const prefix = await readResponseTextPrefix(response, options?.maxBodyBytes ?? 16 * 1024, {
     signal: options?.signal,
@@ -315,16 +307,10 @@ async function extractProviderErrorInfo(
         sourceTruncated: prefix?.truncated,
       })
     : rawBody;
-  const redactedBody = redactSensitiveText(safeBody);
-  const body = truncateErrorDetail(redactedBody, ERROR_BODY_METADATA_LIMIT);
-  const keepRejection = !prefix?.truncated && (response.status === 400 || response.status === 404);
+  const body = redactProviderErrorBody(safeBody);
   try {
     const metadata = resolveProviderErrorPayloadMetadata(JSON.parse(safeBody));
     return {
-      rejection:
-        metadata.rejection && keepRejection
-          ? { ...metadata.rejection, message: redactSensitiveText(metadata.rejection.message) }
-          : undefined,
       detail: (metadata.detail && redactSensitiveText(metadata.detail)) || body,
       code: metadata.code,
       type: metadata.type,
@@ -334,7 +320,6 @@ async function extractProviderErrorInfo(
     };
   } catch {
     return {
-      rejection: keepRejection ? { message: redactedBody } : undefined,
       detail: body,
       body,
       requestId,
@@ -393,19 +378,13 @@ export function formatProviderHttpErrorMessage(params: {
   );
 }
 
-const providerRejections = new WeakMap<ProviderHttpError, ProviderRejection>();
-
-export function readProviderHttpRejection(error: ProviderHttpError) {
-  return providerRejections.get(error);
-}
-
 export async function createProviderHttpError(
   response: Response,
   label: string,
   options?: ProviderHttpErrorOptions,
 ): Promise<ProviderHttpError> {
-  const { detail, rejection, ...info } = await extractProviderErrorInfo(response, options);
-  const error = new ProviderHttpError(
+  const { detail, ...info } = await extractProviderErrorInfo(response, options);
+  return new ProviderHttpError(
     formatProviderHttpErrorMessage({
       label,
       status: response.status,
@@ -418,10 +397,6 @@ export async function createProviderHttpError(
       ...info,
     },
   );
-  if (rejection) {
-    providerRejections.set(error, rejection);
-  }
-  return error;
 }
 
 export async function assertOkOrThrowProviderError(

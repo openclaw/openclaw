@@ -434,48 +434,6 @@ describe("action=list with a provider live catalog", () => {
   });
 });
 
-it.each([false, true])(
-  "lists effective image examples and fallback catalog rows once (custom=%s)",
-  async (custom) => {
-    using liveCatalog = vi.spyOn(liveModels, "listLiveGenerationModels");
-    liveCatalog.mockResolvedValue(undefined);
-    const models = ["flash", "pro", "flash-preview", "pro-preview"];
-    const result = await createImageGenerateListActionResult({
-      cfg: custom
-        ? {
-            models: {
-              providers: { openrouter: { baseUrl: "https://custom.example.test/v1", models: [] } },
-            },
-          }
-        : {},
-      providers: [
-        {
-          id: "openrouter",
-          defaultModel: "flash",
-          models,
-          resolveModelAlias: (model, cfg) =>
-            cfg.models?.providers?.openrouter?.baseUrl ? model : model.replace(/-preview$/, ""),
-          capabilities: { generate: {}, edit: { enabled: false } },
-          isConfiguredAsync: async () => true,
-          generateImage: vi.fn(),
-        },
-      ],
-    });
-    const expected = custom ? models : ["flash", "pro"];
-    expect(result.content[0]?.text.split("\n").find((line) => line.startsWith("  examples:"))).toBe(
-      `  examples: ${expected.join(", ")}`,
-    );
-    expect(result.details.providers).toEqual([
-      expect.objectContaining({
-        models: expected,
-        complete: false,
-        catalog: expected.map((model) => expect.objectContaining({ model })),
-      }),
-    ]);
-    expect(models).toHaveLength(4);
-  },
-);
-
 it("lists live image modes as declared, even when capabilities imply generation", async () => {
   const row = { kind: "image_generation", provider: "clawrouter", source: "live" } as const;
   const capabilities: ImageGenerationProviderCapabilities = {

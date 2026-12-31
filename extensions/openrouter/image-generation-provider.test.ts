@@ -1,11 +1,4 @@
-import {
-  generateImage as runImage,
-  type GenerateImageParams,
-} from "openclaw/plugin-sdk/image-generation-runtime";
-import {
-  ProviderHttpError,
-  resolveProviderHttpRequestConfigWithOriginTrust,
-} from "openclaw/plugin-sdk/provider-http";
+import { resolveProviderHttpRequestConfigWithOriginTrust } from "openclaw/plugin-sdk/provider-http";
 import {
   getProviderHttpMocks,
   installProviderHttpMockCleanup,
@@ -42,7 +35,9 @@ type ImageRequest = Parameters<
   ReturnType<typeof buildOpenRouterImageGenerationProvider>["generateImage"]
 >[0];
 function generateImage(overrides: Partial<ImageRequest> = {}) {
-  const provider = buildOpenRouterImageGenerationProvider();
+  const provider = buildOpenRouterImageGenerationProvider(
+    overrides.cfg?.models?.providers?.openrouter?.baseUrl,
+  );
   if (!provider.defaultModel) {
     throw new Error("expected an OpenRouter default image model");
   }
@@ -74,311 +69,6 @@ describe("openrouter image generation provider", () => {
     resolveApiKeyForProviderMock.mockResolvedValue({ apiKey: "openrouter-key" });
   });
 
-  function imageRuntime() {
-    const provider = buildOpenRouterImageGenerationProvider();
-    provider.isConfiguredAsync = async () => true;
-    return (params: Partial<GenerateImageParams>) =>
-      runImage(
-        { cfg: {}, prompt: "draw a sticker", ...params },
-        {
-          listProviders: () => [provider],
-          getProvider: (id) => (id === provider.id ? provider : undefined),
-          log: { warn() {} },
-        },
-      );
-  }
-
-  it("keeps the stable default across endpoint changes with a retained provider", async () => {
-    const run = imageRuntime();
-    const model = "google/gemini-3.1-flash-image";
-    for (const hosted of [true, false, true]) {
-      postJsonRequestMock.mockClear();
-      if (hosted) {
-        respond({ data: [{ b64_json: "cG5n" }] });
-      } else {
-        respondWithChat({ images: [{ imageUrl: { url: "data:image/png;base64,cG5n" } }] });
-      }
-      const result = await run({ cfg: hosted ? {} : customConfig() });
-      expect(result.model).toBe(model);
-      expect(postRequest()).toMatchObject({
-        url: hosted
-          ? "https://openrouter.ai/api/v1/images"
-          : "https://custom.openrouter.test/api/v1/chat/completions",
-        body: { model },
-      });
-    }
-  });
-
-  it("preserves explicit preview selections on custom endpoints", async () => {
-    const model = "google/gemini-3.1-flash-image-preview";
-    respondWithChat({ images: [{ imageUrl: { url: "data:image/png;base64,cG5n" } }] });
-    await imageRuntime()({ cfg: customConfig(), modelOverride: `openrouter/${model}` });
-    expect(postRequest()).toMatchObject({ body: { model } });
-  });
-
-  function savedImage(primary: string, fallbacks: string[] = []) {
-    return { cfg: { agents: { defaults: { mediaModels: { image: { primary, fallbacks } } } } } };
-  }
-
-  it.each([
-    {
-      selection: "override",
-      params: { modelOverride: "google/gemini-3.1-flash-image-preview" },
-      expected: "google/gemini-3.1-flash-image",
-    },
-    {
-      selection: "saved primary",
-      params: savedImage("google/gemini-3-pro-image-preview"),
-      expected: "google/gemini-3-pro-image",
-    },
-    {
-      selection: "saved fallback",
-      params: savedImage("missing/image", ["google/gemini-3-pro-image-preview"]),
-      expected: "google/gemini-3-pro-image",
-    },
-    {
-      selection: "qualified primary",
-      params: savedImage("openrouter/google/gemini-3.1-flash-image-preview"),
-      expected: "google/gemini-3.1-flash-image",
-    },
-  ])("routes a hosted preview $selection to its stable model", async ({ params, expected }) => {
-    respond({ data: [{ b64_json: "cG5n" }] });
-    const result = await imageRuntime()(params);
-    expect(result).toMatchObject({ provider: "openrouter", model: expected });
-    expect(postRequest()).toMatchObject({ body: { model: expected } });
-  });
-
-  it.each(["google/gemini-3.1-flash-image", "google/gemini-3-pro-image"])(
-    "keeps the saved %s preview pin unchanged across route upgrades",
-    async (stableId) => {
-      const preview = `${stableId}-preview`;
-      const saved = savedImage(`openrouter/${preview}`).cfg;
-      const stored = JSON.stringify(saved);
-      const run = imageRuntime();
-      for (const custom of [true, false]) {
-        postJsonRequestMock.mockClear();
-        if (custom) {
-          respondWithChat({ images: [{ imageUrl: { url: "data:image/png;base64,cG5n" } }] });
-        } else {
-          respond({ data: [{ b64_json: "cG5n" }] });
-        }
-        const cfg = { ...structuredClone(saved), ...(custom ? customConfig() : {}) };
-        const result = await run({ cfg, autoProviderFallback: false });
-        const expected = custom ? preview : stableId;
-        expect(result).toMatchObject({ provider: "openrouter", model: expected });
-        expect(postRequest()).toMatchObject({ body: { model: expected } });
-        expect(JSON.stringify({ agents: cfg.agents })).toBe(stored);
-      }
-    },
-  );
-
-  it("attempts a hosted alias and its stable fallback only once", async () => {
-    const model = "openrouter/google/gemini-3.1-flash-image";
-    postJsonRequestMock.mockRejectedValue(new Error("temporary failure"));
-    await expect(imageRuntime()(savedImage(`${model}-preview`, [model]))).rejects.toThrow(
-      "temporary failure",
-    );
-    expect(postJsonRequestMock).toHaveBeenCalledOnce();
-  });
-
-  const stable = "google/gemini-3.1-flash-image";
-  const missing = `The model '${stable}' does not exist.`;
-  const proxy = "x".repeat(800);
-  it.each([
-    { edit: false, payload: { error: { message: missing } } },
-    { edit: true, payload: { error: { message: missing, code: 404 } } },
-    { edit: false, payload: { message: missing, code: 404 } },
-    { edit: true, payload: { message: missing, code: 404 } },
-    { edit: false, payload: { error: { message: missing, code: "404" } } },
-    { edit: true, payload: { error: { message: missing, type: "invalid_request_error" } } },
-    { edit: false, payload: { message: missing, type: "invalid_request_error" } },
-    { edit: true, payload: { message: missing, code: "404", type: "invalid_request_error" } },
-    { edit: false, payload: { proxy, error: { message: missing, code: "404" } } },
-    { edit: true, payload: { proxy, error: { message: missing, type: "invalid_request_error" } } },
-    { edit: false, payload: { detail: missing } },
-    { edit: true, payload: { detail: missing, proxy } },
-    { edit: false, payload: missing },
-    { edit: true, payload: missing },
-    { edit: false, payload: { error: { code: "model_not_found", message: missing } } },
-    {
-      edit: false,
-      payload: {
-        error: { code: "model_not_found", message: `The model '${stable}' is unavailable.` },
-      },
-    },
-    {
-      edit: true,
-      payload: {
-        error: { code: "model_not_found", message: `The model '${stable}' is unavailable.` },
-      },
-    },
-    { edit: true, payload: { error: { code: "model_not_found", message: "Model not found" } } },
-  ])("recovers a preview-only custom default (case %#, edit=$edit)", async ({ edit, payload }) => {
-    postJsonRequestMock.mockResolvedValueOnce({
-      response:
-        typeof payload === "string"
-          ? new Response(payload, { status: 404 })
-          : Response.json(payload, { status: 404 }),
-      release: vi.fn(async () => {}),
-    });
-    respondWithChat({ images: [{ imageUrl: { url: "data:image/png;base64,cG5n" } }] });
-    const result = await imageRuntime()({
-      cfg: customConfig(),
-      inputImages: edit ? [{ buffer: Buffer.from("png"), mimeType: "image/png" }] : undefined,
-    });
-    expect(result.images[0]?.buffer).toEqual(Buffer.from("png"));
-    expect(result.model).toBe(`${stable}-preview`);
-    expect(postJsonRequestMock.mock.calls).toMatchObject([
-      [{ body: { model: stable } }],
-      [{ body: { model: `${stable}-preview` } }],
-    ]);
-  });
-
-  it.each([false, true])(
-    "recovers an automatic CLI fallback but keeps saved and explicit Flash pins strict (edit=%s)",
-    async (edit) => {
-      const run = imageRuntime();
-      const pin = `openrouter/${stable}`;
-      const inputImages = edit
-        ? [{ buffer: Buffer.from("png"), mimeType: "image/png" }]
-        : undefined;
-      for (const selection of ["automatic", "primary", "fallback", "override"]) {
-        postJsonRequestMock.mockClear();
-        postJsonRequestMock.mockResolvedValueOnce({
-          response: Response.json(
-            { error: { code: "model_not_found", message: missing } },
-            { status: 404 },
-          ),
-          release: vi.fn(async () => {}),
-        });
-        respondWithChat({ images: [{ imageUrl: { url: "data:image/png;base64,cG5n" } }] });
-        const saved = savedImage(
-          selection === "primary" ? pin : "missing/image",
-          selection === "fallback" ? [pin] : [],
-        );
-        const result = run({
-          cfg: { ...customConfig(), ...saved.cfg },
-          inputImages,
-          modelOverride: selection === "override" ? pin : undefined,
-        });
-        if (selection === "automatic") {
-          const recovered = await result;
-          expect(recovered.model).toBe(`${stable}-preview`);
-          expect(recovered.images[0]?.buffer).toEqual(Buffer.from("png"));
-          expect(postJsonRequestMock.mock.calls).toMatchObject([
-            [{ body: { model: stable } }],
-            [{ body: { model: `${stable}-preview` } }],
-          ]);
-        } else {
-          await expect(result).rejects.toThrow("does not exist");
-          expect(postJsonRequestMock).toHaveBeenCalledOnce();
-          expect(postRequest()).toMatchObject({ body: { model: stable } });
-        }
-      }
-    },
-  );
-
-  it.each([false, true])(
-    "keeps a structured rejection naming another model terminal (edit=%s)",
-    async (edit) => {
-      postJsonRequestMock.mockResolvedValueOnce({
-        response: Response.json(
-          { error: { code: "model_not_found", message: "The model 'other' does not exist." } },
-          { status: 404 },
-        ),
-        release: vi.fn(async () => {}),
-      });
-      respondWithChat({ images: [{ imageUrl: { url: "data:image/png;base64,cG5n" } }] });
-      await expect(
-        imageRuntime()({
-          cfg: customConfig(),
-          inputImages: edit ? [{ buffer: Buffer.from("png"), mimeType: "image/png" }] : undefined,
-        }),
-      ).rejects.toThrow("other");
-      expect(postJsonRequestMock).toHaveBeenCalledOnce();
-    },
-  );
-
-  it.each([
-    { error: { code: "model_not_found", message: "The model 'other' is unavailable." } },
-    {
-      error: {
-        code: "model_not_found",
-        message: `The model '${stable}' is unavailable. Access denied.`,
-      },
-    },
-    { error: { code: "permission_denied", message: `The model '${stable}' is unavailable.` } },
-    { error: { message: missing, code: "permission_denied" } },
-    { error: { message: missing, type: "permission_error" } },
-    { error: { message: missing, type: "authentication_error" } },
-    { proxy, detail: missing, code: 403 },
-    { proxy, detail: missing, code: "permission_denied" },
-    { proxy, detail: "The model 'other' does not exist." },
-    { proxy, detail: "Route not found", metadata: missing },
-    "Route not found",
-    "The model 'other' does not exist.",
-    `${missing} Access denied.`,
-  ])("does not retry an unrelated rejection or denial (case %#)", async (payload) => {
-    postJsonRequestMock.mockResolvedValueOnce({
-      response:
-        typeof payload === "string"
-          ? new Response(payload, { status: 404 })
-          : Response.json(payload, { status: 404 }),
-      release: vi.fn(async () => {}),
-    });
-    await expect(imageRuntime()({ cfg: customConfig() })).rejects.toThrow("404");
-    expect(postJsonRequestMock).toHaveBeenCalledOnce();
-  });
-
-  it.each([
-    "Route not found",
-    "The model 'other' does not exist.",
-    "The model 'google/gemini-3.1-flash-image-preview' does not exist.",
-  ])("does not retry an unrelated HTTP 404: %s", async (message) => {
-    postJsonRequestMock.mockResolvedValueOnce({
-      response: Response.json({ error: { message } }, { status: 404 }),
-      release: vi.fn(async () => {}),
-    });
-    await expect(imageRuntime()({ cfg: customConfig() })).rejects.toThrow("404");
-    expect(postJsonRequestMock).toHaveBeenCalledOnce();
-  });
-
-  it.each([
-    { name: "generic 404", code: undefined, cfg: customConfig() },
-    { name: "hosted", code: "model_not_found", cfg: {} },
-    {
-      name: "saved pin",
-      code: "model_not_found",
-      cfg: { ...customConfig(), ...savedImage("openrouter/google/gemini-3.1-flash-image").cfg },
-    },
-  ])("does not retry a $name with preview", async ({ cfg, code }) => {
-    postJsonRequestMock.mockRejectedValue(
-      new ProviderHttpError("model unavailable", { status: 404, code }),
-    );
-    await expect(imageRuntime()({ cfg })).rejects.toThrow("model unavailable");
-    expect(postJsonRequestMock).toHaveBeenCalledOnce();
-  });
-
-  it("leaves an explicit Google selection with the registered Google provider", async () => {
-    const google = {
-      id: "google",
-      capabilities: { generate: {}, edit: { enabled: false } },
-      generateImage: async () => ({
-        images: [{ buffer: Buffer.from("png"), mimeType: "image/png", fileName: "image.png" }],
-      }),
-    };
-    const providers = [buildOpenRouterImageGenerationProvider(), google];
-    const result = await runImage(
-      { cfg: {}, prompt: "draw a sticker", modelOverride: "google/gemini-3-pro-image-preview" },
-      {
-        listProviders: () => providers,
-        getProvider: (id) => providers.find((provider) => provider.id === id),
-      },
-    );
-    expect(result).toMatchObject({ provider: "google", model: "gemini-3-pro-image-preview" });
-    expect(postJsonRequestMock).not.toHaveBeenCalled();
-  });
-
   it.each([
     { name: "without references", inputImages: undefined, content: "draw a sticker" },
     {
@@ -403,7 +93,7 @@ describe("openrouter image generation provider", () => {
       ],
     });
     postJsonRequestMock.mockImplementationOnce((request) => {
-      expect(request).toMatchObject({ body: { model: "google/gemini-3.1-flash-image" } });
+      expect(request).toMatchObject({ body: { model: "google/gemini-3.1-flash-image-preview" } });
       return response;
     });
     const result = await generateImage({
@@ -425,7 +115,7 @@ describe("openrouter image generation provider", () => {
       url: "https://custom.openrouter.test/api/v1/chat/completions",
       headers,
       body: {
-        model: "google/gemini-3.1-flash-image",
+        model: "google/gemini-3.1-flash-image-preview",
         messages: [{ role: "user", content }],
         modalities: ["image", "text"],
         n: 2,
@@ -445,8 +135,7 @@ describe("openrouter image generation provider", () => {
   });
 
   it.each([
-    { model: "", expected: "google/gemini-3.1-flash-image" },
-    { model: "google/gemini-3-pro-image-preview", expected: "google/gemini-3-pro-image-preview" },
+    { model: "", expected: "google/gemini-3.1-flash-image-preview" },
     { model: "google/gemini-3.1-flash-image", expected: "google/gemini-3.1-flash-image" },
   ])("uses the custom endpoint selection for model '$model'", async ({ model, expected }) => {
     respondWithChat({ images: [{ imageUrl: { url: "data:image/png;base64,cG5n" } }] });
@@ -508,6 +197,20 @@ describe("openrouter image generation provider", () => {
     });
     expect(release).toHaveBeenCalledOnce();
   });
+
+  it.each(["google/gemini-3.1-flash-image-preview", "google/gemini-3-pro-image-preview"])(
+    "forwards an explicit hosted pin unchanged: %s",
+    async (model) => {
+      respond({ data: [{ b64_json: "cG5n" }] });
+      const result = await generateImage({ model });
+      expect(postJsonRequestMock).toHaveBeenCalledOnce();
+      expect(postRequest()).toMatchObject({
+        url: "https://openrouter.ai/api/v1/images",
+        body: { model },
+      });
+      expect(result.model).toBe(model);
+    },
+  );
 
   it("sends canonical reference images as input_references", async () => {
     respond({ data: [{ b64_json: "d2VicC1vbmU=", media_type: "image/webp" }] });

@@ -598,7 +598,6 @@ export function createImageGenerateTool(
                       agentDir: options?.agentDir,
                       modelOverride: model,
                       autoProviderFallback: explicitModelConfig ? false : undefined,
-                      implicitModel: !explicitModelConfig && !model,
                       size,
                       aspectRatio,
                       resolution: explicitResolution,
