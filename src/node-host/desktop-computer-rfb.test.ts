@@ -387,6 +387,37 @@ it("drains real mobile text bursts in order while native input is pending", asyn
   expect(stream.destroyed).toBe(false);
 });
 
+it("delivers a fresh frame while every native move has another move queued", async () => {
+  const { stream, computer } = fixture();
+  await handshake(stream);
+  stream.write(request);
+  await frame(stream);
+  computer.snapshot.mockResolvedValue({ ...image(), base64: BLUE });
+  const moving = createDeferred();
+  const pending = createDeferred<{ ok: true }>();
+  onTestFinished(() => pending.resolve({ ok: true }));
+  computer.act.mockImplementation(async () => {
+    const count = computer.act.mock.calls.length;
+    if (count === 1) {
+      stream.write(request);
+    }
+    stream.write(pointer(0, count % 2, 0));
+    if (count === 5) {
+      moving.resolve();
+      return await pending.promise;
+    }
+    return { ok: true };
+  });
+  stream.write(pointer(0, 0, 0));
+  await moving.promise;
+  expect(stream.readableLength).toBeGreaterThan(0);
+  expect(await frame(stream)).toEqual(Buffer.from(BLUE, "base64"));
+  expect(computer.act.mock.calls.map(([action]) => action)).toEqual(
+    [0, 1, 0, 1, 0].map((x) => expect.objectContaining({ action: "mouse_move", x, y: 0 })),
+  );
+  stream.destroy();
+});
+
 it("settles a backpressured write on abort without dispatching queued input", async () => {
   const { stream, computer, controller } = fixture();
   await handshake(stream);
@@ -638,9 +669,18 @@ it.each(["queued click", "held drag"] as const)(
   },
 );
 
+async function pointerFixture() {
+  const png = createSolidPngBuffer(8, 2, { r: 255, g: 0, b: 0 });
+  const snapshot = { ...image(png.toString("base64")), width: 8 };
+  const { stream, computer } = fixture(
+    vi.fn<ComputerDesktopSession["snapshot"]>(async () => snapshot),
+  );
+  await handshake(stream, 8);
+  return { stream, computer, png, snapshot };
+}
+
 it("maps completed clicks, drags, wheel, text and key chords using the last captured frame", async () => {
-  const { stream, computer } = fixture();
-  await handshake(stream);
+  const { stream, computer, snapshot } = await pointerFixture();
   stream.write(request);
   await frame(stream);
   const acted = createDeferred();
@@ -655,8 +695,8 @@ it("maps completed clicks, drags, wheel, text and key chords using the last capt
       pointer(1, 0, 0),
       pointer(0, 0, 0),
       pointer(1, 0, 0),
-      pointer(1, 1, 1),
-      pointer(0, 1, 1),
+      pointer(1, 5, 1),
+      pointer(0, 5, 1),
       pointer(8, 1, 1),
       pointer(0, 1, 1),
       key(true, 0xffe3),
@@ -675,17 +715,17 @@ it("maps completed clicks, drags, wheel, text and key chords using the last capt
       y: 0,
       refWidth: 1600,
       screenIndex: 0,
-      displayFrameId: image().displayFrameId,
+      displayFrameId: snapshot.displayFrameId,
     },
     {
       action: "left_click_drag",
       fromX: 0,
       fromY: 0,
-      x: 1,
+      x: 5,
       y: 1,
       refWidth: 1600,
       screenIndex: 0,
-      displayFrameId: image().displayFrameId,
+      displayFrameId: snapshot.displayFrameId,
     },
     {
       action: "scroll",
@@ -695,7 +735,7 @@ it("maps completed clicks, drags, wheel, text and key chords using the last capt
       scrollAmount: 1,
       refWidth: 1600,
       screenIndex: 0,
-      displayFrameId: image().displayFrameId,
+      displayFrameId: snapshot.displayFrameId,
     },
     { action: "key", keys: "ctrl+c", refWidth: 1600, screenIndex: 0 },
     { action: "type", text: "1", refWidth: 1600, screenIndex: 0 },
@@ -881,18 +921,22 @@ it("keeps a shortcut intact during passive mouse movement", async () => {
   ]);
 });
 
-it("tolerates secondary click jitter and discards secondary drags without losing input or frames", async () => {
-  const png = createSolidPngBuffer(8, 2, { r: 255, g: 0, b: 0 });
-  const snapshot = { ...image(png.toString("base64")), width: 8 };
-  const { stream, computer } = fixture(
-    vi.fn<ComputerDesktopSession["snapshot"]>(async () => snapshot),
-  );
-  await handshake(stream, 8);
+it("keeps jitter at the press point and never clicks after a drag returns", async () => {
+  const { stream, computer, png } = await pointerFixture();
   stream.write(request);
   await frame(stream);
   const next = frame(stream);
   stream.write(
     Buffer.concat([
+      pointer(1, 1, 0),
+      pointer(0, 2, 0),
+      pointer(1, 0, 0),
+      pointer(1, 7, 0),
+      pointer(1, 0, 0),
+      pointer(0, 0, 0),
+      pointer(1, 0, 0),
+      pointer(1, 7, 0),
+      pointer(0, 1, 0),
       pointer(4, 0, 0),
       pointer(0, 1, 0),
       pointer(2, 2, 0),
@@ -909,6 +953,8 @@ it("tolerates secondary click jitter and discards secondary drags without losing
   );
   expect(await next).toEqual(png);
   expect(computer.act.mock.calls.map(([action]) => action)).toEqual([
+    expect.objectContaining({ action: "left_click", x: 1, y: 0 }),
+    expect.objectContaining({ action: "left_click_drag", fromX: 0, fromY: 0, x: 1, y: 0 }),
     expect.objectContaining({ action: "right_click", x: 0, y: 0 }),
     expect.objectContaining({ action: "middle_click", x: 2, y: 0 }),
     expect.objectContaining({ action: "left_click", x: 6, y: 1 }),

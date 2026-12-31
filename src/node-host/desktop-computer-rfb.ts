@@ -27,7 +27,7 @@ const VERSION = Buffer.from("RFB 003.008\n");
 const MAX_INPUT_BYTES = 64 * 1024;
 const MAX_TEXT_BYTES = 16 * 1024;
 const MAX_PENDING_ACTIONS = 32;
-const SECONDARY_CLICK_TOLERANCE_PX = 2;
+const CLICK_TOLERANCE_PX = 2;
 const MAX_IMAGE_BYTES = 0x3fffff;
 const TIGHT = 7;
 const TIGHT_PNG = -260;
@@ -181,7 +181,7 @@ class ComputerRfbStream extends Duplex {
   private width = 0;
   private height = 0;
   private frame: FrameMapping | undefined;
-  private requested = false;
+  private actionsBeforeFrame: number | undefined;
   private blocked = false;
   private busy = false;
   private actions: DesktopInput[] = [];
@@ -190,7 +190,7 @@ class ComputerRfbStream extends Duplex {
   private taps: { symbol: number; action: DesktopInput | undefined; released: boolean }[] = [];
   private clipboardText: string | undefined;
   private pointer:
-    | { button: number; x: number; y: number; frame: FrameMapping }
+    | { button: number; x: number; y: number; frame: FrameMapping; dragged: boolean }
     | "ignore-until-release"
     | undefined;
   private buttons = 0;
@@ -392,7 +392,7 @@ class ComputerRfbStream extends Duplex {
         ) {
           throw protocolError("invalid framebuffer request bounds");
         }
-        this.requested = true;
+        this.actionsBeforeFrame ??= this.actions.length;
         break;
       case 4:
         if (message[1]! > 1) {
@@ -528,6 +528,9 @@ class ComputerRfbStream extends Duplex {
     }
     const pressed = buttons & 7;
     const start = this.pointer;
+    if (start && start !== "ignore-until-release") {
+      start.dragged ||= Math.hypot(x - start.x, y - start.y) > CLICK_TOLERANCE_PX;
+    }
     if (
       this.keys.size ||
       start === "ignore-until-release" ||
@@ -535,9 +538,7 @@ class ComputerRfbStream extends Duplex {
       (buttons & 120 && (pressed || start)) ||
       (pressed && pressed !== 1 && pressed !== 2 && pressed !== 4) ||
       (start && pressed && pressed !== start.button) ||
-      (start &&
-        start.button !== 1 &&
-        Math.hypot(x - start.x, y - start.y) > SECONDARY_CLICK_TOLERANCE_PX)
+      (start && start.button !== 1 && start.dragged)
     ) {
       this.pointer = buttons ? "ignore-until-release" : undefined;
       this.buttons = buttons;
@@ -554,14 +555,16 @@ class ComputerRfbStream extends Duplex {
       }
     }
     if (pressed && !start) {
-      this.pointer = { button: pressed, x, y, frame: this.frame };
+      this.pointer = { button: pressed, x, y, frame: this.frame, dragged: false };
     } else if (!pressed && start) {
       this.pointer = undefined;
-      if (start.button === 1 && (start.x !== x || start.y !== y)) {
-        this.enqueue(
-          { action: "left_click_drag", fromX: start.x, fromY: start.y, x, y },
-          start.frame,
-        );
+      if (start.dragged) {
+        if (start.x !== x || start.y !== y) {
+          this.enqueue(
+            { action: "left_click_drag", fromX: start.x, fromY: start.y, x, y },
+            start.frame,
+          );
+        }
       } else {
         this.enqueue(
           {
@@ -621,6 +624,10 @@ class ComputerRfbStream extends Duplex {
     };
   }
 
+  private get frameDue(): boolean {
+    return this.actionsBeforeFrame === 0 && !this.blocked;
+  }
+
   private pump(): void {
     if (this.busy || this.destroyed) {
       return;
@@ -632,11 +639,7 @@ class ComputerRfbStream extends Duplex {
       )
       .finally(() => {
         this.busy = false;
-        if (
-          this.phase === "initializing" ||
-          this.actions.length ||
-          (this.phase === "messages" && this.requested && !this.blocked)
-        ) {
+        if (this.phase === "initializing" || this.actions.length || this.frameDue) {
           this.pump();
         }
       });
@@ -661,8 +664,11 @@ class ComputerRfbStream extends Duplex {
       this.parseInput();
     }
     while (!this.destroyed) {
-      const action = this.actions.shift();
-      if (action) {
+      if (this.actions.length && !this.frameDue) {
+        const action = this.actions.shift()!;
+        if (this.actionsBeforeFrame) {
+          this.actionsBeforeFrame--;
+        }
         if (
           "x" in action &&
           (action.displayFrameId !== this.frame?.id ||
@@ -675,8 +681,8 @@ class ComputerRfbStream extends Duplex {
           throw protocolError("native input refused");
         }
         this.parseInput();
-      } else if (this.phase === "messages" && this.requested && !this.blocked) {
-        this.requested = false;
+      } else if (this.frameDue) {
+        this.actionsBeforeFrame = undefined;
         const image = await this.capture();
         if (this.destroyed) {
           return;
