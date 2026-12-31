@@ -32,6 +32,7 @@ import type { SessionEventExecution } from "./session-event-contract.js";
 import type { InteractionExecution } from "./session-event-handoff.js";
 import { prepareSourceReplyContinuation } from "./source-reply-continuation.js";
 import { resolveFollowupReplyExpectation } from "./source-reply-delivery-mode.js";
+import { recordSteeredReplyCompletion } from "./steered-reply-completion.js";
 import { withVisibleWorkSessionReporter } from "./visible-work-sessions.js";
 
 const messageToolOutcomeLog = createSubsystemLogger("auto-reply/message-tool-outcome");
@@ -57,6 +58,14 @@ async function recordAgentTurnExecutionOutcome(
     }
   }
   const executionStatus = resolveAgentTurnExecutionStatus(result?.outcome);
+  recordSteeredReplyCompletion(
+    params.replyOperation,
+    executionStatus === "ok"
+      ? { kind: "completed" }
+      : executionStatus === "cancelled"
+        ? { kind: "aborted" }
+        : { kind: "failed", error: "Agent run failed" },
+  );
   if (
     !(
       result?.outcome.kind === "rejected" &&

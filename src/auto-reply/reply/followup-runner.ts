@@ -71,6 +71,7 @@ import {
   isReplyOperationStalledBeforeOutput,
   resolveStalledTurnNoticeText,
 } from "./stalled-turn-recovery.js";
+import { captureSteeredReplyPayloads } from "./steered-reply-completion.js";
 import { createTypingSignaler } from "./typing-mode.js";
 import { createTypingController, type TypingController } from "./typing.js";
 
@@ -398,6 +399,7 @@ export function createFollowupRunner(
         onObservedReplyDelivery,
       });
       terminalPayloads = delivery.kind === "source-retry" ? [] : delivery.payloads;
+      terminalPayloads = await captureSteeredReplyPayloads(turn.operation)(terminalPayloads, "raw");
       deliveryPending ||= delivery.kind === "pending";
       sourceRetryPending = delivery.kind === "source-retry";
       if (

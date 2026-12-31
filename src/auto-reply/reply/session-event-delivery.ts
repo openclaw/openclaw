@@ -1,4 +1,5 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import type { ReplyPayload } from "../../shared/reply-payload.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
@@ -12,6 +13,7 @@ import {
 import { checkExecReportRoute, resolveExecExitDelivery } from "./exec-exit-delivery.js";
 import type { SessionEventOptions, SessionEventTarget } from "./session-event-contract.js";
 import { getSessionEventRuntimeConfig } from "./session-event-target.js";
+import { captureSteeredReplyPayloads, ownsSteeredReplyRoute } from "./steered-reply-completion.js";
 
 type RouteReplyParams = Parameters<typeof import("./route-reply.js").routeReply>[0];
 type SessionEventDeliveryParams = Pick<
@@ -67,6 +69,7 @@ export function createSessionEventReplyDelivery(params: {
   assertCurrent: () => void;
   assertEffectCurrent: () => void;
   sourceReplyDelivered: () => boolean;
+  operation?: () => ReplyOperation | undefined;
   onDelivered?: () => void;
 }) {
   const job = params.options.scheduledAutomation?.job;
@@ -93,7 +96,11 @@ export function createSessionEventReplyDelivery(params: {
     summary?: string;
     readonly channelRoute: DeliveryContext | undefined;
     readonly shownInSession: boolean;
-    deliver: (payload: ReplyPayload, kind: "tool" | "block" | "final") => Promise<void>;
+    deliver: (
+      payload: ReplyPayload,
+      kind: "tool" | "block" | "final",
+      replyPayloadHooked?: boolean,
+    ) => Promise<void>;
   } = {
     delivered: false,
     deliveryAttempted: false,
@@ -106,7 +113,7 @@ export function createSessionEventReplyDelivery(params: {
       const current = conversation();
       return current !== undefined && !current.route?.channel;
     },
-    async deliver(payload, kind) {
+    async deliver(payload, kind, replyPayloadHooked = false) {
       await params.prepareCurrent();
       if (kind === "final" && payload.text && (!payload.isStatusNotice || payload.isError)) {
         state.summary ??= truncateUtf16Safe(payload.text, 2000);
@@ -122,6 +129,7 @@ export function createSessionEventReplyDelivery(params: {
         !metadata?.terminalProviderError &&
         !metadata?.continuationStatus;
       const saved = params.options.execDelivery;
+      const operation = params.operation?.();
       if (saved?.reportRoute !== undefined) {
         const target = params.target();
         if (
@@ -132,15 +140,15 @@ export function createSessionEventReplyDelivery(params: {
         ) {
           return;
         }
-        if (params.sourceReplyDelivered()) {
-          params.onDelivered?.();
-          return;
-        }
         route = resolveExecExitDelivery(
           params.options,
           target,
           params.route() ?? target.deliveryContext,
         ).destination;
+        if (params.sourceReplyDelivered() && (!route || !ownsSteeredReplyRoute(operation, route))) {
+          params.onDelivered?.();
+          return;
+        }
         if (
           !route ||
           !(await checkExecReportRoute(target, saved.reportRoute, params.assertEffectCurrent))
@@ -176,13 +184,16 @@ export function createSessionEventReplyDelivery(params: {
       }
       if (
         (params.options.source === "cron_failure_repair" && payload.isCompactionNotice === true) ||
-        (params.options.suppressErrorDelivery && payload.isError === true) ||
-        (kind === "final" && params.sourceReplyDelivered())
+        (params.options.suppressErrorDelivery && payload.isError === true)
       ) {
         return;
       }
+      const callbackOwned = kind === "final" && ownsSteeredReplyRoute(operation, route);
+      if (kind === "final" && params.sourceReplyDelivered() && !callbackOwned) {
+        return;
+      }
       const deliverReply = await prepareSessionEventDelivery(route, params.assertCurrent);
-      state.deliveryAttempted = true;
+      state.deliveryAttempted ||= !callbackOwned;
       if (job?.payload.kind === "agentTurn") {
         const { resolveStaleCronDeliveryError } =
           await import("../../cron/isolated-agent/delivery-dispatch-policy.js");
@@ -217,6 +228,16 @@ export function createSessionEventReplyDelivery(params: {
           getSessionEventRuntimeConfig(),
         );
         labeled = deliveryPayload !== routedPayload;
+      }
+      if (callbackOwned) {
+        await params.options.scheduledAutomation?.beforeDeliver?.();
+        assertDeliveryCurrent();
+        await captureSteeredReplyPayloads(operation, route)(
+          [deliveryPayload],
+          replyPayloadHooked ? "reply-hooked" : "raw",
+        );
+        assertDeliveryCurrent();
+        return;
       }
       const result = await deliverReply({
         cfg: getSessionEventRuntimeConfig(),

@@ -11,6 +11,7 @@ import { readSessionControllerSteerNow } from "../../sessions/session-controller
 import { testing } from "../../sessions/session-controller.test-support.js";
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import type { QueuedFollowupReplyBatch } from "../get-reply-options.types.js";
 import { runActiveReplySteer } from "./agent-runner-steer-adoption.js";
 import {
   attachSteerBackend,
@@ -19,10 +20,16 @@ import {
 import { clearSessionQueues } from "./queue/cleanup.js";
 import { getExistingFollowupQueue } from "./queue/state.js";
 import type { FollowupRun } from "./queue/types.js";
+import { replyCallbackCustody } from "./reply-callback-custody.js";
 import type { ReplyOperationRunState } from "./reply-operation-run-state.js";
 import { createTestReplyOperation } from "./reply-run-registry.test-helpers.js";
 import { prepareReplyToolAuthority } from "./reply-tool-authority.js";
 import { createQueueTestRun } from "./reply-tool-authority.test-support.js";
+import {
+  bindSteeredReplyCompletion,
+  captureSteeredReplyPayloads,
+  recordSteeredReplyCompletion,
+} from "./steered-reply-completion.js";
 
 afterEach(() => {
   testing.resetSessionControllerForTest();
@@ -61,65 +68,103 @@ function preparedDelivery(
   };
 }
 
-it("consumes human steering once after the same logical owner recovers its detached backend", async () => {
-  await withOpenClawTestState({ scenario: "minimal" }, async () => {
-    const key = "agent:main:recovered-worker-steering";
-    const run = createQueueTestRun({
-      prompt: "use these new human requirements",
-      messageId: "recovery-human-input",
-      originatingChannel: "webchat",
-    });
-    Object.assign(run.run, { agentId: "main", sessionKey: key, senderIsOwner: true });
-    const { operation, fingerprint } = await prepareOperation(run);
-    const oldQueue = vi.fn(async () => {});
-    attachSteerBackend(operation, fingerprint, { runId: "old-attempt", queueMessage: oldQueue });
-    const oldBackend = getSessionControllerEntryForOperation(operation).attachment?.backend?.handle;
-    expect(oldBackend).toBeDefined();
-    operation.detachBackend(oldBackend!);
-    const readiness = vi.spyOn(controllerState, "waitForReplyOperationBackend");
-    const followup = vi.fn(async () => {});
-    const resultState: ReplyOperationRunState = {};
-    const delivered: string[] = [];
-    const recoveredQueue = vi.fn<
-      NonNullable<Parameters<typeof attachSteerBackend>[2]["queueMessageAsync"]>
-    >(async (text, options, preparation) => {
-      await preparation.prepareCurrent();
-      preparation.assertCurrent();
-      delivered.push(text);
-      options?.onQueueAccepted?.(true);
-    });
-    const steering = runActiveReplySteer(
-      createSteerParams(key, run, operation, {
-        opts: { runId: run.messageId },
-        replyOperationRunState: resultState,
-        runFollowup: followup,
-      }),
-    );
-    try {
-      await vi.waitFor(() => expect(readiness).toHaveBeenCalledOnce());
-      expect(oldQueue).not.toHaveBeenCalled();
-      attachSteerBackend(operation, fingerprint, {
-        runId: "recovered-attempt",
-        async queueMessage() {
-          throw new Error("Expected awaited steering preparation");
-        },
-        queueMessageAsync: recoveredQueue,
+it.each(["completed", "failed", "aborted"] as const)(
+  "retains steered completion when the recovered consuming owner is %s",
+  async (outcome) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const key = "agent:main:recovered-worker-steering";
+      const run = createQueueTestRun({
+        prompt: "use these new human requirements",
+        messageId: "recovery-human-input",
+        originatingChannel: "webchat",
       });
-      await expect(steering).resolves.toBe("handled");
-      expect(delivered).toEqual([run.prompt]);
-      expect(recoveredQueue).toHaveBeenCalledOnce();
-      expect(resultState.admission).toEqual({ status: "accepted", mode: "steer" });
-      expect(run.controllerInput?.phase).toBe("consumed");
-      expect(run.controllerInput?.consumingTurnSettlement).toBe(operation.ownerSettlement);
-      expect(followup).not.toHaveBeenCalled();
-    } finally {
-      readiness.mockRestore();
-      clearSessionQueues([key], "reset", getSessionControllerEntryForOperation(operation).target);
-      operation.complete();
-      await steering;
-    }
-  });
-});
+      Object.assign(run.run, { agentId: "main", sessionKey: key, senderIsOwner: true });
+      const { operation, fingerprint } = await prepareOperation(run);
+      const settled = createDeferred<QueuedFollowupReplyBatch>();
+      let retainedCallbacks = 0;
+      const retain = vi.fn(() => {
+        retainedCallbacks += 1;
+        return () => {
+          retainedCallbacks -= 1;
+        };
+      });
+      run[replyCallbackCustody] = { retain };
+      run.queuedFollowupReplyDisposition = {
+        kind: "deliver",
+        deliver: Object.assign((batch: QueuedFollowupReplyBatch) => settled.resolve(batch), {
+          ownsCompletion: () => true,
+        }),
+      };
+      bindSteeredReplyCompletion(operation, "recovered-attempt", run, () => {});
+      const beforeJoin = captureSteeredReplyPayloads(operation);
+      const oldQueue = vi.fn(async () => {});
+      attachSteerBackend(operation, fingerprint, { runId: "old-attempt", queueMessage: oldQueue });
+      const oldBackend =
+        getSessionControllerEntryForOperation(operation).attachment?.backend?.handle;
+      expect(oldBackend).toBeDefined();
+      operation.detachBackend(oldBackend!);
+      const readiness = vi.spyOn(controllerState, "waitForReplyOperationBackend");
+      const followup = vi.fn(async () => {});
+      const resultState: ReplyOperationRunState = {};
+      const delivered: string[] = [];
+      const recoveredQueue = vi.fn<
+        NonNullable<Parameters<typeof attachSteerBackend>[2]["queueMessageAsync"]>
+      >(async (text, options, preparation) => {
+        await preparation.prepareCurrent();
+        preparation.assertCurrent();
+        delivered.push(text);
+        options?.onQueueAccepted?.(true);
+      });
+      const steering = runActiveReplySteer(
+        createSteerParams(key, run, operation, {
+          opts: { runId: run.messageId },
+          replyOperationRunState: resultState,
+          runFollowup: followup,
+        }),
+      );
+      try {
+        await vi.waitFor(() => expect(readiness).toHaveBeenCalledOnce());
+        expect(oldQueue).not.toHaveBeenCalled();
+        attachSteerBackend(operation, fingerprint, {
+          runId: "recovered-attempt",
+          async queueMessage() {
+            throw new Error("Expected awaited steering preparation");
+          },
+          queueMessageAsync: recoveredQueue,
+        });
+        await expect(steering).resolves.toBe("handled");
+        expect(delivered).toEqual([run.prompt]);
+        expect(recoveredQueue).toHaveBeenCalledOnce();
+        expect(resultState.admission).toEqual({ status: "accepted", mode: "steer" });
+        expect(run.controllerInput?.phase).toBe("consumed");
+        expect(run.controllerInput?.consumingTurnSettlement).toBe(operation.ownerSettlement);
+        expect(followup).not.toHaveBeenCalled();
+        expect(retain).toHaveBeenCalled();
+        expect(retainedCallbacks).toBe(1);
+        await beforeJoin([{ text: "before joining" }], "prepared");
+        await captureSteeredReplyPayloads(operation)([{ text: "after joining" }], "prepared");
+        recordSteeredReplyCompletion(operation, { kind: "completed" });
+        if (outcome === "failed") {
+          operation.fail("run_failed", new Error("consuming run failed"));
+        } else if (outcome === "aborted") {
+          operation.abortByUser();
+        }
+        operation.complete();
+        expect(await settled.promise).toMatchObject({
+          runId: "recovered-attempt",
+          payloads: outcome === "completed" ? [{ text: "after joining" }] : [],
+          completion: { kind: outcome },
+        });
+        await vi.waitFor(() => expect(retainedCallbacks).toBe(0));
+      } finally {
+        readiness.mockRestore();
+        clearSessionQueues([key], "reset", getSessionControllerEntryForOperation(operation).target);
+        operation.complete();
+        await steering;
+      }
+    });
+  },
+);
 
 it("reports the wait of a steer the reply runner delivers", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {

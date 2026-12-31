@@ -706,6 +706,7 @@ export function enqueueSessionEventForHost(
     prepareCurrent,
     assertCurrent,
     assertEffectCurrent,
+    operation: () => operation,
     sourceReplyDelivered: () =>
       sourceDeliveryOutcome?.satisfiesSourceDelivery === true ||
       (options.execDelivery?.reportRoute !== undefined &&
@@ -725,11 +726,15 @@ export function enqueueSessionEventForHost(
       log.warn("Could not attach reply media", { occurrenceId, error: formatErrorMessage(error) });
     }
   };
-  const deliverReply = async (payload: ReplyPayload, kind: "block" | "final") => {
-    await deliver(payload, kind);
+  const deliverReply = async (
+    payload: ReplyPayload,
+    kind: "block" | "final",
+    replyPayloadHooked = false,
+  ) => {
+    await deliver(payload, kind, replyPayloadHooked);
     deliveredReplies.push(payload);
   };
-  const deliver: typeof delivery.deliver = async (payload, kind) => {
+  const deliver: typeof delivery.deliver = async (payload, kind, replyPayloadHooked) => {
     if (
       getReplyPayloadMetadata(payload)?.continuationStatus &&
       waitProgress?.carry() &&
@@ -737,7 +742,7 @@ export function enqueueSessionEventForHost(
     ) {
       return;
     }
-    await delivery.deliver(payload, kind);
+    await delivery.deliver(payload, kind, replyPayloadHooked);
   };
   signal.addEventListener("abort", onAbort, { once: true });
   const execute = async () => {
@@ -938,7 +943,9 @@ export function enqueueSessionEventForHost(
       ctx,
       dispatcherOptions: {
         deliver: (payload, info) =>
-          info.kind === "tool" ? deliver(payload, info.kind) : deliverReply(payload, info.kind),
+          info.kind === "tool"
+            ? deliver(payload, info.kind, true)
+            : deliverReply(payload, info.kind, true),
         onError: (error) => {
           failure ??= error instanceof Error ? error : String(error);
         },

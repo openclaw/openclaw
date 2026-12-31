@@ -9,8 +9,12 @@ import {
   suppressPendingFinalDelivery,
 } from "../../auto-reply/reply/dispatch-from-config.pending-final.js";
 import type { InternalGetReplyOptions } from "../../auto-reply/reply/get-reply.types.js";
-import { isReplyDispatchDeliveryPending } from "../../auto-reply/reply/reply-dispatch-outcome.js";
+import {
+  isReplyDispatchDeliveryPending,
+  resolveReplyDispatchDeliveryOutcome,
+} from "../../auto-reply/reply/reply-dispatch-outcome.js";
 import { runWithSessionInitConflictRetry } from "../../auto-reply/reply/session-init-conflict-retry.js";
+import { captureSteeredReplyPayloads } from "../../auto-reply/reply/steered-reply-completion.js";
 import { withReplySystemEventContext } from "../../auto-reply/reply/system-event-session-key.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import {
@@ -41,6 +45,7 @@ import {
 } from "../../infra/outbound/payloads.js";
 import type { OutboundPayloadPlan } from "../../infra/outbound/reply-payload-parts.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
+import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { copyChannelParticipantAdmissionEvidence } from "../message-access/admission-evidence.js";
 import { resolveMessageReceiptPrimaryId } from "../message/receipt.js";
 import { createChannelReplyPipeline } from "../message/reply-pipeline.js";
@@ -387,8 +392,14 @@ async function dispatchChannelTurnWithDeliveryOwner(
   const pendingAttempts: PendingChannelDeliveryAttempt[] = [];
   const suppressedAttempts: PendingChannelDeliveryAttempt[] = [];
   let agentRun: [runId?: string, executionIdentityToken?: ExecutionToken] = [];
+  let replyOperation: ReplyOperation | undefined;
+  const sourceReplyOptions: InternalGetReplyOptions | undefined = replyPipeline.replyOptions;
   const replyOptions: InternalGetReplyOptions = {
-    ...replyPipeline.replyOptions,
+    ...sourceReplyOptions,
+    onReplyOperationOwned: (operation) => {
+      replyOperation = operation;
+      return sourceReplyOptions?.onReplyOperationOwned?.(operation);
+    },
     assertChannelAuthority: params.assertAuthority,
     pinnedMainDmRouteSessionKey: resolvePinnedMainDmRouteSessionKey(params.record?.updateLastRoute),
     ...observeAgentRunStart(replyPipeline.replyOptions, (start) => {
@@ -460,6 +471,8 @@ async function dispatchChannelTurnWithDeliveryOwner(
     info: ChannelDeliveryInfo,
     operation: ChannelDeliveryOperation<T>,
   ): Promise<ChannelDeliveryResult | void> {
+    const captureSteered =
+      info.kind === "final" ? captureSteeredReplyPayloads(replyOperation) : undefined;
     const preparedPayloadResult = delivery.preparePayload
       ? await delivery.preparePayload(payload, info)
       : payload;
@@ -579,6 +592,12 @@ async function dispatchChannelTurnWithDeliveryOwner(
       pendingAttempts.push(attempt);
     } else {
       await settleChannelDeliveryAttempt(attempt, delivery.onDelivered);
+      if (
+        resolveReplyDispatchDeliveryOutcome(result) === "delivered" &&
+        !isReplyDispatchDeliveryPending(result)
+      ) {
+        await captureSteered?.([effectivePayload], "prepared");
+      }
     }
     return result;
   }
