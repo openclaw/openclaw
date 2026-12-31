@@ -342,7 +342,7 @@ class GatewaySettingsScreenTest {
     composeRule.onNodeWithText("Rename").performClick()
     composeRule.onNode(hasSetTextAction()).performTextReplacement("Renamed QA Gateway")
     composeRule.onNodeWithText("Save").performClick()
-    composeRule.waitUntil { composeRule.onAllNodesWithText("Renamed QA Gateway").fetchSemanticsNodes().isNotEmpty() }
+    composeRule.waitUntil { composeRule.onAllNodesWithText("Save").fetchSemanticsNodes().isEmpty() }
 
     composeRule.onNodeWithText("Forget Gateway").performScrollTo().performClick()
     composeRule.onNodeWithText("Forget Renamed QA Gateway?").assertIsDisplayed()
