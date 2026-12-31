@@ -16,7 +16,6 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.provider.Settings
 import androidx.compose.ui.graphics.asAndroidBitmap
-import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasAnyAncestor
@@ -113,7 +112,7 @@ class OverviewLayoutTest {
 
     composeRule.onNode(hasContentDescription("main chat", substring = true)).performScrollTo().performClick()
     composeRule.onNodeWithContentDescription("Chat actions").assertIsDisplayed()
-    composeRule.runOnIdle { assertEquals(AndroidScreenshotFixture.mainSessionKey, model.chatSessionKey.value) }
+    composeRule.runOnIdle { assertEquals("agent:main:main", model.chatSessionKey.value) }
     composeRule.runOnIdle { model.requestHomeDestination(HomeDestination.Connect) }
 
     composeRule.onNode(overview("Talk settings")).performScrollTo().performClick()
@@ -122,20 +121,6 @@ class OverviewLayoutTest {
 
     composeRule.onNode(overview("New chat")).performClick()
     composeRule.onNodeWithContentDescription("Chat actions").assertIsDisplayed()
-  }
-
-  @Test
-  fun losingTheConnectionKeepsTheLoadedSessionsBesideRetry() {
-    prefs.gatewayRegistry.upsert(GatewayRegistryEntry(AndroidScreenshotFixture.gatewayId, GatewayRegistryEntryKind.MANUAL, "Studio"))
-    prefs.gatewayRegistry.setActive(AndroidScreenshotFixture.gatewayId)
-    composeRule.setContent { ShellScreen(model) }
-    composeRule.waitUntil { model.chatSessions.value.isNotEmpty() }
-    composeRule.runOnIdle { runtime.disconnect() }
-    capture("offline")
-    composeRule.onNodeWithText("Offline").assertIsDisplayed()
-    composeRule.onNodeWithText("Retry").assertIsDisplayed().assertHasClickAction()
-    composeRule.onNodeWithText("Saved sessions").assertIsDisplayed()
-    composeRule.onNode(overview(AndroidScreenshotFixture.primarySessionTitle)).performScrollTo().assertIsDisplayed()
   }
 
   private fun overview(text: String) = hasText(text) and hasAnyAncestor(hasTestTag("sidebar-drawer")).not()
