@@ -1373,6 +1373,57 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   );
 
   it.skipIf(process.platform === "win32")(
+    "retains the original bare lookup only for a matching manual Mac rule",
+    async () => {
+      const cwd = fixtureDir("app-manual-");
+      vi.stubEnv("PATH", "/bin:/usr/bin");
+      const invoke = (payload: string, pattern: string) => {
+        approvalsStore.saveExecApprovals(
+          policy("allowlist", "off", "deny", { main: { allowlist: [{ pattern }] } }),
+        );
+        return runMac({
+          command: ["/bin/sh", "-c", payload],
+          rawCommand: payload,
+          cwd,
+          security: "allowlist",
+          runViaResponse: macSuccess(),
+        });
+      };
+      const named = await invoke("date -u", "date");
+      expect(readMacCall(named.requestExecHost).request).toMatchObject({
+        command: ["/bin/sh", "-c", "/bin/date -u"],
+        lookupName: "date",
+        cwd,
+      });
+      expect((await invoke("/bin/date -u", "date")).requestExecHost).not.toHaveBeenCalled();
+      const explicit = await invoke("/bin/date -u", fs.realpathSync("/bin/date"));
+      expect(readMacCall(explicit.requestExecHost).request).not.toHaveProperty("lookupName");
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "binds a childless external on Mac and keeps shell lookup in the shell",
+    async () => {
+      const cwd = fixtureDir("app-lookup-");
+      const selected = "/usr/bin/env";
+      vi.stubEnv("PATH", "/usr/bin:/bin");
+      for (const [command, expected] of [
+        ["env", selected],
+        ["command -v printf", "command -v printf"],
+      ] as const) {
+        const run = await runMac({
+          command: ["/bin/sh", "-c", command],
+          rawCommand: command,
+          cwd,
+          approved: true,
+          runViaResponse: macSuccess(),
+        });
+        expect(readMacCall(run.requestExecHost).request.command[2]).toBe(expected);
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "keeps a quoted private launcher and its selected child through Mac delegation",
     async () => {
       const cwd = fixtureDir("app-work-");
@@ -1410,6 +1461,8 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   it.skipIf(process.platform === "win32").each([
     ["report OK", "work"],
     ["/bin/cat note.txt", "work"],
+    ["ls", "bin\nnote.txt\nreports"],
+    ["echo *", "bin note.txt reports"],
     ["ls reports", "note.txt"],
     ["touch output", ""],
   ] as const)(
@@ -1454,6 +1507,25 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       fs.writeFileSync(path.join(home, ".profile"), 'cd "$HOME" || exit 1\n');
       expect(await invoke()).toMatchObject({ success: false, stdout: "" });
       expect(fs.existsSync(path.join(home, "output"))).toBe(false);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "checks the owning login boundary inside a non-login shell",
+    async () => {
+      const cwd = fixtureDir("nested-login-");
+      const invoke = (payload: string) =>
+        runLocal({
+          command: ["/bin/sh", "-c", `/bin/sh -lc '${payload}'`],
+          cwd,
+          approved: true,
+        });
+      for (const payload of ["/bin/cat note.txt", "/bin/ls", "echo *"]) {
+        expect((await invoke(payload)).runCommand).not.toHaveBeenCalled();
+      }
+      for (const payload of ["/bin/cat /dev/null", "/usr/bin/printf OK"]) {
+        expect((await invoke(payload)).runCommand).toHaveBeenCalledOnce();
+      }
     },
   );
 

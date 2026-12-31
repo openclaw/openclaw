@@ -1238,6 +1238,11 @@ it.skipIf(process.platform === "win32")(
 
 it.skipIf(process.platform === "win32").each([
   ["named", "date -u", false],
+  ["alias", "report -u", false],
+  ["changed alias", "report -u +%Y", true],
+  ["excluded carrier", "npm --version", true],
+  ["excluded target", "report --version", true],
+  ["sensitive", "env PGPASSWORD=fixture date -u", true],
   ["changed", "date -u +%Y", true],
   ["projected", "sh -c 'date -u'", true],
   ["builtin", "printf OK", true],
@@ -1259,7 +1264,17 @@ it.skipIf(process.platform === "win32").each([
       () => "/bin/date",
     );
     const date = await fs.realpath(selectedDate);
-    if (command.startsWith("env ")) {
+    if (command.startsWith("report ") || command.startsWith("npm ")) {
+      const bin = path.join(request.workdir, "bin");
+      await fs.mkdir(bin);
+      const npm = path.join(bin, "npm");
+      await fs.writeFile(npm, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+      await fs.symlink(mode === "excluded target" ? npm : selectedDate, path.join(bin, "report"));
+      vi.stubEnv("PATH", `${bin}:/usr/bin:/bin`);
+    }
+    if (mode === "sensitive" || mode.startsWith("excluded")) {
+      saveRules([]);
+    } else if (command.startsWith("env ")) {
       const { launcher } = await privateEnvCommand();
       const argPattern = mode === "bound launcher" ? `^${selectedDate} -u$` : "^date -u$";
       saveRules([{ pattern: date }, { pattern: launcher, argPattern }], {
@@ -1295,7 +1310,15 @@ it.skipIf(process.platform === "win32").each([
       expect(companion.mock.calls[0]?.[0].request.command.at(-1)).toContain(` ${selectedDate} -u`);
     }
     const approval = rpc.mock.calls.find(([method]) => method === "exec.approval.request")?.[2];
-    if (["projected", "builtin", "unquoted", "expanded"].includes(mode)) {
+    if (mode === "sensitive") {
+      expect(approval.systemRunPlan.commandPreview).toContain(`/usr/bin/env ${selectedDate}`);
+      expect(approval.systemRunPlan.commandPreview).not.toContain("fixture");
+      expect(companion.mock.calls[0]?.[0].request.command[2]).toContain("PGPASSWORD=fixture");
+    }
+    if (
+      mode.startsWith("excluded") ||
+      ["projected", "builtin", "unquoted", "expanded"].includes(mode)
+    ) {
       expect(approval?.unavailableDecisions).toEqual(["allow-always"]);
     }
     if (mode === "quoted") {

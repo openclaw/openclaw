@@ -291,9 +291,10 @@ A stricter approvals document on the host still wins, except in a full-permissio
 ## Allowlist (per agent)
 
 - Paths or globs: `/opt/homebrew/bin/rg`, `~/.local/bin/*`, `~/path/to/**/bin/peekaboo`.
-- Bare names: `rg` matches via `PATH` only, never `./rg` or `/tmp/rg`.
+- Bare names: `rg` matches via `PATH`, never `./rg` or `/tmp/rg`. Node and Mac app must find the same program.
 
-The Gateway cannot see node `PATH`. Use absolute paths or **Always allow here**.
+The Gateway can't see node `PATH`. Use absolute paths or **Always allow here**.
+With older Mac apps, use **Allow once** if available.
 
 Use agent ID `main`. Writes to `agents.default` fail. `openclaw doctor --fix`
 [migrates older policies](/gateway/doctor/config-migrations#exec-approval-policy).
@@ -317,9 +318,9 @@ Only successfully analyzed commands match automatically. [Some always fail](/too
 
 Replace unrestricted `python3` rules.
 
-Update nodes, Gateway and macOS companion together, or the executing node first.
-Enforce its allowlist until the sender and forwarding Gateway are current.
-Repeat preparation for pending plans missing launcher identity.
+Update nodes, Gateway and Mac app together, or nodes first.
+Enforce node allowlists until senders and Gateways update.
+Repeat preparation if launcher identity is missing.
 
 - Pause jobs relying solely on generated `cwd-argv:v1` rules marked `renew` by
   `openclaw approvals get` on macOS/Linux (`renew on POSIX` for unknown targets).
@@ -388,9 +389,8 @@ Double-quote spaced or empty `cmd.exe` arguments. Review profiles, directory cha
 and `-PSConsoleFile` in full. Nodes recheck script and console files.
 Omit `-ConfigurationFile` or `-SettingsFile` only when optional.
 
-Linux login shells can change directories, affecting relative launchers, `PATH`,
-scripts after `-` or `--` and `./-x`. Node `exec` sends shell text.
-Even absolute paths can fail preparation.
+Directory-dependent commands can stop after login changes directories or before
+nested login. Absolute paths can fail preparation.
 
 To skip login, verify both paths. Send
 `command: ["/bin/sh", "-", "/work/-x", "report"]` and `cwd: "/work"` to `system.run.prepare`.

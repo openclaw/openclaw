@@ -5,6 +5,7 @@ import {
   readNonBlankString,
 } from "@openclaw/normalization-core/string-coerce";
 import { inspectEnvInvocation } from "../infra/command-carriers.js";
+import { maskExecApprovalCommand } from "../infra/exec-approval-command-display.js";
 import {
   hasStableExecutableLookup,
   resolveLiteralWindowsFileDispatch,
@@ -23,6 +24,7 @@ import {
 import { renderBoundShellLaunchers } from "../infra/exec-authorization-render.js";
 import {
   buildCwdBoundHashedArgPattern,
+  hasPathSelector,
   isInstalledGitExecutable,
   isPosixScriptShell,
   isShellApplet,
@@ -277,7 +279,9 @@ async function resolvePayloadInvocation(
   const token = plan.argv[0] ?? "";
   const builtin =
     !launchers.length && !plan.wrapperChain.includes("exec") && isSystemRunShellBuiltin(token);
-  if (!plan.blockedWrapper && !builtin) {
+  if (plan.blockedWrapper && !builtin && launchers.at(-1)?.argv.length !== plan.argv.length) {
+    launchers.push(await resolveExternalLauncher(plan.argv, lookup));
+  } else if (!plan.blockedWrapper && !builtin) {
     const primary = await resolveExternalLauncher(plan.argv, lookup);
     if (!isPosixScriptShell(token) || !resolveShellWrapperTransportArgv(plan.argv)) {
       return { launchers, primary };
@@ -302,8 +306,10 @@ export async function resolveSystemRunFiles(params: {
       snapshot: SystemRunApprovalFileOperand | null;
       shellBound?: boolean;
       delegatedArgv?: string[];
-      relativeLookup?: boolean;
-      relativeOperand?: boolean;
+      programPreview?: string;
+      lookupName?: string;
+      lookupCwd?: SystemRunReceiver["loginPath"];
+      operandCwd?: SystemRunReceiver["loginPath"];
       delegatedBuiltin?: boolean;
       authorizationPlan?: ExecAuthorizationPlan;
       receivers?: SystemRunReceiver[];
@@ -361,8 +367,9 @@ export async function resolveSystemRunFiles(params: {
     argvIndex,
   });
   let delegatedArgv: string[] | undefined;
-  let relativeLookup = false;
-  let relativeOperand = false;
+  let lookupName: string | undefined;
+  let lookupCwd: SystemRunReceiver["loginPath"];
+  let operandCwd: SystemRunReceiver["loginPath"];
   let delegatedBuiltin = false;
   const pins: Parameters<typeof renderBoundShellLaunchers>[1] = [];
   let plan = params.authorizationPlan;
@@ -426,23 +433,46 @@ export async function resolveSystemRunFiles(params: {
       const step =
         (plan.ok ? candidates[index]?.sourceStep : plan.inspectionSteps?.[index]) ??
         additional?.[index - segments.length]?.step;
+      if (context.loginPath && params.bindOperand && operandCwd !== "unbound") {
+        const [program, ...args] = primary?.argv ?? segment.argv;
+        const literalOutput =
+          !context.dynamicArguments &&
+          ((builtin && (program === "echo" || program === "printf")) ||
+            (primary?.resolvedPath &&
+              /^\/(?:usr\/)?bin\/(?:echo|printf)$/u.test(primary.resolvedPath) &&
+              primary.resolvedRealPath &&
+              (await isSystemLauncherTarget(primary.resolvedPath, primary.resolvedRealPath))));
+        if (
+          !literalOutput &&
+          (!args.length || context.dynamicArguments || args.some((arg) => !path.isAbsolute(arg)))
+        ) {
+          operandCwd = context.loginPath;
+        }
+      }
       if (primary?.resolvedPath) {
         const { resolvedPath, rawExecutable, argv } = primary;
         const pin = params.delegated && !path.isAbsolute(rawExecutable);
-        if (context.loginPath && !hasStableExecutableLookup(rawExecutable, primary, params.env)) {
-          relativeLookup = true;
-        }
         if (
           context.loginPath &&
-          params.bindOperand &&
-          argv.slice(1).some((arg) => !path.isAbsolute(arg))
+          lookupCwd !== "unbound" &&
+          !hasStableExecutableLookup(rawExecutable, primary, params.env)
         ) {
-          const literalOutput =
-            !context.dynamicArguments &&
-            /^\/(?:usr\/)?bin\/(?:echo|printf)$/u.test(resolvedPath) &&
-            primary.resolvedRealPath &&
-            (await isSystemLauncherTarget(resolvedPath, primary.resolvedRealPath));
-          relativeOperand ||= !literalOutput;
+          lookupCwd = context.loginPath;
+        }
+        if (
+          pin &&
+          !hasPathSelector(rawExecutable) &&
+          !launchers.length &&
+          !context.dynamicArguments &&
+          params.argv.length === 3 &&
+          params.argv[0] === "/bin/sh" &&
+          params.argv[1] === "-c" &&
+          plan.ok &&
+          candidates.length === 1 &&
+          candidates[0]?.transport.kind === "direct" &&
+          step?.argv[0] === rawExecutable
+        ) {
+          lookupName = rawExecutable;
         }
         if (
           params.bindOperand &&
@@ -536,8 +566,26 @@ export async function resolveSystemRunFiles(params: {
   return {
     ok: true,
     receivers,
-    relativeLookup,
-    relativeOperand,
+    lookupCwd,
+    operandCwd,
+    lookupName,
+    programPreview:
+      delegatedArgv &&
+      params.bindOperand &&
+      params.shellCommand &&
+      maskExecApprovalCommand(params.shellCommand) !== params.shellCommand
+        ? `Selected programs: ${formatExecCommand([
+            ...launches.flatMap(({ argvIndex: index, execution }) =>
+              index !== null && execution.resolvedPath ? [execution.resolvedPath] : [],
+            ),
+            ...pins
+              .toSorted(
+                (a, b) =>
+                  a.step.span.startIndex - b.step.span.startIndex || b.argv.length - a.argv.length,
+              )
+              .map(({ resolvedPath }) => resolvedPath),
+          ])}`
+        : undefined,
     delegatedBuiltin,
     delegatedArgv,
     authorizationPlan: plan,
@@ -733,9 +781,14 @@ export async function buildSystemRunApprovalPlan(
       argv: hardening.argv,
       cwd: hardening.cwd ?? null,
       commandText,
-      commandPreview: mutableFileOperand.delegatedArgv
-        ? formatExecCommand(mutableFileOperand.delegatedArgv)
-        : commandPreview,
+      commandPreview:
+        mutableFileOperand.programPreview ??
+        (mutableFileOperand.delegatedArgv
+          ? maskExecApprovalCommand(
+              formatExecCommand(mutableFileOperand.delegatedArgv),
+              mutableFileOperand.delegatedArgv,
+            )
+          : commandPreview),
       agentId: normalizeNullableString(params.agentId),
       sessionKey: normalizeNullableString(params.sessionKey),
       mutableFileOperand: mutableFileOperand.snapshot ?? undefined,

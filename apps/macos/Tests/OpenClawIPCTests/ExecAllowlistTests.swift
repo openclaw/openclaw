@@ -139,6 +139,61 @@ struct ExecAllowlistTests {
         #expect(match?.pattern == entry.pattern)
     }
 
+    @Test func `pinned lookup requires the same invocation`() throws {
+        let path = "/bin/date"
+        let command = ["/bin/sh", "-c", "/bin/date -u"]
+        let rule = ExecAllowlistEntry(pattern: "date", argPattern: "^-u$")
+        let env = ["PATH": "/bin"]
+        let resolutions = ExecCommandResolution.resolveForAllowlist(
+            command: command, rawCommand: nil, cwd: "/", env: env)
+        let bound = try #require(ExecCommandResolution.bindForAllowlistExecution(
+            command: command, rawCommand: nil, resolutions: resolutions))
+        #expect(bound == [path, "-u"])
+        func matches(_ name: String?, search: String = "/bin", entries: [ExecAllowlistEntry] = [rule]) -> Bool {
+            !ExecApprovalEvaluator.matchAllowlist(
+                entries: entries,
+                resolutions: resolutions,
+                boundCommand: bound,
+                lookupName: name,
+                env: ["PATH": search]).isEmpty
+        }
+        #expect(matches("date"))
+        #expect(!matches(nil))
+        #expect(!matches("./date"))
+        #expect(!matches(path))
+        #expect(!matches("other"))
+        #expect(!matches("date", search: "/usr/sbin"))
+        #expect(!matches("date", entries: []))
+        #expect(!matches("date", entries: [ExecAllowlistEntry(pattern: "date", argPattern: "^-R$")]))
+        #expect(!ExecApprovalEvaluator.isSkillAutoAllowed(resolutions, trustedBinsByName: ["date": [path]]))
+    }
+
+    @Test func `pinned lookup rejects a retargeted link`() throws {
+        let manager = FileManager.default
+        let directory = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try manager.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: directory) }
+        let link = directory.appendingPathComponent("report")
+        try manager.createSymbolicLink(atPath: link.path, withDestinationPath: "/bin/date")
+        let env = ["PATH": directory.path]
+        let command = [link.path, "-u"]
+        let pinned = try #require(ExecCommandResolution.resolve(command: command, cwd: "/", env: env))
+        let bound = try #require(ExecCommandResolution.bindForAllowlistExecution(
+            command: command, rawCommand: nil, resolutions: [pinned]))
+        func matches() -> Bool {
+            !ExecApprovalEvaluator.matchAllowlist(
+                entries: [ExecAllowlistEntry(pattern: "report")],
+                resolutions: [pinned],
+                boundCommand: bound,
+                lookupName: "report",
+                env: env).isEmpty
+        }
+        #expect(matches())
+        try manager.removeItem(at: link)
+        try manager.createSymbolicLink(atPath: link.path, withDestinationPath: "/bin/ls")
+        #expect(!matches())
+    }
+
     @Test func `match never treats durable command markers as executable patterns`() {
         for marker in ["=command:0123456789abcdef", "=node-command:0123456789abcdef"] {
             let entry = ExecAllowlistEntry(pattern: marker, source: "allow-always")

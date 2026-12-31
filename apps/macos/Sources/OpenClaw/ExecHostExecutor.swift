@@ -26,6 +26,7 @@ enum ExecHostExecutor {
             displayCommand: validatedRequest.displayCommand,
             cwd: effectiveCwd,
             envOverrides: request.env,
+            lookupName: request.lookupName,
             agentId: request.agentId,
             approvedRequest: validatedRequest.approvalSource != nil || request.approvalDecision != nil)
         guard !Task.isCancelled else { return self.cancelledResponse() }

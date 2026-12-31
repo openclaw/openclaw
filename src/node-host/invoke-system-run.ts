@@ -42,7 +42,7 @@ import {
   formatExecAutoReviewAssessment,
   resolveExecAutoReviewDecision,
 } from "../infra/exec-auto-review.js";
-import { isCwdBoundHashedArgPattern } from "../infra/exec-command-resolution.js";
+import { hasPathSelector, isCwdBoundHashedArgPattern } from "../infra/exec-command-resolution.js";
 import {
   requestExecHostViaSocket,
   supportsExecHostApprovalFormat,
@@ -740,8 +740,9 @@ async function revalidateSystemRunApprovedPathBindings(
       snapshot: null,
       receivers: undefined,
       delegatedArgv: undefined,
-      relativeLookup: false,
-      relativeOperand: false,
+      lookupName: undefined,
+      lookupCwd: undefined,
+      operandCwd: undefined,
       delegatedBuiltin: false,
     };
   }
@@ -902,14 +903,19 @@ async function executeSystemRunPhase(
 
   const login = hasPosixShellStartupBeforeInlineCommand(execArgv);
   const canGuardLogin = !opts.preferMacAppExecHost && carriesLoginPath(execArgv, phase.env);
-  const requireLoginCwd =
-    login &&
-    (files.relativeLookup ||
-      (phase.policy.approvedByAsk && files.relativeOperand) ||
-      (requiresLocalAllowlist &&
-        (phase.relativeScript ||
-          phase.allowlistMatches.some((match) => isCwdBoundHashedArgPattern(match.argPattern)))));
-  if (requireLoginCwd && (!phase.cwd || !canGuardLogin)) {
+  const operandCwd = phase.policy.approvedByAsk ? files.operandCwd : undefined;
+  const requireLoginCwd = Boolean(
+    files.lookupCwd ||
+    operandCwd ||
+    (login &&
+      requiresLocalAllowlist &&
+      (phase.relativeScript ||
+        phase.allowlistMatches.some((match) => isCwdBoundHashedArgPattern(match.argPattern)))),
+  );
+  if (
+    requireLoginCwd &&
+    (!phase.cwd || !canGuardLogin || files.lookupCwd === "unbound" || operandCwd === "unbound")
+  ) {
     await phase.deny(
       "SYSTEM_RUN_DENIED: login can change the approved directory. Run directly in the approved directory.",
       "allowlist-miss",
@@ -996,6 +1002,20 @@ async function executeSystemRunPhase(
             rawCommand:
               execArgv === phase.argv ? phase.commandText || null : formatExecCommand(execArgv),
           }),
+      ...(!Object.keys(requestedExecutables).length &&
+      files.lookupName &&
+      execArgv === files.delegatedArgv &&
+      requiresLocalAllowlist &&
+      !macApprovalDecision &&
+      !macApprovalSource &&
+      phase.allowlistMatches.some(
+        (entry) =>
+          entry.source !== "allow-always" &&
+          entry.pattern !== "*" &&
+          !hasPathSelector(entry.pattern),
+      )
+        ? { lookupName: files.lookupName }
+        : {}),
       cwd: phase.cwd ?? null,
       env: phase.envOverrides ?? null,
       timeoutMs: phase.timeoutMs ?? null,

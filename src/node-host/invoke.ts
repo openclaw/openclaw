@@ -64,7 +64,10 @@ import {
   NODE_WORKER_DESKTOP_COMPUTER_COMMAND,
 } from "../infra/node-commands.js";
 import { buildNodeShellCommand } from "../infra/node-shell.js";
-import { isStaticMacShellPayload } from "../infra/system-run-approval-context.js";
+import {
+  isReusableMacTarget,
+  isStaticMacShellPayload,
+} from "../infra/system-run-approval-context.js";
 import { requiresFullPowerShellArgv } from "../infra/system-run-command.js";
 import { hasLiteralShellWords } from "../infra/system-run-shell-file-operand.js";
 import { stageTerminalUpload } from "../infra/terminal-file-upload.js";
@@ -226,6 +229,7 @@ async function buildSystemRunAllowAlwaysCoverage(params: {
     const candidates = authorizationPlan.groups.flatMap((group) => group.candidates);
     if (preferMacAppExecHost) {
       const [candidate] = candidates;
+      const execution = candidate?.sourceSegment.resolution?.execution;
       complete =
         params.argv.length === 3 &&
         path.basename(params.argv[0] ?? "") === "sh" &&
@@ -233,6 +237,11 @@ async function buildSystemRunAllowAlwaysCoverage(params: {
         isStaticMacShellPayload(params.delegatedArgv?.[2] ?? shellWrapper.command) &&
         candidates.length === 1 &&
         candidate?.transport.kind === "direct" &&
+        isReusableMacTarget(
+          execution?.rawExecutable,
+          execution?.resolvedPath,
+          execution?.resolvedRealPath,
+        ) &&
         !candidate.sourceSegment.resolution?.wrapperChain?.length &&
         hasLiteralShellWords(candidate.sourceSegment);
     }

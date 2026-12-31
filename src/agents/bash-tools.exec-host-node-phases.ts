@@ -57,6 +57,7 @@ import {
 import { buildNodeShellCommand, isWindowsNodePlatform } from "../infra/node-shell.js";
 import { buildExecRoutingEnv } from "../infra/openclaw-exec-env.js";
 import {
+  isReusableMacTarget,
   isStaticMacShellPayload,
   isSystemRunShellBuiltin,
   parsePreparedSystemRunPayload,
@@ -289,7 +290,8 @@ function preparedMacTarget(entry: NodePolicyCommandEval, prepared: PreparedNodeR
     !argv ||
     segment.resolution?.policyBlocked ||
     !hasLiteralShellWords(segment) ||
-    path.posix.basename(target.pattern) !== argv[0] ||
+    (path.posix.basename(target.pattern) !== argv[0] &&
+      !(coverage?.complete && prepared.plan.mutableFileOperand?.path === target.pattern)) ||
     target.argPattern !== buildCwdBoundHashedArgPattern(argv, entry.cwd, "darwin")
   ) {
     return undefined;
@@ -1074,7 +1076,12 @@ export async function analyzeNodeApprovalRequirement(params: {
       !params.prepared.unverifiedCompanion &&
       (!params.prepared.allowAlwaysCoverage?.complete ||
         macBuiltin ||
-        (macPayload && !isStaticMacShellPayload(macPayload)))
+        (macPayload &&
+          (!isStaticMacShellPayload(macPayload) ||
+            !isReusableMacTarget(
+              autoReviewBindingEval.segments[0]?.argv[0],
+              params.prepared.allowAlwaysCoverage.patterns[0]?.pattern,
+            ))))
         ? { kind: "one-shot", reasons: ["no-reusable-pattern"] }
         : await resolveAllowAlwaysPersistenceDecision({
             agentId: params.prepared.agentId,

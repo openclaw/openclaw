@@ -6,6 +6,7 @@ import type {
   ExecSecurity,
   SystemRunApprovalPlan,
 } from "./exec-approvals.js";
+import { isShellWrapperExecutable, normalizeExecutableToken } from "./exec-wrapper-resolution.js";
 import { normalizeSystemRunApprovalPlan } from "./system-run-approval-plan.js";
 import { resolveSystemRunCommandRequest } from "./system-run-command.js";
 import {
@@ -27,6 +28,21 @@ export function isSystemRunShellBuiltin(token: string): boolean {
 export function isStaticMacShellPayload(payload: string): boolean {
   return /^(?:[^\\'"$`*?[\]<>|&;\n{}()#~!]|\\[^\n]|'[^']*'|"(?:[^"\\$`]|\\[$`"\\])*")*$/u.test(
     payload,
+  );
+}
+
+const MAC_DISPATCH_CARRIERS = new Set(
+  "arch busybox bun bunx caffeinate chrt deno doas env flock ionice nice nohup npm npx pnpm sandbox-exec script setsid stdbuf sudo taskset time timeout toybox xcrun yarn".split(
+    " ",
+  ),
+);
+
+export function isReusableMacTarget(...paths: (string | undefined)[]): boolean {
+  return paths.every(
+    (name) =>
+      !name ||
+      (!isShellWrapperExecutable(name) &&
+        !MAC_DISPATCH_CARRIERS.has(normalizeExecutableToken(name))),
   );
 }
 
