@@ -734,11 +734,9 @@ describe("session roster refresh", () => {
     // No pane reports ready, as when the chat moves to the dock or loses its presented slot.
     hold(key);
 
-    const settled = vi.fn();
-    void sessions.patch(key, { model: "example/next" }, { agentId: "main" }).then(settled, settled);
-
-    await waitForFast(() => expect(settled).toHaveBeenCalledOnce());
-    expect(settled).toHaveBeenCalledWith(expect.objectContaining({ ok: true, key }));
+    await expect(
+      sessions.patch(key, { model: "example/next" }, { agentId: "main" }),
+    ).resolves.toMatchObject({ ok: true, key });
     expect(list).toHaveBeenCalledTimes(2);
     expect(sessions.state.result?.sessions[0]?.model).toBe("next");
   });

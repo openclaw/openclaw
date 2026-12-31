@@ -886,6 +886,7 @@ extension OpenClawChatView {
         #if os(iOS)
         self.completedMarkdown = ChatCompletedMarkdownCache()
         self.scroll.releaseHistory()
+        self.scroll.highlightedReplyOriginal = nil
         self.olderHistory.reset()
         self.scroll.isKeyboardTransitioning = false
         self.scroll.readingPosition.reset()
@@ -1268,6 +1269,9 @@ extension OpenClawChatView {
                     artifactId: artifactId,
                     kind: kind,
                     playback: playback)
+            },
+            loadProfileAvatar: { [weak viewModel] id, revision in
+                await viewModel?.transport.loadProfileAvatar(id: id, revision: revision)
             },
             loadImageThumbnail: { [weak viewModel] id in
                 guard let viewModel else { return nil }
@@ -1673,7 +1677,9 @@ extension OpenClawChatView {
         #if os(iOS)
         if let snapshot = self.scroll.pinnedHistory {
             return snapshot.presentation(
-                current: current, deletionRevision: self.viewModel.readerHistoryDeletionRevision)
+                current: current,
+                deletionRevision: self.viewModel.readerHistoryDeletionRevision,
+                previous: self.projectedHistory.previousMessages(for: self.viewModel))
         }
         #endif
         return current
@@ -2118,10 +2124,11 @@ extension OpenClawChatView {
         guard self.showsComposer, self.isComposerEnabled, !self.interactionsDisabled,
               !self.viewModel.usesSuggestionComposer else { return nil }
         return { excerpt, destination in
-            let target = OpenClawChatReplyTarget(
+            var target = OpenClawChatReplyTarget(
                 messageID: message.id,
                 excerpt: excerpt,
                 senderLabel: self.viewModel.replySenderLabel(for: message, assistantName: self.assistantName))
+            if destination != .newChat { target.avatar = ChatReplyAvatarSource(message) }
             if destination == .newChat, !self.viewModel.startNewChatDraft() { return }
             self.selectedText = nil
             self.viewModel.replyTarget = target
