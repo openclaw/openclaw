@@ -7,12 +7,15 @@ import { z } from "zod";
 import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/index.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getMediaDir } from "../media/store-path.js";
+import { ensureMediaDir } from "../media/store.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { resolveChatAttachmentPolicy } from "./chat-attachment-policy.js";
 import type { ChatAttachment } from "./server-methods/attachment-normalize.js";
 import type { GatewayClient } from "./server-methods/client-types.js";
 import { readGatewayRequestMutationAuthority } from "./server-methods/session-mutation-guards.js";
 import type { GatewayRequestHandlerOptions } from "./server-methods/types.js";
+import { SessionMutationAuthorizationChangedError } from "./session-mutation-authorization-error.js";
+import { captureGatewayClientUploadCommitGuard } from "./upload-policy.js";
 
 const directory = "chat-image-parts";
 const ttlMs = 30 * 60_000;
@@ -141,7 +144,19 @@ export async function receiveChatImage(request: GatewayRequestHandlerOptions) {
       throw new Error("Invalid reservation");
     }
     const authority = readGatewayRequestMutationAuthority(request);
+    const assertUploadsAllowed = captureGatewayClientUploadCommitGuard({
+      method: request.req.method,
+      requestParams: params,
+      context,
+      client: client ?? null,
+    });
+    const assertBeforeMutation = () => {
+      authority.assertCurrent();
+      request.sessionAccessAuthority?.assertCurrent();
+      assertUploadsAllowed?.();
+    };
     const next = await lock(async () => {
+      assertBeforeMutation();
       const root = await existingRoot();
       const current = await offset(file, root);
       if (m.content === undefined && m.offset === undefined && m.partSha256 === undefined) {
@@ -150,8 +165,17 @@ export async function receiveChatImage(request: GatewayRequestHandlerOptions) {
         }
         return current;
       }
-      if (!m.content || m.uploadId !== uploadId || m.offset !== current) {
-        throw new Error("Invalid offset");
+      if (!m.content || m.uploadId !== uploadId) {
+        throw new Error("Invalid part");
+      }
+      if (m.offset !== current) {
+        return errorShape(
+          ErrorCodes.INVALID_REQUEST,
+          "Check the confirmed photo offset before resuming.",
+          {
+            details: { code: "PHOTO_OFFSET_CHANGED" },
+          },
+        );
       }
       const part = Buffer.from(m.content, "base64");
       if (
@@ -169,24 +193,39 @@ export async function receiveChatImage(request: GatewayRequestHandlerOptions) {
         if (atLimit(await root.list(directory))) {
           await pruneExpiredUploads();
           if (atLimit(await root.list(directory))) {
-            throw new Error("Upload limit");
+            return errorShape(
+              ErrorCodes.UNAVAILABLE,
+              "Finish another photo upload or wait for a slot to expire.",
+              {
+                retryable: true,
+                details: { code: "PHOTO_UPLOAD_LIMIT" },
+              },
+            );
           }
         }
       }
-      authority.assertCurrent();
-      if (current && root) {
-        await root.append(file, part, { mode: 0o600 });
-      } else {
-        await store().write(file, part);
+      assertBeforeMutation();
+      if (!root) {
+        await ensureMediaDir();
       }
+      const writable = root ?? (await store().root());
+      await writable.append(file, part, { mode: 0o600, mkdir: true, assertBeforeMutation });
       const end = current + part.length;
       if (end === m.sizeBytes) {
         await verify(file, m);
       }
       return end;
     });
+    if (typeof next !== "number") {
+      respond(false, undefined, next);
+      return;
+    }
     respond(true, { uploadId, offset: next });
-  } catch {
+  } catch (error) {
+    if (error instanceof SessionMutationAuthorizationChangedError) {
+      respond(false, undefined, error.error);
+      return;
+    }
     respond(
       false,
       undefined,

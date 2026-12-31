@@ -152,7 +152,9 @@ it("binds resumable photo bytes to their sender and chat until expiry", async ()
     content: part.toString("base64"),
     partSha256: sha256Hex(part),
   };
-  expect((await upload({ ...append, offset: 3 }))[0]).toBe(false);
+  expect((await upload({ ...append, offset: 3 }))[2]).toMatchObject({
+    details: { code: "PHOTO_OFFSET_CHANGED" },
+  });
   expect((await upload({ ...append, partSha256: "0".repeat(64) }))[0]).toBe(false);
   expect((await upload(append))[1]).toEqual({ uploadId, offset: 12 });
   expect((await upload({ uploadId }, "second"))[0]).toBe(false);
@@ -167,14 +169,17 @@ it("binds resumable photo bytes to their sender and chat until expiry", async ()
     if (!receipt || typeof receipt !== "object" || !("uploadId" in receipt)) {
       throw new Error("Missing photo reservation");
     }
-    return (await upload({ ...append, idempotencyKey, uploadId: receipt.uploadId }))[0];
+    return upload({ ...append, idempotencyKey, uploadId: receipt.uploadId });
   };
   for (let n = 1; n < 8; n++) {
-    expect(await startPhoto()).toBe(true);
+    expect((await startPhoto())[0]).toBe(true);
   }
-  expect(await startPhoto()).toBe(false);
+  expect((await startPhoto())[2]).toMatchObject({
+    retryable: true,
+    details: { code: "PHOTO_UPLOAD_LIMIT" },
+  });
   await fs.utimes(path.join(folder, file!), 1, 1);
-  expect(await startPhoto()).toBe(true);
+  expect((await startPhoto())[0]).toBe(true);
   const active = await fs.readdir(folder);
   expect(active).toHaveLength(8);
   expect(active).not.toContain(file);
@@ -195,6 +200,17 @@ it("binds resumable photo bytes to their sender and chat until expiry", async ()
   );
   expect(claim.attachment.content).toBe(PNG);
   expect((await upload({}))[1]).toEqual({ uploadId, offset: image.length });
+  const create = await invoke(
+    request(f, "sessions.create", {
+      agentId: "main",
+      key: `${f.sessionKey}-new`,
+      attachments: [{ type: "image", imageUploadId: uploadId, sha256: manifest.sha256 }],
+    }),
+  );
+  expect(create.mock.calls.at(-1)?.[2]).toMatchObject({
+    code: "INVALID_REQUEST",
+    message: "Send a new chat's first photo inline.",
+  });
   await claim.release();
   expect(await fs.readdir(folder)).toEqual([]);
 });

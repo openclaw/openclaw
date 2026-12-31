@@ -278,6 +278,10 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       );
       return;
     }
+    if (p.attachments?.some((item) => item.imageUploadId !== undefined)) {
+      respondError(respond, ErrorCodes.INVALID_REQUEST, "Send a new chat's first photo inline.");
+      return;
+    }
     const initialTurn = resolveSessionCreateInitialTurn(p);
     const hasRecording = p.attachments?.some((item) => item.type === "native-audio") === true;
     if (!initialTurn) {
