@@ -160,7 +160,9 @@ function requireDetails(result: { details?: unknown }): FetchDetails {
   if (!details || typeof details !== "object" || Array.isArray(details)) {
     throw new Error("expected web_fetch details");
   }
-  expect(Value.Check(fallbackTool()!.outputSchema!, details)).toBe(true);
+  const { externalContent, ...modelDetails } = details as Record<string, unknown>;
+  expect(externalContent).toMatchObject({ untrusted: true, source: "web_fetch", wrapped: true });
+  expect(Value.Check(fallbackTool()!.outputSchema!, modelDetails)).toBe(true);
   const payload = details as FetchDetails;
   if (payload.spill) {
     spillPaths.add(payload.spill.path);
