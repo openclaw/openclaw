@@ -2,6 +2,7 @@ import { Option, type Command } from "commander";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { normalizeSpeechProviderId } from "../../tts/provider-registry-core.js";
 import { throwExpectedCliError } from "../expected-cli-error.js";
+import { applyParentDefaultHelpAction } from "../program/parent-default-help.js";
 import { formatEnvelopeForText, providerSummaryText } from "./output.js";
 import { runCapabilityCommand } from "./providers-command.js";
 
@@ -30,6 +31,7 @@ function registerTransportTtsCommand<T>(
 
 export function registerTtsCapabilityCommands(capability: Command): void {
   const tts = capability.command("tts").description("Text to speech");
+  applyParentDefaultHelpAction(tts.helpCommand(true));
 
   registerTransportTtsCommand(
     tts
