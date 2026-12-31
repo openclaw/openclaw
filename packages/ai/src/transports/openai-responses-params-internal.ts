@@ -24,7 +24,10 @@ import {
 } from "../providers/simple-options.js";
 import { prepareSystemPrompt } from "../utils/system-prompt-cache-boundary.js";
 import { hasMutableModelPayloadHook } from "./model-request-body.js";
-import { usesNativeOpenAICodexResponsesBackend } from "./openai-completions-compat.js";
+import {
+  isNativeOpenAIEndpoint,
+  usesNativeOpenAICodexResponsesBackend,
+} from "./openai-completions-compat.js";
 import {
   OPENAI_CODEX_RESPONSES_DEFAULT_INSTRUCTIONS,
   OPENAI_CODEX_RESPONSES_EMPTY_INPUT_TEXT,
@@ -225,7 +228,10 @@ export function resolveResponsesMaxTokens(
     return clampMaxTokensToModel(model, Math.max(requested, 16));
   }
   const modelMaxTokens = resolvePositiveModelMaxTokens(model.maxTokens);
-  return modelMaxTokens === undefined ? undefined : Math.max(1, modelMaxTokens);
+  if (modelMaxTokens === undefined) {
+    return undefined;
+  }
+  return Math.max(modelMaxTokens < 16 && isNativeOpenAIEndpoint(model) ? 16 : 1, modelMaxTokens);
 }
 
 export function buildOpenAIResponsesParams(
