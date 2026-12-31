@@ -3,6 +3,7 @@ package ai.openclaw.app.ui.chat
 import ai.openclaw.app.R
 import ai.openclaw.app.chat.ChatFullMessageState
 import ai.openclaw.app.chat.ChatFullMessageUnavailable
+import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawEmptyState
@@ -103,6 +104,17 @@ private const val PREVIEW_CHARS = 320
 private const val PREVIEW_MAX_CHARS = 1_400
 
 internal fun isLongChatReply(content: List<ChatMessageContent>): Boolean = chatMessagePlainText(content).length > LONG_REPLY_CHARS
+
+/** A reply the Gateway cut short folds when the chat opens on it. One that is only long stays open while it is the newest. */
+internal fun isFoldedReply(
+  message: ChatMessage,
+  long: Boolean,
+  newestAtOpening: Long?,
+): Boolean {
+  val sent = message.timestampMs ?: return false
+  val newest = newestAtOpening ?: return false
+  return (message.canReadFullMessage && sent <= newest) || (long && sent < newest)
+}
 
 /** The opening blocks of a long reply. It ends between blocks, or between words when the first block is itself long. */
 internal fun chatReplyPreview(text: String): String {

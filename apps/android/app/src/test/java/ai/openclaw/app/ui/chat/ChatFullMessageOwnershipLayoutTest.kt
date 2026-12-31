@@ -1672,7 +1672,7 @@ class ChatFullMessageOwnershipLayoutTest {
   }
 
   private fun assertInlineCollapsed(tail: String = FULL_MESSAGE_TAIL) {
-    composeRule.onNode(hasText(tail, substring = true), useUnmergedTree = true).assertDoesNotExist()
+    composeRule.onNode(hasText(tail, substring = true) and !hasSetTextAction(), useUnmergedTree = true).assertDoesNotExist()
     composeRule.onNode(isDialog()).assertDoesNotExist()
     viewAll().assertExists()
   }

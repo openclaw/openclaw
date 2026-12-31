@@ -233,8 +233,8 @@ internal fun ChatMessageList(
           catalogRevision = gatewayCatalogRevision,
           prepareRead = prepareFullMessageRead,
         ) { openFullMessage, loadedMessage ->
-          // Only replies already behind the newest one at opening fold, so nothing collapses while it is being read.
-          val foldBefore = remember(fullMessageOwner, messages.any { it.role == "assistant" }) { messages.lastOrNull { it.role == "assistant" }?.timestampMs }
+          // Decided once at opening, so nothing collapses while it is being read.
+          val newestAtOpening = remember(fullMessageOwner, messages.any { it.role == "assistant" }) { messages.lastOrNull { it.role == "assistant" }?.timestampMs }
           ChatBrowserLayout(browser = browser, modifier = Modifier.fillMaxSize()) {
             LazyColumn(
               modifier = Modifier.fillMaxSize().nestedScroll(readerScroll.nestedScrollConnection).onGloballyPositioned(readerScroll.navigation.anchors::viewportPlaced),
@@ -298,7 +298,7 @@ internal fun ChatMessageList(
                           onReadFull = { openFullMessage(item.message) }.takeIf { item.message.canReadFullMessage || longReply },
                           fullContent = if (item.message.canReadFullMessage) loadedMessage(item.message) else item.message.content,
                           truncated = item.message.canReadFullMessage,
-                          folded = (item.message.canReadFullMessage || longReply) && (item.message.timestampMs ?: Long.MAX_VALUE) < (foldBefore ?: Long.MIN_VALUE),
+                          folded = isFoldedReply(item.message, longReply, newestAtOpening),
                         )
                       }
                       key(fullMessageOwner, selectionGeneration) {
