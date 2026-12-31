@@ -147,7 +147,8 @@ export function createSessionActivitySummaries(deps: {
     {
       runEnded: boolean;
       load: NonNullable<PreparedModelRuntimeSnapshot["loadNativeModelCatalog"]>;
-      ready: Promise<unknown>;
+      target: ActivitySummaryTarget;
+      storePath: string;
     }
   >();
   const queue: Tracked[] = [];
@@ -211,16 +212,24 @@ export function createSessionActivitySummaries(deps: {
     }
     setSessionActivitySummaryState(state, owner);
   };
-  const reserveSlot = () => {
-    if (states.size + pendingRoutes.size >= MAX_TRACKED) {
-      const evictable = [...states.values()].find(
-        (candidate) => !candidate.inFlight && !queue.includes(candidate),
-      );
-      if (!evictable) {
-        return false;
-      }
-      drop(evictable);
+  const reserveSlot = (ready: boolean) => {
+    if (states.size + pendingRoutes.size < MAX_TRACKED) {
+      return true;
     }
+    const evictable = [...states.values()].find(
+      (candidate) => !candidate.inFlight && !queue.includes(candidate),
+    );
+    if (evictable) {
+      drop(evictable);
+      return true;
+    }
+    const oldest = pendingRoutes.entries().next().value;
+    if (!ready || !oldest) {
+      return false;
+    }
+    const [key, { target, storePath }] = oldest;
+    pendingRoutes.delete(key);
+    deps.onChanged({ ...target, storePath });
     return true;
   };
   const canTrack = (target: ActivitySummaryTarget) =>
@@ -247,6 +256,7 @@ export function createSessionActivitySummaries(deps: {
       return undefined;
     }
     const key = activitySummaryScope(target);
+    pendingRoutes.delete(key);
     let state = states.get(key);
     if (
       state &&
@@ -260,7 +270,7 @@ export function createSessionActivitySummaries(deps: {
     if (state) {
       return state;
     }
-    if (!reserveSlot()) {
+    if (!reserveSlot(true)) {
       return undefined;
     }
     state = {
@@ -667,7 +677,9 @@ export function createSessionActivitySummaries(deps: {
     resolveActivitySummaryEventTarget(deps.getConfig(), key, agentId);
   const unsubscribeIdentity = onSessionIdentityMutation((mutation) => {
     for (const key of mutation.previous.sessionKeys) {
-      const state = states.get(activitySummaryScope({ key, agentId: mutation.agentId }));
+      const id = activitySummaryScope({ key, agentId: mutation.agentId });
+      pendingRoutes.delete(id);
+      const state = states.get(id);
       if (state) {
         drop(state);
       }
@@ -708,70 +720,53 @@ export function createSessionActivitySummaries(deps: {
         runtime?.loadNativeModelCatalog
       ) {
         const storePath = scope(target).storePath;
-        const key = JSON.stringify([
-          activitySummaryScope(target),
-          storePath,
-          entry.sessionId,
-          entry.lifecycleRevision,
-        ]);
+        const key = activitySummaryScope(target);
         const view = projectSessionActivitySummary({
           ...target,
           cfg: deps.getConfig(),
           entry,
           enabled: false,
         });
-        const updating = { ...view, state: "updating" as const };
         const pending = pendingRoutes.get(key);
-        const load = runtime.loadNativeModelCatalog;
-        if (pending?.load === load) {
-          pending.runEnded ||= runEnded;
-          return updating;
-        }
-        if (pending || !reserveSlot()) {
+        if (!pending && !reserveSlot(false)) {
           return { ...view, state: "unavailable" as const };
         }
-        const ready =
-          [...pendingRoutes.values()].find((item) => item.load === load)?.ready ??
-          runInDetachedAsyncContext(() =>
-            racePromiseWithAbortSignal(() => load(undefined, { wait: true }), stopDiscovery.signal),
-          );
-        const request = { runEnded, load, ready };
-        pendingRoutes.set(key, request);
-        const resume = async () => {
-          try {
-            await ready;
-            if (disposed || storePathFor(target.agentId) !== storePath) {
-              return;
+        const load = runtime.loadNativeModelCatalog;
+        const loading = [...pendingRoutes.values()].some((item) => item.load === load);
+        pendingRoutes.set(key, {
+          target,
+          storePath,
+          load,
+          runEnded: runEnded || (pending?.storePath === storePath && pending.runEnded),
+        });
+        if (!loading) {
+          const resume = async () => {
+            let ready = false;
+            try {
+              const listed = await racePromiseWithAbortSignal(
+                () => load(undefined, { wait: true }),
+                stopDiscovery.signal,
+              );
+              ready = listed.authoritative !== false;
+            } finally {
+              for (const [id, request] of [...pendingRoutes]) {
+                if (request.load !== load) {
+                  continue;
+                }
+                pendingRoutes.delete(id);
+                if (disposed || storePathFor(request.target.agentId) !== request.storePath) {
+                  continue;
+                }
+                if (ready) {
+                  requestInBackground(request.target, request.runEnded);
+                }
+                deps.onChanged({ ...request.target, storePath: request.storePath });
+              }
             }
-            const currentEntry = await readSessionEntryReadOnlyInWorker({
-              ...scope(target),
-              storePath,
-              projection: "list",
-            });
-            if (
-              !currentEntry ||
-              currentEntry.sessionId !== entry.sessionId ||
-              currentEntry.lifecycleRevision !== entry.lifecycleRevision ||
-              storePathFor(target.agentId) !== storePath
-            ) {
-              return;
-            }
-            pendingRoutes.delete(key);
-            const resumed = admit(target, currentEntry, storePath);
-            if (resumed && (request.runEnded || !isActive(resumed))) {
-              schedule(resumed);
-            }
-          } finally {
-            if (pendingRoutes.get(key) === request) {
-              pendingRoutes.delete(key);
-            }
-            if (!disposed && storePathFor(target.agentId) === storePath) {
-              deps.onChanged({ ...target, storePath });
-            }
-          }
-        };
-        void trackAdmission(runInDetachedAsyncContext(resume)).catch(logAdmissionFailure);
-        return updating;
+          };
+          void trackAdmission(runInDetachedAsyncContext(resume)).catch(logAdmissionFailure);
+        }
+        return { ...view, state: "updating" as const };
       }
     }
     if (runEnded) {
@@ -799,10 +794,14 @@ export function createSessionActivitySummaries(deps: {
       return;
     }
     const storePath = scope(target).storePath;
-    const consume = (entry: SessionEntry | undefined) =>
-      trackAsyncWork(() => trackAdmission(ensure(target, entry, runEnded))).catch(
+    const consume = (entry: SessionEntry | undefined) => {
+      if (storePath !== storePathFor(target.agentId)) {
+        return;
+      }
+      return trackAsyncWork(() => trackAdmission(ensure(target, entry, runEnded))).catch(
         logAdmissionFailure,
       );
+    };
     const projection = deps.getSessionRowProjection?.();
     if (projection?.sharingRevision) {
       void consume(projection.sharingTarget(target)?.entry);
