@@ -1,6 +1,5 @@
 import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import { CONTROL_UI_OPERATOR_ROLE } from "../api/gateway-connect-plan.ts";
-import { clearOutboxMirrors } from "../lib/chat/outbox-mirror.ts";
 import {
   clearDeviceAuthToken,
   loadDeviceAuthToken,
@@ -11,6 +10,7 @@ import type { ApplicationGateway, ApplicationGatewayConnectOptions } from "./gat
 import { retirePluginRecoveryStorage } from "./plugin-recovery-storage.ts";
 import { isRemoteControlUiIngress } from "./remote-ingress.ts";
 import { persistSessionToken } from "./settings.ts";
+import { clearSavedOutboxes } from "./warm-boot-retirement.ts";
 
 export function createDeviceCredentialMethods(host: {
   gatewayUrl: () => string;
@@ -42,7 +42,7 @@ export function createDeviceCredentialMethods(host: {
       }
       const gatewayUrl = host.gatewayUrl();
       clearBootRecords(gatewayCredentialScope(gatewayUrl));
-      clearOutboxMirrors(gatewayCredentialScope(gatewayUrl));
+      void clearSavedOutboxes(gatewayCredentialScope(gatewayUrl));
       host.retireOfflineAccess();
       clearDeviceAuthToken({
         deviceId,

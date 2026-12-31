@@ -576,7 +576,7 @@ describe("createApplicationGateway authentication diagnostics", () => {
       gateway.connect({ token: "new-token" });
       expect(saved()).toEqual(["{}", "{}"]);
       confirmAccount("account-b");
-      expect(saved()).toEqual([null, "{}"]);
+      await vi.waitFor(() => expect(saved()).toEqual([null, "{}"]));
       current().testOptions.onClose?.({
         code: 1008,
         reason: "unauthorized",
@@ -588,6 +588,7 @@ describe("createApplicationGateway authentication diagnostics", () => {
         }),
       });
       confirmAccount("account-a");
+      await vi.dynamicImportSettled();
       expect(saved()).toEqual([null, "{}"]);
     } finally {
       await clearStoredChatSnapshots();

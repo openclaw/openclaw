@@ -4,7 +4,6 @@ import type {
   GatewayBrowserClientOptions,
   GatewayHelloOk,
 } from "../api/gateway.ts";
-import { clearOutboxMirrors } from "../lib/chat/outbox-mirror.ts";
 import { loadCurrentDeviceAuthToken } from "../lib/nodes/index.ts";
 import {
   bootRecordOwner,
@@ -18,7 +17,7 @@ import {
 import type { ApplicationGatewayConnection } from "./gateway.ts";
 import { retirePluginRecoveryStorage } from "./plugin-recovery-storage.ts";
 import { isRemoteControlUiIngress } from "./remote-ingress.ts";
-import { clearWarmBootState } from "./warm-boot-retirement.ts";
+import { clearSavedOutboxes, clearWarmBootState } from "./warm-boot-retirement.ts";
 
 type GatewayCredentials = Pick<
   GatewayBrowserClientOptions,
@@ -115,7 +114,7 @@ export function createGatewayCredentials(ownsWarmBoot: boolean) {
         outboxOwner?.gatewayScope === gatewayScope &&
         outboxOwner.recoveryScope !== recoveryScope
       ) {
-        clearOutboxMirrors(gatewayScope, outboxOwner.recoveryScope);
+        void clearSavedOutboxes(gatewayScope, outboxOwner.recoveryScope);
       }
       outboxOwner = recoveryScope ? { gatewayScope, recoveryScope } : undefined;
     },

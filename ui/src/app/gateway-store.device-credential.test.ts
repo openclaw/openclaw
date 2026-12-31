@@ -57,7 +57,7 @@ describe("createApplicationGateway stored device credential", () => {
     { running: false, alias: false },
   ])(
     "forgets only the live credential and its session (running=$running, alias=$alias)",
-    ({ running, alias }) => {
+    async ({ running, alias }) => {
       const { gateway, current, clients } = createStore();
       const firstUrl = gateway.connection.gatewayUrl;
       if (running) {
@@ -104,7 +104,9 @@ describe("createApplicationGateway stored device credential", () => {
 
       expect(loadDeviceAuthToken(credential(gatewayUrl))).toBeNull();
       expect(loadDeviceAuthToken(credential(otherUrl))?.token).toBe("other-gateway-token");
-      expect(queues.map((queue) => localStorage.getItem(queue))).toEqual([null, "{}"]);
+      await vi.waitFor(() =>
+        expect(queues.map((queue) => localStorage.getItem(queue))).toEqual([null, "{}"]),
+      );
       expect(localStorage.getItem(IDENTITY_KEY)).not.toBeNull();
       expect(loadSettings().token).toBe("");
       expect(gateway.hasStoredDeviceToken?.()).toBe(false);
