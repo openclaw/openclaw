@@ -417,7 +417,9 @@ export async function prepareSkillResourceDelivery(
         ? skill.description
         : truncateUtf16Safe(
             skill.description,
-            descriptionSchema.maxLength ?? skill.description.length,
+            "maxLength" in descriptionSchema && typeof descriptionSchema.maxLength === "number"
+              ? descriptionSchema.maxLength
+              : skill.description.length,
           ),
       revision: bundle.revision,
       files: bundle.files.map(({ path: filePath, bytes, executable }) => {
