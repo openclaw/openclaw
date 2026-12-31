@@ -105,6 +105,12 @@ describe("runPreparedCliAgent interrupted partial output", () => {
   const separated = "[Details](https://example.test)\n\nDone.";
   const repeated = "No errors found.";
   const repeatedAnswer = "No errors found.\n\nAll checks passed.";
+  const repeatedNote = [
+    claudeMessageStart("note"),
+    claudeTextDelta(repeated),
+    ...tool,
+    claudeMessageStart("answer"),
+  ];
   const fence = "```xml";
   const example = "<invoke>example</invoke>\n```";
   const code = [
@@ -140,15 +146,16 @@ describe("runPreparedCliAgent interrupted partial output", () => {
     },
     {
       name: "a live note identical to the first answer paragraph",
-      frames: [
-        claudeMessageStart("note"),
-        claudeTextDelta(repeated),
-        ...tool,
-        claudeMessageStart("answer"),
-        held(repeatedAnswer),
-      ],
+      frames: [...repeatedNote, held(repeatedAnswer)],
       live: repeated,
       expected: [repeated, repeatedAnswer],
+    },
+    {
+      name: "a live note identical to a delivered held answer",
+      frames: [...repeatedNote, held(repeated)],
+      live: repeated,
+      receipt: repeated,
+      expected: [repeated],
     },
     {
       name: "a later answer after a rejected tool suffix",
