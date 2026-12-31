@@ -272,6 +272,21 @@ async function prepareHistoryRead(
       );
       return () => ({ kind: request.kind, snapshot: read() });
     }
+    case "session-pending-input-read": {
+      const [{ assertCapturedSessionEntryReadSource }, { readPendingInput }] = await Promise.all([
+        import("./session-entry-read-source.js"),
+        import("./session-pending-input-operations.kernel.js"),
+      ]);
+      const read = await prepareDatabaseRead(
+        { ...request.database, env: request.env },
+        (database) => {
+          assertCapturedSessionEntryReadSource(request.source, database);
+          return readPendingInput(database, request.input);
+        },
+        () => undefined,
+      );
+      return () => ({ kind: request.kind, snapshot: read() });
+    }
     case "transcript-match": {
       const [{ findSessionTranscriptEventInWorker }, { withOpenClawAgentDatabaseReadOnly }] =
         await Promise.all([

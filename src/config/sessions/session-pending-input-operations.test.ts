@@ -21,6 +21,7 @@ import {
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
 import { ensureSessionPendingInputsSchema } from "../../state/openclaw-agent-pending-inputs-schema.js";
+import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-admission.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "./paths.js";
@@ -33,6 +34,7 @@ import { writeSessionEntry } from "./session-accessor.sqlite-entry-store.js";
 import { SessionPendingInputCustodyError } from "./session-pending-input-custody-error.js";
 import { mutatePendingInput, readPendingInput } from "./session-pending-input-operations.kernel.js";
 import type { PendingInputMutation } from "./session-pending-input-operations.types.js";
+import { preparePendingInputStore } from "./session-pending-input-store.js";
 import { readOwedKind } from "./session-pending-input-value.js";
 import { interceptPendingInputWorker } from "./session-pending-input.test-support.js";
 
@@ -685,3 +687,36 @@ it.each(["lost reply", "unknown settlement", "independent committed write"] as c
       }
     }),
 );
+
+it("reads pending-input stage state on the read-only worker without waiting for the exclusive writer", ({
+  signal,
+}) =>
+  withFixture(async () => {
+    const store = await preparePendingInputStore(scope, () => {});
+    const writerEntered = createDeferred();
+    const releaseWriter = createDeferred();
+    const heldWriter = runOpenClawAgentWorkerWrite(
+      { agentId: scope.agentId, path: store.path },
+      async () => {
+        writerEntered.resolve();
+        await releaseWriter.promise;
+      },
+    );
+    try {
+      await writerEntered.promise;
+      const snapshot = await withinTest(
+        store.read({
+          sessionKey: store.sessionKey,
+          sessionId: scope.sessionId,
+          idempotencyKey: "readonly-stage:user",
+          kind: "stage",
+          trackCompletion: true,
+        }),
+        signal,
+      );
+      expect(snapshot).toMatchObject({ kind: "stage", current: true });
+    } finally {
+      releaseWriter.resolve();
+      await Promise.allSettled([heldWriter, store.release()]);
+    }
+  }));

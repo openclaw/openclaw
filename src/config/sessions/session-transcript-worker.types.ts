@@ -412,6 +412,7 @@ export type SessionHistoryWorkerInput =
   | SessionPendingInputReceiptsWorkerInput
   | PendingInputOrphansWorkerInput
   | PendingInputSourceWorker.Input
+  | PendingInputSourceWorker.ReadInput
   | ConversationRowsWorkerInput
   | ConversationBindingsWorkerInput
   | ConversationDeliveryWorkerInput
@@ -570,6 +571,7 @@ export type SessionTranscriptWorkerValues = SessionTranscriptInventoryWorkerValu
     "session-membership-facts": SessionMembershipFacts;
     "session-progress-card": { kind: "session-progress-card"; card: ProgressCard | null };
     "session-pending-input-source": PendingInputSourceWorker.Value;
+    "session-pending-input-read": PendingInputSourceWorker.ReadValue;
     "session-pending-input-history": {
       kind: "session-pending-input-history";
       snapshot: PendingInputHistorySnapshot;
@@ -768,6 +770,7 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
     readProgressCard: SessionHistoryReader<"session-progress-card", "card">;
     readConversationDelivery: SessionHistoryReader<"conversation-delivery", "record">;
     readPendingInputSource: PendingInputSourceWorker.Reader;
+    readPendingInput: PendingInputSourceWorker.PendingInputReader;
     readPendingInputHistory: (
       input: Omit<PendingInputHistoryWorkerInput, "database" | "kind">,
     ) => Promise<PendingInputHistorySnapshot>;

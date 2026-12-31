@@ -55,7 +55,7 @@ import {
 import type { SessionPendingInputCustodyRow } from "./session-pending-input.types.js";
 
 function readPendingInputStage(
-  database: OpenClawAgentDatabase,
+  database: Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">,
   input: Extract<PendingInputRead, { kind: "stage" }>,
   existing: SessionPendingInputRow | undefined,
 ): PendingInputSnapshot {
@@ -91,7 +91,10 @@ function readPendingInputStage(
   };
 }
 
-export function readPendingInput(database: OpenClawAgentDatabase, input: PendingInputRead) {
+export function readPendingInput(
+  database: Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">,
+  input: PendingInputRead,
+) {
   if (input.kind === "source") {
     return readPendingInputSourceInDatabase(database, input);
   }

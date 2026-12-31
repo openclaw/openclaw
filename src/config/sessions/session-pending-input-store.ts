@@ -31,6 +31,8 @@ import {
 } from "./session-pending-input-operations.types.js";
 import { captureSessionStoreReadTarget } from "./session-store-read-target.js";
 import { buildSessionTranscriptTurnExpectedState } from "./session-transcript-turn-state.js";
+import { sessionStoreLane } from "./session-transcript-worker-resources.js";
+import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 import {
   settleSessionWorkerReceipt,
   type SessionWorkerReceiptAdmission,
@@ -248,23 +250,49 @@ export async function preparePendingInputStore(
         (async () => {
           assertOpen();
           assertCurrent();
-          return withSessionEntryWorker(
-            options,
-            identity?.key.slice(5),
-            () => {
-              assertOpen();
-              assertCurrent();
-            },
-            async (execution, source) => {
-              const result = await execution.runExisting(source, (worker) =>
-                worker.execute({ type: "session.pendingInputs.read", input }),
-              );
-              if (!result) {
-                throw new Error("Pending input lost its existing database");
-              }
-              return result;
-            },
+          const readSource = {
+            agentId: options.agentId ?? resolved.agentId,
+            path: identity.canonicalPath,
+            databaseIdentity: identity.key.slice(5),
+            ...(identity.birthtime ? { databaseBirthtime: identity.birthtime } : {}),
+          };
+          const readOptions = {
+            ...options,
+            path: identity.canonicalPath,
+            requestedPaths: [options.path],
+            ...(options.path === identity.canonicalPath
+              ? {}
+              : {
+                  readCustody: [
+                    {
+                      sourcePath: options.path,
+                      candidates: [
+                        {
+                          path: options.path,
+                          physicalPath: identity.canonicalPath,
+                          identity,
+                        },
+                      ],
+                    },
+                  ],
+                }),
+          };
+          const result = await withSessionHistoryWorkerDatabase(
+            readOptions,
+            (reader) =>
+              reader.readPendingInput({
+                input,
+                env: options.env ?? captured.env,
+                source: readSource,
+              }),
+            sessionStoreLane,
           );
+          assertOpen();
+          assertCurrent();
+          if (!result) {
+            throw new Error("Pending input lost its existing database");
+          }
+          return result;
         })(),
       );
     },
