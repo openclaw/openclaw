@@ -497,6 +497,18 @@ it.each([
     expected: deny.tools,
   },
   {
+    name: "the server's rules beside another channel's ID",
+    guild: { ...deny, channels: { "*": {}, "222222222222222222": allow, meadow: {} } },
+    fetchChannel: async () => ({ type: ChannelType.GuildText, name: "222222222222222222" }),
+    expected: deny.tools,
+  },
+  {
+    name: "the server's rules beside another channel's # ID",
+    guild: { ...deny, channels: { "*": {}, "#222222222222222222": allow, meadow: {} } },
+    fetchChannel: async () => ({ type: ChannelType.GuildText, name: "222222222222222222" }),
+    expected: deny.tools,
+  },
+  {
     name: "the parent's entry by ID",
     guild: { ...allow, channels: { "*": {}, "9001": deny, lobby: allow } },
     fetchChannel: missing,
