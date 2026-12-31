@@ -136,10 +136,7 @@ export async function refreshSessionHistory({
       }
     }
     const savedInfo = existing?.historyState?.sessionInfo;
-    if (
-      (savedInfo && sessionActivityAt(savedInfo) >= activityAt) ||
-      (!existing && !store.hasRoomFor(snapshotKey))
-    ) {
+    if (savedInfo && sessionActivityAt(savedInfo) >= activityAt) {
       return false;
     }
     let result = await requestChatSessionSnapshot(

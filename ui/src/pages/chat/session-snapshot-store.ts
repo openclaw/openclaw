@@ -193,8 +193,6 @@ async function writeSnapshotRecords(
     }
     const next = new Map(current.map((metadata) => [metadata.sessionKey, metadata]));
     for (const { record, metadata } of records) {
-      metadata.savedAt = Math.max(metadata.savedAt, next.get(record.sessionKey)?.savedAt ?? 0);
-      record.savedAt = metadata.savedAt;
       next.set(record.sessionKey, metadata);
       snapshotStore.put(record);
       metadataStore.put(metadata);
@@ -463,13 +461,6 @@ export class SessionSnapshotStore implements ChatCacheObserver {
     }
   }
 
-  hasRoomFor(sessionKey: string): boolean {
-    return (
-      this.readSavedAt(sessionKey) !== null ||
-      [...this.savedAtBySession.values()].filter(Boolean).length < MAX_CACHED_CHAT_SESSIONS
-    );
-  }
-
   write(sessionKey: string, snapshot: ChatSessionSnapshot, weight: number): void {
     if (!isPersistableChatSnapshotKey(sessionKey) || weight > MAX_CACHED_CHAT_SNAPSHOT_WEIGHT) {
       return;
@@ -613,7 +604,7 @@ export class SessionSnapshotStore implements ChatCacheObserver {
 
   private schedule(sessionKey: string, snapshot: ChatSessionSnapshot, weight: number): void {
     const pending = {
-      savedAt: this.savingInBackground ? (this.readSavedAt(sessionKey) ?? 0) : Date.now(),
+      savedAt: (this.savingInBackground && this.readSavedAt(sessionKey)) || Date.now(),
       snapshot,
       weight,
     };

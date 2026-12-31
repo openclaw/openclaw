@@ -235,33 +235,28 @@ describe("saved chat refresh", () => {
     expect(request.mock.calls.map(sessionKeyFromCall)).toEqual([...keys, "agent:main:running"]);
   });
 
-  it("limits refreshes to the 20 most recent chats, open ones included", async () => {
+  it("refreshes only the five other chats opened last", async () => {
     const request = historyRequest();
-    const rows = Array.from({ length: 25 }, (_, index) =>
-      row(`agent:main:recent-${index}`, NOW - index),
+    const opened = Array.from({ length: 7 }, (_, index) => `agent:main:opened-${index}`);
+    updatePrefetch(
+      prefetchState(
+        request,
+        [
+          row("agent:main:never-opened", NOW + 100),
+          ...opened.map((key, index) => row(key, NOW + index)),
+        ],
+        {
+          openSessionKeys: [opened[0]!],
+          lastOpenedSessionKeys: opened,
+        },
+      ),
     );
-    updatePrefetch(prefetchState(request, rows));
-    const refreshed = rows.slice(0, 19).map(({ key }) => key);
-    for (const key of refreshed) {
+    for (const key of opened.slice(1, 6)) {
       await advancePrefetch();
       expect(request.mock.calls.map(sessionKeyFromCall).at(-1)).toBe(key);
     }
-    await advancePrefetch();
-    expect(request.mock.calls.map(sessionKeyFromCall)).toEqual(refreshed);
-  });
-
-  it("checks a chat again when it returns to the recent list", async () => {
-    const request = historyRequest();
-    const state = prefetchState(request, []);
-    for (const key of ["agent:main:first", "agent:main:second", "agent:main:first"]) {
-      updatePrefetch({ ...state, rows: [row(key, NOW)] });
-      await advancePrefetch();
-    }
-    expect(request.mock.calls.map(sessionKeyFromCall)).toEqual([
-      "agent:main:first",
-      "agent:main:second",
-      "agent:main:first",
-    ]);
+    await advancePrefetch(10_000);
+    expect(request).toHaveBeenCalledTimes(5);
   });
 
   it("pauses while another page covers the chat page", async () => {
@@ -276,62 +271,7 @@ describe("saved chat refresh", () => {
     expect(request).toHaveBeenCalledOnce();
   });
 
-  it.each([
-    { opened: 1, saved: true },
-    { opened: MAX_CACHED_CHAT_SESSIONS, saved: false },
-  ])("keeps $opened opened chats when the saved copies are full", async ({ opened, saved }) => {
-    const openedKeys = Array.from({ length: opened }, (_, index) => `agent:main:opened-${index}`);
-    const backgroundKeys = Array.from(
-      { length: MAX_CACHED_CHAT_SESSIONS - opened },
-      (_, index) => `agent:main:background-${index}`,
-    );
-    for (const key of openedKeys) {
-      writeSnapshotFixture(store, cacheKey(key), historySnapshot(key));
-    }
-    store.saveInBackground(() => {
-      for (const key of backgroundKeys) {
-        writeSnapshotFixture(store, cacheKey(key), historySnapshot(key));
-      }
-    });
-    await store.flush();
-
-    const latest = "agent:main:latest";
-    const request = historyRequest();
-    updatePrefetch(prefetchState(request, [row(latest, NOW)]));
-    await advancePrefetch();
-    await store.flush();
-
-    expect(request).toHaveBeenCalledTimes(saved ? 1 : 0);
-    expect((await store.read(cacheKey(latest))) !== null).toBe(saved);
-    for (const key of openedKeys) {
-      expect(await store.read(cacheKey(key))).not.toBeNull();
-    }
-  });
-
-  it("refreshes only the newest chats when the browser asks to save data", async () => {
-    Object.defineProperty(navigator, "connection", {
-      configurable: true,
-      value: { saveData: true },
-    });
-    try {
-      const request = historyRequest();
-      const rows = Array.from({ length: 8 }, (_, index) =>
-        row(`agent:main:recent-${index}`, NOW - index),
-      );
-      updatePrefetch(prefetchState(request, rows));
-      const refreshed = rows.slice(0, 4).map(({ key }) => key);
-      for (const key of refreshed) {
-        await advancePrefetch();
-        expect(request.mock.calls.map(sessionKeyFromCall).at(-1)).toBe(key);
-      }
-      await advancePrefetch();
-      expect(request.mock.calls.map(sessionKeyFromCall)).toEqual(refreshed);
-    } finally {
-      Reflect.deleteProperty(navigator, "connection");
-    }
-  });
-
-  it.each(["presented alias", "fresh snapshot", "full presented cache"])(
+  it.each(["presented alias", "fresh snapshot"])(
     "does not refresh a chat covered by %s",
     async (owner) => {
       const sessionKey = "agent:main:main";
@@ -346,15 +286,7 @@ describe("saved chat refresh", () => {
       }
       updatePrefetch(
         prefetchState(request, [row(sessionKey, NOW - 1)], {
-          openSessionKeys:
-            owner === "presented alias"
-              ? ["main"]
-              : owner === "full presented cache"
-                ? Array.from(
-                    { length: MAX_CACHED_CHAT_SESSIONS },
-                    (_, index) => `agent:main:presented-${index}`,
-                  )
-                : ["agent:main:foreground"],
+          openSessionKeys: [owner === "presented alias" ? "main" : "agent:main:foreground"],
         }),
       );
       await advancePrefetch();
@@ -441,16 +373,14 @@ describe("saved chat refresh", () => {
       { sessionKey: presentedSessionKey },
       historySnapshot("presented"),
     );
-    store.saveInBackground(() => {
-      for (let index = 1; index < MAX_CACHED_CHAT_SESSIONS; index += 1) {
-        cacheChatSessionSnapshot(
-          cache,
-          snapshotHost,
-          { sessionKey: `agent:main:stale-${index}` },
-          historySnapshot(`stale-${index}`),
-        );
-      }
-    });
+    for (let index = 1; index < MAX_CACHED_CHAT_SESSIONS; index += 1) {
+      cacheChatSessionSnapshot(
+        cache,
+        snapshotHost,
+        { sessionKey: `agent:main:stale-${index}` },
+        historySnapshot(`stale-${index}`),
+      );
+    }
     await store.flush();
 
     const request = historyRequest();

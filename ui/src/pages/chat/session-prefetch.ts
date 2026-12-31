@@ -2,7 +2,6 @@ import { onCleanup } from "solid-js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
-import { isMobileNavLayout } from "../../app/mobile-nav-layout.ts";
 import {
   loadStoredSidebarSessionsShowCron,
   loadStoredSidebarSessionsShowSystem,
@@ -17,7 +16,7 @@ import {
 } from "./chat-history-events.ts";
 import { chatPanesWithin } from "./chat-pane-elements.ts";
 import { sessionActivityAt } from "./chat-transcript-metadata.ts";
-import { getSessionCacheValue, MAX_CACHED_CHAT_SESSIONS } from "./session-cache.ts";
+import { getSessionCacheValue } from "./session-cache.ts";
 import type { ChatMessageCache } from "./session-message-cache.ts";
 import { isPersistableChatSnapshotKey } from "./session-snapshot-database.ts";
 import { subscribeSnapshotInvalidation } from "./session-snapshot-invalidation-events.ts";
@@ -26,7 +25,7 @@ import type { SessionSnapshotStore } from "./session-snapshot-store.ts";
 
 const SESSION_WARM_INTENT_DELAY_MS = 75;
 const SESSION_REFRESH_DELAY_MS = 1_000;
-const CONSTRAINED_REFRESH_SESSIONS = 5;
+const REFRESHED_SESSIONS = 5;
 
 type ChatSnapshotKeyHost = Parameters<typeof resolveChatSnapshotKey>[0];
 
@@ -67,13 +66,6 @@ type SessionPrefetchCycle = {
   snapshot: SessionPrefetchSnapshot;
   candidate?: SessionPrefetchCandidate;
 };
-
-function refreshLimit(): number {
-  const { connection } = navigator as Navigator & { connection?: { saveData?: boolean } };
-  return connection?.saveData || isMobileNavLayout()
-    ? CONSTRAINED_REFRESH_SESSIONS
-    : MAX_CACHED_CHAT_SESSIONS;
-}
 
 function sidebarRows(rows: readonly GatewaySessionRow[]): GatewaySessionRow[] {
   return filterVisibleSessionRows(rows, {
@@ -209,20 +201,20 @@ class SessionPrefetcher {
   private async refreshNextSession(cycle: SessionPrefetchCycle): Promise<boolean> {
     const { snapshot } = cycle;
     const { client } = snapshot;
-    const candidates = this.selectCandidates(snapshot);
-    if (!client || candidates.length === 0) {
+    if (!client) {
       return false;
     }
-    const [, { refreshSessionHistory }] = await Promise.all([
-      this.snapshotStore.loadSavedAtIndex(),
-      import("./session-prefetch-history.ts"),
-    ]);
+    await this.snapshotStore.loadSavedAtIndex();
+    const candidates = this.selectCandidates(snapshot);
+    if (candidates.length === 0) {
+      return false;
+    }
+    const { refreshSessionHistory } = await import("./session-prefetch-history.ts");
     for (const sessionKey of snapshot.openSessionKeys) {
-      const snapshotKey = resolveChatSnapshotKey(snapshot.snapshotHost, { sessionKey });
-      const presented = getSessionCacheValue(this.cache, snapshotKey);
-      if (presented && this.cache.size === MAX_CACHED_CHAT_SESSIONS) {
-        this.snapshotStore.write(snapshotKey, presented.snapshot, presented.weight);
-      }
+      getSessionCacheValue(
+        this.cache,
+        resolveChatSnapshotKey(snapshot.snapshotHost, { sessionKey }),
+      );
     }
     for (const candidate of candidates) {
       if (cycle.controller.signal.aborted || !this.isCurrent(snapshot, candidate)) {
@@ -258,31 +250,25 @@ class SessionPrefetcher {
         resolveChatSnapshotKey(snapshot.snapshotHost, { sessionKey }),
       ),
     );
-    const recent = sidebarRows(snapshot.rows ?? [])
-      .map((row) => ({
-        row,
-        snapshotKey: resolveChatSnapshotKey(snapshot.snapshotHost, {
+    return sidebarRows(snapshot.rows ?? [])
+      .flatMap((row) => {
+        const snapshotKey = resolveChatSnapshotKey(snapshot.snapshotHost, {
           sessionKey: row.key,
           agentId: row.agentId,
-        }),
-        activityAt: sessionActivityAt(row),
-      }))
+        });
+        const openedAt = this.snapshotStore.readSavedAt(snapshotKey);
+        return openedAt === null ||
+          openKeys.has(snapshotKey) ||
+          !isPersistableChatSnapshotKey(snapshotKey)
+          ? []
+          : [{ row, snapshotKey, openedAt, activityAt: sessionActivityAt(row) }];
+      })
+      .toSorted((left, right) => right.openedAt - left.openedAt)
+      .slice(0, REFRESHED_SESSIONS)
       .filter(
-        ({ snapshotKey }) =>
-          !openKeys.has(snapshotKey) && isPersistableChatSnapshotKey(snapshotKey),
-      )
-      .toSorted((left, right) => right.activityAt - left.activityAt)
-      .slice(0, Math.max(0, refreshLimit() - openKeys.size));
-    const recentKeys = new Set(recent.map(({ snapshotKey }) => snapshotKey));
-    for (const snapshotKey of this.settledActivity.keys()) {
-      if (!recentKeys.has(snapshotKey)) {
-        this.settledActivity.delete(snapshotKey);
-      }
-    }
-    return recent.filter(
-      ({ row, snapshotKey, activityAt }) =>
-        !row.hasActiveRun && (this.settledActivity.get(snapshotKey) ?? -1) < activityAt,
-    );
+        ({ row, snapshotKey, activityAt }) =>
+          !row.hasActiveRun && (this.settledActivity.get(snapshotKey) ?? -1) < activityAt,
+      );
   }
 
   private isCurrent(

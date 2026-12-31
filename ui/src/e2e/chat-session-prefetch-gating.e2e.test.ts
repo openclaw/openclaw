@@ -1,9 +1,15 @@
 import { expect, it } from "vitest";
-import { installMockGateway, pauseVirtualClock } from "../test-helpers/control-ui-e2e.ts";
+import {
+  controlUiSessionUrl,
+  installMockGateway,
+  pauseVirtualClock,
+} from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { chatMessage } from "./chat-flow.test-support.ts";
 import { getInitialHistoryRequests } from "./chat-initial-history.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { savedChatOpenedAt } from "./saved-chat.test-support.ts";
+import { sessionsListResponse } from "./session-management.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Control UI chat session prefetch gating",
@@ -54,11 +60,20 @@ suite.define(() => {
       (await gateway.getRequests("chat.history")).filter(
         ({ params }) => (params as { sessionKey?: string } | undefined)?.sessionKey === sessionKey,
       ).length;
+    await page.goto(controlUiSessionUrl(suite.server.baseUrl, WARM_SESSION_KEY));
+    await expect.poll(() => savedChatOpenedAt(page, WARM_SESSION_KEY)).toBeGreaterThan(0);
     await page.goto(`${suite.server.baseUrl}chat`);
     await gateway.waitForRequest("sessions.messages.subscribe", {
       match: { key: MAIN_SESSION_KEY },
     });
     await page.locator(".chat-bubble", { hasText: "Main transcript" }).first().waitFor();
+    await gateway.setSessionsListResponse(
+      sessionsListResponse([
+        mainSession,
+        createControlUiSessionRow(WARM_SESSION_KEY, "Warm later", CLOCK_START + 60_000),
+      ]),
+    );
+    await gateway.emitGatewayEvent("sessions.changed", { reason: "update" });
     await expect.poll(() => historyRequestCount(WARM_SESSION_KEY)).toBe(1);
     expect(await getInitialHistoryRequests(gateway)).toHaveLength(1);
 
