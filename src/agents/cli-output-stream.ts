@@ -81,8 +81,6 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let coveredThrough = 0;
   let preToolText: CliPreToolText[] | undefined;
   let lastAnswerText: string | undefined;
-  let boundaryReplyIds: string[] | undefined;
-  const heldReplyIds = new Set<string>();
   let segmentStart = 0;
   let preserveFrom = 0;
   let flushedMessageStart = 0;
@@ -433,9 +431,6 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       pendingNativeText = "";
     }
     if (stopHook) {
-      // A stop-hook notification can close the segment before its result arrives.
-      boundaryReplyIds =
-        stopHook === "refused" ? undefined : (nativeReplies.finalReplyIds() ?? boundaryReplyIds);
       resetReplySegment();
     }
 
@@ -448,13 +443,10 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       preserveTerminalFailure: params.captureWebSearch,
     });
     if (result) {
-      const answerIds = params.onNativeReply
-        ? (nativeReplies.finalReplyIds() ?? boundaryReplyIds)
-        : undefined;
       pendingNativeText &&= "";
       const stoppedTurn = result.terminalFailure?.reason === "turn_stopped";
       if (result.errorText && !stoppedTurn) {
-        output = heldReplyIds.size ? { ...result, finalNativeReplyIds: [...heldReplyIds] } : result;
+        output = result;
         return;
       }
       if (claudeStreamJson && result.text) {
@@ -516,25 +508,17 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       }
       preToolText = undefined;
       const finalMessageText = result.text || finalStreamedMessageText();
-      const finalReplies =
-        params.onNativeReply && !interim && !stoppedTurn ? nativeReplies : undefined;
-      const coveredNativeReplies = finalReplies?.coveredByResult(
-        finalMessageText.trimEnd(),
-        resumeCheckpointId,
-      );
-      const currentReplyIds = finalReplies && answerIds;
-      const finalNativeReplyIds = heldReplyIds.size
-        ? [...heldReplyIds, ...(currentReplyIds ?? [])]
-        : currentReplyIds;
+      const coveredNativeReplies =
+        params.onNativeReply && !interim && !stoppedTurn
+          ? nativeReplies.coveredByResult(finalMessageText.trimEnd(), resumeCheckpointId)
+          : undefined;
       const completedInterim = interim && completedText;
-      boundaryReplyIds = interim && !completedText ? answerIds : undefined;
       const diagnosticUsage = usageObserver.diagnosticUsage();
       const settled: CliOutput = {
         ...result,
         ...(accepted?.length ? { preToolText: accepted } : {}),
         ...(params.omitPreToolText ? { streamedTextParts } : {}),
         ...(coveredNativeReplies && { coveredNativeReplies }),
-        ...(finalNativeReplyIds && { finalNativeReplyIds }),
         ...(resumeCheckpointId ? { resumeCheckpointId } : {}),
         ...(diagnosticUsage ? { diagnosticUsage } : {}),
       };
@@ -553,12 +537,6 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
               .disposition === "visible"
           ) {
             settled.answerTextParts = [...answers, partIndex];
-            if (answerIds) {
-              for (const id of answerIds) {
-                heldReplyIds.add(id);
-              }
-              settled.finalNativeReplyIds = [...heldReplyIds];
-            }
           } else if (answers.length) {
             settled.answerTextParts = answers;
           }

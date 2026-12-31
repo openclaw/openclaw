@@ -44,9 +44,6 @@ export function createClaudeNativeReplies(
     flushCommentary(visibleLength: number) {
       textStart = Math.min(textStart, visibleLength);
     },
-    finalReplyIds() {
-      return messageId && response.size ? [...response.keys()] : undefined;
-    },
     coveredByResult(text: string, checkpointId: string | undefined) {
       if (
         !canCoverResponse ||

@@ -59,7 +59,6 @@ export type CliOutput = {
   answerTextParts?: number[];
   pendingNativeText?: string;
   coveredNativeReplies?: [externalId: string, sourceText: string][];
-  finalNativeReplyIds?: string[];
   rawText?: string;
   rawFinalText?: string;
   sessionId?: string;

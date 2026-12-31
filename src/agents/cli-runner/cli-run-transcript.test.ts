@@ -774,7 +774,7 @@ it.each([
 
 async function heldResponseFixture(
   privateExecWake?: "unmarked" | "withheld",
-  boundary?: "empty-first" | "later-error",
+  boundary?: "empty-first" | "later-error" | "different-id",
 ) {
   const { runParams, target, persist } = await transcriptFixture("derived-held");
   const collector = collectCliNativeReplies(runParams, "fixture-model");
@@ -806,7 +806,9 @@ async function heldResponseFixture(
     parser.push(records.map((record) => JSON.stringify(record)).join("\n") + "\n");
   push(
     { type: "system", subtype: "init", session_id: sessionId },
-    snapshot("held-a", "response-held", [{ type: "text", text: "Alpha." }]),
+    snapshot("held-a", boundary === "different-id" ? "response-first" : "response-held", [
+      { type: "text", text: "Alpha." },
+    ]),
     snapshot("held-b", "response-held", [{ type: "text", text: "Beta." }]),
     snapshot("held-thinking", "response-held", [
       { type: "thinking", thinking: "Internal.", signature: "fixture" },
@@ -864,6 +866,7 @@ it.each([
   ["withheld", undefined],
   ["unmarked", "empty-first"],
   ["unmarked", "later-error"],
+  ["unmarked", "different-id"],
 ] as const)(
   "keeps both held answer records private after NO_REPLY on a %s wake (%s)",
   async (privateExecWake, boundary) => {

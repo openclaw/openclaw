@@ -75,7 +75,6 @@ import {
 import {
   cliAssistantItemId,
   cliInterimAssistantItemId,
-  cliNativeReplyKey,
   cliUsageItemId,
 } from "./assistant-identity.js";
 import type { readClaudeChildUsage } from "./claude-child-usage.js";
@@ -283,7 +282,6 @@ export async function persistCliAssistantTranscript(params: {
   nativeIdentity?: { cliSessionId: string; externalId: string };
   sourceReplyCheckpointKey?: string;
   interim?: true;
-  finalReplyKeys?: ReadonlySet<string>;
   phase?: "commentary";
   timestamp?: number;
   nativeReplies?: Iterable<CliNativeReply | CliPreToolText>;
@@ -347,7 +345,6 @@ export async function persistCliAssistantTranscript(params: {
           : {
               nativeIdentity: { cliSessionId: reply.cliSessionId, externalId: reply.externalId },
               interim: true as const,
-              finalReplyKeys: params.finalReplyKeys,
               phase: reply.phase,
             }),
         tainted: reply.tainted,
@@ -385,13 +382,7 @@ export async function persistCliAssistantTranscript(params: {
     ? { ...noReply, cliUsageWrite: "recorded" as const }
     : { owned: true, idempotencyKey };
   const privateExecFinal =
-    runParams.privateExecWake !== undefined &&
-    !narration &&
-    params.phase !== "commentary" &&
-    (!params.interim ||
-      params.finalReplyKeys === undefined ||
-      (params.nativeIdentity !== undefined &&
-        params.finalReplyKeys?.has(cliNativeReplyKey(params.nativeIdentity)) === true));
+    runParams.privateExecWake !== undefined && !narration && params.phase !== "commentary";
   const hidden = usageOnly || runParams.privateCompletion === true || privateExecFinal;
   let committed = false;
   try {
