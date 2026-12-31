@@ -298,12 +298,17 @@ tool then follows the normal [tool policy](/gateway/config-tools/tool-policy). A
 agent that is denied `memory_forget` can still overwrite memories with it, so
 deny `memory_replace` for that agent too.
 
-Remove the setting before you go back to a plugin version without it. Those
-versions reject the key, even when it is `false`:
+To go back to a plugin version without this setting, remove it before you install
+that version. The older version will not install while the setting is saved, even
+as `false`:
 
 ```bash
 openclaw config unset plugins.entries.memory-lancedb.config.allowReplace
 ```
+
+If the older version is already installed, delete `allowReplace` from
+`openclaw.json` by hand. `openclaw doctor --fix` turns the plugin off and removes
+all its settings instead.
 
 ## Storage
 
