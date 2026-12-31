@@ -6114,9 +6114,9 @@ class NodeRuntime internal constructor(
       agentId = agentId,
     )
 
-  fun startNewChat(worktree: Boolean = false) {
+  fun startNewChat(worktree: Boolean = false): Boolean {
     retirePendingChatSelection()
-    chat.startNewChat(worktree = worktree)
+    return chat.startNewChat(worktree = worktree)
   }
 
   fun toggleMessageSpeech(

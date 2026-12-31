@@ -850,6 +850,7 @@
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatScreen.kt","kind":"ui-call","surface":"android","id":"native.android.e19e19523f89efbb","source":"Couldn’t check the previous chat name. Rename to “$title”?"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatScreen.kt","kind":"ui-call","surface":"android","id":"native.android.04f46f44fbd21f2a","source":"Dashboard"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatScreen.kt","kind":"ui-call","surface":"android","id":"native.android.4efa71f0a6961c54","source":"Delete"},
+    {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatScreen.kt","kind":"ui-call","surface":"android","id":"native.android.4c4781bd28fc3b55","source":"Draft restored"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatScreen.kt","kind":"ui-call","surface":"android","id":"native.android.1934fc0bdb5f4fd1","source":"Gateway authentication needs attention."},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatScreen.kt","kind":"ui-call","surface":"android","id":"native.android.5614a6f7c024cbff","source":"Gateway is offline. Fix the connection below or copy diagnostics."},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatScreen.kt","kind":"ui-call","surface":"android","id":"native.android.d320cde5f91c8c1c","source":"Jump to latest"},

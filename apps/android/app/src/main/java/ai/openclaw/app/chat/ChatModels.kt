@@ -705,7 +705,9 @@ data class ChatHistory(
   internal val loadedOlder: Boolean = false,
   internal val gap: ChatHistoryGap? = null,
   internal val pendingInputIds: Set<String> = emptySet(),
-  internal val consumedInputIds: Set<String> = emptySet(),
+  internal val pendingReceiptIds: Set<String> = emptySet(),
+  internal val cancelledReceiptIds: Set<String> = emptySet(),
+  internal val consumedInputEntries: Map<String, String> = emptyMap(),
 ) {
   internal fun oldestPagingRow(): ChatMessage? {
     val first = messages.firstOrNull() ?: return null

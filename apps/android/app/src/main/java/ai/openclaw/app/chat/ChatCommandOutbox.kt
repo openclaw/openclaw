@@ -341,6 +341,16 @@ interface ChatCommandOutbox {
     gatedEpoch: Long?,
   ): Boolean
 
+  /** Keeps which chat a chat started on this phone came from until the Gateway creates it. */
+  suspend fun rememberChatOrigin(
+    sessionKey: String,
+    parentSessionKey: String,
+  )
+
+  suspend fun chatOrigin(sessionKey: String): String?
+
+  suspend fun forgetChatOrigin(sessionKey: String)
+
   /** Retires only the delivery attempts proven by canonical history; returns the removal count. */
   suspend fun confirmDeliveredAttempts(ids: Map<String, Int>): Int
 
@@ -380,6 +390,7 @@ interface ChatCommandOutbox {
     activeLeafEntryId: String?,
     activeTranscriptEntryIds: Set<String>,
     lastError: String,
+    gatewayChecksLeaf: Boolean = false,
   ): ChatOutboxBranchState?
 
   suspend fun confirmBranchChange(
@@ -1049,6 +1060,36 @@ class RoomChatCommandOutbox internal constructor(
     }
   }
 
+  override suspend fun rememberChatOrigin(
+    sessionKey: String,
+    parentSessionKey: String,
+  ) {
+    openDatabase().withOutboxTransaction {
+      usePrepared("INSERT OR REPLACE INTO outbox_chat_origins(sessionKey, parentSessionKey) VALUES (?, ?)") { statement ->
+        statement.bindText(1, sessionKey)
+        statement.bindText(2, parentSessionKey)
+        statement.step()
+      }
+    }
+  }
+
+  override suspend fun chatOrigin(sessionKey: String): String? =
+    openDatabase().withOutboxTransaction {
+      usePrepared("SELECT parentSessionKey FROM outbox_chat_origins WHERE sessionKey = ?") { statement ->
+        statement.bindText(1, sessionKey)
+        if (statement.step()) statement.getText(0) else null
+      }
+    }
+
+  override suspend fun forgetChatOrigin(sessionKey: String) {
+    openDatabase().withOutboxTransaction {
+      usePrepared("DELETE FROM outbox_chat_origins WHERE sessionKey = ?") { statement ->
+        statement.bindText(1, sessionKey)
+        statement.step()
+      }
+    }
+  }
+
   override suspend fun confirmDeliveredAttempts(ids: Map<String, Int>): Int {
     val database = openDatabase()
     if (ids.isEmpty()) return 0
@@ -1116,6 +1157,7 @@ class RoomChatCommandOutbox internal constructor(
     activeLeafEntryId: String?,
     activeTranscriptEntryIds: Set<String>,
     lastError: String,
+    gatewayChecksLeaf: Boolean,
   ): ChatOutboxBranchState? {
     val database = openDatabase()
     val gateway = scopedGatewayId(gatewayId) ?: return null
@@ -1176,10 +1218,11 @@ class RoomChatCommandOutbox internal constructor(
         val earlierInput =
           pending > 0 &&
             (evidence is ChatOutboxBranchEvidence.History || previousState.hadPendingCommands || previousState.needsReconciliation)
-        if (previousLeaf != leaf && !advancedOnActivePath && (earlierInput || leaf == null)) {
-          parkPendingCommandsLocked(gateway, normalized, lastError)
-        }
-        if (!writeBranchStateLocked(gateway, normalized, state.epoch, leaf, expectedRevision = state.revision)) {
+        val needsProof = previousLeaf != leaf && !advancedOnActivePath && (earlierInput || leaf == null)
+        val deferToGateway = needsProof && gatewayChecksLeaf && previousLeaf != null && leaf != null && !previousState.needsReconciliation
+        if (needsProof && !deferToGateway) parkPendingCommandsLocked(gateway, normalized, lastError)
+        val confirmedLeaf = if (deferToGateway) previousLeaf else leaf
+        if (!writeBranchStateLocked(gateway, normalized, state.epoch, confirmedLeaf, expectedRevision = state.revision)) {
           return@withOutboxTransaction null
         }
       }
@@ -1342,6 +1385,7 @@ class RoomChatCommandOutbox internal constructor(
       "CREATE TABLE IF NOT EXISTS outbox_send_options (" +
         "commandId TEXT NOT NULL PRIMARY KEY, queueMode TEXT, waitsForReply INTEGER NOT NULL DEFAULT 1, replyToId TEXT)",
     )
+    executeSQL("CREATE TABLE IF NOT EXISTS outbox_chat_origins (sessionKey TEXT NOT NULL PRIMARY KEY, parentSessionKey TEXT NOT NULL)")
   }
 
   private suspend fun <T> ClientStateDatabase.withOutboxTransaction(

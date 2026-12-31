@@ -94,7 +94,7 @@ internal class ChatComposerStateStore(
     admitted: Boolean,
   ) {
     synchronized(lock) {
-      val resolvedOwner = textDrafts.resolveAdmission(commandId, admitted)?.owner ?: fallbackOwner
+      val resolvedOwner = textDrafts.resolveAdmission(commandId, admitted, recovered = true)?.owner ?: fallbackOwner
       finishActiveSendLocked(fallbackOwner, resolvedOwner, commandId)
     }
   }
