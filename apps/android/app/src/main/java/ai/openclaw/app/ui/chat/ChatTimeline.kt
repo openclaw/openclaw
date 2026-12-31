@@ -1,7 +1,9 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.chat.ChatDeliveryMirror
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
+import ai.openclaw.app.chat.ChatMessageOrigin
 import ai.openclaw.app.chat.ChatOutboxItem
 import ai.openclaw.app.chat.ChatOutboxStatus
 import ai.openclaw.app.chat.ChatPendingToolCall
@@ -9,6 +11,7 @@ import ai.openclaw.app.chat.ChatQuestionPrompt
 import ai.openclaw.app.chat.ChatToolActivity
 import ai.openclaw.app.chat.OUTBOX_OWNER_CHANGED_ERROR
 import ai.openclaw.app.i18n.nativeString
+import ai.openclaw.app.providerDisplayName
 import ai.openclaw.app.resolveAgentIdFromMainSessionKey
 
 internal data class ChatTimelineTool(
@@ -58,7 +61,18 @@ internal sealed class ChatTimelineItem {
     val settledToolKeys: Set<Pair<String, String?>> = emptySet(),
     /** Live calls keep their transcript scope when completed replies split disclosures. */
     val toolScope: String = disclosureKey,
+    /** The run is still inside this stretch, so its line replaces the working indicator. */
+    val live: Boolean = false,
   ) : ChatTimelineItem()
+
+  /** Messages that arrived in a row from the same chat, oldest first. */
+  data class IncomingMessages(
+    val origin: ChatMessageOrigin,
+    val messages: List<Message>,
+  ) : ChatTimelineItem() {
+    /** The first message keeps its row, so a second one never moves the line being read. */
+    val key: String get() = chatTimelineItemKey(messages.first())
+  }
 
   data class QuestionPrompt(
     val prompt: ChatQuestionPrompt,
@@ -67,12 +81,16 @@ internal sealed class ChatTimelineItem {
   data class WorkedSummary(
     val key: String,
     val durationMs: Long?,
-    val expanded: Boolean,
     val outcomes: Map<WorkedToolOutcome, Int>,
+    /** Null when notes sit between the steps; the time worked describes that stretch better. */
+    val summary: String? = null,
+    /** Tool calls and notes, oldest first. They open in Activity. */
+    val work: List<ChatTimelineItem> = emptyList(),
   ) : ChatTimelineItem()
 
-  data class TurnRecapSummary(
-    val recap: TurnRecap,
+  /** The source keeps only part of a long reply. This is not a message the app can expand. */
+  data class CatalogLimit(
+    val messageId: String,
   ) : ChatTimelineItem()
 
   data class SystemNotice(
@@ -89,6 +107,9 @@ internal sealed class ChatTimelineItem {
     val secondary: String? = null,
   ) : ChatTimelineItem()
 
+  /** Messages between two loaded ranges that the reader can still request. */
+  object HistoryGap : ChatTimelineItem()
+
   object Thinking : ChatTimelineItem()
 
   object SubagentWait : ChatTimelineItem()
@@ -98,6 +119,7 @@ internal enum class SystemDividerKind {
   Compaction,
   Reset,
   ProjectMove,
+  ModelChange,
 }
 
 internal data class ChatTimeline(
@@ -124,9 +146,10 @@ internal fun prepareChatHistory(
   messages: List<ChatMessage>,
   sessionKey: String,
   mainSessionKey: String,
+  gapAfterEntryId: String? = null,
 ): PreparedChatHistory {
   val toolScopes = toolScopes(messages)
-  val rows = buildTranscriptTimeline(messages, toolScopes)
+  val rows = buildTranscriptTimeline(messages, toolScopes, gapAfterEntryId)
   val workSpans = prepareCompletedWorkSpans(rows, messages, sessionKey, mainSessionKey)
   val toolScopesByRun = messages.mapIndexedNotNull { index, message -> message.runId?.let { it to toolScopes[index] } }.distinctBy { it.first }.toMap()
   val liveDisclosureKeys = mutableMapOf<String, String>()
@@ -179,7 +202,6 @@ internal fun PreparedChatHistory.buildTimeline(
   outboxItems: List<ChatOutboxItem> = emptyList(),
   recoveryOutboxItems: List<ChatOutboxItem> = emptyList(),
   questions: List<ChatQuestionPrompt> = emptyList(),
-  expandedWorkKeys: Set<String> = emptySet(),
   activeRunId: String? = null,
   subagentRunning: Boolean = false,
 ): ChatTimeline {
@@ -194,7 +216,7 @@ internal fun PreparedChatHistory.buildTimeline(
       recoveryOutboxItems.asReversed().forEach { item -> add(ChatTimelineItem.RecoveryOutboxCommand(item)) }
       if (recoveryOutboxItems.isNotEmpty()) add(ChatTimelineItem.OutboxRecoveryHeader(recoveryOutboxItems.size))
       if (stream != null) add(ChatTimelineItem.StreamingAssistant(stream))
-      if (pendingRunCount > 0) add(ChatTimelineItem.Thinking)
+      if (pendingRunCount > 0 && stream == null) add(ChatTimelineItem.Thinking)
       if (waitingForSubagents) add(ChatTimelineItem.SubagentWait)
       var rowIndex = rows.lastIndex
       var spanIndex = workSpans.lastIndex
@@ -208,8 +230,9 @@ internal fun PreparedChatHistory.buildTimeline(
             for (index in rowIndex downTo span.start) add(rows[index])
           } else {
             span.preservedRowIndexes.asReversed().forEach { add(rows[it]) }
-            if (span.key in expandedWorkKeys) span.workRowIndexes.asReversed().forEach { add(rows[it]) }
-            add(ChatTimelineItem.WorkedSummary(span.key, span.durationMs, span.key in expandedWorkKeys, span.outcomes))
+            val work = span.workRowIndexes.map { rows[it] }
+            val summary = if (work.all { it is ChatTimelineItem.ToolActivity }) toolGroupSummary(work.flatMap { (it as ChatTimelineItem.ToolActivity).tools }.map { it.activity }) else null
+            add(ChatTimelineItem.WorkedSummary(span.key, span.durationMs, span.outcomes, summary, work))
           }
           rowIndex = span.start - 1
           spanIndex--
@@ -218,7 +241,7 @@ internal fun PreparedChatHistory.buildTimeline(
         }
       }
     }
-  val items = projectToolActivity(sourceItems, pendingToolCalls)
+  val items = projectToolActivity(sourceItems, pendingToolCalls).withLiveActivity().withIncomingGroups().withCatalogLimits()
   val latestUserIndex = items.indexOfFirst { it is ChatTimelineItem.Message && it.message.id == latestUserMessageId }.takeIf { it >= 0 }
   val latestContentIndex = 0.takeIf { items.isNotEmpty() }
   // In reverseLayout, index 0 is bottom-most. Keep the latest prompt as a stable
@@ -248,6 +271,51 @@ internal fun PreparedChatHistory.buildTimeline(
   )
 }
 
+/** Steps in progress and the working indicator share one line. */
+private fun List<ChatTimelineItem>.withLiveActivity(): List<ChatTimelineItem> {
+  val index = indexOfFirst { it is ChatTimelineItem.Message || it is ChatTimelineItem.ToolActivity || it is ChatTimelineItem.WorkedSummary }
+  val sharesLine = ChatTimelineItem.Thinking in this && getOrNull(index) is ChatTimelineItem.ToolActivity
+  return mapIndexedNotNull { position, item ->
+    when {
+      sharesLine && item === ChatTimelineItem.Thinking -> null
+      item is ChatTimelineItem.ToolActivity && ((sharesLine && position == index) || item.liveTools.values.any { !it.isComplete }) -> item.copy(live = true)
+      else -> item
+    }
+  }
+}
+
+/** Only the source session joins messages: two chats can share one title. */
+private fun List<ChatTimelineItem>.withIncomingGroups(): List<ChatTimelineItem> {
+  fun source(item: ChatTimelineItem?) =
+    (item as? ChatTimelineItem.Message)
+      ?.message
+      ?.origin
+      ?.takeIf { !it.automation }
+      ?.sessionKey
+  if (indices.none { source(this[it]) != null && source(getOrNull(it + 1)) == source(this[it]) }) return this
+  val result = mutableListOf<ChatTimelineItem>()
+  var index = 0
+  while (index < size) {
+    val key = source(this[index])
+    var end = index + 1
+    while (key != null && end < size && source(this[end]) == key) end++
+    if (end - index > 1) {
+      val messages = subList(index, end).asReversed().map { it as ChatTimelineItem.Message }
+      result += ChatTimelineItem.IncomingMessages(checkNotNull(messages.first().message.origin), messages)
+    } else {
+      result += this[index]
+    }
+    index = end
+  }
+  return result
+}
+
+private fun List<ChatTimelineItem>.withCatalogLimits(): List<ChatTimelineItem> =
+  flatMap { item ->
+    val message = (item as? ChatTimelineItem.Message)?.message
+    if (message?.catalogTruncated == true) listOf(ChatTimelineItem.CatalogLimit(message.id), item) else listOf(item)
+  }
+
 // Gateway projects sessions_send user inputs as assistant rows; they still start a new turn.
 internal fun ChatMessage.isForwardedBoundary(): Boolean =
   role.trim().equals("assistant", ignoreCase = true) &&
@@ -262,6 +330,7 @@ internal fun ChatMessage.isHiddenHarnessContext(): Boolean =
 private fun buildTranscriptTimeline(
   messages: List<ChatMessage>,
   toolScopes: List<String>,
+  gapAfterEntryId: String?,
 ): MutableList<ChatTimelineItem> {
   val toolsByMessage = projectTranscriptToolActivity(messages)
   return mutableListOf<ChatTimelineItem>().apply {
@@ -286,6 +355,11 @@ private fun buildTranscriptTimeline(
     }
 
     messages.forEachIndexed { index, message ->
+      if (gapAfterEntryId != null && messages.getOrNull(index - 1)?.entryId == gapAfterEntryId) {
+        flushToolActivity()
+        add(ChatTimelineItem.HistoryGap)
+        pendingTurnBoundary = true
+      }
       if (toolScope != toolScopes[index] || message.startsToolScope()) {
         flushToolActivity()
         toolScope = toolScopes[index]
@@ -429,18 +503,6 @@ internal fun ChatTimeline.containsUserMessageVersion(version: String): Boolean =
     message.role.trim().equals("user", ignoreCase = true) && stableMessageVersion(message) == version
   }
 
-internal fun ChatTimeline.withTurnRecap(recap: TurnRecap?): ChatTimeline {
-  if (recap == null) return this
-  // reverseLayout makes index 0 the newest visual edge. The recap replaces the terminal
-  // thinking slot there, while shifting the saved user-message anchor to the same row.
-  return copy(
-    items = listOf(ChatTimelineItem.TurnRecapSummary(recap)) + items,
-    readAnchorIndex = readAnchorIndex?.plus(1),
-    latestContentIndex = 0,
-    latestContentVersion = "$latestContentVersion:recap=${recap.runtimeMs}:${recap.outputTokens ?: ""}",
-  )
-}
-
 // Reader restoration only needs to detect changes at the live edge. Avoid hashing
 // the full transcript whenever a streamed response updates.
 private fun latestContentVersion(
@@ -502,16 +564,18 @@ private fun latestContentVersion(
 internal fun chatTimelineItemKey(item: ChatTimelineItem): String =
   when (item) {
     is ChatTimelineItem.Message -> "message:${item.message.id}"
+    is ChatTimelineItem.IncomingMessages -> item.key
     is ChatTimelineItem.OutboxCommand -> "outbox:${item.item.id}"
     is ChatTimelineItem.RecoveryOutboxCommand -> "outbox-recovery:${item.item.id}"
     is ChatTimelineItem.OutboxRecoveryHeader -> "outbox-recovery-header"
     is ChatTimelineItem.ToolActivity -> "tools:${item.disclosureKey}"
     is ChatTimelineItem.QuestionPrompt -> "question:${item.prompt.record.id}"
     is ChatTimelineItem.WorkedSummary -> "worked:${item.key}"
-    is ChatTimelineItem.TurnRecapSummary -> "turn-recap"
+    is ChatTimelineItem.CatalogLimit -> "catalog-limit:${item.messageId}"
     is ChatTimelineItem.SystemNotice -> item.key
     is ChatTimelineItem.SystemDivider -> item.key
     is ChatTimelineItem.StreamingAssistant -> "stream"
+    ChatTimelineItem.HistoryGap -> "history-gap"
     ChatTimelineItem.Thinking -> "thinking"
     ChatTimelineItem.SubagentWait -> "subagent-wait"
   }
@@ -535,7 +599,7 @@ private fun classifyTranscriptMessage(
         ChatTimelineItem.SystemDivider(
           key = "divider:compaction:$keySuffix",
           kind = SystemDividerKind.Compaction,
-          label = nativeString("Compacted history"),
+          label = nativeString("Context compacted"),
           metric = saved?.let { nativeString("saved \$count tokens", formatCompactTokenCount(it)) },
         )
       }
@@ -575,7 +639,7 @@ private fun classifyTranscriptMessage(
         }
 
         "restart-sentinel" -> {
-          nativeString("System · gateway restarted") to rawBody
+          nativeString("Gateway restarted") to rawBody
         }
 
         else -> {
@@ -592,9 +656,12 @@ private fun classifyTranscriptMessage(
   }
 
   if (message.role == "assistant" && message.deliveryMirror?.kind == "model-fallback") {
+    val keySuffix = message.entryId ?: message.idempotencyKey ?: "${message.timestampMs ?: "missing"}:$index"
+    message.deliveryMirror.modelChangeLabel()?.let {
+      return ChatTimelineItem.SystemDivider(key = "divider:model:$keySuffix", kind = SystemDividerKind.ModelChange, label = it)
+    }
     val body = chatMessagePlainText(message.content)
     if (body.isBlank()) return null
-    val keySuffix = message.entryId ?: message.idempotencyKey ?: "${message.timestampMs ?: "missing"}:$index"
     return ChatTimelineItem.SystemNotice(
       key = "system-notice:model-fallback:$keySuffix",
       label = nativeString("System"),
@@ -603,6 +670,17 @@ private fun classifyTranscriptMessage(
   }
 
   return message.takeIf { it.content.isNotEmpty() }?.let(ChatTimelineItem::Message)
+}
+
+/** Null when the Gateway did not record both models, or recorded a speed or retry notice instead. */
+private fun ChatDeliveryMirror.modelChangeLabel(): String? {
+  val from = fromModel ?: return null
+  val to = toModel ?: return null
+  if (phase != null && phase != "restored") return null
+  // The same model on another provider is a route change, so name the provider.
+  val sameModel = from.substringAfterLast('/') == to.substringAfterLast('/')
+  val name = if (sameModel && '/' in to) providerDisplayName(to.substringBefore('/')) else to.substringAfterLast('/')
+  return if (phase == "restored") nativeString("Back to \$name", name) else nativeString("Switched to \$name", name)
 }
 
 // Results belong to their invocation even when commentary separates the two.
@@ -703,6 +781,9 @@ private fun mergeToolActivity(
     result = next.result ?: previous.result,
     isError = previous.isError || next.isError,
     arguments = previous.arguments ?: next.arguments,
+    exitCode = next.exitCode ?: previous.exitCode,
+    durationMs = next.durationMs ?: previous.durationMs,
+    catalogTruncated = next.catalogTruncated || previous.catalogTruncated,
     activity = if (next.activityPrepared) next.activity else previous.activity,
     activityPrepared = next.activityPrepared || previous.activityPrepared,
   )

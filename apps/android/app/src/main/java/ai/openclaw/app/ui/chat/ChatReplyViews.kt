@@ -3,6 +3,7 @@ package ai.openclaw.app.ui.chat
 import ai.openclaw.app.R
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageReply
+import ai.openclaw.app.chat.ChatPeer
 import ai.openclaw.app.chat.ChatReplyTarget
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawPlainIconButton
@@ -136,10 +137,19 @@ internal class ChatOriginalRequest(
 )
 
 /** Uses the loaded original, so the agent keeps the name this chat shows and a reply recorded only by ID still has words. */
-internal fun ChatMessageReply.withOriginal(messages: List<ChatMessage>): ChatMessageReply {
+internal fun ChatMessageReply.withOriginal(
+  messages: List<ChatMessage>,
+  peers: Map<String, ChatPeer>,
+): ChatMessageReply {
   val original = messages.firstOrNull { it.entryId == entryId } ?: return this
+  val peer = peers[original.id]
   return copy(
-    author = if (original.role == "user") author ?: original.senderLabel ?: nativeString("You") else null,
+    author =
+      when {
+        original.role != "user" -> null
+        peer == null -> nativeString("You")
+        else -> peer.name ?: author ?: nativeString("Unknown sender")
+      },
     text = text ?: chatMessagePlainText(original.content),
   )
 }

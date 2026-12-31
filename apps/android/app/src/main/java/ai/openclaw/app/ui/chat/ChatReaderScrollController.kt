@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.chat.ChatHistoryPaging
+import ai.openclaw.app.chat.ChatHistoryPart
 import androidx.compose.foundation.gestures.stopScroll
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
@@ -221,13 +222,15 @@ internal fun rememberChatReaderScrollController(
   localSendAdmission: String? = null,
   anchors: ChatReaderAnchors = rememberChatReaderAnchors(sessionKey),
   historyPaging: ChatHistoryPaging = ChatHistoryPaging(),
+  arriving: ChatReturnPoint? = null,
+  onArrived: () -> Unit = {},
   onLoadOlderHistory: () -> Unit = {},
 ): ChatReaderScrollController {
   val listState = checkNotNull(anchors.listState)
   val scope = key(sessionKey) { rememberCoroutineScope() }
   val targetTolerancePx = with(LocalDensity.current) { 24.dp.roundToPx() }
   val itemIndexOffset = if (historyPaging.hasNewer) 1 else 0
-  val currentOnLoadOlderHistory by rememberUpdatedState(onLoadOlderHistory.takeIf { historyPaging.hasOlder && !historyPaging.loading && !historyPaging.failed })
+  val currentOnLoadOlderHistory by rememberUpdatedState(onLoadOlderHistory.takeIf { historyPaging.hasOlder && !historyPaging.loading && !(historyPaging.failed && historyPaging.part == ChatHistoryPart.Older) })
   val currentTimeline by rememberUpdatedState(timeline)
   val currentItemIndexOffset by rememberUpdatedState(itemIndexOffset)
   val readerStateSaver = remember(sessionKey) { createChatReaderStateSaver(sessionKey) }
@@ -341,6 +344,15 @@ internal fun rememberChatReaderScrollController(
         initialChatReaderTransition(timeline, ownerSessionKey = sessionKey)
       }
     applyTransition(transition)
+  }
+
+  // Coming back from a source chat returns to the row that opened it.
+  LaunchedEffect(sessionKey, timeline, historyLoading, arriving) {
+    val point = arriving ?: return@LaunchedEffect
+    if (timeline.items.isEmpty()) return@LaunchedEffect
+    val index = timeline.items.indexOfFirst { point.entryId != null && it.sourceEntryId == point.entryId }
+    if (index >= 0) navigation.launch(this) { listState.scrollToItem(index + currentItemIndexOffset, -point.offset) }.join()
+    if (index >= 0 || !historyLoading) onArrived()
   }
 
   LaunchedEffect(sessionKey) {
