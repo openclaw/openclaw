@@ -360,11 +360,12 @@ function imageSatisfiesHardDimensionPolicy(
 function assertImageSatisfiesHardDimensionPolicy(
   buffer: Buffer,
   policy?: ImageCompressionPolicy,
+  metadata?: ImageMetadata,
 ): void {
-  if (imageSatisfiesHardDimensionPolicy(buffer, policy)) {
+  if (imageSatisfiesHardDimensionPolicy(buffer, policy, metadata)) {
     return;
   }
-  const meta = readImageMetadataFromHeader(buffer);
+  const meta = metadata ?? readImageMetadataFromHeader(buffer);
   const detail = meta ? `: ${meta.width}x${meta.height}` : "";
   throw new Error(`Image dimensions exceed model image limits${detail}`);
 }
@@ -428,6 +429,19 @@ function resolveImageCompressionGrid(policy?: ImageCompressionPolicy): {
   };
 }
 
+function readGifMetadataFromHeader(buffer: Buffer): ImageMetadata | null {
+  if (buffer.length < 10) {
+    return null;
+  }
+  const signature = buffer.toString("ascii", 0, 6);
+  if (signature !== "GIF87a" && signature !== "GIF89a") {
+    return null;
+  }
+  const width = buffer.readUInt16LE(6);
+  const height = buffer.readUInt16LE(8);
+  return width > 0 && height > 0 ? { width, height } : null;
+}
+
 export async function optimizeImageBufferForWebMedia(params: {
   buffer: Buffer;
   contentType?: string;
@@ -439,22 +453,27 @@ export async function optimizeImageBufferForWebMedia(params: {
   const baseCap = params.maxBytes ?? maxBytesForKind("image");
   const cap = effectiveImageBytesCap(baseCap, params.imageCompression) ?? baseCap;
   const declaredContentType = normalizeMimeType(params.contentType);
-  const probe = readImageProbeFromHeader(params.buffer);
   const isAnimatedWebp = isAnimatedWebpBuffer(params.buffer);
-  const isGif = probe?.format === "gif" || (!probe && declaredContentType === "image/gif");
+  const gifMetadata = isAnimatedWebp ? null : readGifMetadataFromHeader(params.buffer);
+  const isGif = Boolean(gifMetadata) || (!isAnimatedWebp && declaredContentType === "image/gif");
   let originalContentType = isAnimatedWebp ? "image/webp" : isGif ? "image/gif" : null;
   if (isGif || isAnimatedWebp) {
     if (params.buffer.length > cap) {
       const format = isAnimatedWebp ? "Animated WebP" : "GIF";
       throw new ImageOptimizationLimitError(formatCapLimit(format, cap, params.buffer.length), cap);
     }
-    assertImageSatisfiesHardDimensionPolicy(params.buffer, params.imageCompression);
+    assertImageSatisfiesHardDimensionPolicy(
+      params.buffer,
+      params.imageCompression,
+      gifMetadata ?? undefined,
+    );
   } else {
     originalContentType = (() => {
       const { buffer, imageCompression: policy } = params;
       if (buffer.length > cap) {
         return null;
       }
+      const probe = readImageProbeFromHeader(buffer);
       const actualContentType = probe ? `image/${probe.format}` : undefined;
       if (!probe || !isPreservableImageMime(actualContentType)) {
         return null;

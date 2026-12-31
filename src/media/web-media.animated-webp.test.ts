@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { loadWebMedia, optimizeImageBufferForWebMedia } from "./web-media.js";
 
 const ANIMATED_WEBP_BUFFER = Buffer.from(
@@ -70,8 +70,19 @@ describe("animated WebP delivery", () => {
     await expect(overCap).rejects.toMatchObject({ name: "ImageOptimizationLimitError" });
     await expect(overCap).rejects.toThrow(/^GIF exceeds /);
     const imageCompression = { models: [{ maxPixels: 144 }] };
-    await expect(optimizeImageBufferForWebMedia({ buffer: gif, imageCompression })).rejects.toThrow(
-      /dimensions exceed model image limits/i,
-    );
+    const fromSpy = vi.spyOn(Buffer, "from");
+    try {
+      await optimizeImageBufferForWebMedia({
+        buffer: ANIMATED_WEBP_BUFFER,
+        maxBytes: 1024,
+        imageCompression: { models: [{ preferredSidePx: 12 }] },
+      });
+      await expect(
+        optimizeImageBufferForWebMedia({ buffer: gif, imageCompression }),
+      ).rejects.toThrow(/dimensions exceed model image limits/i);
+      expect(fromSpy).not.toHaveBeenCalled();
+    } finally {
+      fromSpy.mockRestore();
+    }
   });
 });
