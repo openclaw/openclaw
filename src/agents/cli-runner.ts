@@ -78,10 +78,7 @@ import { cliBackendLog } from "./cli-runner/log.js";
 import { createCliRunModelRequestGate } from "./cli-runner/model-request-hook.js";
 import type { ClaudeCliRunDiagnosticLifecycle } from "./cli-runner/run-diagnostics.js";
 import { loadCliSessionHistoryMessages } from "./cli-runner/session-history.js";
-import {
-  prepareCliRunTerminalReply,
-  shouldSuppressCliAutomaticFinal,
-} from "./cli-runner/terminal-reply.js";
+import { prepareCliRunTerminalReply } from "./cli-runner/terminal-reply.js";
 import { settlePreparedCliRunWithTrajectory } from "./cli-runner/trajectory.js";
 import { runWithCliTurn } from "./cli-runner/turn-admission.js";
 import type { PreparedCliRunContext, RunCliAgentParams } from "./cli-runner/types.js";
@@ -540,28 +537,26 @@ async function runPreparedCliAgentOwned(
         !output.yielded &&
         output.terminalInterruption &&
         !isAgentRunDirectAbortReason(error) &&
-        readAgentRunAbortCause(error) === "restart" &&
-        !output.messagingToolSourceReplyPayloads?.some(
-          (reply) => reply.text?.trim() === output.text.trim(),
-        )
+        readAgentRunAbortCause(error) === "restart"
       ) {
-        const { sourceReplyMirror } = prepareCliRunTerminalReply(context, output);
-        const tail = nativeReplies.replies.size ? (output.pendingNativeText ?? "") : output.text;
-        await persistCliAssistantTranscript({
-          runParams: params,
-          ...resolveCliAssistantRows({
-            output: { ...output, text: tail },
-            nativeReplies: nativeReplies.replies.values(),
-            sourceReplyWasDelivered:
-              shouldSuppressCliAutomaticFinal(output, params, sourceReplyMirror.delivered) ||
-              output.messagingToolSourceReplyPayloads?.some(
-                (reply) => reply.text?.trim() === tail.trim(),
-              ) === true,
-          }),
-          modelId: context.modelId,
-          stopReason: "aborted",
-          tainted: turnTaint.observed,
-        });
+        const delivered = (text: string) =>
+          output.messagingToolSourceReplyPayloads?.some(
+            (reply) => reply.text?.trim() === text.trim(),
+          ) === true;
+        if (!delivered(output.text)) {
+          const tail = nativeReplies.replies.size ? (output.pendingNativeText ?? "") : output.text;
+          await persistCliAssistantTranscript({
+            runParams: params,
+            ...resolveCliAssistantRows({
+              output: { ...output, text: tail },
+              nativeReplies: nativeReplies.replies.values(),
+              sourceReplyWasDelivered: delivered(tail),
+            }),
+            modelId: context.modelId,
+            stopReason: "aborted",
+            tainted: turnTaint.observed,
+          });
+        }
       }
       await persistStoppedFirstCliSession(error, output, cliSessionIdToUse);
       throw error;

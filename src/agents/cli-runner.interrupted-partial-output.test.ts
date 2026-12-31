@@ -78,6 +78,9 @@ describe("runPreparedCliAgent interrupted partial output", () => {
         ? createAgentRunDirectAbortError("rpc")
         : createAgentRunRestartAbortError();
       context.params.persistAssistantTranscript = true;
+      if (receipt) {
+        context.params.sourceReplyDeliveryMode = "message_tool_only";
+      }
       context.params.abortSignal = stop.signal;
       context.params.assertCurrent = () => stop.signal.throwIfAborted();
       using append = vi
