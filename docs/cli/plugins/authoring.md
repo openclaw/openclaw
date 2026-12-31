@@ -48,6 +48,8 @@ reusable workflow for validation. It defaults to a dry run.
 `--root <path>` selects the project. For `build` and `validate`, use `--entry <path>` when the built entry is not
 `./dist/index.js`.
 
+`plugins build --json` prints one JSON result on stdout: `ok`, `check`, `pluginId`, and `manifestPath`/`packagePath` for a build or clean check, or `upToDate: true` for a clean check. When `--check --json` finds stale metadata or Control UI assets, it prints `ok: false`, `check: true`, `upToDate: false`, `pluginId`, and `error` with exit code 1. Other build failures still report the usual `cli_error` without `upToDate: false`.
+
 <Note>
 The starters declare [`reload.turnHandover`](/plugins/sdk-runtime#reload-safe-plugins), so a running
 turn can switch to a reloaded version. Remove it if your plugin keeps in-memory state that later calls

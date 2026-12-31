@@ -20,6 +20,10 @@ import { readPluginAuthoringJson } from "./plugins-authoring-json.js";
 import { buildPluginBundle } from "./plugins-build-bundle.js";
 import { nameControlUiChunks } from "./plugins-control-ui-chunks.js";
 
+export class ControlUiAssetStaleError extends Error {
+  override readonly name = "ControlUiAssetStaleError";
+}
+
 export async function writePluginBuildManifest(
   rootDir: string,
   manifest: Record<string, unknown>,
@@ -106,9 +110,24 @@ export async function buildPluginControlUi(params: {
   };
   if (params.check) {
     for (const file of files) {
-      const existing = await fs.readFile(path.join(outputDir, file.name)).catch(() => null);
-      if (!existing?.equals(Buffer.from(file.contents))) {
-        throw new Error("Control UI build is missing or stale. Run openclaw plugins build.");
+      const existing = await fs
+        .readFile(path.join(outputDir, file.name))
+        .catch((error: unknown) => {
+          if (isRecord(error) && error.code === "ENOENT") {
+            return null;
+          }
+          throw error;
+        });
+      if (!existing) {
+        throw new ControlUiAssetStaleError(
+          "Control UI build is missing or stale. Run openclaw plugins build.",
+        );
+      }
+      if (!existing.equals(Buffer.from(file.contents))) {
+        const generationDir = path.relative(rootDir, outputDir);
+        throw new ControlUiAssetStaleError(
+          `Control UI build asset ${file.name} differs from the expected generation. Remove ${generationDir} and run openclaw plugins build.`,
+        );
       }
     }
     return declaration;

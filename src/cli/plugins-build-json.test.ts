@@ -54,6 +54,47 @@ async function runBuildCli(payloads: unknown[], ...args: string[]): Promise<void
   await program.parseAsync(["plugins", "build", ...args], { from: "user" });
 }
 
+function createFeatureProject(id: string) {
+  const root = createSourceProject(id);
+  const packagePath = path.join(root, "package.json");
+  const packageJson = JSON.parse(fs.readFileSync(packagePath, "utf8"));
+  packageJson.openclaw.controlUi = "./browser.ts";
+  fs.writeFileSync(packagePath, JSON.stringify(packageJson, null, 2));
+  fs.writeFileSync(path.join(root, "browser.ts"), 'export const label = "current";');
+  fs.mkdirSync(path.join(root, "node_modules"));
+  fs.symlinkSync(
+    path.resolve("node_modules/esbuild"),
+    path.join(root, "node_modules/esbuild"),
+    "dir",
+  );
+  return root;
+}
+
+async function runPlainBuild(root: string) {
+  vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+  const program = new Command().exitOverride().configureOutput({ writeErr: () => {} });
+  registerPluginsCli(program);
+  await program.parseAsync(["plugins", "build", "--root", root], { from: "user" });
+}
+
+async function captureFailingCheckJson(root: string): Promise<unknown[]> {
+  const payloads: unknown[] = [];
+  vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+  vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+  vi.spyOn(defaultRuntime, "writeJson").mockImplementation((value) => {
+    payloads.push(value);
+  });
+  vi.spyOn(defaultRuntime, "exit").mockImplementation((code) => {
+    throw new ExitError(code);
+  });
+  const program = new Command().exitOverride().configureOutput({ writeErr: () => {} });
+  registerPluginsCli(program);
+  await expect(
+    program.parseAsync(["plugins", "build", "--root", root, "--check", "--json"], { from: "user" }),
+  ).rejects.toThrow("exit 1");
+  return payloads;
+}
+
 describe("plugins build --json", () => {
   it("writes JSON on build, clean check, and stale check", async () => {
     const root = createSourceProject("build-json-demo");
@@ -108,6 +149,51 @@ describe("plugins build --json", () => {
     expect(exitSpy).toHaveBeenCalledExactlyOnceWith(1, { resetStream: process.stderr });
     expect(errorSpy).not.toHaveBeenCalled();
     expect(fs.readFileSync(manifestPath, "utf8")).toBe(staleBefore);
+  });
+
+  it("returns structured drift JSON when Control UI assets are stale and leaves files untouched", async () => {
+    const root = createFeatureProject("feature-json-drift");
+    await runPlainBuild(root);
+
+    const manifestPath = path.join(root, "openclaw.plugin.json");
+    const packagePath = path.join(root, "package.json");
+    const manifestBefore = fs.readFileSync(manifestPath, "utf8");
+    const controlUiEntry = JSON.parse(manifestBefore).controlUi.entry as string;
+    const assetPath = path.join(root, controlUiEntry);
+    const assetsBefore = fs.readFileSync(assetPath);
+    const pkgBefore = fs.readFileSync(packagePath, "utf8");
+
+    fs.writeFileSync(path.join(root, "browser.ts"), 'export const label = "drifted";');
+
+    const payloads = await captureFailingCheckJson(root);
+    expect(payloads).toEqual([
+      {
+        ok: false,
+        check: true,
+        upToDate: false,
+        pluginId: "feature-json-drift",
+        error: {
+          type: "cli_error",
+          message: "Control UI build is missing or stale. Run openclaw plugins build.",
+        },
+      },
+    ]);
+    expect(fs.readFileSync(manifestPath, "utf8")).toBe(manifestBefore);
+    expect(fs.readFileSync(packagePath, "utf8")).toBe(pkgBefore);
+    expect(fs.readFileSync(assetPath)).toEqual(assetsBefore);
+
+    vi.restoreAllMocks();
+    const plainPayloads: unknown[] = [];
+    const writeJsonSpy = vi.spyOn(defaultRuntime, "writeJson").mockImplementation((value) => {
+      plainPayloads.push(value);
+    });
+    const plainProgram = new Command().exitOverride().configureOutput({ writeErr: () => {} });
+    registerPluginsCli(plainProgram);
+    await expect(
+      plainProgram.parseAsync(["plugins", "build", "--root", root, "--check"], { from: "user" }),
+    ).rejects.toThrow();
+    expect(writeJsonSpy).not.toHaveBeenCalled();
+    expect(plainPayloads).toEqual([]);
   });
 
   it("keeps plain text output unchanged without --json", async () => {
