@@ -754,6 +754,62 @@ describe("secrets apply", () => {
     );
   });
 
+  it("scrubs a migrated key when only a trimmed escaped template mentions it", async () => {
+    const credential = "sk-escaped-inline-reference"; // pragma: allowlist secret
+    const configDir = path.join(fixture.rootDir, "config");
+    const configPath = path.join(configDir, "openclaw.json");
+    const configEnvPath = path.join(configDir, ".env");
+    const secretPath = path.join(configDir, "secrets.json");
+    await fs.mkdir(configDir, { recursive: true });
+    await writeJsonFile(secretPath, { openai: credential });
+    await fs.chmod(secretPath, 0o600);
+    fixture.env.OPENCLAW_CONFIG_PATH = configPath;
+    fixture.env.OPENAI_API_KEY = credential;
+    const authoredScope = " read:$${OPENAI_API_KEY} ";
+    await writeJsonFile(configPath, {
+      models: { providers: { openai: createOpenAiProviderConfig(credential) } },
+      mcp: {
+        servers: {
+          docs: {
+            url: "https://mcp.example.test/mcp",
+            transport: "streamable-http",
+            auth: "oauth",
+            oauth: { scope: authoredScope },
+          },
+        },
+      },
+    });
+    await writeProfiles({});
+    const envFile = `OPENAI_API_KEY=${credential}\nUNRELATED=value\n`;
+    await fs.writeFile(fixture.envPath, envFile, "utf8");
+    await fs.writeFile(configEnvPath, envFile, "utf8");
+    const plan = createPlan({
+      providerUpserts: { filemain: { source: "file", path: secretPath, mode: "json" } },
+      targets: [
+        createOpenAiProviderTarget({
+          ref: { source: "file", provider: "filemain", id: "/openai" },
+        }),
+      ],
+      options: SCRUB_OPTIONS,
+    });
+
+    await expect(apply(plan)).resolves.toMatchObject({ mode: "write", changed: true });
+
+    expect(await readText(fixture.envPath)).toBe("UNRELATED=value\n");
+    expect(await readText(configEnvPath)).toBe("UNRELATED=value\n");
+    expect(await readJsonFile(configPath)).toMatchObject({
+      mcp: { servers: { docs: { oauth: { scope: authoredScope } } } },
+    });
+    const freshEnv: NodeJS.ProcessEnv = {
+      HOME: fixture.rootDir,
+      OPENCLAW_STATE_DIR: fixture.stateDir,
+      OPENCLAW_CONFIG_PATH: configPath,
+    };
+    const fresh = await createConfigIO({ env: freshEnv }).readConfigFileSnapshot();
+    expect(fresh.valid).toBe(true);
+    expect(fresh.sourceConfig.mcp?.servers?.docs?.oauth?.scope).toBe(" read:${OPENAI_API_KEY} ");
+  });
+
   it("preserves dotenv values consumed by inline substitutions added by the migration plan", async () => {
     const credential = "sk-plan-inline-reference"; // pragma: allowlist secret
     const configDir = path.join(fixture.rootDir, "config");

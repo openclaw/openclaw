@@ -330,7 +330,7 @@ async function guardGatewayRunSelectedConfig(
       });
       continue;
     }
-    const snapshot = await readGuardedGatewayRunConfig(params);
+    let snapshot = await readGuardedGatewayRunConfig(params);
     if (!snapshot) {
       return null;
     }
@@ -345,7 +345,14 @@ async function guardGatewayRunSelectedConfig(
       preserveKeys: collectEnvSecretRefIds(snapshot.sourceConfig),
     });
     if (!isDeepStrictEqual(envBeforeClear, { ...fsSafeEnvInput(process.env) })) {
-      continue;
+      normalizeEnv();
+      snapshot = await readGuardedGatewayRunConfig(params);
+      if (!snapshot) {
+        return null;
+      }
+      if (!snapshot.valid) {
+        return snapshot;
+      }
     }
     const selectionSignature = resolveGatewayConfigSelectionSignature(process.env);
     applySelectedConfigEnv(snapshot);

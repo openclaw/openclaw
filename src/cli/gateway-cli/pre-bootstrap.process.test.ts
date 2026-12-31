@@ -448,6 +448,67 @@ describe("Gateway config selection before migration admission", () => {
     expect(fs.readFileSync(configPath, "utf8")).toBe(beforeConfig);
   }, 75_000);
 
+  it("reaches admission after clearing a stale managed key recreated from its alias", async () => {
+    const { configPath, env, options } = createFixture("openclaw-managed-env-zai-selection-");
+    writeJson(configPath, {
+      gateway: { mode: "local" },
+      plugins: { enabled: false },
+      messages: { responsePrefix: "${BOT_PREFIX:-fallback}" },
+      models: {
+        providers: {
+          minimax: {
+            baseUrl: "https://api.minimax.io/anthropic",
+            api: "anthropic-messages",
+            apiKey: "${REPRO_PROVIDER_KEY}",
+            models: [],
+          },
+        },
+      },
+    });
+    const beforeConfig = fs.readFileSync(configPath, "utf8");
+    const result = await runIsolatedModuleScript(
+      {
+        ...env,
+        INVOCATION_ID: "repro",
+        REPRO_PROVIDER_KEY: "repro-not-a-real-key",
+        BOT_PREFIX: "removed-service-value",
+        ZAI_API_KEY: "removed-service-value",
+        Z_AI_API_KEY: "alias-not-a-real-key",
+        OPENCLAW_SERVICE_MANAGED_ENV_KEYS: "REPRO_PROVIDER_KEY,BOT_PREFIX,ZAI_API_KEY",
+      },
+      `
+        Object.defineProperty(process, "platform", { value: "linux" });
+        const { selectGatewayRunEnvironment, prepareGatewayRunBootstrap, recheckGatewayRunBootstrap } = await import("./src/cli/gateway-cli/pre-bootstrap.ts");
+        const { readConfigFileSnapshot } = await import("./src/config/config.ts");
+        const { ExitError } = await import("./src/runtime.ts");
+        const runtime = { log() {}, error: console.error, exit(code) { throw new ExitError(code); } };
+        let admitted = false;
+        try {
+          if (await selectGatewayRunEnvironment({ opts: {}, runtime }) &&
+              await prepareGatewayRunBootstrap({ opts: {}, runtime })) {
+            admitted = await recheckGatewayRunBootstrap({ opts: {}, runtime });
+          }
+        } catch (error) {
+          if (!(error instanceof ExitError)) throw error;
+        }
+        const selected = await readConfigFileSnapshot();
+        console.log("__RESULT__" + JSON.stringify({ admitted,
+          keyPresent: process.env.REPRO_PROVIDER_KEY === "repro-not-a-real-key",
+          canonical: process.env.ZAI_API_KEY,
+          responsePrefix: selected.sourceConfig.messages?.responsePrefix,
+        }));
+        `,
+      options,
+    );
+    expect(readResult(result)).toEqual({
+      admitted: true,
+      keyPresent: true,
+      canonical: "alias-not-a-real-key",
+      responsePrefix: "fallback",
+    });
+    expect(fs.readFileSync(configPath, "utf8")).toBe(beforeConfig);
+  }, 75_000);
+
   it.each([
     { name: "future backup before reset", code: 1 },
     { name: "future current config", code: 1 },

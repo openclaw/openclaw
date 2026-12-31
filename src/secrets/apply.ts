@@ -32,6 +32,7 @@ import {
   collectEnvSecretRefIds,
   copyConfigResolutionFactsThroughRewrite,
 } from "../config/resolution-facts.js";
+import { projectRuntimeChangesOntoSource } from "../config/source-value-projection.js";
 import {
   coerceSecretRef,
   resolveSecretInputRef,
@@ -372,13 +373,18 @@ async function projectPlanState(params: {
   if (options.scrubEnv && scrubbedValues.size > 0) {
     copyConfigResolutionFactsThroughRewrite(snapshot.config, nextConfig);
     const retainedEnvKeys = collectEnvSecretRefIds(nextConfig);
-    const authoredConfig = prepareConfigWriteValues({
+    const preparedConfig = prepareConfigWriteValues({
       snapshot,
       nextConfig,
       env: params.env,
       writeOptions,
-    }).authoredConfig;
-    for (const key of collectActiveEnvTemplateRefIds(authoredConfig)) {
+    });
+    const persistedConfig = projectRuntimeChangesOntoSource(
+      preparedConfig.authoredSourceConfig,
+      preparedConfig.authoredRuntimeConfig,
+      preparedConfig.authoredConfig,
+    );
+    for (const key of collectActiveEnvTemplateRefIds(persistedConfig)) {
       retainedEnvKeys.add(key);
     }
     const effectiveAuthStoreTargets = [
