@@ -35,6 +35,12 @@ public struct OpenClawChatReplyTarget: Equatable, Sendable {
     public let text: String
     public let senderLabel: String
     var avatar: ChatReplyAvatarSource?
+    @MainActor
+    func displaySender(in model: OpenClawChatViewModel?) -> String {
+        guard case let .agent(id) = self.avatar, let model else { return self.senderLabel }
+        return model.openingAgentName(id)
+    }
+
     private(set) var isExcerpt = false
     /// The original's transcript ID. With it the reply is sent linked to the original
     /// (`chat.send` `replyToId`); without it the reply quotes the original's text.

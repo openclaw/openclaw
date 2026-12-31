@@ -65,9 +65,10 @@ enum ChatReplyAttribution {
             }
             guard role == "assistant", !answered, ChatMessageVisibleText.hasVisibleText(in: message) else { continue }
             answered = true
-            guard !message.isForwardedTurnBoundary, let prompt, let sender = prompt.chatSender else { continue }
+            guard !message.isForwardedTurnBoundary, let prompt,
+                  let name = prompt.openingAgentID ?? prompt.chatSender?.name else { continue }
             attach(ChatReplyLine(
-                name: sender.name, targetID: prompt.presentationID, avatar: ChatReplyAvatarSource(prompt)), to: message)
+                name: name, targetID: prompt.presentationID, avatar: ChatReplyAvatarSource(prompt)), to: message)
         }
         return lines
     }
