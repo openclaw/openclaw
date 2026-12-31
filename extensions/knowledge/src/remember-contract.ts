@@ -201,7 +201,7 @@ export const FinishConversationInput = Type.Object(
 export type FinishConversationInput = Static<typeof FinishConversationInput>;
 
 const refreshInstruction =
-  "If previousCursors has recoverBoundary: true and a complete read finds only the saved boundary message, refresh listing activity with knowledge_finish_conversation (same sessionKey, saved through, lessons: []). Do not relearn it.";
+  "For recoverBoundary: true with only the saved boundary after a full read, call knowledge_finish_conversation with the same key, saved through and lessons: []. Don't relearn it.";
 
 export const conversationTools = {
   plan_conversations: {
@@ -213,7 +213,7 @@ export const conversationTools = {
   },
   finish_conversation: {
     kind: "action",
-    description: `Publish lessons and checkpoint (also after exhausted limit: 1 retry; partial: true saves while hasMore). Use max(saved through, page through, newest read timestamp). After a complete read with no visible messages but a page through, save lessons: []. ${refreshInstruction} Skip truly empty histories (neither messages nor page through), missing sources, unretried incomplete or failed reads. alreadyPublished adds no lessons; count checkpoints only with checkpointReceipt.`,
+    description: `Publish lessons and checkpoint. Use max(saved through, page through, newest timestamp). For a complete read with messages: [] and page through, save lessons: []; skip truly empty histories. ${refreshInstruction} Use partial: true while hasMore. Skip missing, failed or unretried incomplete reads. alreadyPublished adds no lessons; count checkpoints only with checkpointReceipt.`,
     input: FinishConversationInput,
     output: Type.Object(
       {
