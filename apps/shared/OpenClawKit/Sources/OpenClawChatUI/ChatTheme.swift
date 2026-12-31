@@ -200,9 +200,16 @@ public enum OpenClawChatTheme {
         Color(uiColor: OpenClawIOSBrand.prominentForeground)
     }
 
-    /// Talk, Send and Stop keep the brand red with white ink in every Control UI theme.
-    static let composerAction = Color(uiColor: OpenClawThemeUIColors.native.accent)
     #endif
+
+    /// Talk, Send and Stop: on iOS the brand red with white ink in every Control UI theme.
+    static var composerAction: Color {
+        #if os(iOS)
+        Color(uiColor: OpenClawThemeUIColors.native.accent)
+        #else
+        self.accent
+        #endif
+    }
 
     /// Unread marks keep the brand red on iOS, where the app's default tint is neutral ink; elsewhere they
     /// follow the tint.
