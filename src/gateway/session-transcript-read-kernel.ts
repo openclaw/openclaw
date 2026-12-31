@@ -403,28 +403,32 @@ function readExactGroup(
   start: number,
   visibility: SessionTranscriptMessageByIdOptions["historyVisibility"],
 ): ReadSessionMessageByIdResult[] {
-  return select(projection, start).map((event) => {
+  const results: ReadSessionMessageByIdResult[] = [];
+  for (const event of select(projection, start)) {
     if (!event) {
-      return { found: false, oversized: false };
+      results.push({ found: false, oversized: false });
+      continue;
     }
-    return {
+    const result: Extract<ReadSessionMessageByIdResult, { found: true }> = {
       found: true,
       message: sqliteMessageEventWithSeq(event),
-      ...(visibility
-        ? {
-            historyContext: {
-              displaySource: event.displayPosition?.source,
-              ...(event.preceding
-                ? { precedingMessage: sqliteMessageEventWithSeq(event.preceding) }
-                : {}),
-            },
-          }
-        : {}),
       oversized: false,
       seq: event.seq,
-      ...(event.serializedBytes !== undefined ? { serializedBytes: event.serializedBytes } : {}),
     };
-  });
+    if (visibility) {
+      result.historyContext = event.preceding
+        ? {
+            displaySource: event.displayPosition?.source,
+            precedingMessage: sqliteMessageEventWithSeq(event.preceding),
+          }
+        : { displaySource: event.displayPosition?.source };
+    }
+    if (event.serializedBytes !== undefined) {
+      result.serializedBytes = event.serializedBytes;
+    }
+    results.push(result);
+  }
+  return results;
 }
 
 export function createSessionTranscriptReader(access: SessionTranscriptReadAccess) {
