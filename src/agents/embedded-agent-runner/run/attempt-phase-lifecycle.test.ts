@@ -57,7 +57,6 @@ async function seedSession(
 }
 
 function streamInput(messages: unknown[] = [], currentAttemptAssistant?: unknown) {
-  const runAbortDeadlineAtMs = Date.now() + 60_000;
   const sessionManager = Object.assign(SessionManager.inMemory(), {
     appendCustomEntryAsync: vi.fn(async () => undefined),
     buildSessionContext: () => ({ messages }),
@@ -100,8 +99,6 @@ function streamInput(messages: unknown[] = [], currentAttemptAssistant?: unknown
       timedOutDuringCompaction: false,
     }),
     markTimedOutDuringCompaction: () => {},
-    getRunAbortDeadlineAtMs: () => runAbortDeadlineAtMs,
-    onRunAbortDeadlineChanged: () => () => {},
     runAbortSignal: new AbortController().signal,
     isProbeSession: true,
     abortable: async (promise) => await promise,
