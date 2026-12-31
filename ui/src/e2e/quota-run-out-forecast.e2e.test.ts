@@ -100,20 +100,25 @@ suite.define(() => {
         const panel = page.locator(".context-usage__popover");
         await panel.locator(".context-usage__limit-value").first().waitFor({ state: "visible" });
         const rows = panel.locator(".context-usage__limit");
-        const forecasts = panel.locator(".context-usage__limit-forecast");
-        await expect
-          .poll(() => forecasts.allTextContents())
-          .toEqual(["Runs out ~1:10 PM", "Runs out ~Thu 12:00 PM"]);
-        expect(await rows.locator(".context-usage__limit-reset").allTextContents()).toEqual([
-          "Jun 4, 2:00 PM",
-          "Jun 8, 12:00 PM",
+        const tooltips = () =>
+          rows.evaluateAll((elements) =>
+            elements.map((element) => element.closest("openclaw-tooltip")?.content ?? null),
+          );
+        await expect.poll(tooltips).toEqual(["Runs out ~1:10 PM", "Runs out ~Thu 12:00 PM"]);
+        expect(await rows.allInnerTexts()).toEqual([
+          expect.stringMatching(/^5-hour\s+Jun 4, 2:00 PM\s+72%$/u),
+          expect.stringMatching(/^Weekly\s+Jun 8, 12:00 PM\s+60%$/u),
         ]);
         expect(await rows.nth(0).getAttribute("aria-valuetext")).toBe(
           "72%. Runs out around 1:10 PM at this pace. Resets Jun 4, 2:00 PM.",
         );
+        await rows.nth(0).hover();
+        const shown = page.locator(".tooltip-content").filter({ visible: true });
+        await expect.poll(() => shown.allTextContents()).toEqual(["Runs out ~1:10 PM"]);
+        await page.mouse.move(0, 0);
 
         await page.clock.fastForward("01:11:00");
-        await expect.poll(() => forecasts.allTextContents()).toEqual(["Runs out ~Thu 12:00 PM"]);
+        await expect.poll(tooltips).toEqual(["", "Runs out ~Thu 12:00 PM"]);
         expect(await rows.nth(0).getAttribute("aria-valuetext")).toBe("72%");
       },
     );

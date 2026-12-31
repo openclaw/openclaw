@@ -4,7 +4,6 @@ import type { ProviderQuotaGroup } from "../../../lib/provider-quota-summary.ts"
 import { resetText, runsOutText } from "../../../lib/provider-usage-format.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
-import { QuotaForecast } from "./chat-composer-quota-forecast.tsx";
 
 function formatUsageWindowLabel(label: string): string {
   if (label === "5h") {
@@ -49,7 +48,11 @@ function QuotaRow(props: {
       ? t("chat.composer.contextUsage.runsOutHint", { time: props.runsOut, reset: props.reset! })
       : undefined;
   return (
-    <>
+    <openclaw-tooltip
+      prop:content={
+        props.runsOut ? t("chat.composer.contextUsage.runsOut", { time: props.runsOut }) : ""
+      }
+    >
       <div
         class="context-usage__limit"
         role="progressbar"
@@ -87,8 +90,7 @@ function QuotaRow(props: {
           </strong>
         </div>
       </div>
-      <Show when={props.runsOut}>{(runsOut) => <QuotaForecast time={runsOut()} />}</Show>
-    </>
+    </openclaw-tooltip>
   );
 }
 

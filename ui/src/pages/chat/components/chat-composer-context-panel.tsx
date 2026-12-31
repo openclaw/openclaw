@@ -14,7 +14,6 @@ import {
   formatCountdown,
 } from "../../../lib/format.ts";
 import type { ProviderQuotaGroup } from "../../../lib/provider-quota-summary.ts";
-import { runsOutText } from "../../../lib/provider-usage-format.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
 import type { SessionCostTotal } from "../../../lib/session-context-report.ts";
@@ -22,7 +21,6 @@ import type {
   ContextNoticeProps,
   getContextNoticeViewModel,
 } from "./chat-composer-context-model.ts";
-import { QuotaForecast } from "./chat-composer-quota-forecast.tsx";
 import { ContextCompactButton, createContextCompactRequest } from "./chat-context-compact.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 
@@ -89,21 +87,9 @@ function QuotaGroup(props: { group: ProviderQuotaGroup; usageHref: string }) {
       <div class="context-usage__limits">
         <ChatLazyBoundary
           fallback={
-            <>
-              <For each={props.group.windows} keyed={false}>
-                {(window) => (
-                  <>
-                    <div class="context-usage__limit" aria-hidden="true" />
-                    <Show when={runsOutText(window(), props.group.updatedAt)}>
-                      {(time) => <QuotaForecast time={time()} />}
-                    </Show>
-                  </>
-                )}
-              </For>
-              <Repeat count={props.group.budgets.length}>
-                {() => <div class="context-usage__limit" aria-hidden="true" />}
-              </Repeat>
-            </>
+            <Repeat count={props.group.windows.length + props.group.budgets.length}>
+              {() => <div class="context-usage__limit" aria-hidden="true" />}
+            </Repeat>
           }
         >
           <QuotaMetrics group={props.group} />
