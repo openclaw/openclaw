@@ -28,7 +28,7 @@ export function resolveRuntimeFile(
   if (executable === "deno") {
     return hasListedOption(argv, DENO_UNBINDABLE_APPROVAL_OPTIONS) ? "unsafe" : null;
   }
-  if (executable !== "php") {
+  if (!/^php(?:\d+(?:\.\d+)?)?$/u.test(executable)) {
     return null;
   }
   let entry: { index: number; file: string } | null = null;
@@ -42,7 +42,11 @@ export function resolveRuntimeFile(
     if (!token.startsWith("-")) {
       return entry ?? (positional ? { index, file: token } : null);
     }
-    const option = token.replace(/^-[CeHlnqsw]+/u, "-");
+    const option = token.replace(/^-[CeHlmnqsw]+/u, "-");
+    if (option === "--modules" || (option === "-" && token.includes("m"))) {
+      diagnostic = true;
+      continue;
+    }
     const long = option.startsWith("--");
     const name = long ? parseInlineOptionToken(option).name : option.slice(0, 2);
     if (["-c", "--php-ini", "-d", "--define", "-z", "--zend-extension"].includes(name)) {
