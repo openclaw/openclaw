@@ -178,7 +178,7 @@ private fun UsageTotalsCard(
         Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
       )
     }
-    report.change(metric)?.let { UsageChange(it, metric, report.query.days) }
+    report.change(metric)?.takeIf { totals.pricing == UsagePricing.Known }?.let { UsageChange(it, metric, report.query.days) }
     if (report.daily.isNotEmpty()) UsageDailyChart(UsageSeries(report, metric), onOpenDailyValues)
   }
 }

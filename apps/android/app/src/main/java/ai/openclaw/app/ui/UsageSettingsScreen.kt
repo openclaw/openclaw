@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -90,7 +91,7 @@ internal fun UsageSettingsScreen(
     )
 
   fun selectMetric(metric: UsageMetric) {
-    viewModel.usageSelection = selection.copy(metric = metric)
+    viewModel.usageSelection = viewModel.usageSelection.copy(metric = metric)
   }
 
   SettingsRefreshOnConnect(connected) {
@@ -245,7 +246,8 @@ private fun UsageRange(
       .clip(RoundedCornerShape(ClawTheme.radii.card))
       .clickable(onClickLabel = nativeString("Change period"), role = Role.Button, onClick = onClick)
       .heightIn(min = 48.dp)
-      .padding(horizontal = 12.dp, vertical = 8.dp),
+      .padding(horizontal = 12.dp, vertical = 8.dp)
+      .wrapContentHeight(),
     horizontalArrangement = Arrangement.SpaceBetween,
     itemVerticalAlignment = Alignment.CenterVertically,
   ) {
