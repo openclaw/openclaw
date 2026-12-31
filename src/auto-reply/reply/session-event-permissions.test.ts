@@ -610,20 +610,20 @@ async function flushNotices(signal: AbortSignal, produce: () => unknown, pending
     });
   const enqueued = createDeferred<EventReceipt>();
   using observer = observeEnqueue("session_state", enqueued.resolve);
+  const captures = () =>
+    capture.mock.results.flatMap((result) => (result.type === "return" ? [result.value] : []));
   try {
-    await withinTest(Promise.resolve(produce()), signal);
+    await produce();
     expect(capture).toHaveBeenCalled();
-    for (const result of capture.mock.results) {
-      if (result.type === "return") {
-        await withinTest(result.value, signal);
-      }
-    }
+    await Promise.all(captures());
+    signal.throwIfAborted();
     await vi.advanceTimersByTimeAsync(19_999);
     expect(observer).not.toHaveBeenCalled();
     await pending?.();
     await vi.advanceTimersByTimeAsync(1);
     return await withinTest(enqueued.promise, signal);
   } finally {
+    await Promise.allSettled(captures());
     vi.useRealTimers();
   }
 }
