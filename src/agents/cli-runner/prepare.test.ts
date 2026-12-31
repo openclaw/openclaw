@@ -2366,8 +2366,6 @@ describe("prepareCliRunContext", () => {
         ownerAccountId: "default",
       },
     });
-    expect(context.resultContentSourceByToolName?.get("fake_web_tool")).toBe("network");
-    expect(context.resultContentSourceByToolName?.get("memory_search")).toBeUndefined();
     expect(context.systemPrompt).toContain("## Memory Recall");
     expect(context.systemPrompt).toContain("tools=fake_web_tool,memory_search");
     expect(context.systemPromptReport.tools.entries.map((entry) => entry.name)).toEqual([

@@ -78,7 +78,7 @@ export async function assertSessionActorPathAliasReuse(
     lifetime: authority,
   });
   const historyReads = vi.spyOn(historyLane.pool, "run");
-  const accountingOptions = { includeByteSize: true, includeUsage: true, includeTurnTaint: true };
+  const accountingOptions = { includeByteSize: true, includeUsage: true };
   try {
     await actor.read(authority);
     await withOwnedSessionTranscriptWrites(

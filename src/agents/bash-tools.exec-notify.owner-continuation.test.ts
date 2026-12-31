@@ -83,28 +83,18 @@ test.for([
   {
     label: "owner",
     admin: true,
-    tainted: false,
     crossSession: false,
     owner: true,
   },
   {
     label: "guest",
     admin: false,
-    tainted: false,
     crossSession: false,
     owner: false,
   },
   {
-    label: "tainted-owner",
-    admin: true,
-    tainted: true,
-    crossSession: false,
-    owner: true,
-  },
-  {
     label: "cross-session",
     admin: true,
-    tainted: false,
     crossSession: true,
     owner: true,
   },
@@ -138,7 +128,6 @@ test.for([
         sessionKey: params.sessionKey,
         workspaceDir,
         senderIsOwner: params.senderIsOwner,
-        isTurnTainted: () => testCase.tainted,
         toolConstructionPlan: createBaseOnlyToolConstructionPlan(),
         wrapBeforeToolCallHook: false,
       });

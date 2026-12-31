@@ -64,7 +64,6 @@ async function consume(kind: "agent" | "branch" | "model-branch", streamFn: Stre
       () => {},
       [],
       noTools,
-      (value) => value,
       streamFn,
       runtime,
     );

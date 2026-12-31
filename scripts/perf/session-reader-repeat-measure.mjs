@@ -39,7 +39,7 @@ export async function measureRepeatedSessionReaders({
   const limits = { maxEvents: 50, maxBytes: 1024 * 1024 };
   const narrow = { maxEvents: 12, maxBytes: 512 * 1024 };
   const bytes = { includeByteSize: true, includeUsage: false };
-  const all = { includeByteSize: true, includeUsage: true, includeTurnTaint: true };
+  const all = { includeByteSize: true, includeUsage: true };
   const hydrate = async (index, selection, cohort = false) => {
     const reader = prepareSessionTranscriptHydration(target(index), selection);
     let result;

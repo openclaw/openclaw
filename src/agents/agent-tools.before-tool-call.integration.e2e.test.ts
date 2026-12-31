@@ -934,7 +934,6 @@ describe("before_tool_call hook deduplication (#15502)", () => {
     expect(onToolOutcome).toHaveBeenCalledWith(
       expect.objectContaining({
         toolName: "web_fetch",
-        resultContentSource: "network",
         terminalPresentation: "Fetched https://executed.example with status 200",
       }),
     );

@@ -5,12 +5,7 @@ import {
   restorePreparedUserTurnOperationalMetaForRuntime,
   runAgentHarnessBeforeMessageWriteHook,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import {
-  copyInternalToolResultState,
-  isActiveTurnTainted,
-  messageTaintsTurn,
-  withAssistantTurnTaint,
-} from "openclaw/plugin-sdk/agent-harness-tool-runtime";
+import { copyInternalToolResultState } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
   appendSessionTranscriptMessageByIdentityStrict,
@@ -54,15 +49,6 @@ type ToolGroup = {
   results: Map<string, PendingWrite>;
 };
 type PersistenceReceipt = ReturnType<typeof createDeferred<void>>;
-
-type TurnTaintMetadata = { resultContentSource?: "network"; turnTainted?: true };
-
-function readTurnTaintMetadata(message: AgentMessage): TurnTaintMetadata | undefined {
-  const metadata = (message as unknown as Record<string, unknown>)["__openclaw"];
-  return metadata && typeof metadata === "object" && !Array.isArray(metadata)
-    ? (metadata as TurnTaintMetadata)
-    : undefined;
-}
 
 export type AttemptTranscriptJournal = ReturnType<typeof createAttemptTranscriptJournal>;
 
@@ -114,8 +100,6 @@ export function createAttemptTranscriptJournal(params: {
   if (currentUser) {
     replaceTailUser(currentUser, projectDisplay(currentUser));
   }
-  let turnTainted =
-    params.attempt.isTurnTainted?.() === true || isActiveTurnTainted(messagesSnapshot);
   const manager = params.attempt.sessionManager;
   const owner =
     manager && !manager.getSessionTarget()
@@ -207,7 +191,6 @@ export function createAttemptTranscriptJournal(params: {
       replayInvalid = true;
     }
     const idempotencyKey = (message as { idempotencyKey?: string }).idempotencyKey;
-    const taintMetadata = readTurnTaintMetadata(message);
     const toolIdentity =
       message.role === "toolResult"
         ? { toolCallId: message.toolCallId, toolName: message.toolName }
@@ -215,9 +198,6 @@ export function createAttemptTranscriptJournal(params: {
     const projected = projectDisplay({
       ...hooked,
       ...toolIdentity,
-      ...(taintMetadata
-        ? { __openclaw: { ...readTurnTaintMetadata(hooked), ...taintMetadata } }
-        : {}),
       ...(idempotencyKey ? { idempotencyKey } : {}),
       ...(message.role === "user" && message.provenance ? { provenance: message.provenance } : {}),
       ...((message as { display?: boolean }).display === false ? { display: false } : {}),
@@ -553,7 +533,7 @@ export function createAttemptTranscriptJournal(params: {
         return;
       }
       replayInvalid ||= input.replayIncomplete === true;
-      const message = withAssistantTurnTaint(input.message, turnTainted);
+      const message = input.message;
       const key = `copilot-sdk:${params.sdkSessionId}:${input.eventId}`;
       latestAssistantKey = key;
       assistantTranscriptOwned = false;
@@ -592,7 +572,6 @@ export function createAttemptTranscriptJournal(params: {
       if (!claim(input.eventId)) {
         return;
       }
-      turnTainted ||= messageTaintsTurn(input.message);
       schedule(async () => {
         const group = pendingTools;
         if (!group || !group.order.includes(input.message.toolCallId)) {

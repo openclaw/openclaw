@@ -1,8 +1,4 @@
-import type {
-  AgentMessage,
-  AnyAgentTool,
-  SandboxContext,
-} from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { AgentMessage, SandboxContext } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   resolveAttemptFsWorkspaceOnly,
   resolveAttemptSpawnWorkspaceDir,
@@ -245,10 +241,6 @@ export async function runCopilotExecution(context: {
     if (params.abortSignal?.aborted) {
       abortActiveSession();
     }
-    let resultContentSourceByToolName = new Map<
-      string,
-      NonNullable<AnyAgentTool["resultContentSource"]>
-    >();
     if (!settledToolFinalization) {
       try {
         assertCopilotAttemptHostCapabilities(input);
@@ -301,11 +293,6 @@ export async function runCopilotExecution(context: {
         settleToolCalls = toolBridge.settle;
         codeModeEngaged = toolBridge.codeModeEngaged;
         promptToolPolicy = toolBridge.promptToolPolicy;
-        resultContentSourceByToolName = new Map(
-          toolBridge.sourceTools.flatMap((tool) =>
-            tool.resultContentSource ? [[tool.name, tool.resultContentSource] as const] : [],
-          ),
-        );
       } catch (error: unknown) {
         const result = createResult(input, {
           messagesSnapshot: messages,
@@ -480,7 +467,6 @@ export async function runCopilotExecution(context: {
         journal: transcriptJournal,
         modelRef,
         now,
-        resultContentSourceByToolName,
       },
     });
     if (!settledToolFinalization) {

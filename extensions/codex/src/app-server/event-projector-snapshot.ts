@@ -4,7 +4,6 @@ import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import { asDateTimestampMs } from "openclaw/plugin-sdk/number-runtime";
 import type { CodexRunAttemptParams } from "./attempt-params.js";
 import type { CodexAssistantProjection } from "./event-projector-assistant.js";
-import { applyCodexTranscriptTaint } from "./transcript-mirror-attestation.js";
 import { attachCodexMirrorIdentity } from "./upstream-prompt-provenance.js";
 import { promptSnapshot } from "./user-prompt-message.js";
 
@@ -19,7 +18,6 @@ export function buildCodexMessagesSnapshot(params: {
   toolMessages: readonly AgentMessage[];
   steeringMessages?: readonly AgentMessage[];
   lastAssistant: AssistantMessage | undefined;
-  turnTainted?: boolean;
 }): AgentMessage[] {
   const messages = promptSnapshot(params.runParams, params.turnId, params.upstreamUserText);
   const commentaryMessages =
@@ -46,18 +44,14 @@ export function buildCodexMessagesSnapshot(params: {
   );
   messages.push(...visibleWorkMessages);
   if (params.lastAssistant) {
-    const assistant = applyCodexTranscriptTaint(params.lastAssistant, {
-      tainted: params.turnTainted === true,
-    });
-    messages.push(attachCodexMirrorIdentity(assistant, `${params.turnId}:assistant`));
+    messages.push(attachCodexMirrorIdentity(params.lastAssistant, `${params.turnId}:assistant`));
   }
-  const taint = { tainted: false };
   return messages.map((message) =>
     projectAgentHarnessTranscriptMessageForDisplay({
       hidden: params.runParams.privateCompletion === true || params.runParams.trigger === "memory",
       privateCompletion: params.runParams.privateCompletion,
       inputProvenance: params.runParams.inputProvenance,
-      message: applyCodexTranscriptTaint(message, taint),
+      message,
     }),
   );
 }

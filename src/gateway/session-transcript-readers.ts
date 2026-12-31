@@ -108,9 +108,6 @@ export async function readSessionTranscriptAccountingAsync(
     includeByteSize: options.includeByteSize,
     includeContextBoundary: options.includeContextBoundary,
     includeUsage: options.includeUsage,
-    ...(Object.hasOwn(options, "includeTurnTaint")
-      ? { includeTurnTaint: options.includeTurnTaint }
-      : {}),
   };
   const memory = captureSessionActorTranscriptRead(scope, signal);
   if (memory) {

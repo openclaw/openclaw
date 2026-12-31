@@ -1,4 +1,4 @@
-import { prepareSystemPrompt, providerToolResultObserver } from "@openclaw/ai/internal/shared";
+import { prepareSystemPrompt } from "@openclaw/ai/internal/shared";
 import type {
   ImageContent,
   Message,
@@ -176,7 +176,6 @@ export class Agent {
     this.getApiKey = options.getApiKey;
     this.onPayload = options.onPayload;
     this.onResponse = options.onResponse;
-    providerToolResultObserver.copy(options, this);
     this.beforeToolCall = options.beforeToolCall;
     this.resolveDeferredTool = options.resolveDeferredTool;
     this.afterToolCall = options.afterToolCall;
@@ -497,7 +496,6 @@ export class Agent {
         this.steeringQueue.consumeCancellation(message) ||
         this.followUpQueue.consumeCancellation(message),
     };
-    providerToolResultObserver.copy(this, config);
     const beforeRequest = getInternalBeforeRequest(this);
     if (beforeRequest) {
       setInternalBeforeRequest(config, async (signal) => {

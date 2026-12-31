@@ -1,4 +1,3 @@
-import { providerToolResultObserver } from "@openclaw/ai/internal/shared";
 import { getRuntimeConfigSnapshot } from "../../../config/config.js";
 import type { ModelCompatConfig } from "../../../config/zod-schema.model-compat.js";
 import { OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST } from "../../../context-engine/host-compat.js";
@@ -450,10 +449,6 @@ export function installEmbeddedAttemptContextGuards(input: {
       ? { sandbox: { root: input.sandbox.workspaceDir, bridge: input.sandbox.fsBridge } }
       : { owner: input.spillOwner };
   setSessionToolResultSpill(input.sessionManager, spill);
-  const previousProviderToolResult = providerToolResultObserver.get(activeSession.agent);
-  providerToolResultObserver.set(activeSession.agent, (result) =>
-    attempt.onToolOutcome?.({ ...result, toolCallOrdinal: attempt.allocateToolOutcomeOrdinal?.() }),
-  );
 
   const previousContextTransform = activeSession.agent.transformContext;
   activeSession.agent.transformContext = async (messages, signal) => {
@@ -509,7 +504,6 @@ export function installEmbeddedAttemptContextGuards(input: {
     recordCacheTouch: cacheTouch.recordCacheTouch,
     remove: () => {
       activeSession.agent.transformContext = previousContextTransform;
-      providerToolResultObserver.set(activeSession.agent, previousProviderToolResult);
       removeToolResultGuard();
       removeContextEngineLoopHook?.();
       activeSession.agent.transformContext = previousCacheTtlTransform;

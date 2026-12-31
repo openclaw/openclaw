@@ -232,13 +232,12 @@ it("reuses durable summaries and accounting while refreshing transcript writes a
       expect(historyReads).not.toHaveBeenCalled();
       expect(discoveryReads).not.toHaveBeenCalled();
     };
-    const accountingOptions = { includeByteSize: true, includeUsage: true, includeTurnTaint: true };
+    const accountingOptions = { includeByteSize: true, includeUsage: true };
     const initialAccounting = {
       byteSize: events
         .filter((event) => event.type === "message" || event.type === "custom_message")
         .reduce((bytes, event) => bytes + Buffer.byteLength(JSON.stringify(event)) + 1, 0),
       eventCount: 3,
-      turnTainted: false,
       usage: { promptTokens: 200, outputTokens: 7, trailingMessages: [] },
     };
     try {
@@ -370,7 +369,7 @@ it("reuses durable summaries and accounting while refreshing transcript writes a
               includeByteSize: false,
               includeUsage: false,
             }),
-          ).toEqual({ turnTainted: false });
+          ).toEqual({});
           expect(historyReads).not.toHaveBeenCalled();
           const committed = vi.fn();
           const captured = await capturePersistedModelPromptProjection({
@@ -452,7 +451,6 @@ it("reuses durable summaries and accounting while refreshing transcript writes a
           );
           expect(completedAccounting).toMatchObject({
             eventCount: 6,
-            turnTainted: true,
             usage: { promptTokens: 500, outputTokens: 11, trailingMessages: [] },
           });
           expectResident();

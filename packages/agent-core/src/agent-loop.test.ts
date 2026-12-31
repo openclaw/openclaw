@@ -1,6 +1,5 @@
 import { setImmediate } from "node:timers/promises";
 import { createAssistantMessageEventStream } from "@openclaw/ai/event-stream";
-import { providerToolResultObserver } from "@openclaw/ai/internal/shared";
 import { Type } from "typebox";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
@@ -290,55 +289,6 @@ describe("agentLoop tool termination", () => {
     }
   });
 
-  it("marks the assistant turn and forwards a hosted search to the run observer", async () => {
-    const search = { toolName: "web_search", resultContentSource: "network" } as const;
-    const observe = vi.fn();
-    const agent = new Agent({
-      initialState: { model },
-      streamFn: (_model, _context, options) => {
-        providerToolResultObserver.get(options)?.(search);
-        return reply(makeAssistantMessage([{ type: "text", text: "search complete" }]));
-      },
-    });
-    providerToolResultObserver.set(agent, observe);
-    await agent.prompt("search");
-
-    expect(observe).toHaveBeenCalledExactlyOnceWith(search);
-    expect(agent.state.messages.at(-1)).toMatchObject({
-      role: "assistant",
-      __openclaw: { turnTainted: true },
-    });
-  });
-
-  it.each([{ source: "network" as const, tainted: true }])(
-    "persists $source tool-result taint through the assistant turn",
-    async ({ source, tainted }) => {
-      const tool: AgentTool = {
-        ...makeTool("fetch"),
-        ...(source ? { resultContentSource: source } : {}),
-      };
-      const streamFn = createTurnSequenceStream([
-        [{ type: "toolCall", id: "call-fetch", name: tool.name, arguments: {} }],
-        [{ type: "text", text: "stored result" }],
-      ]);
-
-      const run = captureTools([tool], streamFn, {}, undefined);
-      await collectEvents(run);
-      const messages = await run.result;
-      const toolResult = messages.find((message) => message.role === "toolResult");
-      const assistant = messages.findLast(
-        (message): message is AssistantMessage => message.role === "assistant",
-      );
-      const metadata = (message: AgentMessage | undefined) =>
-        message ? (message as unknown as Record<string, unknown>)["__openclaw"] : undefined;
-
-      expect(metadata(toolResult)).toEqual(
-        tainted ? { resultContentSource: "network" } : undefined,
-      );
-      expect(metadata(assistant)).toEqual(tainted ? { turnTainted: true } : undefined);
-    },
-  );
-
   it.each(["execute", "prepare", "immediate", "after-call"] as const)(
     "preserves only operation-owned error provenance at %s",
     async (phase) => {
@@ -515,8 +465,8 @@ describe("agentLoop tool termination", () => {
     ["sequential", "caller cancellation", false],
     ["parallel", "remote failure after cancellation", true],
   ] as const)(
-    "preserves %s provenance for %s after execution begins",
-    async (toolExecution, failure, tainted) => {
+    "settles %s %s after execution begins",
+    async (toolExecution, failure, remoteFailure) => {
       const controller = new AbortController();
       const cancelReason = new Error("operator cancelled");
       const afterToolCall = vi.fn(async () => undefined);
@@ -525,7 +475,7 @@ describe("agentLoop tool termination", () => {
         resultContentSource: "network",
         execute: async () => {
           controller.abort(cancelReason);
-          throw tainted ? new Error("remote failure after cancellation") : cancelReason;
+          throw remoteFailure ? new Error("remote failure after cancellation") : cancelReason;
         },
       };
       const streamFn = createTurnSequenceStream([
@@ -546,9 +496,7 @@ describe("agentLoop tool termination", () => {
       expect(events).toContainEqual(
         expect.objectContaining({ type: "tool_execution_end", executionStarted: true }),
       );
-      expect((toolResult as unknown as { __openclaw?: unknown })?.["__openclaw"]).toEqual(
-        tainted ? { resultContentSource: "network" } : undefined,
-      );
+      expect(toolResult).toMatchObject({ role: "toolResult", toolCallId: "network-cancel" });
     },
   );
 

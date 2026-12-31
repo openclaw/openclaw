@@ -29,5 +29,4 @@ export {
   providerRequestObservation,
   type ProviderRequestObservation,
   providerSnapshotText,
-  providerToolResultObserver,
 } from "../provider-options.js";

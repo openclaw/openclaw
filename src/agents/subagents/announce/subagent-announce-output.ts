@@ -380,15 +380,14 @@ export async function readChildCompletionFindings(
     );
   }
   const findings = prepareChildCompletionFindings(
-    results.map(({ child, text, turnTainted }) =>
+    results.map(({ child, text }) =>
       Object.assign({}, child, {
         announceResult: text,
         leftoverCommands: describeReadyEndedSubagentCommands(child),
-        turnTainted,
       }),
     ),
   );
-  return { text: findings?.text, turnTainted: findings?.turnTainted, isCurrent };
+  return { text: findings?.text, isCurrent };
 }
 
 export function dedupeLatestChildCompletionRows<

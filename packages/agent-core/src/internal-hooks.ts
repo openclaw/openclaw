@@ -7,8 +7,6 @@ import type {
   ToolResultContentSource,
 } from "./types.js";
 
-export type ObservedToolResultContentSource = ToolResultContentSource | "untrusted-memory";
-
 /** Host-owned argument projection for repeat comparison only; never sent to a provider. */
 export const internalToolRepeatArguments = Symbol("toolRepeatArguments");
 
@@ -184,7 +182,7 @@ const toolExecutionPreparerByTool = new WeakMap<object, InternalToolExecutionPre
 type InternalToolResultAcknowledgement = () => void;
 const toolResultAcknowledgementByValue = new WeakMap<object, InternalToolResultAcknowledgement>();
 const toolResultProvenanceByValue = new WeakMap<object, object>();
-const toolResultContentSourceByValue = new WeakMap<object, ObservedToolResultContentSource>();
+const toolResultContentSourceByValue = new WeakMap<object, ToolResultContentSource>();
 
 function copyInternalSlot<T>(slots: WeakMap<object, T>, source: object, target: object): void {
   const value = slots.get(source);
@@ -286,7 +284,7 @@ export function getInternalToolResultProvenance(value: object): object | undefin
 
 export function attachInternalToolResultContentSource<T extends object>(
   value: T,
-  source: ObservedToolResultContentSource,
+  source: ToolResultContentSource,
 ): T {
   toolResultContentSourceByValue.set(value, source);
   return value;
@@ -294,7 +292,7 @@ export function attachInternalToolResultContentSource<T extends object>(
 
 export function getInternalToolResultContentSource(
   value: unknown,
-): ObservedToolResultContentSource | undefined {
+): ToolResultContentSource | undefined {
   return typeof value === "object" && value !== null
     ? toolResultContentSourceByValue.get(value)
     : undefined;

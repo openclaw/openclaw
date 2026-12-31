@@ -76,14 +76,13 @@ export async function readSessionLogSnapshot(params: {
   storePath?: string;
   includeByteSize: boolean;
   includeContextBoundary?: boolean;
-  includeTurnTaint?: boolean;
   includeUsage: boolean;
   abortSignal?: AbortSignal;
 }): Promise<SessionTranscriptAccountingSnapshot> {
   params.abortSignal?.throwIfAborted();
   const agentId = params.agentId ?? resolveAgentIdFromSessionKey(params.sessionKey);
   if (!params.sessionId || !params.storePath || !agentId) {
-    return params.includeTurnTaint ? { turnTainted: true } : {};
+    return {};
   }
   const scope = {
     agentId,
@@ -97,7 +96,6 @@ export async function readSessionLogSnapshot(params: {
       {
         includeByteSize: params.includeByteSize,
         includeContextBoundary: params.includeContextBoundary,
-        includeTurnTaint: params.includeTurnTaint,
         includeUsage: params.includeUsage,
       },
       params.abortSignal,
@@ -106,7 +104,7 @@ export async function readSessionLogSnapshot(params: {
     return snapshot;
   } catch {
     params.abortSignal?.throwIfAborted();
-    return params.includeTurnTaint ? { turnTainted: true } : { contextBoundary: "unavailable" };
+    return { contextBoundary: "unavailable" };
   }
 }
 

@@ -53,7 +53,6 @@ export type PluginHookAgentContext = PluginHookContextWindow & {
   completedTurn?: { sessionId: string; entryId: string };
   channelId?: string;
   inputProvenance?: InputProvenance;
-  readonly turnTainted?: boolean | "unknown";
   /** @deprecated Use `channelContext.sender` for channel-specific identities. */
   senderExternalId?: string;
   channelContext?: PluginHookChannelContext;

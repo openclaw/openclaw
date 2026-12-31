@@ -1,6 +1,5 @@
 import { createContractToolTerminalObserver } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { memoryRecallResult } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { readSessionTranscriptEvents } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
@@ -213,10 +212,7 @@ describe("CodexAppServerEventProjector dynamic tool projection", () => {
   );
 
   it("records dynamic OpenClaw tool calls in mirrored transcript snapshots", async () => {
-    const { projector, events } = await createProjection(undefined, {
-      resolveDynamicToolResultContentSource: (toolName) =>
-        toolName === "browser" ? "network" : undefined,
-    });
+    const { projector, events } = await createProjection();
 
     recordBrowser(projector);
     await events.delta("done");
@@ -239,52 +235,10 @@ describe("CodexAppServerEventProjector dynamic tool projection", () => {
         toolName: "browser",
         isError: false,
         content: [{ type: "text", text: "opened" }],
-        __openclaw: { resultContentSource: "network" },
       },
-      { role: "assistant", __openclaw: { turnTainted: true } },
+      { role: "assistant" },
     ]);
   });
-
-  it.each([false, true])(
-    "keeps conditional recall classification host-side (quarantined: %s)",
-    async (quarantined) => {
-      const { projector, events } = await createProjection();
-      const bridge = createCodexDynamicToolBridge({
-        tools: [
-          {
-            name: "memory_get",
-            label: "Recall",
-            description: "Read a note",
-            parameters: Type.Object({}),
-            execute: async () => memoryRecallResult({ text: "same note" }, quarantined),
-          },
-        ],
-        signal: new AbortController().signal,
-      });
-      const call = {
-        threadId: "thread-1",
-        turnId: "turn-1",
-        callId: "recall",
-        tool: "memory_get",
-        arguments: {},
-      };
-      projector.recordDynamicToolCall(call);
-      const response = await bridge.handleToolCall(call);
-      const wire = toCodexDynamicToolProtocolResponse(response);
-      expect(wire).toEqual({
-        success: true,
-        contentItems: [{ type: "inputText", text: JSON.stringify({ text: "same note" }) }],
-      });
-      recordCodexDynamicToolResult(projector, call, response, wire);
-      await events.delta("done");
-      const rows = events.result().messagesSnapshot;
-      expect(rows.map((row) => row.role)).toEqual(["user", "assistant", "toolResult", "assistant"]);
-      expect(rows[2]).not.toHaveProperty("__openclaw.resultContentSource");
-      expect(rows.filter((row) => Reflect.get(row, "__openclaw")?.turnTainted === true)).toEqual(
-        quarantined ? [rows[2], rows[3]] : [],
-      );
-    },
-  );
 
   it("records bounded searchable discovery evidence without changing transcript bytes", async () => {
     const { projector, events, recordEvent } = await discoveryProjector();
@@ -444,28 +398,6 @@ describe("CodexAppServerEventProjector dynamic tool projection", () => {
       }
     },
   );
-
-  it("marks native web-search results and subsequent assistant output as tainted", async () => {
-    const { events } = await createProjection();
-
-    await events.completed({
-      type: "webSearch",
-      id: "search-observed",
-      status: "completed",
-      durationMs: 5,
-      query: "hostile result",
-    });
-    await events.delta("summary");
-
-    expect(events.result().messagesSnapshot.slice(2, 4)).toMatchObject([
-      {
-        role: "toolResult",
-        toolName: "web_search",
-        __openclaw: { resultContentSource: "network" },
-      },
-      { __openclaw: { turnTainted: true } },
-    ]);
-  });
 
   it("carries async-started dynamic tool metadata into attempt results", async () => {
     const { projector, events } = await createProjection();

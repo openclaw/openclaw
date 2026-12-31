@@ -69,11 +69,6 @@ upgraded from a version with memory quarantine, see
 [Upgrading from memory quarantine](/concepts/memory-provenance#upgrading-from-memory-quarantine).
 </Warning>
 
-When a tool returns content from the network, everything the agent writes in the rest of
-that turn counts as `untrusted`, even if you started the turn. Reading a local file does
-not cause this. Your next message starts fresh, but a message that steers a running turn
-does not.
-
 ## Recall: two lanes
 
 ### Lane 1: always on, zero model calls

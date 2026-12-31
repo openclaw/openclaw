@@ -35,7 +35,6 @@ import type { UserExcerptSource } from "./tools/user-message-excerpt.js";
 export type OpenClawSharedToolsOptions = {
   requesterFastMode?: EmbeddedRunFastModeParam;
   spillOwner?: SpillOwner;
-  isTurnTainted?: () => boolean;
   listingClientCaps?: string[];
   scheduledToolPolicy?: import("./scheduled-tool-policy.js").ScheduledToolPolicyContext;
   installedSkills?: readonly InstalledSkill[];

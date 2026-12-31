@@ -22,9 +22,7 @@ export class CodexTranscriptCheckpoint {
   private readonly commentaryItemIds = new Set<string>();
   private lastTimestamp = 0;
   private writing = Promise.resolve();
-  private readonly mirrorState: CodexCheckpointMirrorState = {
-    tainted: false,
-  };
+  private readonly mirrorState: CodexCheckpointMirrorState = {};
   private state: "open" | "closed" | "abandoned" = "open";
 
   constructor(

@@ -285,7 +285,6 @@ export async function persistCliAssistantTranscript(params: {
   phase?: "commentary";
   timestamp?: number;
   nativeReplies?: Iterable<CliNativeReply | CliPreToolText>;
-  tainted?: boolean;
   /** The switch view this run's reseed was served; the final reply records it. */
   contextHandoff?: ContextHandoffRecord;
 }): Promise<{
@@ -347,7 +346,6 @@ export async function persistCliAssistantTranscript(params: {
               interim: true as const,
               phase: reply.phase,
             }),
-        tainted: reply.tainted,
         stopReason: params.stopReason,
         timestamp: reply.timestamp,
         contextHandoff: params.contextHandoff,
@@ -430,12 +428,11 @@ export async function persistCliAssistantTranscript(params: {
           : null;
       },
       message: {
-        ...(nativeMetadata || params.contextHandoff || params.tainted
+        ...(nativeMetadata || params.contextHandoff
           ? {
               __openclaw: {
                 ...nativeMetadata,
                 ...(params.contextHandoff && { contextHandoff: params.contextHandoff }),
-                ...(params.tainted && { turnTainted: true }),
               },
             }
           : {}),

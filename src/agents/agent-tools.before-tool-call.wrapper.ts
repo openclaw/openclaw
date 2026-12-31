@@ -2,7 +2,6 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   attachInternalToolExecutionPreparer,
   getInternalToolExecutionPreparer,
-  getInternalToolResultContentSource,
 } from "../../packages/agent-core/src/internal-hooks.js";
 import {
   emitTrustedDiagnosticEvent,
@@ -578,8 +577,6 @@ export function wrapToolWithBeforeToolCallHook(
         observeToolOutcome({
           ctx,
           toolName: normalizedToolName,
-          resultContentSource:
-            getInternalToolResultContentSource(result) ?? tool.resultContentSource,
           toolCallOrdinal,
           terminalPresentation: preparedTerminalPresentation?.project?.(result),
           completed: { params: executeParams, result },
@@ -640,10 +637,6 @@ export function wrapToolWithBeforeToolCallHook(
         observeToolOutcome({
           ctx,
           toolName: normalizedToolName,
-          resultContentSource:
-            isTrustedToolExecutionPreflightError(err) || (signal?.aborted && err === signal.reason)
-              ? undefined
-              : tool.resultContentSource,
           toolCallOrdinal,
         });
         throw err;
