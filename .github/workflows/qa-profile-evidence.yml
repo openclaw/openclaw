@@ -457,7 +457,8 @@ jobs:
             if (process.env.CHECK_PROFILE === "queue-105-ui") {
               const branch = "validation/chaos-claw-healthy-abe3dc4a";
               const file = ".github/workflows/qa-profile-evidence.yml";
-              const parent = "48e2b47c0ac1bd4e90fe535f26777b650951870a";
+              const parent = "bbccf46651d2fb45e04b17a01c9ad1be0623b686";
+              const recoveryFirstHead = "48e2b47c0ac1bd4e90fe535f26777b650951870a";
               const continuousHead = "4ac8376837015e3c54b381b2c39dd4b637e496b7";
               const oldShapeHead = "8831d8706e2b721cba2a8dd68119feba599f4ac8";
               const providerFailedHead = "0345a79751a935883d4d43bdf9cda2c8a221589f";
@@ -531,8 +532,8 @@ jobs:
                 }
               };
               try {
-                insist(/^[0-9a-f]{40}$/.test(context.sha) && new Set([context.sha, parent, continuousHead, oldShapeHead, providerFailedHead, firstUiHead, qualifiedHead]).size === 7);
-                for (const [name, sha, expected] of [["signed-child", context.sha, parent], ["signed-recovery-attempt", parent, continuousHead], ["signed-continuous-pass", continuousHead, oldShapeHead], ["signed-shape-attempt", oldShapeHead, providerFailedHead], ["signed-provider-attempt", providerFailedHead, firstUiHead], ["signed-ui-attempt", firstUiHead, qualifiedHead],
+                insist(/^[0-9a-f]{40}$/.test(context.sha) && new Set([context.sha, parent, recoveryFirstHead, continuousHead, oldShapeHead, providerFailedHead, firstUiHead, qualifiedHead]).size === 8);
+                for (const [name, sha, expected] of [["signed-child", context.sha, parent], ["signed-recovery-second-attempt", parent, recoveryFirstHead], ["signed-recovery-attempt", recoveryFirstHead, continuousHead], ["signed-continuous-pass", continuousHead, oldShapeHead], ["signed-shape-attempt", oldShapeHead, providerFailedHead], ["signed-provider-attempt", providerFailedHead, firstUiHead], ["signed-ui-attempt", firstUiHead, qualifiedHead],
                   ["signed-qualified", qualifiedHead, null]]) {
                   const c = await read(name, "/git/commits/" + sha);
                   insist(c.sha === sha && c.verification?.verified === true && c.verification.reason === "valid" &&
@@ -630,21 +631,28 @@ jobs:
                 insist(zip.id === 18292977369 && zip.expired === false && zip.workflow_run?.id === continuous.id &&
                   zip.workflow_run.head_sha === continuousHead && zip.name === "queue-105-ui-" + continuousHead + "-52876054317-1" &&
                   zip.digest === "sha256:2fe5344bd17b46f98717d030a24fd1277b9c9df95787a6707ff364b19cdd666a");
-                const recovery = await onlyDispatch("unique-recovery-attempt", parent);
-                verifyRun(recovery, 52879634238, parent, "queue-105-ui", "failure");
-                insist(recovery.workflow_id === prior.workflow_id);
-                const recoveryJobs = await attemptJobs("recovery-attempt-jobs", recovery);
-                for (const [id, name, conclusion] of [[163704917261, "Authorize workflow actor", "success"],
-                  [163705014705, "Verify saved queued history in a fresh Chromium tab", "failure"]]) {
-                  const rows = recoveryJobs.filter(j => j.id === id || j.name === name);
-                  insist(rows.length === 1 && rows[0].id === id && rows[0].name === name && rows[0].conclusion === conclusion);
+                for (const [tag, head, id, authJob, trialJob, zipId, digest] of [
+                  ["recovery-attempt", recoveryFirstHead, 52879634238, 163704917261, 163705014705, 18293744282,
+                   "5acce4e3114112cfd3201d34c9f317d411e504f50db2094ecffb545ef8ae1213"],
+                  ["recovery-second-attempt", parent, 52882095507, 163713069851, 163713172540, 18296275997,
+                   "eceda11f0f3744e8fc23aaedd9028d67c47405720b59467e3a724eb53aae271f"],
+                ]) {
+                  const recovery = await onlyDispatch("unique-" + tag, head);
+                  verifyRun(recovery, id, head, "queue-105-ui", "failure");
+                  insist(recovery.workflow_id === prior.workflow_id);
+                  const recoveryJobs = await attemptJobs(tag + "-jobs", recovery);
+                  for (const [jobId, name, conclusion] of [[authJob, "Authorize workflow actor", "success"],
+                    [trialJob, "Verify saved queued history in a fresh Chromium tab", "failure"]]) {
+                    const rows = recoveryJobs.filter(j => j.id === jobId || j.name === name);
+                    insist(rows.length === 1 && rows[0].id === jobId && rows[0].name === name && rows[0].conclusion === conclusion);
+                  }
+                  const collection = await read(tag + "-receipt", "/actions/runs/" + id + "/artifacts?per_page=100&page=1");
+                  insist(collection.total_count === 1 && Array.isArray(collection.artifacts) && collection.artifacts.length === 1);
+                  const zip = collection.artifacts[0];
+                  insist(zip.id === zipId && zip.expired === false && zip.workflow_run?.id === id &&
+                    zip.workflow_run.head_sha === head && zip.name === "queue-105-ui-" + head + "-" + id + "-1" &&
+                    zip.digest === "sha256:" + digest);
                 }
-                const collection = await read("recovery-attempt-receipt", "/actions/runs/52879634238/artifacts?per_page=100&page=1");
-                insist(collection.total_count === 1 && Array.isArray(collection.artifacts) && collection.artifacts.length === 1);
-                const recoveryZip = collection.artifacts[0];
-                insist(recoveryZip.id === 18293744282 && recoveryZip.expired === false && recoveryZip.workflow_run?.id === recovery.id &&
-                  recoveryZip.workflow_run.head_sha === parent && recoveryZip.name === "queue-105-ui-" + parent + "-52879634238-1" &&
-                  recoveryZip.digest === "sha256:5acce4e3114112cfd3201d34c9f317d411e504f50db2094ecffb545ef8ae1213");
                 const current = await onlyDispatch("unique-current-dispatch", context.sha);
                 verifyRun(current, context.runId, context.sha, "queue-105-ui", null);
                 insist(current.workflow_id === prior.workflow_id && current.actor?.login === context.actor);
@@ -3719,7 +3727,7 @@ jobs:
         working-directory: harness
         run: |
           set -euo pipefail
-          parent=48e2b47c0ac1bd4e90fe535f26777b650951870a
+          parent=bbccf46651d2fb45e04b17a01c9ad1be0623b686
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && "$(git show -s --format=%P HEAD)" == "$parent" ]]
           changed=(.github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/queue-105-ui-{run.sh,verify.py} scripts/qa/chaos-claw/queue-105-ui.test.ts.txt)
           git diff --name-only --no-renames "$parent" HEAD | cmp - <(printf '%s\n' "${changed[@]}" | LC_ALL=C sort)
@@ -3727,9 +3735,9 @@ jobs:
             [[ -f "$file" && ! -L "$file" ]] || exit 1
           done
           sha256sum -c --strict --status <<'SHA256'
-          c57916e82bbbae47c574e2764e27688895b2731a403eb9df8c5bd084cc671d51  scripts/qa/chaos-claw/queue-105-ui-run.sh
-          3a33a1c4adae0a4655a078044c9bae1b22dfbd6e2af5ec24225935bbcb9170e5  scripts/qa/chaos-claw/queue-105-ui-verify.py
-          457f95c6ec922726f29ac69728d028c28e9fd87025c096f5a006383f9badc34f  scripts/qa/chaos-claw/queue-105-ui.test.ts.txt
+          53b0f8d958f6f89a430381795990b4346854279728191de98a02a667fc07e8c3  scripts/qa/chaos-claw/queue-105-ui-run.sh
+          ad60c088f7717f1289896141720bcf398286289fbe01c7c361e8546712bc4cbf  scripts/qa/chaos-claw/queue-105-ui-verify.py
+          3e823aaa12d93d193223546d19a733e4aee3b630aae5fdfc1852a32a3053c40d  scripts/qa/chaos-claw/queue-105-ui.test.ts.txt
           SHA256
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

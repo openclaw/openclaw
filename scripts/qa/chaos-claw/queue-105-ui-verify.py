@@ -11,7 +11,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 PROFILE = "queue-105-ui"
-PARENT = "48e2b47c0ac1bd4e90fe535f26777b650951870a"
+PARENT = "bbccf46651d2fb45e04b17a01c9ad1be0623b686"
 PROVIDER_FAILED_HEAD = "0345a79751a935883d4d43bdf9cda2c8a221589f"
 FIRST_UI_HEAD = "8e784d8505b27a41d9e8710346e109ee520359e4"
 OFFLINE_FAILED_HEAD = "9149b1eade6e8beae301877cd46876670113d533"
@@ -198,9 +198,38 @@ KEY = "agent:main:queue-105-ui-recovery"
 UUID = r"[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}"
 
 
+def provider_diagnostic(p):
+    # This projection is for attribution, not recovery grading. No bodies, arbitrary strings or IDs.
+    need(type(p) is dict and set(p)=={"arrivals","amberReleased","amberFinished","blueFinished","blueWait",
+                                      "wireFailure","providerError","slots"},"provider projection")
+    arrivals=p["arrivals"]
+    need(arrivals is None or (type(arrivals) is int and 0<=arrivals<=3),"provider count")
+    need(all(type(p[k]) is bool for k in ("amberReleased","amberFinished","blueFinished","wireFailure")) and
+         (p["providerError"] is None or type(p["providerError"]) is bool) and
+         p["blueWait"] in ("not-started","waiting","control-stopped","expired","returned"),"provider boundaries")
+    enums={
+        "arrival":"before-amber-release after-release-before-finish after-amber-finish",
+        "decision":"pending-body pending-classification rejected-kind out-of-order prior-rejection accepted",
+        "kind":"pending amber blue label completion-check repeated-amber repeated-blue ambiguous unknown",
+        "method":"GET POST HEAD OPTIONS other",
+        "route":"responses responses-subpath models model-detail chat-completions completions embeddings other",
+        "body":"unread empty object other-json read-or-json-error","input":"unread array string absent other",
+        "tailRole":"unread absent user assistant developer system tool other","lastUser":"unread none tail earlier",
+        "content":"unread string other empty input-text mixed","lastUserCard":"unread multiple amber blue none",
+        "earlierUserCard":"unread both amber blue none",
+    }
+    flags={"stream","modelMatches","messages","labelHint","completionHint","runtimeHint"}
+    slots=p["slots"]
+    need(type(slots) is list and len(slots)==min(2,arrivals or 0),"provider slots")
+    for s in slots:
+        need(type(s) is dict and set(s)==set(enums)|flags|{"exactPost"} and type(s["exactPost"]) is bool and
+             all(s[k] is None or type(s[k]) is bool for k in flags) and
+             all(s[k] in values.split() for k,values in enums.items()),"provider slot projection")
+
+
 def diagnostic(data):
     p=obj(data/"progress.json",4096)
-    need(set(p)=={"waiting","lastStage","beforeTeardown","counts","checks","account","reads"} and type(p["beforeTeardown"]) is bool,"progress fields")
+    need(set(p)=={"waiting","lastStage","beforeTeardown","counts","checks","account","reads","provider"} and type(p["beforeTeardown"]) is bool,"progress fields")
     need(p["waiting"] in "entry provider-listen gateway-start browser-connect browser-context sender-tab pairing session-create sender-route sender-ready sender-bundle sender-bind original-tab original-route original-ready original-bundle original-composer account-match original-natural-read amber-fill amber-send amber-ack-held blue-send blue-ack admission-read original-close original-closed blue-provider held-history held-storage blue-final source-settlement settled-history settled-storage fresh-tab fresh-observer fresh-route fresh-ready fresh-bundle fresh-identity fresh-natural-read fresh-render final-history final-storage fresh-final-frames final-screen final-sender final-fresh".split() and
          p["lastStage"] in "setup provider-listening gateway-started browser-connected admitted recipient-closed committed-before-reopen render-observed recovered".split(),"progress boundary")
     need(all(type(p[k]) is dict for k in ("checks","counts","reads","account")),"progress objects")
@@ -215,6 +244,7 @@ def diagnostic(data):
              r["requestKind"] in ("unseen","exact-key","short-id","unmatched") and
              cap(r["requests"]) and cap(r["responses"]) and r["responses"]<=r["requests"] and
              all(tri(v) for k,v in r.items() if k not in ("requests","responses","requestKind")),"correlated response shape")
+    provider_diagnostic(p["provider"])
     return p
 
 
@@ -227,7 +257,9 @@ def trial(status):
     result=dict(profile=PROFILE,case="fresh-tab-history-recovery",suite=SUITE,title=TITLE,signedParent=PARENT,
                 harness=build["harness"],product=PRODUCT,tree=TREE,run=build["run"],attempt=1,
                 priorRun="52876054317",priorHead="4ac8376837015e3c54b381b2c39dd4b637e496b7",priorArtifact="18292977369",
-                recoveryAttempt=dict(run="52879634238",head=PARENT,attempt=1,jobs=["163704917261","163705014705"],
+                recoverySecondAttempt=dict(run="52882095507",head=PARENT,attempt=1,jobs=["163713069851","163713172540"],
+                                           artifact="18296275997",sha256="eceda11f0f3744e8fc23aaedd9028d67c47405720b59467e3a724eb53aae271f"),
+                recoveryAttempt=dict(run="52879634238",head="48e2b47c0ac1bd4e90fe535f26777b650951870a",attempt=1,jobs=["163704917261","163705014705"],
                                      artifact="18293744282",sha256="5acce4e3114112cfd3201d34c9f317d411e504f50db2094ecffb545ef8ae1213"),
                 priorZipSha256="2fe5344bd17b46f98717d030a24fd1277b9c9df95787a6707ff364b19cdd666a",
                 buildReceiptSha256=digest(root/"build-receipt.json",8192),outputHashes=build["outputsSha256"],

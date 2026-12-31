@@ -155,16 +155,17 @@ function providerKind(raw: unknown): ProviderKind {
   return prompts.some(p=>current.includes(p)) || current.includes("conversationLabelSource") ? "ambiguous":"unknown";
 }
 
-async function until<T>(read: () => Promise<T | undefined>, ms = 20_000) {
+async function until<T>(read: () => Promise<T | undefined>, ms = 20_000, onExpiry?:()=>void) {
   const end = performance.now() + ms;
   do { const v = await read(); if (v !== undefined) return v; await delay(50); } while (performance.now() < end);
-  throw new Error("observation-timeout");
+  onExpiry?.();throw new Error("observation-timeout");
 }
 
 it("recovers one Gateway-queued answer from saved history in a fresh recipient tab.", { timeout: 240_000, retry: 0 }, async () => {
   await writeFile("/trial/entry","1\n",{flag:"wx",mode:0o600});
   const blue=randomUUID(), releases=prompts.map(()=>Promise.withResolvers<void>()), cleanupProvider=Promise.withResolvers<void>();
   const calls:number[]=[], finishes=[0,0], kinds:Array<ProviderKind|"pending">=[], httpShapes:ReturnType<typeof providerHttp>[]=[];
+  const terminals:Array<{source:string;at:number;state:string;body:string;session:boolean}>=[];
   let tick=0,releaseAmber=0,releaseBlue=0,admitted=false,badWire=false,providerMismatch=false,cleaning=false;
   let amberHeader:string|undefined,sameProviderSession:boolean|null=null;
   let browser:Awaited<ReturnType<typeof chromium.connect>>|undefined,closeServer:(()=>Promise<unknown>)|undefined;
@@ -177,27 +178,43 @@ it("recovers one Gateway-queued answer from saved history in a fresh recipient t
     ok:null as boolean|null,key:null as boolean|null,session:null as boolean|null,messages:null as boolean|null});
   const reads={startup:readTrace(),history:readTrace(),subscription:readTrace()};
   const account={sender:"unknown",original:"unknown"};
+  let blueWait="not-started",wireFailure=false;
+  const slots:Array<{arrival:string;decision:string}>=[];
+  const providerProgress=()=>({arrivals:diag.providerRequests,amberReleased:releaseAmber>0,amberFinished:finishes[0]!>0,
+    blueFinished:finishes[1]!>0,blueWait,wireFailure,providerError:diag.providerError,slots:slots.map((slot,i)=>{
+      const h=httpShapes[i]!;
+      return {...slot,kind:kinds[i],method:h.method,route:h.route,body:h.body,input:h.input,tailRole:h.tailRole,
+        lastUser:h.lastUser,content:h.content,lastUserCard:h.lastUserCard,earlierUserCard:h.earlierUserCard,
+        exactPost:h.exactPost,stream:h.stream,modelMatches:h.modelMatches,messages:h.messages,
+        labelHint:h.labelHint,completionHint:h.completionHint,runtimeHint:h.runtimeHint};
+    })});
   let waiting="entry",beforeTeardown=false,previous="";
   // Persist before waits, and on observations that can arrive while blocked. Atomic replacement
   // leaves the last complete projection available even if Vitest or browser teardown times out.
   const save=()=>{
-    const json=JSON.stringify({waiting,lastStage:diag.stage,beforeTeardown,counts,checks,account,reads});
+    const json=JSON.stringify({waiting,lastStage:diag.stage,beforeTeardown,counts,checks,account,reads,provider:providerProgress()});
     if(json===previous)return;
     need(Buffer.byteLength(json)<=4096,"progress-bound");
     writeFileSync("/trial/progress.next",json,{flag:"wx",mode:0o600});
     renameSync("/trial/progress.next","/trial/progress.json");previous=json;
   };
   const mark=(step:string)=>{waiting=step;save();};
+  const failWire=()=>{badWire=true;wireFailure=true;save();};
   let complete=false;
   try {
     mark("provider-listen");const provider = await listenChatProvider((req, res) => {
       if(cleaning){res.end();return;}
       const slot=kinds.length;
       const shape=providerHttp(req.method,req.url,req.headers["content-type"],req.headers.accept);
-      if(slot<2)httpShapes.push(shape);
+      if(slot<2){
+        httpShapes.push(shape);
+        slots.push({arrival:finishes[0]?"after-amber-finish":releaseAmber?"after-release-before-finish":"before-amber-release",
+          decision:shape.exactPost?"pending-body":"pending-classification"});
+      }
       if(slot<3)kinds.push("pending");
       diag.providerRequests=Math.min(3,(diag.providerRequests??0)+1);
       if(slot>=2)providerMismatch=true;
+      save();
       void (async () => {
         let kind:ProviderKind="unknown";
         if(!shape.exactPost || slot>=2){
@@ -231,16 +248,18 @@ it("recovers one Gateway-queued answer from saved history in a fresh recipient t
           (card===0 || (kinds[0]==="amber" && admitted && releaseAmber>0 && finishes[0]>0));
         if(!valid)providerMismatch=true;
         if(calls.length<3)calls.push(valid && !providerMismatch ? card! : -1);
+        if(slot<2)slots[slot]!.decision=card===null?"rejected-kind":!valid?"out-of-order":providerMismatch?"prior-rejection":"accepted";
+        save();
         if(providerMismatch || card===null){
           await cleanupProvider.promise;res.end();return;
         }
         // Select by classified card; the arrival slot is only a two-request sequence check.
         if(card===0){checks.amberHeld=!releaseAmber && !finishes[0];save();}
-        res.once("finish", () => { if(!cleaning)finishes[card] = ++tick; });
+        res.once("finish", () => { if(!cleaning){finishes[card] = ++tick;save();} });
         await releases[card]!.promise;
         if(cleaning || providerMismatch){res.end();return;}
         writeOpenAiResponsesText(res, { text: answers[card]!, messageId: "msg-" + card, responseId: "resp-" + card });
-      })().catch(() => { providerMismatch=true;diag.providerError=true;badWire=true;res.destroy(); });
+      })().catch(() => { providerMismatch=true;diag.providerError=true;badWire=true;try{save();}finally{res.destroy();} });
     });
     diag.providerRequests=0;diag.providerError=false;diag.stage="provider-listening";
     mark("gateway-start");const server = await startChatGatewayServer(() => createChatGatewayInstance({
@@ -297,7 +316,6 @@ it("recovers one Gateway-queued answer from saved history in a fresh recipient t
     const storage=async()=> (await loadTranscriptEvents({agentId:"main",sessionKey:key,sessionId:sid,env:server.instance.env}))
       .flatMap(x=>{const e=rec(x), m=rec(e?.message);return e?.type==="message" && m?[{id:e.id,m}]:[];});
     const accepted:Array<{requestId:string;source:string;submitted:string;turn:number;at:number}>=[];
-    const terminals:Array<{source:string;at:number;state:string;body:string;session:boolean}>=[];
     const sends={sender:0,original:0,fresh:0};
     let expectedClose=false, observedClose=0, liveBlueOnFresh=0, initialReadAt=0;
     let natural:{method:string;requestId:string;sessionKey:string;sessionId:string;user:string;answer:string;source:string;at:number;observedMs:number}|undefined;
@@ -311,18 +329,19 @@ it("recovers one Gateway-queued answer from saved history in a fresh recipient t
         const saved=side==="sender" && savedRoute, sock:SenderSocket={hello:null,closed:false};
         if(side==="sender"){
           bump(saved?"savedSockets":"bootstrapSockets");
-          if(bound && !cleaning){bump("boundReplaced");badWire=true;}
-          if(saved){if(candidates.length<2)candidates.push(sock);if(candidates.length!==1)badWire=true;}
+          if(bound && !cleaning){bump("boundReplaced");failWire();}
+          if(saved){if(candidates.length<2)candidates.push(sock);if(candidates.length!==1)failWire();}
           save();
-        }else if(++sockets!==1)badWire=true;
+        }else if(++sockets!==1)failWire();
         let connectRequest:string|undefined;
         const frames=new ControlUiWebSocketFrames();
         const pending=new Map<string,{method:string;source?:string;turn?:number;scope?:"exact-key"|"short-id"|"unmatched"}>();
+        ws.on("socketerror",()=>{if(!cleaning){wireFailure=true;save();}});
         ws.on("close",()=>{
           frames.dispose();sock.closed=true;if(cleaning)return;
           if(side==="sender" && !saved)bump("bootstrapClosed");
           else if(side==="original" && expectedClose)observedClose++;
-          else {if(side==="sender" && bound===sock)bump("boundClosed");badWire=true;}
+          else {if(side==="sender" && bound===sock)bump("boundClosed");failWire();}
           save();
         });
         ws.on("framesent",({payload})=>{if(cleaning)return;try{
@@ -335,8 +354,8 @@ it("recovers one Gateway-queued answer from saved history in a fresh recipient t
             if(side==="sender" && sends.sender===1)checks.amberSend=target && turn===0 && typeof q?.idempotencyKey==="string";
             if(side==="sender" && sends.sender===2){checks.blueSend=target && turn===1 && q?.idempotencyKey===blue;checks.blueFollowup=q?.queueMode==="followup";}
             save();
-            if(!target || sends.sender>2){badWire=true;return;}
-            if(turn!==sends.sender-1 || (turn===1 && (q.queueMode!=="followup" || q.idempotencyKey!==blue)))badWire=true;
+            if(!target || sends.sender>2){failWire();return;}
+            if(turn!==sends.sender-1 || (turn===1 && (q.queueMode!=="followup" || q.idempotencyKey!==blue)))failWire();
             pending.set(id(f.id),{method:f.method,source:id(q.idempotencyKey),turn});
           }else if(side!=="sender" && (f.method==="chat.startup" || f.method==="chat.history" ||
             (f.method==="sessions.messages.subscribe" && q?.initialHistory))){
@@ -348,7 +367,7 @@ it("recovers one Gateway-queued answer from saved history in a fresh recipient t
             }
             pending.set(id(f.id),{method:f.method,scope});
           }
-        }catch{badWire=true;}});
+        }catch{failWire();}});
         ws.on("framereceived",({payload})=>{if(cleaning)return;try{
           const packet=frames.received(payload);if(!packet?.complete)return;
           const f=JSON.parse(packet.text),q=f.payload;
@@ -398,7 +417,7 @@ it("recovers one Gateway-queued answer from saved history in a fresh recipient t
               body:!Object.hasOwn(q,"message")?"lifecycle-only":m?.role==="assistant" && (m.text===undefined || m.text===text) &&
                 text===answers[q.runId===blue?1:0]?"inline-answer":"wrong"});
           }
-        }catch{badWire=true;}});
+        }catch{failWire();}});
       });
     };
     watch(sender,"sender");
@@ -467,8 +486,13 @@ it("recovers one Gateway-queued answer from saved history in a fresh recipient t
     const closedAt=++tick;proof.closedAt=closedAt;proof.closedEvidence={pageClosed:old.isClosed(),closeEvent:true,senderAlone:senderAlone()};
     let unexpectedlyOpened=false; const unexpectedPage=()=>{unexpectedlyOpened=true;};ctx.on("page",unexpectedPage);
     diag.stage="recipient-closed";
-    releaseAmber=++tick;releases[0]!.resolve();
-    mark("blue-provider");await until(async()=>{need(!providerMismatch && !badWire,"provider-control");return calls.length===2?true:undefined;});
+    releaseAmber=++tick;releases[0]!.resolve();save();
+    blueWait="waiting";mark("blue-provider");
+    await until(async()=>{
+      if(providerMismatch || badWire){blueWait="control-stopped";save();}
+      need(!providerMismatch && !badWire,"provider-control");return calls.length===2?true:undefined;
+    },20_000,()=>{blueWait="expired";save();});
+    blueWait="returned";save();
     mark("held-history");const before=await history();
     mark("held-storage");const beforeStore=await storage();
     const heldHistoryAnswers=before.messages.filter(x=>visible(x)===answers[1]).length;
@@ -594,11 +618,11 @@ it("recovers one Gateway-queued answer from saved history in a fresh recipient t
     diag.stage="recovered";complete=true;
   } finally {
     cleaning=true;
-    const result={complete,stage:diag.stage,...proof,kinds:[...kinds],method: httpShapes.map(x=>x.exactPost),
-      model:httpShapes.map(x=>x.modelMatches),stream:httpShapes.map(x=>x.stream),releaseAmber,releaseBlue,
-      finishes:[...finishes],terminals:[...terminals],wireIntact:!badWire,providerMismatch};
     try {
       beforeTeardown=true;save();
+      const result={complete,stage:diag.stage,...proof,kinds:[...kinds],method:httpShapes.map(x=>x.exactPost),
+        model:httpShapes.map(x=>x.modelMatches),stream:httpShapes.map(x=>x.stream),releaseAmber,releaseBlue,
+        finishes:[...finishes],terminals:[...terminals],wireIntact:!badWire,providerMismatch};
       const json=JSON.stringify(result);if(Buffer.byteLength(json)<=8192)writeFileSync("/trial/case.json",json,{flag:"wx",mode:0o600});
     } finally {
       cleanupProvider.resolve();for(const gate of releases)gate.resolve();
