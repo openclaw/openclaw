@@ -24,10 +24,7 @@ import {
 } from "./admitted-run-context.js";
 import type { CliOutput } from "./cli-output-contracts.js";
 import { isClaudeForegroundAgentToolName } from "./cli-output-records.js";
-import {
-  resolveCliAssistantRows,
-  resolveCliRestartAssistantRows,
-} from "./cli-runner/assistant-rows.js";
+import { resolveCliAssistantRows } from "./cli-runner/assistant-rows.js";
 import { runCliBeforeAgentReply } from "./cli-runner/before-agent-reply.js";
 import { readClaudeChildUsage } from "./cli-runner/claude-child-usage.js";
 import {
@@ -543,20 +540,23 @@ async function runPreparedCliAgentOwned(
         !output.yielded &&
         output.terminalInterruption &&
         !isAgentRunDirectAbortReason(error) &&
-        readAgentRunAbortCause(error) === "restart"
+        readAgentRunAbortCause(error) === "restart" &&
+        !output.messagingToolSourceReplyPayloads?.some(
+          (reply) => reply.text?.trim() === output.text.trim(),
+        )
       ) {
         const { sourceReplyMirror } = prepareCliRunTerminalReply(context, output);
+        const tail = nativeReplies.replies.size ? (output.pendingNativeText ?? "") : output.text;
         await persistCliAssistantTranscript({
           runParams: params,
-          ...resolveCliRestartAssistantRows({
-            output,
+          ...resolveCliAssistantRows({
+            output: { ...output, text: tail },
             nativeReplies: nativeReplies.replies.values(),
-            privateCompletion: params.privateCompletion,
-            suppressFinal: shouldSuppressCliAutomaticFinal(
-              output,
-              params,
-              sourceReplyMirror.delivered,
-            ),
+            sourceReplyWasDelivered:
+              shouldSuppressCliAutomaticFinal(output, params, sourceReplyMirror.delivered) ||
+              output.messagingToolSourceReplyPayloads?.some(
+                (reply) => reply.text?.trim() === tail.trim(),
+              ) === true,
           }),
           modelId: context.modelId,
           stopReason: "aborted",

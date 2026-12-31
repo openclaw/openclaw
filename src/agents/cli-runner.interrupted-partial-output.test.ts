@@ -1,16 +1,7 @@
-import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CliSessionBinding } from "../config/sessions.js";
 import * as transcript from "../config/sessions/transcript.js";
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
-import {
-  claudeBlockStart,
-  claudeBlockStop,
-  claudeMessageStart,
-  claudeMessageStop,
-  claudeTextDelta,
-  createClaudeParser,
-  finishCliFrames,
-} from "./cli-output.test-helpers.js";
 import { runCliAgent, runPreparedCliAgent } from "./cli-runner.js";
 import { buildPreparedCliRunContext } from "./cli-runner.test-helpers.js";
 import * as cliPreparation from "./cli-runner/prepare.runtime.js";
@@ -37,9 +28,9 @@ vi.mock("../plugins/hook-runner-global.js", () => ({
 const getGlobalHookRunnerMock = vi.mocked(getGlobalHookRunner);
 const partialText = "partial answer";
 const sessionId = "stopped-first-session";
-const partialOutput = (reason: "aborted" | "timeout", text = partialText) => ({
-  text,
-  rawText: text,
+const partialOutput = (reason: "aborted" | "timeout") => ({
+  text: partialText,
+  rawText: partialText,
   sessionId,
   terminalInterruption: { reason },
 });
@@ -50,374 +41,67 @@ beforeEach(() => {
 });
 
 describe("runPreparedCliAgent interrupted partial output", () => {
-  const recorded = "Streamed before restart.";
+  const first = "Streamed before restart.";
+  const second = "Another block.";
   const tail = " More text";
-  const restart = createAgentRunRestartAbortError();
-  const target = {
-    agentId: "main",
-    sessionKey: "agent:main:restart",
-    sessionId: "restart",
-    storePath: "store",
-  };
-  function interruptedRun() {
-    const context = buildPreparedCliRunContext({ sessionTarget: target });
-    const stop = new AbortController();
-    context.params.persistAssistantTranscript = true;
-    context.params.abortSignal = stop.signal;
-    context.params.assertCurrent = () => stop.signal.throwIfAborted();
-    return { context, stop };
-  }
-  function spyOnAppend() {
-    return vi
-      .spyOn(transcript, "appendExactAssistantMessageToSessionTranscript")
-      .mockResolvedValue({ ok: true, target, messageId: "reply" });
-  }
-
-  const block = (uuid: string, text: string) => ({
-    type: "assistant",
-    uuid,
-    message: { role: "assistant", content: [{ type: "text", text }] },
-  });
-
   it.each([
-    { note: "Found three matches.", answer: "Found three matches. Here they are." },
-    { note: "MEDIA:report.pdf", answer: "The report is ready." },
-  ])("distinguishes omitted commentary from retained media: $note", async ({ note, answer }) => {
-    const { context, stop } = interruptedRun();
-    using append = spyOnAppend();
-    executePreparedCliRunMock.mockImplementationOnce(async (_context, _session, options) => {
-      const parser = createClaudeParser({
-        omitPreToolText: true,
-        onNativeReply: options?.onNativeReply,
-      });
-      const comment = block("note", note);
-      finishCliFrames(
-        parser,
-        { type: "init", session_id: sessionId },
-        claudeMessageStart("note"),
-        claudeTextDelta(note),
-        {
-          ...comment,
-          message: {
-            ...comment.message,
-            id: "note",
-            content: [
-              ...comment.message.content,
-              { type: "tool_use", id: "read", name: "Read", input: {} },
-            ],
-          },
-        },
-        claudeMessageStop(),
-        claudeMessageStart("answer"),
-        claudeTextDelta(answer),
-        claudeMessageStop(),
-        { type: "result", result: answer, openclaw_interim_result: true },
-      );
-      const output = parser.getOutput({ interrupted: true });
-      assert(output);
-      stop.abort(restart);
-      return { ...output, terminalInterruption: { reason: "aborted" } };
-    });
-    await expect(runPreparedCliAgent(context)).rejects.toBe(restart);
-    expect(append.mock.calls.map(([{ message }]) => message.content)).toEqual([
-      [{ type: "text", text: note }],
-      [{ type: "text", text: answer }],
-    ]);
-  });
-
-  it.each([
+    { name: "native blocks", blocks: [first, second], expected: [first, second] },
+    { name: "a pending tail", blocks: [first], pending: tail, expected: [first, tail] },
+    { name: "text before a native record", blocks: [], pending: first, expected: [first] },
+    { name: "ordinary Stop", blocks: [first], pending: tail, direct: true, expected: [] },
     {
-      name: "middle native block",
-      fragment: "Middle.",
-      result: "First.\n\nMiddle.\n\nLast.",
-      mirrored: false,
-      messageOnly: false,
-      expected: ["First.", "Middle.", "Last."],
-    },
-    {
-      name: "mirrored interim",
-      fragment: "Prefix.",
-      result: "Prefix. More.",
-      mirrored: true,
-      messageOnly: false,
+      name: "a delivered whole reply",
+      blocks: [first],
+      pending: tail,
+      receipt: first + tail,
       expected: [],
     },
     {
-      name: "mirrored interim in message-tool-only mode",
-      fragment: "Prefix.",
-      result: "Prefix. More.",
-      mirrored: true,
-      messageOnly: true,
-      expected: [],
-    },
-  ])(
-    "reconciles the complete held reply before splitting a $name",
-    async ({ fragment, result, mirrored, messageOnly, expected }) => {
-      const { context, stop } = interruptedRun();
-      if (messageOnly) {
-        context.params.sourceReplyDeliveryMode = "message_tool_only";
-      }
-      using append = spyOnAppend();
-      executePreparedCliRunMock.mockImplementationOnce(async (_context, _session, options) => {
-        const parser = createClaudeParser({ onNativeReply: options?.onNativeReply });
-        finishCliFrames(
-          parser,
-          { type: "init", session_id: sessionId },
-          claudeMessageStart(),
-          claudeTextDelta(fragment),
-          block("native", fragment),
-          claudeMessageStop(),
-          { type: "result", result, openclaw_interim_result: true },
-        );
-        const output = parser.getOutput({ interrupted: true });
-        assert(output);
-        stop.abort(restart);
-        return {
-          ...output,
-          terminalInterruption: { reason: "aborted" },
-          ...(mirrored && {
-            didSendViaMessagingTool: true,
-            didDeliverSourceReplyViaMessageTool: true,
-            messagingToolSourceReplyPayloads: [{ text: result, sourceReplyFinal: true }],
-          }),
-        };
-      });
-      await expect(runPreparedCliAgent(context)).rejects.toBe(restart);
-      expect(append.mock.calls.map(([{ message }]) => message)).toMatchObject(
-        expected.map((text) => ({
-          role: "assistant",
-          stopReason: "aborted",
-          content: [{ type: "text", text }],
-        })),
-      );
-      if (!mirrored) {
-        expect(append.mock.calls[1]?.[0].message).toMatchObject({
-          __openclaw: { externalId: "native" },
-        });
-        expect(new Set(append.mock.calls.map(([row]) => row.idempotencyKey)).size).toBe(3);
-      }
-    },
-  );
-
-  it.each([
-    { interim: false, delta: "", unrecorded: true },
-    { interim: true, delta: "" },
-    { interim: true, delta: tail },
-    { interim: false, delta: "" },
-    { interim: false, delta: tail },
-  ])(
-    "keeps narration between native records before restart (interim: $interim, tail: $delta)",
-    async ({ interim, delta, unrecorded }) => {
-      const { context, stop } = interruptedRun();
-      using append = spyOnAppend();
-      executePreparedCliRunMock.mockImplementationOnce(async (_context, _session, options) => {
-        const parser = createClaudeParser({
-          omitPreToolText: true,
-          onNativeReply: options?.onNativeReply,
-        });
-        finishCliFrames(
-          parser,
-          { type: "init", session_id: sessionId },
-          claudeMessageStart(),
-          claudeTextDelta("First.\n\n"),
-          block("first", "First.\n\n"),
-          claudeTextDelta("Reading the file."),
-          claudeBlockStart({ type: "tool_use", id: "read", name: "Read", input: {} }, 1),
-          claudeBlockStop(1),
-          claudeMessageStop(),
-          claudeMessageStart(),
-          claudeTextDelta("Done."),
-          ...(unrecorded ? [] : [block("answer", "Done.")]),
-        );
-        if (interim) {
-          finishCliFrames(parser, {
-            type: "result",
-            result: "Done.",
-            openclaw_interim_result: true,
-          });
-        }
-        if (delta) {
-          finishCliFrames(parser, claudeTextDelta(delta));
-        }
-        const output = parser.getOutput({ interrupted: true });
-        assert(output);
-        stop.abort(restart);
-        return { ...output, terminalInterruption: { reason: "aborted" } };
-      });
-
-      await expect(runPreparedCliAgent(context)).rejects.toBe(restart);
-      const messages = append.mock.calls.map(([{ message }]) => message);
-      expect(messages).toMatchObject(
-        ["First.", "Reading the file.", "Done.", ...(delta ? [delta] : [])].map((text) => ({
-          role: "assistant",
-          stopReason: "aborted",
-          content: [{ type: "text", text }],
-        })),
-      );
-      expect(messages[1]).toMatchObject({ endTurn: false, excludeFromContext: true });
-    },
-  );
-
-  it.each([
-    { hasRecord: false, mirrored: false, expected: ["Interim.\n\nStill working."] },
-    { hasRecord: true, mirrored: false, expected: ["Interim.", "Still working."] },
-    {
-      hasRecord: true,
-      mirrored: false,
-      prefixRecord: true,
-      expected: ["Prefix.", "Interim.", "Still working."],
-    },
-    { hasRecord: false, mirrored: true, expected: ["Still working."] },
-  ])(
-    "keeps an unrecorded interim and its continuation once (hasRecord: $hasRecord, mirrored: $mirrored)",
-    async ({ hasRecord, mirrored, prefixRecord, expected }) => {
-      const { context, stop } = interruptedRun();
-      using append = spyOnAppend();
-      executePreparedCliRunMock.mockImplementationOnce(async (_context, _session, options) => {
-        const parser = createClaudeParser({ onNativeReply: options?.onNativeReply });
-        finishCliFrames(
-          parser,
-          { type: "init", session_id: sessionId },
-          claudeMessageStart(),
-          ...(prefixRecord
-            ? [
-                claudeTextDelta("Checking."),
-                claudeBlockStart({ type: "tool_use", id: "inspect", name: "Read", input: {} }, 1),
-                claudeBlockStop(1),
-                claudeMessageStop(),
-                claudeMessageStart(),
-                claudeTextDelta("Prefix."),
-                {
-                  type: "assistant",
-                  uuid: "prefix",
-                  message: { role: "assistant", content: [{ type: "text", text: "Prefix." }] },
-                },
-              ]
-            : []),
-          ...(!prefixRecord ? [claudeTextDelta("Interim.")] : []),
-          claudeMessageStop(),
-          {
-            type: "result",
-            result: prefixRecord ? "Prefix.Interim." : "Interim.",
-            openclaw_interim_result: true,
-          },
-          claudeMessageStart(),
-          claudeTextDelta("Still working."),
-        );
-        if (hasRecord) {
-          finishCliFrames(parser, {
-            type: "assistant",
-            uuid: "continuation",
-            message: { role: "assistant", content: [{ type: "text", text: "Still working." }] },
-          });
-        }
-        expect(parser.getOutput()?.text).toBe(prefixRecord ? "Prefix.Interim." : "Interim.");
-        const output = parser.getOutput({ interrupted: true });
-        assert(output);
-        stop.abort(restart);
-        return {
-          ...output,
-          terminalInterruption: { reason: "aborted" },
-          ...(mirrored && {
-            didDeliverSourceReplyViaMessageTool: true,
-            messagingToolSourceReplyPayloads: [{ text: "Interim.", sourceReplyFinal: true }],
-          }),
-        };
-      });
-
-      await expect(runPreparedCliAgent(context)).rejects.toBe(restart);
-      expect(append.mock.calls.map(([{ message }]) => message)).toMatchObject(
-        expected.map((text) => ({
-          role: "assistant",
-          stopReason: "aborted",
-          content: [{ type: "text", text }],
-        })),
-      );
-      if (hasRecord && !prefixRecord) {
-        expect(append.mock.calls[0]?.[0].message).not.toHaveProperty("__openclaw.externalId");
-        expect(append.mock.calls[1]?.[0].message).toMatchObject({
-          __openclaw: { externalId: "continuation" },
-        });
-      }
-    },
-  );
-
-  it.each([
-    { name: "a complete block", expected: [recorded] },
-    { name: "a block with a tail", streamed: tail, expected: [recorded, tail] },
-    { name: "only streamed text", streamed: tail, noRecord: true, expected: [tail] },
-    { name: "a tail after a tool reply", streamed: tail, delivered: true, expected: [tail] },
-    {
-      name: "only streamed text after a tool reply",
-      streamed: tail,
-      delivered: true,
-      noRecord: true,
+      name: "a delivered block with a new tail",
+      blocks: [first],
+      pending: tail,
+      receipt: first,
       expected: [tail],
     },
-    {
-      name: "a required result after a progress reply",
-      streamed: tail,
-      progress: true,
-      messageOnly: true,
-      expected: [tail],
-    },
-    { name: "a mirrored tail", streamed: recorded, delivered: true, expected: [] },
-    {
-      name: "a message-tool-only turn",
-      streamed: tail,
-      delivered: true,
-      messageOnly: true,
-      expected: [],
-    },
-    {
-      name: "a direct Stop handled by the Gateway buffer",
-      reason: createAgentRunDirectAbortError("rpc"),
-      streamed: tail,
-      expected: [],
-    },
-    {
-      name: "a direct restart abort handled by the Gateway buffer",
-      reason: createAgentRunDirectAbortError("restart"),
-      streamed: tail,
-      expected: [],
-    },
   ])(
-    "saves only restart output for $name",
-    async ({
-      reason = restart,
-      streamed,
-      noRecord,
-      delivered,
-      messageOnly,
-      progress,
-      expected,
-    }) => {
-      const { context, stop } = interruptedRun();
-      using append = spyOnAppend();
-      if (messageOnly) {
-        context.params.sourceReplyDeliveryMode = "message_tool_only";
-      }
-      if (progress) {
-        context.params.terminalReplyExpectation = "result-required";
-      }
+    "preserves restart transcript ownership for $name",
+    async ({ blocks, pending, direct, receipt, expected }) => {
+      const target = {
+        agentId: "main",
+        sessionKey: "agent:main:restart",
+        sessionId: "restart",
+        storePath: "store",
+      };
+      const context = buildPreparedCliRunContext({ sessionTarget: target });
+      const stop = new AbortController();
+      const reason = direct
+        ? createAgentRunDirectAbortError("rpc")
+        : createAgentRunRestartAbortError();
+      context.params.persistAssistantTranscript = true;
+      context.params.abortSignal = stop.signal;
+      context.params.assertCurrent = () => stop.signal.throwIfAborted();
+      using append = vi
+        .spyOn(transcript, "appendExactAssistantMessageToSessionTranscript")
+        .mockResolvedValue({ ok: true, target, messageId: "reply" });
       executePreparedCliRunMock.mockImplementationOnce(async (_context, _session, options) => {
-        if (!noRecord) {
+        for (const [index, text] of blocks.entries()) {
           options?.onNativeReply?.({
-            text: recorded,
+            text,
             cliSessionId: sessionId,
-            externalId: "reply",
-            timestamp: 1,
+            externalId: String(index),
+            timestamp: index + 1,
           });
         }
         stop.abort(reason);
-        const text = (noRecord ? "" : recorded) + (streamed ?? "");
+        const text = blocks.join("\n\n") + (pending ?? "");
         return {
-          ...partialOutput("aborted", text),
-          pendingNativeText: noRecord ? undefined : streamed,
-          ...((delivered || progress) && {
-            didSendViaMessagingTool: true,
+          ...partialOutput("aborted"),
+          text,
+          rawText: text,
+          pendingNativeText: blocks.length ? pending : undefined,
+          ...(receipt && {
             didDeliverSourceReplyViaMessageTool: true,
-            messagingToolSourceReplyPayloads: [{ text: recorded, sourceReplyFinal: !progress }],
+            messagingToolSourceReplyPayloads: [{ text: receipt, sourceReplyFinal: true }],
           }),
         };
       });
@@ -428,7 +112,6 @@ describe("runPreparedCliAgent interrupted partial output", () => {
           role: "assistant",
           stopReason: "aborted",
           content: [{ type: "text", text }],
-          ...(text === recorded && { __openclaw: { externalId: "reply" } }),
         })),
       );
     },
