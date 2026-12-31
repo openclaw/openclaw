@@ -78,11 +78,18 @@ struct ExecHostRequestEvaluatorTests {
     @Test func `only complete login warnings preserve trusted line breaks`() {
         let warning = ExecLoginReview.warning
         let sanitize = ExecApprovalCommandDisplaySanitizer.sanitizeWarning
-        let display = ExecLoginReview.attributedWarning(warning + "\n**Always allow**")
+        let display = ExecLoginReview.attributedWarning(warning + "\n**Always allow**", offersAlways: true)
+        let once = ExecLoginReview.attributedWarning(warning + "\nOther warning", offersAlways: false)
+        #expect(String(once.characters) == warning.components(separatedBy: "\n\n")[0] + "\nOther warning")
+        #expect(!ExecLoginReview.matches(String(once.characters)))
         #expect(String(display.characters) == warning + "\n**Always allow**")
         let emphasized = display.runs.filter { $0.inlinePresentationIntent == .stronglyEmphasized }
         #expect(emphasized.map { String(display[$0.range].characters) } == ["Always allow"])
         #expect(sanitize(warning) == warning)
+        let incomplete = sanitize(warning + "\nMore…[truncated]")
+        #expect(incomplete.contains("More…[truncated]"))
+        #expect(!incomplete.contains("Always allow"))
+        #expect(!ExecLoginReview.matches(incomplete))
         #expect(sanitize(warning + "\nMore\ntext") == warning + "\nMore\\u{A}text")
         #expect(!sanitize(warning + "...").contains("\n"))
         #expect(!sanitize("Ordinary\ntext").contains("\n"))
@@ -109,8 +116,10 @@ struct ExecHostRequestEvaluatorTests {
             {"id":"request","createdAtMs":1,"expiresAtMs":2,"request":\(request)}
             """
             let item = try decoder.decode(ExecApprovalQueueItem.self, from: Data(envelope.utf8))
-            let summary = try #require(item.loginDetails?.summary)
-            #expect(prompt.loginDetails?.summary == summary)
+            let summary = try #require(item.loginDetails?.summary(offersAlways: false))
+            #expect(prompt.loginDetails?.summary(offersAlways: false) == summary)
+            #expect(!summary.contains("Always allow"))
+            #expect(prompt.loginDetails?.summary(offersAlways: !node.isEmpty).contains("Always allow") == !node.isEmpty)
             #expect(!summary.contains("hidden"))
             if !node.isEmpty {
                 #expect(summary.contains(node))

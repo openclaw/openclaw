@@ -59,6 +59,24 @@ describe("exec approval reply helpers", () => {
     const offer = typedPending(params);
     expect(offer.text).toContain("/approve --reviewed-login req-1 allow-once");
     expect(offer.presentation).toMatchObject(approvalButtons("req-1", ["deny"]));
+    expect(offer.text).toContain(LOGIN_APPROVAL_WARNING);
+    for (const limited of [{ allowedDecisions: ["allow-once", "deny"] } as const, { nowMs: 200 }]) {
+      const reply = typedPending({
+        ...params,
+        ...limited,
+        warningText: LOGIN_APPROVAL_WARNING + "\nExtra caution",
+        scope: {
+          kind: "standing-grant",
+          automation: "Nightly",
+          command: "echo ok",
+          expiresInDays: 7,
+        },
+      });
+      expect(reply.text).toContain(LOGIN_APPROVAL_WARNING.split("\n\n")[0] + "\nExtra caution");
+      expect(reply.text).toContain("Nightly");
+      expect(reply.text).toContain("7 days");
+      expect(reply.text).not.toMatch(/always allow|allow always|allow-always/i);
+    }
     expect(typedPending({ ...params, nowMs: 200 }).text).not.toContain("allow-once");
     expect(typedPending({ ...params, warningText: "partial" }).text).toContain(
       "Review the full request",

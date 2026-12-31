@@ -38,7 +38,7 @@ import {
 import { buildTelegramRoutingTarget } from "./bot/helpers.js";
 import { normalizeTelegramButtonStyle, resolveTelegramInlineButtons } from "./button-types.js";
 import { normalizeControlUiBasePath } from "./control-ui-base-path.js";
-import { formatTelegramLoginNotice } from "./exec-approval-forwarding.js";
+import { formatTelegramLoginNotice, telegramLoginFallback } from "./exec-approval-forwarding.js";
 import {
   isTelegramExecApprovalHandlerConfigured,
   shouldHandleTelegramExecApprovalRequest,
@@ -184,7 +184,10 @@ function buildPendingPayload(params: {
       )
     ) {
       return {
-        text: "Review the full request in OpenClaw to approve. ID: " + params.request.id,
+        text:
+          text.length > 4096 || execView.actions.some((a) => a.decision !== "deny")
+            ? telegramLoginFallback(params.request.id)
+            : text,
         buttons: [
           decisionButtons({
             ...execView,

@@ -6,7 +6,10 @@ import {
   type ResolvedApprovalView,
 } from "openclaw/plugin-sdk/approval-handler-runtime";
 import { buildChannelApprovalNativeTargetKey } from "openclaw/plugin-sdk/approval-native-runtime";
-import { resolveExecApprovalReviewUrl } from "openclaw/plugin-sdk/approval-reply-runtime";
+import {
+  loginApprovalDisplay,
+  resolveExecApprovalReviewUrl,
+} from "openclaw/plugin-sdk/approval-reply-runtime";
 import {
   formatChannelApprovalResolvedLabel,
   type ExecApprovalDecision,
@@ -134,7 +137,7 @@ function buildPendingPayload(params: {
 }) {
   const { actionFunction, nowMs, view, cfg } = params;
   const actionTokens: GoogleChatApprovalActionToken[] = [];
-  const metadata = buildMetadata(view);
+  let metadata = buildMetadata(view);
   const reviewed = view.actions.some(
     ({ action }) => action?.type === "approval" && action.reviewedOperation,
   );
@@ -144,13 +147,21 @@ function buildPendingPayload(params: {
           .replace("\n\nAlways allow ", reviewed ? "\n\n<b>Always allow</b> " : "$&")
           .replaceAll("\n", "<br>")
       : undefined;
-  const warning = warningHtml ? buildTextWidget(warningHtml, "html") : undefined;
+  let warning = warningHtml ? buildTextWidget(warningHtml, "html") : undefined;
   const shortened =
     view.approvalKind === "exec" &&
     (metadata.shortened ||
       warning?.textParagraph.text !== warningHtml ||
       view.commandText.length > GOOGLECHAT_APPROVAL_COMMAND_LIMIT ||
       (view.commandPreview?.length ?? 0) > GOOGLECHAT_APPROVAL_COMMAND_LIMIT);
+  const display = loginApprovalDisplay(view, shortened);
+  if (display && !display.offersAlways) {
+    warning = buildTextWidget(
+      escapeGoogleChatText(display.warningText).replaceAll("\n", "<br>"),
+      "html",
+    );
+    metadata = buildMetadata({ ...view, metadata: display.metadata });
+  }
   const reviewUrl = shortened ? resolveExecApprovalReviewUrl(cfg, view.approvalId) : undefined;
   const actions = view.actions.filter(
     ({ action }) => !shortened || action?.type !== "approval" || !action.reviewedOperation,

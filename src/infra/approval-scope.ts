@@ -7,7 +7,7 @@ import {
 
 export type ApprovalScope = Static<typeof ApprovalScopeSchema>;
 
-export function summarizeApprovalScope(scope: ApprovalScope): string {
+export function summarizeApprovalScope(scope: ApprovalScope, offersAlways = true): string {
   switch (scope.kind) {
     case "message-send": {
       const recipientLabel = scope.recipientCount === 1 ? "recipient" : "recipients";
@@ -24,8 +24,12 @@ export function summarizeApprovalScope(scope: ApprovalScope): string {
     case "external-post":
       return `Post ${scope.visibility === "public" ? "publicly" : "restricted"} to ${scope.target}`;
     case "standing-grant": {
-      const term =
-        scope.expiresInDays !== undefined ? `for ${scope.expiresInDays} days` : "until revoked";
+      const days = scope.expiresInDays;
+      const duration = days === undefined ? "until revoked" : `${days} days`;
+      if (!offersAlways) {
+        return `Job “${scope.automation}” · Standing grant term: ${duration}${days === undefined ? "" : " (revocable)"}`;
+      }
+      const term = days === undefined ? duration : `for ${duration}`;
       return `Always allow runs this exact command for "${scope.automation}" without asking, ${term} (revocable)`;
     }
   }

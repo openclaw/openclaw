@@ -160,6 +160,7 @@ it("requires a current matching Telegram receipt and authorized sender for discl
     title: "Exec approval",
     metadata: [],
     commandText: request.request.command,
+    host: "gateway" as const,
     agentId: request.request.agentId,
     warningText,
     expiresAtMs,
@@ -188,9 +189,10 @@ it("requires a current matching Telegram receipt and authorized sender for discl
   };
   const pendingPayload =
     await telegramApprovalNativeRuntime.presentation.buildPendingPayload(params);
-  expect(JSON.stringify(pendingPayload)).toContain("even if what runs at startup changes.");
+  expect(JSON.stringify(pendingPayload)).not.toContain("even if what runs at startup changes.");
   expect(pendingPayload.text).toContain("Agent: reports-east");
-  expect(pendingPayload.text).toContain("**Always allow** lets this agent repeat");
+  expect(pendingPayload.text).toContain(warningText.split("\n\n")[0]);
+  expect(pendingPayload.text).not.toContain("lets this agent repeat");
 
   const data = JSON.stringify(pendingPayload.buttons).match(/tga1:l:o:[a-zA-Z0-9_-]+/)?.[0];
   expect(data).toBeDefined();
@@ -252,6 +254,8 @@ it("requires a current matching Telegram receipt and authorized sender for discl
     view: { ...view, commandText: "a".repeat(4200) },
   });
   expect(cut.text).toContain("Review the full request");
+  expect(cut.text).toContain(warningText.split("\n\n")[0]);
+  expect(cut.text).not.toContain("lets this agent repeat");
   expect(JSON.stringify(cut.buttons)).not.toContain("tga1:l:");
   expect(JSON.stringify(cut.buttons)).toContain("tga1:e:d:");
 });

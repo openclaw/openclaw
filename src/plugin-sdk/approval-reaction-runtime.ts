@@ -8,6 +8,7 @@ import type { ApprovalRequest, PendingApprovalView } from "../infra/approval-vie
 import {
   buildExecApprovalPendingReplyPayload,
   formatExecApprovalExpiresIn,
+  loginApprovalDisplay,
   type ExecApprovalPendingReplyParams,
   type ExecApprovalReplyDecision,
 } from "../infra/exec-approval-reply.js";
@@ -298,13 +299,14 @@ function formatSeverity(value: "info" | "warning" | "critical"): string {
 }
 
 function buildManualInstructionSection(params: {
+  login: boolean;
   reviewed: boolean;
   approvalKind: ChannelApprovalKind;
   approvalId: string;
   allowedDecisions: readonly ExecApprovalReplyDecision[];
 }): string[] {
   const lines: string[] = [];
-  if (!params.allowedDecisions.includes("allow-always")) {
+  if (!params.login && !params.allowedDecisions.includes("allow-always")) {
     lines.push(
       params.approvalKind === "exec"
         ? "Allow Always is unavailable for this command."
@@ -330,13 +332,16 @@ function buildApprovalReactionPromptText(params: {
   requiresLoginReview?: boolean;
 }): string {
   const { view } = params;
-  const scopeSummary = view.scope ? summarizeApprovalScope(view.scope) : undefined;
+  const display = loginApprovalDisplay(view);
+  const scopeSummary = view.scope
+    ? summarizeApprovalScope(view.scope, display?.offersAlways)
+    : undefined;
   const allowedDecisions = listDecisionActions(view.actions);
   const sections: string[] = [];
   if (view.approvalKind === "exec") {
     const header = ["**Exec approval required**", `**ID:** ${view.approvalId}`];
     sections.push(header.join("\n"));
-    const warningText = view.warningText?.trim();
+    const warningText = (display?.warningText ?? view.warningText)?.trim();
     if (warningText) {
       sections.push(`**${warningText}**`);
     }
@@ -424,6 +429,7 @@ function buildApprovalReactionPromptText(params: {
     sections.push("Review the full request in OpenClaw to approve.");
   }
   const manualInstructions = buildManualInstructionSection({
+    login: Boolean(params.requiresLoginReview),
     reviewed,
     approvalKind: view.approvalKind,
     approvalId: view.approvalId,

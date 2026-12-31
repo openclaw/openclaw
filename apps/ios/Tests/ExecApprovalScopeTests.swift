@@ -29,6 +29,16 @@ struct ExecApprovalScopeTests {
         #expect(restored.allowedDecisions == ["allow-once", "allow-always", "deny"])
         #expect(restored.cardDecisions == [.deny])
         #expect(restored.reviewDecisions == [.deny, .allowAlways, .allowOnce])
+        let startup = ExecLoginReview.warning.components(separatedBy: "\n\n")[0]
+        let scope = ExecApprovalScope.standingGrant(automation: "Nightly", command: "echo ok", expiresInDays: 7)
+        for choices in [restored.cardDecisions, restored.reviewDecisions, restored.cardDecisions] {
+            let always = choices.contains(.allowAlways)
+            let text = ExecLoginReview.attributedWarning(ExecLoginReview.warning + "\nExtra", offersAlways: always)
+            #expect(String(text.characters) == (always ? ExecLoginReview.warning : startup) + "\nExtra")
+            let summary = scope.summary(offersAlways: always)
+            #expect(summary.contains("Nightly") && summary.contains("7"))
+            #expect(summary.contains("Always allow") == always)
+        }
         #expect(LiveActivityCoordinator.approvalInput(restored).allowedDecisions == ["deny"])
         let decodedOrdinary = try NodeAppModel._test_decodeUnifiedExecApprovalPrompt(
             payload.replacingOccurrences(of: Self.warningJSON, with: #""Other warning""#),

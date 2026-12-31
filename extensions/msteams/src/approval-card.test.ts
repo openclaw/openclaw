@@ -172,7 +172,8 @@ it("binds review to the Teams affirmative while displaying the warning", () => {
       })),
     },
   });
-  expect(JSON.stringify(offer)).toContain("**Always allow** lets this agent repeat");
+  expect(JSON.stringify(offer)).toContain(warningText.split("\n\n")[0]);
+  expect(JSON.stringify(offer)).not.toContain("lets this agent repeat");
   expect(offer.actionTokens[0]).toHaveProperty("reviewedOperation", "dynamic-login");
   expect(offer.actionTokens[1]).not.toHaveProperty("reviewedOperation");
 });

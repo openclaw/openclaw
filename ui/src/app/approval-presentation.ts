@@ -25,15 +25,25 @@ export function grantsForSession(
   return scope?.kind === "participant-session-grant";
 }
 
-export function summarizeApprovalScopeLabel(scope: PluginApprovalPresentationScope): string {
+export function summarizeApprovalScopeLabel(
+  scope: PluginApprovalPresentationScope,
+  offersAlways = true,
+): string {
   switch (scope.kind) {
     case "standing-grant":
       return scope.expiresInDays !== undefined
-        ? t("execApproval.scope.standingGrantDays", {
+        ? t(
+            offersAlways
+              ? "execApproval.scope.standingGrantDays"
+              : "execApproval.scope.jobTermDays",
+            {
+              automation: scope.automation,
+              count: String(scope.expiresInDays),
+            },
+          )
+        : t(offersAlways ? "execApproval.scope.standingGrant" : "execApproval.scope.jobTerm", {
             automation: scope.automation,
-            count: String(scope.expiresInDays),
-          })
-        : t("execApproval.scope.standingGrant", { automation: scope.automation });
+          });
     case "message-send":
       return t("execApproval.scope.messageSend", {
         count: String(scope.recipientCount),

@@ -10,7 +10,9 @@ enum ExecApprovalCommandDisplaySanitizer {
     ]
 
     static func sanitizeWarning(_ text: String) -> String {
-        guard ExecLoginReview.matches(text) else { return self.sanitize(text) }
+        guard ExecLoginReview.matches(text) else {
+            return self.sanitize(ExecLoginReview.displayWarning(text, offersAlways: false))
+        }
         let warning = ExecLoginReview.warning
         guard text != warning else { return warning }
         return warning + "\n" + self.sanitize(String(text.dropFirst(warning.count + 1)))

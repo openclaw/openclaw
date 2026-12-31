@@ -685,7 +685,8 @@ describe("exec approval forwarder", () => {
       expect(requireFirstPayload(deliver).channelData?.execApproval).toMatchObject({
         allowedDecisions: ["deny"],
       });
-      expect(text).toContain(warningText);
+      expect(text).toContain(warningText.split("\n\n")[0]);
+      expect(text).not.toMatch(/always allow|allow always|allow-always/i);
       if (warningText === LOGIN_APPROVAL_WARNING) {
         expect(text).toContain("Scope: Send to 3 recipients via email (external)");
         expect(text.indexOf("Scope:")).toBeLessThan(text.indexOf("/approve --reviewed-login"));

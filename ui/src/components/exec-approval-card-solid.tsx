@@ -225,6 +225,8 @@ export function SidebarApprovalRow(props: SidebarApprovalRowProps) {
   const application = useOptionalApplication();
   const approval = createMemo(() => props.approval);
   const canGrant = () => canDecideApproval(approval(), props.canGrant);
+  const decisions = createMemo(() => inboxDecisionOrder(resolveApprovalDecisions(approval())));
+  const offersAlways = () => canGrant() && decisions().includes("allow-always");
   const nowMs = createMemo(() => readApprovalTime(approval().expiresAtMs));
   const expired = () => approval().expiresAtMs <= nowMs();
   const login = createMemo(() =>
@@ -317,7 +319,13 @@ export function SidebarApprovalRow(props: SidebarApprovalRowProps) {
           </Show>
           <Show when={approval().request.scope}>
             {(scope) => (
-              <div class="exec-approval-scope">{summarizeApprovalScopeLabel(scope())}</div>
+              <div class="exec-approval-scope">
+                {summarizeApprovalScopeLabel(
+                  scope(),
+                  !requiresLoginReview(approval().kind, approval().request.warningText) ||
+                    offersAlways(),
+                )}
+              </div>
             )}
           </Show>
           <Show when={approval().request.warningText}>
@@ -326,7 +334,9 @@ export function SidebarApprovalRow(props: SidebarApprovalRowProps) {
                 class="sidebar-approval-row__message sidebar-approval-row__message--warning"
                 role="note"
               >
-                {approval().kind === "exec" ? renderApprovalWarning(warning()) : warning()}
+                {approval().kind === "exec"
+                  ? renderApprovalWarning(warning(), offersAlways())
+                  : warning()}
               </div>
             )}
           </Show>
@@ -342,7 +352,7 @@ export function SidebarApprovalRow(props: SidebarApprovalRowProps) {
             role="group"
             aria-label={t("approvalPage.actionsLabel")}
           >
-            <For each={inboxDecisionOrder(resolveApprovalDecisions(approval()))}>
+            <For each={decisions()}>
               {(decision) => {
                 const label = createMemo(() => approvalDecisionLabel(decision, approval()));
                 return (
@@ -433,6 +443,7 @@ function ExecApprovalCardContent(
       props.variant === "modal" || active().kind === "exec" ? MODAL_DECISION_ORDER : undefined;
     return order ? order.filter((item) => eligible.includes(item)) : eligible;
   });
+  const offersAlways = () => canGrant() && decisions().includes("allow-always");
   const reviewOnlyMessage = () => t("execApproval.reviewOnly");
   const grantError = () => !canGrant() && props.error === reviewOnlyMessage();
   const offlineError = () =>
@@ -633,7 +644,7 @@ function ExecApprovalCardContent(
         <LoginTarget approval={active()} />
         {active().kind === "exec" && active().request.warningText ? (
           <div class="exec-approval-warning exec-approval-warning--request" role="note">
-            {renderApprovalWarning(active().request.warningText)}
+            {renderApprovalWarning(active().request.warningText, offersAlways())}
           </div>
         ) : null}
         {active().kind === "exec" &&
@@ -641,7 +652,7 @@ function ExecApprovalCardContent(
         (active().request.scope!.kind !== "standing-grant" ||
           requiresLoginReview(active().kind, active().request.warningText)) ? (
           <div class="exec-approval-scope">
-            {summarizeApprovalScopeLabel(active().request.scope!)}
+            {summarizeApprovalScopeLabel(active().request.scope!, offersAlways())}
           </div>
         ) : undefined}
         {active().kind !== "exec" && props.connected && !canGrant() ? (

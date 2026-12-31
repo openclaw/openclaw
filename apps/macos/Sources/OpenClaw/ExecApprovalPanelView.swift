@@ -20,13 +20,15 @@ struct ExecApprovalPanelView: View {
                 if let warning = self.request.warningText, !warning.isEmpty {
                     ScrollView {
                         if let details = self.request.loginDetails {
-                            Text(verbatim: details.summary)
+                            Text(verbatim: details.summary(offersAlways: self.decisions.contains(.allowAlways)))
                                 .font(.callout.weight(.semibold))
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         Text(ExecLoginReview
-                            .attributedWarning(ExecApprovalCommandDisplaySanitizer.sanitizeWarning(warning)))
+                            .attributedWarning(
+                                ExecApprovalCommandDisplaySanitizer.sanitizeWarning(warning),
+                                offersAlways: self.decisions.contains(.allowAlways)))
                             .font(.callout)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .fixedSize(horizontal: false, vertical: true)

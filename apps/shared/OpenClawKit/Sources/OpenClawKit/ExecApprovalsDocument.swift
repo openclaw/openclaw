@@ -21,15 +21,21 @@ public enum ExecApprovalsAsk: String, CaseIterable, Codable, Identifiable, Senda
 }
 
 public enum ExecLoginReview {
-    public static let warning =
+    private static let startup =
         "The same command can behave differently if your shell configuration changes. This approval " +
-        "covers both the command shown and anything your shell runs automatically at startup.\n\n" +
+        "covers both the command shown and anything your shell runs automatically at startup."
+    public static let warning = startup + "\n\n" +
         "Always allow lets this agent repeat the exact command on this host without asking again, " +
         "even if what runs at startup changes."
 
-    public static func attributedWarning(_ text: String) -> AttributedString {
-        var result = AttributedString(text)
-        if self.matches(text), let label = result.range(of: "Always allow") {
+    public static func displayWarning(_ text: String, offersAlways: Bool) -> String {
+        guard !offersAlways, text == self.warning || text.hasPrefix(self.warning + "\n") else { return text }
+        return self.startup + text.dropFirst(self.warning.count)
+    }
+
+    public static func attributedWarning(_ text: String, offersAlways: Bool) -> AttributedString {
+        var result = AttributedString(self.displayWarning(text, offersAlways: offersAlways))
+        if offersAlways, self.matches(text), let label = result.range(of: "Always allow") {
             result[label].inlinePresentationIntent = .stronglyEmphasized
         }
         return result

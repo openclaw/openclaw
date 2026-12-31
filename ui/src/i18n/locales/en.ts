@@ -826,6 +826,8 @@ const startupEnglish = {
     scope: {
       standingGrant:
         'Always allow runs this exact command for "{automation}" without asking, until revoked (revocable)',
+      jobTerm: "Job “{automation}” · Standing grant term: until revoked",
+      jobTermDays: "Job “{automation}” · Standing grant term: {count} days (revocable)",
       standingGrantDays:
         'Always allow runs this exact command for "{automation}" without asking, for {count} days (revocable)',
       messageSend: "Sends to {count} recipient(s) via {target}",

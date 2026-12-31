@@ -35,7 +35,7 @@ function luminance(color: RenderedColor) {
   return 0.2126 * linear(color.red) + 0.7152 * linear(color.green) + 0.0722 * linear(color.blue);
 }
 
-function mountApproval(warningText?: string) {
+function mountApproval(warningText?: string, always = false) {
   const resolveApproval = vi.fn(async () => {});
   const approval: PendingApprovalSnapshot = {
     id: "exec:readable-approval",
@@ -47,7 +47,7 @@ function mountApproval(warningText?: string) {
       kind: "exec",
       commandText: "printf safe",
       warningText,
-      allowedDecisions: ["allow-once", "deny"],
+      allowedDecisions: always ? ["allow-once", "allow-always", "deny"] : ["allow-once", "deny"],
     },
   };
   const view = mountSolid(() => (
@@ -74,16 +74,19 @@ function mountApproval(warningText?: string) {
   return { view, resolveApproval };
 }
 
-it("emphasizes only the login choice and keeps appended warnings literal", () => {
-  const notice =
-    "The same command can behave differently if your shell configuration changes. This approval covers both the command shown and anything your shell runs automatically at startup.\n\nAlways allow lets this agent repeat the exact command on this host without asking again, even if what runs at startup changes.";
-  const extra = "<b>Always allow</b>";
-  const { view } = mountApproval(notice + "\n" + extra);
-  const warning = view.getByRole("note");
-  expect(warning.textContent).toBe(notice + "\n" + extra);
-  expect(warning.querySelector("strong")?.textContent).toBe("Always allow");
-  expect(warning.querySelector("b")).toBeNull();
-});
+it.each([true, false])(
+  "matches the repeat notice to the visible choice (%s) and preserves literal warnings",
+  (always) => {
+    const notice =
+      "The same command can behave differently if your shell configuration changes. This approval covers both the command shown and anything your shell runs automatically at startup.\n\nAlways allow lets this agent repeat the exact command on this host without asking again, even if what runs at startup changes.";
+    const extra = "<b>Always allow</b>";
+    const { view } = mountApproval(notice + "\n" + extra, always);
+    const warning = view.getByRole("note");
+    expect(warning.textContent).toBe((always ? notice : notice.split("\n\n")[0]) + "\n" + extra);
+    expect(warning.querySelector("strong")?.textContent).toBe(always ? "Always allow" : undefined);
+    expect(warning.querySelector("b")).toBeNull();
+  },
+);
 
 it("leaves other warning text alone", () => {
   const warning = "Check the details.\n\nAlways allow is unavailable.";

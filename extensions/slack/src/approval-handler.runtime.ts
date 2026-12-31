@@ -17,6 +17,7 @@ import {
 import { buildChannelApprovalNativeTargetKey } from "openclaw/plugin-sdk/approval-native-runtime";
 import {
   buildApprovalPresentationFromActionDescriptors,
+  loginApprovalDisplay,
   resolveExecApprovalReviewUrl,
   truncateExecApprovalCommand,
 } from "openclaw/plugin-sdk/approval-reply-runtime";
@@ -204,9 +205,9 @@ function buildSlackApprovalPayload(
   const escapeBody = isPlugin ? escapeSlackMrkdwn : escapeSlackCodeText;
   const renderBody = (escaped: string) => (isPlugin ? escaped : `\`\`\`\n${escaped}\n\`\`\``);
   const includeMetadata = isPlugin || phase === "pending";
-  const metadataLines = includeMetadata
-    ? metadata.map(({ label, value }) => `*${label}:* ${escapeSlackMrkdwn(value)}`)
-    : [];
+  const formatMetadata = (fields: typeof metadata) =>
+    fields.map(({ label, value }) => `*${label}:* ${escapeSlackMrkdwn(value)}`);
+  let metadataLines = includeMetadata ? formatMetadata(metadata) : [];
   const truncateBody = (max: number) =>
     phase === "pending" && !isPlugin
       ? truncateExecApprovalCommand(bodyText, max)
@@ -228,8 +229,16 @@ function buildSlackApprovalPayload(
       description.length > APPROVAL_TEXT_LIMIT ||
       metadataLines.length > SLACK_CONTEXT_ELEMENTS_MAX ||
       metadataLines.some((line) => line.length > SLACK_TEXT_OBJECT_MAX));
+  const display = view.phase === "pending" ? loginApprovalDisplay(view, incomplete) : undefined;
+  if (display && !display.offersAlways) {
+    description = escapeSlackMrkdwn(display.warningText);
+    metadataLines = formatMetadata(display.metadata);
+  }
   if (incomplete) {
-    description = "Review the full request in OpenClaw to approve.";
+    const recovery = "Review the full request in OpenClaw to approve.";
+    description = display
+      ? `${description.length + recovery.length + 1 <= APPROVAL_TEXT_LIMIT ? description : display.startup}\n${recovery}`
+      : recovery;
   }
   const loginNonce = login && !incomplete ? slackLoginControls.createToken() : undefined;
   const textBeforeBody = [heading, description, "", bodyLabel].join("\n");

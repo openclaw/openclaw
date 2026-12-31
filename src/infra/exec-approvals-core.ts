@@ -11,8 +11,11 @@ import type { ExecApprovalPolicySnapshot } from "./exec-approval-policy-snapshot
 import { isIncompleteExecApprovalWarning } from "./exec-approval-text-sanitize.js";
 import type { ExecAllowlistEntry, McpToolGrant } from "./exec-approvals.types.js";
 
+export const LOGIN_STARTUP_WARNING =
+  "The same command can behave differently if your shell configuration changes. This approval covers both the command shown and anything your shell runs automatically at startup.";
 export const LOGIN_APPROVAL_WARNING =
-  "The same command can behave differently if your shell configuration changes. This approval covers both the command shown and anything your shell runs automatically at startup.\n\nAlways allow lets this agent repeat the exact command on this host without asking again, even if what runs at startup changes.";
+  LOGIN_STARTUP_WARNING +
+  "\n\nAlways allow lets this agent repeat the exact command on this host without asking again, even if what runs at startup changes.";
 export const LOGIN_REVIEW_REQUIRED =
   "This request is still pending. Review the full warning about live login startup. Then use a supported approval view or add --reviewed-login to approvals resolve.";
 
@@ -218,6 +221,12 @@ export function hasLoginApprovalWarning(value: string | null | undefined): boole
   return (
     value === LOGIN_APPROVAL_WARNING || value?.startsWith(LOGIN_APPROVAL_WARNING + "\n") === true
   );
+}
+
+export function displayLoginWarning(text: string, offersAlways: boolean): string {
+  return !offersAlways && hasLoginApprovalWarning(text)
+    ? LOGIN_STARTUP_WARNING + text.slice(LOGIN_APPROVAL_WARNING.length)
+    : text;
 }
 
 export function hasCompleteLoginApprovalWarning(value: string | null | undefined): boolean {

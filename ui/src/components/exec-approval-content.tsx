@@ -1,6 +1,10 @@
 import { Show, createMemo, createUniqueId, onSettled } from "solid-js";
 import { formatApprovalDisplayPath } from "../../../src/infra/approval-display-paths.ts";
-import { hasCompleteLoginApprovalWarning } from "../../../src/infra/exec-approvals-core.ts";
+import {
+  displayLoginWarning,
+  hasCompleteLoginApprovalWarning,
+  hasLoginApprovalWarning,
+} from "../../../src/infra/exec-approvals-core.ts";
 import { normalizeCommandSpans } from "../../../src/shared/exec-approval-command-spans.ts";
 import { approvalHostLabel, summarizeApprovalScopeLabel } from "../app/approval-presentation.ts";
 import type {
@@ -16,9 +20,9 @@ import { Icon } from "./solid/icon.tsx";
 import { Popover } from "./solid/popover.tsx";
 import { useScrollState } from "./solid/scroll-state.ts";
 
-export function renderApprovalWarning(text: string | null | undefined) {
-  if (!text || !hasCompleteLoginApprovalWarning(text)) {
-    return text;
+export function renderApprovalWarning(text: string | null | undefined, offersAlways: boolean) {
+  if (!text || !offersAlways || !hasCompleteLoginApprovalWarning(text)) {
+    return text && displayLoginWarning(text, offersAlways);
   }
   const label = "Always allow";
   const start = text.indexOf(label);
@@ -117,7 +121,8 @@ function ExecApprovalDetailRows(props: {
       {renderMetaRow(t("execApproval.labels.envOverrides"), props.request.envKeys?.join(", "))}
       {renderMetaRow(t("execApproval.labels.security"), props.request.security)}
       {renderMetaRow(t("execApproval.labels.ask"), props.request.ask)}
-      {props.request.scope?.kind === "standing-grant"
+      {props.request.scope?.kind === "standing-grant" &&
+      !hasLoginApprovalWarning(props.request.warningText)
         ? renderMetaRow(
             t("execApproval.labels.scope"),
             summarizeApprovalScopeLabel(props.request.scope),

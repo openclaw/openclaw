@@ -257,6 +257,28 @@ class GatewayExecApprovalRuntimeTest {
     }
 
   @Test
+  fun loginNoticeFollowsTheLocalCardAndSheetChoices() {
+    val warning = LOGIN_REVIEW_WARNING + "\nExtra warning"
+    val offer =
+      approvalSummary().copy(
+        host = "gateway",
+        allowedDecisions = listOf("allow-once", "allow-always", "deny"),
+        warningText = warning,
+      )
+    val once = LOGIN_REVIEW_WARNING.substringBefore("\n\n") + "\nExtra warning"
+    assertEquals(once, offer.displayWarning(offersAlways = false))
+    assertEquals(warning, offer.displayWarning(offersAlways = "allow-always" in offer.localDecisions))
+    val restricted = offer.copy(externalResolutionDecisions = listOf("allow-always"))
+    assertEquals(once, restricted.displayWarning(offersAlways = "allow-always" in restricted.localDecisions))
+    assertEquals(once, offer.displayWarning(offersAlways = false))
+    assertEquals(warning, offer.warningText)
+    assertFalse(offer.copy(warningText = once).reviewsLogin())
+    val incomplete = offer.copy(warningText = warning + "…[truncated]")
+    assertEquals(once + "…[truncated]", incomplete.displayWarning(offersAlways = false))
+    assertFalse(incomplete.reviewsLogin())
+  }
+
+  @Test
   fun onlyTheCurrentDisclosedLoginOfferCanBeAcknowledged() =
     runBlocking {
       val login = approvalSummary().copy(host = "node", nodeId = "node-lab-east", warningText = LOGIN_REVIEW_WARNING)

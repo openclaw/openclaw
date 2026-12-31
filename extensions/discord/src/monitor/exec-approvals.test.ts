@@ -171,7 +171,8 @@ describe("discord exec approval monitor helpers", () => {
     };
     const pendingPayload =
       await discordApprovalNativeRuntime.presentation.buildPendingPayload(params);
-    expect(JSON.stringify(pendingPayload)).toContain("**Always allow** lets this agent repeat");
+    expect(JSON.stringify(pendingPayload)).toContain(warningText.split("\n\n")[0]);
+    expect(JSON.stringify(pendingPayload)).not.toContain("lets this agent repeat");
 
     const customId = JSON.stringify(pendingPayload.body).match(
       /execapproval:kind=login;id=[^"]+;action=allow-once/,

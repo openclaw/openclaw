@@ -114,9 +114,9 @@ private struct SessionApprovalCard: View {
                         .padding(.horizontal, 2)
                         .accessibilityIdentifier("chat-approval-arguments")
                 }
-                ApprovalScopeDetails(prompt: self.prompt)
+                ApprovalScopeDetails(prompt: self.prompt, offersAlways: false)
                 if let warning = self.prompt.warningText, !warning.isEmpty {
-                    Text(ExecLoginReview.attributedWarning(warning))
+                    Text(ExecLoginReview.attributedWarning(warning, offersAlways: false))
                         .font(OpenClawType.footnote)
                         .foregroundStyle(.primary)
                         .padding(.horizontal, 2)
@@ -210,10 +210,11 @@ extension ApprovalDecision {
 
 struct ApprovalScopeDetails: View {
     let prompt: NodeAppModel.ExecApprovalPrompt
+    let offersAlways: Bool
 
     var body: some View {
         if let scope = self.prompt.scope {
-            Text(verbatim: scope.summary)
+            Text(verbatim: scope.summary(offersAlways: !self.prompt.showsLoginNotice || self.offersAlways))
                 .font(OpenClawType.footnote)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("chat-approval-scope")

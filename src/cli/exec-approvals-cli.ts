@@ -33,6 +33,7 @@ import { ADMIN_SCOPE, APPROVALS_SCOPE, type OperatorScope } from "../gateway/met
 import { buildPendingApprovalView } from "../infra/approval-view-model.js";
 import { readFileDescriptorBounded } from "../infra/boundary-file-read.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { loginApprovalDisplay } from "../infra/exec-approval-reply.js";
 import { escapeApprovalReviewJson } from "../infra/exec-approval-text-sanitize.js";
 import { hasLoginApprovalWarning, LOGIN_APPROVAL_WARNING } from "../infra/exec-approvals-core.js";
 import {
@@ -359,6 +360,12 @@ function readPendingApprovalEntry(value: unknown, kind: ApprovalKind) {
           agentId,
           warningText,
           loginOperation,
+          ask: normalizeOptionalString(request.ask),
+          unavailableDecisions:
+            Array.isArray(request.unavailableDecisions) &&
+            request.unavailableDecisions.includes("allow-always")
+              ? ["allow-always"]
+              : [],
           host: normalizeOptionalString(request.host),
           nodeId: normalizeOptionalString(request.nodeId),
           cwd: normalizeOptionalString(request.cwd),
@@ -369,6 +376,13 @@ function readPendingApprovalEntry(value: unknown, kind: ApprovalKind) {
         },
       })
     : undefined;
+  const reviewedLogin = Boolean(
+    login?.approvalKind === "exec" &&
+    login.cwd &&
+    (!request.scope || scope) &&
+    login.actions.some(({ action }) => action?.type === "approval" && action.reviewedOperation),
+  );
+  const display = login && loginApprovalDisplay(login, !reviewedLogin);
   const summarySource =
     login?.approvalKind === "exec"
       ? login.commandText
@@ -387,15 +401,9 @@ function readPendingApprovalEntry(value: unknown, kind: ApprovalKind) {
     summary: summarySource ?? "(summary unavailable)",
     ...(login?.approvalKind === "exec"
       ? {
-          warningText,
-          metadata: login.metadata,
-          reviewedLogin: Boolean(
-            login.cwd &&
-            (!request.scope || scope) &&
-            login.actions.some(
-              ({ action }) => action?.type === "approval" && action.reviewedOperation,
-            ),
-          ),
+          warningText: display?.warningText ?? warningText,
+          metadata: display?.metadata ?? login.metadata,
+          reviewedLogin,
         }
       : {}),
   };

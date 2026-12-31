@@ -1188,7 +1188,8 @@ describe("registerSlackInteractionEvents", () => {
     };
     const pendingPayload =
       await slackApprovalNativeRuntime.presentation.buildPendingPayload(params);
-    expect(JSON.stringify(pendingPayload)).toContain("*Always allow* lets this agent repeat");
+    expect(JSON.stringify(pendingPayload)).toContain(warningText.split("\n\n")[0]);
+    expect(JSON.stringify(pendingPayload)).not.toContain("lets this agent repeat");
 
     const value = JSON.stringify(pendingPayload.blocks).match(
       /openclaw:approval:login:allow-once:[a-zA-Z0-9_-]+/,

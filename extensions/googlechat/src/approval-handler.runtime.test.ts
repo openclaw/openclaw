@@ -330,11 +330,19 @@ it("carries review only for the complete Google Chat command", async () => {
   }
   action.reviewedOperation = "dynamic-login";
   const { pendingPayload } = await preparePendingDelivery(view);
-  expect(getTextParagraphText(pendingPayload, "Review")).toBe(
-    view.warningText.replace("\n\nAlways allow", "<br><br><b>Always allow</b>"),
-  );
+  expect(getTextParagraphText(pendingPayload, "Review")).toBe(view.warningText.split("\n\n")[0]);
   expect(pendingPayload.actionTokens[0]).toHaveProperty("reviewedOperation", "dynamic-login");
   expect(pendingPayload.actionTokens[1]).not.toHaveProperty("reviewedOperation");
+  view.actions.push({
+    ...view.actions[0]!,
+    decision: "allow-always",
+    label: "Always allow",
+    action: { ...action, decision: "allow-always" },
+  });
+  const extended = await preparePendingDelivery(view);
+  expect(getTextParagraphText(extended.pendingPayload, "Review")).toBe(
+    view.warningText.replace("\n\nAlways allow", "<br><br><b>Always allow</b>"),
+  );
   for (const cwd of ["x".repeat(1800), "&".repeat(360)]) {
     view.metadata = [
       { label: "CWD", value: cwd },
@@ -345,6 +353,7 @@ it("carries review only for the complete Google Chat command", async () => {
     expect(limited.actionTokens.map(({ decision }) => decision)).toEqual(["deny"]);
     expect(JSON.stringify(limited.cardsV2)).toContain("Review the full request");
     expect(JSON.stringify(limited.cardsV2)).not.toContain("Allow Once");
+    expect(getTextParagraphText(limited, "Review")).toBe(view.warningText.split("\n\n")[0]);
   }
   view.metadata = [];
   view.commandText = "x".repeat(2000);

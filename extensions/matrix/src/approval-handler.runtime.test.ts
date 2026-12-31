@@ -323,7 +323,8 @@ it("keeps Matrix reaction metadata deny-only alongside the reviewed command", as
       ],
     },
   });
-  expect(payload.text).toContain(warningText);
+  expect(payload.text).toContain(warningText.split("\n\n")[0]);
+  expect(payload.text).not.toContain("lets this agent repeat");
   const [details, action] = payload.text.split("/approve --reviewed-login req-1 allow-once");
   expect(action).toBeDefined();
   expect(details).toContain(" end");

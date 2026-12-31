@@ -248,6 +248,7 @@ describe("exec approvals pending and resolve CLI", () => {
                 loginOperation: "a".repeat(64),
                 host: "node",
                 nodeId,
+                unavailableDecisions: index === 1 ? ["allow-always"] : [],
                 cwd: "/work",
                 envKeys: ["LANG"],
                 scope: { kind: "standing-grant", automation: "Nightly report", command: "private" },
@@ -270,6 +271,8 @@ describe("exec approvals pending and resolve CLI", () => {
       "Review the full request",
     );
     expect(output?.match(/--reviewed-login/g)).toHaveLength(2);
+    expect(output?.match(/The same command can behave/g)).toHaveLength(3);
+    expect(output?.match(/lets this agent repeat/g)).toHaveLength(1);
     expect(runtimeOutput()).not.toContain("private");
   });
 

@@ -1,6 +1,7 @@
 import { resolveControlUiLinkLocation } from "../config/control-ui-link-base.js";
 import type { OpenClawConfig } from "../config/types.js";
 
+export { LOGIN_STARTUP_WARNING } from "../infra/exec-approvals-core.js";
 export { truncateExecApprovalCommand } from "../infra/exec-approval-text-sanitize.js";
 
 export function resolveExecApprovalReviewUrl(
@@ -24,6 +25,7 @@ export {
   buildTypedExecApprovalPendingReplyPayload,
   getExecApprovalApproverDmNoticeText,
   getExecApprovalReplyMetadata,
+  loginApprovalDisplay,
   parseExecApprovalCommandText,
   type ExecApprovalActionDescriptor,
   type ExecApprovalPendingReplyParams,

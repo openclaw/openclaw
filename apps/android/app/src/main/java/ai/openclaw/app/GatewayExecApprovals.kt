@@ -28,6 +28,7 @@ enum class GatewayApprovalKind(
 data class GatewayApprovalScope(
   val summary: NativeText,
   val command: String? = null,
+  val jobSummary: NativeText? = null,
 )
 
 data class GatewayExecApprovalSummary(
@@ -211,18 +212,29 @@ internal fun selectGatewayApprovalRpcFamily(methods: Set<String>): GatewayApprov
 internal fun buildGatewayExecApprovalGetParams(id: String): JsonObject = buildJsonObject { put("id", id) }
 
 internal const val LOGIN_REVIEW_CHOICE = "Always allow"
-internal const val LOGIN_REVIEW_WARNING =
+private const val LOGIN_STARTUP_WARNING =
   "The same command can behave differently if your shell configuration changes. This approval " +
-    "covers both the command shown and anything your shell runs automatically at startup.\n\n" +
+    "covers both the command shown and anything your shell runs automatically at startup."
+internal const val LOGIN_REVIEW_WARNING =
+  "$LOGIN_STARTUP_WARNING\n\n" +
     "$LOGIN_REVIEW_CHOICE lets this agent repeat the exact command on this host without asking again, even " +
     "if what runs at startup changes."
 
-internal fun GatewayExecApprovalSummary.reviewsLogin(): Boolean =
+internal fun GatewayExecApprovalSummary.hasLoginNotice(): Boolean =
   kind == GatewayApprovalKind.Exec &&
+    (warningText == LOGIN_REVIEW_WARNING || warningText?.startsWith("$LOGIN_REVIEW_WARNING\n") == true)
+
+internal fun GatewayExecApprovalSummary.reviewsLogin(): Boolean =
+  hasLoginNotice() &&
     warningText != null &&
     !warningText.contains("…[truncated]") &&
-    !warningText.contains("[exec approval warning exceeds display size limit; full text suppressed]") &&
-    (warningText == LOGIN_REVIEW_WARNING || warningText.startsWith("$LOGIN_REVIEW_WARNING\n"))
+    !warningText.contains("[exec approval warning exceeds display size limit; full text suppressed]")
+
+internal fun GatewayExecApprovalSummary.displayWarning(offersAlways: Boolean): String? {
+  val text = warningText ?: return null
+  if (!hasLoginNotice() || offersAlways) return text
+  return LOGIN_STARTUP_WARNING + text.removePrefix(LOGIN_REVIEW_WARNING)
+}
 
 internal val GatewayExecApprovalSummary.missingLoginTarget: Boolean
   get() = reviewsLogin() && host != "gateway" && !(host == "node" && !nodeId.isNullOrBlank())
@@ -498,6 +510,12 @@ private fun parseGatewayApprovalScope(
             nativeText("Always allow runs this exact command for \"\${automation}\" without asking, for \${days} days (revocable)", automation, days)
           },
         command = execCommand ?: command,
+        jobSummary =
+          if (days == null) {
+            nativeText("Job “${automation}” · Standing grant term: until revoked", automation)
+          } else {
+            nativeText("Job “${automation}” · Standing grant term: ${days} days (revocable)", automation, days)
+          },
       )
     }
 

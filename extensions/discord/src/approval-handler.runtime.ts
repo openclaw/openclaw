@@ -13,6 +13,7 @@ import {
   type ResolvedApprovalView,
 } from "openclaw/plugin-sdk/approval-handler-runtime";
 import {
+  loginApprovalDisplay,
   resolveExecApprovalReviewUrl,
   truncateExecApprovalCommand,
   type ExecApprovalActionDescriptor,
@@ -157,19 +158,29 @@ function createApprovalContainer(
   const title = pending
     ? `${approvalLabel} Approval Required`
     : `${approvalLabel} Approval: ${view.phase === "expired" ? "Expired" : decisionLabel}`;
-  const description = pending
+  const display = pending ? loginApprovalDisplay(view, !loginNonce) : undefined;
+  let description = pending
     ? plugin
       ? "A plugin action needs your approval."
       : systemAgent
         ? "An OpenClaw change needs your approval."
-        : loginNonce && view.warningText
-          ? view.warningText.replace("\n\nAlways allow ", "\n\n**Always allow** ")
-          : view.description || "A command needs your approval."
+        : view.description || "A command needs your approval."
     : view.phase === "expired"
       ? "This approval request has expired."
       : view.resolvedBy
         ? `Resolved by ${formatDiscordApprovalDisplayValue(view.resolvedBy)}`
         : "Resolved";
+  if (display) {
+    description = display.offersAlways
+      ? display.warningText.replace("\n\nAlways allow ", "\n\n**Always allow** ")
+      : display.warningText;
+    if (!loginNonce && description.length > 1000) {
+      description = display.startup;
+    }
+    if (!loginNonce && view.description && !description.includes(view.description)) {
+      description += "\n" + view.description;
+    }
+  }
   const accentColor =
     view.phase === "expired"
       ? "#99AAB5"
@@ -202,10 +213,11 @@ function createApprovalContainer(
       content: `### Shell Preview\n\`\`\`\n${commandSecondaryPreview}\n\`\`\``,
     });
   }
-  if (view.metadata.length) {
+  const metadata = display?.metadata ?? view.metadata;
+  if (metadata.length) {
     components.push({
       type: ComponentType.TextDisplay,
-      content: view.metadata.map((item) => `- ${item.label}: ${item.value}`).join("\n"),
+      content: metadata.map((item) => `- ${item.label}: ${item.value}`).join("\n"),
     });
   }
   if (pending) {

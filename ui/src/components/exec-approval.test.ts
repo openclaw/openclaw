@@ -126,6 +126,40 @@ describe("openclaw-exec-approval", () => {
     },
   );
 
+  it("updates login disclosure with the choices in the open dialog", async () => {
+    const request = {
+      command: "echo shown",
+      host: "gateway" as const,
+      warningText: LOGIN_APPROVAL_WARNING + "\nExtra warning",
+      scope: {
+        kind: "standing-grant" as const,
+        automation: "Nightly",
+        command: "echo shown",
+        expiresInDays: 7,
+      },
+    };
+    const { modal } = await renderOpenedApproval(createExecRequest({ request }));
+    const [startup, repeat] = LOGIN_APPROVAL_WARNING.split("\n\n");
+    for (const allowedDecisions of [
+      ["allow-once", "deny"],
+      ["deny"],
+      ["allow-always", "deny"],
+    ] as const) {
+      await renderApproval(
+        createExecRequest({ request: { ...request, allowedDecisions: [...allowedDecisions] } }),
+      );
+      await flush();
+      const always = allowedDecisions.some((decision) => decision === "allow-always");
+      expect(modal.querySelector(".exec-approval-warning")?.textContent).toBe(
+        (always ? LOGIN_APPROVAL_WARNING : startup) + "\nExtra warning",
+      );
+      expect(modal.textContent?.includes(repeat!)).toBe(always);
+      expect(modal.textContent).toContain("Nightly");
+      expect(modal.textContent).toContain("7");
+      expect(modal.textContent?.includes("Always allow runs")).toBe(always);
+    }
+  });
+
   it("uses one pending presentation for keyboard and button decisions", async () => {
     const pending = createDeferred();
     const onDecision = vi.fn<ExecApprovalProps["onDecision"]>(() => pending.promise);

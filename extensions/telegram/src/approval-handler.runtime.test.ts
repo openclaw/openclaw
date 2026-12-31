@@ -95,9 +95,10 @@ it("offers reviewed forwarding commands only with the complete login request", (
   expect(rendered?.text).toContain("Always allow lets this agent repeat");
   expect(offer.text).toContain("/approve --reviewed-login req-1 allow-once");
   expect(JSON.stringify(offer.presentation)).not.toContain("allow-once");
-  expect(forward("x".repeat(4096), "gateway").text).toBe(
-    "Review the full request in OpenClaw to approve. ID: req-1",
-  );
+  const fallback = forward("x".repeat(4096), "gateway").text;
+  expect(fallback).toContain("Review the full request in OpenClaw to approve. ID: req-1");
+  expect(fallback).toContain("The same command can behave differently");
+  expect(fallback).not.toContain("Always allow");
 });
 
 function systemRequest(

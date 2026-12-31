@@ -16,6 +16,8 @@ import ai.openclaw.app.GatewayCronJobSummary
 import ai.openclaw.app.GatewayExecApprovalNotice
 import ai.openclaw.app.GatewayExecApprovalSummary
 import ai.openclaw.app.LOGIN_REVIEW_CHOICE
+import ai.openclaw.app.displayWarning
+import ai.openclaw.app.hasLoginNotice
 import ai.openclaw.app.localDecisions
 import ai.openclaw.app.missingLoginTarget
 import ai.openclaw.app.reviewsLogin
@@ -2861,7 +2863,7 @@ internal fun ChatExecApprovalCard(
     if (inSheet || approval.reviewsLogin()) {
       Text(execApprovalSource(approval), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
     }
-    ExecApprovalContext(approval)
+    ExecApprovalContext(approval, offersAlways = inSheet && "allow-always" in actions)
     FlowRow(
       modifier = Modifier.fillMaxWidth(),
       horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
@@ -2943,18 +2945,19 @@ private fun ApprovalCountdown(
 }
 
 @Composable
-private fun ExecApprovalContext(approval: GatewayExecApprovalSummary) {
+private fun ExecApprovalContext(approval: GatewayExecApprovalSummary, offersAlways: Boolean) {
   approval.scope?.let { scope ->
-    Text(text = scope.summary.resolveNativeTextResource(), style = ClawTheme.type.body, color = ClawTheme.colors.text)
+    val summary = if (approval.hasLoginNotice() && !offersAlways) scope.jobSummary ?: scope.summary else scope.summary
+    Text(text = summary.resolveNativeTextResource(), style = ClawTheme.type.body, color = ClawTheme.colors.text)
     scope.command?.takeIf { approval.kind == GatewayApprovalKind.Plugin }?.let { command ->
       ExecApprovalCommandReview(command)
     }
   }
   approval.externalResolutionLabel?.let { Text(it, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted) }
-  approval.warningText?.let { warningText ->
+  approval.displayWarning(offersAlways)?.let { warningText ->
     val warning = buildAnnotatedString {
       append(warningText)
-      if (approval.reviewsLogin()) {
+      if (offersAlways && approval.reviewsLogin()) {
         val start = warningText.indexOf(LOGIN_REVIEW_CHOICE)
         addStyle(SpanStyle(fontWeight = FontWeight.Bold), start, start + LOGIN_REVIEW_CHOICE.length)
       }
@@ -2992,7 +2995,7 @@ private fun ExecApprovalCard(
       } else {
         Text(approval.commandText.resolveNativeTextResource(), style = ClawTheme.type.body, color = ClawTheme.colors.text)
       }
-      ExecApprovalContext(approval)
+      ExecApprovalContext(approval, offersAlways = "allow-always" in approval.localDecisions)
       Text(
         text = execApprovalMetadata(approval),
         style = ClawTheme.type.caption,

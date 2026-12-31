@@ -10,7 +10,12 @@ import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayClient } from "../gateway/client.js";
 import type { ChannelApprovalKind } from "../infra/approval-types.js";
-import { canReviewLogin, type ExecApprovalLookup } from "../infra/exec-approvals-core.js";
+import {
+  canReviewLogin,
+  displayLoginWarning,
+  LOGIN_STARTUP_WARNING,
+  type ExecApprovalLookup,
+} from "../infra/exec-approvals-core.js";
 import { extractFirstTextBlock } from "../shared/chat-message-content.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { VERSION } from "../version.js";
@@ -331,14 +336,23 @@ export class OpenClawChannelBridge {
         ...approval,
         request: {
           allowedDecisions: ["deny"],
-          warningText: "Review the full request in OpenClaw to approve.",
+          warningText: `${LOGIN_STARTUP_WARNING}\nReview the full request in OpenClaw to approve.`,
         },
       };
     }
     entry.review = { ...details };
     return {
       ...approval,
-      request: { ...details, command: details.commandText, reviewedOperation: "dynamic-login" },
+      request: {
+        ...details,
+        command: details.commandText,
+        warningText: displayLoginWarning(
+          details.warningText ?? "",
+          Array.isArray(details.allowedDecisions) &&
+            details.allowedDecisions.includes("allow-always"),
+        ),
+        reviewedOperation: "dynamic-login",
+      },
     };
   }
 

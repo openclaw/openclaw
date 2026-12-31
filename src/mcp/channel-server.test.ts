@@ -471,7 +471,13 @@ describe("openclaw channel mcp server", () => {
     expect((await respond()).isError).toBe(true);
     const listed = await mcp.call("permissions_list_open");
     expect(listed.structuredContent).toMatchObject({
-      approvals: [{ id, kind: "exec", request: details }],
+      approvals: [
+        {
+          id,
+          kind: "exec",
+          request: { ...details, warningText: LOGIN_APPROVAL_WARNING.split("\n\n")[0] },
+        },
+      ],
     });
     expect(JSON.stringify(listed)).not.toContain("private-value");
     for (const args of [

@@ -6,6 +6,7 @@ import type {
   PendingApprovalView,
   ResolvedApprovalView,
 } from "openclaw/plugin-sdk/approval-handler-runtime";
+import { loginApprovalDisplay } from "openclaw/plugin-sdk/approval-reply-runtime";
 import {
   formatApprovalDecisionLabel,
   formatChannelApprovalResolvedLabel,
@@ -41,6 +42,7 @@ function buildCardHeading(title: string, subtitle: string): MSTeamsApprovalBodyI
 
 function buildApprovalSubject(
   view: PendingApprovalView | ResolvedApprovalView | ExpiredApprovalView,
+  display?: ReturnType<typeof loginApprovalDisplay>,
 ): MSTeamsApprovalBodyItem[] {
   if (view.approvalKind === "system-agent") {
     return [
@@ -49,16 +51,13 @@ function buildApprovalSubject(
     ];
   }
   if (view.approvalKind === "exec") {
-    const warning = view.phase === "pending" ? view.warningText : null;
-    const reviewed =
-      view.phase === "pending" &&
-      view.actions.some(({ action }) => action?.type === "approval" && action.reviewedOperation);
+    const warning = view.phase === "pending" ? (display?.warningText ?? view.warningText) : null;
     return [
       ...(warning
         ? [
             {
               type: "TextBlock",
-              text: reviewed
+              text: display?.offersAlways
                 ? warning.replace("\n\nAlways allow ", "\n\n**Always allow** ")
                 : warning,
               wrap: true,
@@ -111,6 +110,7 @@ export function buildMSTeamsPendingApprovalCard(params: {
   nowMs: number;
 }): MSTeamsPendingApprovalCard {
   const { view, nowMs } = params;
+  const display = loginApprovalDisplay(view);
   const kindLabel = formatMSTeamsApprovalKind(view.approvalKind);
   const actionTokens: MSTeamsApprovalActionToken[] = [];
   const actions = view.actions.map(({ decision, label, action }) => {
@@ -131,8 +131,8 @@ export function buildMSTeamsPendingApprovalCard(params: {
   const remainingSeconds = Math.max(0, Math.ceil((view.expiresAtMs - nowMs) / 1000));
   const body = [
     ...buildCardHeading(`${kindLabel} Approval Required`, `Expires in ${remainingSeconds}s`),
-    ...buildApprovalSubject(view),
-    buildApprovalMetadata(view.approvalId, view.metadata),
+    ...buildApprovalSubject(view, display),
+    buildApprovalMetadata(view.approvalId, display?.metadata ?? view.metadata),
   ];
   return {
     card: buildAdaptiveCard(body, actions),

@@ -88,9 +88,9 @@ struct ApprovalReviewSheet: View {
                     self.status(Text("This approval is no longer available."))
                 } else if self.isSelected, let outcome = self.appModel.pendingExecApprovalPromptOutcome {
                     // Same request, same profile: keep who asked and what, swap the decision for its result.
-                    self.review { self.result(outcome) }
+                    self.review(offersAlways: false) { self.result(outcome) }
                 } else if let item = self.appModel.approvalReviewItem(for: self.prompt) {
-                    self.review { self.decisions(item) }
+                    self.review(offersAlways: self.prompt.allowsAllowAlways) { self.decisions(item) }
                 } else if let end = self.prompt.expiresAtMs, Double(end) <= Date.now.timeIntervalSince1970 * 1000 {
                     self.status(Text("This approval has expired."))
                 } else {
@@ -143,12 +143,12 @@ struct ApprovalReviewSheet: View {
             .accessibilityIdentifier("approval-system-status")
     }
 
-    private func review(@ViewBuilder actions: () -> some View) -> some View {
+    private func review(offersAlways: Bool, @ViewBuilder actions: () -> some View) -> some View {
         let actions = actions()
         return Form {
             Section {
                 self.request
-                ApprovalScopeDetails(prompt: self.prompt)
+                ApprovalScopeDetails(prompt: self.prompt, offersAlways: offersAlways)
             } header: {
                 HStack {
                     Text(self.isExec ? "Command" : "Request")
@@ -168,7 +168,8 @@ struct ApprovalReviewSheet: View {
                 .textCase(nil)
             } footer: {
                 if let warning = self.prompt.warningText, !warning.isEmpty {
-                    Text(ExecLoginReview.attributedWarning(warning)).font(OpenClawType.footnote)
+                    Text(ExecLoginReview.attributedWarning(warning, offersAlways: offersAlways))
+                        .font(OpenClawType.footnote)
                 }
             }
             let origin = ApprovalOrigin(prompt: self.prompt)

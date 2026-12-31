@@ -240,6 +240,12 @@ final class NodeAppModel {
             self.allowedDecisions.contains(ApprovalDecision.deny.rawValue)
         }
 
+        var showsLoginNotice: Bool {
+            self.kind == ApprovalKind.exec.rawValue &&
+                (self.warningText == ExecLoginReview.warning || self.warningText?
+                    .hasPrefix(ExecLoginReview.warning + "\n") == true)
+        }
+
         var requiresLoginReview: Bool {
             self.kind == ApprovalKind.exec.rawValue && ExecLoginReview.matches(self.warningText)
         }
@@ -6902,7 +6908,9 @@ extension NodeAppModel {
     }
 
     private static func makeWatchExecApprovalItem(from prompt: ExecApprovalPrompt) -> OpenClawWatchExecApprovalItem {
-        let warning = Self.trimmedOrNil(prompt.warningText)
+        let warning = Self.trimmedOrNil(prompt.warningText).map {
+            ExecLoginReview.displayWarning($0, offersAlways: false)
+        }
         let instructions = prompt.requiresLoginReview ? String(localized: "Continue on iPhone") : nil
         let preview = Self.trimmedOrNil(prompt.commandPreview) ?? Self.trimmedOrNil(prompt.commandText)
         return OpenClawWatchExecApprovalItem(

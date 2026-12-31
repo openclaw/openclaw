@@ -16,13 +16,19 @@ import { formatFencedCodeBlock } from "../shared/markdown-code.js";
 import { formatApprovalDisplayPath } from "./approval-display-paths.js";
 import { summarizeApprovalScope, type ApprovalScope } from "./approval-scope.js";
 import type { ChannelApprovalKind } from "./approval-types.js";
+import type { PendingApprovalView } from "./approval-view-model.types.js";
 import type { ExecApprovalActionDescriptor } from "./exec-approval-action.types.js";
 import {
   describeNativeExecApprovalClientSetup,
   listNativeExecApprovalClientLabels,
   supportsNativeExecApprovalClient,
 } from "./exec-approval-surface.js";
-import { resolveLoginReview } from "./exec-approvals-core.js";
+import {
+  displayLoginWarning,
+  hasLoginApprovalWarning,
+  LOGIN_STARTUP_WARNING,
+  resolveLoginReview,
+} from "./exec-approvals-core.js";
 import {
   resolveExecApprovalAllowedDecisions,
   type ExecApprovalDecision,
@@ -309,6 +315,36 @@ function genericDecisions(
   return params.loginOperation ? decisions.filter((decision) => decision === "deny") : decisions;
 }
 
+export function loginApprovalDisplay(view: PendingApprovalView, restricted = false) {
+  if (
+    view.approvalKind !== "exec" ||
+    !view.warningText ||
+    !hasLoginApprovalWarning(view.warningText)
+  ) {
+    return undefined;
+  }
+  const offersAlways =
+    !restricted &&
+    view.actions.some(
+      ({ decision, action }) =>
+        decision === "allow-always" && action?.type === "approval" && action.reviewedOperation,
+    );
+  const scope = view.scope;
+  return {
+    offersAlways,
+    startup: LOGIN_STARTUP_WARNING,
+    warningText: displayLoginWarning(view.warningText, offersAlways),
+    metadata:
+      !offersAlways && scope?.kind === "standing-grant"
+        ? view.metadata.map((field) =>
+            field.label === "Scope"
+              ? { ...field, value: summarizeApprovalScope(scope, false) }
+              : field,
+          )
+        : view.metadata,
+  };
+}
+
 export function buildExecApprovalPendingReplyPayload(
   params: ExecApprovalPendingReplyParams,
 ): ReplyPayload {
@@ -321,13 +357,14 @@ export function buildExecApprovalPendingReplyPayload(
     allowedDecisions: review ? requested : allowedDecisions,
     reviewedOperation: review,
   });
+  const offersAlways = descriptors.some((action) => action.decision === "allow-always");
   const primaryAction = descriptors[0] ?? null;
   const secondaryActions = descriptors.slice(1);
   const lines: string[] = [];
   const agentId = normalizeOptionalString(params.agentId);
   const warningText = params.warningText?.trim();
   if (warningText) {
-    lines.push(warningText);
+    lines.push(displayLoginWarning(warningText, offersAlways));
   }
   lines.push("Approval required.");
   if (params.loginOperation && agentId) {
@@ -351,7 +388,7 @@ export function buildExecApprovalPendingReplyPayload(
       ),
     );
   }
-  if (!requested.includes("allow-always")) {
+  if (!params.loginOperation && !requested.includes("allow-always")) {
     lines.push("Allow Always is unavailable for this command.");
   }
   const info: string[] = [];
@@ -369,7 +406,9 @@ export function buildExecApprovalPendingReplyPayload(
     info.push(`CWD: ${formatApprovalDisplayPath(params.cwd)}`);
   }
   if (params.scope) {
-    info.push(`Scope: ${summarizeApprovalScope(params.scope)}`);
+    info.push(
+      `Scope: ${summarizeApprovalScope(params.scope, !params.loginOperation || offersAlways)}`,
+    );
   }
   if (typeof params.expiresAtMs === "number" && Number.isFinite(params.expiresAtMs)) {
     info.push(
@@ -426,7 +465,7 @@ export function buildExecApprovalUnavailableReplyPayload(
   };
   const warningText = params.warningText?.trim();
   if (warningText) {
-    lines.push(warningText);
+    lines.push(displayLoginWarning(warningText, false));
   }
 
   if (params.sentApproverDms) {

@@ -1,4 +1,5 @@
 import {
+  LOGIN_STARTUP_WARNING,
   buildTypedExecApprovalPendingReplyPayload,
   resolveExecApprovalRequestAllowedDecisions,
   resolveExecApprovalCommandDisplay,
@@ -23,6 +24,10 @@ export function shouldSuppressTelegramExecApprovalForwardingFallback(params: {
   const accountId =
     params.target.accountId?.trim() || params.request.request.turnSourceAccountId?.trim();
   return isTelegramExecApprovalClientEnabled({ cfg: params.cfg, accountId });
+}
+
+export function telegramLoginFallback(id: string) {
+  return `${LOGIN_STARTUP_WARNING}\nReview the full request in OpenClaw to approve. ID: ${id}`;
 }
 
 export function formatTelegramLoginNotice(text: string) {
@@ -53,10 +58,7 @@ export function buildTelegramExecApprovalPendingPayload(params: {
   });
   if (loginOperation && payload.text) {
     const text = formatTelegramLoginNotice(payload.text);
-    payload.text =
-      text.length > 4096
-        ? "Review the full request in OpenClaw to approve. ID: " + params.request.id
-        : text;
+    payload.text = text.length > 4096 ? telegramLoginFallback(params.request.id) : text;
   }
   return payload;
 }

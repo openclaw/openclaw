@@ -334,13 +334,15 @@ extension SettingsProTab {
         }
 
         if let pendingApproval = self.appModel.pendingExecApprovalPrompt {
+            let offersAlways = pendingApproval.allowsAllowAlways && self.appModel
+                .pendingExecApprovalPromptResolvedText == nil
             Section {
-                if pendingApproval.requiresLoginReview {
+                if pendingApproval.showsLoginNotice {
                     ApprovalOrigin(prompt: pendingApproval)
                     Text(verbatim: pendingApproval.commandText)
                         .font(OpenClawType.mono)
                         .fixedSize(horizontal: false, vertical: true)
-                    ApprovalScopeDetails(prompt: pendingApproval)
+                    ApprovalScopeDetails(prompt: pendingApproval, offersAlways: offersAlways)
                 } else {
                     ForEach(self.approvalItems, id: \.id) { item in
                         SettingsApprovalRow(item: item)
@@ -357,7 +359,7 @@ extension SettingsProTab {
                     }
                 }
                 if let warningText = pendingApproval.warningText {
-                    Text(ExecLoginReview.attributedWarning(warningText))
+                    Text(ExecLoginReview.attributedWarning(warningText, offersAlways: offersAlways))
                         .font(SettingsType.description)
                         .foregroundStyle(OpenClawBrand.warn)
                         .fixedSize(horizontal: false, vertical: true)

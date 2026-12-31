@@ -101,12 +101,14 @@ struct StatusApprovalCard: View {
             }
 
             if let details = self.request.loginDetails {
-                Text(verbatim: details.summary)
+                Text(verbatim: details.summary(offersAlways: false))
                     .font(.caption.weight(.semibold))
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let warning = self.request.warningText, !warning.isEmpty {
-                Text(ExecLoginReview.attributedWarning(ExecApprovalCommandDisplaySanitizer.sanitizeWarning(warning)))
+                Text(ExecLoginReview.attributedWarning(
+                    ExecApprovalCommandDisplaySanitizer.sanitizeWarning(warning),
+                    offersAlways: false))
                     .font(.caption)
                     .fixedSize(horizontal: false, vertical: true)
             }

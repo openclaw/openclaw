@@ -118,6 +118,7 @@ export function createExecApprovalHandlers(
         return;
       }
       const { request } = resolved.snapshot;
+      const allowedDecisions = resolveExecApprovalRequestAllowedDecisions(request);
       const { commandText, commandPreview } = resolveExecApprovalCommandDisplay(request);
       respond(
         true,
@@ -132,10 +133,12 @@ export function createExecApprovalHandlers(
                 cwd: request.cwd,
                 sessionKey: request.sessionKey,
                 runId: request.runId,
-                scope: request.scope ? summarizeApprovalScope(request.scope) : null,
+                scope: request.scope
+                  ? summarizeApprovalScope(request.scope, allowedDecisions.includes("allow-always"))
+                  : null,
               }
             : {}),
-          allowedDecisions: resolveExecApprovalRequestAllowedDecisions(request),
+          allowedDecisions,
           host: request.host ?? null,
           nodeId: request.nodeId ?? null,
           agentId: request.agentId ?? null,

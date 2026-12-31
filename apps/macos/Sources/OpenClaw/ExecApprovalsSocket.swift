@@ -8,7 +8,8 @@ let execApprovalsSocketTimeoutMs = 15000
 
 struct ExecLoginDetails {
     let target: String?
-    let summary: String
+    private let identity: String
+    private let scope: ApprovalScope?
 
     init?(warning: String?, host: String?, nodeId: String?, agentId: String?, scope: ApprovalScope?) {
         guard ExecLoginReview.matches(warning) else { return nil }
@@ -26,21 +27,31 @@ struct ExecLoginDetails {
         if let agent = ExecApprovalsPromptPresenter.agentLabel(agentId) {
             text += " · " + agent
         }
-        if case let .standingGrant(grant) = scope {
+        self.identity = text
+        self.scope = scope
+    }
+
+    func summary(offersAlways: Bool) -> String {
+        var text = self.identity
+        if case let .standingGrant(grant) = self.scope {
             let name = ExecApprovalCommandDisplaySanitizer.sanitize(grant.automation)
             let duration = if let days = grant.expiresindays {
                 String(
-                    format: String(localized: "Always allow runs this command for “%@” without asking for %lld days."),
+                    format: offersAlways
+                        ? String(localized: "Always allow runs this command for “%@” without asking for %lld days.")
+                        : String(localized: "Job “%@” · Standing grant term: %lld days (revocable)"),
                     name,
                     Int64(days))
             } else {
                 String(
-                    format: String(localized: "Always allow runs this command for “%@” without asking until revoked."),
+                    format: offersAlways
+                        ? String(localized: "Always allow runs this command for “%@” without asking until revoked.")
+                        : String(localized: "Job “%@” · Standing grant term: until revoked"),
                     name)
             }
             text += "\n" + duration
         }
-        self.summary = text
+        return text
     }
 
     func available(_ decisions: [ExecApprovalDecision]) -> [ExecApprovalDecision] {

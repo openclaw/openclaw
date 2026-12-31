@@ -22,7 +22,7 @@ import { summarizeApprovalScope } from "./approval-scope.js";
 import { resolveExecApprovalCommandDisplay } from "./exec-approval-command-display.js";
 import { formatExecApprovalExpiresIn } from "./exec-approval-reply.js";
 import { sanitizeExecApprovalWarningText } from "./exec-approval-text-sanitize.js";
-import { resolveLoginReview } from "./exec-approvals-core.js";
+import { displayLoginWarning, resolveLoginReview } from "./exec-approvals-core.js";
 import {
   resolveExecApprovalRequestAllowedDecisions,
   type ExecApprovalRequest,
@@ -50,8 +50,21 @@ function buildForwardedExecApprovalRequest(request: ExecApprovalRequest, nowMs: 
   const decisionText = allowedDecisions.join("|");
   const lines: string[] = ["🔒 Exec approval required", `ID: ${request.id}`];
   const warningText = request.request.warningText?.trim();
+  const command = resolveExecApprovalCommandDisplay(request.request).commandText;
+  const loginOperation = resolveForwardedLoginOperation(request);
+  const reviewed = resolveLoginReview({
+    command,
+    host: request.request.host,
+    nodeId: request.request.nodeId,
+    loginOperation,
+    warningText,
+    expiresAtMs: request.expiresAtMs,
+    nowMs,
+  });
+  const offersAlways =
+    (!loginOperation || Boolean(reviewed)) && allowedDecisions.includes("allow-always");
   if (warningText) {
-    lines.push("", warningText);
+    lines.push("", displayLoginWarning(warningText, offersAlways));
   }
   const analysisWarningLines = normalizeStringEntries(
     request.request.commandAnalysis?.warningLines.map(sanitizeExecApprovalWarningText),
@@ -62,7 +75,6 @@ function buildForwardedExecApprovalRequest(request: ExecApprovalRequest, nowMs: 
       lines.push(`- ${line}`);
     }
   }
-  const command = resolveExecApprovalCommandDisplay(request.request).commandText;
   if (!command.includes("\n") && !command.includes("`")) {
     lines.push(`Command: \`${command}\``);
   } else {
@@ -86,23 +98,13 @@ function buildForwardedExecApprovalRequest(request: ExecApprovalRequest, nowMs: 
   appendField("security", "Security");
   appendField("ask", "Ask");
   if (request.request.scope) {
-    lines.push(`Scope: ${summarizeApprovalScope(request.request.scope)}`);
+    lines.push(
+      `Scope: ${summarizeApprovalScope(request.request.scope, !loginOperation || offersAlways)}`,
+    );
   }
   lines.push(`Expires in: ${formatExecApprovalExpiresIn(request.expiresAtMs, nowMs)}`);
   lines.push("Approval: awaiting your decision in this chat.");
-  const loginOperation = resolveForwardedLoginOperation(request);
-  if (
-    loginOperation &&
-    !resolveLoginReview({
-      command,
-      host: request.request.host,
-      nodeId: request.request.nodeId,
-      loginOperation,
-      warningText,
-      expiresAtMs: request.expiresAtMs,
-      nowMs,
-    })
-  ) {
+  if (loginOperation && !reviewed) {
     lines.push("Review the full request in OpenClaw to approve.");
     if (allowedDecisions.includes("deny")) {
       lines.push(`Reply with: /approve ${request.id} deny`);
@@ -119,7 +121,7 @@ function buildForwardedExecApprovalRequest(request: ExecApprovalRequest, nowMs: 
     );
     lines.push(`Reply with: /approve ${request.id} ${decisionText}`);
   }
-  if (!allowedDecisions.includes("allow-always")) {
+  if (!loginOperation && !allowedDecisions.includes("allow-always")) {
     lines.push("Allow Always is unavailable for this command.");
   }
   return {
