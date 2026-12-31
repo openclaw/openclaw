@@ -396,10 +396,10 @@ function scanStableStreamingMarkdown(
   return {
     cursor: resumeCursor,
     rawTail,
+    continuedOpenFence,
     result: {
       boundary,
       tailRepairStart: openFence || mathCloser ? null : Math.max(boundary, lastLiteralEnd),
-      continuedOpenFence,
     },
   };
 }
@@ -413,14 +413,15 @@ function canResumeStreamingLine(line: string, fence: FenceMarker | null): boolea
   return fence ? first !== fence.marker : !/[\s`~<[\]*+\-\d>]/u.test(first);
 }
 
-export function splitStableStreamingMarkdown(
+export function splitStreamingMarkdownWithState(
   markdownLocal: string,
   streamKey?: string,
   stablePrefixLength = markdownLocal.length,
-): StreamingMarkdownSplit {
+): StreamingMarkdownSplit & { continuedOpenFence: boolean } {
   const state = streamingMarkdownState(streamKey);
   if (!state) {
-    return scanStableStreamingMarkdown(markdownLocal).result;
+    const scanned = scanStableStreamingMarkdown(markdownLocal);
+    return { ...scanned.result, continuedOpenFence: scanned.continuedOpenFence };
   }
   const stableMarkdown = markdownLocal.slice(0, stablePrefixLength);
   const cached = state.split;
@@ -430,13 +431,34 @@ export function splitStableStreamingMarkdown(
       ? {
           cursor: cached.cursor,
           rawTail: true,
+          continuedOpenFence: false,
           result: { boundary: cached.result.boundary, tailRepairStart: stableMarkdown.length },
         }
       : scanStableStreamingMarkdown(stableMarkdown, append ? cached.cursor : undefined);
-  state.split = { ...scanned, markdown: stableMarkdown };
-  return stablePrefixLength === markdownLocal.length
-    ? scanned.result
-    : scanStableStreamingMarkdown(markdownLocal, scanned.cursor).result;
+  state.split = {
+    cursor: scanned.cursor,
+    rawTail: scanned.rawTail,
+    result: scanned.result,
+    markdown: stableMarkdown,
+  };
+  const finalScan =
+    stablePrefixLength === markdownLocal.length
+      ? scanned
+      : scanStableStreamingMarkdown(markdownLocal, scanned.cursor);
+  return { ...finalScan.result, continuedOpenFence: finalScan.continuedOpenFence };
+}
+
+export function splitStableStreamingMarkdown(
+  markdownLocal: string,
+  streamKey?: string,
+  stablePrefixLength = markdownLocal.length,
+): StreamingMarkdownSplit {
+  const { boundary, tailRepairStart } = splitStreamingMarkdownWithState(
+    markdownLocal,
+    streamKey,
+    stablePrefixLength,
+  );
+  return { boundary, tailRepairStart };
 }
 
 const streamingRemendOptions = { katex: false, linkMode: "text-only" } satisfies RemendOptions;

@@ -19,7 +19,7 @@ import { streamingMarkdownState, type StreamingMarkdownTable } from "./markdown-
 import {
   hasStreamingMarkdownHtml,
   repairStreamingMarkdownTail,
-  splitStableStreamingMarkdown,
+  splitStreamingMarkdownWithState,
 } from "./markdown-streaming.ts";
 import { isMarkdownBlockArtText, normalizeMarkdownLineBreaks } from "./markdown-text.ts";
 import { renderMarkdownTokens } from "./markdown-tokens.ts";
@@ -339,7 +339,7 @@ export function toStreamingMarkdownDomParts(
     boundary: candidateBoundary,
     tailRepairStart,
     continuedOpenFence,
-  } = splitStableStreamingMarkdown(input, streamKey, truncated.text.length);
+  } = splitStreamingMarkdownWithState(input, streamKey, truncated.text.length);
   let boundary = candidateBoundary;
   const stableMarkdown = input.slice(0, boundary);
   let streamingTail = input.slice(boundary);
