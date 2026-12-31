@@ -11,7 +11,7 @@ import ai.openclaw.app.gateway.QuestionOption
 import ai.openclaw.app.gateway.QuestionRecord
 import ai.openclaw.app.gateway.QuestionSecretStore
 import ai.openclaw.app.ui.chat.questionCountdown
-import ai.openclaw.app.ui.chat.terminalQuestionAnswer
+import ai.openclaw.app.ui.chat.submittedAnswer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceTimeBy
@@ -24,6 +24,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -74,7 +75,7 @@ class ChatQuestionTest {
           answers = QuestionAnswers(mapOf("meal" to listOf("part:m6"))),
         ),
       )
-    assertEquals("Bolt", terminalQuestionAnswer(prompt, parts, ChatQuestionStatus.Answered))
+    assertEquals("Bolt", submittedAnswer(prompt, parts, ChatQuestionStatus.Answered))
   }
 
   @Test
@@ -144,7 +145,7 @@ class ChatQuestionTest {
         )
         assertEquals(QuestionAnswers(mapOf("meal" to listOf("stored"))), controller.onlyQuestion.record.answers)
         assertEquals(ChatQuestionDraft(), controller.onlyQuestion.draft)
-        assertEquals("Answered", terminalQuestionAnswer(controller.onlyQuestion, secret, ChatQuestionStatus.Answered))
+        assertNull(submittedAnswer(controller.onlyQuestion, secret, ChatQuestionStatus.Answered))
       }
     }
 
@@ -182,7 +183,7 @@ class ChatQuestionTest {
   }
 
   @Test
-  fun terminalSummaryUsesAnswersAndStatusLabels() {
+  fun onlyAnsweredQuestionsShowAnAnswer() {
     val answered =
       ChatQuestionPrompt(
         record =
@@ -192,14 +193,9 @@ class ChatQuestionTest {
         answeredLocally = true,
       )
 
-    assertEquals("Pizza, Salad", terminalQuestionAnswer(answered, question, ChatQuestionStatus.Answered))
-    assertEquals("Skipped", terminalQuestionAnswer(answered, question, ChatQuestionStatus.Cancelled))
-    assertEquals("Expired", terminalQuestionAnswer(answered, question, ChatQuestionStatus.Expired))
-    assertEquals("Unavailable", terminalQuestionAnswer(answered, question, ChatQuestionStatus.Unavailable))
-    assertEquals(
-      "Answered elsewhere",
-      terminalQuestionAnswer(answered.copy(record = answered.record.copy(answers = null)), question, ChatQuestionStatus.AnsweredElsewhere),
-    )
+    assertEquals("Pizza, Salad", submittedAnswer(answered, question, ChatQuestionStatus.Answered))
+    assertNull(submittedAnswer(answered, question, ChatQuestionStatus.Cancelled))
+    assertNull(submittedAnswer(answered, question, ChatQuestionStatus.Expired))
   }
 
   @Test

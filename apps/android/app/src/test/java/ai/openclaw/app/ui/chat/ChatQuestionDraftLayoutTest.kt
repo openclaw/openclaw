@@ -198,11 +198,11 @@ class ChatQuestionDraftLayoutTest {
   @Test
   fun unsentQuestionAnswerSurvivesReadingEarlierMessages() {
     val history = showPendingQuestion()
-    val answer = composeRule.onNode(hasSetTextAction() and hasText("Other answer"))
+    val answer = composeRule.onNode(hasSetTextAction() and hasText("Your answer"))
     answer.assertIsDisplayed().performTextReplacement("Mention the keyboard fix")
     answer.assertTextContains("Mention the keyboard fix")
     composeRule.onNodeWithText("Submit").assertIsEnabled()
-    composeRule.onNode(hasSetTextAction() and hasText("Other answer").not()).performClick()
+    composeRule.onNode(hasSetTextAction() and hasText("Your answer").not()).performClick()
     assertQuestionUnchanged()
 
     val worked = hasText("Worked", substring = true) and hasClickAction()
@@ -249,7 +249,7 @@ class ChatQuestionDraftLayoutTest {
   private fun assertRetiredActionCannotResolveReloadedQuestion(label: String) {
     showPendingQuestion()
     composeRule
-      .onNode(hasSetTextAction() and hasText("Other answer"))
+      .onNode(hasSetTextAction() and hasText("Your answer"))
       .performTextReplacement("Mention the keyboard fix")
     val action = composeRule.onNode(hasText(label) and hasClickAction())
     action.assertIsDisplayed().assertIsEnabled()
@@ -271,7 +271,7 @@ class ChatQuestionDraftLayoutTest {
     assertEquals("Retired $label must not claim the reloaded prompt", replacement, controller.questions.value.single())
 
     composeRule
-      .onNode(hasSetTextAction() and hasText("Other answer"))
+      .onNode(hasSetTextAction() and hasText("Your answer"))
       .performTextReplacement("Use the current question")
     action.assertIsEnabled().performClick()
     composeRule.waitUntil {

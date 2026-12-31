@@ -64,6 +64,7 @@ data class ChatQuestionDraft(
   val selectedOptions: Map<String, Set<String>> = emptyMap(),
   val otherText: Map<String, String> = emptyMap(),
   val secretStoreAllowedHostsText: String? = null,
+  val otherSelected: Set<String> = emptySet(),
 ) {
   companion object {
     fun fromQuestions(questions: List<Question>): ChatQuestionDraft {
@@ -85,6 +86,17 @@ data class ChatQuestionDraft(
     return secretStoreAllowedHostsText?.split(Regex("[,\\s]+"))?.filter { it.isNotEmpty() } ?: store.allowedHosts.orEmpty()
   }
 
+  fun usesOther(question: Question): Boolean = question.questionId in otherSelected || !otherText[question.questionId].isNullOrEmpty()
+
+  fun toggleOther(question: Question): ChatQuestionDraft {
+    val id = question.questionId
+    if (question.multiSelect == true && usesOther(question)) return copy(otherSelected = otherSelected - id, otherText = otherText + (id to ""))
+    return copy(
+      selectedOptions = if (question.multiSelect == true) selectedOptions else selectedOptions + (id to emptySet()),
+      otherSelected = otherSelected + id,
+    )
+  }
+
   fun toggle(
     question: Question,
     value: String,
@@ -100,6 +112,7 @@ data class ChatQuestionDraft(
     return copy(
       selectedOptions = selectedOptions + (question.questionId to next),
       otherText = if (question.multiSelect != true && next.isNotEmpty()) otherText + (question.questionId to "") else otherText,
+      otherSelected = if (question.multiSelect != true) otherSelected - question.questionId else otherSelected,
     )
   }
 
@@ -112,6 +125,7 @@ data class ChatQuestionDraft(
     return copy(
       selectedOptions = if (clearOptions) selectedOptions + (question.questionId to emptySet()) else selectedOptions,
       otherText = otherText + (question.questionId to value),
+      otherSelected = otherSelected + question.questionId,
     )
   }
 
