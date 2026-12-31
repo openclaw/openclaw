@@ -113,18 +113,19 @@ async function verify(file: string, m: ImageManifest) {
   }
   return bytes;
 }
+async function pruneExpiredUploads() {
+  const root = await existingRoot();
+  if (!root || !(await root.exists(directory))) {
+    return;
+  }
+  for (const name of await root.list(directory)) {
+    if (/^[a-f0-9]{64}-[a-f0-9]{64}\.part$/u.test(name)) {
+      await offset(`${directory}/${name}`, root);
+    }
+  }
+}
 export async function pruneChatImageUploads() {
-  await lock(async () => {
-    const root = await existingRoot();
-    if (!root || !(await root.exists(directory))) {
-      return;
-    }
-    for (const name of await root.list(directory)) {
-      if (/^[a-f0-9]{64}-[a-f0-9]{64}\.part$/u.test(name)) {
-        await offset(`${directory}/${name}`, root);
-      }
-    }
-  });
+  await lock(pruneExpiredUploads);
 }
 export async function receiveChatImage(request: GatewayRequestHandlerOptions) {
   const { client, params, respond, context } = request;
@@ -163,9 +164,13 @@ export async function receiveChatImage(request: GatewayRequestHandlerOptions) {
         throw new Error("Invalid part");
       }
       if (!current && root && (await root.exists(directory))) {
-        const names = await root.list(directory);
-        if (names.length >= 64 || names.filter((n) => n.startsWith(`${owner}-`)).length >= 8) {
-          throw new Error("Upload limit");
+        const atLimit = (names: readonly string[]) =>
+          names.length >= 64 || names.filter((n) => n.startsWith(`${owner}-`)).length >= 8;
+        if (atLimit(await root.list(directory))) {
+          await pruneExpiredUploads();
+          if (atLimit(await root.list(directory))) {
+            throw new Error("Upload limit");
+          }
         }
       }
       authority.assertCurrent();
@@ -199,7 +204,7 @@ export async function claimChatImage(
   cfg: OpenClawConfig,
   assertCurrent: () => void,
   sessionId: string | undefined,
-): Promise<ChatAttachment> {
+): Promise<{ attachment: ChatAttachment; release: () => Promise<void> }> {
   const m = manifest.parse({
     ...target,
     mimeType: attachment.mimeType,
@@ -211,18 +216,21 @@ export async function claimChatImage(
     throw new Error("Photo unavailable for this message");
   }
   return lock(async () => {
-    if ((await offset(file, await existingRoot())) !== m.sizeBytes) {
+    const root = await existingRoot();
+    if (!root || (await offset(file, root)) !== m.sizeBytes) {
       throw new Error("Photo upload incomplete or expired");
     }
     const bytes = await verify(file, m);
     assertCurrent();
-    await store().remove(file);
     return {
-      type: attachment.type,
-      mimeType: m.mimeType,
-      fileName: attachment.fileName,
-      origin: attachment.origin,
-      content: bytes.toString("base64"),
+      attachment: {
+        type: attachment.type,
+        mimeType: m.mimeType,
+        fileName: attachment.fileName,
+        origin: attachment.origin,
+        content: bytes.toString("base64"),
+      },
+      release: () => lock(() => root.remove(file)),
     };
   });
 }

@@ -6,7 +6,7 @@ import { expect, it, vi } from "vitest";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { getMediaDir } from "../media/store.js";
 import { ensureCanonicalUserProfileForEmail } from "../state/user-profile-writes.js";
-import { pruneChatImageUploads } from "./chat-image-upload.js";
+import { claimChatImage, pruneChatImageUploads } from "./chat-image-upload.js";
 import { authorizationClient } from "./server-methods.authorization.test-support.js";
 import { handleGatewayRequest } from "./server-methods.js";
 import { agentRunHandler } from "./server-methods/agent-run-handler.js";
@@ -120,13 +120,16 @@ it("binds resumable photo bytes to their sender and chat until expiry", async ()
     sizeBytes: image.length,
     sha256: sha256Hex(image),
   };
-  const upload = async (params: Record<string, unknown>, user = "first") => {
+  const uploadRequest = async (params: Record<string, unknown>, user = "first") => {
     const options = request(f, "chat.imageUpload", { ...manifest, ...params }, true);
     const profile = await ensureCanonicalUserProfileForEmail(`${user}@example.test`);
     options.client.authenticatedUserId = profile.id;
     options.client.authenticatedUserProfile = gatewayProfile(profile.id);
     options.client.recoveryScope = "paired-device:photo";
-    const response = await invoke(options);
+    return options;
+  };
+  const upload = async (params: Record<string, unknown>, user = "first") => {
+    const response = await invoke(await uploadRequest(params, user));
     return response.mock.calls.at(-1)!;
   };
   const first = await upload({});
@@ -158,10 +161,42 @@ it("binds resumable photo bytes to their sender and chat until expiry", async ()
   expect((await upload({ uploadId }))[1]).toEqual({ uploadId, offset: 12 });
   const folder = path.join(getMediaDir(), "chat-image-parts");
   const [file] = await fs.readdir(folder);
+  const startPhoto = async () => {
+    const idempotencyKey = randomUUID();
+    const [, receipt] = await upload({ idempotencyKey });
+    if (!receipt || typeof receipt !== "object" || !("uploadId" in receipt)) {
+      throw new Error("Missing photo reservation");
+    }
+    return (await upload({ ...append, idempotencyKey, uploadId: receipt.uploadId }))[0];
+  };
+  for (let n = 1; n < 8; n++) {
+    expect(await startPhoto()).toBe(true);
+  }
+  expect(await startPhoto()).toBe(false);
   await fs.utimes(path.join(folder, file!), 1, 1);
+  expect(await startPhoto()).toBe(true);
+  const active = await fs.readdir(folder);
+  expect(active).toHaveLength(8);
+  expect(active).not.toContain(file);
+  await Promise.all(active.map((name) => fs.utimes(path.join(folder, name), 1, 1)));
   await pruneChatImageUploads();
   expect(await fs.readdir(folder)).toEqual([]);
   expect((await upload({}))[1]).toEqual({ uploadId, offset: 0 });
+  const full = { ...append, content: PNG, partSha256: manifest.sha256 };
+  expect((await upload(full))[0]).toBe(true);
+  const { client } = await uploadRequest({});
+  const claim = await claimChatImage(
+    client,
+    manifest,
+    { type: "image", imageUploadId: uploadId, ...manifest },
+    f.context.getRuntimeConfig(),
+    () => {},
+    f.sessionId,
+  );
+  expect(claim.attachment.content).toBe(PNG);
+  expect((await upload({}))[1]).toEqual({ uploadId, offset: image.length });
+  await claim.release();
+  expect(await fs.readdir(folder)).toEqual([]);
 });
 
 it.each(["chat.send", "sessions.send", "sessions.steer", "sessions.create"] as const)(
