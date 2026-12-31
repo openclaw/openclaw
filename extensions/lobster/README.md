@@ -47,12 +47,13 @@ Allow it for an agent:
 }
 ```
 
-`alsoAllow` adds `lobster` to the agent's tool profile. If the agent already has an `alsoAllow`
-list, add `lobster` to it instead. A new list replaces the global `tools.alsoAllow` for this agent,
-so repeat any tools you added there.
+`alsoAllow` adds `lobster` to the agent's tool profile. If the agent already has an `alsoAllow` list, add
+`lobster` to it. A new list replaces the global `tools.alsoAllow` for this agent, so repeat those tools.
 
-If you use an `allow` list, global or for one agent, add `lobster` to it instead, unless your profile
-leaves `lobster` out. An `allow` list can only limit the profile's tools. See
+If you use `allow` lists, add `lobster` to each of them too: this agent's own, and the global one, which
+applies to every agent. If this agent has its own `allow`, set its `profile` to `"full"` instead of
+using `alsoAllow`, because the config rejects both in the same place. Check its `allow` lists first,
+because listed tools that the old profile blocked can become available. See
 [tool policy](https://docs.openclaw.ai/gateway/config-tools/tool-policy).
 
 ## Using `openclaw.invoke` (Lobster → OpenClaw tools)
@@ -69,8 +70,9 @@ For this to work, the OpenClaw Gateway must expose the tool bridge endpoint and 
 
 To avoid letting workflows call arbitrary tools, set a tight allowlist on the agent that will be used by `openclaw.invoke`.
 
-If you added `alsoAllow` in [Enable](#enable), replace it with this `allow` list. The config
-rejects both in the same place.
+The example needs the `full` profile, because a narrower profile removes listed tools before
+`allow` applies. If you added `alsoAllow` in [Enable](#enable), replace it with this list. The
+config rejects both in the same place.
 
 Example (allow only a small set of tools):
 
@@ -81,6 +83,7 @@ Example (allow only a small set of tools):
       "main": {
         "default": true,
         "tools": {
+          "profile": "full",
           "allow": ["lobster", "web_fetch", "web_search", "gog", "gh"],
           "deny": ["gateway"],
         },
