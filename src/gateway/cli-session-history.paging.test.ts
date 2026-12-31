@@ -481,6 +481,39 @@ it.each(["append", "long tail"])("reads each original indexed CLI turn once (%s)
   });
 });
 
+it("walks both directions in a resumed CLI prefix", async () => {
+  await withPagingHistory("cli-directions", async (fixture) => {
+    const { scope, entry, readers, filePath } = fixture;
+    await fixture.setEvents([local("a", null, "A", 1, "user")]);
+    await fs.writeFile(filePath, [native("b", "B", 2), native("c", "C", 3)].join("\n"));
+    const read = (cursor?: string) => {
+      const pageCursor = cursor
+        ? expectDefined(decodeChatHistoryPageCursor(cursor), "issued cursor")
+        : undefined;
+      const params = {
+        ...historyParams({ scope, entry }, fixture.homeDir, 1),
+        pageCursor,
+        messageId: pageCursor?.messageId,
+      };
+      return fixture.owner.run(fixture.target.database, () =>
+        withCliReader(params, readers, async (cli) => {
+          const page = await readPreparedPage(params, cli);
+          cli.applyPagination(page);
+          return { ...prepareChatHistoryResponsePage(page, params), windowReset: page.windowReset };
+        }),
+      );
+    };
+    const initial = await read();
+    expect(initial.messages.map(readChatHistoryMessageId)).toEqual(["c"]);
+    await fs.appendFile(filePath, "\n" + native("d", "D", 4));
+    const older = await read(expectDefined(initial.olderCursor, "older cursor"));
+    expect(older.messages.map(readChatHistoryMessageId)).toEqual(["b"]);
+    const newer = await read(expectDefined(older.newerCursor, "newer cursor"));
+    expect(newer.windowReset).not.toBe(true);
+    expect(newer.messages.map(readChatHistoryMessageId)).toEqual(["c"]);
+  });
+});
+
 it("continues an issued CLI cursor after index eviction", async () => {
   await withPagingHistory("cli-eviction", async (fixture) => {
     using builds = vi.spyOn(CliSessionHistoryIndex.prototype, "finish");

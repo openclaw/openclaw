@@ -121,9 +121,8 @@ export function resolveChatHistoryPageCursors(
         : {}),
     };
     const tailId =
-      direction === "older"
-        ? (anchor.tailId ?? (!anchor.hasNewer ? anchor.newestMessageId : undefined))
-        : undefined;
+      anchor.tailId ??
+      (direction === "older" && !anchor.hasNewer ? anchor.newestMessageId : undefined);
     return (
       (tailId ? encodeChatHistoryPageCursor({ ...learningCursor, tailId }) : undefined) ??
       encodeChatHistoryPageCursor(learningCursor) ??

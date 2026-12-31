@@ -400,11 +400,7 @@ export async function prepareCliSessionHistoryReader(
   let windowCount = index.count;
   let { cursorKey } = cached;
   let indexCursorSource = createTranscriptDisplaySource([cursorKey]);
-  if (
-    cached.database &&
-    params.pageCursor?.direction === "older" &&
-    params.pageCursor.source !== indexCursorSource
-  ) {
+  if (cached.database && params.pageCursor && params.pageCursor.source !== indexCursorSource) {
     const end = index.ordinal(params.pageCursor.tailId ?? params.pageCursor.messageId);
     if (end !== undefined && end + 1 < index.count) {
       const count = end + 1;
