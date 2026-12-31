@@ -1136,8 +1136,9 @@ test.each([
 
 test.each([
   ["partial-after-error", "CHANNEL_PARTIAL_DELIVERY"],
-  ["deferred-after-error", "CHANNEL_DELIVERY_FAILED"],
-] as const)("reports the terminal delivery failure for %s", async (phase, errorType) => {
+  ["deferred-after-error", "REPLY_SETTLEMENT_FAILED"],
+  ["fresh-send-after-error", "CHANNEL_DELIVERY_FAILED"],
+] as const)("reports the terminal settlement failure for %s", async (phase, errorType) => {
   await startOtelService({ traces: true });
   await expect(sendOtelChannelReply("slack", phase)).rejects.toMatchObject({
     ...(phase === "partial-after-error" ? { code: "CHANNEL_PARTIAL_DELIVERY" } : {}),
@@ -1364,22 +1365,25 @@ test.each([
 );
 
 test.each([
-  ["observer", "REPLY_SETTLEMENT_FAILED"],
-  ["send", "CHANNEL_DELIVERY_FAILED"],
+  ["observer", "REPLY_SETTLEMENT_FAILED", ["send", "observer"]],
+  ["send", "CHANNEL_DELIVERY_FAILED", ["send", "send-error"]],
+  ["flush", "CHANNEL_DELIVERY_FAILED", ["send", "flush", "send-error"]],
+  ["observer-then-send", "CHANNEL_DELIVERY_FAILED", ["send", "send", "observer", "send-error"]],
+  ["send-then-observer", "CHANNEL_DELIVERY_FAILED", ["send", "send", "send-error", "observer"]],
 ] as const)(
   "classifies a deferred %s failure without changing the send",
-  async (failAt, errorType) => {
+  async (failAt, errorType, expectedEvents) => {
     await startOtelService({ traces: true });
     const events: string[] = [];
     const error = new Error("synthetic failure");
     await expect(settleOtelChannelReply(events, failAt, error)).rejects.toBe(error);
-    expect(events).toEqual(["send", failAt === "observer" ? "observer" : "send-error"]);
-    if (failAt === "observer") {
+    expect(events).toEqual(expectedEvents);
+    if (failAt === "observer" || failAt === "observer-then-send") {
       expect(error).toMatchObject({ deliveredInFull: true });
     }
     const spans = sdk.exporter
       .getFinishedSpans()
-      .filter((span) => span.name === "openclaw.message.processed");
+      .filter((span) => span.name === "openclaw.message.processed" && !span.parentSpanContext);
     expect(spans).toMatchObject([
       {
         status: { code: SpanStatusCode.ERROR, message: errorType },

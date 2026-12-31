@@ -30,8 +30,21 @@ export function readDispatchProcessedOutcome(): DispatchProcessedNote | undefine
   return dispatchProcessedOutcomeSink.getStore()?.current;
 }
 
-export function noteDeliverySettlementFailure(): void {
-  noteDispatchProcessedOutcome({ outcome: "error", errorType: "CHANNEL_DELIVERY_FAILED" });
+export function deliveryFailurePriority(errorType: DispatchProcessedNote["errorType"]): number {
+  return errorType === "CHANNEL_PARTIAL_DELIVERY"
+    ? 2
+    : errorType === "CHANNEL_DELIVERY_FAILED"
+      ? 1
+      : 0;
+}
+
+export function noteDispatchSettlementFailure(
+  errorType: NonNullable<DispatchProcessedNote["errorType"]>,
+): void {
+  const previous = readDispatchProcessedOutcome()?.errorType;
+  if (!previous || deliveryFailurePriority(errorType) > deliveryFailurePriority(previous)) {
+    noteDispatchProcessedOutcome({ outcome: "error", errorType });
+  }
 }
 
 export function noteDispatchProcessedOutcome(note: DispatchProcessedNote): void {

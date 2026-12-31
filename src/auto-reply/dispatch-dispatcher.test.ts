@@ -83,9 +83,14 @@ it("observes the SDK enqueue and sends a source-owned alternative only after pro
   expect(attempted).toEqual(["Primary reply", "Known-unsent alternative"]);
 });
 
-it.each([false, true])(
-  "preserves dispatch failure precedence when the receipt observer throws (run fails: %s)",
-  async (runFails) => {
+it.each([
+  ["onSettledReceipt", false],
+  ["onSettledReceipt", true],
+  ["onSettled", false],
+  ["onSettled", true],
+] as const)(
+  "preserves dispatch failure precedence when %s throws (run fails: %s)",
+  async (hook, runFails) => {
     const observed = new Error("receipt observer failed");
     const original = new Error("dispatch failed");
     const sent: string[] = [];
@@ -107,7 +112,7 @@ it.each([false, true])(
                 throw original;
               }
             },
-            onSettledReceipt: () => {
+            [hook]: () => {
               throw observed;
             },
           }),

@@ -493,15 +493,29 @@ function queueStatusHandoff(
 
 export async function settleOtelChannelReply(
   events: string[],
-  failAt: "observer" | "send",
+  failAt: "observer" | "send" | "observer-then-send" | "send-then-observer" | "flush",
   error: Error,
 ) {
   const { dispatchAssembledChannelTurn } =
     await import("../../../../src/channels/turn/lifecycle.js");
+  const { dispatchInboundMessageWithBufferedDispatcher } =
+    await import("../../../../src/auto-reply/dispatch.js");
+  const group = failAt === "observer-then-send" || failAt === "send-then-observer";
+  const observerFirst = failAt === "observer" || failAt === "observer-then-send";
+  const sendError = observerFirst ? new Error("second send failed") : error;
+  const observerError = observerFirst ? error : new Error("second observer failed");
+  const flush = Promise.withResolvers<never>();
   const channel = "telegram";
-  const routeSessionKey = "agent:main:telegram:direct:example";
+  const routeSessionKey = group
+    ? "agent:main:telegram:group:example"
+    : "agent:main:telegram:direct:example";
   return dispatchAssembledChannelTurn({
-    cfg: {},
+    cfg: group
+      ? {
+          agents: { entries: { alice: {}, bob: {} } },
+          broadcast: { strategy: "sequential", "telegram:example": ["alice", "bob"] },
+        }
+      : {},
     agentId: "main",
     channel,
     routeSessionKey,
@@ -513,27 +527,49 @@ export async function settleOtelChannelReply(
       From: "test",
       To: "test",
       Body: "Synthetic request",
+      ChatType: group ? "group" : "direct",
+      NativeChannelId: "example",
+      MessageSid: "synthetic-settlement",
     }),
     recordInboundSession: async () => {},
-    dispatchReplyWithBufferedBlockDispatcher: async ({ dispatcherOptions }) => {
-      await dispatcherOptions.deliver({ text: "Synthetic reply" }, { kind: "final" });
-      noteDispatchProcessedOutcome({ outcome: "completed" });
-      return { queuedFinal: true, counts: { tool: 0, block: 0, final: 1 } };
-    },
+    dispatchReplyWithBufferedBlockDispatcher: ({ ctx, cfg, dispatcherOptions }) =>
+      dispatchInboundMessageWithBufferedDispatcher({
+        ctx,
+        cfg,
+        dispatcherOptions,
+        dispatchReplyFromConfig: async ({ dispatcher }) => {
+          dispatcher.sendFinalReply({ text: "Synthetic reply" });
+          noteDispatchProcessedOutcome({ outcome: "completed" });
+          return { queuedFinal: true, counts: dispatcher.getQueuedCounts() };
+        },
+      }),
+    dispatcherOptions:
+      failAt === "flush"
+        ? {
+            onSettled: () => {
+              events.push("flush");
+              flush.reject(sendError);
+              throw sendError;
+            },
+          }
+        : undefined,
     delivery: {
       deliver: async () => {
+        const sent = events.length === 0 ? observerFirst : !observerFirst;
         events.push("send");
         return {
           visibleReplySent: false,
           finalization:
-            failAt === "send"
-              ? Promise.reject(error)
-              : Promise.resolve({ visibleReplySent: true, messageIds: ["visible"] }),
+            failAt === "flush"
+              ? flush.promise
+              : sent
+                ? Promise.resolve({ visibleReplySent: true, messageIds: ["visible"] })
+                : Promise.reject(sendError),
         };
       },
       onDelivered: () => {
         events.push("observer");
-        throw error;
+        throw observerError;
       },
       onError: () => {
         events.push("send-error");
@@ -596,6 +632,7 @@ export async function sendOtelChannelReply(
     | "partial-delivery"
     | "partial-after-error"
     | "deferred-after-error"
+    | "fresh-send-after-error"
     | "reported-error"
     | "recovered"
     | "refused"
@@ -693,24 +730,29 @@ export async function sendOtelChannelReply(
         );
       }
       lifecycle.markProcessing();
-      if (phase === "partial-after-error" || phase === "deferred-after-error") {
+      if (
+        phase === "partial-after-error" ||
+        phase === "deferred-after-error" ||
+        phase === "fresh-send-after-error"
+      ) {
         const reportFailure = () => {
           const reason = "dispatch_failed";
           noteDispatchProcessedOutcome({ outcome: "error", reason });
           lifecycle.markProcessed("error", { reason, error: "earlier dispatch failure" });
           lifecycle.markIdle();
         };
-        if (phase === "deferred-after-error") {
+        if (phase !== "partial-after-error") {
           const { dispatchInboundMessageWithBufferedDispatcher } =
             await import("../../../../src/auto-reply/dispatch.js");
           return dispatchInboundMessageWithBufferedDispatcher({
             ctx: { SessionKey: sessionKey, Provider: channel, ChatType: "direct" },
             cfg: {},
             dispatcherOptions: {
-              deliver: async () => undefined,
-              onSettled: async () => {
-                throw new Error("finalization failed");
-              },
+              deliver: async () => ({ visibleReplySent: true }),
+              [phase === "deferred-after-error" ? "onSettled" : "onFreshSettledDelivery"]:
+                async () => {
+                  throw new Error("finalization failed");
+                },
             },
             dispatchReplyFromConfig: async ({ dispatcher }) => {
               dispatcher.sendFinalReply({ text: "synthetic failure", isError: true });

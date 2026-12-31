@@ -9,8 +9,8 @@ import {
   suppressPendingFinalDelivery,
 } from "../../auto-reply/reply/dispatch-from-config.pending-final.js";
 import {
-  noteDeliverySettlementFailure,
-  noteDispatchProcessedOutcome,
+  noteDispatchSettlementFailure,
+  readDispatchProcessedOutcome,
 } from "../../auto-reply/reply/dispatch-processed-outcome.js";
 import type { InternalGetReplyOptions } from "../../auto-reply/reply/get-reply.types.js";
 import { isReplyDispatchDeliveryPending } from "../../auto-reply/reply/reply-dispatch-outcome.js";
@@ -225,8 +225,9 @@ function resolveChannelDeliveryMessageId(
 async function settleChannelDeliveryAttempts(
   attempts: readonly PendingChannelDeliveryAttempt[],
   delivery: AnyChannelDeliveryAdapter,
-): Promise<void> {
+) {
   let preferredSettlementError: unknown;
+  let sendFailed = false;
 
   for (const attempt of attempts) {
     try {
@@ -234,6 +235,7 @@ async function settleChannelDeliveryAttempts(
         delivery.onError?.(error, attempt.info),
       );
     } catch (error: unknown) {
+      sendFailed ||= !isRecord(error) || error.deliveredInFull !== true;
       if (
         preferredSettlementError === undefined ||
         (isChannelPartialDeliveryError(error) &&
@@ -244,9 +246,12 @@ async function settleChannelDeliveryAttempts(
     }
   }
 
-  if (preferredSettlementError !== undefined) {
-    throw toErrorObject(preferredSettlementError, "channel delivery settlement failed");
-  }
+  return preferredSettlementError === undefined
+    ? undefined
+    : {
+        error: toErrorObject(preferredSettlementError, "channel delivery settlement failed"),
+        sendFailed,
+      };
 }
 
 async function settleFailedPendingFinalDelivery(
@@ -681,31 +686,26 @@ async function dispatchChannelTurnWithDeliveryOwner(
           dispatchError = error;
         }
 
-        let settlementError: unknown;
-        try {
-          await settleChannelDeliveryAttempts(
-            [...suppressedAttempts, ...pendingAttempts],
-            delivery,
-          );
-        } catch (error: unknown) {
-          settlementError = error;
+        const settlement = await settleChannelDeliveryAttempts(
+          [...suppressedAttempts, ...pendingAttempts],
+          delivery,
+        );
+        if (settlement && isChannelPartialDeliveryError(settlement.error)) {
+          throw settlement.error;
         }
-        if (settlementError !== undefined && isChannelPartialDeliveryError(settlementError)) {
-          throw toErrorObject(settlementError, "channel delivery settlement failed");
+        if (
+          settlement &&
+          (dispatchError === undefined || readDispatchProcessedOutcome()?.errorType)
+        ) {
+          noteDispatchSettlementFailure(
+            settlement.sendFailed ? "CHANNEL_DELIVERY_FAILED" : "REPLY_SETTLEMENT_FAILED",
+          );
         }
         if (dispatchError !== undefined) {
           throw toErrorObject(dispatchError, "channel dispatch failed");
         }
-        if (settlementError !== undefined) {
-          if (isRecord(settlementError) && settlementError.deliveredInFull === true) {
-            noteDispatchProcessedOutcome({
-              outcome: "error",
-              errorType: "REPLY_SETTLEMENT_FAILED",
-            });
-          } else {
-            noteDeliverySettlementFailure();
-          }
-          throw toErrorObject(settlementError, "channel delivery settlement failed");
+        if (settlement) {
+          throw settlement.error;
         }
         return dispatchResult!;
       },

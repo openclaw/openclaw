@@ -3,10 +3,7 @@ import { logVerbose } from "../globals.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
-import {
-  noteDeliverySettlementFailure,
-  noteDispatchProcessedOutcome,
-} from "./reply/dispatch-processed-outcome.js";
+import { noteDispatchSettlementFailure } from "./reply/dispatch-processed-outcome.js";
 import type { ReplyDispatchReceipt, ReplyDispatcher } from "./reply/reply-dispatcher.types.js";
 
 type ReplyDispatcherSettledTask = () => Promise<void> | void;
@@ -76,15 +73,16 @@ export function settleReplyDispatcher(
 
 async function settle(
   params: SettlementParams,
-  onTaskFailure?: () => void,
+  onDeliverySettled?: () => void,
 ): Promise<ReplyDispatchReceipt | undefined> {
   params.dispatcher.markComplete();
   let receipt: ReplyDispatchReceipt | void = undefined;
-  let failure: { error: unknown; task: boolean } | undefined;
+  let failure: { error: unknown } | undefined;
   try {
     receipt = await params.dispatcher.waitForIdle();
+    onDeliverySettled?.();
   } catch (error) {
-    failure = { error, task: false };
+    failure = { error };
   }
   const tasks = settledTasksByDispatcher.get(params.dispatcher) ?? [];
   const onSettled = params.onSettled;
@@ -92,13 +90,10 @@ async function settle(
     try {
       await task?.();
     } catch (error) {
-      failure ??= { error, task: task !== onSettled };
+      failure ??= { error };
     }
   }
   if (failure) {
-    if (failure.task) {
-      onTaskFailure?.();
-    }
     throw failure.error;
   }
   return receipt || undefined;
@@ -116,21 +111,17 @@ export async function withReplyDispatcher<T>(params: {
   } catch (error) {
     run = { error };
   }
-  let taskFailed = false;
-  let settled = false;
+  let deliverySettled = false;
   try {
     const receipt = await settle(params, () => {
-      taskFailed = true;
+      deliverySettled = true;
     });
-    settled = true;
     params.onSettledReceipt?.(receipt);
   } catch (error) {
     if ("value" in run) {
-      if (taskFailed || settled) {
-        noteDispatchProcessedOutcome({ outcome: "error", errorType: "REPLY_SETTLEMENT_FAILED" });
-      } else {
-        noteDeliverySettlementFailure();
-      }
+      noteDispatchSettlementFailure(
+        deliverySettled ? "REPLY_SETTLEMENT_FAILED" : "CHANNEL_DELIVERY_FAILED",
+      );
       throw error;
     }
   }

@@ -40,6 +40,7 @@ import type {
   DispatchReplyFromConfig,
 } from "./reply/dispatch-from-config.types.js";
 import {
+  deliveryFailurePriority,
   noteDispatchProcessedOutcome,
   withDispatchProcessedOutcomeSink,
   type DispatchProcessedNote,
@@ -64,14 +65,6 @@ import { withReplySystemEventContext } from "./reply/system-event-session-key.js
 import type { FinalizedMsgContext } from "./templating.js";
 
 type ReportDeliveryFailure = (errorType: NonNullable<DispatchProcessedNote["errorType"]>) => void;
-
-function deliveryFailurePriority(errorType: DispatchProcessedNote["errorType"]): number {
-  return errorType === "CHANNEL_PARTIAL_DELIVERY"
-    ? 2
-    : errorType === "CHANNEL_DELIVERY_FAILED"
-      ? 1
-      : 0;
-}
 
 function participantDispatcher(
   parent: ReplyDispatcher,

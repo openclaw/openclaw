@@ -27,7 +27,7 @@ import type {
   DispatchFromConfigResult,
   DispatchReplyFromConfig,
 } from "./reply/dispatch-from-config.types.js";
-import { noteDeliverySettlementFailure } from "./reply/dispatch-processed-outcome.js";
+import { noteDispatchSettlementFailure } from "./reply/dispatch-processed-outcome.js";
 import type {
   InternalGetReplyFromConfig,
   InternalGetReplyOptions,
@@ -281,6 +281,7 @@ async function dispatchInboundMessageWithBufferedDispatcherCore(
     resolveReplyOperationRunState(params.replyOptions) ?? {};
   let queueAdmissionNoticeDispatched = false;
   let settledDeliveries = Promise.resolve();
+  let settlingFreshDelivery = false;
   const settleDeliveries = () =>
     (settledDeliveries = settledDeliveries.then(async () => {
       const { onSettled, onFreshSettledDelivery } = params.dispatcherOptions;
@@ -293,7 +294,9 @@ async function dispatchInboundMessageWithBufferedDispatcherCore(
           : foregroundReplyLease;
       await lease?.wait();
       await onSettled?.();
+      settlingFreshDelivery = true;
       await onFreshSettledDelivery?.();
+      settlingFreshDelivery = false;
     }));
   const {
     replyPayloadRunState,
@@ -351,7 +354,9 @@ async function dispatchInboundMessageWithBufferedDispatcherCore(
       settled = true;
     } finally {
       if (!settled) {
-        noteDeliverySettlementFailure();
+        noteDispatchSettlementFailure(
+          settlingFreshDelivery ? "CHANNEL_DELIVERY_FAILED" : "REPLY_SETTLEMENT_FAILED",
+        );
       }
       foregroundReplyLease?.release();
       markRunComplete();
