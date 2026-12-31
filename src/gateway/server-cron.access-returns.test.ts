@@ -159,6 +159,7 @@ async function withAutomations(
     broadcast: ReturnType<typeof vi.fn>;
     read: (id: string) => Promise<CronStoredJob>;
     now: () => number;
+    restart: (whileDown: () => void) => Promise<void>;
     pass: (steps: number) => Promise<void>;
     until: (check: () => unknown) => Promise<void>;
   }) => Promise<void>,
@@ -238,16 +239,24 @@ async function withAutomations(
       const timed: string[] = [];
       const scheduler = createTestGatewayScheduler(time.clock);
       const broadcast = vi.fn();
-      const service = buildGatewayCronService({
-        cfg,
-        storePath: state.path("cron", "jobs.json"),
-        scheduler,
-        deps: createDefaultDeps(),
-        broadcast,
-        resolveGatewayContext: context.resolveGatewayContext,
-      });
-      const { cron } = service;
-      context.cron = cron;
+      const open = () => {
+        const opened = buildGatewayCronService({
+          cfg,
+          storePath: state.path("cron", "jobs.json"),
+          scheduler,
+          deps: createDefaultDeps(),
+          broadcast,
+          resolveGatewayContext: context.resolveGatewayContext,
+        });
+        context.cron = opened.cron;
+        return opened;
+      };
+      let service = open();
+      let { cron } = service;
+      const close = async () => {
+        await service.stopStreamWatchers();
+        await cron.stopAndDrain?.();
+      };
       const sdkResources = new LegacyPluginSdkResourceHost();
       sdkResources.bindScheduler(scheduler);
       bindLegacyPluginSdkResourceHost(context.resolveGatewayContext, sdkResources);
@@ -289,6 +298,13 @@ async function withAutomations(
           broadcast,
           read: async (id) => expectDefined(await cron.readJob(id), "saved automation"),
           now: () => scheduler.now(),
+          restart: async (whileDown) => {
+            await close();
+            whileDown();
+            service = open();
+            ({ cron } = service);
+            await cron.start();
+          },
           pass: async (steps) => {
             for (let count = 0; count < steps; count += 1) {
               await step();
@@ -307,8 +323,7 @@ async function withAutomations(
             ),
         });
       } finally {
-        await service.stopStreamWatchers();
-        await cron.stopAndDrain?.();
+        await close();
         await sdkResources.close();
       }
     },
@@ -440,6 +455,28 @@ it.each(watched)(
       await until(() => undefined);
       expect((await read(id)).state).toMatchObject({ lastError, lastRunStatus: "error" });
     }, kind === "sandbox stream");
+  },
+);
+
+it.each(["watched command", "stream"] as const)(
+  "a %s ends its wait when access returned while the Gateway was off",
+  { timeout: 60_000 },
+  async (kind) => {
+    await withAutomations(async ({ marker, allow, add, read, restart, until }) => {
+      allow("role-denies");
+      const id = await add(definition(kind, marker));
+      await until(async () => expect(waitingCause(await read(id))).toBe("role-denies"));
+      await restart(() => allow("allowed"));
+      await until(() => expect(existsSync(marker)).toBe(true));
+      await until(async () => {
+        const { state } = await read(id);
+        expect(state.streamError).toBeUndefined();
+        expect(state.lastError).toBeUndefined();
+        expect(state.failureAlertIncident).toBeUndefined();
+        expect(state.consecutiveErrors ?? 0).toBe(0);
+      });
+      expect(observed.alerts).toHaveLength(1);
+    });
   },
 );
 
