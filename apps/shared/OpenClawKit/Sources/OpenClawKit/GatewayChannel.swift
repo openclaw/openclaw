@@ -590,7 +590,14 @@ public actor GatewayChannelActor {
     private func ping(_ task: WebSocketTaskBox, generation: UInt64) async throws {
         if let activePing, activePing.generation == generation {
             guard activePing.inbound == self.inboundFrameCount else { return }
-            return try await activePing.task.value
+            let deadline = ContinuousClock.now + WebSocketTaskBox.pingTimeout
+            do {
+                return try await activePing.task.value
+            } catch {
+                let remaining = ContinuousClock.now.duration(to: deadline)
+                if remaining > .zero, await !self.waitForRecovery(remaining) { return }
+                throw error
+            }
         }
         let ping = Task {
             try await task.sendPing(timeout: WebSocketTaskBox.pingTimeout) { [weak self] in
@@ -612,25 +619,21 @@ public actor GatewayChannelActor {
                   self.pending[id] != nil, self.isConnected(connectionGeneration: generation),
                   let task = self.task else { return }
             guard self.inboundFrameCount == before, self.networkPathProbeGeneration != generation else { continue }
-            let deadline = ContinuousClock.now + WebSocketTaskBox.pingTimeout
             do {
                 try await self.ping(task, generation: generation)
-                continue
             } catch {
-                let remaining = ContinuousClock.now.duration(to: deadline)
-                if remaining > .zero, await !(self.waitForRecovery(remaining)) { return }
+                guard !Task.isCancelled, self.isConnected(connectionGeneration: generation),
+                      self.shouldReconnect, !self.reconnectPausedForAuthFailure else { return }
+                guard self.inboundFrameCount == before, self.networkPathProbeGeneration != generation else { continue }
+                let failure = Self.failure(10, "gateway socket unresponsive after a chat send")
+                await self.transitionToDisconnected(
+                    reason: failure.localizedDescription,
+                    error: failure,
+                    connectionGeneration: generation,
+                    shouldReconnect: true,
+                    recoveringFromKeepalive: true)
+                return
             }
-            guard !Task.isCancelled, self.isConnected(connectionGeneration: generation),
-                  self.shouldReconnect, !self.reconnectPausedForAuthFailure else { return }
-            guard self.inboundFrameCount == before, self.networkPathProbeGeneration != generation else { continue }
-            let failure = Self.failure(10, "gateway socket unresponsive after a chat send")
-            await self.transitionToDisconnected(
-                reason: failure.localizedDescription,
-                error: failure,
-                connectionGeneration: generation,
-                shouldReconnect: true,
-                recoveringFromKeepalive: true)
-            return
         }
     }
 
