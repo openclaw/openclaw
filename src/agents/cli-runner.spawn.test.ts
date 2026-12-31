@@ -671,6 +671,16 @@ describe("runCliAgent spawn path", () => {
       "paired-node Claude CLI sessions do not support attachments or images",
     );
     expect(invokeNode).not.toHaveBeenCalled();
+
+    context.params.media = undefined;
+    context.params.imagePrompt = 'The helper saved path="/tmp/gateway-only.png"';
+    context.params.inputProvenance = {
+      kind: "internal_system",
+      sourceTool: "exec",
+      sourceRole: "subagent",
+    };
+    invokeNode.mockRejectedValue(new Error("node reached"));
+    await expect(executePreparedCliRun(context)).rejects.toThrow("node reached");
   });
 
   it("rejects prepared offloaded images before invoking a node-placed Claude session", async () => {
