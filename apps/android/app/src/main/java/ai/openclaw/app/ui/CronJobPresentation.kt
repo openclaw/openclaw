@@ -86,6 +86,22 @@ internal fun cronDeliveryModeLabel(mode: String?): String =
 
 internal fun cronDeliveryChannelLabel(channel: String): String = if (channel == "last") nativeString("Last used") else channel
 
+internal fun cronWakeModeLabel(code: String): String =
+  when (code) {
+    "next-heartbeat" -> nativeString("Next heartbeat")
+    "now" -> nativeString("Now")
+    else -> code
+  }
+
+internal fun cronDeliveryStatusLabel(status: String): String =
+  when (status.lowercase(Locale.ROOT)) {
+    "delivered" -> nativeString("Delivered")
+    "not-delivered" -> nativeString("Not delivered")
+    "unknown" -> nativeString("Unknown")
+    "not-requested" -> nativeString("Not requested")
+    else -> status
+  }
+
 internal fun cronRunStatusLabel(status: String?): String =
   when (status?.lowercase(Locale.ROOT)) {
     "ok" -> nativeString("Completed")

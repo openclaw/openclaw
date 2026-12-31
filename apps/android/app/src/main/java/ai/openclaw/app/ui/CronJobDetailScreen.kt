@@ -9,6 +9,7 @@ import ai.openclaw.app.GatewayCronJobDetailState
 import ai.openclaw.app.GatewayCronNoticeKind
 import ai.openclaw.app.GatewayCronRunHistoryState
 import ai.openclaw.app.GatewayCronRunSummary
+import ai.openclaw.app.GatewayModelSummary
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.R
 import ai.openclaw.app.i18n.nativeString
@@ -22,10 +23,12 @@ import ai.openclaw.app.ui.design.ClawStatus
 import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -162,8 +165,19 @@ internal fun CronJobDetailScreen(
     )
   }
   val notice = (actionState as? GatewayCronActionState.Notice)?.takeIf { it.id == jobId }
-  LaunchedEffect(notice?.deleted) {
-    if (notice?.deleted == true) leave()
+  val context = LocalContext.current
+  LaunchedEffect(notice) {
+    when {
+      notice?.deleted == true -> {
+        leave()
+      }
+
+      notice?.kind == GatewayCronNoticeKind.Success && page == CronDetailPage.Edit -> {
+        Toast.makeText(context, nativeString("Changes saved"), Toast.LENGTH_SHORT).show()
+        page = CronDetailPage.Overview
+        viewModel.dismissCronActionNotice(jobId)
+      }
+    }
   }
 
   if (job == null) {
@@ -188,6 +202,7 @@ internal fun CronJobDetailScreen(
     page = CronDetailPage.Run
   }
 
+  val models by viewModel.modelCatalog.collectAsState()
   val agents by viewModel.gatewayAgents.collectAsState()
   val defaultAgentId by viewModel.gatewayDefaultAgentId.collectAsState()
   val agentId = job.agentId ?: defaultAgentId
@@ -227,15 +242,18 @@ internal fun CronJobDetailScreen(
     }
 
     CronDetailPage.Edit -> {
-      CronJobEditPage(
+      CronEditorScreen(
         job = job,
         draft = draft ?: CronEditorDraftState.from(job),
         onDraftChange = ::updateDraft,
         actionState = actionState,
-        enabled = canEdit && connected,
+        models = models,
+        connected = connected,
+        canEdit = canEdit,
         onSave = { edit -> viewModel.updateCronJob(original = job, edit = edit) },
+        onReconnect = viewModel::refreshGatewayConnection,
         onDelete = { viewModel.deleteCronJob(job.id) },
-        onBack = ::navigateUp,
+        onBack = { page = CronDetailPage.Overview },
       )
     }
 
@@ -254,6 +272,7 @@ internal fun CronJobDetailScreen(
         unsavedChanges = draft?.requiresResolution == true,
         historyState = historyState,
         agentName = agentName,
+        models = models,
         onOpenHistory = { page = CronDetailPage.History },
         onOpenRun = { openRun(it, fromHistory = false) },
         onEdit = { page = CronDetailPage.Edit },
@@ -328,13 +347,13 @@ private fun CronOverviewPage(
   unsavedChanges: Boolean,
   historyState: GatewayCronRunHistoryState,
   agentName: String,
+  models: List<GatewayModelSummary>,
   onOpenHistory: () -> Unit,
   onOpenRun: (GatewayCronRunSummary) -> Unit,
   onEdit: () -> Unit,
   onOpenConfiguration: () -> Unit,
   onBack: () -> Unit,
 ) {
-  val models by viewModel.modelCatalog.collectAsState()
   val sessions by viewModel.chatSessions.collectAsState()
   val active = queued || job.runningAtMs != null
   val writable = canEdit && connected
@@ -491,6 +510,9 @@ private fun CronNotice(notice: GatewayCronActionState.Notice) {
   )
 }
 
+private val runPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
+private val togglePadding = PaddingValues(horizontal = 11.dp, vertical = 8.dp)
+
 @Composable
 private fun CronActionBar(
   job: GatewayCronJobDetail,
@@ -522,16 +544,16 @@ private fun CronActionBar(
       }
     val toggle: @Composable () -> Unit = {
       if (job.enabled) {
-        ClawTextButton(nativeString("Pause"), onToggleEnabled, enabled = enabled, icon = ImageVector.vectorResource(R.drawable.ic_symbol_pause))
+        ClawTextButton(nativeString("Pause"), onToggleEnabled, enabled = enabled, icon = ImageVector.vectorResource(R.drawable.ic_symbol_pause), contentPadding = togglePadding)
       } else {
-        ClawSecondaryButton(nativeString("Resume"), onToggleEnabled, enabled = enabled, icon = ImageVector.vectorResource(R.drawable.ic_symbol_play_circle))
+        ClawSecondaryButton(nativeString("Resume"), onToggleEnabled, enabled = enabled, icon = ImageVector.vectorResource(R.drawable.ic_symbol_play_circle), contentPadding = togglePadding)
       }
     }
     if (!job.enabled) toggle()
     if (active || !job.enabled) {
-      ClawTextButton(runLabel, onRun, enabled = enabled, icon = runIcon)
+      ClawTextButton(runLabel, onRun, enabled = enabled, icon = runIcon, contentPadding = runPadding)
     } else {
-      ClawSecondaryButton(runLabel, onRun, enabled = enabled, icon = runIcon)
+      ClawSecondaryButton(runLabel, onRun, enabled = enabled, icon = runIcon, contentPadding = runPadding)
     }
     if (job.enabled) toggle()
   }
