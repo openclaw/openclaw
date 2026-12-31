@@ -149,7 +149,7 @@ internal fun ShellDestination(
             showSidebarButton = showSidebarButton,
             onOpenSidebar = onOpenSidebar,
             onRouteChange = nav::openNestedSettingsRoute,
-            onOpenTab = nav::openDetailTab,
+            onOpenTab = { tab -> if (tab == Tab.Dashboard) nav.openDashboardPages() else nav.openDetailTab(tab) },
             onBack = nav::back,
             onOpenCommand = onOpenCommand,
           )

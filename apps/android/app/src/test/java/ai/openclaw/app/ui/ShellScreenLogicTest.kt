@@ -154,14 +154,16 @@ class ShellScreenLogicTest {
     assertEquals(Tab.Settings, restored.activeTab)
     assertEquals(SettingsRoute.CronJobs, restored.settingsRoute)
 
-    nav.selectTab(Tab.Overview)
+    nav.selectTab(Tab.Settings)
+    nav.openNestedSettingsRoute(SettingsRoute.Advanced)
     nav.openDashboardPages()
     nav.openDashboardPage(DashboardPage("/systems", "Systems"))
     nav.back()
     assertEquals(Tab.DashboardPages, nav.activeTab)
     assertNull(nav.dashboardPage)
     nav.back()
-    assertEquals(Tab.Overview, nav.activeTab)
+    assertEquals(Tab.Settings, nav.activeTab)
+    assertEquals(SettingsRoute.Advanced, nav.settingsRoute)
   }
 
   @Test
