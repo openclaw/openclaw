@@ -380,6 +380,50 @@ it("records one delivery result when a stopped run reports a side effect after s
   }
 });
 
+it("reports no delivery error for an interrupted run that had no delivery", async () => {
+  const started = createDeferred();
+  const release = createDeferred();
+  const h = await setup(
+    async (args) => {
+      args.onExecutionStarted?.();
+      started.resolve();
+      await release.promise;
+      throw new Error("abandoned run");
+    },
+    {
+      delivery: { mode: "none" },
+      payload: { kind: "agentTurn", message: "report", timeoutSeconds: 60 },
+    },
+  );
+  const run = h.cron.run(h.job.id, "force");
+  let next: CronService | undefined;
+  try {
+    await started.promise;
+    h.cron.stop();
+    advanceCronActiveJobGeneration();
+    next = h.create();
+    await next.start();
+    const [entry] = h.history();
+    const event = h.onEvent.mock.calls
+      .map(([value]) => value)
+      .find((value) => value.jobId === h.job.id && value.action === "finished");
+    for (const record of [entry, event]) {
+      expect(record).toMatchObject({
+        status: "error",
+        error: "cron: job interrupted by gateway restart",
+        deliveryStatus: "not-requested",
+      });
+      expect(record?.deliveryError).toBeUndefined();
+    }
+    expect((await h.state(next))?.lastDeliveryError).toBeUndefined();
+  } finally {
+    release.resolve();
+    next?.stop();
+    h.cron.stop();
+    await Promise.allSettled([run]);
+  }
+});
+
 it("extends a run once for its result and leaves an unanswered send unknown", async () => {
   vi.useFakeTimers();
   const sending = createDeferred();
