@@ -57,11 +57,9 @@ function heldSegments(
       answer = [];
     }
   };
-  const boundaries = new Map<string, number[]>();
-  for (const paragraph of result.matchAll(/[^\n]+(?:\n(?!\n)[^\n]+)*/gu)) {
-    const positions = boundaries.get(paragraph[0]) ?? [];
-    positions.push(paragraph.index);
-    boundaries.set(paragraph[0], positions);
+  const boundaries = [0];
+  for (const separator of result.matchAll(/\n{2,}/gu)) {
+    boundaries.push(separator.index + separator[0].length);
   }
   let cursor = 0;
   const gap = (end: number) => {
@@ -100,7 +98,16 @@ function heldSegments(
       !first.nativeOnly &&
       first.start >= cursor &&
       result.slice(first.start, first.start + text.length) === text;
-    const start = aligned ? first.start : boundaries.get(text)?.find((offset) => offset >= cursor);
+    const start = aligned
+      ? first.start
+      : boundaries.find((offset) => {
+          const end = offset + text.length;
+          return (
+            offset >= cursor &&
+            (end === result.length || result.slice(end, end + 2) === "\n\n") &&
+            result.slice(offset, end) === text
+          );
+        });
     if (start === undefined) {
       emitAnswer();
       for (const range of group) {
@@ -129,7 +136,11 @@ export function createClaudeReplyRanges() {
   let ranges: ObservedRange[] = [];
   let origin = 0;
   let cursor = 0;
+  let rejectedSuffix = false;
   const pending = (stream: string, kind: "commentary" | "pending", tainted?: boolean) => {
+    if (rejectedSuffix) {
+      return undefined;
+    }
     const raw = stream.slice(cursor);
     const valid = raw.slice(0, interruptedProtocolStart(raw));
     const trimmed = valid.replace(/^\n+/u, "");
@@ -147,14 +158,21 @@ export function createClaudeReplyRanges() {
     cursor = stream.length;
   };
   return {
-    flush,
+    boundary(stream: string, kind: "commentary" | "pending", tainted?: boolean) {
+      flush(stream, kind, tainted);
+      rejectedSuffix = false;
+    },
     record(stream: string, text: string, externalId: string, tainted?: boolean) {
       const end = stream.trimEnd().length;
       const start = end - text.length;
       const covered = start >= cursor && stream.slice(start, end) === text;
       flush(covered ? stream.slice(0, start) : stream, "pending", tainted);
       cursor = stream.length;
+      if (rejectedSuffix) {
+        return;
+      }
       const cut = interruptedProtocolStart(text);
+      rejectedSuffix = cut !== undefined;
       const valid = text.slice(0, cut).trimEnd();
       if (!valid.trim()) {
         return;
@@ -183,6 +201,7 @@ export function createClaudeReplyRanges() {
       settled.push(...heldSegments(ranges, result, tainted));
       ranges = [];
       origin = stream.length;
+      rejectedSuffix = false;
     },
     snapshot(stream: string, tainted?: boolean): CliReplySegment[] {
       const tail = pending(stream, "pending", tainted);

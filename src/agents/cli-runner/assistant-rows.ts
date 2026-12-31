@@ -63,7 +63,7 @@ export function resolveCliRestartRows(
   replacements?: PluginTextReplacement[],
 ) {
   const receipts = new Map<string, number>();
-  let maxLength = 0;
+  let maxLength = replacements?.length ? Infinity : 0;
   for (const payload of output.messagingToolSourceReplyPayloads ?? []) {
     const text = payload.text?.trim();
     if (text) {
@@ -90,8 +90,8 @@ export function resolveCliRestartRows(
     }
     const tail = replies.size ? (output.pendingNativeText ?? "") : output.text;
     return resolveCliAssistantRows({
-      output: { ...output, text: tail },
-      nativeReplies: replies.values(),
+      output: { ...output, text: tail, messagingToolSourceReplyPayloads: undefined },
+      nativeReplies: [...replies.values()].filter((reply) => !consume(reply.text)),
       sourceReplyWasDelivered: consume(tail),
     });
   }

@@ -83,6 +83,33 @@ describe("runPreparedCliAgent interrupted partial output", () => {
   const protocol = 'Safe.\n<invoke name="Read">';
   it.each([
     {
+      name: "no protocol continuation after a rejected native suffix",
+      frames: [
+        claudeMessageStart("bad"),
+        claudeTextDelta(protocol),
+        record(protocol, "bad"),
+        claudeTextDelta("private invocation body"),
+      ],
+      expected: ["Safe."],
+    },
+    {
+      name: "a shifted multi-paragraph group",
+      frames: [
+        ...start,
+        claudeTextDelta(" More.\n\nLast."),
+        { ...record(" More.\n\nLast.", "first"), uuid: "last" },
+        held("Opening.\n\nFirst. More.\n\nLast."),
+      ],
+      expected: ["Opening.", "First.", " More.\n\nLast."],
+    },
+    {
+      name: "a shortened adjacent reply and new tail",
+      frames: [...adjacent, claudeTextDelta(" Tail.")],
+      receipt: "A B",
+      rendered: true,
+      expected: [" Tail."],
+    },
+    {
       name: "the safe prefix of a rejected native record",
       frames: [claudeMessageStart("bad"), claudeTextDelta(protocol), record(protocol, "bad")],
       expected: ["Safe."],
@@ -265,7 +292,7 @@ describe("runPreparedCliAgent interrupted partial output", () => {
       expected: [note, "Done."],
       commentary: true,
     },
-  ])("restarts with $name", async ({ frames, receipt, expected, commentary }) => {
+  ])("restarts with $name", async ({ frames, receipt, expected, commentary, rendered }) => {
     const target = {
       agentId: "main",
       sessionKey: "agent:main:restart",
@@ -275,6 +302,14 @@ describe("runPreparedCliAgent interrupted partial output", () => {
     const context = buildPreparedCliRunContext({ sessionTarget: target });
     const stop = new AbortController();
     const reason = createAgentRunRestartAbortError();
+    if (rendered) {
+      context.backendResolved.textTransforms = {
+        output: [
+          { from: "First.", to: "A" },
+          { from: "More.", to: "B" },
+        ],
+      };
+    }
     context.params.persistAssistantTranscript = true;
     context.params.abortSignal = stop.signal;
     context.params.assertCurrent = () => stop.signal.throwIfAborted();
@@ -341,6 +376,12 @@ describe("runPreparedCliAgent interrupted partial output", () => {
     { name: "a pending tail", blocks: [first], pending: tail, expected: [first, tail] },
     { name: "text before a native record", blocks: [], pending: first, expected: [first] },
     { name: "ordinary Stop", blocks: [first], pending: tail, direct: true, expected: [] },
+    {
+      name: "one receipt covering only the first identical block",
+      blocks: [first, first, second],
+      receipt: first,
+      expected: [first, second],
+    },
     {
       name: "a delivered whole reply",
       blocks: [first],

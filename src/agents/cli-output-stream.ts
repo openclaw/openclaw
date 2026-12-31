@@ -204,7 +204,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
 
   const beginClaudeMessage = (messageId?: string) => {
     finishTaggedReasoningMessage();
-    restart?.flush(assistantText, "pending", params.turnTaint?.observed);
+    restart?.boundary(assistantText, "pending", params.turnTaint?.observed);
     taggedReasoningRouter = createLeadingTaggedReasoningRouter();
     currentTaggedReasoningText = "";
     pendingMessageSeparator = true;
@@ -671,7 +671,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
           claudeStreamJson &&
           (!assistant || claudeSnapshotEndsAtTool(assistant.content, tool.toolCallId));
         if (atToolBoundary) {
-          restart?.flush(assistantText, "commentary", params.turnTaint?.observed);
+          restart?.boundary(assistantText, "commentary", params.turnTaint?.observed);
           const offset = Math.max(coveredThrough, currentMessageStart);
           if (trackMissingText && offset < assistantText.length) {
             (preToolText ??= []).push({
