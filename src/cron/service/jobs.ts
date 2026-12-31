@@ -208,6 +208,32 @@ function validateFullJob(
     assertTimeScheduleSatisfiable(job, context.nowMs);
   }
 }
+function assertLifetime(lifetime: CronJobCreate["lifetime"], deleteAfterRun: boolean | undefined) {
+  if (lifetime === undefined) {
+    return;
+  }
+  if (lifetime !== "temporary" && lifetime !== "lasting") {
+    throw new TypeError("Choose temporary or lasting for the automation lifetime.");
+  }
+  if (deleteAfterRun === true) {
+    throw new TypeError("Remove deleteAfterRun: true when setting a lifetime.");
+  }
+}
+
+function applyLifetime(
+  job: CronStoredJob,
+  input: Pick<CronJobPatch, "lifetime" | "deleteAfterRun">,
+) {
+  const { lifetime = job.lifetime } = input;
+  assertLifetime(lifetime, input.deleteAfterRun);
+  if (input.lifetime !== undefined) {
+    job.lifetime = input.lifetime;
+    if (job.deleteAfterRun) {
+      job.deleteAfterRun = false;
+    }
+  }
+}
+
 export function createJob(
   state: { deps: { nowMs: () => number; cronConfig?: CronConfig; defaultAgentId?: string } },
   input: CronJobCreate,
@@ -223,11 +249,12 @@ export function createJob(
   const now = state.deps.nowMs();
   const id = normalizeOptionalString(input.id) ?? crypto.randomUUID();
   const schedule = normalizeJobSchedule(input.schedule, { kind: "create", nowMs: now });
+  assertLifetime(input.lifetime, input.deleteAfterRun);
   const deleteAfterRun =
     typeof input.deleteAfterRun === "boolean"
       ? input.deleteAfterRun
       : schedule.kind === "at"
-        ? true
+        ? input.lifetime === undefined
         : undefined;
   const enabled = typeof input.enabled === "boolean" ? input.enabled : true;
   if (input.activationPending && (input.payload.kind !== "script" || enabled || input.owner)) {
@@ -272,6 +299,7 @@ export function createJob(
     name: normalizeRequiredName(input.name),
     description: normalizeOptionalString(input.description),
     enabled,
+    ...(input.lifetime ? { lifetime: input.lifetime } : {}),
     deleteAfterRun,
     createdAtMs: opts?.createdAtMs ?? now,
     updatedAtMs: now,
@@ -344,6 +372,7 @@ export function applyJobPatch(
     toolsAllowExecTarget?: CronToolsAllowExecTarget;
   } & DeliveryValidationOptions,
 ) {
+  applyLifetime(job, patch);
   const wasEnabled = job.enabled;
   if (!hasCanonicalCronDeliveryMode(job.delivery)) {
     assertCanonicalCronDeliveryMode(patch.delivery ?? job.delivery);
@@ -389,7 +418,7 @@ export function applyJobPatch(
   if (typeof patch.deleteAfterRun === "boolean") {
     job.deleteAfterRun = patch.deleteAfterRun;
   } else if (patch.schedule?.kind === "at" && !wasOneShot) {
-    job.deleteAfterRun = true;
+    job.deleteAfterRun = job.lifetime === undefined;
   } else if (wasOneShot && patch.schedule && !isOneShotSchedule(patch.schedule.kind)) {
     delete job.deleteAfterRun;
   }
@@ -588,6 +617,7 @@ export function applyDeclarativeJobSpec(
     assertCanonicalCronDeliveryMode(input.delivery ?? job.delivery);
   }
   const previouslyUsedToolRuntime = cronJobUsesToolRuntime(job);
+  applyLifetime(job, input);
   const explicitlyDeclaresToolsAllow = input.payload.toolsAllow !== undefined;
   const previousToolsAllow = job.payload.toolsAllow;
   const previousToolsAllowIsDefault = job.payload.toolsAllowIsDefault;

@@ -116,6 +116,7 @@ function compactCronListJob(job: CronJob): CronCompactJob {
     review: job.state.review,
     lastRunStatus: job.state.lastRunStatus ?? job.state.lastStatus ?? null,
     lastRunError: job.state.lastError ?? null,
+    lifetime: job.lifetime,
     oneShotEnded: job.state.oneShotEnded,
     runningAtMs: job.state.runningAtMs,
     autoDisabled: job.state.autoDisabled,
