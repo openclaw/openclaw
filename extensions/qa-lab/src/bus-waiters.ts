@@ -77,7 +77,7 @@ export function createQaBusWaiterStore(getSnapshot: () => QaBusStateSnapshot) {
           }
           reject(timeoutError());
         } catch (error) {
-          reject(error);
+          reject(error instanceof Error ? error : new Error(String(error)));
         }
         waiters.delete(waiter);
       };
