@@ -73,12 +73,11 @@ function notificationSenderId(channelId: string, entry: string): string | undefi
       const id = /^(?:(?:googlechat|google-chat|gchat):)?(?:users\/)?([1-9]\d*)$/i.exec(value)?.[1];
       return id ? `users/${id}` : undefined;
     }
-    case "slack": {
-      const id =
-        /^(?:(?:slack|user):)?([UW][A-Z0-9]{8,})$/i.exec(value)?.[1] ??
-        /^<@([UW][A-Z0-9]{8,})>$/i.exec(value)?.[1];
-      return id?.toUpperCase();
-    }
+    case "slack":
+      return (
+        /^(?:(?:slack|user):)?([UW][0-9][A-Z0-9]{7,})$/.exec(value)?.[1] ??
+        /^<@([UW][0-9][A-Z0-9]{7,})>$/.exec(value)?.[1]
+      );
     default:
       return undefined;
   }

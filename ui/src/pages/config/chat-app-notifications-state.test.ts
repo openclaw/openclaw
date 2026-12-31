@@ -171,27 +171,32 @@ describe("chat app notification settings", () => {
   });
 
   it.each([
-    ["discord", "123456789012345678", "123456789012345678"],
+    ["discord", "123456789012345678", "123456789012345678", "user:alice"],
     ["discord", "discord:123456789012345678", "123456789012345678"],
     ["discord", "user:123456789012345678", "123456789012345678"],
     ["discord", "<@123456789012345678>", "123456789012345678"],
     ["discord", "<@!123456789012345678>", "123456789012345678"],
     ["telegram", "42", "42"],
-    ["telegram", "tg:4242", "4242"],
+    ["telegram", "tg:4242", "4242", "tg:@alice"],
     ["telegram", "telegram:4242", "4242"],
-    ["googlechat", "users/1234567890", "users/1234567890"],
+    ["googlechat", "users/1234567890", "users/1234567890", "users/app"],
     ["googlechat", "1234567890", "users/1234567890"],
     ["googlechat", "gchat:users/1234567890", "users/1234567890"],
     ["googlechat", "google-chat:1234567890", "users/1234567890"],
     ["googlechat", "googlechat:users/1234567890", "users/1234567890"],
-    ["slack", "U0TEST0001", "U0TEST0001"],
+    ["slack", "U0TEST0001", "U0TEST0001", "workspace"],
     ["slack", "user:U0TEST0001", "U0TEST0001"],
-    ["slack", "slack:w0test0001", "W0TEST0001"],
+    ["slack", "slack:W0TEST0001", "W0TEST0001"],
     ["slack", "<@U0TEST0001>", "U0TEST0001"],
   ])(
     "links the native %s sender for %s only after confirmation",
-    async (channelId, entry, senderId) => {
-      const { state, request } = harness({ links: [], channelId, allowFrom: [entry], admin: true });
+    async (channelId, entry, senderId, ambiguous?: string) => {
+      const { state, request } = harness({
+        links: [],
+        channelId,
+        allowFrom: ambiguous ? [ambiguous, entry] : [entry],
+        admin: true,
+      });
       await vi.waitFor(() => expect(state.loading).toBe(false));
       expect(state.prompt?.senderId).toBe(senderId);
       expect(request).not.toHaveBeenCalledWith(
@@ -212,7 +217,22 @@ describe("chat app notification settings", () => {
     ["discord", ["<@&123>", "<@123", "pk:123", "channel:123", "alice", "0123"]],
     ["telegram", ["-4242", "tg:@alice", "0", "tg:042", "channel:4242"]],
     ["googlechat", ["users/app", "users/alice@example.test", "spaces/123", "alice@example.test"]],
-    ["slack", ["team:T01234567:user:U0TEST0001", "C0TEST0001", "B0TEST0001", "alice"]],
+    [
+      "slack",
+      [
+        "team:T01234567:user:U0TEST0001",
+        "C0TEST0001",
+        "B0TEST0001",
+        "alice",
+        "workspace",
+        "WORKSPACE",
+        "slack:workspace",
+        "user:workspace",
+        "<@workspace>",
+        "slack:w0test0001",
+        "U0test0001",
+      ],
+    ],
     ["msteams", ["29:example", "00000000-0000-0000-0000-000000000001"]],
     ["matrix", ["@alice:example.test"]],
     ["other", ["123", "user:123"]],
