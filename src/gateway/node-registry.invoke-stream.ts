@@ -19,6 +19,7 @@ export type PendingSystemRunEvent = {
   runId: string;
   sessionKey?: string;
   invocationDeliveryContext?: DeliveryContext;
+  diagnosticTrace?: DiagnosticTraceContext;
   timeoutMs?: number | null;
   source?: NodeSystemRunEventSource;
 };

@@ -1,9 +1,13 @@
 import { beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { i18n } from "../i18n/index.ts";
+import { markdownContentHtml } from "../lib/markdown-content.ts";
+import { MarkdownDomReconciler } from "../lib/markdown-dom-reconciler.ts";
 import { waitForSolid } from "../test-helpers/solid-settle.ts";
 import * as markdownDetails from "./markdown-details.ts";
+import { toStreamingMarkdownDomParts } from "./markdown-live.ts";
 import { splitStableStreamingMarkdown } from "./markdown-streaming.ts";
 import * as markdownText from "./markdown-text.ts";
+import * as markdownTokens from "./markdown-tokens.ts";
 import { htmlFragment, toStreamingMarkdownParts } from "./markdown.test-support.ts";
 import { toSanitizedMarkdownHtml } from "./markdown.ts";
 
@@ -52,6 +56,98 @@ beforeAll(async () => {
 });
 
 describe("toStreamingMarkdownParts", () => {
+  it.each([false, true])(
+    "keeps open tables identical to fresh renders (progress: %s)",
+    (progressBars) => {
+      const options = { progressBars, sessionLinks: true, tableInteractions: "enabled" } as const;
+      const header = "| Key | Value | More |\n| :--- | ---: | :---: |\n";
+      const rows =
+        "| a\\|b | **bold** | `c` |\n| agent:main:demo | [go](https://example.org) | 2 |\n";
+      const table = header + rows + "| x | \\(x^2\\) | ok |\n";
+      const key = `table-parity-${progressBars}`;
+      const target = document.createElement("div");
+      const reconciler = new MarkdownDomReconciler(target);
+      onTestFinished(() => reconciler.dispose());
+      const check = (source: string) => {
+        const parts = toStreamingMarkdownDomParts(source, options, key);
+        const expected = streamHtml(source, options);
+        expect(parts.map(markdownContentHtml).join(""), source).toBe(expected);
+        if (reconciler.canPreview(key, source)) {
+          reconciler.preview(source);
+        }
+        reconciler.update(key, source, parts);
+        expect(target.innerHTML.replaceAll("<!---->", ""), source).toBe(expected);
+      };
+      for (let end = header.length; end <= table.length; end++) {
+        check(table.slice(0, end));
+      }
+      for (const suffix of [
+        "| next | `yes` | \\(y\\) |\n| active",
+        "\nParagraph\n\n```text\ncode\n```\n\n" + header + rows,
+        "~~~\ncode",
+        "[^note]: definition",
+        "| <img src=x onerror=alert(1)> | bad | end |",
+      ]) {
+        check(table + suffix);
+      }
+      check(table.replace("bold", "edited"));
+      check(header + rows);
+      check(header + rows + "| new | row | here |\n");
+      reconciler.update(key, table, [toSanitizedMarkdownHtml(table, options), ""]);
+      expect(target.innerHTML.replaceAll("<!---->", "")).toBe(
+        toSanitizedMarkdownHtml(table, options),
+      );
+    },
+  );
+
+  it("renders and canonicalizes only appended rows in interleaved streams", () => {
+    const target = document.createElement("div");
+    const reconciler = new MarkdownDomReconciler(target);
+    const render = vi.spyOn(markdownTokens, "renderMarkdownTokens");
+    const serialize = vi.spyOn(Element.prototype, "outerHTML", "get");
+    onTestFinished(() => {
+      render.mockRestore();
+      serialize.mockRestore();
+      reconciler.dispose();
+    });
+    const key = "table-row-work";
+    let source = "A | B\n--- | ---\n";
+    const append = (index: number) => {
+      source += `| **row${index}** | \`value\` |\n`;
+      reconciler.update(key, source, toStreamingMarkdownDomParts(source, {}, key));
+    };
+    append(0);
+    const first = target.querySelector("tbody tr")!;
+    expect(first.textContent).toContain("row0");
+    for (let index = 1; index <= 104; index++) {
+      streamHtml("| A |\n| --- |\n| other |\n", {}, "table-other");
+      render.mockClear();
+      serialize.mockClear();
+      append(index);
+      const cells = render.mock.calls.flatMap(([tokens]) =>
+        tokens.filter((token) => token.type === "td_open"),
+      );
+      expect(cells).toHaveLength(2);
+      expect(
+        serialize.mock.contexts.filter(
+          (node) => node instanceof HTMLTableCellElement && node.localName === "td",
+        ),
+      ).toHaveLength(2);
+    }
+    expect(target.querySelector("tbody tr")).toBe(first);
+    expect(target.innerHTML.replaceAll("<!---->", "")).toBe(toSanitizedMarkdownHtml(source));
+  });
+
+  it("charges table math once across rows and a growing final cell", () => {
+    const prefix = "\\(a\\)\n\n".repeat(198);
+    const key = "table-math";
+    let source = prefix + "| \\(head\\) |\n| --- |\n| \\(first\\) |\n";
+    for (const delta of ["", "| \\(second\\)", " |\n", "| \\(third\\) |"]) {
+      source += delta;
+      expect(streamHtml(source, {}, key)).toBe(streamHtml(source));
+    }
+  });
+
   it("renders completed paragraphs with linear sanitizer input", () => {
     let source = "";
     withSanitizerBudget(() => {

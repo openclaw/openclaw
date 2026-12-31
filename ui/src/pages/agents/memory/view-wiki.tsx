@@ -109,7 +109,7 @@ export function WikiPreviewOverlay(props: MemoryWikiPanelProps) {
                   </Loading>
                 </Errored>
               </div>
-              <openclaw-modal-actions class="memory-wiki__preview-footer">
+              <openclaw-modal-actions class="modal-actions--wide memory-wiki__preview-footer">
                 <button
                   type="button"
                   class="btn btn--subtle btn--sm"

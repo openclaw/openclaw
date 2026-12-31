@@ -40,6 +40,7 @@ extension DashboardWindowController {
     {
         let state = AppStateStore.shared
         let defaults = AppDefaults.standard
+        let provider = ComputerControlProvider.current()
         let iconStyle = defaults.string(forKey: appIconStyleKey)
             .flatMap(AppIconStyle.init(rawValue:)) ?? .paper
         let locationMode = defaults.string(forKey: locationModeKey)
@@ -74,7 +75,7 @@ extension DashboardWindowController {
                 desktopSharingEnabled: defaults.object(forKey: desktopSharingEnabledKey) as? Bool ??
                     MacNodeModeCoordinator.shared.desktopSharingEnabled,
                 computerControlEnabled: isComputerControlEnabled(),
-                computerControlProvider: ComputerControlProvider.current().rawValue,
+                computerControlProvider: provider.rawValue,
                 cuaDriverBundled: CuaDriverArtifact.bundledExecutableURL != nil,
                 peekabooBridgeEnabled: state.peekabooBridgeEnabled,
                 activeComputerPresenceEnabled: state.activeComputerPresenceEnabled,
@@ -90,7 +91,12 @@ extension DashboardWindowController {
                 location: .init(
                     mode: DeviceSettingsLocationMode(locationMode),
                     precise: defaults.object(forKey: locationPreciseKey) as? Bool ?? true),
-                additionalEntries: additionalEntries),
+                additionalEntries: additionalEntries.map { entry in
+                    guard entry.id == .eventPosting, entry.status != .granted, provider.supportsPerAppControl,
+                          permissions.contains(where: { $0.id == .accessibility && $0.status == .granted })
+                    else { return entry }
+                    return .init(id: entry.id, status: entry.status, state: entry.state, limitedToApps: true)
+                }),
             voice: .init(
                 supported: SpeechRecognitionRequestPolicy.supportsPassiveVoiceWake(
                     localeID: state.voiceWakeLocaleID),

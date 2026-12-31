@@ -176,6 +176,7 @@ export async function discoverDatabases(
       return runSqliteReadSnapshotSync(db, () => ({
         anchor: readEngineAnchorIdentity(db, pathname),
         ...readVersion(db, kind),
+        owner: kind === "agent" ? readExistingAgentSchemaMeta(db)?.agentId : undefined,
         minReader:
           kind === "state"
             ? readStateSchemaMinReader(db)
@@ -266,22 +267,24 @@ export async function discoverDatabases(
       }));
     }
     const { version, minReader } = physical ?? image;
-    targets.push({ kind, agentId, path: pathname, version, minReader, engine: anchor.engine });
+    const isOwner = registeredAgents.some(
+      (it) => it.path === pathname && it.agentId === image.owner,
+    );
+    const id = (isOwner && image.owner) || agentId;
+    if (id && retainedAgentIds.has(id)) {
+      return;
+    }
+    targets.push({ kind, agentId: id, path: pathname, version, minReader, engine: anchor.engine });
   };
   await add("state", path.join(stateDir, "state", "openclaw.sqlite"));
   let agents: string[] = [];
   try {
     agents = fs.readdirSync(path.join(stateDir, "agents"));
   } catch {}
-  for (const agentId of agents) {
-    if (retainedAgentIds.has(agentId)) {
-      continue;
+  for (const name of agents) {
+    if (!retainedAgentIds.has(name)) {
+      await add("agent", path.join(stateDir, "agents", name, "agent/openclaw-agent.sqlite"), name);
     }
-    await add(
-      "agent",
-      path.join(stateDir, "agents", agentId, "agent", "openclaw-agent.sqlite"),
-      agentId,
-    );
   }
   const configuredAgents = resolveConfiguredAgentDatabaseTargets(config, {
     env,

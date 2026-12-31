@@ -82,10 +82,10 @@ function fixture() {
     metadata,
     witness,
     capture: () => invoke("capture-legacy-operator-pending-delivery", [state, artifacts]),
-    verify: (mode = "auto-auth", restartRoute = "") =>
+    verify: (mode = "auto-auth", restartRoute = "", stage = "") =>
       invoke(
         "assert-legacy-operator-pending-delivery",
-        [updateJson, updateErr, restartRoute],
+        [updateJson, updateErr, restartRoute, stage],
         mode,
       ),
     setPending(value: Record<string, unknown> | undefined) {
@@ -184,4 +184,38 @@ it.each([
   const result = f.verify();
   expect(result.status).not.toBe(0);
   expect(result.stderr).toContain(reason);
+});
+
+it("requires exact retained bytes on resident first hop and an archive on committed restart", () => {
+  const f = fixture();
+  const { storePath, original } = JSON.parse(readFileSync(f.metadata, "utf8"));
+  const manifest = path.join(path.dirname(f.archive), "session-sqlite-migration-runs/import.json");
+  const archived = readFileSync(manifest);
+  mkdirSync(path.dirname(storePath), { recursive: true });
+  const target = { agentId: "ops", storePath, plannedMoves: [], completedMoves: [] };
+  const first = () => f.verify("manual", "resident", "first-hop");
+  const settled = () => f.verify("manual", "resident", "settled");
+  writeFileSync(storePath, original);
+  writeJson(manifest, { completedAt: 1, targets: [target] });
+  expect(first().stderr).toContain("missing verified retained legacy session import");
+  writeJson(manifest, {
+    completedAt: 1,
+    targets: [{ ...target, validationBeforeArchive: "passed" }],
+  });
+  succeeds(first());
+  succeeds(f.verify("auto-auth", "resident", "first-hop"));
+  const missingArchive = "did not archive the original legacy session bytes";
+  expect(f.verify("manual", "", "first-hop").stderr).toContain(missingArchive);
+  expect(settled().stderr).toContain(missingArchive);
+  writeFileSync(storePath, `${original} `);
+  expect(first().status).not.toBe(0);
+  writeFileSync(manifest, archived);
+  expect(settled().stderr).toContain("legacy session source survived committed restart");
+  renameSync(storePath, `${storePath}.parked`);
+  succeeds(first());
+  succeeds(settled());
+  f.recover();
+  f.recover();
+  f.setPending(undefined);
+  expect(settled().stderr).toContain("exactly once");
 });

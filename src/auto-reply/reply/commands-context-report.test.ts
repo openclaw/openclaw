@@ -1,6 +1,6 @@
-import { mkdtemp, readFile, rm, unlink } from "node:fs/promises";
+import { mkdtemp, readFile, rm, rmdir, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { resolveBuiltInModelProfile } from "../../agents/model-profiles/built-in.js";
@@ -154,7 +154,11 @@ async function contextMap(options: NonNullable<Parameters<typeof makeParams>[2]>
     throw new Error("missing context map media path");
   }
   const mediaUrl = result.mediaUrl;
-  onTestFinished(() => unlink(mediaUrl));
+  expect(basename(mediaUrl)).toBe("context-map.png");
+  onTestFinished(async () => {
+    await unlink(mediaUrl);
+    await rmdir(dirname(mediaUrl));
+  });
   return { ...result, mediaUrl };
 }
 
@@ -726,7 +730,11 @@ describe("buildContextReply", () => {
       if (!mediaUrl) {
         throw new Error("missing context map media path");
       }
-      onTestFinished(() => unlink(mediaUrl));
+      expect(basename(mediaUrl)).toBe("context-map.png");
+      onTestFinished(async () => {
+        await unlink(mediaUrl);
+        await rmdir(dirname(mediaUrl));
+      });
       return readFile(mediaUrl);
     };
 
@@ -790,10 +798,10 @@ describe("buildContextReply", () => {
 
   it("shows estimate-only detail output when cached context usage is unavailable", async () => {
     const result = await buildContextReply(detailParams({ totalTokensFresh: false }));
-    expect(result.text).toContain("Tracked prompt estimate: 1,020 chars (~255 tok)");
+    expect(result.text).toContain("Tracked prompt estimate: 1,030 chars (~258 tok)");
     expect(result.text).toContain("Actual context usage (cached): unavailable");
     expect(result.text).toContain("Session tokens (cached): unknown / ctx=8,192");
-    expect(result.text).not.toContain("~645 tok");
+    expect(result.text).not.toContain("~642 tok");
   });
 
   it("prefers the target session entry from sessionStore for cached context stats", async () => {
@@ -818,13 +826,14 @@ describe("buildContextReply", () => {
       const result = await buildContextReply(params);
 
       expect(result.text).toContain("Actual context usage (cached): 900 tok");
+      expect(result.text).toContain("Untracked provider/runtime overhead: ~642 tok");
       expect(result.text).toContain("Session tokens (cached): 900 total / ctx=8,192");
       expect(result.text).not.toContain("Actual context usage (cached): 111 tok");
     });
   });
 
   it("omits unknown native project-document bytes from context maps", async () => {
-    expect((await contextMap({ nativeUnverified: true })).text).toContain("Tracked: 1,020 chars");
+    expect((await contextMap({ nativeUnverified: true })).text).toContain("Tracked: 1,030 chars");
   });
 
   it("includes transcript conversation size in context maps", async () => {
@@ -859,7 +868,7 @@ describe("buildContextReply", () => {
         modelOnlyPromptChars: 5,
       },
     });
-    expect(result.text).toContain("Tracked: 10,542 chars");
+    expect(result.text).toContain("Tracked: 10,552 chars");
     expect(result.text).toContain("Conversation: 22 chars (~6 tok)");
   });
 

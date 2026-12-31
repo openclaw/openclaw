@@ -429,16 +429,19 @@ it("drains admitted session backfill in one apply command with search disabled",
   });
 });
 
-it("rejects local session rollback with archive input", async () => {
-  const { runMemorySessionBackfill } = await import("./cli-session-backfill.runtime.js");
-  const json = spyRuntimeJson(defaultRuntime);
-  await expect(
-    runMemorySessionBackfill({ rollback: true, archiveFiles: ["archive.jsonl"], json: true }),
-  ).rejects.toThrow(
-    "Memory session-backfill --rollback cannot be combined with input, range, or --apply options.",
-  );
-  expect(json).not.toHaveBeenCalled();
-});
+it.each([{ archiveFiles: ["archive.jsonl"] }, { from: "" }, { to: "" }])(
+  "rejects local session rollback with input %j",
+  async (input) => {
+    const { runMemorySessionBackfill } = await import("./cli-session-backfill.runtime.js");
+    const json = spyRuntimeJson(defaultRuntime);
+    await expect(
+      runMemorySessionBackfill({ rollback: true, ...input, json: true }),
+    ).rejects.toThrow(
+      "Memory session-backfill --rollback cannot be combined with input, range, or --apply options.",
+    );
+    expect(json).not.toHaveBeenCalled();
+  },
+);
 
 it("allows local session rollback with an empty archive list and a limit", async () => {
   const { runMemorySessionBackfill } = await import("./cli-session-backfill.runtime.js");
@@ -951,6 +954,31 @@ it("propagates forget failures without a success report", async () => {
     run(["forget", "--session", "fixture-session", "--dry-run", "--json"]),
   ).rejects.toThrow("Memory forget failed: fixture operation rejected");
   expect(writeJson).not.toHaveBeenCalled();
+});
+
+it("reports that Gateway search keeps working during a folder rebuild", async () => {
+  mockStatus(
+    {
+      workspaceDir: undefined,
+      custom: {
+        indexIdentity: {
+          status: "mismatched",
+          reason: "index scope changed",
+          code: "scope",
+          owner: "configuration",
+          scopeOnly: true,
+        },
+      },
+    },
+    {
+      probeVectorAvailability: vi.fn(async () => true),
+      probeEmbeddingAvailability: vi.fn(async () => ({ ok: true })),
+    },
+  );
+  const log = spyRuntimeLogs(defaultRuntime);
+  await run("status --deep");
+  expectLogged(log, "the Gateway searches notes already indexed in the current folders");
+  expectNotLogged(log, "paused until memory is rebuilt");
 });
 
 it("qualifies json search results when the index remains stale", async () => {

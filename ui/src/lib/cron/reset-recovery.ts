@@ -30,6 +30,7 @@ type Reauthorization = {
 };
 
 type Recovery = {
+  loaded?: boolean;
   jobs: SuspendedAutomation[];
   busy: boolean;
   error?: "load" | "restore";
@@ -86,7 +87,7 @@ function createRecovery(gateway: ApplicationGateway) {
     );
   }
 
-  async function refresh(source: "automatic" | "manual" = "manual") {
+  async function refresh(source: "automatic" | "manual" = "manual", unanswered = false) {
     if (!client || state.busy) {
       return;
     }
@@ -136,7 +137,11 @@ function createRecovery(gateway: ApplicationGateway) {
         publish({
           ...state,
           jobs: reviewed,
-          error: state.error === "restore" ? "restore" : undefined,
+          loaded: true,
+          error:
+            (unanswered || state.error === "restore") && reviewed.some(canRestoreAutomation)
+              ? "restore"
+              : undefined,
         });
       }
     } catch {
@@ -218,6 +223,7 @@ function createRecovery(gateway: ApplicationGateway) {
       const controller = new AbortController();
       confirmation = controller;
       publish({ jobs: state.jobs, busy: true });
+      let unanswered = false;
       try {
         if (!(await confirm(controller.signal)) || !current(request)) {
           return;
@@ -239,14 +245,12 @@ function createRecovery(gateway: ApplicationGateway) {
           });
         }
       } catch {
-        if (current(request)) {
-          publish({ ...state, error: "restore" });
-        }
+        unanswered = true;
       } finally {
         if (current(request)) {
           confirmation = undefined;
           publish({ ...state, busy: false });
-          await refresh();
+          await refresh("manual", unanswered);
         }
       }
     },

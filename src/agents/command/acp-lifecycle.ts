@@ -8,6 +8,7 @@ import { emitAgentAuditEvent, emitAgentEvent } from "../../infra/agent-events.js
 import { emitTrustedDiagnosticEvent } from "../../infra/diagnostic-events.js";
 import { PROXY_ENV_KEYS as ACP_PROXY_ENV_KEYS } from "../../infra/net/proxy-env.js";
 import { redactSensitiveText } from "../../logging/redact.js";
+import { readSessionStallFields } from "../../sessions/session-controller.watchdog-error.js";
 import { buildAgentRunTerminalOutcomeFromLifecycleEvent } from "../agent-run-terminal-outcome.js";
 import type { AgentRunTerminalReplySnapshot } from "../agent-run-terminal-reply.types.js";
 import { resolveAgentRunAbortLifecycleFields } from "../run-termination.js";
@@ -150,7 +151,7 @@ export function resolveAcpLifecycleEndFields(
 ) {
   const abortFields = resolveAgentRunAbortLifecycleFields(signal);
   if (abortFields.aborted) {
-    return abortFields;
+    return { ...abortFields, ...readSessionStallFields(signal?.reason) };
   }
   const terminalReason = resolveAcpToolTerminalReason(
     undefined,
@@ -414,6 +415,7 @@ export function emitAcpLifecycleError(
   return emitAcpTerminalLifecycle(params, {
     phase: "error",
     ...(!params.auditOnly ? { error: formatAcpErrorChain(params.error) } : {}),
+    ...readSessionStallFields(params.abortSignal?.reason),
     endedAt: Date.now(),
     ...lifecycleFields,
     ...(params.terminalReply ? { terminalReply: params.terminalReply } : {}),

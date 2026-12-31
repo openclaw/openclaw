@@ -20,7 +20,11 @@ import {
   captureReplyMessageInjectionTarget,
 } from "../../sessions/session-controller.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
-import { retireSessionControllerInput } from "../../sessions/session-controller.mailbox-source.js";
+import {
+  beginSessionControllerSourceInjection,
+  retireSessionControllerInput,
+} from "../../sessions/session-controller.mailbox-source.js";
+import { claimSessionControllerTask } from "../../sessions/session-controller.mailbox-task.js";
 import { reserveSessionControllerSource } from "../../sessions/session-controller.mailbox.js";
 import { createExpectedProfileBinding } from "../expected-profile.js";
 import { dispatchInboundMessageMock, installGatewayTestHooks } from "../test-helpers.js";
@@ -52,8 +56,19 @@ function expectUntouched(fixture: Fixture, operation: Operation, cancel: ReturnT
   expect(loadTranscriptEventsSync(fixture.scope)).toEqual(fixture.activeTranscript);
 }
 
-it("keeps an ordinary browser send behind an earlier input during preparation", async () => {
+it.for([
+  { ahead: "a message in preparation", waits: true },
+  { ahead: "a person's waiting message", state: "waiting", person: true, waits: true },
+  { ahead: "a message the agent has but has not read", state: "submitted", waits: false },
+  { ahead: "a command result in preparation", person: false, waits: false },
+  { ahead: "a waiting command result", state: "waiting", person: false, waits: false },
+  { ahead: "a waiting helper report", state: "waiting", waits: false },
+  { ahead: "a waiting result (unknown sender)", state: "waiting", unknown: true, waits: true },
+])("makes an ordinary browser send wait behind $ahead: $waits", async (row) => {
   await using fixture = await createFixture();
+  if (!row.unknown) {
+    bindChatProfile(fixture.client, "ordinary-send@example.test");
+  }
   const { sessionKey, storePath, sessionId, agentId } = fixture.scope;
   const earlier = reserveSessionControllerSource(sessionKey, {
     policy: { mode: "followup" },
@@ -64,17 +79,30 @@ it("keeps an ordinary browser send behind an earlier input during preparation", 
       agentId,
     }),
   });
+  earlier.fromPerson = row.person;
+  const turn =
+    row.state === "waiting"
+      ? claimSessionControllerTask(earlier, () => {}).catch(() => undefined)
+      : undefined;
+  const injection =
+    row.state === "submitted" ? beginSessionControllerSourceInjection(earlier) : undefined;
+  await injection?.admit();
+  injection?.submitted();
   try {
     const ack = await fixture.send();
     expect(ack.mock.calls[0]?.[0]).toBe(true);
     await fixture.dispatchedRecorder;
     expect(dispatchInboundMessageMock).toHaveBeenCalledWith(
       expect.objectContaining({
-        replyOptions: expect.objectContaining({ queueModeOverride: "followup" }),
+        replyOptions: expect.objectContaining({
+          queueModeOverride: row.waits ? "followup" : undefined,
+        }),
       }),
     );
   } finally {
+    injection?.finish(false);
     retireSessionControllerInput(earlier);
+    await turn;
   }
 });
 
@@ -95,6 +123,10 @@ it.for([
     const entered = createDeferred();
     const release = createDeferred();
     const finished = createDeferred();
+    const consumption = createDeferred();
+    const decision = createDeferred();
+    const finishDecision = vi.fn(decision.resolve);
+    const takeDecision = vi.fn(() => finishDecision);
     const terminal = createDeferred();
     const nativeEntered = vi.fn();
     const enqueued = vi.fn();
@@ -150,17 +182,23 @@ it.for([
             assertCurrent();
             enqueued(text);
             options?.onQueueAccepted?.(true);
+            await withinTest(consumption.promise, signal);
           } finally {
             finished.resolve();
           }
         },
       },
     });
-    const request = fixture.send(undefined, { expectedProfileId: profile.id });
+    const request = fixture.send(undefined, {
+      expectedProfileId: profile.id,
+      takeSessionInterventionDecision: takeDecision,
+    });
     try {
       const respond = await withinTest(request, signal);
       expect(respond.mock.calls[0]).toMatchObject({ 0: true, 1: { status: "started" } });
       await withinTest(entered.promise, signal);
+      expect(takeDecision).toHaveBeenCalledOnce();
+      expect(finishDecision).not.toHaveBeenCalled();
       if (older) {
         expect(older.mailbox.owner.active).toBe(operation);
         expect(older.injectionOrder.resolved).toBe(false);
@@ -175,6 +213,8 @@ it.for([
       if (older) {
         retireSessionControllerInput(older);
       }
+      await withinTest(decision.promise, signal);
+      consumption.resolve();
       await withinTest(finished.promise, signal);
       expect(nativeEntered).toHaveBeenCalledOnce();
       if (change === "same profile") {
@@ -204,6 +244,7 @@ it.for([
         expect.anything(),
       );
     } finally {
+      consumption.resolve();
       phaseObserver.mockRestore();
       if (older) {
         retireSessionControllerInput(older);

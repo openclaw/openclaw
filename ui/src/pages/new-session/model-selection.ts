@@ -154,7 +154,7 @@ export abstract class NewSessionModelSelection {
     this.restoringPreference = false;
     this.fastModeSelected = true;
     this.fastMode = normalizeChatFastModeInput(value);
-    this.persistSelection();
+    this.onSelectionChange({ fastMode: this.fastMode });
     this.notify();
   };
 
@@ -295,7 +295,9 @@ export abstract class NewSessionModelSelection {
       return false;
     }
     const selection = reconcileDraftModelSelection({
-      model: restoreSavedModelRef(preference.model?.trim() ?? "", options.catalog),
+      model:
+        options.linkedModel ??
+        restoreSavedModelRef(preference.model?.trim() ?? "", options.catalog),
       agentRuntime: preference.agentRuntime,
       thinkingLevel: preference.thinkingLevel ?? "",
       fastMode: preference.fastMode,

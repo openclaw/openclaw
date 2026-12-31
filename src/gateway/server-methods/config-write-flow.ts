@@ -178,11 +178,19 @@ export function respondConfigWriteApplicationOutcome(params: {
   client: Parameters<typeof resolveControlPlaneActor>[0];
   respond: RespondFn;
   success: Record<string, unknown>;
-  persistedConfig: Record<string, unknown>;
+  persistedConfig: Record<string, unknown> | undefined;
 }): boolean {
   const { outcome, mode } = params;
   if (outcome === "applied") {
     return false;
+  }
+  if (!params.persistedConfig) {
+    const message =
+      outcome === "applied-restart-required"
+        ? "The saved SSH sign-in is active, but the Gateway needs a recovery restart. No settings were changed."
+        : "The saved SSH sign-in was not activated. No settings were changed. Complete any pending plugin or Gateway update separately, then retry the sign-in.";
+    params.respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, message));
+    return true;
   }
   if (outcome === "restart-pending" && isCliRoutedConfigPatch(mode, params.client)) {
     params.respond(true, { ...params.success, restartPending: true }, undefined);
@@ -200,7 +208,7 @@ export function respondConfigWriteApplicationOutcome(params: {
   const message = deferred
     ? `${mode} saved but deferred: ${deferred.reason} ${deferred.appliesWhen}`
     : outcome === "applied-restart-required"
-      ? `${mode} persisted and updated the active Gateway, but a recovery restart is required; wait for the Gateway to restart, then run config.get to confirm the active revision`
+      ? `${mode} persisted and updated the active Gateway, but a recovery restart is required. Check the Gateway logs and restart the Gateway manually if no restart is scheduled. After restart, run config.get to confirm the active revision`
       : outcome === "restart-pending"
         ? `${mode} persisted and was accepted for restart; wait for the Gateway to restart, then run config.get to confirm the active revision`
         : `${mode} persisted but was not applied to the active Gateway (${status}); run config.get, then use config.apply to reapply the saved config or restart the Gateway`;
@@ -242,17 +250,22 @@ export async function commitGatewayConfigWrite(params: {
   writeOptions: ConfigWriteOptions;
   nextConfig: OpenClawConfig;
   context?: GatewayRequestContext;
-  disconnectSharedAuthClients?: boolean;
+  disconnectSharedAuthClients?: boolean | (() => boolean);
   awaitRuntimeApplication?: boolean;
+  reapplySaved?: ConfigWriteSnapshot;
   respond?: RespondFn;
 }) {
   const previousRuntimeConfig =
     params.context?.getCommittedRuntimeConfig?.() ?? params.snapshot.config;
   const application = params.awaitRuntimeApplication
-    ? createRuntimeConfigWriteApplication(captureGatewayRootWorkAdmissionContinuationScope()?.run)
+    ? createRuntimeConfigWriteApplication(captureGatewayRootWorkAdmissionContinuationScope()?.run, {
+        requireImmediateApplication:
+          params.writeOptions.runtimeRefresh?.requireImmediateApplication,
+      })
     : undefined;
   holdGatewayPolicyResponse(params.respond);
   const result = await replaceConfigFile({
+    ...(params.reapplySaved ? { reapplySaved: params.reapplySaved } : {}),
     sourceConfig: params.nextConfig,
     baseHash: resolveConfigSnapshotHash(params.snapshot) ?? undefined,
     writeOptions: attachRuntimeConfigWriteApplication<ConfigWriteOptions>(
@@ -289,7 +302,11 @@ export async function commitGatewayConfigWrite(params: {
             result.nextConfig,
             previousRuntimeConfig,
           );
-          if (params.disconnectSharedAuthClients) {
+          if (
+            typeof params.disconnectSharedAuthClients === "function"
+              ? params.disconnectSharedAuthClients()
+              : params.disconnectSharedAuthClients
+          ) {
             params.context?.disconnectClientsUsingSharedGatewayAuth?.();
           }
         });

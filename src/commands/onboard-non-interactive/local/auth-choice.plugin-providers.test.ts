@@ -130,6 +130,19 @@ function mockProvider(
 }
 
 describe("applyNonInteractivePluginProviderChoice", () => {
+  it.each(["openai", "openrouter-oauth", "xai-oauth", "minimax-global-oauth"])(
+    "offers terminal and automation options for the interactive-only %s auth choice",
+    async (authChoice) => {
+      mockProvider(authChoice, undefined);
+      expect(await applyChoice({ authChoice })).toBeNull();
+      expectRuntimeErrorIncludes(`Auth choice "${authChoice}" requires interactive mode.`);
+      expectRuntimeErrorIncludes("For automation, run openclaw onboard --help");
+      expectRuntimeErrorIncludes("non-interactive --auth-choice");
+      expectRuntimeErrorIncludes("Run openclaw onboard in an interactive terminal");
+      expect(runtime.exit).toHaveBeenCalledWith(1);
+    },
+  );
+
   it.each([false, true])(
     "keeps utility onboarding separate from the previous implicit primary (legacy: %s)",
     async (legacy) => {

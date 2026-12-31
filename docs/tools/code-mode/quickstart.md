@@ -9,15 +9,12 @@ read_when:
 
 ## Enable code mode
 
-When `tools.codeMode` is absent, OpenClaw uses the `"auto"` tier: Code Mode
-engages only for models marked preferred in the provider catalog. No
-configuration is required for this default.
+By default (`"auto"`), Code Mode turns on only for models marked as preferred. You do not need to
+configure anything. See the
+[model list](/tools/code-mode/configuration#shipped-preferred-models).
 
-Use **Settings → Agents → Agent defaults → Tools → Code Mode** to change the
-global setting. On selects Auto for evaluated models, not force-on for every
-model. Changes apply to future agent runs without restarting the Gateway.
-
-The same tier in config:
+To change it, use **Settings → Agents → Agent defaults → Tools → Code Mode**. There, On means
+`"auto"`. Changes apply to future agent runs without a Gateway restart. In config:
 
 ```json5
 {
@@ -37,24 +34,17 @@ To turn Code Mode on for every tool-capable run, regardless of model:
 }
 ```
 
-Object form also works: `tools.codeMode.enabled` accepts `false`, `true`, and
-`"auto"`. Code Mode stays off for `false` or for an authored object without
-`enabled`, unless an agent or model override enables it. Setting limits or
-other options does not enable it.
+Set `codeMode: false` to turn it off.
 
-Code Mode defaults to Node's `node:vm` executor for trusted execution. Select
-QuickJS in the same settings panel or set `tools.codeMode.executor: "quickjs"`
-for hardened guest isolation. `node:vm` is not a security boundary; read
-[Code Mode executors](/tools/code-mode/executors) before choosing. See
-[Automatic per-model activation](/tools/code-mode/configuration#automatic-per-model-activation)
-for the shipped model list.
+The default Node executor is not a security boundary. For isolated execution, set
+`tools.codeMode.executor: "quickjs"`. Read [Code Mode executors](/tools/code-mode/executors) before you
+choose.
 
-If you use sandboxed agents with configured MCP servers, also allow the
-bundled MCP plugin in the sandbox tool policy, for example
+If you use sandboxed agents with MCP servers, also allow the MCP plugin in the sandbox:
 `tools.sandbox.tools.alsoAllow: ["bundle-mcp"]`. See
-[Configuration - tools and custom providers](/gateway/config-tools#mcp-and-plugin-tools-inside-sandbox-tool-policy).
+[MCP and plugin tools in the sandbox](/gateway/config-tools#mcp-and-plugin-tools-inside-sandbox-tool-policy).
 
-Set explicit limits for tighter bounds:
+To change executor or limits, use the object form. Include `enabled`; without it, Code Mode is off:
 
 ```json5
 {
@@ -63,25 +53,18 @@ Set explicit limits for tighter bounds:
       enabled: true,
       executor: "quickjs",
       timeoutMs: 10000,
-      memoryLimitBytes: 67108864,
-      maxOutputBytes: 65536,
-      maxSnapshotBytes: 10485760,
-      maxPendingToolCalls: 16,
-      snapshotTtlSeconds: 900,
-      searchDefaultLimit: 8,
-      maxSearchLimit: 50,
     },
   },
 }
 ```
 
+See [Code Mode configuration](/tools/code-mode/configuration) for all fields.
+
 ## Override one model
 
-Set `codeMode: true` or `codeMode: false` on an exact `provider/model` entry in
-`agents.defaults.models`. Omit it to inherit the parent setting, including
-`"auto"`. The model field accepts only a boolean; `"auto"` belongs on the
-global or per-agent `tools.codeMode` setting. Wildcard rows such as
-`"openai/*"` cannot set `codeMode`; config validation rejects them.
+Set `codeMode: true` or `codeMode: false` on an exact `provider/model` entry. The value must be a
+boolean; `"auto"` is only for global and per-agent settings. Wildcard entries such as `"openai/*"`
+cannot set `codeMode`.
 
 ```json5
 {
@@ -106,40 +89,23 @@ global or per-agent `tools.codeMode` setting. Wildcard rows such as
 }
 ```
 
-This enables Code Mode for the model except on the `research` agent.
-Activation uses the first explicit setting in this order:
+This turns Code Mode on for the model, except on the `research` agent. `agentRuntime.id: "openclaw"`
+is needed because OpenAI models usually run on Codex, which OpenClaw Code Mode does not control.
 
-1. `agents.entries.<agent>.models["provider/model"].codeMode`.
-2. `agents.entries.<agent>.tools.codeMode.enabled` (or its boolean/`"auto"` shorthand).
-3. `agents.defaults.models["provider/model"].codeMode`.
-4. `tools.codeMode.enabled` (or its shorthand); a completely absent global
-   setting defaults to `"auto"`, while an authored object without `enabled`
-   defaults to `false`.
+OpenClaw uses the first of these that is set:
 
-In the Control UI, open **Settings → Agents → Agent defaults**, show
-**Advanced** settings, and find **Models** under **Agent Defaults**. Each model
-has a **Code Mode** selector: **Default** removes the override, **On** saves
-`true`, and **Off** saves `false`. For agent-specific overrides, expand
-**Agent List**, then the agent's **Agent Model Overrides**. Unsupported fields
-stay marked for **Raw** editing.
+1. `agents.entries.<agent>.models["provider/model"].codeMode`
+2. `agents.entries.<agent>.tools.codeMode.enabled` (or its shorthand)
+3. `agents.defaults.models["provider/model"].codeMode`
+4. `tools.codeMode.enabled` (or its shorthand)
 
-Overrides apply to the selected model on future runs, including fallback
-models. They do not enable tools on a tool-free run, change runtime selection,
-or control Codex native Code Mode. The example sets `agentRuntime.id:
-"openclaw"` because OpenAI routes may otherwise use Codex. Limits still come
-from the global and per-agent `tools.codeMode` options.
+In the Control UI, open **Settings → Agents → Agent defaults**, show **Advanced** settings, and find
+**Models**. Each model has a **Code Mode** selector: **Default**, **On**, or **Off**. For one agent,
+use **Agent List**, then **Agent Model Overrides**.
 
 ## What the model does
 
-Each `exec` starts a fresh JavaScript context. Variables and functions do not
-carry over between cells; `wait` resumes the same cell. Use
-`await store(key, value)` and `await load(key)` for small JSON values needed
-across turns in this session, including after a restart. See the
-[session store](/tools/code-mode/guest-api#session-store).
-
-For a tool with a declared output such as
-`Array<{ id: string; paid: boolean; tons: number }>`, one program can select,
-call, and transform it:
+The model writes a program that finds a tool, calls it, and works with the result:
 
 ```javascript
 const [shipmentTool] = await catalog.search("list shipments");
@@ -147,31 +113,23 @@ const shipments = await shipmentTool({});
 return shipments.filter((shipment) => !shipment.paid && shipment.tons > 10);
 ```
 
-Declared output fields can feed later calls in the same `exec`.
+Each `exec` starts with fresh variables. To keep small values across cells and turns, use the
+[session store](/tools/code-mode/guest-api#session-store).
 
-When a quick-index line ends in `-> ?`, the output shape is unknown. Return the
-final tool call unchanged or save it for a bounded preview. Inspect it, then use
-a later `exec` for field-dependent logic.
+If the prompt shows `-> ?` for a tool, its result shape is unknown. The model should return or save the
+result first, look at it, and use its fields in a later `exec`.
 
 ## Reuse data across cells
 
-When a final object or array would exceed the output or model-result budget,
-interactive `exec` and `wait` save it automatically when capacity permits. The
-completed result contains
+If the final object or array is too large, `exec` and `wait` save it and return a reference:
 `value: { truncated: true, reference: { id, bytes, count, shape, preview, previewTruncated }, guidance }`.
-Pass the reference `id` to `results.load(id)` in another cell. Small values
-keep their ordinary shape; emitted `text` and `json` output is not saved
-automatically.
 
-Save a fetched result explicitly when later steps need it:
+You can also save a result yourself when later steps need it:
 
 ```javascript
 const [shipmentTool] = await catalog.search("list shipments");
 return await results.save(await shipmentTool({}));
 ```
-
-Return this descriptor directly as the cell's output; the full value stays in
-saved storage.
 
 | Reference field    | Meaning                                                                         |
 | ------------------ | ------------------------------------------------------------------------------- |
@@ -182,45 +140,29 @@ saved storage.
 | `preview`          | Bounded string. Complete JSON for small values; sampled data for larger values. |
 | `previewTruncated` | `true` when the preview is incomplete.                                          |
 
-Sampled shapes are observations, not schemas. Sampling visits at most 128
-nodes, five levels, and 16 keys per object, prioritizing the eight largest
-arrays. Descriptors fit within 768 encoded JSON bytes. Load the original JSON
-before processing full data:
+`shape` is a sample, not a schema. Load the full value before you process it:
 
 ```javascript
 const shipments = await results.load("result_<id from the previous cell>");
 return shipments.filter((shipment) => !shipment.paid).length;
 ```
 
-Each load returns an independent copy. `await results.delete(id)` releases
-capacity. Missing or expired references reject with a catchable error.
-`API.read("results.d.ts")` documents the API; loaded data is typed `unknown`.
-
-References expire when the current reply ends; never reuse ids from earlier
-turns. They survive cell completion and `wait`, but not reply end, abort,
-catalog replacement, permission changes, or Gateway restart. They are
-snapshots: fetch again when current external state matters. The results store
-holds at most 64 values within `min(memoryLimitBytes, maxSnapshotBytes)`
-encoded JSON bytes (10 MiB by default). New saves fail when full; existing
-references are never evicted. Headless execution does not save automatically.
-If a reference cannot be delivered, the call still completes with an ordinary
-truncation marker explaining that the full result was not retained.
+- References expire when the reply ends. Do not reuse ids from earlier turns.
+- They are snapshots. Fetch again when you need current data.
+- At most 64 values and 10 MiB by default can be saved. When full, new saves fail. Free space with
+  `await results.delete(id)`.
+- A missing or expired reference gives an error you can catch.
 
 ## Recover from tool errors
 
-Hidden catalog tools are not top-level model tools. In the embedded harness, a
-direct call to a unique hidden name runs the tool without adding it to the
-visible surface. For ambiguous names, use the quick-index callable or
-`catalog.search(...)` inside `exec`; normalized names and MCP namespaces can
-differ from the original tool name.
+<Warning>
+OpenClaw does not repeat or undo a failed program. Earlier calls may have changed something, and the
+failed call may have partly worked. Check the current state before you retry, and do not repeat
+completed actions such as sending a message.
+</Warning>
 
-Thrown tool errors are catchable. Returned values may instead report failure.
-Follow the tool's result contract, and inspect possible effects before retrying.
-Thrown errors carry diagnostic fields: `code` is `input_contract`,
-`output_contract`, `invalid_contract`, `invalid_input`, or `tool_error`;
-`location` holds the guest call-site frames when available. `effectStatus` is
-always `"unknown"` and never grants retry permission: a tool can throw an input
-error after starting work.
+Await every tool call. A tool error that is not caught fails the cell. The model can read the error, fix
+its program, and continue:
 
 ```javascript
 try {
@@ -230,30 +172,17 @@ try {
 }
 ```
 
-`output_contract` means the tool's response failed its declared output schema.
-The error lists up to five validation details (each up to 256 UTF-8 bytes plus a
-truncation marker) with field paths, such as `receipt.count: must be number`,
-and omits the response body. Check current state before retrying.
+Thrown errors have a `code`: `input_contract`, `output_contract`, `invalid_contract`, `invalid_input`,
+or `tool_error`. `effectStatus` is always `"unknown"`, so never use an error code as permission to retry.
 
-Await every tool call or handle its rejection. An unhandled rejection, including
-one from an unawaited call or timer callback, fails the cell.
+`output_contract` means the tool ran, but its result did not match its declared shape. The message names
+the fields, such as `receipt.count: must be number`.
 
-Syntax errors are detected before execution; their message is bounded to 240
-UTF-16 units. Syntax errors and uncaught nested tool failures become failed
-`exec` or `wait` results. The model can read the error, correct its code, and
-continue with the normal tool surface.
-
-OpenClaw does not replay a failed program. Earlier calls may have changed
-state, and a failed call may have partially applied. Inspect state and do not
-repeat completed actions. This also applies after `wait` resumes a cell.
-
-Every later call runs hooks and approvals again. Consumed voice confirmations
-stay consumed. Cancellation, terminal tool outcomes, sandbox restrictions,
-approval requirements, and policy denials behave as usual.
+Some tools return a failure instead of throwing. Check the result as well.
 
 ## Verify the active surface
 
-To confirm the model payload shape, run the Gateway with targeted logging:
+To see which tools the model gets, run the Gateway with extra logging:
 
 ```bash
 OPENCLAW_DEBUG_CODE_MODE=1 \
@@ -262,22 +191,18 @@ OPENCLAW_DEBUG_MODEL_PAYLOAD=tools \
 openclaw gateway
 ```
 
-With Code Mode active, the logged tool names should be `exec` and `wait`.
-`OPENCLAW_DEBUG_MODEL_PAYLOAD=full-redacted` also reports request shape and the
-complete tool-name list; it never logs prompt, message, or tool content.
+With Code Mode active, the log lists `exec`, `wait`, and any tools that stay directly visible. For more
+debug options, see [Debugging](/tools/code-mode/troubleshooting#debugging).
 
 ## Use Swarm for agent fan-out
 
-[Swarm](/tools/swarm) adds `agents.run()`, `phase()`, and `log()` guest globals
-for orchestrating concurrent sub-agents with normal JavaScript control flow.
-Swarm is enabled by default; Code Mode activation is separate.
+[Swarm](/tools/swarm) lets a program run several sub-agents at once with `agents.run()`, `phase()`, and
+`log()`. It is on by default and needs the `sessions_spawn` tool to be allowed for the run.
 
-The Swarm globals, `API.read("agents.d.ts")`, and Swarm prompt hints appear only
-when Swarm is enabled and the native OpenClaw `sessions_spawn` tool is in the
-catalog and allowed for the run. An MCP tool with the same name does not
-qualify. `agents.run()` does not require the standalone `agents_wait` tool;
-direct low-level Swarm use requires both tools.
+To turn it off, set `tools.swarm: false`, globally or under an agent's `tools`.
 
-Set `tools.swarm: false` or `tools.swarm.enabled: false`, globally or under an
-agent's `tools`, to opt out. Code Mode does not override that opt-out or grant
-tools denied by policy.
+## Related
+
+- [Code Mode](/tools/code-mode)
+- [Code Mode configuration](/tools/code-mode/configuration)
+- [Code Mode troubleshooting](/tools/code-mode/troubleshooting)

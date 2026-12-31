@@ -27,7 +27,7 @@ export async function listMSTeamsDirectoryPeersLive(params: {
 
   const users = await searchGraphUsers({ token, query, top: limit });
 
-  return users.flatMap((user): ChannelDirectoryEntry[] => {
+  const peers = users.flatMap((user): ChannelDirectoryEntry[] => {
     const id = user.id?.trim();
     if (!id) {
       return [];
@@ -44,6 +44,7 @@ export async function listMSTeamsDirectoryPeersLive(params: {
       },
     ];
   });
+  return peers.slice(0, limit);
 }
 
 export async function listMSTeamsDirectoryGroupsLive(params: {

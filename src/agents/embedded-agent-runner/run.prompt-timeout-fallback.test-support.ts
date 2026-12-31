@@ -364,7 +364,7 @@ describe("runEmbeddedAgent prompt timeout fallback handoff", () => {
         expect(result.meta.executionTrace?.fallbackUsed).not.toBe(true);
         expect(result.meta.error).toMatchObject({ kind: "incomplete_turn" });
         expect(result.payloads).toEqual([
-          { text: expect.stringContaining("model idle timeout"), isError: true },
+          { text: expect.stringContaining("AI model stopped responding"), isError: true },
         ]);
         expect(JSON.stringify(result.payloads)).not.toContain("no final summary was produced");
         return;
