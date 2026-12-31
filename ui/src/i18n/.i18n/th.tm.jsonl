@@ -13866,7 +13866,6 @@
 ["updates.history.errorOutput","Error output","เอาต์พุตข้อผิดพลาด","2026-12-04T22:54:39.217Z"]
 ["updates.history.facts.earlierVersion","Going back to an earlier version","การกลับไปใช้เวอร์ชันก่อนหน้า","2026-12-07T10:20:47.414Z"]
 ["updates.history.facts.installedAs","Installed as","ติดตั้งในรูปแบบ","2026-12-07T10:20:47.414Z"]
-["updates.history.facts.installedOn","{kind} on {branch}","{kind} บน {branch}","2026-12-07T10:20:47.414Z"]
 ["updates.history.facts.typical","Typical update","การอัปเดตโดยทั่วไป","2026-12-07T10:20:47.414Z"]
 ["updates.history.facts.typicalOffline","Gateway offline about {downtime}","เกตเวย์ออฟไลน์ประมาณ {downtime}","2026-12-07T14:39:21.148Z"]
 ["updates.history.facts.typicalValue","About {total}","ประมาณ {total}","2026-12-07T10:20:47.414Z"]

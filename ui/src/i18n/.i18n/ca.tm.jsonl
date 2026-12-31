@@ -13924,7 +13924,6 @@
 ["updates.history.errorOutput","Error output","Sortida d'errors","2026-12-04T22:58:04.548Z"]
 ["updates.history.facts.earlierVersion","Going back to an earlier version","Retorn a una versió anterior","2026-12-07T10:22:44.877Z"]
 ["updates.history.facts.installedAs","Installed as","Instal·lat com a","2026-12-07T10:22:44.877Z"]
-["updates.history.facts.installedOn","{kind} on {branch}","{kind} a {branch}","2026-12-07T10:22:44.877Z"]
 ["updates.history.facts.running","Running","En funcionament","2026-10-31T20:42:21.322Z","configPage.deviceSettings.desktopSharingStates.running"]
 ["updates.history.facts.typical","Typical update","Actualització habitual","2026-12-07T10:22:44.877Z"]
 ["updates.history.facts.typicalOffline","Gateway offline about {downtime}","Passarel·la fora de línia durant aproximadament {downtime}","2026-12-07T14:39:56.579Z"]
