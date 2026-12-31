@@ -79,7 +79,7 @@ export function cacheChatComposerSnapshot(host: ChatPageHost, result: ModelCatal
           name: entry.name,
           reasoning: entry.reasoning,
           speed: { active, currentOverride, label, supported },
-          thinkingLevel: session.thinkingLevel,
+          thinkingLevel: session.effectiveThinkingLevel ?? session.thinkingLevel,
           thinkingDefault: profile?.thinkingDefault,
           thinkingLevels: profile?.thinkingLevels?.slice(0, 30),
           permissionMode: session.permissionMode,
