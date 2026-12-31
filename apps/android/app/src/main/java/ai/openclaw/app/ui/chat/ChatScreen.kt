@@ -1,6 +1,5 @@
 package ai.openclaw.app.ui.chat
 
-import ai.openclaw.app.ChatDraftPlacement
 import ai.openclaw.app.DesktopCommandPresentation
 import ai.openclaw.app.GatewayApprovalKind
 import ai.openclaw.app.GatewayConnectionDisplay
@@ -33,6 +32,7 @@ import ai.openclaw.app.chat.chatPlacementBlocksSend
 import ai.openclaw.app.chat.connectorAllowed
 import ai.openclaw.app.chat.desktopHandoffQuestion
 import ai.openclaw.app.chat.draftAccess
+import ai.openclaw.app.chat.isLocalChatKey
 import ai.openclaw.app.chat.isTranscriptOnlyOpenClawAssistant
 import ai.openclaw.app.chat.questionsForSession
 import ai.openclaw.app.chat.queuedRenameTitle
@@ -55,6 +55,7 @@ import ai.openclaw.app.ui.FoldAwareMenuItem
 import ai.openclaw.app.ui.ProviderSignInDialog
 import ai.openclaw.app.ui.SessionActions
 import ai.openclaw.app.ui.TabletopPaneBounds
+import ai.openclaw.app.ui.agentPickerState
 import ai.openclaw.app.ui.copyGatewayDiagnosticsReport
 import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawStatusStrip
@@ -988,6 +989,7 @@ internal fun ChatScreen(
       }
     }
   }
+  val newChatAgents = remember(gatewayAgents, activeAgentId) { agentPickerState(gatewayAgents, activeAgentId) }
   ChatMessageList(
     sessionKey = sessionKey,
     mainSessionKey = mainSessionKey,
@@ -1073,7 +1075,14 @@ internal fun ChatScreen(
         desktopPromptOwner = prompt.promptOwner
       }
     },
-    onStarterPrompt = { prompt -> if (viewModel.isCurrentChatComposerOwner(composerOwner)) inputDrafts[composerOwner] = prompt },
+    newChat = { modifier ->
+      NewChatAgent(
+        state = newChatAgents,
+        canChange = activeSession == null && isLocalChatKey(sessionKey),
+        onSelectAgent = viewModel::changeNewChatAgent,
+        modifier = modifier,
+      )
+    },
     onReplyMessage = { target -> if (viewModel.setChatReply(target, composerOwner)) focusComposer(ComposerFocus.End) },
     onReplyInNewChat = viewModel::replyInNewChat.takeIf { newChatEnabled && composerOwnerReady },
     originalRequest = originalRequest,

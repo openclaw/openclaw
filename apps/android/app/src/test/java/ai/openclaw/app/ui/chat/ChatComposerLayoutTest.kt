@@ -6439,8 +6439,13 @@ class ChatComposerLayoutTest {
             !model.chatHistoryLoading.value && model.chatMessages.value.isEmpty()
         }
       }
-      composeRule.onNodeWithText(nativeString("Ready when you are")).assertIsDisplayed()
-      composeRule.onNodeWithText(nativeString("Start with a prompt, or use voice.")).assertIsDisplayed()
+      composeRule
+        .onNodeWithText(
+          AndroidScreenshotFixture.agents
+            .first()
+            .name
+            .orEmpty(),
+        ).assertIsDisplayed()
       composeRule.onNodeWithText(nativeString("Gateway offline")).assertDoesNotExist()
       composeRule.onNodeWithText(nativeString("Chat not ready")).assertDoesNotExist()
       composeRule.runOnUiThread { model.disconnect() }

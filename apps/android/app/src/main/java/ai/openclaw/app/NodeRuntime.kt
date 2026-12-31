@@ -6110,6 +6110,15 @@ class NodeRuntime internal constructor(
     }
   }
 
+  internal fun changeNewChatAgent(agentId: String): Boolean =
+    synchronized(gatewayDataScopeLock) {
+      if (!chat.isUnsentLocalChat()) return false
+      retirePendingChatSelection()
+      selectedChatAgentId = agentId
+      prepareMainSessionKey(agentId, MainSessionUpdate.Select)
+      chat.openLocalChat(agentId)
+    }
+
   private fun chatAgentSessionSelectionOwner(agentId: String): ChatAgentSessionSelectionOwner =
     ChatAgentSessionSelectionOwner(
       gatewayStableId = connectedEndpoint?.stableId ?: prefs.gatewayRegistry.activeStableId.value,

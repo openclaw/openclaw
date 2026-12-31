@@ -341,7 +341,7 @@ class ChatComposerDraftTest {
     val restored = ChatComposerTextDraftStore(initial = chatComposerTextDraftsFromSnapshot(saved))
 
     assertEquals("", restored[alias])
-    assertEquals(setOf(alias), restored.migrateMatching(canonical, canonical.sessionKey))
+    assertEquals(setOf(alias), restored.migrateMatching(canonical) { shouldMigrateComposerDraft(it, canonical, canonical.sessionKey) })
     assertEquals(canonical, restored.pendingAdmissions().single().owner)
 
     restored.resolveAdmission("command-a", admitted = false)
@@ -936,7 +936,7 @@ class ChatComposerDraftTest {
     assertEquals(listOf(first), store.attachments.value[ownerA])
     assertEquals(listOf(second), store.attachments.value[ownerB])
 
-    store.migrateMatching(resolvedA, resolvedA.sessionKey)
+    store.migrateMatching(resolvedA) { shouldMigrateComposerDraft(it, resolvedA, resolvedA.sessionKey) }
     assertEquals(null, store.attachments.value[ownerA])
     assertEquals(listOf(first), store.attachments.value[resolvedA])
     assertEquals(listOf(second), store.attachments.value[ownerB])
@@ -987,8 +987,8 @@ class ChatComposerDraftTest {
     attachments.add(unrelated, listOf(unrelatedAttachment))
     val importId = attachments.beginImport(provisional)
 
-    assertEquals(setOf(provisional), drafts.migrateMatching(resolved, resolved.sessionKey))
-    val migration = attachments.migrateMatching(resolved, resolved.sessionKey)
+    assertEquals(setOf(provisional), drafts.migrateMatching(resolved) { shouldMigrateComposerDraft(it, resolved, resolved.sessionKey) })
+    val migration = attachments.migrateMatching(resolved) { shouldMigrateComposerDraft(it, resolved, resolved.sessionKey) }
     attachments.completeImport(importId, listOf(late))
 
     assertEquals(setOf(provisional), migration.sources)
@@ -1028,11 +1028,11 @@ class ChatComposerDraftTest {
     store.add(to, destination)
     store.add(from, source)
 
-    assertEquals(1, store.migrateMatching(to, to.sessionKey).omittedCount)
+    assertEquals(1, store.migrateMatching(to) { shouldMigrateComposerDraft(it, to, to.sessionKey) }.omittedCount)
     assertEquals(CHAT_COMPOSER_MAX_ATTACHMENTS, store.attachments.value[to]?.size)
     assertEquals(null, store.attachments.value[from])
     store.remove(to, store.get(to).mapTo(mutableSetOf()) { it.id })
-    assertEquals(0, store.migrateMatching(to, to.sessionKey).omittedCount)
+    assertEquals(0, store.migrateMatching(to) { shouldMigrateComposerDraft(it, to, to.sessionKey) }.omittedCount)
     assertEquals(null, store.attachments.value[to])
   }
 

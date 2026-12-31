@@ -11,8 +11,6 @@ import ai.openclaw.app.chat.ChatThinkingLevelSelection
 import ai.openclaw.app.chat.ChatTranscriptMarker
 import ai.openclaw.app.chat.chatContextCategories
 import ai.openclaw.app.chat.parseSubmittedContext
-import ai.openclaw.app.i18n.NativeText
-import ai.openclaw.app.i18n.resolveNativeText
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
@@ -23,17 +21,6 @@ import org.junit.Test
 import java.util.Locale
 
 class ChatContextMeterTest {
-  @Test
-  fun starterPromptsKeepCatalogSourcesThroughTheSendBoundary() {
-    assertTrue(starterPrompts.all { it.title is NativeText.Resource })
-    assertTrue(starterPrompts.all { it.subtitle is NativeText.Resource })
-    assertTrue(starterPrompts.all { it.message is NativeText.Resource })
-    assertEquals(
-      "Catch me up on my recent OpenClaw threads and suggest next steps.",
-      starterPrompts.first().message.resolveNativeText(),
-    )
-  }
-
   @Test
   fun contextMeterUsesActiveSessionTokenBudget() {
     val sessions =

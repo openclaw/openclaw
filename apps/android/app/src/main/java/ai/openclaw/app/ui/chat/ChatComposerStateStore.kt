@@ -473,27 +473,28 @@ internal class ChatComposerStateStore(
   fun resolveAliases(
     to: ChatComposerOwner,
     mainSessionKey: String,
+  ): Set<ChatComposerOwner> = moveOwners(to) { source -> shouldMigrateComposerDraft(source, to, mainSessionKey) }
+
+  fun moveOwners(
+    to: ChatComposerOwner,
+    matches: (ChatComposerOwner) -> Boolean,
   ): Set<ChatComposerOwner> =
     synchronized(lock) {
       val mediaSources =
-        mediaOwners.values.filterTo(linkedSetOf()) { source ->
-          shouldMigrateComposerDraft(source, to, mainSessionKey)
-        }
+        mediaOwners.values.filterTo(linkedSetOf(), matches)
       if (mediaSources.isNotEmpty()) {
         mediaOwners.replaceAll { _, owner -> if (owner in mediaSources) to else owner }
       }
 
-      val textSources = textDrafts.migrateMatching(to = to, mainSessionKey = mainSessionKey)
-      val attachmentMigration = attachmentStore.migrateMatching(to = to, mainSessionKey = mainSessionKey)
-      val sendSources = sendStatesState.value.keys.filterTo(linkedSetOf()) { source -> shouldMigrateComposerDraft(source, to, mainSessionKey) }
+      val textSources = textDrafts.migrateMatching(to, matches)
+      val attachmentMigration = attachmentStore.migrateMatching(to, matches)
+      val sendSources = sendStatesState.value.keys.filterTo(linkedSetOf(), matches)
       val noticeSources =
-        attachmentNoticesState.value.keys.filterTo(linkedSetOf()) { source ->
-          shouldMigrateComposerDraft(source, to, mainSessionKey)
-        }
-      val reviewSources = shareReviewStore.migrateMatching(to, mainSessionKey)
+        attachmentNoticesState.value.keys.filterTo(linkedSetOf(), matches)
+      val reviewSources = shareReviewStore.migrateMatching(to, matches)
       val replySources =
         replies.targets.value.keys
-          .filterTo(linkedSetOf()) { source -> shouldMigrateComposerDraft(source, to, mainSessionKey) }
+          .filterTo(linkedSetOf(), matches)
       replies.migrate(replySources, to)
       val sources = textSources + replySources + attachmentMigration.sources + sendSources + mediaSources + noticeSources + reviewSources
 
