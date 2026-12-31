@@ -471,21 +471,25 @@ export const buildTelegramMessageContext = async ({
     return true;
   };
   let plainAckPromise: Promise<boolean> | null = null;
-  let plainAckAttempted = false;
+  let plainAckSettled: boolean | null = null;
+  let loggedUnsupportedPlainAck = false;
   const sendPlainAckReaction = (): Promise<boolean> | null => {
-    if (plainAckAttempted) {
-      return plainAckPromise;
-    }
-    plainAckAttempted = true;
     if (!msg.message_id || abortSignal?.aborted) {
       return null;
     }
     if (!ackReactionEmoji) {
-      logVerbose(
-        `telegram ack reaction skipped for chat ${chatId}: unsupported reaction emoji "${ackReaction}"`,
-      );
+      if (!loggedUnsupportedPlainAck) {
+        loggedUnsupportedPlainAck = true;
+        logVerbose(
+          `telegram ack reaction skipped for chat ${chatId}: unsupported reaction emoji "${ackReaction}"`,
+        );
+      }
       return null;
     }
+    if (plainAckPromise && plainAckSettled !== false) {
+      return plainAckPromise;
+    }
+    plainAckSettled = null;
     plainAckPromise = withTelegramApiErrorLogging({
       operation: "setMessageReaction",
       fn: () =>
@@ -503,8 +507,12 @@ export const buildTelegramMessageContext = async ({
               ]),
         ),
     }).then(
-      () => true,
+      () => {
+        plainAckSettled = true;
+        return true;
+      },
       (err: unknown) => {
+        plainAckSettled = false;
         if (!abortSignal?.aborted) {
           logVerbose(`telegram react failed for chat ${chatId}: ${String(err)}`);
         }
@@ -516,6 +524,7 @@ export const buildTelegramMessageContext = async ({
   let earlyStatusAckPromise: Promise<boolean> | null = null;
   let earlyStatusAckSettled: boolean | null = null;
   let earlyStatusConsumed = false;
+  let displayedPostContextStatus = false;
   const bodyResult = await resolveTelegramInboundBody({
     ...inboundContext,
     nativeCommandNames,
@@ -666,14 +675,29 @@ export const buildTelegramMessageContext = async ({
           enabled: true,
           adapter: {
             setReaction: async (emoji) => {
+              const isQueuedEmoji = emoji === statusReactionSetupForController.emojis.queued;
+              const isRestoreEmoji = emoji === ackReaction;
               if (earlyStatusAckPromise && !earlyStatusConsumed) {
                 const delivered = await earlyStatusAckPromise;
                 earlyStatusConsumed = true;
-                if (delivered && emoji === statusReactionSetupForController.emojis.queued) {
+                if (delivered && isQueuedEmoji) {
+                  return;
+                }
+                if (abortSignal?.aborted && isQueuedEmoji) {
                   return;
                 }
               }
-              await sendStatusReaction(emoji);
+              const allowAfterAbort = isRestoreEmoji && displayedPostContextStatus;
+              if (abortSignal?.aborted && !allowAfterAbort) {
+                return;
+              }
+              const sent = await sendStatusReaction(
+                emoji,
+                allowAfterAbort ? undefined : { signal: abortSignal },
+              );
+              if (sent) {
+                displayedPostContextStatus = !isQueuedEmoji && !isRestoreEmoji;
+              }
             },
           },
           initialEmoji: ackReaction,
