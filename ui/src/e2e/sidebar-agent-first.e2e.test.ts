@@ -17,6 +17,7 @@ const agentsList: AgentsListResult = {
   agents: [
     { id: "main", name: "Engineering" },
     { id: "research", name: "Research and competitive intelligence" },
+    { id: "writing", name: "Writing" },
   ],
 };
 const rows: Array<GatewaySessionRow & ControlUiSessionFixture> = [
@@ -30,6 +31,14 @@ const rows: Array<GatewaySessionRow & ControlUiSessionFixture> = [
       text: "The template still needs a final review before sharing with the team.",
       timestamp: 1,
     },
+  },
+  {
+    key: "agent:research:main",
+    agentId: "research",
+    isMain: true,
+    kind: "direct",
+    updatedAt: 2,
+    unread: true,
   },
 ];
 
@@ -105,19 +114,35 @@ suite.define(() =>
           await tooltip.waitFor({ state: "hidden" });
         }
 
-        const plainRow = sidebar.locator(
+        const researchRow = sidebar.locator(
           '[data-agent-group="research"] .sidebar-agent-roster__row',
         );
+        const unreadHeader = sidebar.locator(
+          '[data-agent-group="research"] .sidebar-agent-roster__header',
+        );
+        const followingHeader = sidebar.locator(
+          '[data-agent-group="writing"] .sidebar-agent-roster__header',
+        );
+        await expect
+          .poll(() => unreadHeader.getByRole("img", { name: "Unread", exact: true }).count())
+          .toBe(1);
+        await followingHeader.waitFor();
+        await expect
+          .poll(async () => {
+            const unread = (await unreadHeader.boundingBox())!;
+            return (await followingHeader.boundingBox())!.y - unread.y - unread.height;
+          })
+          .toBeGreaterThanOrEqual(0);
         const expectPadding = async (target: typeof row, value: string) =>
           expect(await target.evaluate((el) => getComputedStyle(el).paddingRight)).toBe(value);
-        await expectPadding(plainRow, touch ? "32px" : "0px");
+        await expectPadding(researchRow, touch ? "32px" : "0px");
         expect(await headerLocator.getByRole("button", { name: /sessions for/i }).isVisible()).toBe(
           true,
         );
         await expectPadding(row, touch ? "0px" : "64px");
         if (!touch) {
-          await plainRow.hover();
-          await expectPadding(plainRow, "32px");
+          await researchRow.hover();
+          await expectPadding(researchRow, "32px");
           await headerLocator.hover();
           await expectPadding(row, "0px");
         }
