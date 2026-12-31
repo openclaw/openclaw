@@ -163,7 +163,7 @@ class FoldAwareContentTest {
       height = 320.dp
       features = listOf(testFold(Rect(570, 0, 570, 1500)))
     }
-    verify(IntRect(150, 75, 561, 555), IntRect(579, 75, 1050, 555))
+    verify(IntRect(150, 75, 570, 555), IntRect(570, 75, 1050, 555))
     composeRule.runOnIdle { height = 319.dp }
     verify(null, IntRect(570, 75, 1050, 554))
     composeRule.runOnIdle {
