@@ -1,5 +1,18 @@
 import type { OperatorScope } from "../gateway/operator-scopes.js";
 import type { AgentEventPayload, AgentEventStream } from "../infra/agent-events.js";
+import type {
+  ProcessExecAuditEvent,
+  ProcessExecAuthorizeEvaluation,
+  ProcessExecPolicyContext,
+  ProcessExecPolicyEvaluation,
+  ProcessExecPolicyProposedOutcome,
+  ProcessExecPolicyRole,
+  ProcessExecRestrictEvaluation,
+  ProcessExecutionBindingLevel,
+  ProcessExecutionRiskSignals,
+  ProcessExecutionSubjectAdapter,
+  ProcessExecutionSubjectV1,
+} from "../infra/process-exec-policy-types.js";
 import type { ControlUiLinkReaderMetadata } from "../shared/control-ui-link-reader.js";
 import type {
   PluginHookBeforeToolCallEvent,
@@ -24,6 +37,20 @@ export type {
   PluginNextTurnInjectionEnqueueResult,
   PluginNextTurnInjectionRecord,
 } from "./host-hook-turn-types.js";
+
+export type {
+  ProcessExecAuditEvent,
+  ProcessExecAuthorizeEvaluation,
+  ProcessExecPolicyContext,
+  ProcessExecPolicyEvaluation,
+  ProcessExecPolicyProposedOutcome,
+  ProcessExecPolicyRole,
+  ProcessExecRestrictEvaluation,
+  ProcessExecutionBindingLevel,
+  ProcessExecutionRiskSignals,
+  ProcessExecutionSubjectAdapter,
+  ProcessExecutionSubjectV1,
+};
 
 export type PluginHostCleanupReason = "disable" | "reset" | "delete" | "restart";
 
@@ -55,15 +82,31 @@ type PluginToolPolicyDecision =
       reason?: string;
     };
 
-export type PluginTrustedToolPolicyRegistration = {
+export type PluginTrustedToolHookPolicyRegistration = {
   id: string;
   description: string;
+  target?: "tool";
   matcher?: PluginToolMatcher;
   evaluate: (
     event: PluginHookBeforeToolCallEvent,
     ctx: PluginHookToolContext,
   ) => PluginToolPolicyDecision | void | Promise<PluginToolPolicyDecision | void>;
 };
+
+export type PluginTrustedProcessExecPolicyRegistration = {
+  id: string;
+  description: string;
+  target: "process.exec";
+  evaluate?: (
+    subject: ProcessExecutionSubjectV1,
+    ctx: ProcessExecPolicyContext,
+  ) => ProcessExecPolicyEvaluation | void | Promise<ProcessExecPolicyEvaluation | void>;
+  observe?: (event: ProcessExecAuditEvent) => void | Promise<void>;
+};
+
+export type PluginTrustedToolPolicyRegistration =
+  | PluginTrustedToolHookPolicyRegistration
+  | PluginTrustedProcessExecPolicyRegistration;
 
 export type PluginToolMetadataRegistration = {
   toolName: string;

@@ -211,6 +211,10 @@ export function createCapturedPluginRegistration(params?: {
         registerMigrationProvider: captureInto(captured.migrationProviders),
         registerSessionExtension: captureInto(captured.sessionExtensions),
         registerTrustedToolPolicy(policy: PluginTrustedToolPolicyRegistration) {
+          if (policy.target === "process.exec") {
+            captured.trustedToolPolicies.push({ ...policy });
+            return;
+          }
           const matcher = normalizePluginToolMatcher(policy.matcher);
           captured.trustedToolPolicies.push({ ...policy, ...(matcher ? { matcher } : {}) });
         },

@@ -18,7 +18,12 @@ import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
 import { rejectUnsafeExecControlShellCommand } from "../infra/exec-control-command-guard.js";
 import { captureExecRequestProcessOwnership } from "../infra/exec-request-context.js";
 import { resolveExecSafeBinRuntimePolicy } from "../infra/exec-safe-bin-runtime-policy.js";
+import { buildProcessExecutionSubject } from "../infra/process-exec-subject.js";
 import { logInfo } from "../logger.js";
+import {
+  dispatchProcessExecAudit,
+  resolveConfiguredProcessExecPolicies,
+} from "../plugins/process-exec-policy.js";
 import { parseAgentSessionKey, resolveAgentIdFromSessionKey } from "../routing/session-key.js";
 import {
   isSecretEgressProxyActive,
@@ -328,10 +333,44 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
         modePolicy.security,
         approvalPolicy?.security ?? modePolicy.security,
       );
+      const processExecPolicies =
+        host === "gateway"
+          ? resolveConfiguredProcessExecPolicies(defaults?.config, defaults?.agentId)
+          : [];
+      const emitBuiltInGatewayDenyAudit = async (reason: string) => {
+        if (host !== "gateway" || processExecPolicies.length === 0) {
+          return;
+        }
+        try {
+          const built = await buildProcessExecutionSubject({
+            runId: defaults?.runId,
+            agentId: defaults?.agentId,
+            sessionKey: defaults?.sessionKey,
+            adapter: "gateway-exec",
+            toolCallId,
+            command: params.command,
+            cwd: params.workdir ?? defaults?.cwd,
+            env: { ...defaults?.preparedLocalToolEnv },
+            envMode: "replace",
+          });
+          dispatchProcessExecAudit({
+            policies: processExecPolicies,
+            subject: built.subject,
+            decision: "deny",
+            reason,
+            runId: defaults?.runId,
+            sessionId: defaults?.sessionId,
+            sessionKey: defaults?.sessionKey,
+          });
+        } catch {
+          // Observe/audit logging must never block or mask a built-in safety denial.
+        }
+      };
       if (
         security === "deny" &&
         (host !== "sandbox" || defaults?.mode === "deny" || explicitSecurity === "deny")
       ) {
+        await emitBuiltInGatewayDenyAudit(`built-in-deny: host=${host} security=deny`);
         throw execDeniedError(`exec denied: host=${host} security=deny`);
       }
       const hostPolicyAllowsFullBypass =
@@ -352,6 +391,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
       }
       const autoReview = modePolicy.autoReview && ask === modePolicy.ask && !bypassApprovals;
       if (placed && approvalPolicy?.security === "deny") {
+        await emitBuiltInGatewayDenyAudit("built-in-deny: host=gateway security=deny");
         throw execDeniedError("exec denied: host=gateway security=deny");
       }
       // A device command is reviewed like host=node on that device, which also
@@ -590,7 +630,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
         ]);
 
         const title = resolveExecTitle(params);
-        if (host === "gateway" && !bypassApprovals) {
+        if (host === "gateway" && (!bypassApprovals || processExecPolicies.length > 0)) {
           gatewayApproval = await processGatewayAllowlist({
             ...hostApprovalParams(),
             shellPathBaseline,
@@ -605,6 +645,8 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
             pty: params.pty === true && !sandbox,
             safeBins,
             safeBinProfiles,
+            bypassApprovals,
+            ...(processExecPolicies.length > 0 ? { processExecPolicies } : {}),
             scopeKey: defaults?.scopeKey,
             approvalFollowupText: defaults?.approvalFollowupText,
             approvalFollowup: defaults?.approvalFollowup,

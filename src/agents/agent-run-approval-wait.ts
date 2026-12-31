@@ -12,6 +12,7 @@ export function observeAgentRunApprovalWait(params: {
   sessionId?: string;
 }): AgentRunApprovalWait {
   const approvals = new Set<string>();
+  const policyWaits = new Set<string>();
   let pausedAtMs = 0;
   let completedPausedMs = 0;
   let unsubscribe = () => {};
@@ -35,18 +36,30 @@ export function observeAgentRunApprovalWait(params: {
     ) {
       return;
     }
-    const approvalId = event.data.approvalId;
-    if (typeof approvalId !== "string" || !approvalId) {
-      return;
-    }
-    if (event.data.phase === "waiting-approval") {
-      approvals.add(approvalId);
-    } else if (event.data.phase === "approval-resolved") {
-      approvals.delete(approvalId);
+    if (event.data.phase === "waiting-approval" || event.data.phase === "approval-resolved") {
+      const approvalId = event.data.approvalId;
+      if (typeof approvalId !== "string" || !approvalId) {
+        return;
+      }
+      if (event.data.phase === "waiting-approval") {
+        approvals.add(approvalId);
+      } else {
+        approvals.delete(approvalId);
+      }
+    } else if (event.data.phase === "waiting-policy" || event.data.phase === "policy-resolved") {
+      const policyWaitId = event.data.policyEvaluationId;
+      if (typeof policyWaitId !== "string" || !policyWaitId) {
+        return;
+      }
+      if (event.data.phase === "waiting-policy") {
+        policyWaits.add(policyWaitId);
+      } else {
+        policyWaits.delete(policyWaitId);
+      }
     } else {
       return;
     }
-    const pending = approvals.size > 0;
+    const pending = approvals.size > 0 || policyWaits.size > 0;
     if (pending === state.pending) {
       return;
     }

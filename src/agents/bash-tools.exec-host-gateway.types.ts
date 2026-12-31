@@ -1,4 +1,5 @@
 import type { SafeBinProfile } from "../infra/exec-safe-bin-policy.js";
+import type { ToolExecPolicyConfigEntry } from "../infra/process-exec-policy-types.js";
 import type { SpawnInitiation } from "../process/spawn-initiation.js";
 import type { SecretEgressSentinelBinding } from "../secrets/egress-proxy/proxy-server.js";
 import type { ExecToolDetails } from "./bash-tools.exec-result.types.js";
@@ -22,6 +23,8 @@ export type ProcessGatewayAllowlistParams = ExecHostCommandParams & {
   pty: boolean;
   safeBins: Set<string>;
   safeBinProfiles: Readonly<Record<string, SafeBinProfile>>;
+  bypassApprovals?: boolean;
+  processExecPolicies?: readonly ToolExecPolicyConfigEntry[];
   scopeKey?: string;
   approvalFollowupText?: string;
   approvalFollowup?: ExecApprovalFollowupFactory;

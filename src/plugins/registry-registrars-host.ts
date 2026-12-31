@@ -154,11 +154,17 @@ export function createHostRegistrars(state: PluginRegistryState) {
     }
     const id = normalizeHostHookString(policy.id);
     const description = normalizeHostHookString(policy.description);
-    const matcher = normalizePluginToolMatcher(policy.matcher);
-    if (!id || !description || typeof policy.evaluate !== "function") {
+    const isProcessExecTarget = policy.target === "process.exec";
+    const matcher = isProcessExecTarget ? undefined : normalizePluginToolMatcher(policy.matcher);
+    const hasHandler = isProcessExecTarget
+      ? typeof policy.evaluate === "function" || typeof policy.observe === "function"
+      : typeof policy.evaluate === "function";
+    if (!id || !description || !hasHandler) {
       reportRegistrationError(
         record,
-        "trusted tool policy registration requires id, description, and evaluate()",
+        isProcessExecTarget
+          ? "process.exec trusted tool policy registration requires id, description, and evaluate() or observe()"
+          : "trusted tool policy registration requires id, description, and evaluate()",
       );
       return;
     }
@@ -190,8 +196,11 @@ export function createHostRegistrars(state: PluginRegistryState) {
       );
       return;
     }
+    const normalizedPolicy: PluginTrustedToolPolicyRegistration = isProcessExecTarget
+      ? { ...policy, id, description, target: "process.exec" }
+      : { ...policy, id, description, ...(matcher ? { matcher } : {}) };
     const registration: PluginTrustedToolPolicyRegistryRegistration = createRegistration(record, {
-      policy: { ...policy, id, description, ...(matcher ? { matcher } : {}) },
+      policy: normalizedPolicy,
       origin: record.origin,
     });
     if (record.origin === "bundled") {
