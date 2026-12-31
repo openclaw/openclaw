@@ -127,10 +127,6 @@ export async function createBrowserMeetingRealtimeAudioTransport(params: {
       }
       inputStarted = true;
       params.nativeTransport.startInput(() => {});
-      // Like the node transport, tolerate transient pull errors: a browser request can miss its
-      // deadline while the capture lives on (for example, a slow host DNS lookup in the browser's
-      // URL check). We end the call on a second consecutive failure as a cautious limit; the page
-      // keeps only the newest audio and closes a capture after 10 s without a pull reaching it.
       let consecutiveInputErrors = 0;
       const pull = async () => {
         if (stopped) {
@@ -158,7 +154,6 @@ export async function createBrowserMeetingRealtimeAudioTransport(params: {
               onAudio(audio);
             }
           }
-          // Reset only once the pull and any audio processing completed without an error.
           consecutiveInputErrors = 0;
           if (!stopped) {
             timer = setTimeout(() => void pull(), 50);
