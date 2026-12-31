@@ -343,6 +343,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     let receipt: { key: string; finish: (accepted: boolean) => void } | undefined;
     const enriched = await enrichWhatsAppInboundMessage({
       cfg: options.cfg,
+      signal: lifecycle.abortSignal,
       msg: inbound.revision ? { ...msg, message: inbound.revision.message } : msg,
       sock,
       revoke: inbound.revision?.message === null,
@@ -358,6 +359,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
         const adopted = pending
           ? await racePromiseWithAbortSignal(pending, lifecycle.abortSignal)
           : Boolean((parentId || !prepared) && (await adoptedMedia.lookup(key)));
+        lifecycle.abortSignal.throwIfAborted();
         if (!adopted) {
           const active = createDeferred<boolean>();
           pendingMedia.set(key, active.promise);
@@ -389,8 +391,15 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       authDir: options.authDir,
     }).catch((error: unknown) => {
       receipt?.finish(false);
+      if (lifecycle.abortSignal.aborted) {
+        return null;
+      }
       throw error;
     });
+    if (lifecycle.abortSignal.aborted) {
+      await lifecycle.onCancelled?.();
+      return "deferred";
+    }
     if (!enriched?.mediaPath || inbound.access.admission.ingress.admission !== "dispatch") {
       receipt?.finish(false);
       receipt = undefined;

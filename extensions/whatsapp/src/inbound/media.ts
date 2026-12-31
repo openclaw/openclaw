@@ -4,6 +4,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { saveMediaStream, type SavedMedia } from "openclaw/plugin-sdk/media-store";
 import { raceWithTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { identitiesOverlap } from "../identity.js";
+import { getWhatsAppChannelRuntime } from "../runtime.js";
 import type { createWaSocket } from "../session.js";
 import { extractContextInfo } from "./extract.js";
 import { resolveInboundMediaMimetype } from "./media-mimetype.js";
@@ -22,6 +23,7 @@ export async function downloadInboundMedia(
   maxBytes = 50 * 1024 * 1024,
   normalizedMessage?: proto.IMessage,
   cfg?: OpenClawConfig,
+  signal?: AbortSignal,
 ): Promise<{ saved: SavedMedia; mimetype?: string; fileName?: string } | undefined> {
   const message = normalizedMessage ?? normalizeMessageContent(msg.message);
   if (!message) {
@@ -39,6 +41,7 @@ export async function downloadInboundMedia(
   if (!media) {
     return undefined;
   }
+  signal?.throwIfAborted();
   const urlHost = media.url ? URL.parse(media.url)?.hostname : undefined;
   // Baileys takes no abort signal, so the deadline ends the read by destroying its stream.
   const timeoutMs = resolveTimeoutMs(
@@ -49,7 +52,13 @@ export async function downloadInboundMedia(
   const timeoutError = new Error(`WhatsApp media download did not finish within ${timeoutMs}ms`);
   timeoutError.name = "TimeoutError";
   let stream: Transform | undefined;
-  let expired = false;
+  let stopped = false;
+  const stop = (): never => {
+    stopped = true;
+    stream?.destroy();
+    signal?.throwIfAborted();
+    throw timeoutError;
+  };
   return await raceWithTimeout(
     async () => {
       stream = await downloadMediaMessage(
@@ -61,19 +70,37 @@ export async function downloadInboundMedia(
           logger: sock.logger,
         },
       );
-      if (expired) {
-        stream.destroy();
-        throw timeoutError;
+      if (stopped) {
+        stop();
       }
-      const saved = await saveMediaStream(stream, mimetype, "inbound", maxBytes, fileName);
+      const saved = await saveMediaStream(
+        stream,
+        mimetype,
+        "inbound",
+        maxBytes,
+        fileName,
+        undefined,
+        {
+          assertCommitAllowed: () => {
+            signal?.throwIfAborted();
+            if (stopped) {
+              throw timeoutError;
+            }
+          },
+        },
+      );
+      if (stopped) {
+        try {
+          await getWhatsAppChannelRuntime().media.deleteMediaBuffer(saved.id, "inbound");
+        } catch {
+          sock.logger.warn("Failed to discard a cancelled WhatsApp media download");
+        }
+      }
       return { saved, mimetype, fileName };
     },
     timeoutMs,
-    () => {
-      expired = true;
-      stream?.destroy();
-      throw timeoutError;
-    },
+    stop,
+    { signal, onAbort: stop },
   );
 }
 
@@ -82,6 +109,7 @@ export async function downloadQuotedInboundMedia(
   sock: Awaited<ReturnType<typeof createWaSocket>>,
   maxBytes = 50 * 1024 * 1024,
   cfg?: OpenClawConfig,
+  signal?: AbortSignal,
 ): Promise<{ saved: SavedMedia; mimetype?: string; fileName?: string } | undefined> {
   const message = normalizeMessageContent(msg.message);
   const contextInfo = extractContextInfo(message);
@@ -109,5 +137,6 @@ export async function downloadQuotedInboundMedia(
     maxBytes,
     undefined,
     cfg,
+    signal,
   );
 }

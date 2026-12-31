@@ -36,7 +36,12 @@ const mockSock = {
 const SAVED = { id: "saved-media", path: "/tmp/saved-media", size: 15 };
 const IMAGE = { imageMessage: { mimetype: "image/jpeg" } };
 
-function download(message: Record<string, unknown>, maxBytes?: number, timeoutMs?: number) {
+function download(
+  message: Record<string, unknown>,
+  maxBytes?: number,
+  timeoutMs?: number,
+  signal?: AbortSignal,
+) {
   return downloadInboundMedia(
     { message } as never,
     mockSock as never,
@@ -45,6 +50,7 @@ function download(message: Record<string, unknown>, maxBytes?: number, timeoutMs
     timeoutMs === undefined
       ? undefined
       : { timeouts: { "plugin.whatsapp.inbound-media-download": timeoutMs } },
+    signal,
   );
 }
 
@@ -93,7 +99,15 @@ describe("downloadInboundMedia", () => {
     saveMediaStream.mockRejectedValueOnce(error);
     await expect(download(IMAGE, 7)).rejects.toBe(error);
     expect(downloadMediaMessage.mock.calls[0]?.[1]).toBe("stream");
-    expect(saveMediaStream).toHaveBeenCalledWith(stream, "image/jpeg", "inbound", 7, undefined);
+    expect(saveMediaStream).toHaveBeenCalledWith(
+      stream,
+      "image/jpeg",
+      "inbound",
+      7,
+      undefined,
+      undefined,
+      { assertCommitAllowed: expect.any(Function) },
+    );
   });
 
   describe("download deadline", () => {
@@ -130,6 +144,44 @@ describe("downloadInboundMedia", () => {
         expect(stream.destroyed).toBe(true);
       },
     );
+
+    it("does not request media for an already cancelled claim", async () => {
+      const reason = new Error("claim retired");
+      await expect(download(IMAGE, undefined, undefined, AbortSignal.abort(reason))).rejects.toBe(
+        reason,
+      );
+      expect(downloadMediaMessage).not.toHaveBeenCalled();
+      expect(saveMediaStream).not.toHaveBeenCalled();
+    });
+
+    it.each(["abort", "timeout"])("prevents a late media commit after %s", async (first) => {
+      const controller = new AbortController();
+      const stream = new PassThrough();
+      const release = Promise.withResolvers<void>();
+      const committed = vi.fn();
+      downloadMediaMessage.mockResolvedValueOnce(stream);
+      saveMediaStream.mockImplementationOnce(
+        async (
+          ...args: Parameters<typeof import("openclaw/plugin-sdk/media-store").saveMediaStream>
+        ) => {
+          await release.promise;
+          args[6]?.assertCommitAllowed?.();
+          committed();
+          return SAVED;
+        },
+      );
+      const outcome = trackOutcome(download(IMAGE, undefined, 500, controller.signal));
+      await vi.advanceTimersByTimeAsync(first === "abort" ? 499 : 500);
+      expect(saveMediaStream).toHaveBeenCalledOnce();
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(0);
+      release.resolve();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(outcome).toEqual({ error: first === "abort" ? "AbortError" : "TimeoutError" });
+      expect(stream.destroyed).toBe(true);
+      expect(committed).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    });
 
     it("discards a stream that only arrives after the deadline", async () => {
       const stream = new PassThrough();

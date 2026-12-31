@@ -270,12 +270,13 @@ With `followup` queueing, pending questions survive a graceful Gateway restart. 
 | `markdown.tables`               | `bullets` | `off`, `bullets`, or `code`; `block` falls back to `code`. Per account: `channels.whatsapp.accounts.<id>.markdown.tables` |
 | `mediaMaxMb`                    | `50`      | Cap for inbound saves and outbound sends. Per account: `channels.whatsapp.accounts.<id>.mediaMaxMb`                       |
 
-- Images, video, audio, and documents can come from HTTP(S), `file://`, or a local path.
-- Audio sends as a push-to-talk voice note. Formats other than Ogg/Opus are transcoded with `ffmpeg`. To send the original audio file instead, set `forceDocument`/`asDocument`.
-- Captions go on the first media item. Voice notes send their caption as a separate text message.
+- Media sources: HTTP(S), `file://`, or local paths.
+- Audio defaults to push-to-talk voice notes. `ffmpeg` transcodes non-Ogg/Opus audio. Use `forceDocument`/`asDocument` for the original file.
+- Captions accompany the first item, except voice-note captions arrive separately as text.
 - `gifPlayback: true` plays a video as an animated GIF. `forceDocument`/`asDocument` sends images, GIFs, videos, and audio as documents, unchanged; otherwise images are resized to fit limits.
 - `/tts latest` sends the latest reply as one voice note. `/tts chat on|off|default` controls auto-TTS for the chat.
-- Inbound downloads stop after 4 minutes; the message arrives with `[whatsapp attachment unavailable]`. A failed outbound media send becomes a text warning.
+- Direct and quoted downloads default to 4 minutes. Set `"plugin.whatsapp.inbound-media-download"` in [timeouts](/gateway/configuration-reference#operation-timeouts) (milliseconds). Download timeouts preserve text with an attachment-unavailable notice. The independent 5-minute handoff limit can trigger a retry first.
+- Failed outbound media sends produce text warnings.
 - A message-tool send to the current chat counts as the reply, so the agent can finish with `NO_REPLY`.
 
 ### Reply quoting
