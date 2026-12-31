@@ -52,6 +52,7 @@ function createResponseTrace() {
     lastEvent: "none",
     stream: "not-started",
     done: false,
+    unterminated: false,
     terminal: false,
     terminalStatus: "none",
     incompleteReason: "none",
@@ -111,6 +112,8 @@ function observeTerminalResponse(
       event.type === "response.incomplete" ||
       event.type === "response.failed"
     ) {
+      trace.terminal = true;
+      onTerminal(event.response);
       trace.terminalStatus =
         ["completed", "incomplete", "failed", "cancelled", "queued", "in_progress"].find(
           (status) => status === event.response.status,
@@ -136,10 +139,10 @@ function observeTerminalResponse(
             : tokens <= 288
               ? "256-288"
               : "over-288";
-      const output = event.response.output ?? [];
-      trace.message = output.some((item) => item.type === "message");
-      trace.reasoning = output.some((item) => item.type === "reasoning");
-      const call = output.find((item) => item.type === "function_call");
+      const output = Array.isArray(event.response.output) ? event.response.output : [];
+      trace.message = output.some((item) => item?.type === "message");
+      trace.reasoning = output.some((item) => item?.type === "reasoning");
+      const call = output.find((item) => item?.type === "function_call");
       if (call) {
         trace.call =
           call.status === "incomplete"
@@ -153,8 +156,6 @@ function observeTerminalResponse(
             ? "short"
             : "long";
       }
-      trace.terminal = true;
-      onTerminal(event.response);
     }
   }
   function settled() {
@@ -187,17 +188,14 @@ function observeTerminalResponse(
           continue;
         }
         if (eventName || data.length) {
+          trace.unterminated = !terminated && index + 1 === lines.length;
           try {
             observeRecord(eventName, data.join("\n"));
             if (settled()) {
               return;
             }
-          } catch (error) {
-            if (!(error instanceof SyntaxError) || terminated || index + 1 < lines.length) {
-              trace.lastEvent = "invalid";
-            } else {
-              trace.stream = "partial-frame";
-            }
+          } catch {
+            trace.lastEvent = "invalid";
             return;
           }
         }
