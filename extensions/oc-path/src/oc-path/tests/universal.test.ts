@@ -786,6 +786,29 @@ describe("setOcPath", () => {
     expect(edit(parseJsonc(wrap(body)), `oc://c.jsonc/${path}`, "3").raw).toBe(wrap(expected));
   });
 
+  it("puts a first item above an opening-bracket block that ends beside the old first item", () => {
+    const raw = [
+      "{",
+      '  "items": [ /* why 1 is the default',
+      "    continued */ 1",
+      "  ]",
+      "}",
+      "",
+    ].join("\n");
+    expect(edit(parseJsonc(raw), "oc://c.jsonc/items/+0", "3").raw).toBe(
+      [
+        "{",
+        '  "items": [',
+        "    3,",
+        "    /* why 1 is the default",
+        "    continued */ 1",
+        "  ]",
+        "}",
+        "",
+      ].join("\n"),
+    );
+  });
+
   it("moves an attached separator comment group down with the next entry", () => {
     const wrap = (lines: readonly string[]) =>
       ["{", '  "items": [', ...lines, "  ]", "}", ""].join("\n");

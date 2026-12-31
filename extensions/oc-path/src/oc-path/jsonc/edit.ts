@@ -332,7 +332,9 @@ function insertEntryOnOwnLine(
       lineStart = lineStartBefore(raw, start);
     }
   }
-  const indent = /^[ \t]*/.exec(raw.slice(lineStart, anchor.offset))?.[0] ?? "";
+  const pastOpener = lineStart <= container.offset;
+  const indentLine = pastOpener ? anchorLine : lineStart;
+  const indent = /^[ \t]*/.exec(raw.slice(indentLine, anchor.offset))?.[0] ?? "";
   const anchorEnd = anchor.offset + anchor.length;
   const newline = raw.slice(anchorEnd).search(/[\r\n]/);
   const eolAt = newline < 0 ? lineStart - 1 : anchorEnd + newline;
@@ -376,14 +378,14 @@ function insertEntryOnOwnLine(
         }
       }
     }
-    if (indentBeforeComments(raw, lineStart, anchor.offset) === undefined) {
-      return undefined;
-    }
     if (!previous) {
-      const openerComment = commentAfterOpener(raw, from, lineStart);
+      const openerComment = commentAfterOpener(raw, from, pastOpener ? anchor.offset : lineStart);
       if (openerComment !== undefined) {
         return `${raw.slice(0, from)}${eol}${indent}${entry},${eol}${indent}${raw.slice(openerComment)}`;
       }
+    }
+    if (indentBeforeComments(raw, lineStart, anchor.offset) === undefined) {
+      return undefined;
     }
     const insertAt = leadingCommentStart(raw, from, lineStart);
     return `${raw.slice(0, insertAt)}${indent}${entry},${eol}${raw.slice(insertAt)}`;
