@@ -1459,6 +1459,25 @@ class GatewaySwitchFixture(GatewayFixture):
             for opener in (("xdg-open",), ("gio", "open")):
                 if self.chrome.command(*opener, "openclaw://dashboard") != "openclaw://dashboard":
                     raise RuntimeError("Package removal stranded the selected AppImage until another restart")
+            # GIO can launch an image with spaces. Generic XDG still
+            # needs a runnable first cache slot after package removal.
+            for contents, order, filename in (
+                (link_package, (generated, router), "First Copy.AppImage"),
+                (package_bytes, (router, generated), "Second Copy.AppImage"),
+            ):
+                local_package.write_bytes(contents)
+                cache.write_text(f"[MIME Cache]\n{mime}={launcher.name};{order[0].name};{order[1].name};\n")
+                outer = outer.rename(outer.with_name(filename))
+                os.environ["APPIMAGE"] = str(outer)
+                app = restart_for_registration(inner)
+                expect_current_handler(outer)
+                if self.chrome.command("gio", "open", "openclaw://dashboard") != "openclaw://dashboard":
+                    raise RuntimeError("The quoted AppImage lost the saved selection")
+                if self.chrome.command("xdg-open", "openclaw://dashboard") != "router openclaw://dashboard":
+                    raise RuntimeError("The quoted AppImage blocked the remaining router")
+                if cache.read_text() != f"[MIME Cache]\n{mime}={router.name};{generated.name};\n":
+                    raise RuntimeError("The package withdrawal lost a fallback")
+            cache.write_bytes(listed)
             local_package.unlink()
             record("restart retires the package and delivers the URL to the moved selection")
             # A working quoted router can serve GIO during a move while

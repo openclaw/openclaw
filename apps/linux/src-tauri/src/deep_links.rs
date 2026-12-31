@@ -470,6 +470,10 @@ fn cached_before(cache: &[String], handler: &str, other: &str) -> Option<usize> 
 #[derive(Clone, Copy)]
 enum CacheAdjustment<'a> {
     Preserve(&'a str),
+    FollowRouter {
+        through_router: &'a [String],
+        image: &'a str,
+    },
     Repair {
         missing: &'a [String],
         local: &'a [String],
@@ -540,17 +544,31 @@ fn update_cached_handler(
         let entries = previous.split_terminator(';');
         let mut skip = 0;
         let mut append = &[][..];
-        if let Some(CacheAdjustment::Repair { missing, local, .. }) = adjustment {
-            if entries
+        let starts_with = |prefix: &[String]| {
+            entries
                 .clone()
-                .take(missing.len())
-                .eq(missing.iter().map(String::as_str))
-            {
+                .take(prefix.len())
+                .eq(prefix.iter().map(String::as_str))
+        };
+        match adjustment {
+            Some(CacheAdjustment::Repair { missing, local, .. }) if starts_with(missing) => {
                 skip = missing.len();
                 if position == Some(0) {
                     append = local;
                 }
             }
+            // Only reorder the prefix we checked before taking the lock.
+            // A concurrent choice still gets the package removal below.
+            Some(CacheAdjustment::FollowRouter {
+                through_router,
+                image,
+            }) if starts_with(through_router) => {
+                if let Some(router) = through_router.last() {
+                    skip = through_router.len();
+                    ids.extend([router.as_str(), image]);
+                }
+            }
+            _ => {}
         }
         ids.extend(
             entries
@@ -1992,7 +2010,7 @@ fn register_handler(
     let package_removal = (evict_package && default.is_ok()).then(|| withdrawal(false));
     // Resolve the previous executable before any cache write. The
     // selected command can be on a disconnected drive.
-    let finish = || {
+    let update_package = |adjustment| {
         let position = if matches!(action, Registration::IndexPackage) {
             Some(0)
         } else if evict_package {
@@ -2006,10 +2024,11 @@ fn register_handler(
             &mime,
             &launcher,
             position,
-            package_removal,
+            adjustment,
             deadline,
         )
     };
+    let finish = || update_package(package_removal);
     if matches!(action, Registration::IndexPackage) {
         return finish();
     }
@@ -2113,11 +2132,26 @@ fn register_handler(
     }
     let version = app.package_info().version.to_string();
     let image_version = appimage.as_ref().map(|_| version.as_str());
-    // A quoted choice can work only in GIO. Keep generic XDG delivery
-    // through the current fallback or the one used in a router outage.
+    // XDG may still report the package we're removing. Look past it
+    // and the quoted choice before deciding which route must survive.
+    let surviving_route = if needs_quotes
+        && evict_package
+        && default.is_ok()
+        && matches!(action, Registration::Selected { .. })
+    {
+        let prefix = stale_prefix(true);
+        prior_order
+            .get(prefix.len())
+            .filter(|id| prefix.contains(&launcher) && generic_route(id).unwrap_or(false))
+            .map(|_| &prior_order[..=prefix.len()])
+    } else {
+        None
+    };
+    // GIO can open a quoted path while generic XDG uses the fallback.
     let quoted_fallback = needs_quotes
         && match action {
             Registration::Offer { protect_backup, .. } => protect_backup,
+            Registration::Selected { .. } if surviving_route.is_some() => true,
             Registration::Selected { .. } => default.as_deref().map_or(true, |id| {
                 // The query saw the old executable. A move into a
                 // directory with spaces can expose the cached router.
@@ -2379,6 +2413,16 @@ fn register_handler(
         }
         begin_write()?;
         entry.save_to_file(&file)?;
+    }
+    // GIO can still launch the saved image. Generic xdg-open needs the
+    // first runnable router ahead of it, even after a second launch.
+    if !record_only && exec.starts_with('"') {
+        if let Some(through_router) = surviving_route.filter(|ids| ids.contains(&generated)) {
+            return update_package(Some(CacheAdjustment::FollowRouter {
+                through_router,
+                image: &generated,
+            }));
+        }
     }
     if removed || preserve_discovery || selection_only {
         return finish();
