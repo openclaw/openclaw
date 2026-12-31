@@ -4,8 +4,8 @@ import type { SpeechProviderPlugin } from "../plugins/types.js";
 import { createSpeechProviderRegistry } from "./provider-registry-core.js";
 import { speechProvider as provider } from "./speech-provider.test-support.js";
 import {
-  resolvePreparedTtsProvider,
   resolveTtsProviderAsync,
+  resolvePreparedTtsProvider,
   resolveTtsProviderOrder,
 } from "./tts-provider-resolution.js";
 import { resolveTtsConfig, type TtsUserPrefs } from "./tts-settings.js";
@@ -31,9 +31,14 @@ describe("speech provider registry", () => {
     cfg: OpenClawConfig,
     prefs: TtsUserPrefs,
     providers: readonly SpeechProviderPlugin[],
+    configuredByProvider = new Map<string, boolean>(),
   ) => {
     mocks.listSpeechProviders.mockReturnValue(providers);
-    return resolveTtsProviderAsync(resolveTtsConfig(cfg), "/unused", undefined, prefs);
+    return resolvePreparedTtsProvider({
+      config: resolveTtsConfig(cfg),
+      prefs,
+      configuredByProvider,
+    });
   };
   const personaCfg = (extra: OpenClawConfig["tts"] = {}) =>
     ({
@@ -51,32 +56,36 @@ describe("speech provider registry", () => {
     expect(order).toEqual(["openai", "azure", "google", "elevenlabs"]);
   });
 
-  it("preserves explicit selection", async () => {
+  it("preserves explicit selection", () => {
     mocks.canonicalizeSpeechProviderId.mockReturnValueOnce("openai");
     expect(
-      await select({}, { tts: { provider: "oai" } }, [provider("openai", { aliases: ["oai"] })]),
+      select({}, { tts: { provider: "oai" } }, [provider("openai", { aliases: ["oai"] })]),
     ).toBe("openai");
-    expect(await select({ tts: { provider: "custom" } }, {}, [])).toBe("custom");
+    expect(select({ tts: { provider: "custom" } }, {}, [])).toBe("custom");
   });
 
-  it("keeps persona selection conditional on provider availability", async () => {
+  it("keeps persona selection conditional on provider availability", () => {
     mocks.getSpeechProvider.mockReturnValueOnce(provider("persona-provider"));
 
-    expect(await select(personaCfg(), {}, [])).toBe("persona-provider");
-    expect(await select(personaCfg(), {}, [provider("fallback")])).toBe("fallback");
+    expect(select(personaCfg(), {}, [])).toBe("persona-provider");
+    expect(select(personaCfg(), {}, [provider("fallback")], new Map([["fallback", true]]))).toBe(
+      "fallback",
+    );
   });
 
-  it("falls through an unregistered persona to tts.provider", async () => {
+  it("falls through an unregistered persona to tts.provider on every path", async () => {
     const cfg = personaCfg({ provider: "custom" });
     const ready = provider("ready", { isConfigured: () => true });
     mocks.getSpeechProvider.mockReturnValue(undefined);
 
-    expect(await select(cfg, {}, [ready])).toBe("custom");
+    expect(select(cfg, {}, [ready], new Map([["ready", true]]))).toBe("custom");
+    expect(await resolveTtsProviderAsync(resolveTtsConfig(cfg), "/unused", undefined, {})).toBe(
+      "custom",
+    );
   });
 
   it("selects providers through async availability and observes subsequent changes", async () => {
     let configured = true;
-    let fallbackConfigured = true;
     const isConfigured = vi.fn(() => {
       throw new Error("sync availability must not run");
     });
@@ -87,12 +96,7 @@ describe("speech provider registry", () => {
       isConfiguredAsync: async ({ providerConfig }) =>
         configured && providerConfig.apiKey === "fixture-key",
     });
-    const fallback = provider("fallback", {
-      autoSelectOrder: 2,
-      models: ["voice"],
-      isConfigured: ({ providerConfig }) =>
-        fallbackConfigured || providerConfig.apiKey === "persona-key",
-    });
+    const fallback = provider("fallback", { autoSelectOrder: 2 });
     const availableProviders = [first, fallback];
     const config = resolveTtsConfig({});
     const registry = createSpeechProviderRegistry({
@@ -103,101 +107,6 @@ describe("speech provider registry", () => {
     expect(await resolveTtsProviderAsync(config, "/unused", registry, {})).toBe("first");
     configured = false;
     expect(await resolveTtsProviderAsync(config, "/unused", registry, {})).toBe("fallback");
-    configured = true;
-    const fallbackOnly = resolveTtsConfig({
-      agents: { defaults: { voiceModel: { fallbacks: ["fallback/voice"] } } },
-    });
-    expect(await resolveTtsProviderAsync(fallbackOnly, "/unused", registry, {})).toBe("fallback");
-    fallbackConfigured = false;
-    expect(await resolveTtsProviderAsync(fallbackOnly, "/unused", registry, {})).toBe("first");
-    const personaConfig = {
-      ...fallbackOnly.sourceConfig,
-      tts: {
-        persona: "narrator",
-        personas: { narrator: { providers: { fallback: { apiKey: "persona-key" } } } },
-      },
-    };
-    expect(
-      await resolveTtsProviderAsync(resolveTtsConfig(personaConfig), "/unused", registry, {}),
-    ).toBe("fallback");
-    expect(await select(personaConfig, {}, availableProviders)).toBe("fallback");
-    for (const [binding, expected] of [
-      [undefined, "fallback"],
-      [{}, "first"],
-    ] as const) {
-      const strictPersona = resolveTtsConfig({
-        ...fallbackOnly.sourceConfig,
-        tts: {
-          persona: "narrator",
-          personas: {
-            narrator: {
-              fallbackPolicy: "fail",
-              providers: { fallback: {}, ...(binding ? { first: binding } : {}) },
-            },
-          },
-        },
-      });
-      expect
-        .soft(await resolveTtsProviderAsync(strictPersona, "/unused", registry, {}))
-        .toBe(expected);
-      await expect
-        .soft(
-          resolvePreparedTtsProvider({
-            config: strictPersona,
-            prefs: {},
-            providers: availableProviders,
-            configuredByProvider: new Map([
-              ["first", true],
-              ["fallback", true],
-            ]),
-          }),
-        )
-        .resolves.toBe(expected);
-    }
-    const explicit = resolveTtsConfig({
-      agents: { defaults: { voiceModel: { primary: "fallback/voice" } } },
-    });
-    expect(await resolveTtsProviderAsync(explicit, "/unused", registry, {})).toBe("fallback");
-  });
-
-  it.each([
-    { name: "missing", binding: undefined, extraProbes: 0 },
-    { name: "empty", binding: {}, extraProbes: 0 },
-    { name: "applied", binding: { apiKey: "persona-key" }, extraProbes: 1 },
-  ])("reuses prepared readiness with a $name persona binding", async ({ binding, extraProbes }) => {
-    const probe = vi.fn<SpeechProviderPlugin["isConfigured"]>(
-      ({ providerConfig }) => extraProbes === 0 || providerConfig.apiKey === "persona-key",
-    );
-    const providers = [
-      provider("first", { models: ["voice"], isConfigured: () => false }),
-      provider("later", { models: ["voice"], isConfigured: probe }),
-    ];
-    const config = resolveTtsConfig({
-      agents: { defaults: { voiceModel: { fallbacks: ["first/voice", "later/voice"] } } },
-      tts: {
-        persona: "narrator",
-        personas: {
-          narrator: {
-            providers: {
-              first: { voiceId: "first-voice" },
-              ...(binding ? { later: binding } : {}),
-            },
-          },
-        },
-      },
-    });
-    await expect(
-      resolvePreparedTtsProvider({
-        config,
-        prefs: {},
-        providers,
-        configuredByProvider: new Map([
-          ["first", false],
-          ["later", extraProbes === 0],
-        ]),
-      }),
-    ).resolves.toBe("later");
-    expect(probe).toHaveBeenCalledTimes(extraProbes);
   });
 
   it("orders normalized speech-eligible providers once for status", () => {

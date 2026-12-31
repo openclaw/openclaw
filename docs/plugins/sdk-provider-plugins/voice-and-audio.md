@@ -62,6 +62,11 @@ Register each capability inside `register(api)` alongside your existing
     `readProviderResponseErrorText(response, limitBytes, headers)`. All come from
     `openclaw/plugin-sdk/provider-http`.
 
+    Speech readiness and synthesis contexts also expose optional `savedKeyEligible`: the provider was chosen or appears in a
+    supported configured voice-model reference. Providers can opt in to using their own saved API
+    keys for these attempts. This does not change provider order or the meaning of `selectedExplicitly`;
+    existing plugins that only use `selectedExplicitly` keep their previous behavior.
+
   </Tab>
   <Tab title="Realtime transcription">
     | Registration hint      | Effect                                                                                                                          |

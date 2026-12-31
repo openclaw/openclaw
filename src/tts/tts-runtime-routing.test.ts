@@ -276,6 +276,56 @@ describe("TTS runtime native voice-note routing", () => {
     },
   );
 
+  it("keeps persona-key attempts ahead of a later ready automatic provider", async () => {
+    installSpeechProviders([
+      createMockSpeechProvider("unbound", { autoSelectOrder: 1 }),
+      createMockSpeechProvider("persona", {
+        autoSelectOrder: 2,
+        isConfigured: ({ providerConfig }) => providerConfig.apiKey === "persona-key",
+      }),
+      createMockSpeechProvider("ready", { autoSelectOrder: 3 }),
+    ]);
+    const cfg: OpenClawConfig = {
+      tts: {
+        persona: "narrator",
+        personas: {
+          narrator: {
+            fallbackPolicy: "fail",
+            providers: { persona: { apiKey: "persona-key" }, ready: {} },
+          },
+        },
+      },
+    };
+    await expect(synthesizeSpeech({ text: "Hello", cfg })).resolves.toMatchObject({
+      success: true,
+      provider: "persona",
+    });
+    expect(synthesizeMock).toHaveBeenCalledTimes(1);
+    expect(requireFirstSynthesisRequest("persona key").providerConfig.apiKey).toBe("persona-key");
+  });
+
+  it("does not mark configured fallbacks as explicitly selected for existing plugins", async () => {
+    const isConfigured = vi.fn(
+      ({ selectedExplicitly }: { selectedExplicitly?: boolean }) => selectedExplicitly === true,
+    );
+    installSpeechProviders([createMockSpeechProvider("mock", { models: ["voice"], isConfigured })]);
+    const cfg: OpenClawConfig = {
+      agents: { defaults: { voiceModel: { fallbacks: ["mock/voice"] } } },
+      tts: { provider: "unavailable" },
+    };
+    await expect(synthesizeSpeech({ text: "Hello", cfg })).resolves.toMatchObject({
+      success: false,
+    });
+    expect(isConfigured).toHaveBeenCalledWith(
+      expect.objectContaining({ selectedExplicitly: false }),
+    );
+    expect(synthesizeMock).not.toHaveBeenCalled();
+    await expect(
+      synthesizeSpeech({ text: "Hello", cfg: { tts: { provider: "mock" } } }),
+    ).resolves.toMatchObject({ success: true, provider: "mock" });
+    expect(requireFirstSynthesisRequest("explicit plugin selection").selectedExplicitly).toBe(true);
+  });
+
   it("uses persona provider aliases while keeping canonical bindings and fail policy", async () => {
     installSpeechProviders([createMockSpeechProvider("mock", { aliases: ["mock-alias"] })]);
     const bindings: Record<string, Record<string, unknown>> = {

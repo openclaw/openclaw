@@ -286,6 +286,7 @@ type ElevenLabsSynthesisRequest = Pick<
   | "providerConfig"
   | "providerOverrides"
   | "selectedExplicitly"
+  | "savedKeyEligible"
   | "signal"
   | "text"
   | "timeoutMs"
@@ -300,7 +301,7 @@ async function resolveElevenLabsTtsRequest(
   const configuredKey = resolveElevenLabsApiKey(config.apiKey);
   const apiKey =
     configuredKey ??
-    (req.selectedExplicitly
+    (req.selectedExplicitly || req.savedKeyEligible
       ? await resolveSavedElevenLabsApiKey(req.cfg, req.agentDir)
       : undefined);
   if (!apiKey) {
@@ -552,7 +553,8 @@ export function buildElevenLabsSpeechProvider({
     isConfigured,
     isConfiguredAsync: async (ctx) =>
       isConfigured(ctx) ||
-      (ctx.selectedExplicitly === true && (await hasSavedElevenLabsApiKey(ctx.cfg, ctx.agentDir))),
+      ((ctx.selectedExplicitly === true || ctx.savedKeyEligible === true) &&
+        (await hasSavedElevenLabsApiKey(ctx.cfg, ctx.agentDir))),
     synthesize: async (req) => {
       const overrides = req.providerOverrides ?? {};
       const outputPlan = resolveElevenLabsOutputPlan(req);
