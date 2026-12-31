@@ -152,8 +152,27 @@ export const ConversationInventory = Type.Object(
   },
   { additionalProperties: false },
 );
+const conversationLessons = Type.Array(
+  Type.Object(
+    { ...RememberItem.properties, excerpt: RememberInput.properties.excerpt },
+    { additionalProperties: false },
+  ),
+  { maxItems: 24 },
+);
+export const ConversationDrafts = Type.Array(
+  Type.Object(
+    {
+      sessionKey: Type.String(),
+      through: Type.Integer(),
+      partial: Type.Boolean(),
+      lessons: conversationLessons,
+    },
+    { additionalProperties: false },
+  ),
+);
 export const ConversationPlan = Type.Object(
   {
+    drafts: Type.Optional(ConversationDrafts),
     remaining: Type.Optional(Type.Integer({ minimum: 0 })),
     unavailable: Type.Optional(Type.Integer({ minimum: 0 })),
     coveredCount: Type.Optional(Type.Integer({ minimum: 0 })),
@@ -187,13 +206,7 @@ export const FinishConversationInput = Type.Object(
       description:
         "Newest processed message timestamp in milliseconds. On refresh, use the saved timestamp verified in history.",
     }),
-    lessons: Type.Array(
-      Type.Object(
-        { ...RememberItem.properties, excerpt: RememberInput.properties.excerpt },
-        { additionalProperties: false },
-      ),
-      { maxItems: 24 },
-    ),
+    lessons: conversationLessons,
     partial: Type.Optional(Type.Boolean()),
   },
   { additionalProperties: false },

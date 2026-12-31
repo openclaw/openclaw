@@ -12,6 +12,7 @@ import { Check } from "typebox/value";
 import { attachmentWorkspace, featurePrincipal, toolGrant, type VaultAccess } from "./access.js";
 import { chronicle, chronicleDay, chronicleSince, chronicleLastSeen } from "./chronicle.js";
 import { contract, type FullOutputContract } from "./contract.js";
+import { validateConversationLessons } from "./conversation-drafts.js";
 import { knowledgeLearnContribution } from "./learn-guidance.js";
 import {
   RECORD_MAX_BYTES,
@@ -52,6 +53,7 @@ import {
 import { queryFreshness } from "./query-freshness.js";
 import { registerRecallGateHook } from "./recall-gate-hook.js";
 import {
+  ConversationDrafts,
   ConversationInventory,
   type ConversationPlan,
   NOTHING_SAVED,
@@ -421,9 +423,33 @@ export function createKnowledgeService(
             const confirm = context.tool.toolBindings?.knowledge_conversation_empty;
             const empty: unknown =
               typeof confirm === "function" ? await confirm(plan, context.signal) : undefined;
-            return Array.isArray(empty) && empty.length
-              ? { ...plan, pending: plan.pending.filter((key) => !empty.includes(key)) }
-              : plan;
+            const pending =
+              Array.isArray(empty) && empty.length
+                ? plan.pending.filter((key) => !empty.includes(key))
+                : plan.pending;
+            const draft = context.tool.toolBindings?.knowledge_conversation_drafts;
+
+            if (
+              !adaptive ||
+              pending.length < 2 ||
+              typeof draft !== "function" ||
+              getResourceProfile() === "lean"
+            ) {
+              return { ...plan, pending };
+            }
+            const drafts: unknown = await draft(
+              { ...plan, pending },
+              validateConversationLessons,
+              () => {
+                context.signal?.throwIfAborted();
+                context.tool.assertInvocationCurrent?.();
+                context.tool.assertMemoryAudienceCurrent?.();
+              },
+              context.signal,
+            );
+            return Check(ConversationDrafts, drafts) && drafts.length
+              ? { ...plan, pending, drafts }
+              : { ...plan, pending };
           });
         }
         const listed = context.tool.toolBindings?.knowledge_plan_conversations;

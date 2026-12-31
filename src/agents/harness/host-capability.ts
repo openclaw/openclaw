@@ -525,6 +525,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       ? createConversationScribeToolBindings(
           () => conversationScribe,
           () => history,
+          attempt,
         )
       : undefined;
     const effectiveOptions = { ...options, ...requiredWorkspace?.apply(options) };

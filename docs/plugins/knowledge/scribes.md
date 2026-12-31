@@ -295,20 +295,18 @@ fresh session under **Recent runs**. Manage the job in **Automations**.
 
 ### Keep caught up
 
-Choose **The beginning** for ongoing chat learning that continues in batches, then wakes on activity.
-The schedule checks for missed work. Existing jobs keep their instructions and
-schedule until you choose **Keep caught up**. Review the replacement first.
+Choose **The beginning** to learn in batches, then wake on activity. The schedule
+catches missed work. Existing jobs keep their prompt and schedule until you
+review the replacement and choose **Keep caught up**.
 
-Each batch bills your model without a daily cap. The scribe estimates remaining
-work from recent runs. The built-in runner can retry a rejected rate-limited
-request with a timing hint within the current run. Existing retry settings apply.
-Learning still pauses on thrown provider-limit errors, limits returned by
-plugin-harness transports, limits without a timing hint, and limits that outlast
-the retries. Existing long-window checks remain in effect. The run timeout includes
-retry waits. If it expires first, the batch fails as a timeout and follows normal
-failure backoff instead of pausing immediately for a provider limit. Other failures
-can pause learning after three unsuccessful batches. Use **Disable** to pause it.
-Check the reason before **Enable**.
+When capacity allows, your model reads two chats concurrently. The scribe saves
+one at a time. All calls are billable without a daily cap. Recent runs inform estimates.
+
+The built-in runner retries short rate limits with timing hints under existing
+retry settings. Long, untimed, thrown, plugin-harness or exhausted limits pause
+learning. Retry waits count toward the run timeout, which follows normal failure
+backoff. Other failures can pause learning after three unsuccessful batches.
+Use **Disable** to pause. Check the reason before **Enable**.
 
 <a id="example-prompt" />
 

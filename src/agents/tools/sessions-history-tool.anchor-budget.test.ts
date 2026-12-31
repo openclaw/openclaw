@@ -882,6 +882,69 @@ it("bounds uncheckpointed from-today history reads to start of day and does not 
   });
 });
 
+it.each([false, true])(
+  "assigns each planned chat once and rejects unfinished drafts (abort=%s)",
+  async (abort) => {
+    const controller = new AbortController();
+    const keys = ["agent:main:a", "agent:main:b", "agent:main:c"];
+    const work = ConversationScribeWork.fromPrompt(
+      "agent:main:scribe",
+      "- Conversations: active only, from any time.\n- Each run: learn up to 3 pending conversations.\nUse knowledge_plan_conversations.",
+    )!;
+    const sessions = keys.map((key) => ({ key, updatedAt: 200 }));
+    work.observe("sessions_list", { details: { sessions, hasMore: false } }, false);
+    work.inventory();
+    const plan = { pending: keys, covered: [], coveredCount: 0, remaining: 0 };
+    work.observe("knowledge_plan_conversations", { details: plan }, false);
+    const { tool } = historyFixture(
+      ({ params }) => ({
+        offset: 0,
+        hasMore: false,
+        totalMessages: 1,
+        truncated: false,
+        messages: [{ role: "user", timestamp: 100, content: asOptionalRecord(params)?.sessionKey }],
+      }),
+      { historyAfter: (key, result) => work.historyAfter(key, result) },
+    );
+    const pair = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const seen: unknown[] = [];
+    const read = async (messages: unknown[]) => {
+      seen.push(asOptionalRecord(messages[0])?.content);
+      if (seen.length === 2) {
+        pair.resolve();
+      }
+      await release.promise;
+      return asOptionalRecord(messages[0])?.content === keys[2] ? undefined : [];
+    };
+    const pending = work.draftConversations(plan, tool, read, controller.signal);
+    try {
+      await pair.promise;
+      expect(seen).toHaveLength(2);
+      expect(() => work.publicationWindow(keys[0]!, 100)).toThrow();
+      expect(await work.draftConversations(plan, tool, read)).toEqual([]);
+      if (abort) {
+        controller.abort();
+      }
+    } finally {
+      release.resolve();
+    }
+    if (abort) {
+      await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+      for (const key of keys) {
+        expect(() => work.publicationWindow(key, 100)).toThrow();
+      }
+      return;
+    }
+    expect((await pending).map((row) => row.sessionKey)).toEqual(keys.slice(0, 2));
+    expect(seen.toSorted((a, b) => String(a).localeCompare(String(b)))).toEqual(keys);
+    expect(() => work.publicationWindow(keys[2]!, 100)).toThrow();
+    for (const key of keys.slice(0, 2)) {
+      expect(work.publicationWindow(key, 100)).toBe(200);
+    }
+  },
+);
+
 it("only removes reader-confirmed empty chats from this plan, not later runs", async () => {
   const queued = "agent:main:queued",
     missing = "agent:main:missing";

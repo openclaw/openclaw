@@ -459,6 +459,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
             ? createConversationScribeToolBindings(
                 () => completionCheck.conversationScribe,
                 () => constructedToolsRaw.find((tool) => tool.name === "sessions_history"),
+                attempt,
               )
             : {}),
         },
