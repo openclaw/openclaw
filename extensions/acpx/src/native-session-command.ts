@@ -168,24 +168,46 @@ export function createAcpxNativeSessionCommand(params: {
     ) {
       return `A turn is running in this chat. Run /${COMMAND} resume again when it finishes.`;
     }
-    const sessionId = fork
-      ? (await agent.controls.fork(chat, target, AbortSignal.timeout(120_000))).sessionId
-      : target;
-    ctx.assertOwnerCurrent?.();
-    try {
-      await agent.controls.bind(chat, sessionId);
-    } catch (error) {
-      if (!fork) {
-        throw error;
+    const attach = async (assertCurrent = ctx.assertOwnerCurrent) => {
+      if (fork) {
+        if ((await agent.controls.binding(chat))?.pending) {
+          throw new Error("A native session refresh is pending.");
+        }
+        assertCurrent?.();
       }
-      return `Forked into ${escapeText(sessionId)}, but attaching it failed: ${escapeText(error instanceof Error ? error.message : String(error))}. Run /${COMMAND} resume ${sessionId}${agentFlag} to attach the fork.`;
-    }
-    const attached = fork
-      ? `Forked ${agent.label} session ${escapeText(target)} into ${escapeText(sessionId)} and attached this OpenClaw session to the fork. The original session is unchanged.`
-      : `Attached this OpenClaw session to ${agent.label} session ${escapeText(sessionId)}.`;
-    return `${attached} Messages continue it while this chat uses ${agent.label}.${
-      agent.containedTurns ? ` Restricted turns still use a private session store.` : ""
-    }`;
+      const sessionId = fork
+        ? (await agent.controls.fork(chat, target, AbortSignal.timeout(120_000))).sessionId
+        : target;
+      try {
+        assertCurrent?.();
+        await agent.controls.bind(chat, sessionId);
+      } catch (error) {
+        if (!fork) {
+          throw error;
+        }
+        return `Forked into ${escapeText(sessionId)}, but attaching it failed: ${escapeText(error instanceof Error ? error.message : String(error))}. Run /${COMMAND} resume ${sessionId}${agentFlag} to attach the fork.`;
+      }
+      const attached = fork
+        ? `Forked ${agent.label} session ${escapeText(target)} into ${escapeText(sessionId)} and attached this OpenClaw session to the fork. The original session is unchanged.`
+        : `Attached this OpenClaw session to ${agent.label} session ${escapeText(sessionId)}.`;
+      return `${attached} Messages continue it while this chat uses ${agent.label}.${
+        agent.containedTurns ? ` Restricted turns still use a private session store.` : ""
+      }`;
+    };
+    return fork && ctx.runtimeContext?.withIdleSession
+      ? await ctx.runtimeContext.withIdleSession(async (assertCurrent) => {
+          const current = await getSessionEntryAsync({
+            agentId: chat.agentId,
+            sessionKey: chat.sessionKey,
+            storePath: ctx.sessionTarget?.storePath,
+            hydrateSkillPromptRefs: false,
+          });
+          if (current?.sessionId !== chat.sessionId) {
+            return "The chat session changed. Retry in the current chat.";
+          }
+          return await attach(assertCurrent);
+        })
+      : await attach();
   }
 
   async function refreshBinding(ctx: PluginCommandContext, args: string[], refresh: boolean) {

@@ -296,6 +296,27 @@ describe("/acpx agent sessions", () => {
     );
   });
 
+  it("refuses a pending refresh before requesting a native fork", async () => {
+    const { piControls, run } = await setup({ agentHarnessId: "acp-pi" });
+    const assertCurrent = vi.fn();
+    piControls.binding.mockResolvedValue({
+      revision: "initial",
+      pending: {
+        expectedRevision: "initial",
+        operationId: "refresh-1",
+        candidateRevision: "candidate-1",
+      },
+    });
+    expect(
+      await run("resume pi-1 --fork", {
+        assertOwnerCurrent: assertCurrent,
+        runtimeContext: { withIdleSession: async (action) => action(assertCurrent) },
+      }),
+    ).toContain("A native session refresh is pending.");
+    expect(piControls.fork).not.toHaveBeenCalled();
+    expect(piControls.bind).not.toHaveBeenCalled();
+  });
+
   it("keeps --agent in the fork recovery hint and names an unsupported resume", async () => {
     const { controls, piControls, run } = await setup({});
     piControls.bind.mockRejectedValueOnce(new Error("Resource not found"));
