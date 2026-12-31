@@ -590,6 +590,7 @@ export async function runAcpHarnessAttempt(params: {
   agent: string;
   harnessId: string;
   bindings?: NativeSessionBindings;
+  passRefreshLaunchId?: boolean;
   assertRefreshLaunchCurrent?: () => void;
   label: string;
   command: string[];
@@ -1061,6 +1062,11 @@ export async function runAcpHarnessAttempt(params: {
     if (toolsAtCreation) {
       await attachTools();
     }
+    const refreshLaunchId =
+      params.passRefreshLaunchId && !publicationStarted ? refresh?.candidateRevision : undefined;
+    if (refreshLaunchId) {
+      params.assertRefreshLaunchCurrent?.();
+    }
     const target = () => ({
       onPreflightRelease(release: () => Promise<void>) {
         releasePreflight = release;
@@ -1069,6 +1075,7 @@ export async function runAcpHarnessAttempt(params: {
       sessionKey: contained ? `${bindingResource}:contained` : bindingResource,
       agent: params.agent,
       agentCommand: contained?.command ?? params.command,
+      ...(refreshLaunchId ? { refreshLaunchId } : {}),
       mode: "persistent" as const,
       bridgeSession: {
         agentId,

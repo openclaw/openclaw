@@ -230,6 +230,9 @@ export async function dispatchDiscordComponentEvent(params: {
       ReplyThreading: { implicitCurrentMessage: "deny" },
       GroupSubject: groupChannel,
       GroupChannel: groupChannel,
+      GroupPolicyChannel: channelCtx.isThread
+        ? channelCtx.parentSlug && `#${channelCtx.parentSlug}`
+        : undefined,
       GroupSystemPrompt: isDirectMessage ? undefined : groupSystemPrompt,
       OwnerAllowFrom: ownerAllowFrom,
       CommandSource: params.commandSource ?? "text",

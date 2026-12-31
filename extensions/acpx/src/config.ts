@@ -15,7 +15,7 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { splitCommandParts } from "./command-line.js";
-import { AcpxPluginConfigSchema } from "./config-schema.js";
+import { ACPX_REFRESH_LAUNCH_ID_ENV, AcpxPluginConfigSchema } from "./config-schema.js";
 import type {
   AcpxPermissionMode,
   AcpxNonInteractivePermissionPolicy,
@@ -227,12 +227,26 @@ export function resolveAcpxPluginConfig(params: {
     openClawToolsMcpBridge,
     moduleUrl: params.moduleUrl,
   });
+  const configuredAgents = Object.fromEntries(
+    Object.entries(normalized.agents ?? {}).map(([name, entry]) => [
+      normalizeLowercaseStringOrEmpty(name),
+      entry,
+    ]),
+  );
   const agents = Object.fromEntries(
-    Object.entries(normalized.agents ?? {}).map(([name, entry]) => {
+    Object.entries(configuredAgents).map(([name, entry]) => {
       const cmd = entry.command;
       const command = path.isAbsolute(cmd) && fs.existsSync(cmd) ? [cmd] : splitCommandParts(cmd);
-      return [normalizeLowercaseStringOrEmpty(name), [...command, ...(entry.args ?? [])]];
+      return [name, [...command, ...(entry.args ?? [])]];
     }),
+  );
+  const refreshIdBlocked = normalized.agentProcessEnvBlock?.some(
+    (name) => name.toUpperCase() === ACPX_REFRESH_LAUNCH_ID_ENV,
+  );
+  const refreshLaunchIdAgents = new Set(
+    Object.entries(configuredAgents)
+      .filter(([, agent]) => agent.passRefreshLaunchId && !refreshIdBlocked)
+      .map(([name]) => name),
   );
 
   return {
@@ -248,5 +262,6 @@ export function resolveAcpxPluginConfig(params: {
     agentProcessEnvBlock: normalized.agentProcessEnvBlock,
     mcpServers,
     agents,
+    refreshLaunchIdAgents,
   };
 }

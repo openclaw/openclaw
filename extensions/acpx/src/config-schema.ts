@@ -33,6 +33,8 @@ export type AcpxPermissionMode = (typeof ACPX_PERMISSION_MODES)[number];
 const ACPX_NON_INTERACTIVE_POLICIES = ["deny", "fail"] as const;
 export type AcpxNonInteractivePermissionPolicy = (typeof ACPX_NON_INTERACTIVE_POLICIES)[number];
 
+export const ACPX_REFRESH_LAUNCH_ID_ENV = "ACPX_REFRESH_LAUNCH_ID";
+
 export type McpServerConfig = z.output<typeof McpServerConfigSchema>;
 
 export type ResolvedAcpxPluginConfig = {
@@ -47,6 +49,7 @@ export type ResolvedAcpxPluginConfig = {
   agentProcessEnvBlock?: string[];
   mcpServers: Record<string, McpServerConfig>;
   agents: Record<string, AcpxAgentCommand>;
+  refreshLaunchIdAgents: ReadonlySet<string>;
 };
 
 const nonEmptyTrimmedString = (message: string) =>
@@ -116,6 +119,7 @@ export const AcpxPluginConfigSchema = z.strictObject({
       z.strictObject({
         command: nonEmptyTrimmedString("agents.<id>.command must be a non-empty string"),
         args: z.array(z.string({ error: "args must be an array of strings" })).optional(),
+        passRefreshLaunchId: z.boolean().optional(),
       }),
     )
     .optional(),
