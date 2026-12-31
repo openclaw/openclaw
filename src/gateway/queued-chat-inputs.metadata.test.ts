@@ -372,9 +372,11 @@ it.each(["allowed", "revoked"] as const)(
       persistDevices(resolveStateDir(), [], "both");
     }
     using enqueue = vi.spyOn(sessionEvents, "enqueueSessionEventForHost").mockReturnValue({
+      id: "recovered-message",
+      cancel: () => false,
       accepted: Promise.resolve({ ok: true }),
-      settled: Promise.resolve({ status: "ok" }),
-    } as ReturnType<typeof sessionEvents.enqueueSessionEventForHost>);
+      settled: Promise.resolve({ status: "completed", executionStarted: true, delivered: false }),
+    });
 
     await continueSessionQueuedInputs(fixture.context, retained.target, retained);
 

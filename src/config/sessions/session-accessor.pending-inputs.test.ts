@@ -156,6 +156,14 @@ const createRelocation = (receipt: SessionPendingInputReceipt) => {
   return { copy, move: (source: string, id: string) => receipt.run(() => copy(source, id)) };
 };
 
+function markSessionIndependent() {
+  database()
+    .db.prepare(
+      "UPDATE session_nodes SET entry_json = json_set(entry_json, '$.createdIndependently', json('true')) WHERE session_key = ?",
+    )
+    .run(scope().sessionKey);
+}
+
 beforeEach(async () => {
   setRuntimeConfigSnapshot({ session: { store: fixture.storePath() } });
   database();
@@ -362,10 +370,12 @@ it.each([
     kind: "channel-owner",
     sender: { channelId: "telegram", accountId: "test", senderId: "1001" },
   } as const;
+  if (sourceTool === "sessions_send") {
+    markSessionIndependent();
+  }
   await upsertSessionEntryCore(scope(), {
     sessionId,
     updatedAt: 1,
-    ...(sourceTool === "sessions_send" ? { createdIndependently: true } : {}),
     ...(owner === "writer"
       ? { activeWriterRunId: runId }
       : { activeWriterRunId: "finished-run", lifecycleRunId: runId }),
@@ -415,10 +425,10 @@ it("does not mark a person's chat for restart when it starts another session's m
 });
 
 it("replaces a late commit of the previous run with the newer writer's own recovery", async () => {
+  markSessionIndependent();
   await upsertSessionEntryCore(scope(), {
     sessionId,
     updatedAt: 1,
-    createdIndependently: true,
     lifecycleRunId: "previous",
     activeWriterRunId: "newer",
   });
