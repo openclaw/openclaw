@@ -332,7 +332,12 @@ it("keeps root requirements and fields required by every lookup alternative", ()
 
 it("only lets alternatives that accept objects make an argument optional", () => {
   const lookup = required({ query: Type.String() });
-  for (const alternative of [true, {}, { type: ["object", "null"] }]) {
+  for (const alternative of [
+    true,
+    {},
+    { type: ["object", "null"] },
+    { not: { type: "object", minProperties: 2 } },
+  ]) {
     check({ anyOf: [lookup, alternative] }, [{}]);
   }
   check(
@@ -342,12 +347,37 @@ it("only lets alternatives that accept objects make an argument optional", () =>
   );
 });
 
+const closedQuery = { ...object({ query: Type.String() }), additionalProperties: false };
+
 it.each([
   ["nested scalar union", { anyOf: [{ type: "string" }, { type: "null" }] }],
   ["object preset", { const: { query: "recent" } }],
   ["mixed enum", { enum: [null, { query: "recent", limit: 1 }, { query: "all" }] }],
   ["nested preset", { oneOf: [{ type: "number" }, { const: { query: "all" } }] }],
   ["combined constraints", { allOf: [{ type: "object" }, { required: ["query"] }] }],
+  ["negated object type", { not: { type: "object" } }],
+  ["negated wildcard", { not: true }],
+  ["negated type union", { not: { anyOf: [{ type: "object" }, { type: "null" }] } }],
+  ["negated property prohibition", { not: { properties: { query: false } } }],
+  [
+    "a nonempty lookup that excludes the other field",
+    {
+      allOf: [
+        { ...closed({ id: Type.String(), query: Type.String() }, []), minProperties: 1 },
+        { not: { required: ["id"] } },
+      ],
+    },
+  ],
+  ["closed nonempty object", { allOf: [{ ...closedQuery, minProperties: 1 }] }],
+  [
+    "one extra name allowed by a pattern",
+    { ...closedQuery, patternProperties: { "^id$": Type.String() }, minProperties: 2 },
+  ],
+  [
+    "a minimum that needs every allowed property",
+    { allOf: [closed({ query: Type.String(), limit: Type.Integer() }, []), { minProperties: 2 }] },
+  ],
+  ["an impossible property count", { allOf: [{ minProperties: 1 }, { maxProperties: 0 }] }],
 ] as const)("keeps query required with %s", (_label, alternative) => {
   const parameters = {
     type: "object",
@@ -360,19 +390,43 @@ it.each([
   expect(tool?.parameters?.required).toEqual(["query"]);
 });
 
-it("keeps ID presets usable when only some object alternatives require a query", () => {
+it("uses the root's allowed fields when checking lookup alternatives", () => {
+  check(
+    {
+      ...closedQuery,
+      anyOf: [
+        required({ query: Type.String() }),
+        { minProperties: 1 },
+        { required: ["id"] },
+        { enum: [{ id: "T-42" }, { query: "recent" }] },
+      ],
+    },
+    [{ query: "camera" }],
+    [{}],
+  );
+});
+
+it("keeps ID lookups usable when only some alternatives require a query", () => {
   const id = { id: "T-42" };
+  const nonempty = { ...closed({ query: Type.Literal("recent") }, []), minProperties: 1 };
   for (const alternative of [
     { enum: [{ query: "recent" }, id] },
     { anyOf: [{ type: "null" }, { const: id }] },
+    { not: { type: "object", required: ["query"] } },
+    { ...nonempty, additionalProperties: true },
+    { ...nonempty, patternProperties: { "^id$": Type.String() } },
+    { ...nonempty, patternProperties: { "^i": Type.String() } },
+    { ...nonempty, properties: { ...nonempty.properties, id: Type.String() } },
   ]) {
-    check(
-      {
-        ...object({ id: Type.String() }),
-        oneOf: [required({ query: Type.String() }), alternative],
-      },
-      [id, { query: "camera" }],
-    );
+    const parameters = {
+      ...object({ id: Type.String() }),
+      oneOf: [required({ query: Type.String() }), alternative],
+    };
+    const normalized = normalize(parameters);
+    expect(validate(normalized, id)).toEqual({ id: "T-42" });
+    expect(validate(normalized, { query: "camera" })).toEqual({ query: "camera" });
+    const [tool] = convertTools([{ name: "lookup", description: "", parameters }]);
+    expect(tool?.parameters).not.toHaveProperty("required");
   }
 });
 
