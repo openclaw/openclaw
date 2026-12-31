@@ -372,17 +372,9 @@ export function SidebarAgentRoster(props: {
       const current = section();
       return current ? host().collapsedSessionSections.has(current.id) : false;
     });
-    const parkedMain = createParkedProjection(
-      () => host().visibleHomeSession(card().id),
-      presented,
-    );
-    const main = createMemo(() => parkedMain());
-    const summaryRows = createMemo(() => [
-      ...(main() ? [main()!] : []),
-      ...(section()?.rows ?? []),
-    ]);
+    const main = createParkedProjection(() => host().visibleHomeSession(card().id), presented);
     const headerSummary = createMemo<TeamSessionSlotsProps>(() => {
-      const rows = summaryRows();
+      const rows = [...(main() ? [main()!] : []), ...(section()?.rows ?? [])];
       return {
         rows,
         includeChildren: true,
@@ -408,6 +400,8 @@ export function SidebarAgentRoster(props: {
           top: position(),
         }}
         onFocusIn={() => rosterWindow.focus(card().id)}
+        data-index={rosterWindow.index(card().id)}
+        ref={rosterWindow.measure}
         data-agent-group={card().id}
         aria-label={card().name}
       >
@@ -456,6 +450,14 @@ export function SidebarAgentRoster(props: {
               </Show>
             </span>
           </a>
+          <Show when={main()?.unread}>
+            <span
+              class="session-unread-dot"
+              role="img"
+              aria-label={t("sessionsView.unread")}
+              title={t("sessionsView.unread")}
+            />
+          </Show>
           <span class="sidebar-agent-roster__signals">
             <TeamSessionSlots {...headerSummary()} />
           </span>

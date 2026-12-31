@@ -24,12 +24,14 @@ export function createSidebarRosterWindow<T extends { id: string }>(
       cards,
       height: () => undefined,
       position: (_id: string) => undefined,
+      index: (_id: string) => undefined,
+      measure: (_element: HTMLElement) => {},
       focus: (_id: string) => {},
     };
   }
   const viewport = () => scroll.element();
   const publish = () => setItemsInView(virtualizer.getVirtualItems());
-  const virtualizer = new Virtualizer<HTMLElement, HTMLDivElement>({
+  const virtualizer = new Virtualizer<HTMLElement, HTMLElement>({
     count: 0,
     getScrollElement: () => viewport() ?? null,
     estimateSize: () => 46,
@@ -84,7 +86,16 @@ export function createSidebarRosterWindow<T extends { id: string }>(
   return {
     bind: (element: HTMLDivElement) => (list = element),
     cards: () => cards().filter((card) => items().has(card.id)),
-    height: () => `${cards().length * 46}px`,
+    height: () => {
+      itemsInView();
+      return `${virtualizer.getTotalSize()}px`;
+    },
+    index: (id: string) => items().get(id)?.index,
+    measure: (element: HTMLElement) => {
+      if (element.hasAttribute("data-index")) {
+        virtualizer.measureElement(element);
+      }
+    },
     position: (id: string) => {
       const item = items().get(id);
       return item ? `${item.start - virtualizer.options.scrollMargin}px` : undefined;

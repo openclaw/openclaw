@@ -261,6 +261,14 @@ openclaw-sidebar-agent-roster {
 .sidebar-agent-roster__header:has(> .sidebar-agent-roster__signals .sidebar-session-team-state) {
   grid-template-columns: var(--roster-avatar-size) minmax(0, 1fr) auto;
 }
+.sidebar-agent-roster__header > .session-unread-dot {
+  grid-area: 2 / 2;
+  margin-inline-start: -2px;
+  margin-bottom: 6px;
+}
+.sidebar-agent-roster__header > .session-unread-dot ~ .sidebar-agent-roster__actions {
+  top: 23px;
+}
 .sidebar-agent-roster__signals {
   grid-area: 1 / 3;
   display: flex;
