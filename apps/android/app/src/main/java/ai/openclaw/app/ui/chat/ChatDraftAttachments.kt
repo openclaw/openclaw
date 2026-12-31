@@ -65,11 +65,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil3.size.Scale
+import kotlinx.coroutines.flow.first
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
-import kotlinx.coroutines.flow.first
 
 // Photos carry fixed white over black in every theme, like the media viewer.
 private val photoVeil = Color.Black.copy(alpha = 0.54f)
@@ -224,7 +225,7 @@ private fun BoxScope.PhotoVeil(failed: Boolean) {
       Icon(ImageVector.vectorResource(R.drawable.ic_symbol_refresh), contentDescription = null, modifier = Modifier.size(23.dp), tint = Color.White)
       Text(
         nativeString("Retry"),
-        modifier = Modifier.clearAndSetSemantics {}.tightLine(ClawTheme.type.captionSmall.fontSize),
+        modifier = Modifier.clearAndSetSemantics {}.tightLine(ClawTheme.type.captionSmall.fontSize, baseline = 11.sp),
         style = ClawTheme.type.captionSmall.copy(fontWeight = FontWeight.Bold),
         color = Color.White,
       )
@@ -278,7 +279,7 @@ private fun FileTile(
       }
       Text(
         text = if (failed) nativeString("Retry") else detail,
-        modifier = Modifier.tightLine(ClawTheme.type.captionSmall.fontSize),
+        modifier = Modifier.tightLine(ClawTheme.type.captionSmall.fontSize, baseline = 11.sp),
         style = ClawTheme.type.captionSmall.copy(fontWeight = if (failed) FontWeight.Bold else FontWeight.Medium),
         color = if (failed) ClawTheme.colors.danger else ClawTheme.colors.textMuted,
         maxLines = 1,
@@ -289,11 +290,13 @@ private fun FileTile(
   if (details) AttachmentDetails(attachment, name, onDismiss = { details = false })
 }
 
-private fun Modifier.tightLine(fontSize: TextUnit): Modifier =
+private fun Modifier.tightLine(
+  fontSize: TextUnit,
+  baseline: TextUnit = fontSize,
+): Modifier =
   layout { measurable, constraints ->
     val text = measurable.measure(constraints)
-    val em = fontSize.toPx()
-    layout(text.width, (em * 1.24f).roundToInt()) { text.place(0, em.roundToInt() - text[FirstBaseline]) }
+    layout(text.width, (fontSize.toPx() * 1.24f).roundToInt()) { text.place(0, baseline.roundToPx() - text[FirstBaseline]) }
   }
 
 @OptIn(ExperimentalMaterial3Api::class)
