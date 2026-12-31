@@ -26,7 +26,6 @@ export type ClaudeSource = {
   confidence: "low" | "medium" | "high";
   homeDir?: string;
   projectDir?: string;
-  isUserHome: boolean;
   homeProjectsDir?: string;
   userSettingsPath?: string;
   userLocalSettingsPath?: string;
@@ -187,7 +186,6 @@ export async function discoverClaudeSource(input?: string): Promise<ClaudeSource
   const source: ClaudeSource = {
     root,
     confidence: "low",
-    isUserHome: root === path.resolve(defaultClaudeHome()),
     autoMemorySources: [],
     archivePaths,
     ...(homeDir && (await isDirectory(homeDir)) ? { homeDir } : {}),

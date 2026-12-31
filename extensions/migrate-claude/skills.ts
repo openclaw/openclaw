@@ -2,28 +2,20 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { walkDirectory } from "@openclaw/fs-safe/walk";
 import {
-  canonicalPathFromExistingAncestor,
-  isPathInside,
-} from "openclaw/plugin-sdk/file-access-runtime";
-import {
   createMigrationItem,
   markMigrationItemConflict,
   markMigrationItemError,
   MIGRATION_REASON_MISSING_SOURCE_OR_TARGET,
   MIGRATION_REASON_TARGET_EXISTS,
 } from "openclaw/plugin-sdk/migration";
-import {
-  backupMigrationItemTarget,
-  copyMigrationFileItem,
-} from "openclaw/plugin-sdk/migration-runtime";
+import { backupMigrationItemTarget } from "openclaw/plugin-sdk/migration-runtime";
 import type { PlannedMigrationTargets } from "openclaw/plugin-sdk/migration-runtime";
 import type { MigrationItem } from "openclaw/plugin-sdk/plugin-entry";
 import { decodeUtf8Input } from "openclaw/plugin-sdk/runtime-doctor-migrations";
 import { readRegularFile } from "openclaw/plugin-sdk/security-runtime";
-import { resolvePreferredOpenClawTmpDir, tempWorkspace } from "openclaw/plugin-sdk/temp-path";
 import { sanitizeTerminalText } from "openclaw/plugin-sdk/text-chunking";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
-import { exists, isDirectory, isFile, sanitizeName } from "./helpers.js";
+import { exists, sanitizeName } from "./helpers.js";
 import type { ClaudeSource } from "./source.js";
 
 type PlannedSkill = {
@@ -32,7 +24,6 @@ type PlannedSkill = {
   target: string;
   action: "copy" | "create";
   sourceLabel: string;
-  linked?: boolean;
 };
 
 async function collectSkillDirs(
@@ -40,21 +31,28 @@ async function collectSkillDirs(
   dir: string | undefined,
   targets: PlannedMigrationTargets,
   scope: string,
+  warnings: string[],
 ): Promise<void> {
   if (!dir) {
     return;
   }
   const entries = await fs.readdir(dir, { withFileTypes: true });
   for (const entry of entries) {
+    if (entry.isSymbolicLink()) {
+      warnings.push(
+        `Skipped "${sanitizeTerminalText(entry.name)}" in the ${scope} Claude skills folder because it is a link. To import it, replace the link with a copy of the skill folder, then rerun the migration.`,
+      );
+      continue;
+    }
     if (!entry.isDirectory()) {
       continue;
     }
     const source = path.join(dir, entry.name);
-    if (!(await isFile(path.join(source, "SKILL.md")))) {
+    if (!(await exists(path.join(source, "SKILL.md")))) {
       continue;
     }
     const name = sanitizeName(entry.name);
-    if (!name || name === "." || name === "..") {
+    if (!name) {
       continue;
     }
     planned.push({
@@ -63,66 +61,6 @@ async function collectSkillDirs(
       target: path.join(targets.workspaceDir, "skills", name),
       action: "copy",
       sourceLabel: `${scope} Claude skill`,
-    });
-  }
-}
-
-async function findOverlap(link: string, target: string): Promise<string | undefined> {
-  const root = await fs.realpath(link);
-  const realTarget = await canonicalPathFromExistingAncestor(target);
-  return isPathInside(root, realTarget) || isPathInside(realTarget, root)
-    ? `The linked skill folder (${root}) and its destination (${realTarget}) overlap. Move the skill to another folder or use a different workspace, then rerun the migration.`
-    : undefined;
-}
-
-async function collectSkillLinks(
-  planned: PlannedSkill[],
-  dir: string | undefined,
-  params: SkillPlanParams,
-): Promise<void> {
-  if (!dir) {
-    return;
-  }
-  const taken = new Set(
-    planned.flatMap((skill) => [skill.name, path.basename(skill.source).trim().toLowerCase()]),
-  );
-  for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
-    const source = path.join(dir, entry.name);
-    if (!entry.isSymbolicLink() || !(await isFile(path.join(source, "SKILL.md")))) {
-      continue;
-    }
-    const name = sanitizeName(entry.name);
-    const target = path.join(params.targets.workspaceDir, "skills", name);
-    let problem: string | undefined;
-    if (!params.source.isUserHome) {
-      problem =
-        "Links are followed only in your own Claude home. Replace the link with a copy of the folder, then rerun the migration.";
-    } else if (name !== entry.name.toLowerCase() || !name || name === "." || name === "..") {
-      problem =
-        "Rename the link using only letters, digits, dots, dashes and underscores, then rerun the migration.";
-    } else if (taken.has(name) || taken.has(`skill:${name}`)) {
-      problem =
-        "Another Claude skill or command uses the same name. Rename the link, then rerun the migration.";
-    } else {
-      problem = await findOverlap(source, target);
-      if (!problem && !params.overwrite && (await exists(target))) {
-        problem = "The workspace already has this skill. Rerun with --overwrite to replace it.";
-      }
-    }
-    if (problem) {
-      params.warnings.push(
-        sanitizeTerminalText(`Skipped linked Claude skill "${entry.name}". ${problem}`),
-      );
-      continue;
-    }
-    taken.add(name);
-    planned.push({
-      name,
-      source,
-      target,
-      action: "copy",
-      sourceLabel: "user Claude skill",
-      linked: true,
     });
   }
 }
@@ -159,21 +97,24 @@ async function collectCommandFiles(
   }
 }
 
-type SkillPlanParams = {
+export async function buildSkillItems(params: {
   source: ClaudeSource;
   targets: PlannedMigrationTargets;
   overwrite?: boolean;
   warnings: string[];
-};
-
-export async function buildSkillItems(params: SkillPlanParams): Promise<MigrationItem[]> {
+}): Promise<MigrationItem[]> {
   const planned: PlannedSkill[] = [];
-  await collectSkillDirs(planned, params.source.userSkillsDir, params.targets, "user");
-  await collectSkillDirs(planned, params.source.projectSkillsDir, params.targets, "project");
+  const { warnings } = params;
+  await collectSkillDirs(planned, params.source.userSkillsDir, params.targets, "user", warnings);
+  await collectSkillDirs(
+    planned,
+    params.source.projectSkillsDir,
+    params.targets,
+    "project",
+    warnings,
+  );
   await collectCommandFiles(planned, params.source.userCommandsDir, params.targets, "user");
   await collectCommandFiles(planned, params.source.projectCommandsDir, params.targets, "project");
-  await collectSkillLinks(planned, params.source.userSkillsDir, params);
-  await collectSkillLinks(planned, params.source.projectSkillsDir, params);
 
   const counts = new Map<string, number>();
   for (const skill of planned) {
@@ -197,94 +138,11 @@ export async function buildSkillItems(params: SkillPlanParams): Promise<Migratio
           : targetExists && !params.overwrite
             ? MIGRATION_REASON_TARGET_EXISTS
             : undefined,
-        details: {
-          sourceLabel: skill.sourceLabel,
-          skillName: skill.name,
-          ...(skill.linked ? { linked: true } : {}),
-        },
+        details: { sourceLabel: skill.sourceLabel, skillName: skill.name },
       }),
     );
   }
   return items;
-}
-
-async function stageLinkedSkill(
-  root: string,
-  dir: string,
-  stagedDir: string,
-  parents: readonly string[] = [root],
-): Promise<void> {
-  await fs.mkdir(stagedDir, { recursive: true });
-  for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
-    const entryPath = path.join(dir, entry.name);
-    const stagedPath = path.join(stagedDir, entry.name);
-    const source = await fs.realpath(entryPath);
-    if (!isPathInside(root, source) || parents.includes(source)) {
-      throw new Error(
-        `${path.relative(root, entryPath)} links outside the skill folder or back to a parent folder. Replace the link with a copy, then rerun the migration.`,
-      );
-    }
-    if (await isDirectory(source)) {
-      await stageLinkedSkill(root, entryPath, stagedPath, [...parents, source]);
-    } else if (await isFile(source)) {
-      await fs.copyFile(source, stagedPath);
-    } else {
-      throw new Error(
-        `${path.relative(root, entryPath)} is not a file or folder. Remove it, then rerun the migration.`,
-      );
-    }
-  }
-}
-
-export async function copySkillItem(
-  item: MigrationItem,
-  reportDir: string,
-  opts: { overwrite?: boolean },
-  warnings: string[],
-): Promise<MigrationItem> {
-  if (!item.source || !item.target) {
-    return markMigrationItemError(item, MIGRATION_REASON_MISSING_SOURCE_OR_TARGET);
-  }
-  let result: MigrationItem;
-  let staging: Awaited<ReturnType<typeof tempWorkspace>> | undefined;
-  try {
-    if (!(await isFile(path.join(item.source, "SKILL.md")))) {
-      throw new Error(
-        "SKILL.md is missing or is not a file. Restore it, then rerun the migration.",
-      );
-    }
-    if (!(await fs.lstat(item.source)).isSymbolicLink()) {
-      return await copyMigrationFileItem(item, reportDir, opts);
-    }
-    if (item.details?.linked !== true) {
-      throw new Error("This skill became a link after planning. Rerun the migration.");
-    }
-    const overlap = await findOverlap(item.source, item.target);
-    if (overlap) {
-      throw new Error(overlap);
-    }
-    const root = await fs.realpath(item.source);
-    staging = await tempWorkspace({
-      rootDir: resolvePreferredOpenClawTmpDir(),
-      prefix: "openclaw-claude-skill-",
-    });
-    const staged = path.join(staging.dir, "skill");
-    await stageLinkedSkill(root, root, staged);
-    const copied = await copyMigrationFileItem({ ...item, source: staged }, reportDir, opts);
-    result = { ...copied, source: item.source };
-  } catch (err) {
-    const reason = err instanceof Error ? err.message : String(err);
-    result = markMigrationItemError(item, sanitizeTerminalText(reason));
-  }
-  if (staging) {
-    const outcome = await staging.cleanup().catch(String);
-    if (outcome !== "removed" && outcome !== "missing") {
-      warnings.push(
-        `Could not confirm that the temporary folder ${staging.dir} was removed (${outcome}). Delete it if it still holds a copy of the skill.`,
-      );
-    }
-  }
-  return result;
 }
 
 export async function applyGeneratedSkillItem(
