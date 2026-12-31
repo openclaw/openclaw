@@ -32,7 +32,6 @@ function workspaceProbeExpired(deadline: number | undefined) {
 }
 
 export function serveWorkspaceFileProbes() {
-  process.once("disconnect", () => process.exit(0));
   process.on("message", (command: FsSafeWorkspaceObservationCommand) => {
     if (command.type !== "probe-workspace-file") {
       return;
@@ -43,7 +42,10 @@ export function serveWorkspaceFileProbes() {
     }
     void withWorkerFsSafeNativeMode(command.nativeMode, () => probeWorkspaceFile(command))
       .then((stat) => process.send?.({ type: command.type, stat }))
-      .catch(() => process.exit(1));
+      .catch(() => {
+        process.exitCode = 1;
+        process.disconnect?.();
+      });
   });
 }
 
