@@ -345,6 +345,8 @@ describe("install.sh", () => {
 
   it.each([
     ["--bogus", "Unknown option: --bogus"],
+    ['--version ""', "Missing value for --version"],
+    ['--version "   "', "Missing value for --version"],
     ["--version --no-onboard", "Missing value for --version"],
   ])("rejects invalid installer arguments: %s", (args, message) => {
     const result = runInstallShell(`${strictInstaller}

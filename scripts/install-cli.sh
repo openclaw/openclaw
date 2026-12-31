@@ -435,7 +435,8 @@ parse_args() {
         shift
         ;;
       --prefix|--version|--compatible-with|--node-version|--install-method|--method|--git-dir|--dir)
-        if [[ $# -lt 2 || "${2:-}" == --* ]]; then
+        if [[ $# -lt 2 || "${2:-}" == --* ||
+            ( "$1" == --version && "$2" =~ ^[[:space:]]*$ ) ]]; then
           fail "Missing value for $1"
         fi
         case "$1" in

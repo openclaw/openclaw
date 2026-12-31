@@ -1889,6 +1889,8 @@ esac
       "Missing value for --prefix",
       "unbound variable",
     ],
+    ["empty version", 'parse_args --version ""', "Missing value for --version", ""],
+    ["blank version", 'parse_args --version "   "', "Missing value for --version", ""],
     [
       "missing required binary",
       "PATH=/nonexistent require_bin tar",
