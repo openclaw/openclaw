@@ -55,6 +55,7 @@ type GatewayConfig = {
   contextWindow?: number;
   otherWindow?: number;
   usesFallback?: boolean;
+  utility?: boolean;
   price?: typeof FREE;
 };
 
@@ -65,6 +66,7 @@ const createDefaultFx = () => ({
   contextWindow: WINDOW,
   otherWindow: undefined as number | undefined,
   usesFallback: false,
+  utility: false,
   fastModeDefault: undefined as "auto" | undefined,
   automatic: true,
   primaryDown: false,
@@ -98,6 +100,7 @@ export function createBackgroundCompactionHarness() {
   const summaryBodies: string[] = [];
   const notesBodies: string[] = [];
   const summaryKeys: unknown[] = [];
+  const answerKeys: unknown[] = [];
   const held: Array<() => void> = [];
   const helperReplies = new Map<number, () => void>();
   const pendingEarlySummaries = new Set<Promise<unknown>>();
@@ -190,6 +193,14 @@ export function createBackgroundCompactionHarness() {
             ...(fx.fastModeDefault ? { fastModeDefault: fx.fastModeDefault } : {}),
             ...(fx.timeoutSeconds ? { compaction: { timeoutSeconds: fx.timeoutSeconds } } : {}),
             ...(fx.background ? {} : { compaction: { idle: false } }),
+            ...(fx.utility
+              ? {
+                  utilityModel: {
+                    primary: `${model.providerId}/${OTHER_MODEL}`,
+                    fallbacks: [model.modelRef],
+                  },
+                }
+              : {}),
             ...(fx.usesFallback
               ? {
                   model: {
@@ -231,7 +242,7 @@ export function createBackgroundCompactionHarness() {
                   name: id,
                   api: "anthropic-messages" as const,
                   reasoning: false,
-                  input: ["text" as const],
+                  input: ["text" as const, "image" as const],
                   contextWindow:
                     id === OTHER_MODEL ? (fx.otherWindow ?? fx.contextWindow) : fx.contextWindow,
                   maxTokens: fx.maxTokens,
@@ -320,6 +331,10 @@ export function createBackgroundCompactionHarness() {
         }
         return undefined;
       }
+      if (fx.utility && (JSON.parse(body) as { model: string }).model === OTHER_MODEL) {
+        write(response, "Short title.", 100);
+        return undefined;
+      }
       if (body.includes(NOTES_REQUEST)) {
         requests.push("notes");
         notesBodies.push(body);
@@ -378,6 +393,7 @@ export function createBackgroundCompactionHarness() {
       }
       requests.push("answer");
       answers.push(body);
+      answerKeys.push(response.req.headers["x-api-key"] ?? response.req.headers.authorization);
       if (fx.overflows > 0) {
         fx.overflows -= 1;
         response.writeHead(400, { "content-type": "application/json" });
@@ -447,7 +463,7 @@ export function createBackgroundCompactionHarness() {
   };
 
   const wantedKey = () =>
-    `${fx.plugins}/${fx.retention}/${fx.contextWindow}/${fx.timeoutSeconds}/${fx.maxTokens}/${fx.background}/${fx.price.input}/${fx.helpers > 0}/${fx.otherWindow}/${fx.usesFallback}`;
+    `${fx.plugins}/${fx.retention}/${fx.contextWindow}/${fx.timeoutSeconds}/${fx.maxTokens}/${fx.background}/${fx.price.input}/${fx.helpers > 0}/${fx.otherWindow}/${fx.usesFallback}/${fx.utility}`;
 
   const writeDefaultSettings = async () => {
     const agentDir = resolveAgentDir({}, "main");
@@ -474,6 +490,7 @@ export function createBackgroundCompactionHarness() {
         contextWindow: config.contextWindow ?? WINDOW,
         otherWindow: config.otherWindow,
         usesFallback: config.usesFallback ?? false,
+        utility: config.utility ?? false,
         price: config.price ?? FREE,
       });
       await stop();
@@ -501,6 +518,7 @@ export function createBackgroundCompactionHarness() {
     summaryBodies.length = 0;
     notesBodies.length = 0;
     summaryKeys.length = 0;
+    answerKeys.length = 0;
     compactionPhases.length = 0;
     held.length = 0;
     toolSteps.length = 0;
@@ -890,6 +908,7 @@ export function createBackgroundCompactionHarness() {
     summaryBodies,
     notesBodies,
     summaryKeys,
+    answerKeys,
     held,
     pendingEarlySummaries,
     helperReplies,

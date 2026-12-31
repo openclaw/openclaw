@@ -28,6 +28,7 @@ import {
 } from "../../sessions/context-token-pressure.js";
 import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
 import { buildAssistantMessage } from "../../stream-message-shared.js";
+import { createUtilityCheckpointWriter } from "../../utility-checkpoint.js";
 import { prepareGooglePromptCacheStreamFn } from "../google-prompt-cache.js";
 import { log } from "../logger.js";
 import { getProviderPromptState } from "../provider-prompt-state.js";
@@ -612,6 +613,19 @@ export async function runEmbeddedAttemptPromptPhase(
                 discardsHistory: attempt.sessionForkRequest !== undefined,
                 timeoutMs: input.sessionLock.compactionTimeoutMs,
                 turnSignal: attempt.abortSignal,
+                createLateSummaryWriter: () =>
+                  createUtilityCheckpointWriter({
+                    config: attempt.config,
+                    agentId: sessionAgentId,
+                    route: {
+                      provider: attempt.provider,
+                      model: attempt.modelId,
+                      authProfileId: attempt.authProfileId,
+                    },
+                    timeoutMs: input.sessionLock.compactionTimeoutMs,
+                    operatorAuthority: readRunOperatorAuthority(attempt),
+                    assertCurrent: promptAssembly.assertHostActive,
+                  }),
                 authProfileId: attempt.runtimePlan?.auth.forwardedAuthProfileId,
                 ...(beforeBoundaryCompaction ? { beforeBoundaryCompaction } : {}),
                 ...(attempt.sessionKey

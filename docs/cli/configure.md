@@ -23,7 +23,7 @@ openclaw configure --section gateway --section daemon
 
 `--section` can be repeated. Sections: `workspace`, `model`, `memory`, `web`, `gateway`, `daemon`, `channels`, `plugins`, `skills`, `health`.
 
-The command stops if the CLI and the local Gateway use different state or config paths. If it only warns, check the service with `openclaw gateway status --deep`.
+The command stops if the CLI and the local Gateway use different state or config paths. If you see `Installed Gateway service state and config paths could not be verified`, copy the command in that warning to check the service for the same profile or container.
 
 With several agents, the workspace, model, memory, plugin, skill, and channel sections change the default agent. If none is set, the wizard asks which agent to use.
 
