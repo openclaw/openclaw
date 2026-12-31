@@ -229,6 +229,8 @@ Provider keys accept a `provider` (such as `anthropic`) or a `provider/model` (s
 
 If an allowlist leaves the agent with no tools, the run stops before it reaches the model. For example, `allow: ["query_db"]` fails until you enable the plugin that registers `query_db`.
 
+Registered projects follow the requesting person's access. An agent's sandbox and `tools.fs.workspaceOnly` do not limit which registered projects it can list or open through `session_project`, `sessions_create`, and `sessions_spawn`. If that agent must not use these tools to access projects, add `session_project`, `sessions_create`, and `sessions_spawn` to `agents.entries.<agentId>.tools.deny`. See [Project grants](/gateway/operator-scopes#project-grants) to limit which projects a person can access.
+
 Policies accept `group:*` names that cover several tools. See [Tool groups](/gateway/sandbox-vs-tool-policy-vs-elevated#tool-groups-shorthands).
 
 MCP tools use the same policies. Their names are `<server>__<tool>`, and globs can match a whole server:
