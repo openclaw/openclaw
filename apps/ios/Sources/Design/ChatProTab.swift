@@ -126,6 +126,8 @@ struct ChatProTab: View {
     @State private var keepsSideChatDraft = false
     /// The shared voice-note recorder holds a note started in Side chat. The parent chat never shows or sends it.
     @State private var sideChatOwnsVoiceNote = false
+    /// Dictation was already running in the parent chat when Side chat opened; its words belong to the parent.
+    @State private var parentHoldsDictation = false
     @State private var sideChatRequest: UUID?
     @State private var sideChatRoute: (generation: UInt64, route: GatewayNodeSessionRoute)?
 
@@ -138,6 +140,12 @@ struct ChatProTab: View {
         return ChatSideChatOwner(
             gateway: self.appModel.chatViewModelOwnerID(for: gateway),
             profileID: self.appModel.connection.operator.connectedInfo?.profileID)
+    }
+
+    private func presentSideChat(_ visit: ChatSideChatVisit) {
+        self.parentHoldsDictation = ChatSideChat.parentHoldsDictation(
+            dictating: self.appModel.chatDictationPhase != .idle, sheetOpening: true, heldBefore: false)
+        self.sideChat = visit
     }
 
     private func closeSideChat(_ visit: ChatSideChatVisit) {
@@ -168,9 +176,10 @@ struct ChatProTab: View {
         self.appModel.voiceNoteRecorder.discardWhenSettled()
     }
 
-    /// Side chat gets the recorder unless the parent chat holds a note in it.
+    /// Side chat gets the recorder unless the parent chat holds a note in it or is still dictating.
     private var sideChatVoiceNoteControl: OpenClawChatVoiceNoteControl? {
-        self.appModel.voiceNoteRecorder.ownsPendingChatAttachment && !self.sideChatOwnsVoiceNote
+        self.parentHoldsDictation ||
+            self.appModel.voiceNoteRecorder.ownsPendingChatAttachment && !self.sideChatOwnsVoiceNote
             ? nil : self.voiceNoteControl
     }
 
@@ -194,7 +203,7 @@ struct ChatProTab: View {
                let agentID = ChatSideChat.agentID(for: target) ?? self.appModel.chatDeliveryAgentId
             {
                 if let draft = self.sideChatDraft, draft.resumes(parent: target, owner: owner) {
-                    self.sideChat = draft.visit
+                    self.presentSideChat(draft.visit)
                 } else {
                     self.discardSideChatDraft()
                     self.openSideChatDraft(agentID: agentID, parent: model, target: target, owner: owner)
@@ -217,8 +226,8 @@ struct ChatProTab: View {
                     guard response.ok != false, !response.key.isEmpty, response.key != target.sessionKey else {
                         throw CocoaError(.coderInvalidValue)
                     }
-                    self.sideChat = ChatSideChatVisit(
-                        key: response.key, appModel: self.appModel, incognito: row.isIncognitoSession)
+                    self.presentSideChat(ChatSideChatVisit(
+                        key: response.key, appModel: self.appModel, incognito: row.isIncognitoSession))
                 } catch {
                     guard self.sideChatRequest == id, supported.generation == self.sideChatGeneration,
                           model.currentSessionTarget == target else { return }
@@ -269,7 +278,7 @@ struct ChatProTab: View {
             }
         }
         self.sideChatDraft = ChatSideChatDraft(visit: visit, opening: opening, parent: target, owner: owner)
-        self.sideChat = visit
+        self.presentSideChat(visit)
     }
 
     @State private var transcriptLinks = TranscriptLinkOpener()
@@ -787,7 +796,7 @@ struct ChatProTab: View {
                     assistantName: self.agentDisplayName,
                     userAccent: self.chatUserAccent,
                     options: self.chatTraceDisplayOptions(reasoningVisible: visit.model.currentSessionReasoningVisible),
-                    dictationControl: Self.dictationControl(appModel: self.appModel),
+                    dictationControl: self.parentHoldsDictation ? nil : Self.dictationControl(appModel: self.appModel),
                     voiceNoteControl: self.sideChatVoiceNoteControl,
                     onClose: { self.closeSideChat(visit) })
                     .environment(
@@ -795,6 +804,10 @@ struct ChatProTab: View {
                         .init(unavailable: self.unavailableSessionLinks) { url in
                             self.sessionLinkAvailability?(url) == false ? false : nil
                         })
+            }
+            .onChange(of: self.appModel.chatDictationPhase != .idle) { _, dictating in
+                self.parentHoldsDictation = ChatSideChat.parentHoldsDictation(
+                    dictating: dictating, sheetOpening: false, heldBefore: self.parentHoldsDictation)
             }
             .onChange(of: self.appModel.voiceNoteRecorder.ownsPendingChatAttachment) { _, owns in
                 self.sideChatOwnsVoiceNote = ChatSideChat.ownsVoiceNote(

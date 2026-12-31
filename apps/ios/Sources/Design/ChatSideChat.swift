@@ -157,6 +157,12 @@ struct ChatSideChatDraft {
 }
 
 extension ChatSideChat {
+    /// Whether the app's shared microphone is still taking the parent chat's dictation. Side chat offers no
+    /// dictation until that ends; dictation started in an open side chat is its own.
+    static func parentHoldsDictation(dictating: Bool, sheetOpening: Bool, heldBefore: Bool) -> Bool {
+        dictating && (sheetOpening || heldBefore)
+    }
+
     /// Whether the app's shared voice-note recorder holds a note started in Side chat. While the sheet is open the
     /// parent's composer is behind it, so a note that starts then is Side chat's until the recorder is free.
     static func ownsVoiceNote(recorderBusy: Bool, sheetOpen: Bool, ownedBefore: Bool) -> Bool {

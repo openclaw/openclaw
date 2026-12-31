@@ -399,6 +399,14 @@ struct ChatSideChatTests {
         #expect(rejected?.runID == "r1")
     }
 
+    @Test func `dictation running when Side chat opens stays the parent's until it ends`() {
+        #expect(ChatSideChat.parentHoldsDictation(dictating: true, sheetOpening: true, heldBefore: false))
+        #expect(ChatSideChat.parentHoldsDictation(dictating: true, sheetOpening: false, heldBefore: true))
+        #expect(!ChatSideChat.parentHoldsDictation(dictating: false, sheetOpening: false, heldBefore: true))
+        // Started in the open side chat.
+        #expect(!ChatSideChat.parentHoldsDictation(dictating: true, sheetOpening: false, heldBefore: false))
+    }
+
     @Test func `a voice note started in Side chat stays Side chat's until the recorder is free`() {
         #expect(ChatSideChat.ownsVoiceNote(recorderBusy: true, sheetOpen: true, ownedBefore: false))
         #expect(ChatSideChat.ownsVoiceNote(recorderBusy: true, sheetOpen: false, ownedBefore: true))
