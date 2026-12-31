@@ -104,6 +104,7 @@ internal fun VoiceWakeScreen(
         icon = ImageVector.vectorResource(R.drawable.ic_symbol_cloud_off),
         actionLabel = nativeString("Retry"),
         onAction = viewModel::refreshGatewayConnection,
+        actionPadding = 8.dp,
       )
     } else if (save == VoiceWakeWordsSave.Failed) {
       ClawStatusStrip(
@@ -113,6 +114,7 @@ internal fun VoiceWakeScreen(
         status = ClawStatus.Danger,
         actionLabel = nativeString("Retry"),
         onAction = submit,
+        actionPadding = 8.dp,
       )
     }
   }
