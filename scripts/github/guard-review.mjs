@@ -1,5 +1,11 @@
-import { readFile } from "node:fs/promises";
-import { collectDependencyManifestChanges } from "./dependency-manifests.mjs";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  collectDependencyManifestChanges,
+  readDependencyMergeBase,
+} from "./dependency-manifests.mjs";
 import {
   GitHubDiffDataError,
   GitHubRateLimitError,
@@ -210,6 +216,13 @@ function assertPullRequestUnchanged(
       ? { state: "closed" }
       : {}),
   };
+  if (largeForkImport(pullRequest)) {
+    checkImportIdentity(current);
+    requireImport(
+      current.base.sha === pullRequest.base.sha &&
+        current.changed_files === pullRequest.changed_files,
+    );
+  }
   const currentSnapshot = snapshot(current);
   const changedFields = Object.entries(snapshot(expected))
     // Keep the original array serialization's null/undefined equivalence.
@@ -251,13 +264,198 @@ export async function assertGuardUnchanged(guard, options) {
   });
 }
 
+// GitHub caps the PR files endpoint at 3,000. Never use a partial page as
+// security input. Only this public fork can supply both commits anonymously.
+const forkName = "AshleyHollis/openclaw";
+function largeForkImport(pr) {
+  return pr.base?.repo?.id === 1304656643 && pr.changed_files > 3000;
+}
+
+function requireImport(condition) {
+  if (!condition) {
+    throw new GitHubDiffDataError("Incomplete or changed full-tree import.");
+  }
+}
+
+function checkImportIdentity(pr) {
+  requireImport(
+    Number.isSafeInteger(pr.changed_files) &&
+      pr.base.ref === "main" &&
+      pr.base.sha !== pr.head?.sha,
+  );
+  for (const side of [pr.base, pr.head]) {
+    const repo = side?.repo;
+    requireImport(
+      repo?.id === 1304656643 &&
+        repo.full_name === forkName &&
+        repo.fork === true &&
+        repo.private === false &&
+        repo.owner?.id === 6480970 &&
+        repo.owner.type === "User" &&
+        repo.owner.login === "AshleyHollis" &&
+        typeof side.sha === "string" &&
+        /^[0-9a-f]{40}$/u.test(side.sha),
+    );
+  }
+}
+
+function importRecords(bytes) {
+  const fields = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
+    .decode(bytes)
+    .split("\0");
+  requireImport(fields.pop() === "");
+  return fields;
+}
+
+const fileStatuses = new Map([
+  ["A", "added"],
+  ["D", "removed"],
+  ["M", "modified"],
+  ["T", "changed"],
+]);
+
+function completeImportFiles(paired, raw) {
+  // Pair moves for manifest comparisons, but first prove every path and
+  // status independently of rename detection, including both ends of moves.
+  const inventory = importRecords(raw);
+  const remaining = new Map();
+  for (let i = 0; i < inventory.length; i += 2) {
+    const code = inventory[i];
+    const name = inventory[i + 1];
+    requireImport(
+      fileStatuses.has(code) &&
+        name &&
+        !remaining.has(name) &&
+        !name.split("/").some((part) => !part || part === "." || part === ".."),
+    );
+    remaining.set(name, code);
+  }
+  const records = importRecords(paired);
+  let index = 0;
+  const take = (code) => {
+    const name = records[index++];
+    requireImport(remaining.get(name) === code);
+    remaining.delete(name);
+    return name;
+  };
+  const files = [];
+  while (index < records.length) {
+    const code = records[index++];
+    if (/^R(?:0[5-9]\d|100)$/u.test(code)) {
+      const previous_filename = take("D");
+      files.push({ previous_filename, filename: take("A"), status: "renamed" });
+    } else {
+      requireImport(fileStatuses.has(code));
+      files.push({ filename: take(code), status: fileStatuses.get(code) });
+    }
+  }
+  requireImport(!remaining.size);
+  return files;
+}
+
+async function readImportFiles(review) {
+  const pr = review.pullRequest;
+  checkImportIdentity(pr);
+  const base = pr.base.sha;
+  const head = pr.head.sha;
+  requireImport((await readDependencyMergeBase(review.api, review)) === base);
+  const directory = await mkdtemp(join(tmpdir(), "review-import-"));
+  try {
+    // No checkout, hooks, submodules, credentials, caller config or PR code.
+    const git = (...args) =>
+      execFileSync("/usr/bin/git", args, {
+        cwd: directory,
+        stdio: ["ignore", "pipe", "pipe"],
+        timeout: 180000,
+        maxBuffer: 32 * 1024 * 1024,
+        env: {
+          HOME: directory,
+          PATH: "/usr/bin:/bin",
+          LC_ALL: "C",
+          GIT_CONFIG_NOSYSTEM: "1",
+          GIT_ATTR_NOSYSTEM: "1",
+          GIT_TERMINAL_PROMPT: "0",
+          GIT_ALLOW_PROTOCOL: "https",
+          GIT_NO_REPLACE_OBJECTS: "1",
+        },
+      });
+    git("init", "--bare", "--quiet", "--template=");
+    git(
+      "-c",
+      "http.followRedirects=false",
+      "fetch",
+      "--quiet",
+      "--no-tags",
+      "--depth=1",
+      "--no-recurse-submodules",
+      "--no-write-fetch-head",
+      "--no-auto-maintenance",
+      "--",
+      "https://github.com/AshleyHollis/openclaw.git",
+      base,
+      head,
+    );
+    for (const sha of [base, head]) {
+      requireImport(
+        git("rev-parse", "--verify", sha + "^{commit}")
+          .toString()
+          .trim() === sha,
+      );
+    }
+    const diff = [
+      "diff-tree",
+      "--no-commit-id",
+      "-r",
+      "-z",
+      "--no-ext-diff",
+      "--no-textconv",
+      "--name-status",
+    ];
+    const raw = git(...diff, "--no-renames", base, head, "--");
+    const classify = (limit) =>
+      completeImportFiles(git(...diff, "--find-renames=50%", limit, base, head, "--"), raw);
+    // GitHub's count may split inexact moves into a deletion and an addition.
+    // Never let that capped view authorize removal-only review or autoscrub.
+    const files = classify("-l0");
+    if (files.length === pr.changed_files) {
+      return { files, count: files.length };
+    }
+    const counted = classify("-l1000");
+    const moves = new Map(files.map((file) => [file.filename, file.previous_filename]));
+    requireImport(
+      files.length < counted.length &&
+        counted.every(
+          (file) => !file.previous_filename || moves.get(file.filename) === file.previous_filename,
+        ),
+    );
+    return { files, count: counted.length };
+  } catch {
+    throw new GitHubDiffDataError(
+      "Could not verify the complete pinned import in an isolated Git directory.",
+    );
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
 async function readGuardFileSnapshot(review) {
-  const files = await review.api.paginate(`${review.pullPath}/files`);
+  const pinned =
+    `${review.owner}/${review.repo}` === forkName && largeForkImport(review.pullRequest);
+  let files;
+  let count;
+  if (pinned) {
+    ({ files, count } = await readImportFiles(review));
+    const tip = await review.api.request(`/repos/${forkName}/git/ref/heads/main`);
+    requireImport(tip?.object?.type === "commit" && tip.object.sha === review.pullRequest.base.sha);
+  } else {
+    files = await review.api.paginate(`${review.pullPath}/files`);
+    count = files.length;
+  }
   const current = await assertGuardUnchanged(review, { allowFileCountChange: true });
   const expected = review.pullRequest.changed_files;
-  if (files.length !== expected || current.changed_files !== expected) {
+  if (count !== expected || current.changed_files !== expected) {
     throw new GitHubDiffDataError(
-      `GitHub did not return a consistent, complete changed-file list (expected ${expected}, received ${files.length}, current count ${current.changed_files}).`,
+      `GitHub did not return a consistent, complete changed-file list (expected ${expected}, received ${count}, current count ${current.changed_files}).`,
     );
   }
   // Main can advance (including a merge) without changing this review's inputs.
