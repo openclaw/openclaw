@@ -921,7 +921,6 @@ class ChatController internal constructor(
   private var chatMetadataScope: ChatMetadataScope? = null
   private val receivedChatMetadata = ConcurrentHashMap<ChatAgentSessionSelectionOwner, ReceivedChatMetadata>()
   private var chatMetadataLoaded = false
-  private var chatModelRevision: String? = null
   private var chatMetadataRefresh: ChatMetadataRefresh? = null
   private var chatMetadataNeedsStatusRefresh = false
   private var sessionsListArchived = false
@@ -2679,7 +2678,6 @@ class ChatController internal constructor(
         ).also { next ->
           next.job = scope.launch(start = CoroutineStart.LAZY) { fetchChatMetadata(next) }
           chatMetadataRefresh = next
-          chatModelRevision = null
           _modelDiscoveryRetrying.value = next.retryModelDiscovery
         }
       }
@@ -5600,7 +5598,6 @@ class ChatController internal constructor(
     _modelCatalog.value = emptyList()
     chatMetadataScope = nextScope
     chatMetadataLoaded = false
-    chatModelRevision = null
     chatMetadataNeedsStatusRefresh = false
   }
 
@@ -5735,7 +5732,6 @@ class ChatController internal constructor(
             val refreshFailed = catalog.refreshFailed
             chatMetadataLoaded = true
             chatMetadataNeedsStatusRefresh = refreshFailed || catalog.hasPendingProviders
-            chatModelRevision = catalogResult.nonBlankString("sessionModelRevision").takeUnless { chatMetadataNeedsStatusRefresh }
             _sessions.value.firstOrNull { it.key == _sessionKey.value }?.let(::publishSelectedSessionSettings)
             if (requestSelection != null && isCurrentSessionAction(requestSelection)) {
               if (!catalogSupported && _errorText.value == null) {
@@ -7283,8 +7279,7 @@ class ChatController internal constructor(
     if (swarmEvent && (swarmKind == "phase" || swarmKind == "log")) return
     val reason = payload["reason"].asStringOrNull()
     if (reason == "groups") refreshSessionGroups()
-    val catalogChanged = payload["catalogChanged"].asBooleanOrNull() == true
-    if (catalogChanged || isSessionSettingsMutation(payload)) {
+    if (isSessionSettingsMutation(payload)) {
       val session = eventSessionObject(payload)
       val key = payload["sessionKey"].asStringOrNull() ?: session?.get("key").asStringOrNull()
       val agentId =
@@ -7292,11 +7287,8 @@ class ChatController internal constructor(
           ?: payload["agentId"].asStringOrNull()
           ?: session?.get("ownerAgentId").asStringOrNull()
       val currentScope = currentChatMetadataScope()
-      val modelRevision = session.nonBlankString("sessionModelRevision")
-      val mustReload = catalogChanged || reason == "reset" || payload["phase"].asStringOrNull() == "reset"
-      val modelsUnchanged = !mustReload && modelRevision != null && synchronized(gatewayScopeApplyLock) { modelRevision == chatModelRevision }
       // Profile-only mutations do not change global credentials or the visible session key.
-      if (key != null && currentScope?.sessionKey == key && currentScope.agentId == agentId && !modelsUnchanged) refreshCommands()
+      if (key != null && currentScope?.sessionKey == key && currentScope.agentId == agentId) refreshCommands()
     }
     if (reason == "rewind" || reason == "branch-switch") {
       // Mutation events do not contain a session preview. Refresh the drawer even for a

@@ -95,86 +95,24 @@ class ChatControllerCommandControlsTest {
         return params["ifRevision"]?.jsonPrimitive?.content
       }
 
-      fun names() = controller.commands.value.map { it.name }
+      fun names() = controller.commands.value.flatMap { it.textAliases }
 
       assertNull(sentRevision { controller.handleGatewayEvent("health", null) })
+      assertEquals(listOf("/r1"), names())
       controller.onDisconnected("gateway closed")
       assertEquals(emptyList<String>(), names())
       assertEquals("r1", sentRevision { controller.handleGatewayEvent("health", null) })
-      assertEquals(listOf("r1"), names())
+      assertEquals(listOf("/r1"), names())
       assertEquals("r1", sentRevision { controller.switchSession("agent:main:dashboard:other") })
-      assertEquals(listOf("r1"), names())
+      assertEquals(listOf("/r1"), names())
 
       revision = "r2"
       assertEquals("r1", sentRevision { controller.readSwarmSnapshotFor("agent:main:watch", "main") })
       assertEquals("The watch keeps the list it received", "r2", sentRevision { controller.refreshCommands() })
-      assertEquals(listOf("r2"), names())
+      assertEquals(listOf("/r2"), names())
 
       controller.clearGatewayCache("gateway-test") {}
       assertNull("Signing out drops the list", sentRevision { controller.refreshCommands() })
-    }
-
-  @Test
-  fun sessionChangeReloadsMetadataOnlyWhenItsModelRevisionChanges() =
-    runTest {
-      var modelRevision = "m1"
-      var slowReload: CompletableDeferred<Unit>? = null
-      val (controller, requests) =
-        chatControllerTestSetup {
-          respond("chat.metadata", commandResponse("model"))
-          respond("models.list") {
-            slowReload?.await()
-            if (modelRevision == "offline") error("connection lost")
-            """{"models":[],"sessionModelRevision":"$modelRevision"}"""
-          }
-          respond("chat.history", """{"sessionId":"loaded-session","messages":[]}""")
-          respond("health", "{}")
-        }
-
-      fun changed(
-        revision: String?,
-        event: String = """"reason":"patch"""",
-      ) {
-        val field = revision?.let { ""","sessionModelRevision":"$it"""" }.orEmpty()
-        controller.handleGatewayEvent(
-          "sessions.changed",
-          """{$event,"sessionKey":"agent:main:work","agentId":"main","session":{"key":"agent:main:work"$field}}""",
-        )
-      }
-
-      fun assertReads(
-        case: String,
-        expected: Int,
-        act: () -> Unit,
-      ) {
-        val before = requests.count { it.first == "chat.metadata" }
-        act()
-        advanceUntilIdle()
-        assertEquals(case, expected, requests.count { it.first == "chat.metadata" } - before)
-      }
-      controller.load("agent:main:work")
-      advanceUntilIdle()
-
-      assertReads("marked as read", 0) { changed("m1") }
-      modelRevision = "m2"
-      assertReads("other model", 1) { changed("m2") }
-      assertReads("older Gateway without a revision", 1) { changed(null) }
-      assertReads("switched back while the reload runs", 2) {
-        val overtaken = CompletableDeferred<Unit>()
-        slowReload = overtaken
-        changed("m1")
-        runCurrent()
-        slowReload = null
-        changed("m2")
-        overtaken.complete(Unit)
-      }
-      modelRevision = "offline"
-      assertReads("failed reload", 1) { controller.handleGatewayEvent("chat.metadata.changed", "{}") }
-      modelRevision = "m2"
-      assertReads("next event after a failed reload", 1) { changed("m2") }
-      for (event in listOf(""""reason":"model-retry","catalogChanged":true""", """"reason":"patch","catalogChanged":true""", """"reason":"reset"""", """"phase":"reset"""")) {
-        assertReads(event, 1) { changed("m2", event) }
-      }
     }
 
   @Test
