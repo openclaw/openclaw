@@ -12,7 +12,6 @@ import {
   runOpenClawAgentWriteTransaction,
   type OpenClawAgentDatabase,
 } from "../../state/openclaw-agent-db.js";
-import { TRANSCRIPT_V2_MIN_READER } from "../../state/openclaw-agent-transcript-v2-schema.js";
 import { writeSessionEntry } from "./session-accessor.sqlite-entry-store.js";
 import { deleteSqliteSessionStateRows } from "./session-accessor.sqlite-lifecycle-state.js";
 import { mutateSqliteSessionAtMessageInTransaction } from "./session-accessor.sqlite-message-cut.js";
@@ -28,6 +27,8 @@ import {
   hasTranscriptV2Storage,
   isTranscriptV2,
 } from "./transcript-v2-read.js";
+
+const EXPECTED_V2_READER_FLOOR = 50;
 
 describe.skipIf(!mixedAgentConnection)("PostgreSQL shared transcript storage", () => {
   useMixedAgentPair("postgres", "postgres");
@@ -68,108 +69,135 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL shared transcript storage", (
     const database = admit(() => openOpenClawAgentDatabase(options));
     expect(isPostgresSqlConnection(database.db)).toBe(true);
     write("plain");
-    expect(oldestReader()).toBeLessThan(TRANSCRIPT_V2_MIN_READER);
+    expect(oldestReader()).toBeLessThan(EXPECTED_V2_READER_FLOOR);
     expect(admit(() => hasTranscriptV2Storage(database.db))).toBe(false);
     write("first", "v2");
-    expect(oldestReader()).toBe(TRANSCRIPT_V2_MIN_READER);
+    expect(oldestReader()).toBe(EXPECTED_V2_READER_FLOOR);
     expect(admit(() => isTranscriptV2(database.db, "first"))).toBe(true);
     expect(admit(() => isTranscriptV2(database.db, "plain"))).toBe(false);
     expect(admit(() => loadTranscriptEventsFromDatabase(database, "first"))).toEqual(events);
     await closeOpenClawAgentDatabasesAsync();
     const reopened = admit(() => openOpenClawAgentDatabase(options));
-    expect(oldestReader()).toBe(TRANSCRIPT_V2_MIN_READER);
+    expect(oldestReader()).toBe(EXPECTED_V2_READER_FLOOR);
     expect(admit(() => isTranscriptV2(reopened.db, "first"))).toBe(true);
     expect(admit(() => loadTranscriptEventsFromDatabase(reopened, "first"))).toEqual(events);
     expect(admit(() => loadTranscriptEventsFromDatabase(reopened, "plain"))).toHaveLength(3);
   });
 
-  it("shares fork history, keeps edits private and hands rows over on delete", () => {
-    const options = { agentId: "main" };
-    const scope = (sessionId: string) => ({
-      ...options,
-      sessionId,
-      sessionKey: "agent:main:" + sessionId,
-    });
-    const history = [
-      messageEvent("one", null, { role: "user", content: "first question" }),
-      messageEvent("two", "one", { role: "assistant", content: "first answer" }),
-      messageEvent("three", "two", { role: "user", content: "second question" }),
-      messageEvent("four", "three", { role: "assistant", content: "second answer" }),
-    ];
-    const write = <T>(run: (database: OpenClawAgentDatabase) => T): T =>
-      admit(() => runOpenClawAgentWriteTransaction(run, options));
-    const read = (sessionId: string) =>
-      admit(() => {
-        const database = openOpenClawAgentDatabase(options);
-        assertTranscriptV2Coverage(database.db, sessionId);
-        return loadTranscriptEventsFromDatabase(database, sessionId).slice(1);
+  it.each(["v1", "v2"] as const)(
+    "shares the history of a %s chat, keeps edits private and hands rows over on delete",
+    async (format) => {
+      const options = { agentId: "main" };
+      const [fresh, parent, whole] = [`${format}-fresh`, `${format}-parent`, `${format}-whole`];
+      const scope = (sessionId: string) => ({
+        ...options,
+        sessionId,
+        sessionKey: "agent:main:" + sessionId,
       });
-    const stored = (sessionId: string) =>
-      admit(() =>
-        Number(
-          openOpenClawAgentDatabase(options)
-            .db.prepare("SELECT count(*) AS n FROM transcript_events WHERE session_id = ?")
-            .get(sessionId)?.n,
+      const history = [
+        messageEvent("one", null, { role: "user", content: "first question" }),
+        messageEvent("two", "one", { role: "assistant", content: "first answer" }),
+        messageEvent("three", "two", { role: "user", content: "second question" }),
+        messageEvent("four", "three", { role: "assistant", content: "second answer" }),
+      ];
+      const write = <T>(run: (database: OpenClawAgentDatabase) => T): T =>
+        admit(() => runOpenClawAgentWriteTransaction(run, options));
+      const read = (sessionId: string) =>
+        admit(() => {
+          const database = openOpenClawAgentDatabase(options);
+          assertTranscriptV2Coverage(database.db, sessionId);
+          return loadTranscriptEventsFromDatabase(database, sessionId).slice(1);
+        });
+      const stored = (sessionId: string) =>
+        admit(() =>
+          Number(
+            openOpenClawAgentDatabase(options)
+              .db.prepare("SELECT count(*) AS n FROM transcript_events WHERE session_id = ?")
+              .get(sessionId)?.n,
+          ),
+        );
+      const isV2 = (sessionId: string) =>
+        admit(() => isTranscriptV2(openOpenClawAgentDatabase(options).db, sessionId));
+      write((database) => {
+        writeSessionEntry(database, scope(fresh).sessionKey, {
+          sessionId: fresh,
+          updatedAt: 1,
+        });
+        appendTranscriptEventsInTransaction(
+          database,
+          scope(fresh),
+          [{ type: "session", version: 3, id: fresh }],
+          { transcriptStorage: "v2" },
+        );
+      });
+      write((database) => {
+        writeSessionEntry(database, scope(parent).sessionKey, {
+          sessionId: parent,
+          lifecycleRevision: "one",
+          updatedAt: 1,
+        });
+        appendTranscriptEventsInTransaction(
+          database,
+          scope(parent),
+          [{ type: "session", version: 3, id: parent }, ...history],
+          { transcriptStorage: format },
+        );
+      });
+      expect(isV2(parent)).toBe(format === "v2");
+      write((database) => {
+        const shared = prepareSharedSessionFork(database, {
+          sessionKey: scope(parent).sessionKey,
+          sessionId: parent,
+          parentSessionFile: "parent",
+          targetSessionId: whole,
+        });
+        expect.assert(shared);
+        writeSessionEntry(database, scope(whole).sessionKey, {
+          sessionId: whole,
+          updatedAt: 1,
+        });
+        commitSharedSessionFork(database, scope(whole), shared.events, shared.sharedFork);
+      });
+      const cut = write((database) =>
+        withNewTranscriptStorage("v2", () =>
+          mutateSqliteSessionAtMessageInTransaction(database, scope(parent), {
+            canonicalSourceKey: scope(parent).sessionKey,
+            entryId: "three",
+            expectedState: { sessionId: parent, lifecycleRevision: "one" },
+            mode: "fork",
+            sourceKey: scope(parent).sessionKey,
+            targetKey: `agent:main:${format}-cut`,
+          }),
         ),
       );
-    write((database) => {
-      writeSessionEntry(database, scope("parent").sessionKey, {
-        sessionId: "parent",
-        lifecycleRevision: "one",
-        updatedAt: 1,
-      });
-      appendTranscriptEventsInTransaction(
-        database,
-        scope("parent"),
-        [{ type: "session", version: 3, id: "parent" }, ...history],
-        { transcriptStorage: "v2" },
+      expect.assert(cut.status === "created");
+      const cutId = cut.entry.sessionId;
+      expect(read(whole)).toEqual(history);
+      expect(read(cutId)).toEqual(history.slice(0, 2));
+      expect([stored(whole), stored(cutId)]).toEqual([1, 1]);
+      await closeOpenClawAgentDatabasesAsync();
+      expect(isV2(parent)).toBe(true);
+      expect(read(parent)).toEqual(history);
+      expect(read(whole)).toEqual(history);
+      expect(read(cutId)).toEqual(history.slice(0, 2));
+
+      const reply = messageEvent("five", "four", { role: "user", content: "only in the fork" });
+      write((database) => appendTranscriptEventsInTransaction(database, scope(whole), [reply]));
+      const edited = messageEvent("two", "one", { role: "assistant", content: "edited answer" });
+      write((database) =>
+        rewriteSqliteTranscriptEventRowsInTransaction(
+          database,
+          { ...scope(whole), path: database.path },
+          [{ seq: 2, event: edited, expectedEventJson: JSON.stringify(history[1]) }],
+        ),
       );
-    });
-    write((database) => {
-      const shared = prepareSharedSessionFork(database, {
-        sessionKey: scope("parent").sessionKey,
-        sessionId: "parent",
-        parentSessionFile: "parent",
-        targetSessionId: "whole",
-      });
-      expect.assert(shared);
-      writeSessionEntry(database, scope("whole").sessionKey, { sessionId: "whole", updatedAt: 1 });
-      commitSharedSessionFork(database, scope("whole"), shared.events, shared.sharedFork);
-    });
-    const cut = write((database) =>
-      withNewTranscriptStorage("v2", () =>
-        mutateSqliteSessionAtMessageInTransaction(database, scope("parent"), {
-          canonicalSourceKey: scope("parent").sessionKey,
-          entryId: "three",
-          expectedState: { sessionId: "parent", lifecycleRevision: "one" },
-          mode: "fork",
-          sourceKey: scope("parent").sessionKey,
-          targetKey: "agent:main:cut",
-        }),
-      ),
-    );
-    expect.assert(cut.status === "created");
-    const cutId = cut.entry.sessionId;
-    expect(read("whole")).toEqual(history);
-    expect(read(cutId)).toEqual(history.slice(0, 2));
-    expect([stored("whole"), stored(cutId)]).toEqual([1, 1]);
+      expect(read(whole)).toEqual([history[0], edited, history[2], history[3], reply]);
+      expect(read(parent)).toEqual(history);
+      expect(read(cutId)).toEqual(history.slice(0, 2));
 
-    const reply = messageEvent("five", "four", { role: "user", content: "only in the fork" });
-    write((database) => appendTranscriptEventsInTransaction(database, scope("whole"), [reply]));
-    const edited = messageEvent("two", "one", { role: "assistant", content: "edited answer" });
-    write((database) =>
-      rewriteSqliteTranscriptEventRowsInTransaction(
-        database,
-        { ...scope("whole"), path: database.path },
-        [{ seq: 2, event: edited, expectedEventJson: JSON.stringify(history[1]) }],
-      ),
-    );
-    expect(read("whole")).toEqual([history[0], edited, history[2], history[3], reply]);
-    expect(read("parent")).toEqual(history);
-    expect(read(cutId)).toEqual(history.slice(0, 2));
-
-    write((database) => deleteSqliteSessionStateRows(database, "parent"));
-    expect(read("whole")).toEqual([history[0], edited, history[2], history[3], reply]);
-    expect(read(cutId)).toEqual(history.slice(0, 2));
-  });
+      write((database) => deleteSqliteSessionStateRows(database, parent));
+      expect(read(whole)).toEqual([history[0], edited, history[2], history[3], reply]);
+      expect(read(cutId)).toEqual(history.slice(0, 2));
+    },
+  );
 });

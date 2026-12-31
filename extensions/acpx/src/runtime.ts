@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -41,6 +42,7 @@ import {
   withNpmPackagePrefix,
   type AcpxAgentCommand,
 } from "./command-line.js";
+import { ACPX_REFRESH_LAUNCH_ID_ENV } from "./config-schema.js";
 import {
   ensureSessionWithModelRef,
   withAcpxSessionOptions,
@@ -416,6 +418,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
   private readonly gatewayInstanceId: string | undefined;
   private readonly processLeaseStore: AcpxProcessLeaseStore | undefined;
   private readonly launchLeaseScope = new AsyncLocalStorage<AcpxLaunchLeaseContext | undefined>();
+  private readonly refreshLaunchScope = new AsyncLocalStorage<string | undefined>();
   private readonly cwd: string;
   private readonly permissionMode: AcpRuntimeOptions["permissionMode"];
   private readonly idleWorkers = new Map<
@@ -469,6 +472,24 @@ export class AcpxRuntime implements CompleteAcpRuntime {
           ...overrides,
           sessionStore: this.sessionStore,
           agentRegistry: this.scopedAgentRegistry,
+          agentProcessEnvBlock: [
+            ...(options.agentProcessEnvBlock ?? []),
+            ACPX_REFRESH_LAUNCH_ID_ENV,
+          ],
+          launchProcess: (command, args, spawnOptions) => {
+            const refreshId = this.refreshLaunchScope.getStore();
+            const launch = options.launchProcess ?? spawn;
+            return launch(
+              command,
+              args,
+              refreshId && isDeepStrictEqual(spawnOptions.stdio, ["pipe", "pipe", "pipe"])
+                ? {
+                    ...spawnOptions,
+                    env: { ...spawnOptions.env, [ACPX_REFRESH_LAUNCH_ID_ENV]: refreshId },
+                  }
+                : spawnOptions,
+            );
+          },
           sessionPermissions: (context) => {
             const permissions = options.sessionPermissions?.(context);
             const session = this.sessionScope.getStore();
@@ -1060,7 +1081,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
 
   async ensureSession(input: OpenClawRuntimeEnsureInput): Promise<OpenClawRuntimeHandle> {
     const resource = assertAcpxSessionOwnerLocator(input, this.legacyBareSessionKeys);
-    const { onPreflightRelease, ...target } = input;
+    const { onPreflightRelease, refreshLaunchId, ...target } = input;
     const generation = this.generationRegistry.currentGeneration(resource);
     let owner: object = target;
     const ensured = await this.generationRegistry
@@ -1077,7 +1098,9 @@ export class AcpxRuntime implements CompleteAcpRuntime {
           ) {
             generation.provisionalOwner = target;
           }
-          const resolved = await this.ensureSessionUnlocked(target, generation);
+          const resolved = await this.refreshLaunchScope.run(refreshLaunchId, () =>
+            this.ensureSessionUnlocked(target, generation),
+          );
           if (target.resumeSessionId) {
             this.exactResumeGenerations.add(generation);
           }

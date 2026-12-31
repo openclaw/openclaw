@@ -37,9 +37,10 @@ const snapshot: ProviderUsageSnapshot = {
   displayName: "OpenAI",
   windows: [{ label: "5h", usedPercent: 9 }],
 };
+const observed = { ...snapshot, updatedAt: usageNow };
 const expected = {
   updatedAt: usageNow,
-  providers: [{ ...snapshot, authProfileId: "openai:quota" }],
+  providers: [{ ...observed, authProfileId: "openai:quota" }],
 };
 const env = { HTTP_PROXY: "", HTTPS_PROXY: "http://proxy.test:8080" };
 const url = "https://chatgpt.com/backend-api/wham/usage";
@@ -64,7 +65,10 @@ beforeEach(() => {
 afterEach(restoreMocksAndGlobals);
 
 it("routes synthetic usage to the Codex hook with the original OpenAI account context", async () => {
-  mocks.resolve.mockResolvedValueOnce(snapshot);
+  mocks.resolve.mockImplementationOnce(async () => {
+    vi.spyOn(Date, "now").mockReturnValue(usageNow + 3_000);
+    return snapshot;
+  });
   const auth = { provider: "openai", token: "codex-app-server", authProfileId: "openai:work" };
   const result = await loadProviderUsageSummary({
     env: {},
@@ -72,7 +76,7 @@ it("routes synthetic usage to the Codex hook with the original OpenAI account co
   });
   expect(result).toEqual({
     updatedAt: usageNow,
-    providers: [{ ...snapshot, authProfileId: "openai:work" }],
+    providers: [{ ...snapshot, updatedAt: usageNow + 3_000, authProfileId: "openai:work" }],
   });
   expect(mocks.resolve.mock.calls).toMatchObject([[{ provider: "codex", context: auth }]]);
 });
@@ -107,7 +111,7 @@ it("keeps an independent provider fallback separate from the requested account",
   const fallback = { ...snapshot, usageSource: "provider" as const };
   mocks.resolve.mockResolvedValueOnce(fallback);
   const result = await loadProviderUsageSummary({ ...options, env: {} });
-  expect(result.providers).toEqual([fallback]);
+  expect(result.providers).toEqual([{ ...fallback, updatedAt: usageNow }]);
   expect(result.providers[0]?.authProfileId).toBeUndefined();
 });
 
