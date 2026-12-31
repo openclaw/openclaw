@@ -684,8 +684,8 @@ it.each(["staging-sweep", "task-delivery-recovery"] as const)(
         ? { removed: 0, bytes: 0, skipped: 0 }
         : { count: 1, payloadSha256: "a".repeat(64) },
     );
-    expect(vi.mocked(execFile).mock.calls[0]?.[2]).toMatchObject({
-      env: expect.objectContaining({ OPENCLAW_SQLITE_READONLY_TYPED_FAILURES: "1" }),
-    });
+    expect(vi.mocked(execFile).mock.calls[0]?.[1]).toContain(
+      "--conditions=openclaw-sqlite-readonly-typed-failures",
+    );
   },
 );

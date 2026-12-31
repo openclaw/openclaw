@@ -22,7 +22,8 @@ export type SqliteSnapshotReclamation = { removed: number; bytes: number; skippe
 
 export const SQLITE_READONLY_WORKER_MAX_BUFFER = 1024 * 1024;
 
-export const SQLITE_READONLY_TYPED_FAILURES_ENV = "OPENCLAW_SQLITE_READONLY_TYPED_FAILURES";
+export const SQLITE_READONLY_TYPED_FAILURES_ARG =
+  "--conditions=openclaw-sqlite-readonly-typed-failures";
 
 export const SQLITE_READONLY_SESSION_READY_ARG = "--openclaw-sqlite-readonly-ready";
 
@@ -409,8 +410,8 @@ export function readSqliteReadOnlyWorkerValue(
     let message = !result.ok
       ? result.message
       : (params.failure ?? `exited with code ${params.status}`);
-    // Released workers used ordered prefixes. Consume only applicable classifications.
     const legacy =
+      mode !== "auth-profile-rows" &&
       !result.ok &&
       !result.diagnostic &&
       !result.cleanup &&
