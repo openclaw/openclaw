@@ -10,6 +10,9 @@ import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.bindNodeRuntimeTestFixture
 import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.closeNodeRuntimeTestFixture
+import ai.openclaw.app.gateway.GatewayEndpoint
+import ai.openclaw.app.gateway.GatewayRegistryEntry
+import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.resolveNativeText
 import ai.openclaw.app.i18n.verbatimText
@@ -606,6 +609,8 @@ class CommandPaletteLogicTest {
     val models = ViewModelStore().apply { put("settings-search", viewModel) }
     lateinit var backDispatcher: OnBackPressedDispatcher
     try {
+      val gateway = GatewayEndpoint.manual("127.0.0.1", 19000, false)
+      prefs.gatewayRegistry.upsert(GatewayRegistryEntry(gateway.stableId, GatewayRegistryEntryKind.MANUAL, "Search gateway"))
       prepare(viewModel, prefs)
       viewModel.requestHomeDestination(origin)
       composeRule.setContent {

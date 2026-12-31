@@ -91,6 +91,7 @@ private val artifactJson = Json { ignoreUnknownKeys = true }
 private const val RAIL_LIMIT = 10
 private const val TILE_MAX_DIMENSION = 480
 private const val DAY_SKELETON = "MMMMd"
+private const val DAY_WITH_YEAR_SKELETON = "yMMMMd"
 
 internal sealed interface ChatInfoFiles {
   data object Loading : ChatInfoFiles
@@ -389,7 +390,7 @@ private fun chatFileDay(timestampMs: Long): LocalDate = Instant.ofEpochMilli(tim
 private fun chatFileDayLabel(day: LocalDate?): String {
   if (day == null) return nativeString("Earlier")
   val locale = Locale.getDefault()
-  val skeleton = DAY_SKELETON.takeIf { day.year == LocalDate.now().year } ?: "y$DAY_SKELETON"
+  val skeleton = DAY_SKELETON.takeIf { day.year == LocalDate.now().year } ?: DAY_WITH_YEAR_SKELETON
   val pattern = DateFormat.getBestDateTimePattern(locale, skeleton)
   return DateTimeFormatter.ofPattern(pattern, locale).format(day)
 }
