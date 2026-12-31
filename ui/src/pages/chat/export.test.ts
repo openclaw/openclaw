@@ -225,8 +225,12 @@ it.each([
   "```foo`bar\nplain",
   "```md\n[x]: <note>\n```",
   "[x]: <note>\n\nSee `[y]: <note>`.",
+  "[ref]: <a>\n:",
+  "[x]: <a>\n---",
+  '<img src="https://example.com/x.png">\n\n```js\nconst ok = true;\n```',
   "<details>\n\n- Item\n</details>",
   "- Item\n<br>",
+  "# Title\nText\n<br>\nUse `Array<string>`.",
   "<details>\n<summary>Log</summary>\n\n```js\nx\n```\n\n</details>\n\n<img src='x'>\n\nif a < b",
 ])("keeps a finished turn as it was saved: %j", (text) => {
   expect(exportTurns([[text], ["Next turn"]])).toBe(turnsAsSaved([[text], ["Next turn"]]));
@@ -264,6 +268,17 @@ it("keeps a block that closes later in the same turn and closes a block that con
       text: "<details>\nLog",
       summaries: ["Incident summary."],
       expected: "<details>\nLog\n\n</details>\n\nIncident summary.",
+    },
+    {
+      text: "<details>\nLog",
+      summaries: ["<details>\nSummary text"],
+      expected: "<details>\nLog\n\n</details>\n\n<details>\nSummary text\n\n</details>",
+    },
+    {
+      text: "<details>\nLog",
+      summaries: ["<details>\n<summary>S</summary>\n\nSummary text\n\n</details>"],
+      expected:
+        "<details>\nLog\n\n</details>\n\n<details>\n<summary>S</summary>\n\nSummary text\n\n</details>",
     },
     {
       text: "<details>\nLog",
@@ -384,6 +399,29 @@ it.each<{ name: string; turns: string[][] }>([
     position = markdown.indexOf(line, position) + line.length;
     expect(position).toBeGreaterThanOrEqual(line.length);
   }
+});
+
+it("exports an unfinished remote image without calling DOMParser", () => {
+  vi.stubGlobal(
+    "DOMParser",
+    class {
+      parseFromString(): never {
+        throw new Error("DOMParser must not be called");
+      }
+    },
+  );
+  let markdown = "";
+  try {
+    markdown = exportTurns([['<details>\n<img src="https://example.com/x.png">'], ["Next turn"]]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  expect(markdown).toBe(
+    turnsAsSaved([
+      ['<details>\n<img src="https://example.com/x.png">\n\n</details>'],
+      ["Next turn"],
+    ]),
+  );
 });
 
 it.each([

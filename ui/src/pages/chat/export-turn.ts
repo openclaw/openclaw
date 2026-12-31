@@ -1,4 +1,5 @@
 import MarkdownIt from "markdown-it";
+import { defaultTreeAdapter, parse, serialize, type DefaultTreeAdapterTypes } from "parse5";
 import { renderCommonMarkHtml } from "../../../../packages/markdown-core/src/commonmark-html.js";
 import { generateUUID } from "../../lib/uuid.ts";
 
@@ -13,7 +14,6 @@ const readers = [
 const lineBreak = /\r\n?|\n/u;
 const tagsGitHubShowsAsText =
   /<(?=\/?(?:title|textarea|style|xmp|iframe|noembed|noframes|script|plaintext)\b)/giu;
-const ruleLine = /^[ \t>]*[|:=-][-|:= \t]*$/mu;
 const tagLine = /^\s*<\/?[a-z][a-z\d-]*(?:\s(?:"[^"\n]*"|'[^'\n]*'|[^"'<>\n])*)?\/?>\s*$/imu;
 
 export function closeMarkdownTurn(parts: string[]): string {
@@ -33,15 +33,15 @@ export function closeMarkdownTurn(parts: string[]): string {
 
 function laterPartsLeaveOpen(text: string, later: string[]): boolean {
   const pages = openElements(text);
-  const page = pages.findIndex((open) => open.length);
-  const openAtEnd = openElements([text, ...later].join("\n\n"))[page]?.at(-1);
-  const stillOpen = openAtEnd && openAtEnd.position === pages[page]?.at(-1)?.position;
+  const page = pages.findIndex(({ tags }) => tags.length);
+  const atEnd = openElements([text, ...later].join("\n\n"))[page];
+  const stillOpen = atEnd?.tags.length && atEnd.position === pages[page]?.position;
   return Boolean(stillOpen || findOpenFence(text, later));
 }
 
 function closeMarkdown(text: string): string {
   const closer = openFenceCloser(text);
-  const closed = text + (closer && (/[\r\n]$/u.test(text) ? closer : `\n${closer}`));
+  const closed = text + (closer && !/[\r\n]$/u.test(text) ? "\n" : "") + closer;
   const fencesClosed = `${text}\n${closeAnyFence(text)}`;
   let result = text;
   for (const ended of [closed, `${fencesClosed}-->`, fencesClosed + closeAnyHtml(text)]) {
@@ -55,22 +55,23 @@ function closeMarkdown(text: string): string {
 }
 
 function asGitHubReads(text: string): string {
-  const source = text
-    .replace(/\r\n?/gu, "\n")
-    .replace(/.+(?:\n.+)*/gu, (lines) =>
-      ruleLine.test(lines) ? lines.replace(/\]:(?=\s*<)/gu, "]") : lines,
-    );
-  const lines = source.split("\n");
+  const lines = text.split(lineBreak);
+  const tokens = htmlReader.parse(text, {});
   let htmlEnd = 0;
-  for (const { type, level, map } of htmlReader.parse(source, {})) {
+  for (const [index, { type, level, map }] of tokens.entries()) {
     const [start, end] = map ?? [0, 0];
-    if (type === "tr_open" || (type === "inline" && (level > 1 || lines[start - 1]?.trim()))) {
-      const first = Math.max(start, htmlEnd);
-      const tag = lines.slice(first, end).findIndex((line) => tagLine.test(line));
+    if (type === "table_open") {
+      lines[start - 1] = lines[start - 1]?.replace(/\]:(?=\s*<)/gu, "]") ?? "";
+    }
+    const afterContainer =
+      /(?:list|blockquote)_close$/u.test(tokens[index - 2]?.type ?? "") && lines[start - 1]?.trim();
+    if (type === "tr_open" || (type === "inline" && (level > 1 || afterContainer))) {
+      const from = Math.max(start, htmlEnd);
+      const tag = lines.findIndex((line, at) => at >= from && at < end && tagLine.test(line));
       if (tag >= 0) {
-        lines[first + tag] = `\n${lines[first + tag]?.trim()}`;
-        const length = lines.slice(first + tag).findIndex((line) => !line.trim());
-        htmlEnd = length < 0 ? lines.length : first + tag + length;
+        lines[tag] = `\n${lines[tag]?.trim()}`;
+        const length = lines.slice(tag).findIndex((line) => !line.trim());
+        htmlEnd = length < 0 ? lines.length : tag + length;
       }
     }
   }
@@ -78,7 +79,11 @@ function asGitHubReads(text: string): string {
 }
 
 function openTags(text: string): string[] {
-  return (openElements(text).find((open) => open.length) ?? []).map(({ tag }) => tag);
+  return openElements(text).find(({ tags }) => tags.length)?.tags ?? [];
+}
+
+function childElements(node?: DefaultTreeAdapterTypes.ParentNode) {
+  return node?.childNodes.filter(defaultTreeAdapter.isElementNode) ?? [];
 }
 
 function openElements(text: string) {
@@ -87,15 +92,15 @@ function openElements(text: string) {
     .map((render) => render(`${text}\n\n## ${nextSpeaker}`))
     .flatMap((page) => [page, page.replace(tagsGitHubShowsAsText, "&lt;")])
     .map((page) => {
-      const { body } = new DOMParser().parseFromString(page, "text/html");
-      const elements = Array.from(body.querySelectorAll("*"));
-      const open: { tag: string; position: number }[] = [];
-      let element = body.lastElementChild;
-      while (element && !(element.localName === "h2" && element.innerHTML === nextSpeaker)) {
-        open.unshift({ tag: `</${element.localName}>`, position: elements.indexOf(element) });
-        element = element.lastElementChild;
+      const [html] = childElements(parse(page, { scriptingEnabled: false }));
+      const blocks = childElements(childElements(html).at(-1));
+      const tags: string[] = [];
+      let element = blocks.at(-1);
+      while (element && !(element.tagName === "h2" && serialize(element) === nextSpeaker)) {
+        tags.unshift(`</${element.tagName}>`);
+        element = childElements(element).at(-1);
       }
-      return open;
+      return { tags, position: blocks.length };
     });
 }
 
@@ -105,8 +110,8 @@ function findOpenFence(text: string, later: string[] = []) {
     .parse([text, ...later, "##\n"].join("\n\n"), {})
     .find(({ type, map, content }) => {
       const [start, end] = map ?? [textEnd, 0];
-      const spansEnd = start < textEnd && end >= textEnd;
-      return type === "fence" && spansEnd && end - start === content.split("\n").length;
+      const unclosed = type === "fence" && end - start === content.split("\n").length;
+      return unclosed && start < textEnd && end >= textEnd;
     });
 }
 
@@ -124,10 +129,8 @@ function closeAnyFence(text: string): string {
 }
 
 function closeAnyHtml(text: string): string {
-  const tags = Array.from(
-    text.matchAll(/<(?!(?:br|p)[\s/>])([a-z][^\s/>]*)/giu),
-    ([, name]) => `</${name}>`,
-  ).toReversed();
-  const closing = `${tags.join("")}</p></li></blockquote></ol></ul>`;
+  const opened = [...text.matchAll(/<(?!(?:br|p)[\s/>])([a-z][^\s/>]*)/giu)].toReversed();
+  const tags = opened.map(([, name]) => `</${name}>`).join("");
+  const closing = `${tags}</p></li></blockquote></ol></ul>`;
   return ` <!-- "><!-- '><!-- ?><!-- ]]><!-- </pre><!-- -->${closing}${closing}`;
 }
