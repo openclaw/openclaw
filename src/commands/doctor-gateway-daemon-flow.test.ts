@@ -644,6 +644,36 @@ describe("maybeRepairGatewayDaemon", () => {
 
   registerRunningBunFallbackTest({ runDoctor, service });
 
+  function mockDisabledSystemdUnit() {
+    service.isLoaded.mockResolvedValue(false);
+    service.readRuntime.mockResolvedValue({ status: "stopped" });
+    service.readCommand.mockResolvedValue({
+      programArguments: ["/usr/bin/node", "/opt/openclaw/dist/index.js", "gateway"],
+    });
+  }
+
+  it("suggests starting a disabled systemd unit instead of installing it again", async () => {
+    mockDisabledSystemdUnit();
+
+    await runNonInteractiveRepair();
+
+    expectNote(
+      `Gateway service is installed but disabled. Run ${formatCliCommand("openclaw gateway start")} to start it now.`,
+    );
+    expect(note).not.toHaveBeenCalledWith("Gateway service not installed.", "Gateway");
+    expect(service.install).not.toHaveBeenCalled();
+    expect(service.restart).not.toHaveBeenCalled();
+  });
+
+  it("reports the disabled unit without start advice when service repair is deferred", async () => {
+    mockDisabledSystemdUnit();
+
+    await withEnvAsync({ OPENCLAW_SERVICE_REPAIR_POLICY: "external" }, runAutoRepair);
+
+    expectNote("Gateway service is installed but disabled.");
+    expectNote(formatServiceRepairDeferredNote("external"));
+  });
+
   it("skips gateway install during non-interactive doctor repairs", async () => {
     service.isLoaded.mockResolvedValue(false);
 
