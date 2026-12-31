@@ -222,10 +222,9 @@ function Visitors(props: {
     const note = (formText(data, "note") ?? "").trim();
     const renewal = selected.action === "invite" ? selected.draft : undefined;
     const selection =
-      renewal ??
-      (selected.action === "invite"
-        ? undefined
-        : { grantId: selected.grant.grantId, selectedRecipient: grantRecipient(selected.grant) });
+      selected.action === "invite"
+        ? renewal && { grantId: renewal.grantId, selectedRecipient: renewal.selectedRecipient }
+        : { grantId: selected.grant.grantId, selectedRecipient: grantRecipient(selected.grant) };
     setCopyNotice("");
     setReadFailure("");
     setRejection(undefined);
@@ -236,27 +235,19 @@ function Visitors(props: {
         : selected.action === "invite"
           ? (formText(data, "identity") ?? "").trim()
           : grantLabel(selected.grant),
-      ...(selection
-        ? { grantId: selection.grantId, selectedRecipient: selection.selectedRecipient }
-        : {}),
-      params:
-        selected.action === "revoke"
-          ? { grantId: selected.grant.grantId, selectedRecipient: grantRecipient(selected.grant) }
+      ...selection,
+      params: {
+        ...selection,
+        ...(selected.action === "invite"
+          ? { [github() ? "github" : "email"]: (formText(data, "identity") ?? "").trim() }
+          : {}),
+        ...(selected.action === "revoke"
+          ? {}
           : {
-              ...(selected.action === "invite"
-                ? {
-                    ...(renewal
-                      ? { grantId: renewal.grantId, selectedRecipient: renewal.selectedRecipient }
-                      : {}),
-                    [github() ? "github" : "email"]: (formText(data, "identity") ?? "").trim(),
-                  }
-                : {
-                    grantId: selected.grant.grantId,
-                    selectedRecipient: grantRecipient(selected.grant),
-                  }),
               ...(forever() ? { forever: true } : { days: Number(formText(data, "days")) }),
               ...(note ? { note } : {}),
-            },
+            }),
+      },
     });
     if (props.current() && intent() === selected) {
       if (result?.kind === "rejected") {

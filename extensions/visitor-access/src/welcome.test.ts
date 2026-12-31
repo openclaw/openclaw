@@ -179,7 +179,7 @@ describe("visitor-access.welcome.ensure", () => {
         },
         { ...h.fixture.authority, invitedBy: actor },
         "renew",
-        { preserveInviterOnRenewal: true },
+        { forControlUi: true },
       );
       expect(renewal.details.invitationText).toContain("Note from " + author + ":\n" + text);
       expect(h.fixture.grants.get(EMAIL)?.invitedBy).toEqual(invitedBy);

@@ -24,18 +24,14 @@ export async function listVisitors(
     readAccess,
     readLimits,
     assertCurrent,
-    includeInvitationLogin,
-    includeExpiryStatus,
-    includeSignInStatus,
+    forControlUi,
   }: {
     store: Pick<PluginStateKeyedStore<VisitorGrant>, "entries">;
     policy: VisitorPolicyClient;
     readAccess: ReadVisitorGatewayAccess;
     readLimits: () => Pick<VisitorAccessConfig, "maxVisitors">;
     assertCurrent: () => void;
-    includeInvitationLogin: boolean;
-    includeExpiryStatus: boolean;
-    includeSignInStatus: boolean;
+    forControlUi: boolean;
   },
 ): Promise<{ text: string; details: VisitorInventoryDetails }> {
   const input = listSchema.safeParse(raw);
@@ -110,7 +106,7 @@ export async function listVisitors(
       : expired
         ? "EXPIRED; provider cleanup pending"
         : "managed";
-    const gatewayAccess = access.describe(target, { includeSignInStatus });
+    const gatewayAccess = access.describe(target, { includeSignInStatus: !forControlUi });
     const githubLogin = access.githubLogin(target);
     const github = `Verified GitHub: ${githubLogin ? `@${githubLogin}` : "unavailable"}`;
     const welcome = grant.onboarding && {
@@ -129,13 +125,13 @@ export async function listVisitors(
         ...(grant.grantId ? { grantId: grant.grantId } : {}),
         ...(profileId ? { profileId } : {}),
         ...(githubLogin ? { githubLogin } : {}),
-        ...(includeInvitationLogin && typeof target === "number" && grant.githubLogin
+        ...(forControlUi && typeof target === "number" && grant.githubLogin
           ? { invitedGithubLogin: grant.githubLogin }
           : {}),
         invitedAt: new Date(grant.createdAt).toISOString(),
         expiresAt: grant.expiresAt === null ? null : new Date(grant.expiresAt).toISOString(),
         state: missingFromPolicy ? "missing_from_policy" : expired ? "expired" : "managed",
-        ...(includeExpiryStatus ? { expired } : {}),
+        ...(forControlUi ? { expired } : {}),
         ...(welcome ? { welcome } : {}),
         gatewayAccess,
       },
@@ -143,7 +139,7 @@ export async function listVisitors(
   });
   rows.push(
     ...pageUnmanaged.map((target) => {
-      const gatewayAccess = access.describe(target, { includeSignInStatus });
+      const gatewayAccess = access.describe(target, { includeSignInStatus: !forControlUi });
       return {
         line: `${visitorTargetKey(target)} | UNMANAGED: no grant record; retained until explicit revoke. | ${gatewayAccess}`,
         unmanaged: {

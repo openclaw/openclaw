@@ -45,9 +45,7 @@ export function registerVisitorAdmin(
           assertCurrent();
           if (operation === "list") {
             const { details } = await service.list(assertCurrent, params, {
-              includeInvitationLogin: true,
-              includeExpiryStatus: true,
-              includeSignInStatus: false,
+              forControlUi: true,
             });
             respond(true, { ...details, ...readLimits() } satisfies VisitorInventory);
           } else if (operation === "revoke") {
@@ -78,7 +76,7 @@ export function registerVisitorAdmin(
                 assertCurrent,
               },
               operation,
-              { includeSignInStatus: false, preserveInviterOnRenewal: true },
+              { forControlUi: true },
             );
             respond(true, details);
           }

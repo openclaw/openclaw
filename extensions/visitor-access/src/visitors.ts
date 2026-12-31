@@ -400,7 +400,7 @@ export class VisitorAccessService {
     raw: unknown,
     { invitedVia, invitedBy, signInUrl, assertCurrent }: VisitorInvitationContext,
     operation: "invite" | "renew" = "invite",
-    { includeSignInStatus = true, preserveInviterOnRenewal = false } = {},
+    { forControlUi = false } = {},
   ): Promise<{ text: string; details: VisitorInviteDetails }> {
     return this.serialize(async () => {
       let mutationStarted = false;
@@ -482,7 +482,7 @@ export class VisitorAccessService {
             previous,
             {
               invitedBy:
-                preserveInviterOnRenewal && previous
+                forControlUi && previous
                   ? input.note === undefined
                     ? undefined
                     : (invitedBy ?? null)
@@ -512,7 +512,7 @@ export class VisitorAccessService {
             }
             const access = await this.readAccess(typeof target === "number" ? [target] : []);
             access.assertInvitable(target);
-            gatewayAccess = access.describe(target, { includeSignInStatus });
+            gatewayAccess = access.describe(target, { includeSignInStatus: !forControlUi });
             if (operation === "renew" && typeof target === "number") {
               invitationLogin = resolvedLogin ?? access.githubLogin(target);
             }
@@ -772,21 +772,11 @@ export class VisitorAccessService {
     }, assertCurrent);
   }
 
-  list(
-    assertCurrent: () => void,
-    raw: unknown = {},
-    {
-      includeInvitationLogin = false,
-      includeExpiryStatus = false,
-      includeSignInStatus = true,
-    } = {},
-  ) {
+  list(assertCurrent: () => void, raw: unknown = {}, { forControlUi = false } = {}) {
     return this.serialize(
       () =>
         listVisitors(raw, {
-          includeInvitationLogin,
-          includeExpiryStatus,
-          includeSignInStatus,
+          forControlUi,
           store: this.store,
           policy: this.policy,
           readAccess: this.readAccess,

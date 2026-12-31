@@ -662,7 +662,7 @@ it("projects expiry independently of drift only for administrator inventory", as
     const result = await fixture.service.list(
       fixture.authority.assertCurrent,
       { limit: 2, ...(cursor ? { cursor } : {}) },
-      { includeExpiryStatus: true },
+      { forControlUi: true },
     );
     pages.push(...result.details.grants);
     cursor = result.details.nextCursor ?? undefined;

@@ -1,4 +1,5 @@
 import { fileURLToPath } from "node:url";
+import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import {
@@ -59,6 +60,27 @@ const scenario = {
   featureMethods: [...defaultControlUiFeatureMethods, list, invite, renew, revoke],
 };
 const viewport = { width: 1280, height: 900 };
+async function setupAdmin(
+  page: Page,
+  methodResponses: NonNullable<
+    Parameters<typeof installNativePluginMockGateway>[1]
+  >["methodResponses"],
+) {
+  const gateway = await installNativePluginMockGateway(page, {
+    ...scenario,
+    operatorScopes: ["operator.admin"],
+    methodResponses,
+  });
+  const surface = page.locator(".visitor-admin");
+  const button = (name: string) => surface.getByRole("button", { name, exact: true });
+  return { gateway, surface, button };
+}
+
+async function openVisitors(page: Page) {
+  const pages = await openSidebarPages(page);
+  await pages.getByRole("link", { name: "Visitors", exact: true }).click();
+}
+
 suite.define(() => {
   it("uses server expiry independently of drift across pagination, refresh, and reconnect", async () => {
     await suite.withPage({ viewport }, async ({ page }) => {
@@ -96,21 +118,16 @@ suite.define(() => {
         nextCursor: "v1:" + "a".repeat(64) + ":3",
         omitted: 3,
       };
-      const gateway = await installNativePluginMockGateway(page, {
-        ...scenario,
-        operatorScopes: ["operator.admin"],
-        methodResponses: {
-          [list]: first,
-          [renew]: {
-            ...invitation,
-            grantId: rows[3]!.grantId,
-            githubAccountId: 44,
-            outcome: "renewed",
-          },
+      const { gateway, surface } = await setupAdmin(page, {
+        [list]: first,
+        [renew]: {
+          ...invitation,
+          grantId: rows[3]!.grantId,
+          githubAccountId: 44,
+          outcome: "renewed",
         },
       });
       await page.goto(suite.server.baseUrl + "plugin?plugin=visitor-access&id=visitors");
-      const surface = page.locator(".visitor-admin");
       const row = (account: number) =>
         surface.getByRole("article").filter({ hasText: "GitHub account " + account });
       const check = async () => {
@@ -200,22 +217,15 @@ suite.define(() => {
           nextCursor: null,
           omitted: 0,
         };
-        const gateway = await installNativePluginMockGateway(page, {
-          ...scenario,
-          operatorScopes: ["operator.admin"],
-          methodResponses: {
-            [list]: firstPage,
-            [renew]: { ...invitation, outcome: "renewed" },
-            "plugins.list": { plugins: [], diagnostics: [], mutationAllowed: true },
-          },
+        const { gateway, surface, button } = await setupAdmin(page, {
+          [list]: firstPage,
+          [renew]: { ...invitation, outcome: "renewed" },
+          "plugins.list": { plugins: [], diagnostics: [], mutationAllowed: true },
         });
         await page.goto(suite.server.baseUrl + "settings/plugins?tab=advanced");
         await page.getByRole("heading", { name: "Plugins", exact: true }).waitFor();
-        const surface = page.locator(".visitor-admin");
-        const button = (name: string) => surface.getByRole("button", { name, exact: true });
-        const openVisitors = async () => {
-          const pages = await openSidebarPages(page);
-          await pages.getByRole("link", { name: "Visitors", exact: true }).click();
+        const openAndWait = async () => {
+          await openVisitors(page);
           await surface.getByRole("heading", { name: "Visitors", exact: true }).waitFor();
         };
         const leave = async () => {
@@ -223,7 +233,7 @@ suite.define(() => {
           await page.getByRole("heading", { name: "Plugins", exact: true }).waitFor();
           await surface.waitFor({ state: "detached" });
         };
-        await openVisitors();
+        await openAndWait();
         await gateway.setMethodResponse(list, lastPage);
         await button("Show more (1 remaining)").click();
         const row = surface.getByRole("article").filter({ hasText: "GitHub account 42" });
@@ -235,7 +245,7 @@ suite.define(() => {
         await gateway.setMethodResponse(list, firstPage);
         if (timing === "before settlement") {
           await leave();
-          await openVisitors();
+          await openAndWait();
           await surface
             .getByText("Waiting for the invitation change to finish…", { exact: true })
             .waitFor();
@@ -252,7 +262,7 @@ suite.define(() => {
           await surface.getByRole("dialog").waitFor({ state: "hidden" });
           await leave();
         }
-        await openVisitors();
+        await openAndWait();
         await surface
           .getByRole("alert")
           .getByText(/outcome could not be confirmed/)
@@ -278,7 +288,7 @@ suite.define(() => {
         });
         await gateway.setMethodResponse(list, firstPage);
         await reconnectMockGateway(page, gateway);
-        await openVisitors();
+        await openAndWait();
         await expect.poll(() => button("Invite visitor").isEnabled()).toBe(true);
         expect(await surface.getByText(/outcome could not be confirmed/).count()).toBe(0);
         expect(await gateway.getRequests(renew)).toHaveLength(1);
@@ -304,25 +314,15 @@ suite.define(() => {
                 ],
               }
             : inventory;
-        const gateway = await installNativePluginMockGateway(page, {
-          ...scenario,
-          operatorScopes: ["operator.admin"],
-          methodResponses: {
-            [list]: listed,
-            [renew]: { ...invitation, outcome: "renewed" },
-            [invite]: { ...invitation, outcome: "invited" },
-            "plugins.list": { plugins: [], diagnostics: [], mutationAllowed: true },
-          },
+        const { gateway, surface, button } = await setupAdmin(page, {
+          [list]: listed,
+          [renew]: { ...invitation, outcome: "renewed" },
+          [invite]: { ...invitation, outcome: "invited" },
+          "plugins.list": { plugins: [], diagnostics: [], mutationAllowed: true },
         });
         await page.goto(suite.server.baseUrl + "settings/plugins?tab=advanced");
         await page.getByRole("heading", { name: "Plugins", exact: true }).waitFor();
-        const openVisitors = async () => {
-          const pages = await openSidebarPages(page);
-          await pages.getByRole("link", { name: "Visitors", exact: true }).click();
-        };
-        await openVisitors();
-        const surface = page.locator(".visitor-admin");
-        const button = (name: string) => surface.getByRole("button", { name, exact: true });
+        await openVisitors(page);
         await button("Renew").click();
         await surface.getByLabel("Days from now").fill("21");
         await surface.getByLabel("Note for the visitor").fill("Retain this draft");
@@ -397,7 +397,7 @@ suite.define(() => {
         expect(await gateway.getRequests(invite)).toHaveLength(0);
         await page.goBack();
         await page.getByRole("heading", { name: "Plugins", exact: true }).waitFor();
-        await openVisitors();
+        await openVisitors(page);
         await button("Invite visitor").click();
         await surface.getByRole("heading", { name: "Invite visitor", exact: true }).waitFor();
         expect(await surface.getByLabel("Invite by").isEnabled()).toBe(true);
@@ -422,24 +422,14 @@ suite.define(() => {
         omitted: 1,
       };
       const lastPage = { ...inventory, counts: firstPage.counts };
-      const gateway = await installNativePluginMockGateway(page, {
-        ...scenario,
-        operatorScopes: ["operator.admin"],
-        methodResponses: {
-          [list]: firstPage,
-          [renew]: { ...invitation, outcome: "renewed" },
-          "plugins.list": { plugins: [], diagnostics: [], mutationAllowed: true },
-        },
+      const { gateway, surface, button } = await setupAdmin(page, {
+        [list]: firstPage,
+        [renew]: { ...invitation, outcome: "renewed" },
+        "plugins.list": { plugins: [], diagnostics: [], mutationAllowed: true },
       });
       await page.goto(suite.server.baseUrl + "settings/plugins?tab=advanced");
       await page.getByRole("heading", { name: "Plugins", exact: true }).waitFor();
-      const openVisitors = async () => {
-        const pages = await openSidebarPages(page);
-        await pages.getByRole("link", { name: "Visitors", exact: true }).click();
-      };
-      await openVisitors();
-      const surface = page.locator(".visitor-admin");
-      const button = (name: string) => surface.getByRole("button", { name, exact: true });
+      await openVisitors(page);
       await button("Show more (1 remaining)").waitFor();
       await gateway.setMethodResponse(list, lastPage);
       await button("Show more (1 remaining)").click();
@@ -468,7 +458,7 @@ suite.define(() => {
       await page.getByRole("heading", { name: "Plugins", exact: true }).waitFor();
       await gateway.setMethodResponse(list, firstPage);
       await reconnectMockGateway(page, gateway);
-      await openVisitors();
+      await openVisitors(page);
       await surface
         .getByRole("alert")
         .getByText(/outcome could not be confirmed/)
@@ -495,28 +485,18 @@ suite.define(() => {
     "retires dialog-only renewal guidance on %s",
     async (exit) => {
       await suite.withPage({ viewport }, async ({ page }) => {
-        const gateway = await installNativePluginMockGateway(page, {
-          ...scenario,
-          operatorScopes: ["operator.admin"],
-          methodResponses: {
-            [list]: inventory,
-            [invite]: { ...invitation, outcome: "invited" },
-            "plugins.list": { plugins: [], diagnostics: [], mutationAllowed: true },
-          },
+        const { gateway, surface, button } = await setupAdmin(page, {
+          [list]: inventory,
+          [invite]: { ...invitation, outcome: "invited" },
+          "plugins.list": { plugins: [], diagnostics: [], mutationAllowed: true },
         });
         await page.goto(suite.server.baseUrl + "settings/plugins?tab=advanced");
         await page.getByRole("heading", { name: "Plugins", exact: true }).waitFor();
-        const openVisitors = async () => {
-          const pages = await openSidebarPages(page);
-          await pages.getByRole("link", { name: "Visitors", exact: true }).click();
-        };
         const leave = async () => {
           await page.goBack();
           await page.getByRole("heading", { name: "Plugins", exact: true }).waitFor();
         };
-        await openVisitors();
-        const surface = page.locator(".visitor-admin");
-        const button = (name: string) => surface.getByRole("button", { name, exact: true });
+        await openVisitors(page);
         const message =
           "Multiple invitations have that grantId. No changes were made. Choose Invite visitor and enter the exact email or GitHub account to renew one recipient.";
         await button("Renew").click();
@@ -533,7 +513,7 @@ suite.define(() => {
           details: { mutationAccepted: false, reason: "ambiguous_grant" },
         });
         if (exit === "leave before reply") {
-          await openVisitors();
+          await openVisitors(page);
         } else {
           await surface.getByRole("dialog").getByText(message, { exact: true }).waitFor();
           if (exit === "review list") {
@@ -542,7 +522,7 @@ suite.define(() => {
             await page.keyboard.press("Escape");
           } else {
             await leave();
-            await openVisitors();
+            await openVisitors(page);
           }
         }
         await surface.getByRole("dialog").waitFor({ state: "hidden" });
@@ -593,24 +573,14 @@ suite.define(() => {
         grants: [{ ...inventory.grants[0], grantId: freshId, githubAccountId: 43 }],
       };
       const method = action === "renew" ? renew : revoke;
-      const gateway = await installNativePluginMockGateway(page, {
-        ...scenario,
-        operatorScopes: ["operator.admin"],
-        methodResponses: {
-          [list]: inventory,
-          [renew]: { ...invitation, grantId: freshId, githubAccountId: 43, outcome: "renewed" },
-          "plugins.list": { plugins: [], diagnostics: [], mutationAllowed: true },
-        },
+      const { gateway, surface, button } = await setupAdmin(page, {
+        [list]: inventory,
+        [renew]: { ...invitation, grantId: freshId, githubAccountId: 43, outcome: "renewed" },
+        "plugins.list": { plugins: [], diagnostics: [], mutationAllowed: true },
       });
       await page.goto(suite.server.baseUrl + "settings/plugins?tab=advanced");
       await page.getByRole("heading", { name: "Plugins", exact: true }).waitFor();
-      const openVisitors = async () => {
-        const pages = await openSidebarPages(page);
-        await pages.getByRole("link", { name: "Visitors", exact: true }).click();
-      };
-      await openVisitors();
-      const surface = page.locator(".visitor-admin");
-      const button = (name: string) => surface.getByRole("button", { name, exact: true });
+      await openVisitors(page);
       const confirmation = action === "renew" ? "Confirm renewal" : "Revoke invitation";
       await button(action === "renew" ? "Renew" : "Revoke").click();
       const request = await gateway.deferNext(method);
@@ -627,7 +597,7 @@ suite.define(() => {
         details: { mutationAccepted: false, reason: "stale_grant" },
       });
       if (exit === "leave before reply") {
-        await openVisitors();
+        await openVisitors(page);
       } else {
         await surface
           .getByRole("dialog")
@@ -683,14 +653,8 @@ suite.define(() => {
 
   it("leaves refused cancellation safely and keeps an unmarked outcome uncertain", async () => {
     await suite.withPage({ viewport }, async ({ page }) => {
-      const gateway = await installNativePluginMockGateway(page, {
-        ...scenario,
-        operatorScopes: ["operator.admin"],
-        methodResponses: { [list]: inventory },
-      });
+      const { gateway, surface, button } = await setupAdmin(page, { [list]: inventory });
       await page.goto(suite.server.baseUrl + "plugin?plugin=visitor-access&id=visitors");
-      const surface = page.locator(".visitor-admin");
-      const button = (name: string) => surface.getByRole("button", { name, exact: true });
       const message =
         "No changes were made. Use a unique invitation ID or explicit email. A linked GitHub login can revoke other email invitations and stop their work; resolve the ID ambiguity for GitHub.";
       await button("Revoke").click();
@@ -728,17 +692,11 @@ suite.define(() => {
   });
   it("retains editable invite fields only for a certified pre-write rejection", async () => {
     await suite.withPage({ viewport }, async ({ page }) => {
-      const gateway = await installNativePluginMockGateway(page, {
-        ...scenario,
-        operatorScopes: ["operator.admin"],
-        methodResponses: {
-          [list]: { ...inventory, counts: { ...inventory.counts, recorded: 0 }, grants: [] },
-          [invite]: { ...invitation, outcome: "invited" },
-        },
+      const { gateway, surface, button } = await setupAdmin(page, {
+        [list]: { ...inventory, counts: { ...inventory.counts, recorded: 0 }, grants: [] },
+        [invite]: { ...invitation, outcome: "invited" },
       });
       await page.goto(suite.server.baseUrl + "plugin?plugin=visitor-access&id=visitors");
-      const surface = page.locator(".visitor-admin");
-      const button = (name: string) => surface.getByRole("button", { name, exact: true });
       await button("Invite visitor").click();
       await surface.getByLabel("Invite by").selectOption("github");
       await surface.getByLabel("GitHub login").fill("missing");
@@ -805,14 +763,11 @@ suite.define(() => {
         omitted: 1,
       };
       const thirdPage = { ...firstPage, grants: [third], nextCursor: null, omitted: 0 };
-      const gateway = await installNativePluginMockGateway(page, {
-        ...scenario,
-        operatorScopes: ["operator.admin"],
-        methodResponses: { [list]: firstPage, [renew]: { ...invitation, outcome: "renewed" } },
+      const { gateway, surface, button } = await setupAdmin(page, {
+        [list]: firstPage,
+        [renew]: { ...invitation, outcome: "renewed" },
       });
       await page.goto(suite.server.baseUrl + "plugin?plugin=visitor-access&id=visitors");
-      const surface = page.locator(".visitor-admin");
-      const button = (name: string) => surface.getByRole("button", { name, exact: true });
       const row = surface.getByRole("article").filter({ hasText: "GitHub account 42" });
       await surface.getByRole("article").filter({ hasText: "GitHub account 41" }).waitFor();
       await gateway.setMethodResponse(list, secondPage);
@@ -878,14 +833,11 @@ suite.define(() => {
   });
   it("keeps an interrupted renewal unresolved until the refreshed grant is reviewed", async () => {
     await suite.withPage({ viewport }, async ({ page }) => {
-      const gateway = await installNativePluginMockGateway(page, {
-        ...scenario,
-        operatorScopes: ["operator.admin"],
-        methodResponses: { [list]: inventory, [renew]: { ...invitation, outcome: "renewed" } },
+      const { gateway, surface, button } = await setupAdmin(page, {
+        [list]: inventory,
+        [renew]: { ...invitation, outcome: "renewed" },
       });
       await page.goto(suite.server.baseUrl + "plugin?plugin=visitor-access&id=visitors");
-      const surface = page.locator(".visitor-admin");
-      const button = (name: string) => surface.getByRole("button", { name, exact: true });
       await button("Renew").click();
       await surface.getByLabel("Days from now").fill("21");
       const deferred = await gateway.deferNext(renew);
@@ -934,26 +886,19 @@ suite.define(() => {
     await suite.withPage(
       { viewport, permissions: ["clipboard-write", "clipboard-read"] },
       async ({ page }) => {
-        const gateway = await installNativePluginMockGateway(page, {
-          ...scenario,
-          operatorScopes: ["operator.admin"],
-          methodResponses: {
-            [list]: inventory,
-            [invite]: { ...invitation, outcome: "invited" },
-            [renew]: { ...invitation, outcome: "renewed" },
-            [revoke]: {
-              outcome: "revoked",
-              stop: "unconfirmed",
-              recovery:
-                "Inspect the affected session’s worker placement and use placement Stop or reclaim.",
-            },
+        const { gateway, surface, button } = await setupAdmin(page, {
+          [list]: inventory,
+          [invite]: { ...invitation, outcome: "invited" },
+          [renew]: { ...invitation, outcome: "renewed" },
+          [revoke]: {
+            outcome: "revoked",
+            stop: "unconfirmed",
+            recovery:
+              "Inspect the affected session’s worker placement and use placement Stop or reclaim.",
           },
         });
         await page.goto(suite.server.baseUrl + "new");
-        const pages = await openSidebarPages(page);
-        await pages.getByRole("link", { name: "Visitors", exact: true }).click();
-        const surface = page.locator(".visitor-admin");
-        const button = (name: string) => surface.getByRole("button", { name, exact: true });
+        await openVisitors(page);
         await surface
           .getByText("Profile not linked · Sign-in activity: unknown · Welcome: pending")
           .waitFor();
