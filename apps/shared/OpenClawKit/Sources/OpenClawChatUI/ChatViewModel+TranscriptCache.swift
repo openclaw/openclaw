@@ -211,7 +211,7 @@ extension OpenClawChatViewModel {
 
     func persistTranscriptToCache(
         session: SessionSnapshot,
-        activeEntryID: String?,
+        activeEntryID: String? = nil,
         messages: [OpenClawChatMessage],
         canonicalMessageIdempotencyKeys: Set<String>)
     {
