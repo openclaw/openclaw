@@ -589,6 +589,7 @@ export function resolveInitialDoctorHealthContributions(params: {
       run: runSessionTranscriptLabelsHealth,
     }),
     createDoctorHealthContribution("doctor:session-transcript-search-text", "Chat search text", {
+      updateWork: { kind: "standalone" },
       pending: checkSessionTranscriptSearchTextContributionPending,
       run: runSessionTranscriptSearchTextHealth,
     }),

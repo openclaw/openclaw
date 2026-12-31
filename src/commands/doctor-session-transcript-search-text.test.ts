@@ -18,7 +18,6 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
-
 import {
   checkSessionTranscriptSearchTextRepairPending,
   noteSessionTranscriptSearchTextHealth,
@@ -95,6 +94,8 @@ describe("doctor chat search text repair", () => {
     const before = indexRows();
     expect(await search("경비정산")).toEqual([]);
     expect(await search("レポート")).toEqual([]);
+    expect(await search("경비정산".normalize("NFD"))).toEqual(["korean"]);
+    expect(await search("レポート".normalize("NFD"))).toEqual(["japanese"]);
     await expect(pending()).resolves.toBe("work");
 
     await health(false);
@@ -113,6 +114,7 @@ describe("doctor chat search text repair", () => {
     expect(await search("경비정산")).toEqual(["korean"]);
     expect(await search("レポート")).toEqual(["japanese"]);
     expect(await search("회의록")).toEqual(["composed"]);
+    expect(await search("경비정산".normalize("NFD"))).toEqual(["korean"]);
     await expect(pending()).resolves.toBe("none");
 
     await health(true);
