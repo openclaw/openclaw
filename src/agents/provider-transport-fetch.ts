@@ -10,6 +10,7 @@ import {
   clampPositiveTimerTimeoutMs,
   parseStrictFiniteNumber,
 } from "@openclaw/normalization-core/number-coercion";
+import { recordProviderResponseOrigin } from "../../packages/ai/src/utils/provider-failure.js";
 import {
   isManagedProxyActive,
   withTrustedEnvProxyGuardedFetchMode,
@@ -357,6 +358,10 @@ export function buildGuardedModelFetch(
       baseSignal && timeoutSignal
         ? AbortSignal.any([baseSignal, timeoutSignal])
         : (baseSignal ?? timeoutSignal);
+    const onEndpoint = getModelTransportContext()?.onEndpoint;
+    const requestOrigin = model.api === "openai-responses" ? URL.parse(url)?.origin : undefined;
+    let dispatched = false;
+    let crossedOrigin = false;
     const guardedFetchOptions = {
       url,
       init: baseInit,
@@ -375,7 +380,13 @@ export function buildGuardedModelFetch(
           ? baseSignal
           : AbortSignal.any([headersController.signal, ...(baseSignal ? [baseSignal] : [])]),
       allowCrossOriginUnsafeRedirectReplay: false,
-      onDispatch: getModelTransportContext()?.onEndpoint,
+      onDispatch: requestOrigin
+        ? (origin: string) => {
+            dispatched = true;
+            crossedOrigin ||= origin !== requestOrigin;
+            return onEndpoint?.(origin);
+          }
+        : onEndpoint,
       beforeRequest: () => {
         assertAuthCurrent?.();
         claimTargetedProbeFetch(model, baseInit?.headers);
@@ -520,12 +531,15 @@ export function buildGuardedModelFetch(
       localServiceLease,
       result.signal,
     );
-    return prepareOpenAISdkSseResponse(response, {
+    const prepared = prepareOpenAISdkSseResponse(response, {
       sanitize: options?.sanitizeSse !== false && shouldSanitizeOpenAISdkSseResponse(model),
       synthesizeJsonAsSse,
       onBufferedResponse: getModelTransportContext()?.onBufferedResponse,
       formatJsonSseData: options?.formatJsonSseData,
       onSseComment: options?.onSseComment,
     });
+    return requestOrigin
+      ? recordProviderResponseOrigin(prepared, dispatched && !crossedOrigin)
+      : prepared;
   };
 }

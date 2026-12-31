@@ -259,6 +259,47 @@ export type ApiRejection = {
 // Transport and runner can be separate bundles. Spreads carry this symbol
 // through the current turn, while JSON transcripts only get the display fields.
 const selectedFailure = Symbol.for("openclaw.ai.selectedProviderFailure");
+const selectedRequestCredential = Symbol.for("openclaw.ai.selectedProviderRequestCredential");
+const configuredRequestOrigin = Symbol.for("openclaw.ai.configuredProviderRequestOrigin");
+
+type GuardedProviderResponse = Response & { [configuredRequestOrigin]?: boolean };
+
+export function recordProviderResponseOrigin(response: GuardedProviderResponse, matched: boolean) {
+  response[configuredRequestOrigin] = matched;
+  return response;
+}
+
+export function providerResponseMatchesRequestOrigin(
+  response: GuardedProviderResponse,
+  requestUrl: string,
+): boolean {
+  const guarded = response[configuredRequestOrigin];
+  if (guarded !== undefined) {
+    return guarded;
+  }
+  const origin = URL.parse(requestUrl)?.origin;
+  return !response.redirected && origin !== undefined && URL.parse(response.url)?.origin === origin;
+}
+
+export function recordSelectedProviderRequestCredential(target: object): void {
+  Object.assign(target, { [selectedRequestCredential]: true });
+}
+
+function usesSelectedProviderRequestCredential(source: unknown): boolean {
+  return (
+    typeof source === "object" &&
+    source !== null &&
+    selectedRequestCredential in source &&
+    source[selectedRequestCredential] === true
+  );
+}
+
+export function providerFailureUsesSelectedCredential(error: unknown): boolean {
+  return (
+    usesSelectedProviderRequestCredential(error) ||
+    usesSelectedProviderRequestCredential(asOptionalRecord(error)?.headers)
+  );
+}
 
 function readProviderFailure(value: unknown, message: string): ApiRejection | undefined {
   // SAFETY: The transport only installs frozen, bounded fields under this symbol.
@@ -281,6 +322,9 @@ export function linkProviderFailure(error: Error, failure: object) {
   const projection = selected && projections.get(selected);
   if (projection) {
     projections.set(error, projection);
+    if (usesSelectedProviderRequestCredential(failure)) {
+      recordSelectedProviderRequestCredential(error);
+    }
   }
   return error;
 }
@@ -315,6 +359,9 @@ export function copyProviderFailure(target: { errorMessage?: string }, source: o
   const failure = target.errorMessage && readProviderFailure(source, target.errorMessage);
   if (failure) {
     Object.assign(target, { [selectedFailure]: failure });
+    if (usesSelectedProviderRequestCredential(source)) {
+      recordSelectedProviderRequestCredential(target);
+    }
   }
 }
 
@@ -390,6 +437,9 @@ export function captureApiRejection(
     projection && message === readStringField(sdk, "message") ? projection.errorMessage : message,
   );
   const result: ApiRejection = { message };
+  if (providerFailureUsesSelectedCredential(details)) {
+    recordSelectedProviderRequestCredential(result);
+  }
   for (const key of ["errorCode", "errorType"] as const) {
     const label = readStringField(fields, key);
     if (label) {

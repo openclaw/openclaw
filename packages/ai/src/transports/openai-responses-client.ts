@@ -20,6 +20,11 @@ import { resolveOpenAIResponsesCacheRetention } from "../providers/openai-respon
 import { applyResponsesServiceTierPricing } from "../providers/openai-responses-shared.js";
 import { notifyLlmRequestActivity } from "../utils/llm-request-activity.js";
 import {
+  providerFailureUsesSelectedCredential,
+  providerResponseMatchesRequestOrigin,
+  recordSelectedProviderRequestCredential,
+} from "../utils/provider-failure.js";
+import {
   createFirstStreamEventAbortController,
   getFirstStreamEventTimeoutHandler,
   getFirstStreamEventTimeoutMs,
@@ -202,13 +207,39 @@ function createResponsesTransportExecutor(config: {
           options?.sessionId,
           cacheRetention,
         );
+        const requestFetch = createResponsesRequestFetch(model, {
+          stream: config.streamRequest,
+          lifecycle: requestLifecycle,
+          onSseComment: () =>
+            notifyLlmRequestActivity(options?.signal, false, RESPONSES_BOOKKEEPING_TIMEOUT_MS),
+        });
         const fetchOverride = withOpenAIErrorResponseHook(
-          createResponsesRequestFetch(model, {
-            stream: config.streamRequest,
-            lifecycle: requestLifecycle,
-            onSseComment: () =>
-              notifyLlmRequestActivity(options?.signal, false, RESPONSES_BOOKKEEPING_TIMEOUT_MS),
-          }),
+          async (input, init) => {
+            let selectedBearer = false;
+            if (model.api === "openai-responses" && options?.apiKey) {
+              const requestHeaders =
+                init?.headers ?? (input instanceof Request ? input.headers : undefined);
+              const headers =
+                requestHeaders instanceof Headers ? requestHeaders : new Headers(requestHeaders);
+              const bearer = headers.get("authorization");
+              selectedBearer =
+                bearer?.slice(0, 7).toLowerCase() === "bearer " &&
+                bearer.slice(7) === apiKey &&
+                !headers.has("api-key") &&
+                !headers.has("x-api-key");
+            }
+            const response = await requestFetch(input, init);
+            if (
+              selectedBearer &&
+              providerResponseMatchesRequestOrigin(
+                response,
+                input instanceof Request ? input.url : input.toString(),
+              )
+            ) {
+              recordSelectedProviderRequestCredential(response.headers);
+            }
+            return response;
+          },
           options?.onResponse,
           model,
         );
@@ -669,6 +700,9 @@ function createResponsesTransportExecutor(config: {
         itemRecovery.reject(error);
         if (requestLifecycle) {
           await requestLifecycle.settle().catch(() => undefined);
+        }
+        if (providerFailureUsesSelectedCredential(error)) {
+          recordSelectedProviderRequestCredential(output);
         }
         failTransportStream({
           stream,

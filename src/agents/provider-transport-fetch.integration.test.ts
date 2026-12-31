@@ -1,7 +1,17 @@
+import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createServer } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { APIError } from "openai";
 import type { Model } from "openclaw/plugin-sdk/llm";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { getAiTransportHost, runWithAiTransportHost } from "../../packages/ai/src/host.js";
+import { createOpenAIResponsesTransportStreamFn } from "../../packages/ai/src/transports/openai-responses-client.js";
+import { projectProviderError } from "../../packages/ai/src/utils/provider-error.js";
+import {
+  captureApiRejection,
+  linkProviderFailure,
+  providerFailureUsesSelectedCredential,
+} from "../../packages/ai/src/utils/provider-failure.js";
 import * as httpFixtures from "../../test/helpers/gateway-integration-fixtures.js";
 import { withModelTransportContext } from "../llm/model-transport-context.js";
 import { admitProviderRateLimitStream } from "../llm/provider-rate-limit-stream.js";
@@ -14,9 +24,155 @@ import { redactSensitiveText } from "../logging/redact.js";
 import { resetSecretRedactionRegistryForTest } from "../logging/secret-redaction-registry.test-support.js";
 import { mintSecretSentinel } from "../secrets/sentinel.js";
 import { expectCollected } from "../test-utils/retention.js";
+import { snapshotAssistantMessage } from "./embedded-agent-subscribe.assistant-snapshot.js";
+import { attachModelProviderRequestTransport } from "./provider-request-config.js";
 import { buildGuardedModelFetch } from "./provider-transport-fetch.js";
 import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
+
+it("preserves only the managed sender's credential evidence through Responses failures", async () => {
+  const cases = [
+    { id: "direct", matched: true, wire: [["A", "/responses", "POST", "A", 400]] },
+    { id: "override", matched: false, wire: [["A", "/responses", "POST", "B", 400]] },
+    {
+      id: "same-origin",
+      matched: true,
+      wire: [
+        ["A", "/responses", "POST", "A", 307],
+        ["A", "/local", "POST", "A", 400],
+      ],
+    },
+    {
+      id: "cross-origin-return",
+      matched: false,
+      wire: [
+        ["A", "/responses", "POST", "A", 303],
+        ["other", "/relay", "GET", "none", 302],
+        ["A", "/returned", "GET", "none", 400],
+      ],
+    },
+  ] as const;
+  const sender = "fixture-selected-sender";
+  const override = "fixture-override-sender";
+  const wire: [string, string | undefined, string | undefined, string, number][] = [];
+  let active: (typeof cases)[number]["id"] = "direct";
+  const reply = (
+    origin: string,
+    request: IncomingMessage,
+    response: ServerResponse,
+    status: number,
+    location?: string,
+  ) => {
+    request.resume();
+    const bearer = request.headers.authorization;
+    const profile =
+      bearer === undefined
+        ? "none"
+        : bearer === `Bearer ${sender}`
+          ? "A"
+          : bearer === `Bearer ${override}`
+            ? "B"
+            : "unexpected";
+    wire.push([origin, request.url, request.method, profile, status]);
+    if (location) {
+      response.writeHead(status, { location }).end();
+      return;
+    }
+    response.writeHead(status, { "content-type": "application/json" }).end(
+      JSON.stringify({
+        error: {
+          message: "Unsupported reasoning effort.",
+          type: "invalid_request_error",
+          param: "reasoning_effort",
+        },
+      }),
+    );
+  };
+  const primary = createServer((request, response) => {
+    if (request.url === "/responses" && active === "same-origin") {
+      reply("A", request, response, 307, "/local");
+    } else if (request.url === "/responses" && active === "cross-origin-return") {
+      reply("A", request, response, 303, `${otherOrigin}/relay`);
+    } else {
+      reply("A", request, response, 400);
+    }
+  });
+  const other = createServer((request, response) => {
+    reply("other", request, response, 302, `${origin}/returned`);
+  });
+  const origin = await httpFixtures.listenLoopback(primary);
+  const otherOrigin = await httpFixtures.listenLoopback(other);
+  try {
+    const model = attachModelProviderRequestTransport(
+      makeProviderModelFixture({
+        provider: "loopback",
+        api: "openai-responses",
+        id: "receipt",
+        baseUrl: origin,
+      }),
+      { allowPrivateNetwork: true },
+    );
+    const stream = createOpenAIResponsesTransportStreamFn();
+    for (const scenario of cases) {
+      active = scenario.id;
+      const start = wire.length;
+      let sdkError: APIError | undefined;
+      const output = await runWithAiTransportHost(
+        {
+          ...getAiTransportHost(),
+          buildModelFetch: (requestModel, timeoutMs, options) => {
+            const fetch = buildGuardedModelFetch(requestModel, timeoutMs, options);
+            return async (input, init) => {
+              const response = await fetch(input, init);
+              if (!response.ok) {
+                sdkError = APIError.generate(
+                  response.status,
+                  await response.clone().json(),
+                  undefined,
+                  response.headers,
+                );
+              }
+              return response;
+            };
+          },
+        },
+        async () =>
+          (
+            await stream(
+              model,
+              { messages: [{ role: "user", content: "Reply briefly.", timestamp: 1 }] },
+              {
+                apiKey: sender,
+                ...(scenario.id === "override"
+                  ? { headers: { aUtHoRiZaTiOn: `Bearer ${override}` } }
+                  : {}),
+              },
+            )
+          ).result(),
+      );
+      expect(wire.slice(start), scenario.id).toEqual(scenario.wire);
+      assert(sdkError);
+      expect(sdkError.status).toBe(400);
+      expect(output.stopReason).toBe("error");
+      assert(output.errorMessage);
+      const { snapshot } = snapshotAssistantMessage(output);
+      assert(snapshot.errorMessage);
+      expect(JSON.stringify(snapshot)).toBe(JSON.stringify(output));
+      const replay = linkProviderFailure(new Error(snapshot.errorMessage), snapshot);
+      const failures = [
+        captureApiRejection(sdkError.message, sdkError, projectProviderError(sdkError)),
+        captureApiRejection(output.errorMessage, output),
+        captureApiRejection(snapshot.errorMessage, snapshot),
+        captureApiRejection(replay.message, replay, projectProviderError(replay)),
+      ];
+      expect(failures.map(providerFailureUsesSelectedCredential), scenario.id).toEqual(
+        Array.from({ length: failures.length }, () => scenario.matched),
+      );
+    }
+  } finally {
+    await Promise.all([httpFixtures.closeHttpServer(primary), httpFixtures.closeHttpServer(other)]);
+  }
+});
 
 it("releases the request context while the provider deadline signal is still live", async () => {
   const server = createServer((_request, response) => response.end("ok"));
