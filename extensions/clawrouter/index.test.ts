@@ -737,10 +737,30 @@ describe("ClawRouter plugin", () => {
     await expect(prepare(context)).resolves.toBeUndefined();
     await expect(prepare(context)).resolves.toBeUndefined();
     await expect(prepare(context)).resolves.toBeUndefined();
+    const modelId = "anthropic/claude-opus-5-5";
+    const claude = {
+      ...context,
+      modelId,
+      modelRegistry: { find: () => streamModel({ id: modelId }) },
+    };
+    await expect(prepare(claude)).rejects.toMatchObject({ code: "clawrouter_catalog_unavailable" });
+    const route = {
+      api: "anthropic-messages",
+      baseUrl: "https://router.example/v1/native/anthropic",
+    };
+    const retained = { ...streamModel({ id: modelId }), params: { clawrouterRoute: route } };
+    const published = { ...claude, modelRegistry: { find: () => retained } };
+    await expect(prepare(published)).resolves.toMatchObject(route);
     expect(fetchMock).toHaveBeenCalledTimes(4);
     retry.resolve(Response.json(LIVE_CATALOG));
     await vi.waitFor(expectPrepared);
+    await expect(prepare(claude)).rejects.toThrow(/does not offer/);
     expect(fetchMock).toHaveBeenCalledTimes(4);
+    clearLiveCatalogCacheForTests();
+    for (const status of [401, 403]) {
+      fetchMock.mockResolvedValueOnce(Response.json({}, { status }));
+      await expect(prepare(claude)).rejects.toMatchObject({ status });
+    }
   });
 
   it.each([
