@@ -1035,17 +1035,17 @@
     --file-glyph: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><rect width='12' height='12' x='6' y='6' rx='2'/><path d='M9 2v4m6-4v4m-6 12v4m6-4v4M2 9h4m-4 6h4m12-6h4m-4 6h4'/></svg>");
   }
 
-  &:is([data-file-kind="model"], [data-file-kind="circuit"]) {
+  &:where([data-file-kind="model"], [data-file-kind="circuit"]) {
     padding: 0.08em 0.45em;
     padding-inline-start: 1.5em;
     border-radius: var(--radius-sm);
-    background: color-mix(in srgb, var(--github-item-bg) 60%, var(--bg));
+    background: var(--github-item-bg);
 
     &::before {
       inset-inline-start: 0.3em;
     }
 
-    &:hover {
+    &:where(:hover) {
       background: var(--github-item-hover-bg);
     }
   }

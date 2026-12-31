@@ -16,6 +16,7 @@ import {
 import {
   createFilePreviewRendererForName,
   DOCUMENT_PREVIEW_MAX_BYTES,
+  inlineFilePluginPreviewName,
 } from "./chat-file-preview-match.ts";
 import { openResolvedImage } from "./chat-image-presentation.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
@@ -451,7 +452,7 @@ function AttachmentContent(
     if (sizeBytes !== undefined && sizeBytes > DOCUMENT_PREVIEW_MAX_BYTES) {
       return undefined;
     }
-    return { name: attachment().label, mimeType: attachment().mimeType };
+    return inlineFilePluginPreviewName(attachment().label, attachment().mimeType);
   });
   let localPoster: { scope: string; key: string; savedUrl?: string } | undefined;
   const videoScope = () =>

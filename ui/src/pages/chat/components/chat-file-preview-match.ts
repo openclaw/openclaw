@@ -5,27 +5,27 @@ import { sharedPluginsProjection } from "../../../lib/reactive/shared-applicatio
 
 export const DOCUMENT_PREVIEW_MAX_BYTES = 16 * 1024 * 1024;
 
-export function createFilePreviewRendererForName(
-  target: () => { name: string; mimeType?: string } | undefined,
-) {
+export function inlineFilePluginPreviewName(name: string, contentType?: string) {
+  const mimeType = contentType?.split(";", 1)[0]?.trim().toLowerCase();
+  if (
+    mimeType === "text/markdown" ||
+    mimeType === "application/pdf" ||
+    mimeType === "text/html" ||
+    /\.(?:md|markdown|mkd|pdf|html?)$/i.test(name) ||
+    isSvgImageMediaPath(name, mimeType)
+  ) {
+    return undefined;
+  }
+  return name;
+}
+
+export function createFilePreviewRendererForName(target: () => string | undefined) {
   const plugins = useOptionalApplication()?.plugins;
   const runtime = plugins && sharedPluginsProjection(plugins);
   return createMemo(() => {
-    const item = target();
-    if (!item) {
-      return undefined;
-    }
-    const mimeType = item.mimeType?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
-    if (
-      mimeType === "text/markdown" ||
-      mimeType === "application/pdf" ||
-      mimeType === "text/html" ||
-      /\.(?:md|markdown|mkd|pdf|html?)$/i.test(item.name) ||
-      isSvgImageMediaPath(item.name, mimeType)
-    ) {
-      return undefined;
-    }
-    const extension = item.name.match(/\.([a-z0-9_-]+)$/i)?.[1]?.toLowerCase();
+    const extension = target()
+      ?.match(/\.([a-z0-9_-]+)$/i)?.[1]
+      ?.toLowerCase();
     if (!extension) {
       return undefined;
     }

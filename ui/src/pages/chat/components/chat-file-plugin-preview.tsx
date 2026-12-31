@@ -1,4 +1,5 @@
 import { createMemo, createSignal, onSettled, Show, type Element } from "solid-js";
+import { isSvgImageMediaPath } from "../../../lib/media-file-extension.ts";
 import { pathDisplayName } from "../../../lib/path-display.ts";
 import { PluginView } from "../../../plugins/control-ui-view.solid.tsx";
 import { AttachmentCardHeader, AttachmentPreviewSkeleton } from "./chat-attachment-card-solid.tsx";
@@ -9,19 +10,26 @@ import {
 } from "./chat-document-preview.ts";
 import { createFilePreviewRendererForName } from "./chat-file-preview-match.ts";
 import type { FileViewControls } from "./chat-file-reader-controls.ts";
+import { isHtmlDocument } from "./chat-html-preview.ts";
 import type {
   ChatDetailPanelContent,
   FilePreviewSource,
   FileSidebarContent,
 } from "./chat-sidebar-content-types.ts";
 
-export { createFilePreviewRendererForName };
-
 export function createFilePreviewRenderer(content: () => ChatDetailPanelContent | null) {
   return createFilePreviewRendererForName(() => {
     const file = content();
     if (file?.kind === "file" && file.sessionFileSource) {
-      return { name: file.name, mimeType: file.mimeType ?? undefined };
+      if (
+        file.mimeType === "text/markdown" ||
+        /\.(?:md|markdown|mkd)$/i.test(file.name) ||
+        isHtmlDocument(file.mimeType ?? "", file.name) ||
+        isSvgImageMediaPath(file.name, file.mimeType)
+      ) {
+        return undefined;
+      }
+      return file.name;
     }
     if (
       file?.kind === "markdown" &&
@@ -29,7 +37,7 @@ export function createFilePreviewRenderer(content: () => ChatDetailPanelContent 
       file.file &&
       (file.file.sizeBytes ?? 0) <= DOCUMENT_PREVIEW_MAX_BYTES
     ) {
-      return { name: file.fileDownload.name };
+      return file.fileDownload.name;
     }
     return undefined;
   });
