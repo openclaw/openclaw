@@ -110,7 +110,7 @@ export class TranscriptScrollOwner {
   #wheel: number | null = null;
   #grown = 0;
   #frame = 0;
-  #glide: { frame: number } | null = null;
+  #glide: { frame: number; toEnd: boolean } | null = null;
   readonly #growth: TranscriptGrowth;
 
   constructor(private readonly host: ScrollOwnerHost) {
@@ -224,7 +224,7 @@ export class TranscriptScrollOwner {
     this.#takeBackGrowth(element);
     const top = this.#read(element);
     const delta = top - this.#top;
-    const programmatic = this.gliding || top === this.#written;
+    const programmatic = this.gliding || top === this.#written || this.#clamped(element, top);
     this.#written = null;
     this.#seen = top;
     const released = !programmatic && delta !== 0 && this.#control !== null;
@@ -260,6 +260,11 @@ export class TranscriptScrollOwner {
       nativeScrollTop?.set?.call(element, top + grown);
     }
     this.#wheel = Math.max(0, asked - Math.max(0, landsTooFar ? up - grown : up));
+  }
+
+  #clamped(element: HTMLElement, top: number): boolean {
+    const start = element.clientHeight - element.scrollHeight;
+    return element.clientHeight !== this.#viewHeight && top > this.#top && top <= start + 1;
   }
 
   #moved(): void {
@@ -360,6 +365,9 @@ export class TranscriptScrollOwner {
       return true;
     }
     const resized = element.clientHeight !== this.#viewHeight;
+    if (this.#clamped(element, this.#read(element))) {
+      this.#written = this.#read(element);
+    }
     this.#viewHeight = element.clientHeight;
     const row = content.lastElementChild;
     const height = row?.getBoundingClientRect().height ?? 0;
@@ -452,16 +460,17 @@ export class TranscriptScrollOwner {
 
   toEnd(behavior: ScrollBehavior): void {
     const settled = this.following && !this.#glide && this.endDistance === 0;
-    if (!settled && (!this.#glide || behavior !== "smooth")) {
+    if (!settled && (!this.#glide?.toEnd || behavior !== "smooth")) {
       this.glideTo(
         () => 0,
         behavior,
         () => {},
+        true,
       );
     }
   }
 
-  glideTo(target: () => number, behavior: ScrollBehavior, done: () => void): void {
+  glideTo(target: () => number, behavior: ScrollBehavior, done: () => void, toEnd = false): void {
     this.stop();
     this.#control = null;
     this.#hitStart = false;
@@ -503,7 +512,7 @@ export class TranscriptScrollOwner {
         this.#glide.frame = requestAnimationFrame(step);
       }
     };
-    this.#glide = { frame: requestAnimationFrame(step) };
+    this.#glide = { frame: requestAnimationFrame(step), toEnd };
     this.#write(from);
   }
 

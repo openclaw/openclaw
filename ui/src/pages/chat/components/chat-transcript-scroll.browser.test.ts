@@ -467,6 +467,40 @@ it("reaches the first message with Home and the last with End", async () => {
   await expect.poll(distance).toBe(0);
 });
 
+it("turns around at once when Latest is chosen on the way to an earlier message", async () => {
+  const { host, thread, distance } = await mount();
+  thread.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
+  for (let step = 0; step < 120 && thread.scrollTop >= thread.clientHeight; step++) {
+    await frame();
+  }
+  expect(thread.scrollTop).toBeGreaterThan(0);
+  const before = distance();
+  host.transcript.scrollToEnd({ behavior: "smooth" });
+  let furthest = 0;
+  for (let step = 0; step < 40; step++) {
+    await frame();
+    furthest = Math.max(furthest, distance());
+  }
+  expect(furthest).toBeLessThanOrEqual(before + 1);
+  expect(distance()).toBe(0);
+});
+
+it.each([
+  ["right after scrolling", 0],
+  ["after a pause", 15],
+])("keeps following paused when a taller window shows the whole chat %s", async (_when, wait) => {
+  const { host, thread, distance, wheel, largestMove } = await mount(undefined, 5);
+  await wheel(-32);
+  await frames(wait);
+  expect(distance()).toBeCloseTo(32, 0);
+  expect(host.policy.chatFollowLocked).toBe(true);
+  host.resize(700);
+  await frames(15);
+  expect(thread.scrollHeight).toBe(thread.clientHeight);
+  expect(host.policy.chatFollowLocked).toBe(true);
+  expect(await largestMove("row-2", () => host.add(["newest"], 900))).toBeLessThan(1);
+});
+
 it("lands on the first message when a row grows on the way up", async () => {
   const { host, thread, top } = await mount();
   thread.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
