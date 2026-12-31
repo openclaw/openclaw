@@ -1674,9 +1674,10 @@ class LinkRegistrationFixture(GatewaySwitchFixture):
         # A menu can resolve a bare filename through a directory symlink.
         # Reconnect the volume while the registering app is still running.
         volume = installed / "menu-volume"
-        volume.mkdir()
+        folder = volume / "apps"
+        folder.mkdir(parents=True)
         mount = applications / "menu-drive"
-        mount.symlink_to(volume)
+        mount.symlink_to(folder)
         mount_id = mount.lstat().st_ino
         portable = mount / "portable.desktop"
         portable.write_bytes(menu_entry.read_bytes())
@@ -1695,11 +1696,18 @@ class LinkRegistrationFixture(GatewaySwitchFixture):
             for phase in ("before", "after"):
                 if phase == "after":
                     os.environ["XDG_MENU_PREFIX"] = active
+                    # A file underneath an unmounted volume can also block
+                    # resolution of a launcher directory until it returns.
+                    covered = outage == volume and not active
                     if outage:
                         outage.rename(away)
+                    if covered:
+                        volume.touch(exist_ok=False)
                     try:
                         links.restart_for_registration()
                     finally:
+                        if covered:
+                            volume.unlink()
                         if outage:
                             away.rename(outage)
                     if cache.read_text() != f"[MIME Cache]\n{mime} ={remaining.name};\n":
@@ -1711,10 +1719,11 @@ class LinkRegistrationFixture(GatewaySwitchFixture):
                     raise RuntimeError(f"Wrong GIO receiver {phase} package removal")
             if any(p.read_bytes() != data for p, data in unchanged.items()):
                 raise RuntimeError("Package cleanup edited a menu or desktop choice")
-            if mount.lstat().st_ino != mount_id or mount.readlink() != volume:
+            if mount.lstat().st_ino != mount_id or mount.readlink() != folder:
                 raise RuntimeError("Package cleanup changed the menu drive link")
         portable.unlink()
         mount.unlink()
+        folder.rmdir()
         volume.rmdir()
         # An explicit menu default still receives links even when its
         # association was withdrawn from the shared list.

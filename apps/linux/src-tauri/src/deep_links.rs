@@ -1208,6 +1208,8 @@ fn walk_applications(
     // Generic xdg-mime searches desktop files recursively when there is
     // no index. GIO omits even valid declarations while Exec is offline.
     // Limit traversal and defer a new offer on incomplete evidence.
+    // The shell globs for both *.desktop and */ omit dotfiles.
+    let visible = |name: &OsStr| !name.as_encoded_bytes().starts_with(b".");
     let mut count = 0;
     let mut visited = HashSet::new();
     for root in roots {
@@ -1248,21 +1250,23 @@ fn walk_applications(
                 if count > 4096 {
                     return Ok(true);
                 }
-                // The shell globs for both *.desktop and */ omit dotfiles.
-                if item.file_name().as_encoded_bytes().starts_with(b".") {
+                if !visible(&item.file_name()) {
                     continue;
                 }
                 let path = item.path();
                 let metadata = match path.metadata() {
                     Ok(metadata) => metadata,
                     Err(error) => {
-                        // Reconnecting a volume can restore a missing target.
-                        // A cycle or an invalid path needs a different link.
-                        let invalid = matches!(
-                            error.raw_os_error(),
-                            Some(libc::ELOOP | libc::ENOTDIR | libc::ENAMETOOLONG)
-                        );
-                        if !invalid
+                        // An external target can resolve differently after a remount.
+                        // On a loop into a visible sibling, that entry gets its own
+                        // check. A cycle within this directory needs no extra walk.
+                        let local_alias = error.raw_os_error() == Some(libc::ELOOP)
+                            && path.read_link().is_ok_and(|target| {
+                                let peer = dir.join(target);
+                                peer.parent() == Some(dir.as_path())
+                                    && peer.file_name().is_some_and(visible)
+                            });
+                        if !local_alias
                             && path.is_symlink()
                             && visit(&root, &path, DesktopItem::UnresolvedLink)?
                         {
