@@ -60,11 +60,11 @@ it.runIf(process.env.OPENCLAW_E2E_USE_PREBUILT_DIST === "1")(
     expect(candidates).toHaveLength(1);
     const [candidate] = candidates;
     assert(candidate);
-    const { entry, source } = candidate;
-    const resolve = createRequire(entry).resolve;
-    const program = parse(source, { ecmaVersion: "latest", sourceType: "module" });
+    const { entry: promptPath, source: promptSource } = candidate;
+    const resolve = createRequire(promptPath).resolve;
+    const promptProgram = parse(promptSource, { ecmaVersion: "latest", sourceType: "module" });
     const bindings = ["projectProviderError", "captureApiRejection"].map((local) => {
-      for (const statement of program.body) {
+      for (const statement of promptProgram.body) {
         if (statement.type !== "ImportDeclaration" || typeof statement.source.value !== "string") {
           continue;
         }
@@ -84,11 +84,13 @@ it.runIf(process.env.OPENCLAW_E2E_USE_PREBUILT_DIST === "1")(
       throw new Error("Missing Gateway import: " + local);
     });
     const managedBindings = await Promise.all(
-      [
-        ["ai-transport-host-", "configureAiTransportBaseHost"],
-        ["provider-request-config-", "attachModelProviderRequestTransport"],
-        ["sentinel-", "mintSecretSentinel"],
-      ].map(async ([prefix, name]) => {
+      (
+        [
+          ["ai-transport-host-", "configureAiTransportBaseHost"],
+          ["provider-request-config-", "attachModelProviderRequestTransport"],
+          ["sentinel-", "mintSecretSentinel"],
+        ] as const
+      ).map(async ([prefix, name]) => {
         const chunk = chunks.find((file) => file.startsWith(prefix) && file.endsWith(".mjs"));
         assert(chunk);
         const url = pathToFileURL(join(dist, chunk)).href;
