@@ -7287,8 +7287,9 @@ class ChatController internal constructor(
           ?: session?.get("ownerAgentId").asStringOrNull()
       val currentScope = currentChatMetadataScope()
       val modelRevision = session.nonBlankString("sessionModelRevision")
+      val mustReload = reason == "reset" || payload["phase"].asStringOrNull() == "reset" || payload["catalogChanged"].asBooleanOrNull() == true
       // Marking a chat read or renaming it leaves its models and commands unchanged.
-      val modelsUnchanged = modelRevision != null && synchronized(gatewayScopeApplyLock) { modelRevision == chatModelRevision }
+      val modelsUnchanged = !mustReload && modelRevision != null && synchronized(gatewayScopeApplyLock) { modelRevision == chatModelRevision }
       // Profile-only mutations do not change global credentials or the visible session key.
       if (key != null && currentScope?.sessionKey == key && currentScope.agentId == agentId && !modelsUnchanged) refreshCommands()
     }

@@ -156,29 +156,39 @@ class ChatControllerCommandControlsTest {
 
       fun reads() = requests.count { it.first == "chat.metadata" }
 
-      fun patched(revision: String?) {
+      fun changed(
+        revision: String?,
+        event: String = """"reason":"patch"""",
+      ) {
         val field = revision?.let { ""","sessionModelRevision":"$it"""" }.orEmpty()
         controller.handleGatewayEvent(
           "sessions.changed",
-          """{"reason":"patch","sessionKey":"agent:main:work","agentId":"main","session":{"key":"agent:main:work"$field}}""",
+          """{$event,"sessionKey":"agent:main:work","agentId":"main","session":{"key":"agent:main:work"$field}}""",
         )
       }
       controller.load("agent:main:work")
       advanceUntilIdle()
       val loaded = reads()
 
-      patched("m1")
+      changed("m1")
       advanceUntilIdle()
       assertEquals("Marking the chat read must not reload its commands and models", loaded, reads())
 
       modelRevision = "m2"
-      patched("m2")
+      changed("m2")
       advanceUntilIdle()
       assertEquals(loaded + 1, reads())
 
-      patched(null)
+      changed(null)
       advanceUntilIdle()
       assertEquals("Older Gateways send no revision", loaded + 2, reads())
+
+      for (event in listOf(""""reason":"patch","catalogChanged":true""", """"reason":"reset"""", """"phase":"reset"""")) {
+        val before = reads()
+        changed("m2", event)
+        advanceUntilIdle()
+        assertEquals(event, before + 1, reads())
+      }
     }
 
   @Test
