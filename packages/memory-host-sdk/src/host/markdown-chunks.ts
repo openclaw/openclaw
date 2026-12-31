@@ -121,7 +121,10 @@ export function createMarkdownChunker(
       const entrySize = estimateStringChars(entry.line) + 1;
       const remaining = window - acc;
       if (entrySize > remaining) {
-        const tail = kept.length === 0 ? takeTailByEstimatedChars(entry.line, remaining - 1) : "";
+        const tail =
+          kept.length === 0 || kept[0]?.lineNo === entry.lineNo
+            ? takeTailByEstimatedChars(entry.line, remaining - 1)
+            : "";
         if (tail.length > 0) {
           kept.unshift({ line: tail, lineNo: entry.lineNo });
           acc += estimateStringChars(tail) + 1;
@@ -160,24 +163,29 @@ export function createMarkdownChunker(
             pendingLine = line.slice(start);
             break;
           }
-          const budget = current.at(-1)?.lineNo === lineNo ? continuationChars : maxChars;
-          let piece = truncateUtf16Safe(line.slice(start), budget);
-          let pieceChars = estimateStringChars(piece);
-          if (pieceChars > budget) {
-            let end = 0;
-            pieceChars = 0;
-            for (const character of piece) {
+          let budget = current.at(-1)?.lineNo === lineNo ? continuationChars : maxChars;
+          const coarse = truncateUtf16Safe(line.slice(start), budget);
+          const coarseChars = estimateStringChars(coarse);
+          if (coarseChars > budget) {
+            let partStart = 0;
+            let partEnd = 0;
+            let partChars = 0;
+            for (const character of coarse) {
               const chars = estimateStringChars(character);
-              if (end > 0 && pieceChars + chars > budget) {
-                break;
+              if (partChars + chars > budget) {
+                appendSegment(coarse.slice(partStart, partEnd), lineNo, partChars);
+                partStart = partEnd;
+                partChars = 0;
+                budget = continuationChars;
               }
-              end += character.length;
-              pieceChars += chars;
+              partEnd += character.length;
+              partChars += chars;
             }
-            piece = piece.slice(0, end);
+            appendSegment(coarse.slice(partStart), lineNo, partChars);
+          } else {
+            appendSegment(coarse, lineNo, coarseChars);
           }
-          appendSegment(piece, lineNo, pieceChars);
-          start += piece.length;
+          start += coarse.length;
         }
       }
     },
