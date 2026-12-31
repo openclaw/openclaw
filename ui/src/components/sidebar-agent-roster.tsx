@@ -1,5 +1,5 @@
 import { createMemo, createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
-import { isSessionRouteId, pathForAgentPanel } from "../app-route-paths.ts";
+import { isSessionRouteId, pathForAgentPanel, pathForRoute } from "../app-route-paths.ts";
 import { togglePinnedAgent } from "../app/bootstrap-navigation-preferences.ts";
 import { registerAgentsHomeEnglish } from "../i18n/locales/en-agents-home.ts";
 import { canDeleteAgent, deleteAgent } from "../lib/agents/delete-agent.ts";
@@ -68,6 +68,7 @@ export function SidebarAgentRoster(props: {
   const agents = projectOwner(context.agents, (owner) => owner);
   const isDeleting = (id: string) => agents.read().isDeleting(id);
   const snapshot = createParkedProjection(() => props.roster, presented);
+  const truncated = () => snapshot()?.result?.hasMore === true;
   const cached = createMemo(() => cachedRosterCards(host()));
   const cards = createParkedProjection(() => {
     if (cached()) {
@@ -288,10 +289,25 @@ export function SidebarAgentRoster(props: {
                   settled={
                     host().connected &&
                     !error() &&
+                    !truncated() &&
                     !snapshot()?.loading &&
                     snapshot()?.membershipReady === true
                   }
                 />
+                <Show when={truncated() && snapshot()?.membershipReady && !error()}>
+                  <div class="sidebar-session-empty-hint" role="status">
+                    {t("agentsHome.partialRunningSessions")}
+                    <br />
+                    <a
+                      href={pathForRoute("sessions", host().basePath)}
+                      onClick={(event) =>
+                        handleNavigationClick(event, () => host().onNavigate?.("sessions"))
+                      }
+                    >
+                      {t("sessionsView.openSessionsPage")}
+                    </a>
+                  </div>
+                </Show>
               </div>
             }
           >

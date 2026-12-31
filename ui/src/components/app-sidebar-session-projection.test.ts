@@ -287,6 +287,19 @@ it("keeps the native list and pager in place when a catalog arrives", () => {
   });
 });
 
+it("keeps Other collapsible across catalog arrival and expansion", () => {
+  const rows = [sessionRow("notes")];
+  for (const catalogIds of [[], ["external"]]) {
+    const options = { catalogIds, reserveOtherHeader: true };
+    const closed = project(rows, { ...options, collapsedSections: new Set(["ungrouped"]) });
+    expect(closed.sections[0]).toMatchObject({ renderHeader: true, visibleRowCount: 0 });
+    expect(project(rows, options).sections[0]).toMatchObject({
+      renderHeader: true,
+      visibleRowCount: 1,
+    });
+  }
+});
+
 it("continues native Other on scroll only with grouping set to none", () => {
   const rows = Array.from({ length: 20 }, (_, index) => sessionRow(`row-${index}`));
   const alpha = rows.map((row) => ({ ...row, category: "Alpha" }));

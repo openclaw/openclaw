@@ -135,6 +135,52 @@ suite.define(() => {
     },
   );
 
+  it("waits for Show more when Running sessions empties an ungrouped page", async () => {
+    await withSessionPage(suite, async (page) => {
+      const offset = SIDEBAR_SESSION_ROSTER_LIMIT;
+      const rows = Array.from({ length: offset + 1 }, (_, i) =>
+        sessionRow(`agent:main:thread-${i}`, `Conversation ${i}`, 1000 - i, {
+          hasActiveRun: i === offset,
+          status: i === offset ? "running" : "done",
+        }),
+      );
+      const gateway = await installMockGateway(page, {
+        sessions: rows,
+        sessionKey: rows[0]!.key,
+        methodResponses: {
+          "sessions.list": {
+            cases: [
+              { match: { offset }, response: sessionPage(rows, offset, offset) },
+              { response: sessionPage(rows, 0, offset) },
+            ],
+          },
+        },
+      });
+      await seedSidebarSettings(page, suite.server.baseUrl, { sidebarAgentsMode: "chip" });
+      await page.addInitScript(() =>
+        localStorage.setItem("openclaw:sidebar:sessions:grouping", "none"),
+      );
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, rows[0]!.key));
+      const sidebar = page.locator("openclaw-app-sidebar");
+      await sidebar.getByText("Conversation 1", { exact: true }).waitFor();
+      const older = { source: "sidebar", offset };
+      expect(await gateway.getRequests("sessions.list", older)).toHaveLength(0);
+      await sidebar.getByRole("button", { name: "Running sessions" }).click();
+      const more = sidebar.getByRole("button", { name: "Show more", exact: true });
+      await expectBrowser(more).toBeInViewport();
+      await page.evaluate(
+        () =>
+          new Promise<void>((done) => {
+            requestAnimationFrame(() => requestAnimationFrame(() => done()));
+          }),
+      );
+      expect(await gateway.getRequests("sessions.list", older)).toHaveLength(0);
+      await more.click();
+      await sidebar.getByText(`Conversation ${offset}`, { exact: true }).waitFor();
+      expect(await gateway.getRequests("sessions.list", older)).toHaveLength(1);
+    });
+  });
+
   it("does not request older sessions when Other is closed in the flat sidebar", async () => {
     await withSessionPage(
       suite,

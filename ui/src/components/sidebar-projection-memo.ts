@@ -4,6 +4,7 @@ import { isSessionRouteId, type RouteId } from "../app-route-paths.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { i18n } from "../i18n/index.ts";
 import type { SidebarOutboxSummary } from "../lib/chat/outbox-store-projection.ts";
+import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
 import type { SidebarSessionSection, SidebarSessionsGrouping } from "../lib/sessions/grouping.ts";
 import {
   filterVisibleSessionRows,
@@ -307,6 +308,10 @@ export function memoizedSidebarSections(
       })
     : [];
   const catalogRows = host.catalogSessionRows();
+  const grouping = host.effectiveSessionsGrouping();
+  const reserveOtherHeader =
+    grouping === "category" &&
+    canCallGatewayMethod(context?.gateway.snapshot, "sessions.catalog.list", "operator.read");
   const dragged = host.sessionOrganizer.draggingSession;
   const draggingPinToOther = host.sessionOrganizer.draggingPinToOther;
   const showEmptyOther =
@@ -334,13 +339,14 @@ export function memoizedSidebarSections(
       routeVisible ? null : route,
       catalogs,
       catalogRows,
+      reserveOtherHeader,
       scopeAgentId,
       roster,
       host.collapsedSessionSections,
       host.sessionsRunningOnly,
       host.sessionsStatusFilter,
       ...homes,
-      host.effectiveSessionsGrouping(),
+      grouping,
       host.sessionsEmptyGroupsMode,
       host.sessionsNestProjectGroups,
       showEmptyOther,
@@ -358,7 +364,6 @@ export function memoizedSidebarSections(
       host.sessionProjection.revision,
     ],
     () => {
-      const grouping = host.effectiveSessionsGrouping();
       const pinnedKeys = personalSessionPinKeys(host.sidebarEntries);
       const pinTime = host.gatewayPinTime ?? Date.now();
       const sections = roster?.agentIds.map<SidebarSessionSection<SidebarRecentSession>>(
@@ -413,6 +418,7 @@ export function memoizedSidebarSections(
         selfOwnerId: context?.gateway.snapshot.selfUser?.id ?? null,
         sectionOrder: host.knownSectionOrder(),
         catalogIds: catalogs.map((catalog) => catalog.id),
+        reserveOtherHeader,
         collapsedSections: host.collapsedSessionSections,
         emptyGroupsMode: host.sessionsEmptyGroupsMode,
         nestProjectGroups: grouping === "project" && host.sessionsNestProjectGroups,

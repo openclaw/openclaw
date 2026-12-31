@@ -50,6 +50,7 @@ function RosterLoadMore(props: {
     (entries) => {
       const host = props.host;
       if (
+        !host.sessionsRunningOnly &&
         host.effectiveSessionsGrouping() === "none" &&
         host.effectiveSessionSortMode() !== "people" &&
         entries.some((entry) => entry.isIntersecting)

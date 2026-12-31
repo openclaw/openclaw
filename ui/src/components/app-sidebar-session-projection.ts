@@ -78,6 +78,7 @@ type SidebarProjectionInput = {
   knownGroups: string[] | undefined;
   selfOwnerId?: string | null;
   catalogIds?: readonly string[];
+  reserveOtherHeader?: boolean;
   sectionOrder?: readonly string[];
   collapsedSections: ReadonlySet<string>;
   emptyGroupsMode: SidebarEmptyGroupsMode;
@@ -726,6 +727,7 @@ export class SidebarSessionProjection {
         ? sections.find((section) => section.id.startsWith("person:"))?.id
         : undefined;
     const ungroupedHasPeerHeader =
+      input.reserveOtherHeader ||
       pinnedKeys.size > 0 ||
       (grouping !== "none" &&
         sections.some(

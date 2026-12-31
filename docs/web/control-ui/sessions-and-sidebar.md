@@ -155,8 +155,9 @@ for worker desktop setup.
 
 ## Sidebar navigation
 
-Select **Running sessions** (pulse icon) beside **Filter & sort** to see loaded
-chats running now, including subagents but not queued chats. Select again to restore groups.
+Select **Running sessions** to see running chats and subagents, excluding queued
+chats. Choose **Show more** for older chats. In **Show all**, open **Sessions**
+for more. Select the pulse again to restore groups.
 
 **Reset** in **Filter & sort** restores these defaults without changing the owner:
 

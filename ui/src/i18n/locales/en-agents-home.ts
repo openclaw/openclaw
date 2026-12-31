@@ -7,6 +7,7 @@ const enAgentsHome = {
     pinnedAgents: "Pinned agents",
     noAssistantMessage: "No agent reply yet",
     viewSessions: "Sessions",
+    partialRunningSessions: "Only loaded sessions are shown. Older sessions may also be running.",
     deleteAgentConfirm: "Delete {agent}?",
     deleteAgentDetails:
       "This removes the agent’s chats. Its workspace moves to Trash unless another agent uses it. Channel accounts stay configured.",
