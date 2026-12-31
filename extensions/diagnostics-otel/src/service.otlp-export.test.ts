@@ -1200,19 +1200,28 @@ test.each(["before", "after"] as const)(
     const port = await receiver.listen();
     onTestFinished(() => receiver.close());
     releasePreloadedOtelGlobals();
+    const endpoint = "http://127.0.0.1:" + port;
+    process.env.OTEL_EXPORTER_OTLP_HEADERS = "x-three=c,x-four=d,x-one=overridden";
     const { service, ctx } = await startOtelService({
-      endpoint: "http://127.0.0.1:" + port,
+      endpoint,
       traces: true,
+      flushIntervalMs: 1000,
+      configure: (initial) => {
+        initial.config.diagnostics!.otel!.headers = { "x-one": "a", "x-two": "b" };
+      },
     });
+    const next = createOtelContext(endpoint, { traces: true, flushIntervalMs: 2000 });
+    next.config.diagnostics!.otel!.headers = { "X-Two": "b", "x-one": "a" };
     await sendOtelChannelReply("telegram", "late", {
       when,
       run: async () => {
         await service.stop?.(ctx);
         await service.start(ctx);
-        await service.start(ctx);
+        process.env.OTEL_EXPORTER_OTLP_HEADERS = "x-four=d,x-three=c,x-one=ignored";
+        await service.start(next);
       },
     });
-    await service.stop?.(ctx);
+    await service.stop?.(next);
     const completedTurns = receiver.capturedSpans.filter(
       (s) =>
         s.name === "openclaw.message.processed" && s.attributes["openclaw.outcome"] === "completed",
@@ -1227,29 +1236,44 @@ test.each(["before", "after"] as const)(
   },
 );
 
-test("does not reuse a turn exported only to a previous collector", async () => {
-  const first = startLocalOtlpReceiver();
-  const second = startLocalOtlpReceiver();
-  const port = await first.listen();
-  onTestFinished(() => first.close());
-  const next = createOtelContext("http://127.0.0.1:" + (await second.listen()), { traces: true });
-  onTestFinished(() => second.close());
-  releasePreloadedOtelGlobals();
-  const { service } = await startOtelService({
-    endpoint: "http://127.0.0.1:" + port,
-    traces: true,
-  });
-  await sendOtelChannelReply("telegram", "late", { when: "after", run: () => service.start(next) });
-  await service.stop?.(next);
-  expect(first.capturedSpans).toMatchObject([{ name: "openclaw.message.processed" }]);
-  expect(second.capturedSpans).toMatchObject([
-    {
-      name: "openclaw.message.delivery",
-      parent: false,
-      attributes: { "openclaw.parent_missing": true },
-    },
-  ]);
-});
+test.each(["endpoint", "header"] as const)(
+  "does not reuse a previous collector's turn when the %s changes",
+  async (change) => {
+    const first = startLocalOtlpReceiver();
+    const port = await first.listen();
+    onTestFinished(() => first.close());
+    const second = change === "endpoint" ? startLocalOtlpReceiver() : first;
+    const nextPort = second === first ? port : await second.listen();
+    if (second !== first) {
+      onTestFinished(() => second.close());
+    }
+    const next = createOtelContext("http://127.0.0.1:" + nextPort, { traces: true });
+    next.config.diagnostics!.otel!.headers = { "x-one": change === "header" ? "b" : "a" };
+    releasePreloadedOtelGlobals();
+    const { service } = await startOtelService({
+      endpoint: "http://127.0.0.1:" + port,
+      traces: true,
+      configure: (ctx) => {
+        ctx.config.diagnostics!.otel!.headers = { "x-one": "a" };
+      },
+    });
+    await sendOtelChannelReply("telegram", "late", {
+      when: "after",
+      run: () => service.start(next),
+    });
+    await service.stop?.(next);
+    expect(first.capturedSpans[0]?.name).toBe("openclaw.message.processed");
+    expect(
+      second.capturedSpans.filter((span) => span.name === "openclaw.message.delivery"),
+    ).toMatchObject([
+      {
+        name: "openclaw.message.delivery",
+        parent: false,
+        attributes: { "openclaw.parent_missing": true },
+      },
+    ]);
+  },
+);
 
 test("exports the recorded processing result when the exporter reloads during settlement", async () => {
   const receiver = startLocalOtlpReceiver();

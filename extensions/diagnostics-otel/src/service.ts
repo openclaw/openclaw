@@ -203,6 +203,24 @@ function publicExporterEventForHealth(event: PublicExporterHealthUpdate): Public
   };
 }
 
+function traceRouteKey(url: string | undefined, headers: Record<string, string> | undefined) {
+  const effective = {
+    ...otelCore.parseKeyPairsIntoRecord(otelCore.getStringFromEnv("OTEL_EXPORTER_OTLP_HEADERS")),
+    ...otelCore.parseKeyPairsIntoRecord(
+      otelCore.getStringFromEnv("OTEL_EXPORTER_OTLP_TRACES_HEADERS"),
+    ),
+    ...headers,
+    "Content-Type": "application/x-protobuf",
+  };
+  const fields = new Map<string, string>();
+  for (const [name, value] of Object.entries(effective)) {
+    fields.set(name.toLowerCase(), value);
+  }
+  return sha256Hex(
+    JSON.stringify([url, [...fields].toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))]),
+  );
+}
+
 type DiagnosticsOtelState = {
   traceProvider?: TracerProvider;
   meterProvider?: MeterProvider;
@@ -589,16 +607,7 @@ export function createDiagnosticsOtelService(
         ? active.traceProvider.getTracer("openclaw")
         : trace.getTracer("openclaw");
       const dispatchSpans = createRpcDispatchSpans();
-      const traceRoute = sdkPreloaded
-        ? "external"
-        : sha256Hex(
-            JSON.stringify([
-              traceUrl,
-              headers,
-              process.env.OTEL_EXPORTER_OTLP_HEADERS,
-              process.env.OTEL_EXPORTER_OTLP_TRACES_HEADERS,
-            ]),
-          );
+      const traceRoute = sdkPreloaded ? "external" : traceRouteKey(traceUrl, headers);
       if (previousTraceRoute !== traceRoute) {
         for (const key of interruptedChannelTurns.keys()) {
           interruptedChannelTurns.set(key, undefined);
