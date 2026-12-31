@@ -1074,6 +1074,45 @@ export function holdDependencyCache(lock, entry, anchor) {
   return true;
 }
 
+export function pendingDependencyInstall(lock, entry) {
+  const { cache, db } = ledger(lock);
+  const stages = db
+    .prepare(
+      `SELECT t.* FROM dependency_transitions t
+       JOIN operation_lifetimes l USING (anchor_path, anchor_dev, anchor_ino)
+       WHERE t.kind = 'install' AND t.entry_key = ? AND l.retired = 0`,
+    )
+    .all(basename(entry));
+  for (const row of stages) {
+    assertTransitionPath(cache, row);
+    const pid = Number(basename(row.path).split("-")[1]);
+    const active = () => {
+      const stat = lstatSync(row.path, { bigint: true, throwIfNoEntry: false });
+      if (!stat || !rowMatches(row, "", stat) || pid === process.pid) {
+        return false;
+      }
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch (error) {
+        if (error.code !== "ESRCH") {
+          throw error;
+        }
+        return false;
+      }
+    };
+    if (active()) {
+      return () => {
+        const pause = new Int32Array(new SharedArrayBuffer(4));
+        while (active() && !existsSync(entry)) {
+          Atomics.wait(pause, 0, 0, 100);
+        }
+      };
+    }
+  }
+  return undefined;
+}
+
 export function stageDependencyCache(lock, entry, anchor) {
   const context = ledger(lock);
   assertAnchor(anchor);
@@ -1113,7 +1152,7 @@ export function publishDependencyCache(lock, stage, entry, anchor) {
   acquire(context, entry, anchor, true, stage);
 }
 
-function assertDependencyTargets(targets, destination) {
+export function assertDependencyTargets(targets, destination) {
   const cache = dependencyCacheRoot();
   const privateCache = dirname(cache);
   const privateTargets = targets.filter((target) => target.startsWith(`${privateCache}${sep}`));

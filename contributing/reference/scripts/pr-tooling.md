@@ -186,8 +186,13 @@ staging directory and runs `pnpm install --frozen-lockfile --prefer-offline`, wi
 normal workspace and lifecycle policy. It verifies the extracted source against
 Git before installation, then asks the anchor's own materializer to recheck exact
 versions. A successful installation is published atomically under
-`~/.cache/openclaw/pr-dependencies/v3/`; concurrent creators keep the first complete
-entry and discard their staging copies. This namespace contains `lifetime.sqlite`,
+`~/.cache/openclaw/pr-dependencies/v3/`. Concurrent creators for the same key
+wait outside the metadata lock while a registered installer has a matching
+stage and a live process. They recheck the published entry under the lock and acquire their
+own holds before reuse. If the installer exits without publishing, another creator
+can start a fresh stage without removing the earlier one. The materializer checks
+all private package targets together before reading their manifests.
+This namespace contains `lifetime.sqlite`,
 the authoritative owner of installation identities, anchor holds, settlement,
 and reuse ordering. Versioned cache and anchor names keep older PID-based
 collectors from reclaiming these resources. Legacy cache installations cannot
