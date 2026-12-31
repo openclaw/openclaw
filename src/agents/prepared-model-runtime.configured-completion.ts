@@ -7,6 +7,7 @@ import { isAbortError } from "../infra/abort-signal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveLoadedProviderRuntimePlugin } from "../plugins/provider-hook-runtime.js";
+import { stripProviderDynamicModelFacts } from "../plugins/provider-thinking-attempt.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { indexFirstByKey } from "../shared/dedupe-by-key.js";
 import { DEFAULT_PROVIDER } from "./defaults.js";
@@ -100,6 +101,9 @@ export async function completeConfiguredRuntimeModels(
           }
           assertCurrent?.();
           model ??= runtimeProvider.resolveDynamicModel(context) ?? undefined;
+          if (model) {
+            model = stripProviderDynamicModelFacts(model);
+          }
         }
         if (model) {
           completed.push({ ...ref, model });

@@ -16,6 +16,7 @@ import {
   type ThinkLevel,
 } from "../../auto-reply/thinking.shared.js";
 import type { Model } from "../../llm/types.js";
+import { readAccountReasoningEfforts } from "../../plugins/provider-thinking-attempt.js";
 import type { ApiRejection } from "../../shared/assistant-error-format.js";
 import { mapThinkingLevel } from "../embedded-agent-runner/utils.js";
 import { readSupportedThinkingValues, selectProviderRejection } from "./thinking-rejection.js";
@@ -30,12 +31,24 @@ type ThinkingRetryInput = Partial<ApiRejection> & {
 };
 
 export function pickFallbackThinkingLevel(params: ThinkingRetryInput): ThinkLevel | undefined {
-  return resolveThinkingRetry(params)?.level;
+  const { model, responseApi } = params;
+  const accountEfforts =
+    model && (responseApi === undefined || responseApi === model.api)
+      ? readAccountReasoningEfforts(model)
+      : undefined;
+  return resolveProviderThinkingRetry(params, accountEfforts)?.level;
 }
 
 // A rejected body stays rejected even if the offered alternative is unavailable.
 // Another request from the same compaction may still trigger a retry.
 export function resolveThinkingRetry(params: ThinkingRetryInput) {
+  return resolveProviderThinkingRetry(params);
+}
+
+function resolveProviderThinkingRetry(
+  params: ThinkingRetryInput,
+  accountEfforts?: readonly string[],
+) {
   const selection = selectProviderRejection(params);
   const rejection = selection.kind === "selected" ? selection.thinking : undefined;
   if (!rejection || rejection.kind === "summary") {
@@ -51,13 +64,14 @@ export function resolveThinkingRetry(params: ThinkingRetryInput) {
     // no next level here, even if another summary triggers a retry.
     return { level: undefined };
   }
-  return { level: selectAllowedLevel(params, supported, requiresReasoning) };
+  return { level: selectAllowedLevel(params, supported, requiresReasoning, accountEfforts) };
 }
 
 function selectAllowedLevel(
   params: ThinkingRetryInput,
   supported: readonly string[],
   requiresReasoning: boolean,
+  accountEfforts: readonly string[] | undefined,
 ): ThinkLevel | undefined {
   // The managed Completions transport can redirect a tool turn to Responses.
   // Use the API reported by the failed request instead of predicting the route.
@@ -97,10 +111,14 @@ function selectAllowedLevel(
     const value = effort ?? option ?? level;
     return normalizeOpenAIReasoningEffort(completions?.projectEffort(value) ?? value);
   };
+  const accountAllows = (effort: string | undefined) =>
+    effort === undefined || accountEfforts?.includes(effort) !== false;
   const attempted = new Set(Array.from(params.attempted, wireEffort));
   if (!requiresReasoning && !supported.length) {
+    const effort = wireEffort("off");
     return !compat?.thinkingRequired &&
-      !attempted.has(wireEffort("off")) &&
+      !attempted.has(effort) &&
+      accountAllows(effort) &&
       params.canRetry?.("off") !== false
       ? "off"
       : undefined;
@@ -167,8 +185,9 @@ function selectAllowedLevel(
                 ((switchOnly && effort === "off") || (level === "off" && effort === undefined))) ||
                 (binary && effort === "on" && level === value)),
           );
+      const eligibleMatches = matches.filter(({ effort }) => accountAllows(effort));
       const preferred = binary && value === "on" ? "low" : value;
-      const match = matches.find(({ level }) => level === preferred) ?? matches[0];
+      const match = eligibleMatches.find(({ level }) => level === preferred) ?? eligibleMatches[0];
       if (match) {
         return match.level;
       }
@@ -181,6 +200,7 @@ function selectAllowedLevel(
   for (const { level, effort } of candidates) {
     if (
       !effort ||
+      !accountAllows(effort) ||
       (advertised.size && !advertised.has(effort) && !(binary && advertised.has(level)))
     ) {
       continue;

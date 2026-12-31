@@ -97,6 +97,10 @@ import type {
   ProviderReconcileLocalServiceContext,
 } from "./provider-transport.types.js";
 
+export type ProviderDynamicModelResult = ProviderRuntimeModel & {
+  accountReasoningEfforts?: readonly string[];
+};
+
 export type ProviderPlugin = ProviderModelProfilePolicy & {
   id: string;
   pluginId?: string;
@@ -131,10 +135,10 @@ export type ProviderPlugin = ProviderModelProfilePolicy & {
   preserveLiteralProviderPrefix?: boolean;
   resolveDynamicModel?: (
     ctx: ProviderResolveDynamicModelContext,
-  ) => ProviderRuntimeModel | null | undefined;
+  ) => ProviderDynamicModelResult | null | undefined;
   prepareDynamicModel?: (
     ctx: ProviderPrepareDynamicModelContext,
-  ) => Promise<ProviderRuntimeModel | void>;
+  ) => Promise<ProviderDynamicModelResult | void>;
   preferRuntimeResolvedModel?: (ctx: ProviderPreferRuntimeResolvedModelContext) => boolean;
   normalizeResolvedModel?: (
     ctx: ProviderNormalizeResolvedModelContext,
