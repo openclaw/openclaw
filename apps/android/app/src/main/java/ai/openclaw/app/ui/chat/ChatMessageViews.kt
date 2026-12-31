@@ -54,6 +54,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
@@ -358,6 +359,7 @@ internal fun ChatMessageAttachmentGroup(
   inboundMediaBasePath: String?,
   loadImage: suspend (String) -> GatewayLoadedImage?,
   loadMedia: suspend (String, GatewayMediaKind, Boolean) -> GatewayLoadedMedia?,
+  photoSlots: Semaphore,
   modifier: Modifier = Modifier,
 ) {
   val runs = remember(parts) { chatAttachmentRuns(parts) }
@@ -375,6 +377,7 @@ internal fun ChatMessageAttachmentGroup(
             resolverReady = resolverReady,
             inboundMediaBasePath = inboundMediaBasePath,
             loadImage = loadImage,
+            slots = photoSlots,
           )
         } else {
           Box(Modifier.widthIn(max = 360.dp)) { ChatFileAttachment(content = run.single(), resolverReady = resolverReady, loadMedia = loadMedia) }

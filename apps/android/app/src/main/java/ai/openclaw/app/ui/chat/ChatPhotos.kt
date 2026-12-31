@@ -65,7 +65,8 @@ private const val PHOTO_TILE_MAX_DIMENSION = 1080
 private const val PHOTO_GRID_LIMIT = 4
 private const val PHOTO_WIDTH_FRACTION = 0.82f
 
-private val photoTileLoads = Semaphore(4)
+/** How many photos of one message load at a time. */
+internal const val CHAT_PHOTO_LOAD_LIMIT = 4
 
 private object PhotoRailPage : PageSize {
   override fun Density.calculateMainAxisPageSize(
@@ -100,6 +101,7 @@ internal fun ChatMessageContent.toChatPhoto(): ChatPhoto =
 
 internal class ChatPhotoLoad(
   private val photo: ChatPhoto,
+  private val slots: Semaphore = Semaphore(CHAT_PHOTO_LOAD_LIMIT),
 ) {
   private var loadedPath: String? = null
   var image by mutableStateOf<ImageBitmap?>(null)
@@ -130,7 +132,7 @@ internal class ChatPhotoLoad(
     image = null
     failed = photo.base64 == null && !resolverReady
     if (failed) return
-    val decoded = photoTileLoads.withPermit { fetch(decodeDispatcher, loadImage)?.let { decode(it, PHOTO_TILE_MAX_DIMENSION, decodeDispatcher) } }
+    val decoded = slots.withPermit { fetch(decodeDispatcher, loadImage)?.let { decode(it, PHOTO_TILE_MAX_DIMENSION, decodeDispatcher) } }
     currentCoroutineContext().ensureActive()
     image = decoded
     if (decoded != null) loadedPath = reloadPath
@@ -186,8 +188,9 @@ internal fun ChatPhotoGroup(
   resolverReady: Boolean,
   inboundMediaBasePath: String?,
   loadImage: suspend (String) -> GatewayLoadedImage?,
+  slots: Semaphore = remember { Semaphore(CHAT_PHOTO_LOAD_LIMIT) },
 ) {
-  val loads = remember(photos) { photos.map(::ChatPhotoLoad) }
+  val loads = remember(photos, slots) { photos.map { ChatPhotoLoad(it, slots) } }
   var openedIndex by rememberSaveable(photos.size) { mutableIntStateOf(-1) }
 
   @Composable
