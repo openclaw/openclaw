@@ -95,10 +95,10 @@ A [production deployment](#production-deployment) also needs:
 
 ### Step 1: Give the team access to the Gateway
 
-Keep the Gateway on loopback. Choose how teammates sign in:
+Keep the Gateway port private. Choose how teammates sign in:
 
 - **Everyone is on your tailnet:** use [Tailscale Serve](/gateway/tailscale) with `gateway.auth.allowTailscale` for individual Control UI sign-in.
-- **You manage sign-in through an identity provider:** use [Cloudflare Access](#production-deployment) or another [trusted proxy](/gateway/trusted-proxy-auth). Temporary [Visitor Access](#invite-guests) grants require Cloudflare Access.
+- **You manage sign-in through an identity provider:** use [Cloudflare Access](#production-deployment) or another [trusted proxy](/gateway/trusted-proxy-auth) as the only route to the Gateway. Follow that setup's bind instructions. Temporary [Visitor Access](#invite-guests) grants require Cloudflare Access.
 - **You want to approve individual members and devices without opening a port:** set up experimental [OpenClaw ID remote access](/concepts/experimental-features#openclaw-id-remote-access). On v2, the claw owner uses an approved owner device to [invite the member](/web/remote-access#invite-someone), choose a role, and [approve the request](/web/remote-access#approve-a-request) after comparing codes. The invite link expires after seven days, not the membership.
 
 A shared [token or password](/gateway/config-gateway#gateway) signs everyone in as the owner, without individual roles or attribution.
@@ -319,7 +319,7 @@ With `allowLoopback`, the Gateway trusts every process on the host as much as th
 - Use a separate state directory with no real sessions, channels, or credentials.
 - Do not run it on a shared host or next to programs you do not trust, and stop it when you are done.
 
-For a real team, use an identity-aware proxy on a separate address with `allowLoopback` off. See [Trusted proxy auth](/gateway/trusted-proxy-auth).
+A [trusted proxy](/gateway/trusted-proxy-auth) on another host must reach the Gateway over a private network. Leave `allowLoopback` off in that setup.
 </Warning>
 
 ## Production deployment
@@ -360,7 +360,7 @@ openclaw gateway status --deep
 
 Run every later configuration, backup, and update command as that account. Running setup as root creates a different home and can select a different Gateway. Keep any custom `OPENCLAW_STATE_DIR`, `OPENCLAW_CONFIG_PATH`, and profile selector in both the service and maintenance environments. On Linux, verify that the user service survives logout; see [Gateway service management](/cli/gateway/service).
 
-Allow SSH only from your administrative network. Keep the Gateway on loopback and do not open TCP 18789 publicly; Cloudflare Tunnel connects outbound and needs no inbound rule.
+Allow SSH only from your administrative network. For this same-host Cloudflare Tunnel, keep the Gateway on loopback. The tunnel connects outbound, so do not open TCP 18789 publicly.
 
 The examples assume an agent with the ID `assistant`. Use your agent ID consistently in channel bindings and role agent lists. Keep deployment secrets out of `AGENTS.md`, `IDENTITY.md`, and personal instructions.
 
