@@ -179,6 +179,26 @@ describe("cron default failure-alert route", () => {
     },
   );
 
+  it.each([
+    { mode: "announce" },
+    { mode: undefined },
+    { channel: "last" },
+    { mode: "webhook", to: undefined },
+  ] as const)(
+    "does not resurrect the global webhook after the nested override %j",
+    (failureDestination) => {
+      expect(
+        resolve(
+          {
+            delivery: globalDelivery,
+            failureAlert: { mode: "webhook", to: "https://example.test/alerts" },
+          },
+          { delivery: { mode: "announce", failureDestination } },
+        ),
+      ).toMatchObject({ ...globalDelivery, mode: "announce", alternateRoute: false });
+    },
+  );
+
   it("uses the primary default for implicit announce failures", () => {
     expect(
       resolve(

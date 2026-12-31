@@ -34,6 +34,7 @@ import { assertCronScriptToolScopes } from "../../cron/script-activation.js";
 import { clearRetargetedCronDeliveryAccount } from "../../cron/service/delivery-merge.js";
 import { resolveFailureAlert, retargetFailureDelivery } from "../../cron/service/failure-alerts.js";
 import type { CronSaver } from "../../cron/service/job-options.types.js";
+import { assertFailureDestinationSupport } from "../../cron/service/jobs-validation.js";
 import { applyJobPatch } from "../../cron/service/jobs.js";
 import type { CronUpdateOptions } from "../../cron/service/state.js";
 import {
@@ -181,6 +182,7 @@ export async function assertValidCronUpdatePatch(params: {
     );
   }
   retargetFailureDelivery(alertDeps, previousJob, nextJob, params.patch);
+  assertFailureDestinationSupport(nextJob);
   if (
     "agentId" in params.patch ||
     "sessionTarget" in params.patch ||

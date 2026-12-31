@@ -255,6 +255,14 @@ const cases: TopicCase[] = [
     expected: primary,
   },
   {
+    name: "pin a still-valid inherited webhook after its default changes to announce",
+    initial: { delivery: { ...primary, failureDestination: { to: notify } } },
+    config: { failureAlert: { mode: "announce" } },
+    patch: { delivery: { failureDestination: { mode: "webhook" } } },
+    expected: { to: notify },
+    destination: nestedWebhook.failureDestination,
+  },
+  {
     name: "prefer the default report topic over the global webhook after switching to chat",
     initial: {
       delivery: { mode: "announce", failureDestination: nestedWebhook.failureDestination },

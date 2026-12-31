@@ -2171,6 +2171,21 @@ describe("cron method validation", () => {
     },
   );
 
+  failureAlertUpdateAccepted(
+    "allows failure-topic edits through the saved conversation while reports are muted",
+    { delivery: { failureDestination: { threadId: 41 } } },
+    createCronJob({
+      agentId: "main",
+      sessionKey: "agent:main:telegram:direct:123",
+      delivery: {
+        mode: "none",
+        channel: "telegram",
+        to: "123",
+        failureDestination: { accountId: "alerts", threadId: 33 },
+      },
+    }),
+  );
+
   it("rejects a mode-only alert that would borrow a muted report channel", async () => {
     setRuntimeConfig(telegramSlackConfig());
     const { context, respond } = await invokeCronUpdate(

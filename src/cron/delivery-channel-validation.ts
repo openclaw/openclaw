@@ -8,6 +8,7 @@ import { normalizeAccountId } from "../routing/account-id.js";
 import { resolveChannelAccountEntry } from "../routing/account-lookup.js";
 import { isDeliverableMessageChannel, normalizeMessageChannel } from "../utils/message-channel.js";
 import { resolveFailureAlert } from "./service/failure-alerts.js";
+import { resolveCronDeliverySessionKey } from "./session-target.js";
 import { assertCanonicalCronDeliveryMode } from "./store/delivery-codec.js";
 import type { CronDelivery, CronFailureAlert, CronJobCreate, CronStoredJob } from "./types.js";
 import { normalizeHttpWebhookUrl } from "./webhook-url.js";
@@ -143,6 +144,7 @@ function inheritedFailureChannel(params: CronDeliveryValidation) {
     route?.mode === "announce" &&
     (route.channel !== "last" ||
       route.to ||
+      resolveCronDeliverySessionKey(params.owner ?? {}) ||
       (params.failureAlert && params.failureAlert.channel === "last"))
   ) {
     return route.channel;

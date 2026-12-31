@@ -326,22 +326,8 @@ export function resolveFailureAlert(
   ) {
     return null;
   }
-  const configuredMode =
-    jobConfig?.mode ??
-    (jobConfig?.channel ? "announce" : undefined) ??
-    (failureDestination && Object.hasOwn(failureDestination, "mode")
-      ? (failureDestination.mode ?? "announce")
-      : globalConfig?.mode);
-  const route =
-    alternateRoute ??
-    (configuredMode === "webhook" && explicitlyConfigured
-      ? {
-          mode: "webhook",
-          to: normalizeOptionalString(jobConfig?.to ?? globalConfig?.to),
-          accountId: normalizeOptionalString(jobConfig?.accountId ?? globalConfig?.accountId),
-        }
-      : primaryAnnounceRoute);
-  const mode = (route?.mode ?? configuredMode) === "webhook" ? "webhook" : "announce";
+  const route = alternateRoute ?? primaryAnnounceRoute;
+  const mode = route?.mode === "webhook" ? "webhook" : "announce";
   const primaryChannel = primaryAnnounceRoute
     ? (resolveFailureAlertChannel(primaryAnnounceRoute.channel, primaryAnnounceRoute.to) ?? "last")
     : undefined;
@@ -536,7 +522,10 @@ export function retargetFailureDelivery(
     const before = prior.mode ?? nestedMode(previous);
     const after = destination.mode ?? nestedMode(next);
     if (before !== after) {
-      if (!nested || !("to" in nested)) {
+      if (
+        (!nested || !("to" in nested)) &&
+        (after !== "webhook" || !normalizeHttpWebhookUrl(destination.to))
+      ) {
         delete destination.to;
       }
       if (!nested || !("threadId" in nested)) {

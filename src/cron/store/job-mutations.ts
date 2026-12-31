@@ -39,6 +39,7 @@ import {
   reconcileCronChannelRequesterAuthority,
   reconcileRuntimeAuthority,
 } from "../service/jobs-tool-policy.js";
+import { assertFailureDestinationSupport } from "../service/jobs-validation.js";
 import { applyDeclarativeJobSpec, applyJobPatch, createJob } from "../service/jobs.js";
 import {
   selectOpenClawIdJobs,
@@ -442,6 +443,7 @@ export function planCronJobMutation(
       prepareDelivery?.(previousJob, nextJob);
       if (nextJob.delivery && options.preparedFailureDestination) {
         nextJob.delivery.failureDestination = options.preparedFailureDestination;
+        assertFailureDestinationSupport(nextJob);
       }
       finalizeUpdatedJob({
         job: previousJob,
