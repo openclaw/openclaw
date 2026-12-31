@@ -4,6 +4,7 @@ import { SHEET_SPRING, springEasing } from "./spring.ts";
 
 const DISMISS_VELOCITY = 400;
 const DISMISS_FRACTION = 0.25;
+const FINISH_GRACE_MS = 100;
 
 const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -24,9 +25,16 @@ export async function slideSheetOut(
   surface.style.pointerEvents = "none";
   const timing = { duration: durationMs, easing, fill: "forwards" } as const;
   backdrop?.animate([{ opacity: getComputedStyle(backdrop).opacity }, { opacity: 0 }], timing);
-  await surface
-    .animate([{ transform: `translateY(${from}px)` }, { transform: "translateY(100%)" }], timing)
-    .finished.catch(() => undefined);
+  const slide = surface.animate(
+    [{ transform: `translateY(${from}px)` }, { transform: "translateY(100%)" }],
+    timing,
+  );
+  await Promise.race([
+    slide.finished.catch(() => undefined),
+    new Promise<void>((resolve) => {
+      setTimeout(resolve, durationMs + FINISH_GRACE_MS);
+    }),
+  ]);
 }
 
 export function bindSheetDismissGesture(options: {
