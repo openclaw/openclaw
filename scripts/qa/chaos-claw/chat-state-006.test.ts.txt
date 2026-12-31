@@ -1,0 +1,207 @@
+import { createHash } from "node:crypto";
+import { renameSync, writeFileSync } from "node:fs";
+import { chromium, type Page, type WebSocket as BrowserSocket } from "playwright";
+import { expect as expectBrowser } from "playwright/test";
+import { inject, it } from "vitest";
+import { labelRuntimeContextText } from "../../../packages/llm-core/src/types.ts";
+import { projectRuntimeContextFragments } from "../../../src/agents/internal-runtime-context.ts";
+import { loadTranscriptEvents } from "../../../src/config/sessions/session-accessor.ts";
+import { writeOpenAiResponsesText } from "../../../test/helpers/openai-responses-sse.ts";
+import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
+import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
+import { navigateToControlUiSession } from "../test-helpers/control-ui-e2e-session-urls.ts";
+import { listenChatProvider, startChatGatewayServer } from "./chat-gateway-server.test-support.ts";
+import { createChatGatewayInstance } from "./chat-real-gateway.test-support.ts";
+import { assertServedUi, chatControls, pairFixture } from "./chat-lifecycle.test-support.ts";
+import { navigateInApp } from "./new-session-page.test-support.ts";
+
+const TITLE = "dequeues reordered composer rows before a later arrival in a connected chat";
+const cards = ["opening", "A", "B", "C", "D"] as const;
+type Card = typeof cards[number];
+type Row = Record<string, any>;
+const question = (card:Card) => "Read queue card " + card + ".";
+const answer = (card:Card) => "Queue card " + card + " read.";
+const order:Card[] = ["opening","C","A","B","D"];
+const tag = (s:string) => createHash("sha256").update(s).digest("hex").slice(0,32);
+const same = (a:unknown,b:unknown) => JSON.stringify(a)===JSON.stringify(b);
+function need(x:unknown):asserts x { if(!x)throw Error("incomplete queue evidence"); }
+const id=(s:unknown):string=>{need(typeof s==="string" && /^[A-Za-z0-9._:-]{1,200}$/.test(s));return s;};
+const cardFor=(s:string):Card=>{const c=cards.find(c=>question(c)===s);need(c);return c;};
+const sleep=(ms:number)=>new Promise<void>(r=>setTimeout(r,ms));
+function authored(value:string) {
+  let s=value.replaceAll("\r\n","\n"), seenInfo=false, seenStamp=false;
+  const stamp=/^\[(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) )?\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)? [A-Za-z0-9+:/_-]+\][ \t]+/u;
+  const info=/^Conversation info: ⟦openclaw:ctx⟧\n\x60{3}json\n(\{[^\n]+\})\n\x60{3}\n\n/u;
+  for(let n=0;n<2;n++){
+    const m=info.exec(s);
+    if(!seenInfo && m){const v=JSON.parse(m[1]!);
+      need(v && Object.keys(v).length && Object.keys(v).every(k=>["chat_id","message_id","sender","timestamp","sender_time_zone","source_modality","requester_profile","requester_profile_hint","inbound_event_kind"].includes(k)));
+      seenInfo=true;s=s.slice(m[0].length);
+    }else if(!seenStamp && stamp.test(s)){seenStamp=true;s=s.replace(stamp,"");}else break;
+  }
+  return s.replace(/\nCurrent time: (?:(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (?:January|February|March|April|May|June|July|August|September|October|November|December) \d{1,2}(?:st|nd|rd|th), \d{4} - \d{1,2}:\d{2}(?: [AP]M)?|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z) \([A-Za-z0-9_+:/-]+\)\nReference UTC: \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC$/u,"");
+}
+function relocation(s:string,key:string) {
+  if(!s.startsWith("Runtime: "))return false;
+  const v=new Map<string,string>();
+  for(const field of s.slice(9).split(" | ")){
+    const m=/^(name|agent|session|sessionUrl|host|repo|os|arch|node|active_node|active_node_identity|model|default_model|shell|channel|channel_capabilities)=([A-Za-z0-9_@.:/(),+=~-]+(?: [A-Za-z0-9_@.:/(),+=~-]+)*)$/u.exec(field);
+    if(!m || v.has(m[1]!))return false;v.set(m[1]!,m[2]!);
+  }
+  return (v.get("agent")==="main" || v.get("session")===key) &&
+    (!v.has("session") || v.get("session")===key) && (!v.has("agent") || v.get("agent")==="main");
+}
+
+type Send = {card:Card; req:string; run:string; ack?:{req:string;run:string}; stamp:number};
+it(TITLE,{timeout:240_000,retry:0},async()=>{
+  let key="",sid="",armed=false,closing=false,released=false,clean=true,stage="setup",firstStop:string|null=null;
+  const stop=(k:string)=>{if(!closing){firstStop??=k;clean=false;}};
+  const sends:Send[]=[], providers:Card[]=[], finishes:Card[]=[], settled:string[]=[];
+  const mapping=new Map<string,{card:Card;run:string;attempt:number}>();
+  const seenQueue=new Map<string,Card>(), display:Record<string,string[]>={};
+  let releasedAt=0,tick=0,changes=0,origin="",storeKey="",scope="",activeSocket:BrowserSocket|undefined;
+  let permit!:(accepted:boolean)=>void;const gate=new Promise<boolean>(r=>{permit=r;});
+  let disk:(()=>Promise<Row[]>)|undefined,chatHistory:Row[]=[],domEmpty=false,storageEmpty=false;
+  let noEarly:Row|null=null;
+  const evidence=()=>({validation:process.env.QA_VALIDATION,run:process.env.QA_RUN,session:key&&sid?[tag(key),tag(sid)]:null,
+    diagnostic:{stage,firstStop,clean,storageEvents:Math.min(changes,999),sendCount:Math.min(sends.length,9),
+      providerCount:Math.min(providers.length,9),ackCount:sends.filter(s=>s.ack).length,boundRows:mapping.size},
+    completed:stage==="complete",observedClean:clean,display,noEarly,releasedAt,outbox:[...mapping].map(([row,m])=>[m.card,tag(row),tag(m.run),m.attempt]),
+    sends:sends.map(s=>[s.card,tag(s.req),tag(s.run),s.stamp,s.ack?tag(s.ack.req):null,s.ack?tag(s.ack.run):null]),
+    providers,finishes,settled,history:chatHistory,domEmpty,storageEmpty});
+  const save=()=>{const s=JSON.stringify(evidence());need(Buffer.byteLength(s)<=7800);
+    writeFileSync("/trial/case.tmp",s);renameSync("/trial/case.tmp","/trial/case.json");};
+  const until=async(fn:()=>boolean|Promise<boolean>)=>{const end=Date.now()+35_000;do{need(clean);if(await fn())return;
+    await sleep(25);}while(Date.now()<end);throw Error("queue observation deadline");};
+  const provider=await listenChatProvider((req,res)=>{void(async()=>{
+    need(!closing && armed && req.method==="POST" && req.url==="/v1/responses");
+    const chunks:Buffer[]=[];let n=0;for await(const c of req){const b=Buffer.from(c);n+=b.length;need(n<=2_000_000);chunks.push(b);}
+    const b=JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    need(b.model==="folios" && b.stream===true && Array.isArray(b.input) && !b.previous_response_id);
+    const a:Row[]=b.input, start=a.findLastIndex(x=>x.role==="assistant")+1,first=a.findIndex(x=>x.role==="user");
+    let card:Card|undefined,carrier:string|undefined;
+    for(let j=start;j<a.length;j++){const x=a[j]!;
+      if(x.role==="system" || x.role==="developer" || x.type==="reasoning")continue;
+      need(x.role==="user");const parts:Row[]=typeof x.content==="string"?[{type:"input_text",text:x.content}]:[...x.content];
+      if(j===first && parts.length>1 && parts.at(-1)?.type==="input_text" && relocation(parts.at(-1)!.text,key))parts.pop();
+      need(parts.length===1 && parts[0]?.type==="input_text" && typeof parts[0].text==="string");
+      const t=parts[0].text;
+      if(t.startsWith("OpenClaw runtime context:\n") && t.endsWith("\nEnd OpenClaw runtime context.")){need(!carrier);carrier=t;}
+      else{need(!card);card=cardFor(authored(t));}
+    }
+    need(card && !providers.includes(card));const current=card;
+    await until(()=>sends.some(s=>s.card===current));const sent=sends.find(s=>s.card===current)!;
+    if(carrier){need(disk);const events=await disk(), last=events.findLastIndex(v=>v.type==="message" && v.message?.role==="assistant");
+      const m=events.slice(last+1).filter(v=>{const d=v.details;if(v.type!=="custom_message" || v.display!==false ||
+        v.customType!=="openclaw.runtime-context" || !d?.runtimeContextCarrier || d.source!=="openclaw-runtime-context" ||
+        (d.runId!==undefined && d.runId!==sent.run) || typeof v.content!=="string")return false;
+        return labelRuntimeContextText(Array.isArray(d.fragments)&&d.fragments.length?projectRuntimeContextFragments(d.fragments):v.content)===carrier;});
+      need(m.length===1);}
+    providers.push(current);if(current==="opening")need(!released && await gate);else need(released);
+    need(!closing);res.once("finish",()=>{if(!closing)finishes.push(current);});
+    writeOpenAiResponsesText(res,{text:answer(current),messageId:"msg_card_"+current,responseId:"resp_card_"+current});
+  })().catch(()=>{stop("provider");if(!res.headersSent)res.statusCode=422;res.end();});});
+  const server=await startChatGatewayServer(()=>createChatGatewayInstance({
+    name:"connected-queue-cards",provider:"fixture",model:"folios",identity:"Folio",
+    apiKey:"fixture-only",baseUrl:"http://127.0.0.1:"+provider.port+"/v1",entrypoint:["dist/index.js"],
+    models:[{id:"folios",name:"Folios"}],defaults:{utilityModel:"",models:{"fixture/folios":{
+      agentRuntime:{id:"openclaw"},params:{transport:"sse",openaiWsWarmup:false}}}},
+    config:{tools:{profile:"minimal"},update:{checkOnStart:false},models:{mode:"replace",catalogRefresh:{enabled:false},
+      providers:{fixture:{api:"openai-responses",apiKey:"fixture-only",baseUrl:"http://127.0.0.1:"+provider.port+"/v1",
+        request:{allowPrivateNetwork:true},models:[{id:"folios",name:"Folios"}]}}}},
+  }),provider.cleanup);
+  let browser:Awaited<ReturnType<typeof chromium.connect>>|undefined;
+  try{
+    const cfg=inject("controlUiE2eChromium");need(cfg.available && cfg.wsEndpoint && cfg.executablePath===chromium.executablePath());
+    browser=await chromium.connect(cfg.wsEndpoint);const ctx=await browser.newContext();const page=await ctx.newPage();
+    origin=new URL(server.baseUrl).origin;
+    page.on("websocket",ws=>{
+      if(armed)stop("connection");
+      ws.on("framesent",frame=>{if(closing)return;try{
+        const x=JSON.parse(String(frame.payload));if(x.type!=="req")return;
+        if(!armed){if(key && x.method==="chat.history" && x.params?.sessionKey===key)activeSocket=ws;return;}
+        need(ws===activeSocket);if(["chat.abort","sessions.fork","sessions.rewind"].includes(x.method))throw Error();
+        if(x.method!=="chat.send")return;const p=x.params,card=cardFor(p.message);
+        need(sends.length<5 && p.sessionKey===key && (!p.expectedSessionId||p.expectedSessionId===sid) &&
+          (!p.sessionId||p.sessionId===sid) && !p.attachments?.length && (released || card==="opening"));
+        const request=id(x.id),run=id(p.idempotencyKey);
+        need(!sends.some(s=>s.req===request || s.run===run || s.card===card));sends.push({card,req:request,run,stamp:++tick});
+      }catch{stop("wire-send");}});
+      ws.on("framereceived",frame=>{if(!armed||closing)return;try{
+        const x=JSON.parse(String(frame.payload));if(x.type!=="res")return;
+        const s=sends.find(s=>s.req===x.id);if(!s)return;
+        need(ws===activeSocket && !s.ack && x.ok===true && x.payload?.status==="started" && x.payload.runId===s.run);
+        s.ack={req:id(x.id),run:id(x.payload.runId)};
+      }catch{stop("wire-ack");}});
+      ws.on("close",()=>{if(armed && ws===activeSocket)stop("connection");});
+      ws.on("socketerror",()=>{if(armed && ws===activeSocket)stop("connection");});
+    });
+    page.on("framenavigated",f=>{if(armed && f===page.mainFrame())stop("document");});
+    await pairFixture(page,server.instance);await navigateInApp(page,"appearance");
+    const mode=page.locator("[data-settings-follow-up-mode]");await mode.selectOption("queue");await expectBrowser(mode).toHaveValue("queue");
+    const rpc=(method:string,params:Row)=>evaluateControlUiContext(page,(app,x)=>app.gateway.snapshot.client!.request<Row>(x.method,x.params),{method,params});
+    const made=await rpc("sessions.create",{agentId:"main",label:"Connected queue cards"});key=id(made.key);sid=id(made.sessionId);
+    await navigateToControlUiSession(page,key);await waitForControlUiGatewayReady(page);await assertServedUi(page,server.baseUrl);
+    const before=await rpc("chat.history",{sessionKey:key,offset:0,limit:80});need(activeSocket && before.sessionId===sid && before.sessionKey===key &&
+      Array.isArray(before.messages) && !before.messages.some((m:Row)=>["user","assistant"].includes(m.role)));
+    disk=async()=>await loadTranscriptEvents({agentId:"main",sessionKey:key,sessionId:sid,env:server.instance.env}) as Row[];
+    scope=key+"\u0000agent:main";const cdp=await ctx.newCDPSession(page);
+    const updated=(x:{storageId:{securityOrigin?:string;storageKey?:string;isLocalStorage:boolean};key:string;newValue:string})=>{
+      if(!armed||closing||x.storageId.isLocalStorage || !(x.storageId.securityOrigin===origin||x.storageId.storageKey===origin+"/") ||
+        !x.key.startsWith("openclaw.control.chatComposer.v4:") || !x.key.includes(":account:"))return;
+      try{const v=JSON.parse(x.newValue);const q=v.sessions?.[scope]?.queue;
+        if(q===undefined)return;need(v.version===4 && Array.isArray(q) && q.length<=5 &&
+          x.key.startsWith("openclaw.control.chatComposer.v4:"+encodeURIComponent(v.gatewayOwner)+":account:"));
+        need(!storeKey || storeKey===x.key);storeKey=x.key;changes++;
+        for(const item of q){const c=cardFor(item.text),row=id(item.id);
+          if(c==="opening")continue;need(!seenQueue.has(row)||seenQueue.get(row)===c);seenQueue.set(row,c);
+          if(item.sendAttempts===undefined || item.sendAttempts===0)continue;
+          // The persistence codec normalizes an in-flight sending row to waiting-reconnect.
+          need(item.sendAttempts===1 && item.sessionKey===key && (!item.sessionId||item.sessionId===sid));
+          const run=id(item.sendRunId),old=mapping.get(row);need(!old || (old.run===run && old.card===c));
+          mapping.set(row,{card:c,run,attempt:item.sendAttempts});
+        }
+      }catch{stop("outbox");}
+    };
+    cdp.on("DOMStorage.domStorageItemAdded",updated);cdp.on("DOMStorage.domStorageItemUpdated",updated);
+    await cdp.send("DOMStorage.enable");
+    const {pane,composer,send}=chatControls(page),rows=pane.locator("[data-chat-queue-item]");
+    const snap=async(seq:Card[])=>{await expectBrowser(rows).toHaveCount(seq.length);for(let i=0;i<seq.length;i++){
+      await expectBrowser(rows.nth(i)).toBeVisible();await expectBrowser(rows.nth(i)).toContainText(question(seq[i]!));}
+      const ids=await rows.evaluateAll(els=>els.map(e=>e.getAttribute("data-chat-queue-item")));return ids.map(id);};
+    const queue=async(c:Card)=>{await composer.fill(question(c));await pane.getByRole("button",{name:"Queue message",exact:true}).click();};
+    armed=true;stage="opening";await composer.fill(question("opening"));await send.click();
+    await until(()=>providers.length===1 && providers[0]==="opening" && !!sends[0]?.ack);
+    stage="enqueue";await queue("A");await queue("B");await queue("C");
+    const abc=await snap(["A","B","C"]);need(new Set(abc).size===3);display.initial=abc.map(tag);
+    const grip=pane.locator('[data-chat-queue-item="'+abc[2]+'"] .chat-queue__grip');
+    await grip.press("ArrowUp");const acb=await snap(["A","C","B"]);need(same(acb,[abc[0],abc[2],abc[1]]));display.once=acb.map(tag);
+    await grip.press("ArrowUp");const cab=await snap(["C","A","B"]);need(same(cab,[abc[2],abc[0],abc[1]]));display.twice=cab.map(tag);
+    await queue("D");const cabd=await snap(["C","A","B","D"]);need(same(cabd.slice(0,3),cab) && new Set(cabd).size===4);
+    display.append=cabd.map(tag);await until(()=>cabd.every((k,i)=>seenQueue.get(k)===order[i+1]));
+    need(sends.length===1 && providers.length===1 && !finishes.length && clean);
+    noEarly={sends:sends.length,providers:providers.length,finishes:finishes.length};releasedAt=++tick;released=true;permit(true);
+    stage="drain";await until(()=>sends.length===5 && sends.every(s=>s.ack) && finishes.length===5 && mapping.size===4);
+    need(same(sends.map(s=>s.card),order) && same(providers,order) && same(finishes,order));
+    for(const [i,row] of cabd.entries()){const m=mapping.get(row);need(m && m.card===order[i+1] && m.run===sends[i+1]!.run);}
+    stage="settle";for(const s of sends){const a=await rpc("agent.wait",{runId:s.run,timeoutMs:20_000});need(a.status==="ok");settled.push(tag(s.run));}
+    await expectBrowser(rows).toHaveCount(0);domEmpty=true;
+    stage="history";const h=await rpc("chat.history",{sessionKey:key,offset:0,limit:80,inputRunIds:sends.map(s=>s.run)});
+    need(h.sessionKey===key && h.sessionId===sid && h.hasMore===false && !h.inFlightRun && Array.isArray(h.messages) && Array.isArray(h.inputReceipts));
+    const messages=h.messages.filter((m:Row)=>["user","assistant"].includes(m.role));need(messages.length===10);
+    const ids=new Set<string>();
+    for(const [i,s] of sends.entries()){const [u,a]=messages.slice(i*2,i*2+2);need(u.role==="user" && a.role==="assistant" &&
+      !u.__openclaw?.truncated && !a.__openclaw?.truncated);
+      const txt=(m:Row)=>typeof m.content==="string"?m.content:m.content.filter((x:Row)=>x.type==="text").map((x:Row)=>x.text).join("");
+      need(authored(txt(u))===question(s.card) && txt(a)===answer(s.card));const uid=id(u.__openclaw?.id),aid=id(a.__openclaw?.id);
+      const hit=h.inputReceipts.filter((x:Row)=>x.runId===s.run);need(hit.length===1 && hit[0].state==="consumed" &&
+        hit[0].consumedByEventId===uid && a.__openclaw.runId===s.run);
+      ids.add(uid);ids.add(aid);chatHistory.push([s.card,tag(uid),tag(aid),tag(hit[0].runId),tag(hit[0].consumedByEventId),tag(a.__openclaw.runId),tag(authored(txt(u))),tag(txt(a))]);}
+    need(ids.size===10 && storeKey && changes>0);
+    storageEmpty=await page.evaluate(({k,s})=>{const raw=sessionStorage.getItem(k);if(raw===null)return true;
+      const v=JSON.parse(raw);if(v.version!==4||!v.sessions)return false;const q=v.sessions[s]?.queue;
+      return q===undefined || (Array.isArray(q) && !q.length);},{k:storeKey,s:scope});
+    need(storageEmpty && await rows.count()===0 && sends.length===5 && mapping.size===4 && clean);
+    stage="complete";save();
+  }finally{armed=false;closing=true;permit(false);try{save();}finally{try{await browser?.close();}finally{await server.close();}}}
+});

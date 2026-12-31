@@ -116,6 +116,95 @@ env:
   OPENCLAW_QA_TRANSPORT_READY_TIMEOUT_MS: "180000"
 
 jobs:
+  authorize_chat_state_006:
+    name: Authorize chat-state-006
+    if: inputs.qa_profile == 'chat-state-006'
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    outputs:
+      authorized: ${{ steps.gate.outputs.authorized }}
+      deadline: ${{ steps.gate.outputs.deadline }}
+    steps:
+      - name: Verify direct dispatch and parent evidence
+        id: gate
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          HOSTED: ${{ runner.environment }}
+        with:
+          retries: 0
+          script: |
+            const parent = "a987ba055a403cbd9072c3434f2fd44c961ea118";
+            const repo = "openclaw/openclaw", file = ".github/workflows/qa-profile-evidence.yml";
+            const branch = "validation/chaos-claw-healthy-abe3dc4a", current = context.sha;
+            const prior = 52975491514;
+            const deadline = performance.now()+80000;
+            let calls = 0, bytes = 0, check = "origin";
+            const ok = v => { if (!v) throw Error("hold"); };
+            const timeout = () => { const left = Math.floor(deadline-performance.now()); ok(left>0); return AbortSignal.timeout(left); };
+            const get = async (label,path,prefix=false) => {
+              check=label; ok(++calls<=5);
+              const r=await fetch("https://api.github.com/repos/"+repo+path,{
+                redirect:"error", signal:timeout(),
+                headers:{Accept:"application/vnd.github+json","User-Agent":"openclaw-qa-chat-state-006","X-GitHub-Api-Version":"2022-11-28"}});
+              core.info(label+" HTTP="+r.status);
+              ok(r.status===200 && !r.headers.has("retry-after") && (prefix || !r.headers.has("link")));
+              const remaining=r.headers.get("x-ratelimit-remaining");
+              ok(/^\d+$/.test(remaining||"") && Number(remaining)>=8-calls);
+              const parts=[]; let size=0;
+              for await (const part of r.body) {size+=part.length; bytes+=part.length;ok(size<=262144 && bytes<=2097152 && performance.now()<deadline);parts.push(part);}
+              return JSON.parse(Buffer.concat(parts).toString("utf8"));
+            };
+            try {
+              const i=context.payload.inputs||{}, a=context.actor, ref="refs/heads/"+branch;
+              ok(context.eventName==="workflow_dispatch" && context.repo.owner+"/"+context.repo.repo===repo &&
+                context.ref===ref && process.env.WORKFLOW_REF===repo+"/"+file+"@"+ref && process.env.WORKFLOW_SHA===current &&
+                /^[a-f0-9]{40}$/.test(current) && current!==parent && /^[a-z0-9][a-z0-9-]{0,38}$/i.test(a) &&
+                process.env.GITHUB_RUN_ATTEMPT==="1" && process.env.HOSTED==="github-hosted" &&
+                process.env.RUNNER_OS==="Linux" && process.env.RUNNER_ARCH==="X64" && i.qa_profile==="chat-state-006" &&
+                i.ref===current && i.expected_sha===current && i.trusted_ref===parent && String(i.allow_failures)==="false" &&
+                !i.journal_xz && !i.runner_group);
+              check="actor-permission";
+              const perm=await github.rest.repos.getCollaboratorPermissionLevel({...context.repo,username:a,
+                request:{retries:0,signal:timeout()}});
+              ok(["write","maintain","admin"].includes(perm.data.permission));
+              // Coordinator precondition outside these five reads: after remote signature verification,
+              // retain total_count=0 and zero rows for the all-date, all-branch repository-level
+              // /actions/runs?head_sha=<this exact SHA>&per_page=2 BEFORE dispatch. Not a runner fetch.
+              const commits=await get("ordered-signatures","/commits?sha="+current+"&per_page=2&page=1",true);
+              const heads=[current,parent],parents=[parent,"70240e01e588eb0e0e9516b86cac3c1cc3545954"];
+              ok(Array.isArray(commits) && commits.length===2);
+              for(let n=0;n<2;n++){const c=commits[n];ok(c.sha===heads[n] && c.parents?.length===1 && c.parents[0].sha===parents[n] &&
+                c.commit?.verification?.verified===true && c.commit.verification.reason==="valid");}
+              const oneRun=async(head,profile,id,live)=>{
+                const result=await get(live?"unique-child":"unique-parent","/actions/workflows/qa-profile-evidence.yml/runs?event=workflow_dispatch&head_sha="+head+"&per_page=2&page=1");
+                ok(result.total_count===1 && result.workflow_runs?.length===1);const r=result.workflow_runs[0];
+                ok(r.id===id && r.head_sha===head && r.run_attempt===1 && r.path===file && r.event==="workflow_dispatch" &&
+                  Number.isSafeInteger(r.workflow_id) && r.workflow_id>0 && r.repository?.full_name===repo && r.head_repository?.full_name===repo &&
+                  r.head_branch===branch && r.actor?.login===a && r.triggering_actor?.login===a && r.display_title==="QA Profile Evidence "+profile+" "+head);
+                ok(live?r.status!=="completed" && r.conclusion===null:r.status==="completed" && r.conclusion==="failure");
+                return r;
+              };
+              const stopped=await oneRun(parent,"chat-state-012",prior,false);
+              const fresh=await oneRun(current,"chat-state-006",context.runId,true);
+              const created=Date.parse(fresh.created_at);ok(stopped.workflow_id===fresh.workflow_id && Date.parse(stopped.created_at)<=created);
+              const jobs=await get("parent-attempt-jobs","/actions/runs/"+prior+"/attempts/1/jobs?per_page=100&page=1");
+              ok(jobs.total_count===22 && jobs.jobs?.length===22 && new Set(jobs.jobs.map(j=>j.id)).size===22);
+              for(const j of jobs.jobs)ok(Number.isSafeInteger(j.id) && j.run_id===prior && j.run_attempt===1 &&
+                j.head_sha===parent && j.status==="completed" && j.conclusion===(j.id===164021606195?"failure":"skipped"));
+              const auth=jobs.jobs.filter(j=>j.name==="Authorize chat-state-012"), trial=jobs.jobs.filter(j=>j.name==="Verify a rewind preserves the previous branch and restores the editor");
+              ok(auth.length===1 && auth[0].id===164021606195 && trial.length===1 && trial[0].id===164021686558 && trial[0].conclusion==="skipped");
+              const gate=auth[0].steps.filter(s=>s.name==="Verify direct dispatch and parent evidence");
+              ok(gate.length===1 && gate[0].number===2 && gate[0].status==="completed" && gate[0].conclusion==="failure");
+              const artifacts=await get("parent-artifacts","/actions/runs/"+prior+"/artifacts?per_page=100&page=1");
+              ok(artifacts.total_count===0 && Array.isArray(artifacts.artifacts) && artifacts.artifacts.length===0);
+              ok(calls===5 && performance.now()<deadline && Number.isFinite(created) && created<=Date.now() && Date.now()<created+1800000);
+              core.setOutput("deadline",String(Math.floor(created/1000)+1800));core.setOutput("authorized","true");
+            } catch {core.setFailed("chat-state-006 HOLD: "+check);}
+
   authorize_chat_state_012:
     name: Authorize chat-state-012
     if: inputs.qa_profile == 'chat-state-012'
@@ -246,7 +335,7 @@ jobs:
             } catch {core.setFailed("chat-state-012 HOLD: "+check);}
 
   authorize_actor:
-    if: inputs.qa_profile != 'chat-state-012'
+    if: inputs.qa_profile != 'chat-state-012' && inputs.qa_profile != 'chat-state-006'
     name: Authorize workflow actor
     timeout-minutes: 2
     runs-on: &linux_runner_ubuntu >-
@@ -4245,6 +4334,79 @@ jobs:
         with:
           name: child-result-while-followup-pending-${{ github.sha }}-${{ github.run_id }}-1
           path: ${{ runner.temp }}/child-result-while-followup-pending/receipt.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Confirm the dispatch evidence window did not expire
+        run: test "$(date -u +%s)" -lt "$DEADLINE"
+
+  chat_state_006:
+    name: Verify a connected Queue drains the reordered rows
+    needs: authorize_chat_state_006
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'chat-state-006' &&
+      needs.authorize_chat_state_006.outputs.authorized == 'true' && needs.authorize_chat_state_006.outputs.deadline != ''
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    timeout-minutes: 28
+    env:
+      DEADLINE: ${{ needs.authorize_chat_state_006.outputs.deadline }}
+    steps:
+      - name: Check remaining dispatch window
+        env:
+          HOSTED_KIND: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          [[ "$HOSTED_KIND" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$DEADLINE" =~ ^[0-9]{10}$ ]]
+          (( $(date -u +%s) < DEADLINE - 120 ))
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: harness
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify signed child scope
+        working-directory: harness
+        run: |
+          set -euo pipefail
+          parent=a987ba055a403cbd9072c3434f2fd44c961ea118
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && "$(git show -s --format=%P HEAD)" == "$parent" ]]
+          # Same public signer as the verified, immutable parent. Ephemeral trust file only.
+          signer="$RUNNER_TEMP/queue-allowed-signers"
+          printf '%s\n' 'qa ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGlfoeXJWO5tYfjGOoPYSvd1iAz3ZOYQ/DLbvYwPXNPH' > "$signer"
+          [[ "$(git show -s --format=%P "$parent")" == "70240e01e588eb0e0e9516b86cac3c1cc3545954" ]]
+          for commit in "$parent" "$GITHUB_SHA"; do
+            git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$signer" verify-commit "$commit"
+          done
+          changed=(.github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/chat-state-006-run.sh scripts/qa/chaos-claw/chat-state-006-verify.py scripts/qa/chaos-claw/chat-state-006.test.ts.txt)
+          git diff --name-only --no-renames "$parent" HEAD | cmp - <(printf '%s\n' "${changed[@]}" | LC_ALL=C sort)
+          for file in "${changed[@]}"; do
+            [[ -f "$file" && ! -L "$file" ]] || exit 1
+            [[ "$(git ls-tree HEAD -- "$file" | cut -d' ' -f1)" == 100644 ]] || exit 1
+          done
+          sha256sum -c --strict --status <<'SHA256'
+          193ea6bf6a1ecdc6df83bc887f61ef391d518e3a6572160424905bc198500057  scripts/qa/chaos-claw/chat-state-006-run.sh
+          7938095acb24f861b8bd88b92bdf6620953c789acddd72c199413c6e6720e4d9  scripts/qa/chaos-claw/chat-state-006-verify.py
+          bd092eaa21678417feb3581c63ba43c15ff701dc788af8fd00cf2c4acc32a559  scripts/qa/chaos-claw/chat-state-006.test.ts.txt
+          SHA256
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 71c5944e9afa102abb64b1d2ec1809d504ef51a4
+          path: source
+          persist-credentials: false
+      - name: Build and observe one offline browser case
+        id: trial
+        env:
+          Q105_PREP_RUNNER_KIND: ${{ runner.environment }}
+        run: bash harness/scripts/qa/chaos-claw/chat-state-006-run.sh
+      - name: Retain only the bounded verified receipt
+        if: ${{ !cancelled() && steps.trial.outputs.receipt_ready == 'true' }}
+        timeout-minutes: 1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chat-state-006-${{ github.sha }}-${{ github.run_id }}-1
+          path: ${{ runner.temp }}/chat-state-006/receipt.json
           if-no-files-found: error
           retention-days: 7
       - name: Confirm the dispatch evidence window did not expire
