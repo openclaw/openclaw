@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -390,28 +389,34 @@ internal fun SettingsActionRow(
   action: (@Composable () -> Unit)? = null,
 ) {
   val interactionSource = remember { MutableInteractionSource() }
-  val fontScale = LocalDensity.current.fontScale
-  FlowRow(
-    SettingsRowSlot(icon = false).then(Modifier.fillMaxWidth().padding(end = if (action == null) 0.dp else 4.dp)),
-    horizontalArrangement = Arrangement.End,
-    itemVerticalAlignment = Alignment.CenterVertically,
-  ) {
-    SettingsRowLayout(
-      title = title,
-      detail = detail,
-      icon = null,
-      kind = SettingsRowKind.Mark,
-      enabled = true,
-      modifier =
-        modifier
-          .weight(1f)
-          .widthIn(min = 208.dp * fontScale)
-          .clawFocusRing(interactionSource, RoundedCornerShape(ClawTheme.radii.card))
-          .clickable(interactionSource, LocalIndication.current, role = Role.Button, onClick = onClick),
-      endInset = 8.dp.takeIf { action != null },
-      trailing = trailing,
-    )
-    action?.invoke()
+  Layout(
+    modifier = SettingsRowSlot(icon = false).then(Modifier.fillMaxWidth().padding(end = if (action == null) 0.dp else 4.dp)),
+    content = {
+      SettingsRowLayout(
+        title = title,
+        detail = detail,
+        icon = null,
+        kind = SettingsRowKind.Mark,
+        enabled = true,
+        modifier =
+          modifier
+            .clawFocusRing(interactionSource, RoundedCornerShape(ClawTheme.radii.card))
+            .clickable(interactionSource, LocalIndication.current, role = Role.Button, onClick = onClick),
+        endInset = 8.dp.takeIf { action != null },
+        trailing = trailing,
+      )
+      action?.invoke()
+    },
+  ) { measurables, constraints ->
+    val width = constraints.maxWidth
+    val button = measurables.getOrNull(1)?.measure(Constraints(maxWidth = width))
+    val beside = button != null && width - button.width >= 208.sp.roundToPx()
+    val row = measurables.first().measure(Constraints.fixedWidth(if (beside) width - button.width else width))
+    val height = if (beside) maxOf(row.height, button.height) else row.height + (button?.height ?: 0)
+    layout(width, height) {
+      row.placeRelative(0, if (beside) (height - row.height) / 2 else 0)
+      button?.placeRelative(width - button.width, if (beside) (height - button.height) / 2 else row.height)
+    }
   }
 }
 
