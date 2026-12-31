@@ -54,11 +54,6 @@ import {
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
-import {
-  isImageMediaFact,
-  readPersistedMediaFacts,
-  readRuntimePromptMediaFacts,
-} from "../../../media/media-facts.js";
 import { projectRecordedModelPrompt } from "../../../sessions/user-turn-transcript.message.js";
 import { type ApiRejection, captureApiRejection } from "../../../shared/assistant-error-format.js";
 import {
@@ -73,6 +68,7 @@ import { isMutatingToolCall } from "../../tool-mutation.js";
 import { extractStoredAssistantText } from "../../tools/chat-history-text.js";
 import { isBilledUsage, type UsageLike } from "../../usage.js";
 import { SAFETY_MARGIN, estimateMessageTokenPressure } from "../context-token-pressure.js";
+import { withoutImages } from "../image-omission.js";
 import type { SessionEntry } from "../session-manager-types.js";
 
 export const CHECKPOINT_BUDGET_TOKENS = 6_000;
@@ -793,32 +789,6 @@ export function fitColdHistory(
   return { messages: fitted, dropped };
 }
 
-function withoutImages(message: AgentMessage, id?: string): AgentMessage {
-  if (
-    (message.role !== "user" && message.role !== "toolResult") ||
-    typeof message.content === "string" ||
-    !message.content.some((block) => block.type === "image")
-  ) {
-    return message;
-  }
-  const metadata = asOptionalRecord(Reflect.get(message, "__openclaw"));
-  const media = readRuntimePromptMediaFacts(message) ?? readPersistedMediaFacts(message);
-  const suppressedFactIndexes = media?.flatMap((fact, index) =>
-    isImageMediaFact(fact) ? [index] : [],
-  );
-  return {
-    ...message,
-    ...(suppressedFactIndexes
-      ? { __openclaw: { ...metadata, mediaImageLayout: { slots: [], suppressedFactIndexes } } }
-      : {}),
-    content: message.content.map((block) =>
-      block.type === "image"
-        ? { type: "text" as const, text: `[image omitted${id ? `, message ${id}` : ""}]` }
-        : block,
-    ),
-  };
-}
-
 type HistoryEntry = { id: string; message: AgentMessage };
 type NativeToolReplay = (
   name: string,
@@ -1217,6 +1187,8 @@ export async function runCheckpointCompaction(params: {
   additionalInstructions?: string;
   warm?: CheckpointRequest;
   cold?: CheckpointRequest;
+  /** Skips the second cold attempt, for a caller that can go on without a summary. */
+  optional?: boolean;
   signal: AbortSignal;
   recordUsage?: (usage: UsageLike) => void;
 }): Promise<CompactionResult> {
@@ -1311,7 +1283,7 @@ export async function runCheckpointCompaction(params: {
       ] as const)
     : ([
         ["cold", params.cold],
-        ["second cold", params.cold],
+        ["second cold", params.optional ? undefined : params.cold],
       ] as const);
   for (const [variant, summarize] of attempts) {
     if (!summarize) {

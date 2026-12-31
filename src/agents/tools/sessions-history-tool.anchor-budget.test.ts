@@ -1047,7 +1047,7 @@ it("resumes a long uncheckpointed conversation from a partial checkpoint without
     }
     if (!checkedGapRejection && details.hasMore) {
       checkedGapRejection = true;
-      expect(() => run2.publicationWindow(key, 600, true)).toThrow("No additional unread pages");
+      expect(() => run2.publicationWindow(key, 600, true)).toThrow("offset: 2");
     }
     offset = details.hasMore ? (details.nextOffset as number) : undefined;
   }

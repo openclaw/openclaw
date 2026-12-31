@@ -227,6 +227,9 @@ const catalog = {
         "The saved destination doesn’t match this queued message. Nothing was sent. Review or discard it.",
       recordingDestinationUnknown:
         "Chat couldn’t verify this recording’s destination. Choose Play to listen or Retry to send it here.",
+      savedRecording: "Saved on this device",
+      sendRecording: "Send",
+      recordingStorageFull: "This recording is only in this tab. Download it before leaving.",
       editSourceChanged:
         "The queued message changed. Your edit is still here. Copy it, cancel editing, then review the queue and try again.",
       editStorageFailed:

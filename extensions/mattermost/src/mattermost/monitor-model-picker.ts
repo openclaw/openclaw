@@ -1,4 +1,8 @@
-import { getSessionEntryAsync, resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
+import {
+  canonicalizeMainSessionAlias,
+  getSessionEntryAsync,
+  resolveStorePath,
+} from "openclaw/plugin-sdk/session-store-runtime";
 import {
   recordDeliveredCommandExchange,
   scopeCommandTranscriptId,
@@ -129,7 +133,11 @@ export function createMattermostModelPickerInteractionHandler(
     }
     const modelSessionRoute = {
       agentId: eventPlan.route.agentId,
-      sessionKey: eventPlan.thread.sessionKey,
+      sessionKey: canonicalizeMainSessionAlias({
+        cfg: eventPlan.cfg,
+        agentId: eventPlan.route.agentId,
+        sessionKey: eventPlan.thread.sessionKey,
+      }),
     };
     const sessionEntry = await getSessionEntryAsync({
       agentId: modelSessionRoute.agentId,
