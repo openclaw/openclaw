@@ -11,6 +11,8 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import java.util.UUID
 
 /** Upper bound of cached session rows per gateway across every agent owner. */
@@ -608,9 +610,11 @@ class RoomChatTranscriptCache internal constructor(
     runCatching { json.decodeFromString(cachedPayloadSerializer, encoded) }.getOrElse {
       // Offline transcript browsing is shipped behavior. Keep the previous string-array rows
       // readable until a live history refresh naturally rewrites this disposable cache entry.
+      // One unreadable detail beside the content must not cost the words either.
+      val parts = runCatching { json.parseToJsonElement(encoded).let { (it as? JsonObject)?.get("content") ?: it } }.getOrDefault(JsonNull)
       val content =
-        runCatching { json.decodeFromString(cachedContentSerializer, encoded) }.getOrElse {
-          runCatching { json.decodeFromString(legacyTextPartsSerializer, encoded) }
+        runCatching { json.decodeFromJsonElement(cachedContentSerializer, parts) }.getOrElse {
+          runCatching { json.decodeFromJsonElement(legacyTextPartsSerializer, parts) }
             .getOrDefault(emptyList())
             .map { CachedMessageContent(type = "text", text = it) }
         }

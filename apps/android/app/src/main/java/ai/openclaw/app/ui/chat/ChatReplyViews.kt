@@ -113,8 +113,7 @@ internal fun ChatReplyReference(
             onLongClickLabel = if (onHold == null) null else nativeString("Message actions"),
             onLongClick = onHold,
             onClick = { onOpenOriginal(reply.entryId) },
-          )
-          .semantics(mergeDescendants = true) { contentDescription = description }
+          ).semantics(mergeDescendants = true) { contentDescription = description }
           .heightIn(min = ClawTheme.spacing.touchTarget)
           .padding(vertical = 4.dp),
       verticalAlignment = Alignment.CenterVertically,
