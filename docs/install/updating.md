@@ -236,9 +236,9 @@ sudo systemctl status openclaw-gateway.service
 sudo journalctl -u openclaw-gateway.service
 ```
 
-If a wrapper script replaces the unit's `ExecStart`, a root update refuses and
-prints the commands to run instead. If the wrapper only loads environment values, keep
-a direct Node/OpenClaw `ExecStart` and put those values in an operator-owned `EnvironmentFile=` drop-in.
+`ExecStart=` must start with an absolute Node or compatible Bun path, not the
+`openclaw` launcher or a wrapper. See the [system service example and retry steps](/gateway#supervision-and-service-lifecycle).
+Move wrapper environment values to an operator-owned `EnvironmentFile=` drop-in.
 
 Before a significant update, create a verified backup as the service account.
 

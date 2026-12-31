@@ -247,12 +247,22 @@ The service is a Scheduled Task named `OpenClaw Gateway`, or `OpenClaw Gateway (
 
   <Tab title="Linux (system service)">
 
-For a shared or always-on host, save the user unit example as `/etc/systemd/system/openclaw-gateway[-<profile>].service`. Adjust `ExecStart=` and add the account that owns the OpenClaw state:
+For a shared or always-on host, save the user unit example as `/etc/systemd/system/openclaw-gateway[-<profile>].service`. For a root-owned global npm install, find the paths with the system Node and npm:
+
+```bash
+node -p 'process.execPath'
+printf '%s\n' "$(npm root -g)/openclaw/openclaw.mjs"
+```
+
+In `[Service]`, add the account that owns the OpenClaw state and **replace** the user example's `ExecStart=`. Use the two absolute paths above, for example:
 
 ```ini
 [Service]
 User=<user>
+ExecStart=/usr/local/bin/node /usr/local/lib/node_modules/openclaw/openclaw.mjs gateway run --port 18789
 ```
+
+Root updates require an absolute Node or compatible Bun executable first. The `/usr/local/bin/openclaw` launcher can start the Gateway but fails this check.
 
 <Warning>
 Use a non-root account. Without `User=`, the Gateway and every command its agents run would run as root.
@@ -262,7 +272,15 @@ OpenClaw reads state and config from that account's home. For other locations, s
 
 Do not install a user service for the same profile or port too. Set `OPENCLAW_SERVICE_REPAIR_POLICY=external` so that Doctor leaves services alone. To repair, stop the unit with `sudo systemctl stop`, run `openclaw doctor --fix` as the `User=` account, then start the unit again.
 
-Enable the unit:
+If an [update](/install/updating#linux-system-service-run-by-another-account) refused the launcher, edit the existing unit as above. Keep your profile and other arguments. Reload systemd, restart the service, then retry (substitute your unit name and update options):
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl restart openclaw-gateway.service
+sudo openclaw update --yes
+```
+
+For a new unit:
 
 ```bash
 sudo systemctl daemon-reload
