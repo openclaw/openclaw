@@ -142,7 +142,7 @@ type UsageCostRefreshState = {
   queueKey: string;
   env?: NodeJS.ProcessEnv;
   sessionActor?: SessionActorStorageBinding;
-  fullRefreshRequested: boolean;
+  fullRefreshRequested: boolean | "recovery";
   publishRequested?: boolean;
   completion?: ReturnType<typeof runQueuedUsageCostRefresh>;
   lossReaders: Set<
@@ -400,19 +400,17 @@ async function flushPendingUsageCostRefresh(
       archiveCoverage.delete(file);
     }
     for (const name of aliases(file)) {
-      if (name !== file && (archiveCoverage.has(name) || (!requestedPaths && archives.has(file)))) {
+      const tracked = archiveCoverage.has(name);
+      if (name !== file && (tracked || (publication === "published" && archives.has(file)))) {
         if (publication === "published") {
           // A clean handoff follows the final inventory. Only a covered miss needs
           // proof that the winner still exists after other publications finish.
-          if (
-            !requestedPaths &&
-            (lost.has(name) || (archiveCoverage.has(name) && !archiveCoverage.get(name)))
-          ) {
+          if (!requestedPaths && (lost.has(name) || (tracked && !archiveCoverage.get(name)))) {
             losses.recheckArchives.add(sessionId ?? file);
           }
           archiveCoverage.set(name, { file, sessionId });
         }
-        if (requestedPaths?.has(name)) {
+        if (tracked && requestedPaths?.has(name) && lost.get(name) === "missing") {
           continue;
         }
       }
@@ -428,7 +426,9 @@ async function flushPendingUsageCostRefresh(
     linkArchives,
     resolve(source, file, sessionId) {
       if (file !== undefined) {
-        if (lost.size || archiveCoverage.size || (!requestedPaths && archives.has(file))) {
+        // A later publisher can lose the selector alone. The exact reader can
+        // still refresh the archive that this publisher successfully read.
+        if (lost.size || archiveCoverage.size || archives.has(file)) {
           clearLoss(file, "published", sessionId);
         }
         if (archives.has(file)) {
@@ -729,6 +729,8 @@ function requestUsageReportRepair(
           state.dirtySessionFiles.has(candidate) && hasUsagePublication(state, candidate),
       );
       if (active !== undefined) {
+        // Only the Gateway lifetime coalesces dirty writes. It drains after
+        // connection work and backfills on restart, even if this reader exits.
         covered?.add(active);
         state.requestedSessionFiles.add(active);
         if (!state.pendingSessionFiles.has(active)) {
@@ -1300,8 +1302,7 @@ async function runQueuedUsageCostRefresh(
   const { deferredArchives } = state;
   const reselectedArchives = new Set<string>();
   let recoveredPartialFailure = false;
-  let discoveryFailure: { error: unknown } | undefined;
-  let refreshError: unknown;
+  let failure: { error: unknown } | undefined;
   const hasReader = () => state.readingSessionFiles.size > 0;
   const hasWork = () =>
     state.fullRefreshRequested || state.pendingSessionFiles.size > 0 || hasReader();
@@ -1368,7 +1369,7 @@ async function runQueuedUsageCostRefresh(
                 usageCostRefreshDelay(state, now, file) === 0,
             );
           }
-          const fullRefreshRequested = state.fullRefreshRequested && priorityFiles.length === 0;
+          const fullRefreshRequested = priorityFiles.length === 0 && state.fullRefreshRequested;
           partialBatch = !fullRefreshRequested;
           if (fullRefreshRequested) {
             for (const file of state.pendingSessionFiles.keys()) {
@@ -1427,7 +1428,7 @@ async function runQueuedUsageCostRefresh(
             maxFiles: USAGE_COST_REFRESH_BATCH_SIZE,
             onMissingTranscripts: (files) => {
               missing.push(...files);
-              if (!discoveryFailure) {
+              if (!failure) {
                 state.fullRefreshRequested = true;
               }
             },
@@ -1471,7 +1472,7 @@ async function runQueuedUsageCostRefresh(
             if (!(error instanceof MissingUsageTranscriptsError)) {
               throw error;
             }
-            if (partialBatch && !discoveryFailure) {
+            if (partialBatch && !failure) {
               state.fullRefreshRequested = true;
             }
             for (const file of error.sessionFiles) {
@@ -1499,7 +1500,7 @@ async function runQueuedUsageCostRefresh(
           }
           if (result === "busy") {
             if (fullRefreshRequested) {
-              state.fullRefreshRequested = true;
+              state.fullRefreshRequested ||= fullRefreshRequested;
               state.publishRequested ||= publish;
             } else {
               const retries = sessionFiles.map((file) => {
@@ -1571,45 +1572,56 @@ async function runQueuedUsageCostRefresh(
               memoryFailureKey(state.databasePath, state, file),
               retryAfter,
             );
-            state.pendingSessionFiles.delete(file);
-            deferredArchives.delete(file);
-            reselectedArchives.delete(file);
-            state.pendingRebuildRows.delete(file);
-            state.requestedSessionFiles.delete(file);
-            state.dirtySessionFiles.delete(file);
-            state.readingSessionFiles.get(file)?.resolve();
-            state.readingSessionFiles.delete(file);
           }
+        } else if (signal?.aborted) {
+          return { error };
+        } else if (partialBatch && !recoveredPartialFailure && !failure) {
+          recoveredPartialFailure = true;
+          for (const file of selected.keys()) {
+            requeueUsageRepair(state, file, "failed");
+          }
+          state.fullRefreshRequested ||= "recovery";
           continue;
+        } else {
+          // A failed scan or retry settles only its batch. Other reports can
+          // have delegated files here that are still inside their quiet window.
+          failure ??= { error };
+          // A live reader can retry before discovery. Retire only the recovery
+          // scan from that attempt, never a separately requested full refresh.
+          if (state.fullRefreshRequested === "recovery") {
+            state.fullRefreshRequested = false;
+          }
+          if (!partialBatch) {
+            if (state.runningSessionFiles !== "all" || !state.pendingSessionFiles.size) {
+              return failure;
+            }
+            state.fullRefreshRequested = false;
+            continue;
+          }
         }
-        // Discovery can fail on an unrelated transcript. Drain targeted work
-        // through normal admission without starting another recovery scan.
-        if (
-          !signal?.aborted &&
-          state.runningSessionFiles === "all" &&
-          !discoveryFailure &&
-          state.pendingSessionFiles.size
-        ) {
-          discoveryFailure = { error };
-          state.fullRefreshRequested = false;
-          continue;
-        }
-        if (signal?.aborted || !partialBatch || recoveredPartialFailure || discoveryFailure) {
-          refreshError = error;
-          return discoveryFailure ?? { error };
-        }
-        recoveredPartialFailure = true;
         for (const file of selected.keys()) {
-          requeueUsageRepair(state, file, "failed");
+          if (memoryFailure) {
+            state.pendingSessionFiles.delete(file);
+            state.readingSessionFiles.get(file)?.resolve();
+          } else if (state.pendingSessionFiles.has(file)) {
+            continue;
+          } else {
+            state.readingSessionFiles.get(file)?.reject(error);
+          }
+          deferredArchives.delete(file);
+          reselectedArchives.delete(file);
+          state.pendingRebuildRows.delete(file);
+          state.requestedSessionFiles.delete(file);
+          state.dirtySessionFiles.delete(file);
+          state.readingSessionFiles.delete(file);
         }
-        state.fullRefreshRequested = true;
       } finally {
         state.runningSessionFiles = new Map();
         state.staleDuringRefresh.clear();
         release?.();
       }
     } while (hasWork());
-    return discoveryFailure;
+    return failure;
   } finally {
     offActivity();
     for (const completion of state.readingSessionFiles.values()) {
@@ -1618,7 +1630,8 @@ async function runQueuedUsageCostRefresh(
         continue;
       }
       completion.reject(
-        refreshError ?? new Error("Usage refresh ended before the requested session was refreshed"),
+        failure?.error ??
+          new Error("Usage refresh ended before the requested session was refreshed"),
       );
     }
     refreshes.delete(state.queueKey);

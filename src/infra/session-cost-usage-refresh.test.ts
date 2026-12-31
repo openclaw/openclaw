@@ -1584,7 +1584,7 @@ it("matches SQLite publications for SQL and packed overviews across scopes", asy
   );
 });
 
-test.for(["published", "lost again", "unreadable"] as const)(
+test.for(["published", "lost again", "unreadable", "recovered"] as const)(
   "follows the selected archive through a queued replacement (%s)",
   async (
     outcome,
@@ -1597,13 +1597,25 @@ test.for(["published", "lost again", "unreadable"] as const)(
         request,
         read,
         dirty,
+        newScope,
       },
     },
   ) => {
     const warm = await useRealRefresh();
     await fs.writeFile(selected, usageLine("selected"));
     await warm({ config, agentId, sessionFiles: [selected] });
-    const unreadable = outcome === "unreadable";
+    const prior = outcome === "recovered";
+    const unreadable = outcome === "unreadable" || prior;
+    const publish = event();
+    if (prior) {
+      refresh.mockImplementationOnce(async (batch) => {
+        await publish.promise;
+        batch.onArchiveSources?.(new Map([[selected, physical]]));
+        return "refreshed";
+      });
+      request({ sessionFiles: [selected] }, newScope());
+      await tick(0, 1);
+    }
     const first = event();
     const replacement = event();
     refresh
@@ -1626,16 +1638,21 @@ test.for(["published", "lost again", "unreadable"] as const)(
       })
       .mockResolvedValue("refreshed");
     request({ sessionFiles: [selected] });
-    await tick(0, 1);
+    const attempts = prior ? 2 : 1;
+    await tick(0, attempts);
     dirty(physical);
     const bounded = read(physical, { maxPublicationWaitMs: 100 });
     const logical = read(selected);
     const settled = vi.fn();
     void logical.then(settled, settled);
+    if (prior) {
+      publish.resolve();
+      await tick(1, attempts);
+    }
     first.resolve();
-    await tick(1, 2);
-    expect(refresh.mock.calls[1]?.[0].sessionFiles).toEqual([physical]);
-    await tick(99, 2);
+    await tick(1, attempts + 1);
+    expect(refresh.mock.calls[attempts]?.[0].sessionFiles).toEqual([physical]);
+    await tick(prior ? 98 : 99, attempts + 1);
     expect((await bounded).cacheStatus.status === "partial").toBe(unreadable);
     expect(settled).not.toHaveBeenCalled();
     replacement.resolve();
@@ -1667,6 +1684,74 @@ test("matches SQLite publication loss to the marker requested by the reader", as
   await tick(1, 2);
   expect(await reading).toMatchObject({ cacheStatus: { status: "partial" } });
   expect(refresh.mock.lastCall?.[0].sessionFiles).toBeUndefined();
+});
+
+test("repairs a changed archive after another publisher loses only its selector", async ({
+  signal,
+  usage: {
+    agentId,
+    files: [selector, physical],
+    request,
+    refresh,
+    hold,
+    event,
+    read,
+    newScope,
+  },
+}) => {
+  const actual = await useRealRefresh();
+  await fs.writeFile(physical, usageLine("before"));
+  await actual({ config, agentId, sessionFiles: [physical] });
+  const retry = event();
+  const missed = event();
+  const discovery = hold("refreshed");
+  refresh
+    .mockImplementationOnce(async (batch) => {
+      batch.deferredArchives?.set(selector, physical);
+      batch.onRemaining?.([{ sessionFile: selector, sourcePath: physical, rollupId: physical }]);
+      return "refreshed";
+    })
+    .mockImplementationOnce(async (batch) => {
+      await retry.promise;
+      batch.deferredArchives?.delete(selector);
+      batch.onArchiveSources?.(new Map([[selector, physical]]));
+      return "refreshed";
+    })
+    .mockImplementationOnce(async (batch) => {
+      await missed.promise;
+      batch.onMissingTranscripts?.([selector]);
+      return "refreshed";
+    })
+    .mockImplementation((batch) => (batch.sessionFiles ? actual(batch) : discovery.promise));
+  request({ sessionFiles: [selector] });
+  await tick(0, 1);
+  await tick(1, 2);
+  const report = newScope();
+  const reading = report.track(() => read(physical, { requestRefresh: true }));
+  request({ sessionFiles: [selector] }, newScope());
+  await tick(0, 3);
+  retry.resolve();
+  await tick(1, 3);
+  await fs.rm(selector);
+  await fs.appendFile(physical, usageLine("after"));
+  missed.resolve();
+  await vi.advanceTimersByTimeAsync(1);
+  expect((await reading).cacheStatus.status).toBe("refreshing");
+  await tick(1, 5);
+  await withinTest(
+    report.runWhenIdle(() => {}),
+    signal,
+  );
+  expect(refresh.mock.calls.flatMap(([p]) => p.sessionFiles ?? [])).toEqual([
+    selector,
+    selector,
+    selector,
+    physical,
+  ]);
+  expect(await read(physical, { maxPublicationWaitMs: 0 })).toMatchObject({
+    cacheStatus: { status: "fresh" },
+    summaries: [{ totalTokens: 20 }],
+  });
 });
 
 test("waits for a later physical publication queued during successful archive replay", async ({
@@ -2337,6 +2422,79 @@ test.for(["coalesced", "explicit", "notified", "queued", "running"] as const)(
       [file],
     ]);
     expect(await read(file, { maxPublicationWaitMs: 0 })).toMatchObject({
+      cacheStatus: { status: "fresh" },
+      summaries: [{ totalTokens: 10 }],
+    });
+  },
+);
+
+test.for(["full", "retry", "reader"] as const)(
+  "retains another report's repair after a targeted failure (%s)",
+  async (failure, { signal, usage }) => {
+    const {
+      agentId,
+      files: [first, other],
+      dirty,
+      request,
+      refresh,
+      read,
+      newScope,
+      scope,
+      hold,
+    } = usage;
+    await useRealRefresh();
+    await fs.writeFile(other, usageLine("healthy"));
+    const last = hold("refreshed");
+    const error = new Error("target failed");
+    refresh.mockRejectedValueOnce(new Error("first attempt failed"));
+    if (failure === "full") {
+      refresh.mockRejectedValueOnce(new Error("unrelated discovery failed"));
+    } else if (failure === "retry") {
+      refresh.mockResolvedValueOnce("refreshed");
+    }
+    refresh.mockReturnValueOnce(last.promise);
+    request({ sessionFiles: [first] });
+    const waiting = failure === "reader" ? read(first) : undefined;
+    await tick(1, 2);
+    const attempts = waiting ? 2 : 3;
+    if (!waiting) {
+      await tick(1, attempts);
+    }
+    dirty(other);
+    const deadline = Date.now() + 30_000;
+    const delegated = await newScope().track(() =>
+      readSession(agentId, other, { maxPublicationWaitMs: 0 }),
+    );
+    expect(delegated.cacheStatus.status).toBe("refreshing");
+    const immediately = failure === "retry";
+    const reports = Promise.allSettled([
+      waiting ?? read(first),
+      ...(immediately ? [read(other)] : []),
+    ]);
+    last.reject(error);
+    if (!immediately) {
+      await tick(deadline - Date.now() - 1, attempts);
+    }
+    await tick(1, attempts + 1);
+    await withinTest(
+      scope.runWhenIdle(() => {}),
+      signal,
+    );
+    const [failed, healthy] = await reports;
+    expect(failed).toEqual({ status: "rejected", reason: error });
+    if (immediately) {
+      expect(healthy).toMatchObject({
+        status: "fulfilled",
+        value: { summaries: [{ totalTokens: 10 }] },
+      });
+    }
+    expect(refresh.mock.calls.map(([p]) => p.sessionFiles)).toStrictEqual([
+      [first],
+      ...(waiting ? [] : [undefined]),
+      [first],
+      [other],
+    ]);
+    expect(await read(other, { maxPublicationWaitMs: 0 })).toMatchObject({
       cacheStatus: { status: "fresh" },
       summaries: [{ totalTokens: 10 }],
     });
