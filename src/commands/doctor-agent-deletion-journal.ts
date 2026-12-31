@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { createConfigIO } from "../config/io.js";
 import { readOnlyOpenWouldCreateSqliteSidecars } from "../infra/sqlite-files.js";
 import { isArtifactPreservingStateRead } from "../state/artifact-preserving-state-reads.js";
@@ -176,7 +176,7 @@ export async function repairDoctorAgentDeletionJournal(params: {
     ),
     ...(missing && !params.shouldRepair
       ? [
-          `Run ${formatCliCommand("openclaw doctor --fix", params.env)} to reconstruct the journal and restore verified configured stores automatically after verified backups. Other stores remain held.`,
+          `Run ${formatRecoveryCommand("openclaw doctor --fix", params.env)} to reconstruct the journal and restore verified configured stores automatically after verified backups. Other stores remain held.`,
         ]
       : []),
   ];
