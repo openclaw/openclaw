@@ -5,26 +5,22 @@ import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.R
 import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.i18n.nativeString
-import ai.openclaw.app.manualGatewayEndpoint
+import ai.openclaw.app.i18n.resolveNativeText
 import ai.openclaw.app.ui.design.ClawPrimaryButton
 import ai.openclaw.app.ui.design.ClawRow
 import ai.openclaw.app.ui.design.ClawSecondaryButton
-import ai.openclaw.app.ui.design.ClawSegmentedControl
 import ai.openclaw.app.ui.design.ClawSpinner
+import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawTextButton
-import ai.openclaw.app.ui.design.ClawTextField
 import ai.openclaw.app.ui.design.ClawTheme
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -34,9 +30,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.vectorResource
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 
 private enum class GatewayPage {
@@ -50,6 +48,7 @@ private enum class GatewayPage {
   SetupCode,
   Manual,
   Nearby,
+  Switch,
 }
 
 @Composable
@@ -94,13 +93,36 @@ internal fun GatewaySettingsScreen(
   LaunchedEffect(viewModel) { viewModel.loadGatewaySettings() }
   BackHandler(enabled = pages.isNotEmpty()) { back() }
 
+  val currentName = gateways.firstOrNull { it.stableId == currentStableId }?.displayName
   val page = pages.lastOrNull()
   when (page) {
-    GatewayPage.Pairing -> return NodesDevicesSettingsScreen(viewModel = viewModel, onBack = ::back)
-    GatewayPage.SetupCode -> return GatewaySetupCodeScreen(viewModel, gateways, onBack = ::back)
-    GatewayPage.Manual -> return GatewayManualScreen(viewModel, gateways, onBack = ::back)
-    GatewayPage.Nearby -> return NearbyGatewaysScreen(viewModel, gateways, onBack = ::back)
-    else -> Unit
+    GatewayPage.Pairing -> {
+      return NodesDevicesSettingsScreen(viewModel = viewModel, onBack = ::back)
+    }
+
+    GatewayPage.SetupCode -> {
+      return GatewaySetupCodeScreen(
+        viewModel,
+        gateways,
+        currentName,
+        onOpenSaved = {
+          selectedStableId = it
+          pages = listOf(GatewayPage.Saved)
+        },
+        onConnecting = { pages = emptyList() },
+        onBack = ::back,
+      )
+    }
+
+    GatewayPage.Manual -> {
+      return GatewayManualScreen(viewModel, currentName, onUseSetupCode = { pages = listOf(GatewayPage.SetupCode) }, onConnecting = { pages = emptyList() }, onBack = ::back)
+    }
+
+    GatewayPage.Nearby -> {
+      return NearbyGatewaysScreen(viewModel, gateways, currentName, onManual = { open(GatewayPage.Manual, null) }, onBack = ::back, onConnecting = { pages = emptyList() })
+    }
+
+    else -> {}
   }
   if (page != null && selected != null) {
     val current = selected.stableId == currentStableId
@@ -119,6 +141,16 @@ internal fun GatewaySettingsScreen(
 
       GatewayPage.Forget -> {
         ForgetGatewayScreen(viewModel, selected, onCancel = ::back, onForgotten = { pages = emptyList() })
+      }
+
+      GatewayPage.Switch -> {
+        GatewaySwitchReviewScreen(
+          gatewayName = selected.displayName,
+          address = savedGatewayAddress(selected),
+          currentName = currentName,
+          onCancel = ::back,
+          onConnect = { address -> viewModel.switchToReviewedGateway(selected.stableId, address).also { if (it) pages = emptyList() } },
+        )
       }
 
       GatewayPage.Access -> {
@@ -163,7 +195,7 @@ internal fun GatewaySettingsScreen(
               title = entry.displayName,
               detail = savedGatewayLoginLabel(viewModel, entry).takeUnless { it == nativeString("None") } ?: savedGatewayAddress(entry),
               onClick = { open(GatewayPage.Saved, entry.stableId) },
-              action = { ClawTextButton(text = nativeString("Connect"), onClick = { viewModel.switchToGateway(entry.stableId) }) },
+              action = { ClawTextButton(text = nativeString("Connect"), onClick = { if (entry.host == null) viewModel.switchToGateway(entry.stableId) else open(GatewayPage.Switch, entry.stableId) }) },
             )
           }
         }
@@ -173,8 +205,8 @@ internal fun GatewaySettingsScreen(
     SettingsGroup(title = nativeString("Add Gateway")) {
       SettingsRow(title = nativeString("Scan QR code"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_qr_code_scanner), onClick = { viewModel.openGatewayAddition(SetupMethodPage.Scan) })
       SettingsRow(title = nativeString("Choose an image"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_photo_library), onClick = { viewModel.openGatewayAddition(SetupMethodPage.Image) })
-      SettingsRow(title = nativeString("Enter setup code"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_keyboard), onClick = { open(GatewayPage.SetupCode, null) })
-      SettingsRow(title = nativeString("Set up manually"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_tune), onClick = { open(GatewayPage.Manual, null) })
+      SettingsRow(title = nativeString("Enter setup code"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_keyboard), onClick = { if (gateways.isEmpty()) viewModel.openGatewayAddition(SetupMethodPage.Code) else open(GatewayPage.SetupCode, null) })
+      SettingsRow(title = nativeString("Set up manually"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_tune), onClick = { if (gateways.isEmpty()) viewModel.openGatewayAddition(manual = true) else open(GatewayPage.Manual, null) })
       SettingsRow(title = nativeString("Nearby Gateways"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_wifi), onClick = { open(GatewayPage.Nearby, null) })
     }
   }
@@ -220,251 +252,191 @@ private fun GatewayNetworkHelp(display: GatewayConnectionDisplay) {
   }
 }
 
-/** Confirms credential replacement, then the destination and its proxy login, before anything connects. */
+/** Shows the destination, its proxy login and what it replaces before anything is saved or connected. */
 @Composable
 private fun rememberGatewayConnect(
   viewModel: MainViewModel,
+  currentName: String?,
   onConnecting: () -> Unit,
 ): (GatewayConnectPlan) -> Unit {
   var review by remember { mutableStateOf<GatewayConnectPlan?>(null) }
-  var replacement by remember { mutableStateOf<GatewayConnectPlan?>(null) }
   review?.let { plan ->
     GatewayProxyConnectionReview(
       viewModel = viewModel,
       plan = plan,
       onCancel = { review = null },
-      onConnect = { confirmed, browser ->
-        review = null
-        viewModel.saveGatewayConfigAndConnect(confirmed, launchBrowser = browser)
-        onConnecting()
-      },
-    )
+      note = currentName?.let { nativeString("This will replace \$currentName as the active connection on this phone.", it) },
+    ) { confirmed, browser ->
+      review = null
+      viewModel.saveGatewayConfigAndConnect(confirmed, launchBrowser = browser)
+      onConnecting()
+    }
   }
-  replacement?.let { plan ->
-    FoldAwarePrompt(
-      onDismissRequest = { replacement = null },
-      title = nativeString("Replace gateway setup?"),
-      text = { Text(gatewaySettingsSetupResetConfirmationText(), style = ClawTheme.type.body, color = ClawTheme.colors.text) },
-      actions = {
-        ClawTextButton(text = nativeString("Cancel"), onClick = { replacement = null })
-        ClawTextButton(
-          text = nativeString("Replace setup"),
-          onClick = {
-            replacement = null
-            review = plan
-          },
-        )
-      },
-      containerColor = ClawTheme.colors.surface,
-    )
-  }
-  return { plan -> if (plan.savedAuthAction == GatewaySavedAuthAction.REPLACE_SETUP) replacement = plan else review = plan }
+  return { review = it }
 }
 
-/** Unlike adding, entering a code here can replace the credentials of a Gateway that is already saved. */
 @Composable
 private fun GatewaySetupCodeScreen(
   viewModel: MainViewModel,
   gateways: List<GatewayRegistryEntry>,
+  currentName: String?,
+  onOpenSaved: (String) -> Unit,
+  onConnecting: () -> Unit,
   onBack: () -> Unit,
 ) {
-  val savedAddress = rememberCurrentGatewayAddress(viewModel, gateways)
-  val manualPort by viewModel.manualPort.collectAsState()
-  val manualTls by viewModel.manualTls.collectAsState()
-  var setupCode by remember { mutableStateOf("") }
-  var error by remember { mutableStateOf<String?>(null) }
-  var showHelp by rememberSaveable { mutableStateOf(false) }
-  val connect = rememberGatewayConnect(viewModel, onConnecting = onBack)
+  val context = LocalContext.current
+  var code by remember { mutableStateOf("") }
+  var rejection by remember { mutableStateOf<SetupCodeRejection?>(null) }
+  var showGuide by rememberSaveable { mutableStateOf(false) }
+  var confirmReplacement by remember { mutableStateOf(false) }
+  val connect = rememberGatewayConnect(viewModel, currentName, onConnecting)
+  val config = remember(code) { resolveScannedSetupCodeResult(code).setupCode?.let { resolveGatewayConnectConfig(true, it, "", "", false, "", "", "") } }
+  val saved = config?.let { target -> gateways.firstOrNull { it.stableId == target.endpoint.stableId } }
+
+  fun edit(value: String) {
+    code = value
+    rejection = null
+  }
+
+  fun submit() {
+    if (config == null) {
+      rejection = setupCodeRejection(resolveScannedSetupCodeResult(code).error, SetupCodeSource.Entry)
+    } else {
+      connect(GatewayConnectPlan(config, GatewaySavedAuthAction.REPLACE_SETUP))
+    }
+  }
+
+  if (showGuide) {
+    BackHandler { showGuide = false }
+    SetupGuideScreen(onBack = { showGuide = false }, onScan = { viewModel.openGatewayAddition(SetupMethodPage.Scan) })
+    return
+  }
+  if (confirmReplacement && saved != null) {
+    FoldAwarePrompt(
+      onDismissRequest = { confirmReplacement = false },
+      title = nativeString("Replace gateway setup?"),
+      text = { Text(gatewaySettingsSetupResetConfirmationText(), style = ClawTheme.type.body, color = ClawTheme.colors.text) },
+      actions = {
+        ClawTextButton(text = nativeString("Cancel"), onClick = { confirmReplacement = false })
+        ClawTextButton(
+          text = nativeString("Replace setup"),
+          onClick = {
+            confirmReplacement = false
+            submit()
+          },
+        )
+      },
+    )
+  }
+  val fill = Modifier.fillMaxWidth()
   SettingsPage(
     title = nativeString("Setup code"),
     onBack = onBack,
     footer = {
-      ClawPrimaryButton(
-        text = nativeString("Connect"),
-        onClick = {
-          val plan =
-            resolveGatewayConnectPlan(
-              useSetupCode = true,
-              setupCode = setupCode,
-              savedManualHost = savedAddress,
-              savedManualPort = manualPort.toString(),
-              savedManualTls = manualTls,
-              manualHostInput = "",
-              manualPortInput = "",
-              manualTlsInput = manualTls,
-              tokenInput = "",
-              bootstrapTokenInput = "",
-              passwordInput = "",
-            )
-          if (plan == null) error = nativeString("Enter a valid setup code or gateway address.") else connect(plan)
-        },
-      )
+      when {
+        saved != null -> ClawPrimaryButton(text = nativeString("Open \$gatewayName", saved.displayName), onClick = { onOpenSaved(saved.stableId) }, modifier = fill)
+        code.isBlank() -> ClawSecondaryButton(text = nativeString("Continue"), onClick = {}, modifier = fill, enabled = false)
+        else -> ClawPrimaryButton(text = nativeString("Continue"), onClick = ::submit, modifier = fill)
+      }
     },
   ) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-      ClawTextField(
-        value = setupCode,
-        onValueChange = {
-          setupCode = it
-          error = null
-        },
-        placeholder = "",
-        label = nativeString("Setup code"),
-        secret = true,
-      )
-      error?.let { Text(it, style = ClawTheme.type.caption, color = ClawTheme.colors.warning) }
+    ConnectField(label = nativeString("Setup code"), value = code, onValueChange = ::edit, secret = true, filled = true, modifier = Modifier.testTag("setup-code"))
+    if (code.isEmpty()) {
+      ClawTextButton(text = nativeString("Paste"), onClick = { context.clipboardText()?.let(::edit) }, icon = ImageVector.vectorResource(R.drawable.ic_symbol_content_paste))
+    } else {
+      ClawTextButton(text = nativeString("Clear"), onClick = { edit("") }, icon = ImageVector.vectorResource(R.drawable.ic_symbol_close))
     }
-    ClawRow(
-      title = nativeString("Where to find the code"),
-      emphasized = true,
-      icon = ImageVector.vectorResource(R.drawable.ic_symbol_help_outline),
-      onClick = { showHelp = !showHelp },
-    )
-    if (showHelp) SettingsNote(nativeString("Run openclaw qr on the computer running your Gateway, then paste its setup code here or scan the QR code."))
+    when {
+      saved != null -> {
+        ClawStatusStrip(
+          text = nativeString("This Gateway is already saved."),
+          modifier = SettingsMargin(top = 4.dp, bottom = 4.dp).then(Modifier.padding(horizontal = 8.dp)),
+          icon = ImageVector.vectorResource(R.drawable.ic_symbol_info),
+        )
+        // The only way to give a saved Gateway new access without forgetting its chats.
+        ClawRow(nativeString("Replace setup"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_key), emphasized = true, onClick = { confirmReplacement = true })
+      }
+
+      rejection != null -> {
+        ConnectError((rejection?.text ?: setupCodeNotAccepted).resolveNativeText())
+      }
+
+      else -> {
+        SettingsCopy(nativeString("Use the text below the QR code on your computer."))
+      }
+    }
+    ClawRow(nativeString("Where to find the code"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_help_outline), emphasized = true, onClick = { showGuide = true })
   }
 }
 
 @Composable
 private fun GatewayManualScreen(
   viewModel: MainViewModel,
-  gateways: List<GatewayRegistryEntry>,
+  currentName: String?,
+  onUseSetupCode: () -> Unit,
+  onConnecting: () -> Unit,
   onBack: () -> Unit,
 ) {
-  val savedAddress = rememberCurrentGatewayAddress(viewModel, gateways)
-  val manualPort by viewModel.manualPort.collectAsState()
-  val manualTls by viewModel.manualTls.collectAsState()
-  var address by remember(savedAddress) { mutableStateOf(savedAddress) }
-  var tls by remember(manualTls) { mutableStateOf(manualTls) }
-  var token by remember { mutableStateOf("") }
-  var bootstrapToken by remember { mutableStateOf("") }
-  var password by remember { mutableStateOf("") }
-  var error by remember { mutableStateOf<String?>(null) }
-  val transport = remember(address, tls) { gatewayManualTransportPresentation(hostInput = address, requestedTls = tls) }
-  val connect = rememberGatewayConnect(viewModel, onConnecting = onBack)
+  val savedHost by viewModel.manualHost.collectAsState()
+  val savedPort by viewModel.manualPort.collectAsState()
+  val savedTls by viewModel.manualTls.collectAsState()
+  val form = rememberSaveable(saver = ManualGatewayFormState.Saver) { ManualGatewayFormState() }
+  val connect = rememberGatewayConnect(viewModel, currentName, onConnecting)
   SettingsPage(
     title = nativeString("Manual Gateway"),
     onBack = onBack,
     footer = {
       ClawSecondaryButton(
         text = nativeString("Save & connect"),
+        enabled = form.address.isNotBlank() && !form.blocked,
         onClick = {
-          val plan =
-            resolveGatewayConnectPlan(
-              useSetupCode = false,
-              setupCode = "",
-              savedManualHost = savedAddress,
-              savedManualPort = manualPort.toString(),
-              savedManualTls = manualTls,
-              manualHostInput = address,
-              manualPortInput = manualPort.toString(),
-              manualTlsInput = transport.effectiveTls,
-              tokenInput = token,
-              bootstrapTokenInput = bootstrapToken,
-              passwordInput = password,
-            )
-          if (plan == null) error = nativeString("Enter a valid setup code or gateway address.") else connect(plan)
+          form
+            .resolve {
+              resolveGatewayConnectPlan(
+                useSetupCode = false,
+                setupCode = "",
+                savedManualHost = savedHost,
+                savedManualPort = savedPort.toString(),
+                savedManualTls = savedTls,
+                manualHostInput = form.address,
+                manualPortInput = "",
+                manualTlsInput = form.secure,
+                bootstrapTokenInput = "",
+                tokenInput = form.token,
+                passwordInput = form.password,
+              )
+            }?.let(connect)
         },
       )
     },
   ) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-      ClawTextField(
-        value = address,
-        onValueChange = {
-          address = it
-          error = null
-        },
-        placeholder = "",
-        label = nativeString("Gateway URL"),
-        modifier = Modifier.fillMaxWidth(),
-      )
-      if (!address.contains("://")) {
-        Text(nativeString("Connection security"), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
-        ClawSegmentedControl(
-          options = listOf(false, true),
-          selected = transport.effectiveTls,
-          onSelect = { tls = it },
-          enabledOptions = if (transport.requiresTls) setOf(true) else setOf(false, true),
-          optionLabel = { if (it) nativeString("Secure (TLS)") else nativeString("Unencrypted") },
-        )
-        transport.helperText?.let { Text(it, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted) }
-      }
-      Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        GatewaySecretField(token, nativeString("Token"), Modifier.weight(1f)) {
-          token = it
-          error = null
-        }
-        GatewaySecretField(bootstrapToken, nativeString("Bootstrap"), Modifier.weight(1.05f)) {
-          bootstrapToken = it
-          error = null
-        }
-      }
-      GatewaySecretField(password, nativeString("Password"), Modifier.fillMaxWidth()) {
-        password = it
-        error = null
-      }
-      error?.let { Text(it, style = ClawTheme.type.caption, color = ClawTheme.colors.warning) }
+    ConnectField(
+      label = nativeString("Gateway address"),
+      value = form.address,
+      onValueChange = form::editAddress,
+      placeholder = "gateway.example.test",
+      keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
+      modifier = Modifier.testTag("gateway-address"),
+    )
+    SettingsGroup {
+      SettingsSwitchRow(title = nativeString("Use TLS"), checked = form.secure, onCheckedChange = form::chooseTls, icon = ImageVector.vectorResource(R.drawable.ic_symbol_lock))
     }
-  }
-}
-
-@Composable
-private fun GatewaySecretField(
-  value: String,
-  label: String,
-  modifier: Modifier,
-  onValueChange: (String) -> Unit,
-) {
-  ClawTextField(value = value, onValueChange = onValueChange, placeholder = "", label = label, modifier = modifier, secret = true)
-}
-
-@Composable
-private fun NearbyGatewaysScreen(
-  viewModel: MainViewModel,
-  gateways: List<GatewayRegistryEntry>,
-  onBack: () -> Unit,
-) {
-  val discoveredGateways by viewModel.gateways.collectAsState()
-  DisposableEffect(viewModel) {
-    val discovery = viewModel.startGatewayDiscovery()
-    onDispose { discovery.cancel() }
-  }
-  SettingsPage(title = nativeString("Nearby Gateways"), onBack = onBack) {
-    if (discoveredGateways.isEmpty()) {
-      SettingsCopy(nativeString("No gateways found yet. Use manual setup if discovery is blocked."))
-    } else {
-      SettingsGroup {
-        discoveredGateways.forEach { endpoint ->
-          SettingsRow(
-            title = gateways.firstOrNull { it.stableId == endpoint.stableId }?.displayName ?: endpoint.name,
-            icon = ImageVector.vectorResource(R.drawable.ic_symbol_dns),
-            detail = "${endpoint.host}:${endpoint.port}",
-            onClick = {
-              viewModel.connect(endpoint)
-              onBack()
-            },
-            trailing = { Text(nativeString("Connect"), style = ClawTheme.type.label.copy(fontWeight = FontWeight.Bold), color = ClawTheme.colors.text) },
-          )
-        }
-      }
+    when {
+      form.blocked -> SettingsNote(nativeString("Turn on TLS for a remote Gateway."))
+      !form.secure -> SettingsNote(nativeString("Traffic is unencrypted. Use only on a trusted private network."))
     }
+    ConnectLabel(nativeString("Authentication"), inset = 16.dp)
+    CredentialMethodPicker(form.method, form::chooseMethod, inset = 4.dp)
+    ConnectField(
+      label = if (form.method == GatewayCredentialMethod.Token) nativeString("Token") else nativeString("Password"),
+      value = form.secret,
+      onValueChange = form::editSecret,
+      secret = true,
+      modifier = Modifier.testTag("gateway-secret"),
+    )
+    form.error?.let { ConnectError(it) }
+    ClawRow(nativeString("Use a setup code"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_key), emphasized = true, onClick = onUseSetupCode)
   }
-}
-
-@Composable
-private fun rememberCurrentGatewayAddress(
-  viewModel: MainViewModel,
-  gateways: List<GatewayRegistryEntry>,
-): String {
-  val activeStableId by viewModel.activeGatewayStableId.collectAsState()
-  val manualHost by viewModel.manualHost.collectAsState()
-  val manualPort by viewModel.manualPort.collectAsState()
-  val manualTls by viewModel.manualTls.collectAsState()
-  return gateways
-    .firstOrNull { it.stableId == activeStableId }
-    ?.let(::manualGatewayEndpoint)
-    ?.let { gatewayManualAddressForEditing(it.host, it.port.toString(), it.tlsEnabled) + it.contextPath }
-    ?: gatewayManualAddressForEditing(manualHost.ifBlank { "127.0.0.1" }, manualPort.toString(), manualTls)
 }
 
 internal fun gatewaySettingsSetupResetConfirmationText(): String =
