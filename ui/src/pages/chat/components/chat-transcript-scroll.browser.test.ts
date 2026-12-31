@@ -1,5 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { page } from "vitest/browser";
 import "../../../styles.css";
 import { registerMcpAppUnmountTarget } from "../../../components/mcp-app-unmount.ts";
@@ -15,7 +15,11 @@ import {
 import { TranscriptTestHost, renderReadyRows } from "../test-helpers/chat-transcript-native.tsx";
 import { createChatTranscript } from "./chat-transcript-controller.ts";
 import type { TranscriptRow } from "./chat-transcript-layout.ts";
-import type { ChatSessionScrollPosition } from "./chat-transcript-scroll-events.ts";
+import {
+  type ChatSessionScrollPosition,
+  type TranscriptScrollObservation,
+  subscribeTranscriptScroll,
+} from "./chat-transcript-scroll-events.ts";
 
 const PANE = "scroll-browser";
 const SESSION = "agent:main:scroll";
@@ -209,6 +213,30 @@ it.each([
   expect(await largestMove(reading, () => change(host))).toBeLessThan(1);
   await frames(30);
   expect(await largestMove(reading, () => {})).toBeLessThan(1);
+});
+
+it("signals rest after moving the transcript to hold a reader in place", async () => {
+  const { host, thread, visible, wheel, top } = await mount();
+  const offsets: Extract<TranscriptScrollObservation, { type: "offset" }>[] = [];
+  onTestFinished(
+    subscribeTranscriptScroll(thread, (event) => {
+      if (event.type === "offset") {
+        offsets.push(event);
+      }
+    }),
+  );
+  await wheel(-100, 4);
+  await expect.poll(() => offsets.at(-1)?.scrolling).toBe(false);
+  const reading = visible();
+  const before = top(reading);
+  offsets.length = 0;
+  height(host, "row-59", 900);
+  host.requestRender();
+  await expect.poll(() => offsets.at(-1)?.scrolling).toBe(false);
+  expect(offsets).toContainEqual(
+    expect.objectContaining({ delta: 0, programmatic: true, scrolling: true }),
+  );
+  expect(Math.abs(top(reading) - before)).toBeLessThan(1);
 });
 
 it.each([
@@ -442,6 +470,43 @@ it("goes straight down to the latest message while a reply grows", async () => {
   expect(distance()).toBe(0);
   expect(thread.scrollHeight).toBeGreaterThan(thread.clientHeight);
 });
+
+it.each([false, true])(
+  "waits for a smooth jump to finish or stop before resting (cancel: %s)",
+  async (cancel) => {
+    const { host, thread, wheel, distance } = await mount();
+    const rests: boolean[] = [];
+    let jumping = false;
+    let moved = false;
+    onTestFinished(
+      subscribeTranscriptScroll(thread, (event) => {
+        if (event.type !== "offset") {
+          return;
+        }
+        if (!event.scrolling) {
+          rests.push(host.transcript.isProgrammaticScroll);
+        } else if (jumping && event.programmatic && !moved) {
+          moved = true;
+          if (cancel) {
+            host.transcript.cancelScroll();
+          }
+        }
+      }),
+    );
+    await wheel(-400, 3);
+    await expect.poll(() => rests.length).toBeGreaterThan(0);
+    rests.length = 0;
+    jumping = true;
+    host.transcript.scrollToEnd({ behavior: "smooth" });
+    await expect.poll(() => rests).toEqual([false]);
+    expect(moved).toBe(true);
+    if (cancel) {
+      expect(distance()).toBeGreaterThan(0);
+    } else {
+      expect(distance()).toBe(0);
+    }
+  },
+);
 
 it("lets the reader stop the trip to the latest message", async () => {
   const { host, distance, visible, wheel, largestMove } = await mount();

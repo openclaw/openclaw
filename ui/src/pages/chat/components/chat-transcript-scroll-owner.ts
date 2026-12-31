@@ -232,7 +232,9 @@ export class TranscriptScrollOwner {
     if (released) {
       this.#control = null;
     }
-    if (!programmatic) {
+    if (programmatic) {
+      this.#restPublished = false;
+    } else {
       this.#moved();
     }
     return {
@@ -522,6 +524,9 @@ export class TranscriptScrollOwner {
       cancelAnimationFrame(this.#glide.frame);
       this.#glide = null;
       this.#setMarks([]);
+      if (!this.#restPublished) {
+        this.schedule();
+      }
     }
   }
 
@@ -575,7 +580,7 @@ export class TranscriptScrollOwner {
     const moving = this.#movingFrame || this.moving;
     if (this.#resizeBox() || interacting || (moving && !this.touching)) {
       this.schedule();
-    } else if (!this.#frame && !this.#restPublished) {
+    } else if (!this.#frame && !this.gliding && !this.#restPublished) {
       this.#restPublished = true;
       this.#publishRest();
     }
