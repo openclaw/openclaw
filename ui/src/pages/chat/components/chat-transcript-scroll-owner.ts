@@ -539,19 +539,19 @@ export class TranscriptScrollOwner {
   fitBox(growOnly = false): void {
     const content = this.host.contentElement;
     const box = content && boxOf(content);
-    const missing = box && box !== this.#element ? this.#hiddenAbove(box, content) : 0;
+    const missing = box && box !== this.#element ? this.#hiddenAbove(box) : 0;
     if (box && (growOnly ? missing >= 0.5 : missing)) {
       this.#setBoxHeight(box, box.getBoundingClientRect().height + missing);
     }
   }
 
-  #hiddenAbove(box: HTMLElement, content: HTMLElement): number {
+  #hiddenAbove(box: HTMLElement): number {
     const first = box.firstElementChild ?? box;
     return (
       box.getBoundingClientRect().top +
       paddingAbove(box) -
       first.getBoundingClientRect().top +
-      this.#growth.offset(content) +
+      this.#growth.offset(first) +
       this.host.unmountedAbove
     );
   }
@@ -681,7 +681,7 @@ export class TranscriptScrollOwner {
       this.#hold();
     }
     const bounds = box.getBoundingClientRect();
-    const missing = this.#hiddenAbove(box, content);
+    const missing = this.#hiddenAbove(box);
     if (Math.abs(missing) < 0.5) {
       return false;
     }

@@ -291,8 +291,13 @@ it("moves only the column and its working indicators while a reply grows", async
   expect(moving.replacement).toBe(moving.column);
 });
 
-it("returns a short chat to its place after a reply grows", async () => {
+it.each(["", "No matches"])("keeps a short chat in place after growth %s", async (notice) => {
   const { host, row, text, resized, top } = await mountWorkingRun();
+  if (notice) {
+    const status = document.createElement("div");
+    status.textContent = notice;
+    row.closest(".chat-thread-inner")!.before(status);
+  }
   host.earlierRowHeight = 40;
   host.requestRender();
   await host.updateComplete;
