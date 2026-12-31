@@ -150,12 +150,18 @@ export function isToolCardSkipped(card: ToolCard): boolean {
 }
 
 export function isToolCardInterrupted(card: ToolCard): boolean {
-  return (
-    (card.live !== true || card.completed === true) &&
-    card.isError === true &&
-    card.exitCode === undefined &&
-    card.steeringInterrupted === true
-  );
+  if (card.live === true && card.completed !== true) {
+    return false;
+  }
+  // After a reconnect the activity item arrives before the result it summarizes.
+  if (card.isError === undefined && card.outputText === undefined) {
+    return (
+      (card.name === "exec" || card.name === "bash") &&
+      card.activity?.status === "failed" &&
+      card.activity.error === "user_steer"
+    );
+  }
+  return card.isError === true && card.exitCode === undefined && card.steeringInterrupted === true;
 }
 
 export function isToolCardError(card: ToolCard): boolean {

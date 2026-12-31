@@ -6,6 +6,7 @@ import {
 import type {
   ChatInputReceipts,
   ChatPendingInputsPage,
+  ChatSteerResult,
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
@@ -194,6 +195,19 @@ export function describeUnconfirmedSteer(error?: unknown): string {
   return [t("chat.pendingInputs.steerUnconfirmed"), detail].filter(Boolean).join("\n");
 }
 
+export function describeQueuedSteer(
+  reason: Extract<ChatSteerResult, { status: "queued" }>["reason"],
+): string {
+  if (reason === "no_active_run") {
+    return t("chat.pendingInputs.steerNoActiveRun");
+  }
+  return t(
+    reason === "target_ended"
+      ? "chat.pendingInputs.steerTargetEnded"
+      : "chat.pendingInputs.steerQueued",
+  );
+}
+
 function settleSteerFeedback(
   view: ChatPendingInputView,
   page: ChatPendingInputsPage | undefined,
@@ -203,12 +217,21 @@ function settleSteerFeedback(
   for (const [runId, { untilJoined }] of view.steerFeedback ?? []) {
     const receipt = receipts?.find((item) => item.runId === runId);
     const pending = page?.items.find((item) => item.runId === runId);
+    if (untilJoined && pending?.steerOutcome) {
+      setSteerFeedback(view, runId, describeQueuedSteer(pending.steerOutcome.reason));
+      continue;
+    }
+    // A request in flight reports "blocked" without tools. Only an accepted steer names them.
+    const joined =
+      pending &&
+      !pending.queued &&
+      (pending.steerNow?.status === "available" || Boolean(pending.steerNow?.tools.length));
     const absent =
       !receipt && page && isCompletePendingInputPage(page) && queriedRunIds?.includes(runId);
     if (
       receipt?.state === "consumed" ||
       receipt?.cancelled ||
-      (untilJoined && receipt && !receipt.queued) ||
+      (untilJoined && joined) ||
       (pending ? pending.state !== "queued" : absent)
     ) {
       setSteerFeedback(view, runId);

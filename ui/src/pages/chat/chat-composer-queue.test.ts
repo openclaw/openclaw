@@ -407,6 +407,8 @@ describe("chat composer steering queue", () => {
   it.each([
     ["lost reply", "joined"],
     ["lost reply", "still queued"],
+    ["lost reply", "in flight"],
+    ["lost reply", "refused"],
     ["missing result", "joined"],
   ] as const)(
     "reconciles a %s through history without repeating the mutation (%s)",
@@ -416,7 +418,13 @@ describe("chat composer steering queue", () => {
         ...input,
         state: "queued" as const,
         queued,
-        steerNow: queued ? undefined : { status: "blocked" as const, tools: [] },
+        steerNow: queued
+          ? undefined
+          : { status: "blocked" as const, tools: actual === "joined" ? ["exec"] : [] },
+        steerOutcome:
+          actual === "refused"
+            ? { status: "queued" as const, reason: "target_ended" as const }
+            : undefined,
       };
       const { host, view } = pendingSteerFixture({
         "chat.steerNow": () =>
@@ -436,10 +444,12 @@ describe("chat composer steering queue", () => {
         },
       });
       await host.steerQueuedChatMessage(`pending-input:${input.id}`);
-      if (queued) {
-        expect(steerNote(view)).toContain(t("chat.pendingInputs.steerUnconfirmed"));
-      } else {
+      if (actual === "joined") {
         expect(steerNote(view)).toBeUndefined();
+      } else if (actual === "refused") {
+        expect(steerNote(view)).toBe(t("chat.pendingInputs.steerTargetEnded"));
+      } else {
+        expect(steerNote(view)).toContain(t("chat.pendingInputs.steerUnconfirmed"));
       }
       expect(view.queuedInputs).toEqual(queued ? [pending] : []);
       expect(view.page.items).toEqual([pending]);

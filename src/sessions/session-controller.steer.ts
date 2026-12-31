@@ -213,7 +213,7 @@ async function beginSessionControllerInputSteer(
   const acceptance = attempt.acceptance.then((accepted) => {
     injection.accepted(
       accepted,
-      params.retryWithdrawnSteer
+      params.retryWithdrawnSteer && params.input.steerNow?.target === params.target
         ? undefined
         : { target: params.target, queueIdentity, retry: params.retry },
     );
@@ -429,7 +429,7 @@ export function readSessionControllerSteerNow(
   const selected = resolvePendingSteerControl(input);
   if (
     (input.steer?.requestedAtSequence !== undefined &&
-      (!selected || input.steer.result) &&
+      (!selected || (input.steer.result && !input.injection?.accepted)) &&
       (input.phase === "waiting" || input.phase === "injecting") &&
       !input.claim) ||
     (selected?.queuedFollowup && !selected.pending.retry) ||

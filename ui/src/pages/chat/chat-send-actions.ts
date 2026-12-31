@@ -27,6 +27,7 @@ import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import type { ChatRetryIntent } from "./chat-outbox-readiness.ts";
 import { flushChatQueueForEvent } from "./chat-outbox-resume.ts";
 import {
+  describeQueuedSteer,
   describeUnconfirmedSteer,
   getChatPendingInputs,
   requestPendingInputPage,
@@ -108,13 +109,7 @@ export async function steerQueuedChatMessage(host: ChatHost, id: string): Promis
     if (!result) {
       setSteerFeedback(view, runId, describeUnconfirmedSteer(requestError), true);
     } else if (result.status === "queued") {
-      const key =
-        result.reason === "no_active_run"
-          ? "steerNoActiveRun"
-          : result.reason === "target_ended"
-            ? "steerTargetEnded"
-            : "steerQueued";
-      setSteerFeedback(view, runId, t(`chat.pendingInputs.${key}`));
+      setSteerFeedback(view, runId, describeQueuedSteer(result.reason));
       show(steering, input);
     }
     chatRunPresentation(host).publish();

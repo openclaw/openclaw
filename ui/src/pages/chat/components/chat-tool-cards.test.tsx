@@ -12,7 +12,11 @@ import {
 import { t } from "../../../i18n/index.ts";
 import type { ToolCard } from "../../../lib/chat/chat-types.ts";
 import type { DiffLine } from "../../../lib/chat/tool-call-diff.ts";
-import { extractToolCardsCached } from "../../../lib/chat/tool-cards.ts";
+import {
+  extractToolCardsCached,
+  isToolCardError,
+  resolveToolCardOutcome,
+} from "../../../lib/chat/tool-cards.ts";
 import { mountSolid as mountComponent } from "../../../test-helpers/solid-render.tsx";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { attachHistoryActivity } from "../chat-history-snapshot.ts";
@@ -506,6 +510,46 @@ it.each([
     expect(container.textContent).toContain("check-report");
   }
 });
+
+it.each([
+  { name: "exec", error: "user_steer", result: undefined, outcome: "interrupted" },
+  { name: "exec", error: "Command failed", result: undefined, outcome: "failed" },
+  { name: "write", error: "user_steer", result: undefined, outcome: "failed" },
+  {
+    name: "exec",
+    error: "user_steer",
+    result: { ...interruptedExecDetails, partialResult: { status: "failed", exitCode: 7 } },
+    outcome: "failed",
+  },
+])(
+  "labels a $name that ended with $error before its result arrives: $outcome",
+  ({ name, error, result, outcome }) => {
+    const host = createHost({ chatRunId: "command-run" });
+    const tool = { toolCallId: "check", name };
+    const activity = projectAgentToolActivity({
+      ...tool,
+      phase: "result",
+      isError: true,
+      args: { command: "check-report" },
+      result: undefined,
+    });
+    handleAgentEvent(host, agentEvent("command-run", 1, "item", { ...activity, error }));
+    if (result) {
+      handleAgentEvent(
+        host,
+        agentEvent("command-run", 2, "tool", {
+          phase: "result",
+          ...tool,
+          isError: true,
+          result: { content: [{ type: "text", text: "Report" }], details: result },
+        }),
+      );
+    }
+    const card = extractToolCardsCached(host.chatToolMessages[0])[0]!;
+    expect(resolveToolCardOutcome(card, true)).toBe(outcome);
+    expect(isToolCardError(card)).toBe(outcome === "failed");
+  },
+);
 
 it.each([
   { name: "write", args: { path: "/workspace/operation.json", content: "{}" } },

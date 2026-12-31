@@ -314,17 +314,36 @@ async function fixture(
   };
 }
 
+async function steerFromQueue(
+  f: Awaited<ReturnType<typeof fixture>>,
+  timing: "after-tool" | undefined,
+) {
+  f.input.steer = {
+    timing,
+    retry: (target, assertCurrent) =>
+      beginSessionControllerQueuedSteer({
+        input: f.input,
+        target,
+        text: "Use the correction.",
+        options: { waitForTranscriptCommit: true, steeringTiming: timing, assertCurrent },
+      }),
+  };
+  expect(await f.send(f.client, { retryQueued: true })).toEqual([true, { status: "accepted" }]);
+}
+
 it.for([
   { interruptible: true, saved: false },
   { interruptible: false, saved: false },
   { interruptible: true, saved: true },
+  { interruptible: false, saved: true },
 ])(
   "offers explicit Send now with an after-tool input ($interruptible, saved Steer=$saved)",
   async ({ interruptible, saved }, { signal }) => {
     await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
-      await using f = await fixture(interruptible, signal, false, false, true);
+      await using f = await fixture(interruptible, signal, saved, false, true);
       if (saved) {
-        expectDefined(f.input.steer, "saved steer timing").requestedAtSequence = f.input.sequence;
+        f.input.steerNow = undefined;
+        await steerFromQueue(f, "after-tool");
       }
       expect(f.toolSignal.aborted).toBe(false);
       expect(f.requests).toHaveLength(1);
@@ -358,8 +377,8 @@ it.for([
 
 it("waits for an interruptible tool to finish with saved Steer", async ({ signal }) => {
   await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
-    await using f = await fixture(true, signal, false, false, true);
-    expectDefined(f.input.steer, "saved steer timing").requestedAtSequence = f.input.sequence;
+    await using f = await fixture(true, signal, true, false, true);
+    await steerFromQueue(f, "after-tool");
     expect((await f.page()).items[0]?.steerNow?.status).toBe("available");
     expect(f.toolSignal.aborted).toBe(false);
     expect(f.requests).toHaveLength(1);
@@ -541,17 +560,7 @@ it("keeps fallback tool and writer checks and cannot interrupt a replacement bac
 it.for([false, true])("tracks a withdrawn steer (promoted=%s)", async (promoted, { signal }) => {
   await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
     await using f = await fixture(false, signal, true, true);
-    f.input.steer = {
-      timing: promoted ? "after-tool" : undefined,
-      retry: (target, assertCurrent) =>
-        beginSessionControllerQueuedSteer({
-          input: f.input,
-          target,
-          text: "Use the correction.",
-          options: { waitForTranscriptCommit: true, assertCurrent },
-        }),
-    };
-    expect(await f.send(f.client, { retryQueued: true })).toEqual([true, { status: "accepted" }]);
+    await steerFromQueue(f, promoted ? "after-tool" : undefined);
     const pending = expectDefined(f.input.injection, "native input still pending").settled;
     f.steeringClosed.abort();
     expect(await withinTest(pending, signal)).toBe(false);
