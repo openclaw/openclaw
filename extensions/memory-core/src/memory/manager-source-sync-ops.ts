@@ -29,6 +29,7 @@ import {
   isUnderUnreadableMemoryDirectory,
   resolveMemorySourceFileEntries,
   type MemorySourceFileStateRow,
+  type UnreadableMemoryDirectories,
 } from "./manager-source-state.js";
 import type {
   MemoryIndexWorkItem,
@@ -66,7 +67,7 @@ function createSourceSyncYield(total: number): () => Promise<void> {
 }
 
 export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyncOps {
-  private reportedUnreadableDirectories: ReadonlySet<string> = new Set();
+  private reportedUnreadableDirectories: UnreadableMemoryDirectories = new Map();
   protected async deleteIndexedFile(
     pathname: string,
     source: MemorySource,
@@ -104,7 +105,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
     source: MemorySource,
     rows: MemorySourceFileStateRow[],
     activePaths: Set<string> | null,
-    retainedDirectories?: ReadonlySet<string>,
+    retainedDirectories?: UnreadableMemoryDirectories,
   ): Promise<void> {
     if (activePaths === null) {
       return;
@@ -132,18 +133,21 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
   }): Promise<MemorySourceSyncPlan | undefined> {
     this.clearMemoryRetryState();
 
-    const unreadableDirectories = new Set<string>();
+    const unreadableDirectories = new Map<string, string | undefined>();
     const fileEntries = await resolveMemorySourceFileEntries({
       signal: this.cliSignal,
       files: this.memoryFiles,
       workspaceDir: this.workspaceDir,
       settings: this.settings,
       concurrency: this.getIndexConcurrency(),
-      onUnreadableDirectory: (directory) => unreadableDirectories.add(directory),
+      onUnreadableDirectory: (directory, code) => unreadableDirectories.set(directory, code),
     });
+    const listedPaths = new Set(fileEntries.map((entry) => entry.path));
     if (unreadableDirectories.size && this.database !== this.publishedDatabase) {
       const indexed = (await this.publishedDatabase.readSourceState({ source: "memory" })).find(
-        (row) => isUnderUnreadableMemoryDirectory(row.path, unreadableDirectories),
+        (row) =>
+          !listedPaths.has(row.path) &&
+          isUnderUnreadableMemoryDirectory(row.path, unreadableDirectories),
       );
       if (indexed) {
         throw new Error(
@@ -151,9 +155,9 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
         );
       }
     }
-    for (const directory of unreadableDirectories) {
+    for (const [directory, code] of unreadableDirectories) {
       if (!this.reportedUnreadableDirectories.has(directory)) {
-        log.warn(`memory sync: ${describeUnreadableMemoryDirectory(directory)}`);
+        log.warn(`memory sync: ${describeUnreadableMemoryDirectory(directory, code)}`);
       }
     }
     this.reportedUnreadableDirectories = unreadableDirectories;
@@ -169,7 +173,6 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
     });
     this.cliSignal?.throwIfAborted();
     const existingByPath = new Map(existingRows.map((row) => [row.path, row]));
-    const activePaths = new Set(fileEntries.map((entry) => entry.path));
     const isFileQuarantine = (row: MemorySourceFileStateRow) =>
       row.fileQuarantine && normalizeMemoryArtifactRelativePath(row.path) !== undefined;
     const retainedHistory = existingRows.some(isFileQuarantine)
@@ -196,7 +199,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
     }
 
     const deleteStaleRows = () =>
-      this.deleteStaleSourceFiles("memory", existingRows, activePaths, unreadableDirectories);
+      this.deleteStaleSourceFiles("memory", existingRows, listedPaths, unreadableDirectories);
 
     const indexItems: MemoryIndexWorkItem[] = [];
     for (const entry of fileEntries) {

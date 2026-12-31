@@ -153,7 +153,7 @@ export async function serveMemoryFiles(options: {
         break;
       case "list": {
         const skipped: string[] = [];
-        const unreadable: string[] = [];
+        const unreadable: Array<{ path: string; code?: string }> = [];
         const files = await listMemoryFiles(
           workspace,
           request.extraPaths,
@@ -161,7 +161,7 @@ export async function serveMemoryFiles(options: {
           (p) => skipped.push(p),
           request.excludePaths,
           undefined,
-          request.reportUnreadable ? (p) => unreadable.push(p) : undefined,
+          request.reportUnreadable ? (p, code) => unreadable.push({ path: p, code }) : undefined,
         );
         result = { files, skipped, unreadable };
         break;

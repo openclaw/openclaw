@@ -1,3 +1,4 @@
+import path from "node:path";
 import type { EngineConnection } from "openclaw/plugin-sdk/database-engine-worker-runtime";
 import type { ResolvedMemorySearchConfig } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import {
@@ -34,20 +35,30 @@ type MemorySourceDatabase = {
   };
 };
 
+export type UnreadableMemoryDirectories = ReadonlyMap<string, string | undefined>;
+
+function countParentSegments(relativePath: string): number {
+  return relativePath.split("/").filter((segment) => segment === "..").length;
+}
+
 export function isUnderUnreadableMemoryDirectory(
   rowPath: string,
-  unreadableDirectories: ReadonlySet<string>,
+  unreadableDirectories: UnreadableMemoryDirectories,
 ): boolean {
-  for (const directory of unreadableDirectories) {
-    if (directory === "" || rowPath === directory || rowPath.startsWith(`${directory}/`)) {
+  for (const directory of unreadableDirectories.keys()) {
+    const depth = Math.max(countParentSegments(directory), countParentSegments(rowPath));
+    const base = path.posix.join("/", ...Array.from({ length: depth }, () => "w"));
+    const containing = path.posix.resolve(base, directory);
+    const row = path.posix.resolve(base, rowPath);
+    if (row === containing || row.startsWith(containing === "/" ? "/" : `${containing}/`)) {
       return true;
     }
   }
   return false;
 }
 
-export function describeUnreadableMemoryDirectory(directory: string): string {
-  return `memory folder "${directory || "."}" cannot be read; its notes stay as last indexed until it is readable again`;
+export function describeUnreadableMemoryDirectory(directory: string, code?: string): string {
+  return `memory folder "${directory || "."}" cannot be read${code ? ` (${code})` : ""}; its notes stay as last indexed until it is readable again`;
 }
 
 type MemorySourceInspection = {
@@ -65,7 +76,7 @@ export async function resolveMemorySourceFileEntries(params: {
   concurrency: number;
   signal?: AbortSignal;
   onSkippedSymlinkRoot?: (root: string) => void;
-  onUnreadableDirectory?: (relativePath: string) => void;
+  onUnreadableDirectory?: (relativePath: string, code?: string) => void;
   files?: Pick<MemoryWorkspaceFiles, "listFiles" | "inspectFile">;
 }): Promise<MemoryFileEntry[]> {
   params.signal?.throwIfAborted();
@@ -101,21 +112,26 @@ export async function inspectMemorySourceState(params: {
     excludePaths?: readonly string[];
   };
   concurrency: number;
-  files?: MemoryWorkspaceFiles;
+  files?: Pick<MemoryWorkspaceFiles, "listFiles" | "inspectFile">;
 }): Promise<MemorySourceInspection> {
   const skippedRoots = new Set<string>();
-  const unreadableDirectories = new Set<string>();
+  const unreadableDirectories = new Map<string, string | undefined>();
   const entries = await resolveMemorySourceFileEntries({
     ...params,
     onSkippedSymlinkRoot: (root) => skippedRoots.add(root),
-    onUnreadableDirectory: (directory) => unreadableDirectories.add(directory),
+    onUnreadableDirectory: (directory, code) => unreadableDirectories.set(directory, code),
   });
   params.signal?.throwIfAborted();
   const indexedRows = await params.readIndexedRows();
   params.signal?.throwIfAborted();
+  const listedPaths = new Set(entries.map((entry) => entry.path));
   const indexedByPath = new Map(
     indexedRows
-      .filter((row) => !isUnderUnreadableMemoryDirectory(row.path, unreadableDirectories))
+      .filter(
+        (row) =>
+          listedPaths.has(row.path) ||
+          !isUnderUnreadableMemoryDirectory(row.path, unreadableDirectories),
+      )
       .map((row) => [row.path, row]),
   );
   const eligible = entries.length + indexedRows.length - indexedByPath.size;
@@ -132,7 +148,9 @@ export async function inspectMemorySourceState(params: {
         (root) =>
           `extra path "${root}" is a symlink root; symlinked roots are not traversed, so configure its resolved absolute directory instead`,
       ),
-      ...Array.from(unreadableDirectories, describeUnreadableMemoryDirectory),
+      ...Array.from(unreadableDirectories, ([directory, code]) =>
+        describeUnreadableMemoryDirectory(directory, code),
+      ),
     ],
   };
 }

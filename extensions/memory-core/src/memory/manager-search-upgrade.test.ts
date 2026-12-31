@@ -527,6 +527,31 @@ it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
         expect((await manager.search("alpha")).map((result) => result.path)).toEqual([
           "memory/2026-01-12.md",
         ]);
+      } finally {
+        await closeManager(manager);
+      }
+    } finally {
+      await fs.chmod(locked, 0o755);
+    }
+  },
+);
+
+it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "indexes the readable notes of an added folder with an unreadable subfolder",
+  async () => {
+    const settings = { multimodal: stableMultimodal, vectorEnabled: false };
+    await publishIndex(fixture.createConfig(settings));
+    const shared = path.join(fixture.paths.workspace, "shared");
+    const locked = path.join(shared, "locked");
+    await fs.mkdir(locked, { recursive: true });
+    await fs.writeFile(path.join(shared, "entry.md"), "Alpha shared note.");
+    await fs.chmod(locked, 0o000);
+    try {
+      const manager = await fixture.getFreshManager(
+        fixture.createConfig({ ...settings, extraPaths: [shared] }),
+        "cli",
+      );
+      try {
         await manager.sync({ reason: "cli" });
         expect((await manager.search("alpha")).map((result) => result.path).toSorted()).toEqual([
           "memory/2026-01-12.md",

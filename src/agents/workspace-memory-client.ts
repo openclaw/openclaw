@@ -99,7 +99,11 @@ export function createWorkspaceMemoryFileClient(options: {
       _discovery,
       unreadable,
     ) {
-      const result = await call<{ files: string[]; skipped: string[]; unreadable?: string[] }>({
+      const result = await call<{
+        files: string[];
+        skipped: string[];
+        unreadable?: Array<{ path: string; code?: string }>;
+      }>({
         operation: "list",
         extraPaths: extra(extraPaths),
         multimodal,
@@ -109,8 +113,8 @@ export function createWorkspaceMemoryFileClient(options: {
       for (const file of result.skipped) {
         skipped?.(gateway(file));
       }
-      for (const relativePath of result.unreadable ?? []) {
-        unreadable?.(relativePath);
+      for (const directory of result.unreadable ?? []) {
+        unreadable?.(directory.path, directory.code);
       }
       return result.files.map(gateway);
     },

@@ -123,3 +123,38 @@ it.skipIf(process.platform === "win32").each(["canonical", "empty", "nested"])(
     expect(inspection.issues.at(-1)).toContain("configure its resolved absolute directory");
   },
 );
+
+it("keeps rows under unreadable folders, including workspace ancestors, without double counting listed files", async () => {
+  const workspaceDir = tempDirs.make("openclaw-memory-unreadable-");
+  const listed = { path: "../shared/locked/explicit.md", hash: "hash-listed" };
+  const inspection = await inspectMemorySourceState({
+    readIndexedRows: async () => [
+      { path: "../notes.md", hash: "hash-ancestor" },
+      { path: "../shared/locked/kept.md", hash: "hash-kept" },
+      listed,
+    ],
+    workspaceDir,
+    settings: { extraPaths: [], multimodal: { enabled: false, modalities: [], maxFileBytes: 0 } },
+    concurrency: 1,
+    files: {
+      listFiles: async (...args) => {
+        args[6]?.("../..", "EACCES");
+        args[6]?.("../shared/locked", "EIO");
+        return [path.join(workspaceDir, listed.path)];
+      },
+      inspectFile: async (file) => ({
+        path: listed.path,
+        absPath: file,
+        hash: listed.hash,
+        mtimeMs: 1,
+        size: 1,
+        kind: "markdown" as const,
+      }),
+    },
+  });
+  expect(inspection).toMatchObject({ dirty: false, eligible: 3 });
+  expect(inspection.issues).toEqual([
+    'memory folder "../.." cannot be read (EACCES); its notes stay as last indexed until it is readable again',
+    'memory folder "../shared/locked" cannot be read (EIO); its notes stay as last indexed until it is readable again',
+  ]);
+});
