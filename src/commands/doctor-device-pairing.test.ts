@@ -3,7 +3,6 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import * as configPaths from "../config/paths.js";
 import { runClientCredentialOperationAsync } from "../infra/client-credential-async.js";
 import {
   clearDeviceAuthToken,
@@ -396,7 +395,7 @@ describe("collectDevicePairingHealthFindings", () => {
         { layout, env: { OPENCLAW_TEST_FAST: "1", CFFIXED_USER_HOME: undefined } },
         async (state) => {
           using accountHome = vi
-            .spyOn(configPaths, "resolveSystemAccountHomeDir")
+            .spyOn(await import("../config/paths.js"), "resolveSystemAccountHomeDir")
             .mockReturnValue(state.home);
           const { deviceId, publicKeyPem } = loadOrCreateDeviceIdentity();
           const pairing = await requestDevicePairing({
