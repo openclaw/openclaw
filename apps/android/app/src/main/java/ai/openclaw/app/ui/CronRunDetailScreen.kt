@@ -39,11 +39,11 @@ internal fun CronRunDetailScreen(
         )
       }
       if (!completed) {
-        WorkSectionLabel(nativeString("Reason"))
+        WorkSectionLabel(nativeString("Reason"), top = 8.dp)
         SelectionContainer { WorkBodyText(run.error ?: nativeString("No reason reported")) }
       }
       if (completed || (run.summary != null && run.summary != run.error)) {
-        WorkSectionLabel(nativeString("Result"))
+        WorkSectionLabel(nativeString("Result"), top = if (completed) 8.dp else 20.dp)
         SelectionContainer { WorkBodyText(run.summary ?: nativeString("No result reported")) }
       }
       if (run.fileProblem) {

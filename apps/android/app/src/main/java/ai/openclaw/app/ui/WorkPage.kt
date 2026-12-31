@@ -165,8 +165,8 @@ internal fun WorkRow(
   valueWeight: FontWeight = FontWeight.Medium,
   horizontalPadding: Dp = 12.dp,
   leading: (@Composable () -> Unit)? = icon?.let { { ClawRowIcon(it) } },
-  trailing: (@Composable () -> Unit)? = value?.let { { WorkRowValue(it, valueColor, valueWeight) } },
   verticalAlignment: Alignment.Vertical = Alignment.CenterVertically,
+  trailing: (@Composable () -> Unit)? = value?.let { { WorkRowValue(it, valueColor, valueWeight, top = if (verticalAlignment == Alignment.Top) 2.dp else 0.dp) } },
   onClick: (() -> Unit)? = null,
 ) {
   ClawRow(
@@ -189,10 +189,11 @@ private fun WorkRowValue(
   text: String,
   color: Color,
   weight: FontWeight,
+  top: Dp,
 ) {
   Text(
     text,
-    Modifier.layout { measurable, constraints ->
+    Modifier.padding(top = top).layout { measurable, constraints ->
       val width = if (constraints.hasBoundedWidth) (constraints.maxWidth * ROW_VALUE_WIDTH).toInt() else constraints.maxWidth
       val placeable = measurable.measure(constraints.copy(minWidth = 0, maxWidth = width))
       layout(placeable.width, placeable.height) { placeable.place(0, 0) }
@@ -219,8 +220,11 @@ internal fun workDetail(
 }
 
 @Composable
-internal fun WorkSectionLabel(title: String) {
-  ClawSectionLabel(title, Modifier.padding(start = 12.dp, top = 20.dp, end = 12.dp, bottom = 6.dp))
+internal fun WorkSectionLabel(
+  title: String,
+  top: Dp = 20.dp,
+) {
+  ClawSectionLabel(title, Modifier.padding(start = 12.dp, top = top, end = 12.dp, bottom = 6.dp))
 }
 
 @Composable
