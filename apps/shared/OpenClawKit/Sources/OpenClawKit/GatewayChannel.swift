@@ -88,7 +88,7 @@ public actor GatewayChannelActor {
     var networkPathProbeTimeout: Duration = .seconds(5)
     private var tickTask: Task<Void, Never>?
     private var keepaliveTask: Task<Void, Never>?
-    private var activePing: (generation: UInt64, task: Task<Void, Error>)?
+    private var activePing: (generation: UInt64, inbound: UInt64, task: Task<Void, Error>)?
     private var inboundFrameCount: UInt64 = 0
     private var pendingDeviceTokenRetry = false
     private var deviceTokenRetryBudgetUsed = false
@@ -316,7 +316,9 @@ public actor GatewayChannelActor {
                     error: failure,
                     connectionGeneration: generation,
                     shouldReconnect: true)
+                return
             }
+            if self.isConnected(connectionGeneration: generation) { self.inboundFrameCount &+= 1 }
         } else if self.reconnectTask != nil {
             self.clearConnectFailureBackoff()
         }
@@ -581,10 +583,11 @@ public actor GatewayChannelActor {
 
     private func ping(_ task: WebSocketTaskBox, generation: UInt64) async throws {
         if let activePing, activePing.generation == generation {
+            guard activePing.inbound == self.inboundFrameCount else { return }
             return try await activePing.task.value
         }
         let ping = Task { try await task.sendPing() }
-        self.activePing = (generation, ping)
+        self.activePing = (generation, self.inboundFrameCount, ping)
         defer {
             if self.activePing?.generation == generation { self.activePing = nil }
         }
@@ -601,7 +604,8 @@ public actor GatewayChannelActor {
             try await self.ping(task, generation: generation)
         } catch {
             guard self.pending[id] != nil, self.isConnected(connectionGeneration: generation),
-                  self.inboundFrameCount == before, self.shouldReconnect, !self.reconnectPausedForAuthFailure
+                  self.inboundFrameCount == before, self.networkPathProbeGeneration != generation,
+                  self.shouldReconnect, !self.reconnectPausedForAuthFailure
             else { return }
             let failure = Self.failure(10, "gateway socket unresponsive after a chat send")
             await self.transitionToDisconnected(
