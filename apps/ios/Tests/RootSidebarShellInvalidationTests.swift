@@ -159,6 +159,7 @@ struct RootSidebarShellInvalidationTests {
 
     private struct SlideHarness<Detail: View>: View {
         let presentation: RootSidebarPresentation
+        var isDrawer = true
         var reduceMotion = false
         var isRightToLeft = false
         let detail: Detail
@@ -166,7 +167,7 @@ struct RootSidebarShellInvalidationTests {
         var body: some View {
             RootSidebarShell(
                 sidebarWidth: 316,
-                isDrawerLayout: true,
+                isDrawerLayout: self.isDrawer,
                 presentation: self.presentation,
                 openingRegion: .edge,
                 reduceMotion: self.reduceMotion,
@@ -292,6 +293,33 @@ struct RootSidebarShellInvalidationTests {
         }
         #expect(!positions.leading.isEmpty)
         #expect(positions.leading.allSatisfy { $0 == 0 || open.contains(abs($0)) }, "\(positions.leading)")
+    }
+
+    @Test func `a page keeps the touches it still covers while a persistent sidebar opens`() async throws {
+        let presentation = RootSidebarPresentation(isPresented: false)
+        let host = UIHostingController(rootView: SlideHarness(
+            presentation: presentation,
+            isDrawer: false,
+            detail: NavigationStack { List { Text(verbatim: "Row") } }))
+        let window = try Self.present(host)
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        let card = try #require(Self.descendant(RootSidebarCardContainerView.self, of: window))
+        let nearSidebarEdge = CGPoint(x: 300, y: 500)
+
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) {
+            presentation.isPresented = true
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(card.hitTest(nearSidebarEdge, with: nil) != nil)
+        #expect(!presentation.isSettledPresented)
+
+        try await Task.sleep(for: .seconds(1))
+        #expect(card.hitTest(nearSidebarEdge, with: nil) == nil)
+        #expect(card.hitTest(CGPoint(x: 340, y: 500), with: nil) != nil)
+        #expect(presentation.isSettledPresented)
     }
 
     @Test func `a drawer that fades with Reduce Motion still settles`() async throws {

@@ -135,8 +135,9 @@ private struct RootSidebarCardMotionUpdater: UIViewRepresentable {
 
 final class RootSidebarCardContainerView: UIView {
     var onLayout: (() -> Void)?
-    /// Width beside the leading safe area where touches belong to the persistent sidebar underneath.
+    /// Width beside the leading safe area that a persistent sidebar underneath takes while it is open.
     var sidebarInset: (() -> CGFloat)?
+    weak var content: UIView?
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -144,14 +145,17 @@ final class RootSidebarCardContainerView: UIView {
     }
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        if let inset = self.sidebarInset?(), inset > 0 {
-            let distanceFromLeading = self.effectiveUserInterfaceLayoutDirection == .rightToLeft
-                ? self.bounds.maxX - self.safeAreaInsets.right - point.x
-                : point.x - self.safeAreaInsets.left
-            guard distanceFromLeading >= inset else { return nil }
-        }
-        let hit = super.hitTest(point, with: event)
-        return hit === self ? nil : hit
+        guard let hit = super.hitTest(point, with: event), hit !== self else { return nil }
+        // While the sidebar slides open, the page still covers part of it and keeps those touches.
+        let isEmpty = self.content?.isDescendant(of: hit) == true
+        return isEmpty && self.isOverSidebar(point) ? nil : hit
+    }
+
+    private func isOverSidebar(_ point: CGPoint) -> Bool {
+        let distanceFromLeading = self.effectiveUserInterfaceLayoutDirection == .rightToLeft
+            ? self.bounds.maxX - self.safeAreaInsets.right - point.x
+            : point.x - self.safeAreaInsets.left
+        return distanceFromLeading < self.sidebarInset?() ?? 0
     }
 }
 
@@ -254,6 +258,7 @@ final class RootSidebarCardMotion {
         content.frame = self.clipView.bounds
         content.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         self.clipView.insertSubview(content, at: 0)
+        self.containerView.content = content
     }
 
     func update(presentation: RootSidebarPresentation, isPresented: Bool, layout: Layout, animated: Bool) {
