@@ -1677,19 +1677,68 @@ describe("usage archive identity", () => {
     ]);
   });
 
+  async function archivePairs(count: number) {
+    const pairs = new Map<string, { manager: SessionManager; sourcePath: string }>();
+    for (let i = 0; i < count; i++) {
+      const { manager, sessionFile } = await archiveFixture();
+      manager.appendMessage(assistant(29));
+      const sourcePath = await writeArchive(manager, {
+        reason: "deleted",
+        mtime: archiveTime + 1000,
+      });
+      pairs.set(sessionFile, { manager, sourcePath });
+    }
+    return pairs;
+  }
+
+  it("follows retention after a clean alias publication while a second archive refreshes", async () => {
+    const pairs = await archivePairs(2);
+    const worker = await import("./session-cost-usage-worker-runtime.js");
+    const run = worker.runUsageCostWorker;
+    let published = "";
+    const spy = vi.spyOn(worker, "runUsageCostWorker");
+    spy.mockImplementationOnce(async (prepared, operation, wait) => {
+      if (operation.kind !== "refresh") {
+        throw new Error("Expected targeted refresh");
+      }
+      const result = await run(prepared, { ...operation, maxFiles: 1 }, wait);
+      if (result.kind !== "refresh" || result.remainingFiles?.length !== 1) {
+        throw new Error("Expected a deferred archive");
+      }
+      published = expectDefined(
+        [...pairs.keys()].find((file) => file !== result.remainingFiles?.[0]?.sessionFile),
+        "published selector",
+      );
+      expect(result.archiveSources?.get(published)).toBe(pairs.get(published)?.sourcePath);
+      return result;
+    });
+    spy.mockImplementationOnce(async (...args) => {
+      expect(args[1].kind).toBe("refresh");
+      await fs.rm(published);
+      await fs.rm(expectDefined(pairs.get(published), "published archive").sourcePath);
+      return run(...args);
+    });
+    await withWork(async (work) => {
+      const report = await work.track(() => {
+        requestCostUsageCacheRefresh({
+          ...main,
+          storePath: path.join(state.sessionsDir(), "sessions.json"),
+          sessionFiles: [...pairs.keys()],
+          coalesce: true,
+        });
+        return loadCostUsageSummaryFromCache({ ...usageRange("main"), requestRefresh: false });
+      });
+      expect(report).toMatchObject({
+        totals: { totalTokens: 46 },
+        cacheStatus: { status: "fresh" },
+      });
+    });
+  });
+
   it.for(["expired", "disappeared", "superseded"] as const)(
     "reports archive coverage after two budget yields (%s)",
     async (loss) => {
-      const pairs = new Map<string, { manager: SessionManager; sourcePath: string }>();
-      for (let i = 0; i < 3; i++) {
-        const { manager, sessionFile } = await archiveFixture();
-        manager.appendMessage(assistant(29));
-        const sourcePath = await writeArchive(manager, {
-          reason: "deleted",
-          mtime: archiveTime + 1000,
-        });
-        pairs.set(sessionFile, { manager, sourcePath });
-      }
+      const pairs = await archivePairs(3);
       const worker = await import("./session-cost-usage-worker-runtime.js");
       const run = worker.runUsageCostWorker;
       const spy = vi.spyOn(worker, "runUsageCostWorker");

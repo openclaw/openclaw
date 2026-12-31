@@ -393,6 +393,111 @@ it("keeps usage backfill and all-agent totals available while another agent's de
   });
 });
 
+it("uses current prices for a queued turn even when the agent leaves the backfill roster", async ({
+  signal,
+}) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const priced = (input: number): NonNullable<Parameters<typeof costWindow>[0]> => ({
+      agents: {
+        ownership: "explicit",
+        entries: { main: {}, ...(input === 1 ? { alpha: {} } : {}) },
+      },
+      models: {
+        providers: {
+          fixture: {
+            baseUrl: "https://pricing.invalid",
+            models: [
+              {
+                id: "estimate",
+                name: "estimate",
+                reasoning: false,
+                input: ["text"],
+                maxTokens: 8192,
+                cost: { input, output: 0, cacheRead: 0, cacheWrite: 0 },
+              },
+            ],
+          },
+        },
+      },
+    });
+    let config = priced(1);
+    setRuntimeConfigSnapshot(config);
+    const target = seedUsage("reload-pricing", "alpha");
+    const storePath = resolveSessionStorePathForScope(target, config);
+    const sessionFile = formatSqliteSessionFileMarker({ ...target, storePath });
+    const read = (requestRefresh: boolean) =>
+      cacheRuntime.loadSessionCostSummariesFromCache({
+        config,
+        agentId: target.agentId,
+        sessions: [{ sessionId: target.sessionId, sessionFile }],
+        maxPublicationWaitMs: 0,
+        requestRefresh,
+      });
+    const roster = await agentList.listGatewayAgentsBasic(config);
+    expect(roster.agents.map((agent) => agent.id)).toContain(target.agentId);
+    // Skip only the initial scan so it cannot price the queued turn.
+    vi.spyOn(agentList, "listGatewayAgentsBasic").mockResolvedValueOnce({ ...roster, agents: [] });
+    const lifetime = startSessionCostUsageProjectionLifetime({
+      getConfig: () => config,
+      warn: vi.fn(),
+    });
+    const started = createDeferred();
+    const actual = aggregation.refreshCostUsageCacheForAgent;
+    const refresh = vi
+      .spyOn(aggregation, "refreshCostUsageCacheForAgent")
+      .mockImplementation((params) => {
+        if (params.agentId === target.agentId) {
+          started.resolve();
+        }
+        return actual(params);
+      });
+    const alphaCalls = () =>
+      refresh.mock.calls.filter(([params]) => params.agentId === target.agentId);
+    vi.useFakeTimers();
+    try {
+      await persistSessionTranscriptTurn(target, {
+        config,
+        messages: [
+          {
+            message: {
+              role: "assistant",
+              content: "Synthetic usage",
+              timestamp,
+              provider: "fixture",
+              model: "estimate",
+              usage: { input: 1_000_000, output: 0, totalTokens: 1_000_000 },
+            },
+          },
+        ],
+        updateMode: "inline",
+        touchSessionEntry: false,
+      });
+      config = priced(2);
+      setRuntimeConfigSnapshot(config);
+      expect(
+        (await agentList.listGatewayAgentsBasic(config)).agents.map((agent) => agent.id),
+      ).not.toContain(target.agentId);
+      expect(await read(true)).toMatchObject({
+        cacheStatus: { status: "refreshing", staleFiles: 1 },
+      });
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(alphaCalls()).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1);
+      await withinTest(started.promise, signal);
+      const index = refresh.mock.calls.findIndex(([params]) => params.agentId === target.agentId);
+      await withinTest(refresh.mock.results[index]!.value, signal);
+      expect(await read(false)).toMatchObject({
+        cacheStatus: { status: "fresh" },
+        summaries: [{ totalTokens: 1_000_000, totalCost: 2 }],
+      });
+      expect(alphaCalls()).toHaveLength(1);
+    } finally {
+      await lifetime.stop();
+      vi.useRealTimers();
+    }
+  });
+});
+
 it("coalesces usage through alias cleanup, flushes exact reads, and recovers deferred appends after restart", async ({
   signal,
 }) => {

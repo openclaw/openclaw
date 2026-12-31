@@ -40,12 +40,11 @@ export function startSessionCostUsageProjectionLifetime(params: {
       if (work.isClosing || readAgentDatabaseAdmissionRefusal(agentId)) {
         return;
       }
-      const config = params.getConfig();
       work.run(() =>
         requestCostUsageCacheRefresh({
-          config,
+          config: params.getConfig,
           agentId,
-          storePath: storePath ?? resolveSessionStorePathForScope({ agentId }, config),
+          storePath: storePath ?? resolveSessionStorePathForScope({ agentId }, params.getConfig()),
           sessionFiles,
           coalesce,
           publish,

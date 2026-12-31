@@ -2276,7 +2276,7 @@ test.for([
   },
 );
 
-test.for(["coalesced", "explicit", "notified"] as const)(
+test.for(["coalesced", "explicit", "notified", "queued", "running"] as const)(
   "retains an external report repair across failed publication (%s)",
   async (mode, { signal, usage }) => {
     const { agentId, storePath, dirty, scope, refresh, hold, read, event } = usage;
@@ -2285,17 +2285,32 @@ test.for(["coalesced", "explicit", "notified"] as const)(
     const actual = await useRealRefresh();
     const batch = hold("refreshed");
     const recovery = event();
+    const discovery = hold("refreshed");
+    const delegated = mode === "queued" || mode === "running";
     refresh.mockReturnValueOnce(batch.promise).mockImplementationOnce(async (params) => {
+      if (delegated) {
+        recovery.resolve();
+        return discovery.promise;
+      }
       const result = await actual(params);
       recovery.resolve();
       return result;
     });
     if (mode !== "explicit") {
       dirty(file);
-      await tick(30_000, 1);
+      if (mode !== "queued") {
+        await tick(30_000, 1);
+      }
     }
-    const report = await scope.track(() => readSession(agentId, file, { maxPublicationWaitMs: 0 }));
+    const reader = delegated ? usage.newScope() : scope;
+    const report = await reader.track(() =>
+      readSession(agentId, file, { maxPublicationWaitMs: 0 }),
+    );
     expect(report.cacheStatus).toMatchObject({ status: "refreshing", staleFiles: 1 });
+    if (mode === "queued") {
+      await tick(29_999, 0);
+      await tick(1, 1);
+    }
     if (mode === "explicit") {
       await tick(0, 1);
     }
@@ -2305,6 +2320,9 @@ test.for(["coalesced", "explicit", "notified"] as const)(
     batch.reject(new Error("partial batch failed"));
     await tick(1, 2);
     await withinTest(recovery.promise, signal);
+    if (delegated) {
+      discovery.reject(new Error("unrelated discovery failed"));
+    }
     if (mode === "notified") {
       await tick(29_998, 2);
     }

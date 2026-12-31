@@ -136,7 +136,7 @@ type UsageCostPublicationSources = {
 
 type UsageCostRefreshState = {
   agentId: string;
-  config?: OpenClawConfig;
+  config?: OpenClawConfig | (() => OpenClawConfig);
   databasePath: string;
   statePath: string;
   queueKey: string;
@@ -394,7 +394,7 @@ async function flushPendingUsageCostRefresh(
   const selectors = repairFiles ? new Set(repairFiles) : requestedPaths;
   const pending = new Map<UsageCostPublication, AbortSignal | undefined>();
   const lost = losses.missing;
-  const archiveCoverage = new Map<string, string | undefined>();
+  const archiveCoverage = new Map<string, { file: string; sessionId?: string } | undefined>();
   const clearLoss = (file: string, publication: "pending" | "published", sessionId?: string) => {
     if (publication === "published") {
       archiveCoverage.delete(file);
@@ -402,10 +402,15 @@ async function flushPendingUsageCostRefresh(
     for (const name of aliases(file)) {
       if (name !== file && (archiveCoverage.has(name) || (!requestedPaths && archives.has(file)))) {
         if (publication === "published") {
-          archiveCoverage.set(name, file);
-          if (!requestedPaths) {
+          // A clean handoff follows the final inventory. Only a covered miss needs
+          // proof that the winner still exists after other publications finish.
+          if (
+            !requestedPaths &&
+            (lost.has(name) || (archiveCoverage.has(name) && !archiveCoverage.get(name)))
+          ) {
             losses.recheckArchives.add(sessionId ?? file);
           }
+          archiveCoverage.set(name, { file, sessionId });
         }
         if (requestedPaths?.has(name)) {
           continue;
@@ -459,7 +464,10 @@ async function flushPendingUsageCostRefresh(
     }
     for (const file of files) {
       const survivor = archiveCoverage.get(file);
-      if (survivor !== undefined && !unreadable?.has(file) && !archiveCoverage.has(survivor)) {
+      if (survivor && !unreadable?.has(file) && !archiveCoverage.has(survivor.file)) {
+        if (!requestedPaths) {
+          losses.recheckArchives.add(survivor.sessionId ?? survivor.file);
+        }
         continue;
       }
       if (requestedPaths?.has(file) && archives.has(file) && !unreadable?.has(file)) {
@@ -709,7 +717,11 @@ function requestUsageReportRepair(
     const candidates = aliases(file);
     for (const [signal, refreshes] of usageCostRefreshes) {
       const state = refreshes.get(params.databasePath);
-      if (signal?.aborted || !state) {
+      if (
+        signal?.aborted ||
+        !state ||
+        (typeof state.config !== "function" && state.config !== params.config)
+      ) {
         continue;
       }
       const active = candidates.find(
@@ -718,6 +730,7 @@ function requestUsageReportRepair(
       );
       if (active !== undefined) {
         covered?.add(active);
+        state.requestedSessionFiles.add(active);
         if (!state.pendingSessionFiles.has(active)) {
           state.staleDuringRefresh.set(active, candidates);
         }
@@ -1146,7 +1159,9 @@ function mergeUsageCostRefreshRequest(
   state: UsageCostRefreshState,
   params: UsageCostRefreshRequest,
 ): void {
-  state.config = params.config ?? state.config;
+  if (typeof state.config !== "function") {
+    state.config = params.config ?? state.config;
+  }
   state.agentId = params.agentId;
   state.storePath = params.storePath;
   for (const row of params.rebuildRows ?? []) {
@@ -1285,6 +1300,7 @@ async function runQueuedUsageCostRefresh(
   const { deferredArchives } = state;
   const reselectedArchives = new Set<string>();
   let recoveredPartialFailure = false;
+  let discoveryFailure: { error: unknown } | undefined;
   let refreshError: unknown;
   const hasReader = () => state.readingSessionFiles.size > 0;
   const hasWork = () =>
@@ -1398,7 +1414,9 @@ async function runQueuedUsageCostRefresh(
           const missing: string[] = [];
           const sources: UsageCostPublicationSources = {};
           const result = await refreshCostUsageCacheForAgent({
-            config: state.config,
+            // The Gateway keeps the store that owns the queued write, but a
+            // pricing reload can change its estimate before the quiet window ends.
+            config: typeof state.config === "function" ? state.config() : state.config,
             agentId: state.agentId,
             databasePath: state.databasePath,
             storePath: state.storePath,
@@ -1409,7 +1427,9 @@ async function runQueuedUsageCostRefresh(
             maxFiles: USAGE_COST_REFRESH_BATCH_SIZE,
             onMissingTranscripts: (files) => {
               missing.push(...files);
-              state.fullRefreshRequested = true;
+              if (!discoveryFailure) {
+                state.fullRefreshRequested = true;
+              }
             },
             onArchiveSources: (archives, missingPaths, archiveSessionIds) => {
               sources.archiveSessionIds = archiveSessionIds;
@@ -1451,7 +1471,7 @@ async function runQueuedUsageCostRefresh(
             if (!(error instanceof MissingUsageTranscriptsError)) {
               throw error;
             }
-            if (partialBatch) {
+            if (partialBatch && !discoveryFailure) {
               state.fullRefreshRequested = true;
             }
             for (const file of error.sessionFiles) {
@@ -1562,9 +1582,21 @@ async function runQueuedUsageCostRefresh(
           }
           continue;
         }
-        if (signal?.aborted || !partialBatch || recoveredPartialFailure) {
+        // Discovery can fail on an unrelated transcript. Drain targeted work
+        // through normal admission without starting another recovery scan.
+        if (
+          !signal?.aborted &&
+          state.runningSessionFiles === "all" &&
+          !discoveryFailure &&
+          state.pendingSessionFiles.size
+        ) {
+          discoveryFailure = { error };
+          state.fullRefreshRequested = false;
+          continue;
+        }
+        if (signal?.aborted || !partialBatch || recoveredPartialFailure || discoveryFailure) {
           refreshError = error;
-          return { error };
+          return discoveryFailure ?? { error };
         }
         recoveredPartialFailure = true;
         for (const file of selected.keys()) {
@@ -1577,6 +1609,7 @@ async function runQueuedUsageCostRefresh(
         release?.();
       }
     } while (hasWork());
+    return discoveryFailure;
   } finally {
     offActivity();
     for (const completion of state.readingSessionFiles.values()) {
