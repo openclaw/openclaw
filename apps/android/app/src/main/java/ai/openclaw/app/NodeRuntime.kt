@@ -1276,7 +1276,7 @@ class NodeRuntime internal constructor(
   private val _cronJobRevisions = MutableStateFlow<Map<String, Int>>(emptyMap())
 
   /** Changes the Gateway has announced per automation, for views that show only a few of them. */
-  internal val cronJobRevisions: StateFlow<Map<String, Int>> = _cronJobRevisions.asStateFlow()
+  val cronJobRevisions: StateFlow<Map<String, Int>> = _cronJobRevisions.asStateFlow()
   private val _cronRefreshing = MutableStateFlow(false)
   val cronRefreshing: StateFlow<Boolean> = _cronRefreshing.asStateFlow()
   private val _cronErrorText = MutableStateFlow<NativeText?>(null)
