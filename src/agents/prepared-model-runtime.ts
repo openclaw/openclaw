@@ -1,4 +1,5 @@
 import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { materializeErrorStack, throwSettledAggregate } from "../infra/error-graph-internal.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -111,7 +112,6 @@ export type { PreparedModelCatalogRefreshOptions } from "./prepared-model-runtim
 
 const log = createSubsystemLogger("agents/prepared-model-runtime");
 const DEFAULT_MODEL_RUNTIME_BUILD_TIMEOUT_MS = 120_000;
-const BACKGROUND_STARTUP_BUILD_TIMEOUT_MULTIPLIER = 5;
 let modelRuntimeBuildTimeoutMs = DEFAULT_MODEL_RUNTIME_BUILD_TIMEOUT_MS;
 
 const owners = new Map<string, PreparedModelRuntimeOwner>();
@@ -734,17 +734,18 @@ export function refreshPreparedModelRuntimeSnapshots(
       // The queue retains isPublicationCurrent. Keep the batch local to this task so a
       // surviving owner cannot pin its retired siblings after publication.
       let refreshOptions = { ...options, agentIds: publicationAgentIds };
+      const buildTimeoutMs = !startup
+        ? modelRuntimeBuildTimeoutMs
+        : background
+          ? resolveTimeoutMs("gateway.deferred-model-build", 600_000, currentConfig)
+          : undefined;
       const prepare = () =>
         configuredRefresh.refreshPreparedModelRuntimeSnapshotsNow(currentConfig, refreshOptions, {
           owners,
           agentBuildCompletions,
           gatewayLifecycleActive: isPreparedModelRuntimeGatewayLifecycleActive(),
           isPublicationCurrent,
-          buildTimeoutMs: !startup
-            ? modelRuntimeBuildTimeoutMs
-            : background
-              ? modelRuntimeBuildTimeoutMs * BACKGROUND_STARTUP_BUILD_TIMEOUT_MULTIPLIER
-              : undefined,
+          buildTimeoutMs,
           progress: startup && {
             ...startup.progress,
             extension: extension && {

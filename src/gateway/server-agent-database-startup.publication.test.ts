@@ -91,6 +91,7 @@ vi.mock("./session-restart-resume.js", () => ({
 const fixture = usePreparedModelRuntimeHarness({ label: "deferred-startup-publication" });
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
 
@@ -107,11 +108,18 @@ async function withDeferredAgents(
     beginShutdown: () => void;
     stop: () => Promise<void>;
   }) => Promise<void>,
-  inspection?: { agentId: string; ready: Deferred },
+  {
+    inspection,
+    timeouts,
+  }: {
+    inspection?: { agentId: string; ready: Deferred };
+    timeouts?: OpenClawConfig["timeouts"];
+  } = {},
 ) {
   fixture.mocks.configuredAgentIds = agentIds;
   const env = fixture.state.env;
   let cfg: OpenClawConfig = {
+    ...(timeouts && { timeouts }),
     agents: {
       entries: Object.fromEntries(agentIds.map((agentId) => [agentId, {}])),
       defaults: { systemAgent: { agentId: agentIds[0]! } },
@@ -285,15 +293,27 @@ it.for(["complete", "timeout", "shutdown", "shutdown prelude"] as const)(
 );
 
 it.for([
-  "current",
-  "reload before grace",
-  "reload after grace",
-  "replacement before grace",
-  "replacement after grace",
-  "source after grace",
+  ["default", 600_000],
+  ["short override", 60_000],
+  ["long override", 720_000],
+  ["environment", 90_000],
+  ["reload before grace"],
+  ["reload after grace"],
+  ["replacement before grace"],
+  ["replacement after grace"],
+  ["source after grace"],
 ] as const)(
   "admits the next deferred agent when a stalled catalog exhausts its budget (%s)",
-  async (scenario, { signal }) => {
+  async ([scenario, deadline], { signal }) => {
+    const key = "gateway.deferred-model-build";
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({ [key]: deadline === undefined || scenario === "default" ? 0 : 90_000 }),
+    );
+    const timeouts =
+      scenario === "short override" || scenario === "long override"
+        ? { [key]: deadline }
+        : undefined;
     const agentIds = ["first", "second"];
     const catalog = fixture.mocks.prepareStaticCatalog;
     const stalled = createDeferredCore();
@@ -326,7 +346,13 @@ it.for([
             replaceModels();
           }
           expect(first?.aborted).toBe(scenario === "replacement before grace");
-          await vi.advanceTimersByTimeAsync(120_001);
+          if (deadline !== undefined && deadline > 120_000) {
+            await vi.advanceTimersByTimeAsync(120_000);
+            expect(getPreparedModelRuntimeStartupStatus()?.degraded).toBe(true);
+            await vi.advanceTimersByTimeAsync(deadline - 120_001);
+          } else {
+            await vi.advanceTimersByTimeAsync(deadline === undefined ? 120_001 : deadline - 1);
+          }
           if (!scenario.endsWith("before grace")) {
             expect(catalog).toHaveBeenCalledOnce();
             expect(refusals()).toEqual([
@@ -344,8 +370,8 @@ it.for([
               replaceModels();
             }
             await vi.advanceTimersByTimeAsync(1);
-          } else if (scenario === "current") {
-            await vi.advanceTimersByTimeAsync(480_000);
+          } else if (deadline !== undefined) {
+            await vi.advanceTimersByTimeAsync(1);
           }
           expect(first?.aborted).toBe(true);
           await withinTest(Promise.allSettled(prepared), signal);
@@ -356,6 +382,7 @@ it.for([
           resume.resolve();
         }
       },
+      { timeouts },
     );
   },
 );
@@ -622,7 +649,7 @@ async function withInheritedProjection(
         await sidecars.stop();
       }
     },
-    { agentId: scenario.deferred, ready: inspected },
+    { inspection: { agentId: scenario.deferred, ready: inspected } },
   );
 }
 
