@@ -73,9 +73,8 @@ self.addEventListener("message", (event) => {
 
 const OFFLINE_SHELL_URL = new URL(`${SCOPE_PATH}__offline_shell__`, SCOPE_URL).href;
 
-function cacheableResponse(response) {
+function isPublicAssetResponse(response) {
   return (
-    response.ok &&
     !response.redirected &&
     !/(?:^|,)\s*(?:no-store|private)(?:\s|,|=|$)/i.test(
       response.headers.get("Cache-Control") || "",
@@ -84,7 +83,14 @@ function cacheableResponse(response) {
       response.headers.get("Vary") || "",
     ) &&
     !response.headers.has("WWW-Authenticate") &&
-    !response.headers.has("Set-Cookie") &&
+    !response.headers.has("Set-Cookie")
+  );
+}
+
+function cacheableResponse(response) {
+  return (
+    response.ok &&
+    isPublicAssetResponse(response) &&
     !response.headers.get("Content-Type")?.toLowerCase().includes("text/html")
   );
 }
@@ -429,7 +435,17 @@ async function reportControlUiHttpFailure(event) {
 
 async function fetchControlUiRequest(event, cacheable) {
   try {
-    const response = await fetch(event.request);
+    let response = await fetch(event.request);
+    if (
+      cacheable &&
+      response.status === 404 &&
+      event.request.cache === "default" &&
+      /\.(?:js|css)$/u.test(event.request.url) &&
+      isPublicAssetResponse(response)
+    ) {
+      void response.body?.cancel().catch(() => {});
+      response = await fetch(event.request, { cache: "reload" });
+    }
     if (response.status === 401) {
       await reportControlUiHttpFailure(event);
     }

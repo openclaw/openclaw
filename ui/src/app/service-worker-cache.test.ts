@@ -204,6 +204,7 @@ describe("Control UI service worker HTTP recovery", () => {
   it.each([
     { status: 401, route: "custom-theme.css?token=synthetic-secret", redirected: false },
     { status: 200, route: "assets/app-AbCd1234.js", redirected: true },
+    { status: 404, route: "assets/app-AbCd1234.js", redirected: true },
   ])(
     "returns $status/redirected=$redirected without caching or disclosing the URL",
     async ({ status, route, redirected }) => {
@@ -226,6 +227,75 @@ describe("Control UI service worker HTTP recovery", () => {
       expect(worker.windowClients[1].postMessage).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    ["https://control.example/", "assets/app-AbCd1234.js"],
+    ["https://control.example/openclaw/", "assets/chat-AbCd1234.css"],
+  ])("refreshes a cached 404 for %s%s and reuses the recovered file", async (scope, path) => {
+    const worker = createFetchServiceWorker(scope);
+    const url = scope + path;
+    worker.fetch
+      .mockResolvedValueOnce(
+        new Response("missing", {
+          status: 404,
+          headers: { "Cache-Control": "max-age=600", "Content-Type": "text/html" },
+        }),
+      )
+      .mockResolvedValueOnce(new Response("build asset"));
+
+    expect(await (await worker.dispatch({ url }))?.text()).toBe("build asset");
+    expect(await (await worker.dispatch({ url }))?.text()).toBe("build asset");
+    expect(worker.fetch).toHaveBeenCalledTimes(2);
+    expect(worker.fetch).toHaveBeenLastCalledWith(expect.objectContaining({ url }), {
+      cache: "reload",
+    });
+    expect(worker.cachePut).toHaveBeenCalledOnce();
+  });
+
+  it("returns a persistent 404 after one refresh", async () => {
+    const worker = createFetchServiceWorker();
+    const url = worker.scope + "assets/app-AbCd1234.js";
+    const missing = new Response("still missing", { status: 404 });
+    worker.fetch
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(missing);
+    expect(await worker.dispatch({ url })).toBe(missing);
+    expect(worker.fetch).toHaveBeenCalledTimes(2);
+    expect(worker.cachePut).not.toHaveBeenCalled();
+  });
+
+  it("does not repeat explicit reloads, private reads or unrelated requests after a 404", async () => {
+    const worker = createFetchServiceWorker();
+    const url = worker.scope + "assets/app-AbCd1234.js";
+    const requests: Partial<ServiceWorkerFetchRequest>[] = [
+      { url, cache: "reload" },
+      { url, cache: "no-store" },
+      { url, headers: new Headers({ Authorization: "Bearer synthetic" }) },
+      { url: url + "?version=next" },
+      { url: worker.scope + "assets/app.js" },
+      { url: worker.scope + "assets/logo-AbCd1234.png" },
+    ];
+    worker.fetch.mockImplementation(async () => new Response(null, { status: 404 }));
+    for (const request of requests) {
+      expect((await worker.dispatch(request))?.status).toBe(404);
+    }
+    expect(worker.fetch).toHaveBeenCalledTimes(requests.length);
+    expect(worker.cachePut).not.toHaveBeenCalled();
+  });
+
+  it.each<HeadersInit>([
+    { "Cache-Control": "private" },
+    { "Cache-Control": "no-store" },
+    { Vary: "Cookie" },
+    { "WWW-Authenticate": "Basic" },
+  ])("returns a private 404 without refreshing it: %j", async (headers) => {
+    const worker = createFetchServiceWorker();
+    const missing = new Response(null, { status: 404, headers });
+    worker.fetch.mockResolvedValueOnce(missing);
+    expect(await worker.dispatch({ url: worker.scope + "assets/app-AbCd1234.js" })).toBe(missing);
+    expect(worker.fetch).toHaveBeenCalledOnce();
+    expect(worker.cachePut).not.toHaveBeenCalled();
+  });
 
   it.each(["assets/app-AbCd1234.js", "fonts/custom.woff2?v=public-fixture"])(
     "serves %s without a second network request and fails offline without a copy",
