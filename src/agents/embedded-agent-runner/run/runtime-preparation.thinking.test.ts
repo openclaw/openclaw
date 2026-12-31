@@ -46,6 +46,7 @@ import type { ResolvedProviderAuth } from "../../model-auth.js";
 import type { PreparedModelThinkingCapability } from "../../model-catalog-lookup.js";
 import { prepareCandidateModelProfile } from "../../model-profile-selection.js";
 import type { ProviderModelProfilePolicy } from "../../model-profile.types.js";
+import { resolveNativeWebSearchRoute } from "../../native-web-search.js";
 import type { PreparedModelRuntimeSnapshot } from "../../prepared-model-runtime.js";
 import { swapSecretSentinelsForEgress } from "../../provider-transport-secret-egress.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
@@ -355,6 +356,16 @@ describe("selected route thinking metadata at runtime preparation", () => {
     };
     setCurrentPluginMetadataSnapshot(metadataSnapshot, { config, workspaceDir: root });
     setActivePluginRegistry(pluginRegistry, "copilot-retry", "default", root);
+    expect(
+      resolveNativeWebSearchRoute({
+        config,
+        modelProvider: providerId,
+        modelId,
+        modelApi: "openai-responses",
+        modelBaseUrl: baseUrl,
+        pluginMetadataSnapshot: metadataSnapshot,
+      }),
+    ).toEqual({ kind: "managed" });
     const copilotRuntime = {
       ...createEmptyPreparedModelRuntimeFixture({
         agentDir: state.agentDir(),
