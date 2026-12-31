@@ -470,27 +470,49 @@ it("sends a deferred launch once when the user reopens the remembered chat befor
   });
 }, 65_000);
 it.for([
-  { connection: "stays up", env: {} },
-  { connection: "drops during the check", env: { OPENCLAW_TUI_PTY_RECONNECT_DURING_RESTORE: "1" } },
+  { connection: "stays up", env: {}, failInitialHistory: false },
+  { connection: "recovers Home history", env: {}, failInitialHistory: true },
+  {
+    connection: "drops during the check",
+    env: { OPENCLAW_TUI_PTY_RECONNECT_DURING_RESTORE: "1" },
+    failInitialHistory: false,
+  },
 ])(
   "keeps the launch message in the input box when the remembered chat is gone and the connection $connection",
   { timeout: 65_000 },
-  async ({ env }, { signal }) => {
+  async ({ env, failInitialHistory }, { signal }) => {
     const stateDir = tempDirs.make("openclaw-tui-deleted-launch-");
     const initialMessage = "launch only for the deleted chat";
     const notice =
       "message not sent — remembered chat no longer available; it's in this chat's input box";
     await seedRememberedSession(stateDir, "agent:main:deleted-target");
-    const fixture = await sessionFixture(stateDir, {
-      OPENCLAW_TUI_PTY_INITIAL_MESSAGE: initialMessage,
-      ...env,
-    });
+    const fixture = await sessionFixture(
+      stateDir,
+      {
+        OPENCLAW_TUI_PTY_INITIAL_MESSAGE: initialMessage,
+        ...env,
+      },
+      { failInitialHistory },
+    );
     await withFixture(fixture, async () => {
       const settled = await fixture.rows((rows) =>
         rows.some((row) => row.includes(notice) || row.includes(`PTY_RESPONSE: ${initialMessage}`)),
       );
       expect(markerSends(await readFixtureLog(fixture.logPath), initialMessage)).toEqual([]);
       expect(settled.join("\n")).toContain(notice);
+      if (failInitialHistory) {
+        await fixture.call("initialHistoryFailed", signal);
+        await fixture.write("\r");
+        await fixture.output("session history not ready");
+        await fixture.write("\x14");
+        await fixture.rows(
+          (rows) =>
+            rows.some((row) => row.trim() === "session main") &&
+            rows.some((row) => row.includes(notice)) &&
+            rows.some((row) => row.includes(initialMessage)),
+        );
+        expect(markerSends(await readFixtureLog(fixture.logPath), initialMessage)).toEqual([]);
+      }
       await fixture.containing("local ready", "session main", initialMessage);
       await fixture.write("\r");
       const sent = await waitForLogCount(

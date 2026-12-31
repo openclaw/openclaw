@@ -1,6 +1,7 @@
 import { getCapabilities, type TUI } from "@earendil-works/pi-tui";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString, type FastMode } from "@openclaw/normalization-core/string-coerce";
+import { sleepWithAbort } from "@openclaw/retry";
 import type { SessionsPatchResult } from "../../packages/gateway-protocol/src/index.js";
 import type { ChatInputReceipts } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { resolveSessionInfoModelSelection } from "../agents/model-selection-display.js";
@@ -53,6 +54,7 @@ import * as submit from "./tui-submit-state.js";
 import { includeTuiHistoryMessage, renderTuiHistoryToolResult } from "./tui-tool-activity.js";
 import type {
   TuiHistoryLoadResult,
+  TuiHistoryRecovery,
   TuiOptions,
   TuiSessionRow,
   TuiStateAccess,
@@ -108,7 +110,7 @@ export function createSessionActions(context: SessionActionContext) {
   const initialHistoryRetryMs = 2_000;
   const maxHistoryRetryMs = 30_000;
   let historyLoad = new AbortController();
-  let historyRetryTimer: ReturnType<typeof setTimeout> | undefined;
+  let historyRecovery: TuiHistoryRecovery | undefined;
   let historyRetryDelayMs = initialHistoryRetryMs;
   let lastSessionDefaults: SessionInfoDefaults | null = null;
 
@@ -121,9 +123,8 @@ export function createSessionActions(context: SessionActionContext) {
   const cancelHistoryLoad = (recovering = false) => {
     historyLoad.abort();
     historyLoad = new AbortController();
-    clearTimeout(historyRetryTimer);
-    historyRetryTimer = undefined;
     if (!recovering) {
+      historyRecovery = undefined;
       historyRetryDelayMs = initialHistoryRetryMs;
     }
   };
@@ -508,11 +509,15 @@ export function createSessionActions(context: SessionActionContext) {
     recovery = false,
   }: {
     preserveBtw?: boolean;
-    retry?: () => unknown;
+    retry?: () => Promise<TuiHistoryLoadResult>;
     recovery?: boolean;
   } = {}): Promise<TuiHistoryLoadResult> => {
     cancelHistoryLoad(recovery);
     const { signal } = historyLoad;
+    if (recovery && historyRecovery) {
+      // Events queued before dispatch share the snapshot. Later ones may need newer data.
+      historyRecovery = { ...historyRecovery, readSignal: signal };
+    }
     if (!state.historyLoaded && !recovery) {
       onHistoryStateChange?.("loading");
     }
@@ -527,12 +532,25 @@ export function createSessionActions(context: SessionActionContext) {
       // Only the local backoff is capped at 30 s. The Gateway can ask us to wait longer.
       const delayMs = resolveSafeTimeoutDelayMs(retryAfterMs, { minMs: historyRetryDelayMs });
       historyRetryDelayMs = Math.min(historyRetryDelayMs * 2, maxHistoryRetryMs);
-      historyRetryTimer = setTimeout(() => {
-        if (canRecover()) {
-          void (retry ? retry() : loadHistory({ preserveBtw, recovery: true }));
-        }
-      }, delayMs);
-      historyRetryTimer.unref?.();
+      // Gap and session events join the next read so they respect the Gateway delay.
+      // A manual selection or reconnect still retires both the wait and the read.
+      const cancelled = { loaded: false, superseded: true } as const;
+      const attempt: Promise<TuiHistoryLoadResult> = sleepWithAbort(delayMs, signal, { ref: false })
+        .then(
+          () => {
+            if (!canRecover()) {
+              return cancelled;
+            }
+            return retry ? retry() : loadHistory({ preserveBtw, recovery: true });
+          },
+          () => cancelled,
+        )
+        .finally(() => {
+          if (historyRecovery?.result === attempt) {
+            historyRecovery = undefined;
+          }
+        });
+      historyRecovery = { result: attempt };
       onHistoryStateChange?.("retrying");
     };
     const superseded = (): TuiHistoryLoadResult => {
@@ -937,6 +955,7 @@ export function createSessionActions(context: SessionActionContext) {
     applySessionInfoFromPatch,
     applySessionMutationResult,
     loadHistory,
+    pendingHistoryRecovery: () => historyRecovery,
     cancelHistoryLoad,
     setSession,
     abortActive,

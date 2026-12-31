@@ -320,8 +320,11 @@ describe("runTui progressive non-blocking startup", () => {
         expect(term.renderedText()).toContain("initial message not sent");
         expect(term.renderedText()).toContain("session history unavailable");
       });
+      ctrl.backend.onGap?.({ expected: 4, received: 6 });
+      expect(loadHistory).toHaveBeenCalledOnce();
       term.emitInput("draft during recovery");
       await vi.waitFor(() => expect(loadHistory).toHaveBeenCalledTimes(2), { timeout: 3_000 });
+      expect(loadHistory.mock.calls[1]?.[0].recovery).toBe(true);
       expect(ctrl.sendChat).not.toHaveBeenCalled();
       const before = term.writes.length;
       snapshot.resolve({
@@ -333,6 +336,7 @@ describe("runTui progressive non-blocking startup", () => {
         const output = stripVTControlCharacters(term.writes.slice(before).join(""));
         expect(output).toContain("history recovered");
         expect(output).toContain("initial message not sent");
+        expect(output).toContain("gateway event gap: expected 4, got 6");
         expect(term.renderedText()).toContain("draft during recovery");
       });
       expect(ctrl.sendChat).not.toHaveBeenCalled();

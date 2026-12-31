@@ -123,6 +123,7 @@ import { createTuiTaskSuggestionController } from "./tui-task-suggestions.js";
 import type {
   SessionScope,
   TuiBoundGateway,
+  TuiHistoryLoadResult,
   TuiOptions,
   TuiResult,
   TuiStateAccess,
@@ -801,7 +802,7 @@ async function runConfiguredTui(
     CustomEditor,
     { text: string; images: readonly TuiPendingImageAttachment[] }[]
   >();
-  type EditorDraft = { submittedText?: string };
+  type EditorDraft = { submittedText?: string; withheldLaunchNotice?: string };
   const editorDrafts = new WeakMap<CustomEditor, EditorDraft>();
   const getEditorDraft = (target: CustomEditor): EditorDraft => {
     let draft = editorDrafts.get(target);
@@ -1502,6 +1503,16 @@ async function runConfiguredTui(
       if (phase === "ready") {
         historyStatus = undefined;
         restoreConnectionNotices();
+        // History replaces the log. A withheld launch belongs only to the editor
+        // that still has the original draft, never to a different chat.
+        const draft = editorDrafts.get(editor);
+        if (draft?.withheldLaunchNotice) {
+          if (opts.message && editor.getExpandedText().includes(opts.message.trim())) {
+            chatLog.addSystem(draft.withheldLaunchNotice);
+          } else {
+            delete draft.withheldLaunchNotice;
+          }
+        }
         busyQueue.schedule();
       } else {
         historyStatus = {
@@ -1529,7 +1540,7 @@ async function runConfiguredTui(
   const loadHistory = async (
     reason?: "reset" | "reconnect" | "toggle-thinking",
     recovery = false,
-  ) => {
+  ): Promise<TuiHistoryLoadResult> => {
     const activeRunAtStart = state.activeChatRunId;
     const reconcileMembership = captureHistoryRunMembership();
     const result = await loadHistorySnapshot({
@@ -1603,6 +1614,7 @@ async function runConfiguredTui(
     refreshSessionInfo,
     applySessionEventRow,
     loadHistory,
+    pendingHistoryRecovery: sessionActions.pendingHistoryRecovery,
     noteLocalRunId: localRunIds.note,
     isLocalRunId: localRunIds.has,
     forgetLocalRunId: localRunIds.forget,
@@ -1730,6 +1742,7 @@ async function runConfiguredTui(
     if (notice) {
       chatLog.addSystem(notice);
     }
+    return targetEditor;
   };
 
   const restoreQueuedStartupSubmit = (notice?: string): boolean => {
@@ -2156,11 +2169,13 @@ async function runConfiguredTui(
       await abortActive(params);
     },
     cancelQueuedStartupSubmit: () => restoreQueuedStartupSubmit("canceled queued message"),
-    returnTextToEditor: (text, notice) =>
-      restoreQueuedEntryToEditor(
+    returnTextToEditor: (text, notice) => {
+      const target = restoreQueuedEntryToEditor(
         { text, agentId: state.currentAgentId, sessionKey: state.currentSessionKey },
         notice,
-      ),
+      );
+      getEditorDraft(target).withheldLaunchNotice = notice;
+    },
     clearMessageQueue: () => busyQueue.clear(),
     pauseMessageQueue: (scope) => busyQueue.pause(scope),
     setActivityStatus,
@@ -2267,20 +2282,26 @@ async function runConfiguredTui(
     const pending = pendingDraftWork.get(target);
     const draft = editorDrafts.get(target);
     editorDrafts.delete(target);
+    const finish = (text: string) => {
+      if (editor === target) {
+        submit(text, snapshot);
+      } else {
+        restoreDraftText(target, text);
+      }
+      // Blocked submission restores the text. Keep its explanation with the returned draft.
+      if (draft?.withheldLaunchNotice && target.getExpandedText()) {
+        getEditorDraft(target).withheldLaunchNotice = draft.withheldLaunchNotice;
+      }
+    };
     if (!pending || !shouldAwaitPendingDraftIngestion(value)) {
-      submit(value, snapshot);
+      finish(value);
       return;
     }
     const submitted: EditorDraft = draft ?? {};
     submitted.submittedText = value;
     pending.submissions.push(submitted);
     void enqueueDraftWork(target, () => {
-      const text = pending.submissions.shift()?.submittedText ?? value;
-      if (editor !== target) {
-        restoreDraftText(target, text);
-        return;
-      }
-      submit(text, snapshot);
+      finish(pending.submissions.shift()?.submittedText ?? value);
     });
   };
   const submitBurst = createSubmitBurstCoalescer({

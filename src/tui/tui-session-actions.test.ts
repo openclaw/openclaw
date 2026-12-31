@@ -92,7 +92,12 @@ function createHarness({
     ...actions,
     spies,
     events: (overrides: Partial<Parameters<typeof createEventHandlers>[0]> = {}) =>
-      createEventHandlers({ ...shared, loadHistory: actions.loadHistory, ...overrides }),
+      createEventHandlers({
+        ...shared,
+        loadHistory: actions.loadHistory,
+        pendingHistoryRecovery: actions.pendingHistoryRecovery,
+        ...overrides,
+      }),
     commands: (overrides: Partial<Parameters<typeof createCommandHandlers>[0]>) =>
       createCommandHandlers({
         returnTextToEditor: vi.fn(),
@@ -1431,7 +1436,7 @@ describe("tui session actions", () => {
         .mockRejectedValueOnce(unavailableHistory())
         .mockResolvedValueOnce({ messages: [] });
       const onHistoryStateChange = vi.fn();
-      const { loadHistory, state, addSystem } = createHarness({
+      const { loadHistory, state, addSystem, pendingHistoryRecovery, events } = createHarness({
         backend: { loadHistory: history },
         context: { onHistoryStateChange },
       });
@@ -1439,18 +1444,28 @@ describe("tui session actions", () => {
       expect(history.mock.calls[0]?.[0].recovery).toBeUndefined();
       expect(addSystem).toHaveBeenCalledWith(expect.stringContaining("retrying automatically"));
 
-      for (const [index, delay] of [2_000, 6_000, 8_000, 16_000, 120_000, 30_000].entries()) {
+      const handlers = events();
+      const delays = [2_000, 6_000, 8_000, 16_000, 120_000, 30_000];
+      for (const [index, delay] of delays.entries()) {
+        if (delay === 120_000) {
+          handlers.reconcileHistoryAfterGap();
+          handlers.reconcileHistoryAfterGap();
+        }
+        const pending = pendingHistoryRecovery()?.result;
+        expect(pending).toBeDefined();
         await vi.advanceTimersByTimeAsync(delay - 1);
         expect(history).toHaveBeenCalledTimes(index + 1);
         expect(state.historyLoaded).toBe(false);
         expect(onHistoryStateChange).toHaveBeenLastCalledWith("retrying");
         await vi.advanceTimersByTimeAsync(1);
         expect(history.mock.calls[index + 1]?.[0].recovery).toBe(true);
+        await expect(pending).resolves.toMatchObject({ loaded: index === delays.length - 1 });
       }
       expect(state.historyLoaded).toBe(true);
       expect(onHistoryStateChange).toHaveBeenLastCalledWith("ready");
       await vi.advanceTimersByTimeAsync(60_000);
       expect(history).toHaveBeenCalledTimes(7);
+      expect(pendingHistoryRecovery()).toBeUndefined();
     } finally {
       vi.useRealTimers();
     }
@@ -1470,7 +1485,7 @@ describe("tui session actions", () => {
           }),
         );
       const onHistoryStateChange = vi.fn();
-      const { loadHistory, setSession, state } = createHarness({
+      const { loadHistory, setSession, state, events } = createHarness({
         backend: { loadHistory: history },
         context: { onHistoryStateChange },
       });
@@ -1479,6 +1494,9 @@ describe("tui session actions", () => {
       if (trigger === "timer") {
         await vi.advanceTimersByTimeAsync(2_000);
       } else {
+        const handlers = events();
+        handlers.reconcileHistoryAfterGap();
+        handlers.reconcileHistoryAfterGap();
         await setSession(state.currentSessionKey);
       }
       expect(state.historyLoaded).toBe(false);
@@ -1549,6 +1567,33 @@ describe("tui session actions", () => {
       }
     },
   );
+
+  it("reads once more for a gap that arrives after the recovery snapshot started", async () => {
+    vi.useFakeTimers();
+    try {
+      const snapshot = createDeferred<unknown>();
+      const history = vi
+        .fn<TuiBackend["loadHistory"]>()
+        .mockRejectedValueOnce(unavailableHistory())
+        .mockImplementationOnce(() => snapshot.promise)
+        .mockResolvedValueOnce({ messages: [], sessionInfo: mainSession });
+      const { loadHistory, events, state } = createHarness({ backend: { loadHistory: history } });
+      await loadHistory();
+      const handlers = events();
+      handlers.reconcileHistoryAfterGap();
+      await vi.advanceTimersByTimeAsync(2_000);
+      handlers.reconcileHistoryAfterGap();
+      expect(history).toHaveBeenCalledTimes(2);
+      expect(history.mock.calls[1]?.[0].signal?.aborted).toBe(false);
+      snapshot.resolve({ messages: [], sessionInfo: mainSession });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(history).toHaveBeenCalledTimes(3);
+      expect(history.mock.calls[2]?.[0].recovery).toBeUndefined();
+      expect(state.historyLoaded).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("runs an automatic history retry through the caller's reload", async () => {
     vi.useFakeTimers();
@@ -1646,15 +1691,22 @@ describe("tui session actions", () => {
         )
         .mockRejectedValue(new Error("gateway not connected"));
       const onHistoryStateChange = vi.fn();
-      const { loadHistory, cancelHistoryLoad, addSystem } = createHarness({
-        backend: { loadHistory: loadHistoryBackend },
-        context: { onHistoryStateChange },
-      });
+      const { loadHistory, cancelHistoryLoad, pendingHistoryRecovery, addSystem, events } =
+        createHarness({
+          backend: { loadHistory: loadHistoryBackend },
+          context: { onHistoryStateChange },
+        });
 
       await expect(loadHistory()).resolves.toEqual({ loaded: false, retrying: true });
       expect(onHistoryStateChange).toHaveBeenLastCalledWith("retrying");
 
+      const pending = pendingHistoryRecovery()?.result;
+      const handlers = events();
+      handlers.reconcileHistoryAfterGap();
+      handlers.reconcileHistoryAfterGap();
       cancelHistoryLoad();
+      await expect(pending).resolves.toEqual({ loaded: false, superseded: true });
+      expect(pendingHistoryRecovery()).toBeUndefined();
       await vi.advanceTimersByTimeAsync(30_000);
 
       expect(loadHistoryBackend).toHaveBeenCalledTimes(1);

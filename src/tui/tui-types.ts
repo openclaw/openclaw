@@ -52,6 +52,12 @@ export type TuiHistoryRunOutcome =
   | { state: "completed" | "interrupted" }
   | { state: "failed"; errorMessage: string };
 
+export type TuiHistoryRecovery = {
+  result: Promise<TuiHistoryLoadResult>;
+  readSignal?: AbortSignal;
+  followUp?: Promise<TuiHistoryLoadResult>;
+};
+
 export type TuiHistoryLoadResult =
   | { loaded: true; runOutcome: TuiHistoryRunOutcome; activeRunIds?: string[] }
   | { loaded: false; retrying?: boolean; superseded?: boolean };

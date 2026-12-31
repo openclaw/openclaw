@@ -42,6 +42,7 @@ import type {
   SessionChangedEvent,
   SessionMessageEvent,
   TuiHistoryLoadResult,
+  TuiHistoryRecovery,
   TuiSessionRow,
 } from "./tui-types.js";
 
@@ -58,6 +59,7 @@ type EventHandlerContext = Omit<
   };
   updateFooter: () => void;
   loadHistory: () => Promise<TuiHistoryLoadResult>;
+  pendingHistoryRecovery?: () => TuiHistoryRecovery | undefined;
   applySessionEventRow?: (row: TuiSessionRow) => boolean;
   noteLocalRunId?: (runId: string) => void;
   isLocalBtwRunId?: (runId: string) => boolean;
@@ -84,6 +86,7 @@ export function createEventHandlers(context: EventHandlerContext) {
   const runCoordinator = new TuiSessionRunCoordinator({
     state,
     loadHistory,
+    pendingHistoryRecovery: context.pendingHistoryRecovery,
     hasDisplayedFailure: (runId) => chatLog.showFailureHint?.(runId) ?? false,
     restoreTerminalError: (message) => chatLog.addSystem(message),
     requestRender: (force) => tui.requestRender(force),
