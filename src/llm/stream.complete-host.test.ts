@@ -25,30 +25,34 @@ import { createAssistantMessageEventStream } from "./utils/event-stream.js";
 afterEach(() => vi.useRealTimers());
 const emptyContext: Context = { messages: [] };
 
+const liveToken = { timeToFirstTokenMs: 60 };
+const generated = { ...liveToken, generationDurationMs: 40 };
+const bounded = (timeToFirstTokenUpperBoundMs: number) => ({ timeToFirstTokenUpperBoundMs });
+
 it.each([
-  "off",
-  "metrics",
-  "traced",
-  "buffered",
-  "result only",
-  "result driven",
-  "opaque result",
-  "opaque ended",
-  "rejected",
-  "recovered",
-  "recovered end",
-  "recovered missing end",
-  "drained",
-  "terminal only",
-  "no terminal",
-  "late content",
-  "unstamped text",
-  "passive end",
-  "queued whitespace",
-  "unstamped recovery",
-  "end only",
-  "failed",
-] as const)("isolated completion timing: %s", async (mode) => {
+  ["off", {}],
+  ["metrics", {}],
+  ["traced", generated],
+  ["buffered", bounded(60)],
+  ["result only", bounded(750)],
+  ["result driven", generated],
+  ["opaque result", bounded(750)],
+  ["opaque ended", bounded(750)],
+  ["rejected", liveToken],
+  ["recovered", liveToken],
+  ["recovered end", liveToken],
+  ["recovered missing end", liveToken],
+  ["drained", generated],
+  ["terminal only", bounded(100)],
+  ["no terminal", liveToken],
+  ["late content", bounded(750)],
+  ["unstamped text", bounded(100)],
+  ["passive end", generated],
+  ["queued whitespace", generated],
+  ["unstamped recovery", bounded(750)],
+  ["end only", generated],
+  ["failed", liveToken],
+] as const)("isolated completion timing: %s", async (mode, timing) => {
   const { model, message, providerStream } = createCompletionRuntime();
   const { completeWithPreparedSimpleCompletionModel } =
     await import("../agents/simple-completion-execution.js");
@@ -92,8 +96,8 @@ it.each([
       )
     : undefined;
   using clock = vi.spyOn(Date, "now").mockReturnValue(origin);
-  let clockReads = 0;
-  let timingWrites = 0;
+  const measureDeltaWork = !enabled || mode === "metrics";
+  let deltaWork: { clockReads: number; timingWrites: number } | undefined;
   providerStream.mockImplementationOnce(() => {
     const output = prebuilt ?? createAssistantMessageEventStream();
     const produce = () => {
@@ -124,9 +128,9 @@ it.each([
         output.push({ type: "text_delta", contentIndex: 0, delta: "  ", buffered: true });
       }
       clock.mockReturnValue(origin + 60);
-      const before = clock.mock.calls.length;
-      const writes = vi.spyOn(WeakMap.prototype, "set");
-      try {
+      {
+        using writes = measureDeltaWork ? vi.spyOn(WeakMap.prototype, "set") : undefined;
+        const before = clock.mock.calls.length;
         for (const delta of "configured") {
           output.push({
             type: "text_delta",
@@ -135,12 +139,15 @@ it.each([
             ...(mode === "buffered" ? { buffered: true as const } : {}),
           });
         }
-        clockReads = clock.mock.calls.length - before;
-        timingWrites = writes.mock.calls.filter(
-          ([event]) => typeof event === "object" && "type" in event && event.type === "text_delta",
-        ).length;
-      } finally {
-        writes.mockRestore();
+        if (writes) {
+          deltaWork = {
+            clockReads: clock.mock.calls.length - before,
+            timingWrites: writes.mock.calls.filter(
+              ([event]) =>
+                typeof event === "object" && "type" in event && event.type === "text_delta",
+            ).length,
+          };
+        }
       }
       clock.mockReturnValue(origin + 100);
       if (mode === "recovered end" || mode === "recovered missing end") {
@@ -243,64 +250,37 @@ it.each([
     }
     expect(providerStream).toHaveBeenCalledTimes(1);
     await waitForDiagnosticEventsDrained();
-    if (enabled) {
-      if (rejected) {
-        expect.soft(calls[0]).not.toHaveProperty("timeToFirstByteMs");
-        expect.soft(calls[0]).not.toHaveProperty("responseStreamBytes");
-      } else {
-        expect.soft(calls[0]).toMatchObject({
-          timeToFirstByteMs: 750,
-          responseStreamBytes: Buffer.byteLength(JSON.stringify(final)),
-        });
-      }
+    if (measureDeltaWork) {
+      expect(deltaWork).toEqual({ clockReads: 0, timingWrites: 0 });
     }
-    if (!enabled || mode === "metrics") {
-      expect({ clockReads, timingWrites }).toEqual({ clockReads: 0, timingWrites: 0 });
-      if (enabled) {
-        expect(calls).toMatchObject([{ type: "model.call.completed" }]);
-        expect(calls[0]).not.toHaveProperty("timeToFirstTokenMs");
-      }
+    if (!enabled) {
       return;
     }
     expect(calls).toHaveLength(1);
-    expect(calls[0]).toMatchObject({
-      type: failed ? "model.call.error" : "model.call.completed",
-      durationMs: 750,
-      purpose: "session-activity-summary",
-    });
-    if (
-      mode === "result only" ||
-      opaque ||
-      mode === "buffered" ||
-      mode === "terminal only" ||
-      mode === "unstamped text" ||
-      mode === "late content" ||
-      unstamped
-    ) {
-      expect(calls[0]).toHaveProperty(
-        "timeToFirstTokenUpperBoundMs",
-        mode === "buffered"
-          ? 60
-          : mode === "terminal only" || mode === "unstamped text"
-            ? 100
-            : 750,
-      );
-      expect(calls[0]).not.toHaveProperty("timeToFirstTokenMs");
+    const [call] = calls;
+    if (rejected) {
+      expect.soft(call).not.toHaveProperty("timeToFirstByteMs");
+      expect.soft(call).not.toHaveProperty("responseStreamBytes");
     } else {
-      expect(calls[0]).toHaveProperty("timeToFirstTokenMs", 60);
-      expect(calls[0]).not.toHaveProperty("timeToFirstTokenUpperBoundMs");
+      expect.soft(call).toMatchObject({
+        timeToFirstByteMs: 750,
+        responseStreamBytes: Buffer.byteLength(JSON.stringify(final)),
+      });
     }
-    if (
-      mode === "passive end" ||
-      mode === "queued whitespace" ||
-      mode === "traced" ||
-      mode === "end only" ||
-      mode === "result driven" ||
-      mode === "drained"
-    ) {
-      expect(calls[0]).toHaveProperty("generationDurationMs", 40);
-    } else {
-      expect(calls[0]).not.toHaveProperty("generationDurationMs");
+    expect(call).toMatchObject({ type: failed ? "model.call.error" : "model.call.completed" });
+    if (mode === "metrics") {
+      expect(call).not.toHaveProperty("timeToFirstTokenMs");
+      return;
+    }
+    expect(call).toMatchObject({ durationMs: 750, purpose: "session-activity-summary", ...timing });
+    for (const key of [
+      "timeToFirstTokenMs",
+      "timeToFirstTokenUpperBoundMs",
+      "generationDurationMs",
+    ]) {
+      if (!(key in timing)) {
+        expect(call).not.toHaveProperty(key);
+      }
     }
   } finally {
     stop?.();

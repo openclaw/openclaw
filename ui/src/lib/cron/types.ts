@@ -31,6 +31,7 @@ export type CronFormState = {
   sessionKey: string;
   clearAgent: boolean;
   enabled: boolean;
+  lifetime?: CronJob["lifetime"];
   deleteAfterRun: boolean;
   scheduleKind: CronJob["schedule"]["kind"];
   eventServer: string;

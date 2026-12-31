@@ -633,21 +633,19 @@ export async function resolveEmbeddedModelSelection(params: {
     agentRuntime: thinkingRuntime,
     preparedModelProfile,
   });
-  if (!primaryThinking.supported) {
-    const explicitThink = Boolean(params.thinkOnce || params.thinkOverride);
-    const isSubagentSpawnRun = params.isSubagentLane && isSubagentSessionKey(params.sessionKey);
-    const closestOnce =
-      params.opts.thinkingOnceClosest === true && params.thinkOnce && !params.thinkOverride;
-    if (
-      explicitThink &&
-      !isSubagentSpawnRun &&
-      params.opts.normalizeThinkingLevelOverride !== true &&
-      !closestOnce
-    ) {
-      throw new Error(
-        `Thinking level "${primaryThinking.requestedLevel}" is not supported for ${provider}/${model}. Use one of: ${formatThinkingLevels(provider, model, ", ", thinkingCatalog, thinkingRuntime)}.`,
-      );
-    }
+  const explicitThink = Boolean(params.thinkOnce || params.thinkOverride);
+  const isSubagentSpawnRun = params.isSubagentLane && isSubagentSessionKey(params.sessionKey);
+  const closestOnce =
+    params.opts.thinkingOnceClosest === true && params.thinkOnce && !params.thinkOverride;
+  const strictPrimaryThinking =
+    explicitThink &&
+    !isSubagentSpawnRun &&
+    params.opts.normalizeThinkingLevelOverride !== true &&
+    !closestOnce;
+  if (!primaryThinking.supported && strictPrimaryThinking) {
+    throw new Error(
+      `Thinking level "${primaryThinking.requestedLevel}" is not supported for ${provider}/${model}. Use one of: ${formatThinkingLevels(provider, model, ", ", thinkingCatalog, thinkingRuntime)}.`,
+    );
   }
   if (params.thinkOverride && params.sessionKey && !params.suppressVisibleSessionEffects) {
     const now = Date.now();
@@ -705,6 +703,7 @@ export async function resolveEmbeddedModelSelection(params: {
     preparedModelProfile,
     ...(loadDeferredThinkingCatalog ? { loadDeferredThinkingCatalog } : {}),
     immutableThinkLevel,
+    ...(strictPrimaryThinking ? { strictPrimaryThinking: true as const } : {}),
     effectiveTurnThinkLevel: primaryThinking.requestedLevel,
     sessionFile,
   };

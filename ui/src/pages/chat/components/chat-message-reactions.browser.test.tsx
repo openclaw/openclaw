@@ -3,7 +3,7 @@ import "../../../styles/base.css";
 import { page, userEvent } from "vitest/browser";
 import { cleanupSolid, mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { MessageReactionPicker } from "./chat-message-reactions-view.tsx";
-import { ChatSessionVirtualizerHost } from "./chat-transcript-virtualizer-host.ts";
+import { ChatTranscriptHost } from "./chat-transcript-host.ts";
 import "../../../styles/chat/grouped.css";
 import "../../../styles/chat/layout.css";
 
@@ -29,7 +29,12 @@ it("keeps the reaction picker beside its message after a virtualized transcript 
     ),
     { container: pickerHost },
   );
-  const session = new ChatSessionVirtualizerHost(() => queueMicrotask(paint), 1360);
+  const session = new ChatTranscriptHost(() => queueMicrotask(paint), {
+    scrollTop: 1360,
+    anchorToEnd: false,
+    rowKey: "row:17",
+    rowTop: 0,
+  });
   session.layout.ready = true;
   function paint() {
     if (!session.connected) {
@@ -50,9 +55,6 @@ it("keeps the reaction picker beside its message after a virtualized transcript 
     session.connect();
     paint();
     await expect.poll(() => session.isPositionSettled).toBe(true);
-    const firstIndex = () =>
-      Number(viewport.querySelector(".chat-virtual-row")?.getAttribute("data-index"));
-    await expect.poll(firstIndex).toBeGreaterThan(0);
     const trigger = picker.getByRole("button", { name: "Add reaction" });
     const openPicker = async () => {
       await userEvent.click(trigger);

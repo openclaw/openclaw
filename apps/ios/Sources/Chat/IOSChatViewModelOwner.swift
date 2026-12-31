@@ -23,6 +23,7 @@ final class IOSChatViewModelOwner {
         /// A checkout may exist without a branch name.
         struct Checkout: Equatable {
             let branch: String?
+            let hasActiveRun: Bool
         }
 
         let target: OpenClawChatSessionTarget
@@ -41,8 +42,9 @@ final class IOSChatViewModelOwner {
             self.header = active.map(Header.init)
             if let current, current.worktree != nil || current.repository != nil {
                 self
-                    .checkout = Checkout(branch: current.worktree?.branch ?? current.repository?["branch"]?
-                        .value as? String)
+                    .checkout = Checkout(
+                        branch: current.worktree?.branch ?? current.repository?["branch"]?.value as? String,
+                        hasActiveRun: current.hasActiveRun == true)
             } else {
                 self.checkout = nil
             }
