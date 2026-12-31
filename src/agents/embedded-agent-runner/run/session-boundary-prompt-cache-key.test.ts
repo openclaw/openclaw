@@ -69,6 +69,21 @@ describe("resolveSessionBoundaryPromptCacheKey", () => {
     );
   });
 
+  it("rotates only derived session hints on a same-ID conversation reset", () => {
+    const key = (lifecycleRevision: string, promptCacheKey?: string, scoped = true) =>
+      resolveSessionBoundaryPromptCacheKey({
+        ...scope,
+        sessionId: "retained",
+        lifecycleRevision,
+        promptCacheKeyScope: scoped ? "session" : undefined,
+        promptCacheKey,
+      });
+    expect(key("before")).not.toBe(key("after"));
+    expect(key("after")).toBe(key("after"));
+    expect(key("after", "explicit")).toBe("explicit");
+    expect(key("before", undefined, false)).toBe(key("after", undefined, false));
+  });
+
   it("sends no derived key to non-OpenAI APIs", () => {
     expect(
       resolveSessionBoundaryPromptCacheKey({ ...scope, api: "anthropic-messages" }),
