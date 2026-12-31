@@ -238,7 +238,9 @@ sudo journalctl -u openclaw-gateway.service
 
 `ExecStart=` must start with an absolute Node or compatible Bun path, not the
 `openclaw` launcher or a wrapper. See the [system service example and retry steps](/gateway#supervision-and-service-lifecycle).
-Move wrapper environment values to an operator-owned `EnvironmentFile=` drop-in.
+If a wrapper only loads environment values, move them to an operator-owned
+`EnvironmentFile=` drop-in. For other wrappers, follow the recovery instructions
+printed by the refused update.
 
 Before a significant update, create a verified backup as the service account.
 
