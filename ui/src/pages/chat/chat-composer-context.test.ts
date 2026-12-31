@@ -417,6 +417,30 @@ describe("renderChatComposer context usage", () => {
     }
   });
 
+  it("shows a native Claude login's own quota under automatic account selection", async () => {
+    const container = renderComposer({
+      session: { modelProvider: "anthropic" },
+      authProfileId: null,
+      providerUsage: planUsage([
+        {
+          provider: "claude-cli",
+          displayName: "Claude CLI",
+          status: "ok",
+          profiles: [],
+          nativeAuth: { kind: "subscription", plan: "Max" },
+          usage: {
+            providerId: "anthropic",
+            authProfileId: "anthropic:claude-cli",
+            windows: [{ label: "Week", usedPercent: 42 }],
+          },
+        },
+      ]),
+    });
+    await waitForSolid(() => expect(container.textContent).toContain("42%"));
+    expect(container.textContent).toContain("Week");
+    expect(container.textContent).not.toContain("Quota account unknown");
+  });
+
   it("does not guess a quota account from provider response order", () => {
     const first = planProvider("openai", "OpenAI", [["Week", 10]], {
       usage: { accountEmail: "first@example.test" },

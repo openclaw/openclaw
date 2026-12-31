@@ -1289,36 +1289,40 @@ registerModelAuthLogoutTests({
   oauthCredential,
 });
 
+function prepareNativeClaudeLogin() {
+  setPreparedMetadataSnapshot(
+    createPluginMetadataSnapshotFixture({
+      plugins: [
+        {
+          id: "anthropic",
+          origin: "bundled",
+          cliBackends: ["claude-cli"],
+          providerNames: { "claude-cli": "Claude CLI" },
+        },
+      ],
+    }),
+  );
+  const snapshot = createPreparedOwnerSnapshot("main");
+  mocks.readPreparedCatalog.mockResolvedValue({
+    ...snapshot,
+    authModes: resolveUsableAgentCredentialModes({
+      "claude-cli": {
+        type: "api_key",
+        key: "synthetic-native-presence",
+        nativeAuth: {
+          runtime: "claude-cli",
+          mode: "oauth",
+          display: { kind: "subscription", plan: "Max" },
+        },
+      },
+    }),
+  });
+}
+
 it.each([["operator.admin"], ["operator.read"]])(
   "projects prepared native billing metadata without a saved account (%s)",
   async (scope) => {
-    setPreparedMetadataSnapshot(
-      createPluginMetadataSnapshotFixture({
-        plugins: [
-          {
-            id: "anthropic",
-            origin: "bundled",
-            cliBackends: ["claude-cli"],
-            providerNames: { "claude-cli": "Claude CLI" },
-          },
-        ],
-      }),
-    );
-    const snapshot = createPreparedOwnerSnapshot("main");
-    mocks.readPreparedCatalog.mockResolvedValue({
-      ...snapshot,
-      authModes: resolveUsableAgentCredentialModes({
-        "claude-cli": {
-          type: "api_key",
-          key: "synthetic-native-presence",
-          nativeAuth: {
-            runtime: "claude-cli",
-            mode: "oauth",
-            display: { kind: "subscription", plan: "Max" },
-          },
-        },
-      }),
-    });
+    prepareNativeClaudeLogin();
     const options = createOptions({}, [scope]);
     await handler(options);
     expectSuccess(
@@ -1339,3 +1343,52 @@ it.each([["operator.admin"], ["operator.read"]])(
     expect(mocks.loadDeferredCatalog).not.toHaveBeenCalled();
   },
 );
+
+it("shows the native Claude login's own quota on its row", async () => {
+  prepareNativeClaudeLogin();
+  const weekly = { label: "Week", usedPercent: 42, resetAt: 1_800_000_000_000 };
+  mocks.loadProviderUsageSummary.mockImplementation(async (opts) => ({
+    updatedAt: 1,
+    providers:
+      opts?.requiredAuthProfileId === "anthropic:claude-cli"
+        ? [
+            {
+              provider: "anthropic",
+              displayName: "Anthropic",
+              windows: [weekly],
+              plan: "Max",
+              authProfileId: "anthropic:claude-cli",
+              updatedAt: 1,
+            },
+          ]
+        : [],
+  }));
+  const result = await readAuthStatus({ refreshUsage: true });
+  expect(result.providers).toEqual([
+    expect.objectContaining({
+      provider: "claude-cli",
+      profiles: [],
+      usage: {
+        providerId: "anthropic",
+        updatedAt: 1,
+        windows: [weekly],
+        plan: "Max",
+        usageSource: "profile",
+        authProfileId: "anthropic:claude-cli",
+      },
+    }),
+  ]);
+});
+
+it("does not read native Claude quota when a saved Anthropic account could serve the chat", async () => {
+  prepareNativeClaudeLogin();
+  mockHealthProvider({
+    provider: "anthropic",
+    status: "ok",
+    profiles: [healthProfile("anthropic", "oauth", "ok")],
+  });
+  await readAuthStatus({ refreshUsage: true });
+  expect(mocks.loadProviderUsageSummary).not.toHaveBeenCalledWith(
+    expect.objectContaining({ requiredAuthProfileId: "anthropic:claude-cli" }),
+  );
+});

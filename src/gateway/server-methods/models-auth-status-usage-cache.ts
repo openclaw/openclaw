@@ -138,6 +138,7 @@ function scheduleProviderUsageRefresh(
     agentId: string;
     authStore?: AuthProfileStore;
     providerIds: UsageProviderId[];
+    requiredAuthProfileId?: string;
     previous?: ProviderUsageCacheEntry;
   },
 ): Promise<UsageSummary> {
@@ -158,6 +159,9 @@ function scheduleProviderUsageRefresh(
       agentDir: params.agentDir,
       authStore: params.authStore,
       config: params.configRef,
+      ...(params.requiredAuthProfileId
+        ? { requiredAuthProfileId: params.requiredAuthProfileId }
+        : {}),
       timeoutMs: PROVIDER_USAGE_TIMEOUT_MS,
     })
       .then((freshUsage) => {
@@ -207,12 +211,13 @@ type ProviderUsageCacheParams = {
   coldRead?: "refresh-marker";
   forceRefresh?: boolean;
   providerIds: UsageProviderId[];
+  requiredAuthProfileId?: string;
   now: number;
 };
 
 function resolveProviderUsageCacheRead(params: ProviderUsageCacheParams) {
   const providerIds = params.providerIds.toSorted();
-  const providerKey = providerIds.join("\0");
+  const providerKey = [params.requiredAuthProfileId ?? "", ...providerIds].join("\0");
   const credentialKey = scopeProviderUsageCredentialKey(params.credentialKey, providerIds);
   const cached = usageCacheByAgentId.get(params.agentId)?.get(providerKey);
   const matching =
@@ -236,6 +241,7 @@ function resolveProviderUsageCacheRead(params: ProviderUsageCacheParams) {
       configRef: params.configRef,
       credentialKey,
       providerIds,
+      requiredAuthProfileId: params.requiredAuthProfileId,
       providerKey,
       previous: matching,
     },
