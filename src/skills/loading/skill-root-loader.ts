@@ -431,9 +431,8 @@ function selectPluginEntries(
   const entries: SourceEntry[] = [];
   for (const file of strongestFirst) {
     if ("entry" in file) {
-      if (unresolved.delete(file.entry.skill.name)) {
-        entries.push(file.entry);
-      }
+      unresolved.delete(file.entry.skill.name);
+      entries.push(file.entry);
       continue;
     }
     const known = knownNames.get(file.filePath);
@@ -452,7 +451,16 @@ function selectPluginEntries(
       }
     }
   }
-  return entries.toReversed();
+  const directoryNames = new Set(
+    entries
+      .filter(({ skill }) => isDirectorySkillInstruction(skill.filePath))
+      .map(({ skill }) => skill.name),
+  );
+  return entries
+    .filter(
+      ({ skill }) => isDirectorySkillInstruction(skill.filePath) || !directoryNames.has(skill.name),
+    )
+    .toReversed();
 }
 
 export function loadWorkspaceSkillSourceEntries(

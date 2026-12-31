@@ -456,9 +456,11 @@ describe("resolvePluginSkillRoots", () => {
           pluginSkillsDir: f.m,
           config: { ...f.config, skills: { limits: { maxSkillsLoadedPerSource } } },
         });
-        expect(entries.find(({ skill }) => skill.name === "reviewer")?.skill.filePath).toBe(
-          path.join(directory, "SKILL.md"),
+        const winner = entries.find(({ skill }) => skill.name === "reviewer")!.skill;
+        expect(await fs.realpath(winner.filePath)).toBe(
+          await fs.realpath(path.join(directory, "SKILL.md")),
         );
+        expect(await fs.readFile(winner.filePath, "utf8")).toBe(body);
       }
       expect(inspectSkills(plugin).skillDetails).toContainEqual({
         name: "reviewer",
@@ -498,20 +500,31 @@ describe("resolvePluginSkillRoots", () => {
         { ...agentPlugin(f.p), bundleFormat },
         { ...agentPlugin(f.o), bundleFormat, id: "other" },
       );
-      for (const maxSkillsLoadedPerSource of [1, 2]) {
-        const entries = loadWorkspaceSkills(f.w, {
-          pluginSkillsDir: f.m,
-          config: {
-            ...enabled("helper", "other"),
-            skills: { limits: { maxSkillsLoadedPerSource } },
-          },
-        });
-        expect(entries.find(({ skill }) => skill.name === "shared-guide")?.skill.description).toBe(
-          "First",
-        );
-        expect(entries.some(({ skill }) => skill.name === "zzz-unrelated")).toBe(
-          bundleFormat === "agent",
-        );
+      const info = vi.fn();
+      setLoggerOverride({ level: "silent", consoleLevel: "info" });
+      loggingState.rawConsole = { log: info, info, warn: vi.fn(), error: vi.fn() };
+      try {
+        for (const maxSkillsLoadedPerSource of [1, 2]) {
+          const entries = loadWorkspaceSkills(f.w, {
+            pluginSkillsDir: f.m,
+            config: {
+              ...enabled("helper", "other"),
+              skills: { limits: { maxSkillsLoadedPerSource } },
+            },
+          });
+          expect(
+            entries.find(({ skill }) => skill.name === "shared-guide")?.skill.description,
+          ).toBe("First");
+          expect(entries.some(({ skill }) => skill.name === "zzz-unrelated")).toBe(
+            bundleFormat === "agent",
+          );
+        }
+        expect(info.mock.calls.flat().join("\n")).toContain("shared-guide");
+        expect(info.mock.calls.flat().join("\n")).toContain("shadows");
+      } finally {
+        setLoggerOverride(null);
+        loggingState.rawConsole = null;
+        resetLogger();
       }
     },
   );
