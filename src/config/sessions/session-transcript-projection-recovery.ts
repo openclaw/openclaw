@@ -55,7 +55,7 @@ export async function waitForSessionTranscriptRebuild(
   scope: SessionTranscriptReadScope,
   assertCurrent: () => void,
   abortSignal?: AbortSignal,
-): Promise<boolean> {
+): Promise<void> {
   const recovery = await prepareProjectionRecovery(scope, abortSignal, assertCurrent);
   if (
     !recovery ||
@@ -65,7 +65,7 @@ export async function waitForSessionTranscriptRebuild(
       abortSignal,
     ))
   ) {
-    return false;
+    return;
   }
   assertCurrent();
   startSessionTranscriptIndexReconcile(recovery.prepared);
@@ -75,5 +75,4 @@ export async function waitForSessionTranscriptRebuild(
     abortSignal,
   );
   assertCurrent();
-  return true;
 }
