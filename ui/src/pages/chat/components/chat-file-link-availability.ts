@@ -269,7 +269,6 @@ export async function checkFileLinkAvailability(
         .then(settle, () => settle(null));
       const retry: typeof unresolved = [];
       for (const item of unresolved) {
-        // Batch order cannot isolate a link: the Gateway regroups paths by workspace.
         if (
           checks.transientRetries.get(item.key) === MAX_TRANSIENT_RETRIES &&
           checks.deferredRetries.get(item.key) === MAX_DEFERRED_RETRIES
@@ -300,7 +299,6 @@ export async function checkFileLinkAvailability(
   if (finalTurns.length === 0) {
     return;
   }
-  // The Gateway probes one path per workspace at a time, so parallel turns would share a deadline.
   checks.finalTurns = checks.finalTurns.then(async () => {
     for (const { sessionKey, agentId, batch, batchKeys } of finalTurns) {
       await runBatch(sessionKey, agentId, batch, batchKeys);
