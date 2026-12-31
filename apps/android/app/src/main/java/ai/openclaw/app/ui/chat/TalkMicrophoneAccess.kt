@@ -2,6 +2,7 @@ package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.R
+import ai.openclaw.app.VoiceCaptureMode
 import ai.openclaw.app.chat.SelectedTalkTarget
 import ai.openclaw.app.hasPermission
 import ai.openclaw.app.i18n.nativeString
@@ -10,11 +11,15 @@ import ai.openclaw.app.ui.RefreshOnResume
 import ai.openclaw.app.ui.VoiceFooter
 import ai.openclaw.app.ui.VoiceHeading
 import ai.openclaw.app.ui.VoicePage
+import ai.openclaw.app.ui.VoiceSettingsScreen
 import ai.openclaw.app.ui.VoiceWindow
 import ai.openclaw.app.ui.design.ClawPrimaryButton
 import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.voiceAgentName
 import ai.openclaw.app.ui.voiceGatewayName
+import ai.openclaw.app.voice.TalkFailureNotice
+import ai.openclaw.app.voice.TalkPhase
+import ai.openclaw.app.voice.TalkPresentation
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -60,6 +65,7 @@ internal class TalkEntry(
   private val scope: CoroutineScope,
   target: SelectedTalkTarget? = null,
   step: TalkEntryStep? = null,
+  unspokenReply: String? = null,
 ) {
   var target by mutableStateOf(target)
     private set
@@ -70,8 +76,23 @@ internal class TalkEntry(
   var callTarget by mutableStateOf<SelectedTalkTarget?>(null)
     private set
   var setupOpen by mutableStateOf(false)
+  var talkOpen by mutableStateOf(false)
+  var settingsOpen by mutableStateOf(false)
+  var unspokenReply by mutableStateOf(unspokenReply)
+    private set
+  var reachedConversation by mutableStateOf(false)
+    private set
+  private var talkActive by mutableStateOf(false)
 
   val occupied: Boolean get() = starting || step != null || callTarget != null
+
+  /** A desktop request waits for a page the person must answer, and opens above a running conversation. */
+  fun allowsDesktop(
+    captureMode: VoiceCaptureMode,
+    failure: TalkFailureNotice?,
+  ): Boolean =
+    !occupied && !setupOpen && unspokenReply == null && failure?.endedTalk != true &&
+      talkActive == (captureMode == VoiceCaptureMode.TalkMode)
 
   fun start() {
     if (occupied) return
@@ -136,6 +157,35 @@ internal class TalkEntry(
     step = null
   }
 
+  /** Opens the conversation once per start, so returning to the chat never reopens it. */
+  fun onTalkChanged(
+    active: Boolean,
+    phase: TalkPhase,
+  ) {
+    if (active && !talkActive) {
+      reachedConversation = false
+      unspokenReply = null
+      talkOpen = true
+    } else if (!active && talkActive) {
+      talkOpen = false
+      if (unspokenReply == null) settingsOpen = false
+    }
+    talkActive = active
+    if (active && phase != TalkPhase.Starting) reachedConversation = true
+  }
+
+  /** The microphone stops with the audio; the person reads the reply and decides what to do next. */
+  fun keepUnspokenReply(notice: TalkFailureNotice) {
+    unspokenReply = notice.unspokenReply ?: return
+    viewModel.acknowledgeTalkModeFailure(notice)
+    viewModel.setTalkModeEnabled(false)
+  }
+
+  fun closeReply() {
+    unspokenReply = null
+    settingsOpen = false
+  }
+
   fun endCall() {
     callTarget = null
   }
@@ -186,8 +236,8 @@ internal fun rememberTalkEntry(viewModel: MainViewModel): TalkEntry {
       viewModel,
       saver =
         listSaver<TalkEntry, java.io.Serializable?>(
-          save = { listOf(it.target, it.step) },
-          restore = { TalkEntry(viewModel, context, scope, it[0] as SelectedTalkTarget?, it[1] as TalkEntryStep?) },
+          save = { listOf(it.target, it.step, it.unspokenReply) },
+          restore = { TalkEntry(viewModel, context, scope, it[0] as SelectedTalkTarget?, it[1] as TalkEntryStep?, it[2] as String?) },
         ),
     ) { TalkEntry(viewModel, context, scope) }
   val microphonePermission =
@@ -201,24 +251,24 @@ internal fun rememberTalkEntry(viewModel: MainViewModel): TalkEntry {
   RefreshOnResume(LocalLifecycleOwner.current, entry) {
     if (entry.step == TalkEntryStep.MicrophoneBlocked && context.hasPermission(Manifest.permission.RECORD_AUDIO)) entry.proceed()
   }
-  entry.step?.let { step ->
-    TalkEntryPage(
-      step = step,
-      agentName = voiceAgentName(viewModel),
-      gatewayName = voiceGatewayName(viewModel),
-      busy = entry.starting,
-      onAllowMicrophone = { microphonePermission.launch(arrayOf(Manifest.permission.RECORD_AUDIO)) },
-      onOpenSettings = { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))) },
-      onRetry = { if (step == TalkEntryStep.ProviderUnavailable) entry.retryProvider() else entry.proceed() },
-      onReconnect = viewModel::refreshGatewayConnection,
-      connected = connection.isConnected,
-      onClose = entry::close,
-    )
-  }
+  val captureMode by viewModel.voiceCaptureMode.collectAsState()
+  val talk by viewModel.talkPresentation.collectAsState()
+  val failure by viewModel.talkFailureNotice.collectAsState()
+  val talkActive = captureMode == VoiceCaptureMode.TalkMode
+  LaunchedEffect(talkActive, talk.phase) { entry.onTalkChanged(talkActive, talk.phase) }
+  LaunchedEffect(failure) { failure?.takeIf { it.unspokenReply != null }?.let(entry::keepUnspokenReply) }
+  TalkWindow(
+    viewModel = viewModel,
+    entry = entry,
+    talk = talk.takeIf { talkActive && entry.talkOpen },
+    failure = failure?.takeIf { it.unspokenReply == null },
+    connected = connection.isConnected,
+    onAllowMicrophone = { microphonePermission.launch(arrayOf(Manifest.permission.RECORD_AUDIO)) },
+    onOpenSettings = { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))) },
+  )
   entry.callTarget?.let { target ->
     key(target) { LiveCameraDialog(viewModel, target, onDismiss = entry::endCall) }
   }
-  TalkFailurePrompt(viewModel)
   if (entry.setupOpen) {
     TalkSetupSheet(
       gatewayName = voiceGatewayName(viewModel),
@@ -230,6 +280,79 @@ internal fun rememberTalkEntry(viewModel: MainViewModel): TalkEntry {
     )
   }
   return entry
+}
+
+/** One window for every step of a Talk tap, so moving between steps never flashes the chat. */
+@Composable
+private fun TalkWindow(
+  viewModel: MainViewModel,
+  entry: TalkEntry,
+  talk: TalkPresentation?,
+  failure: TalkFailureNotice?,
+  connected: Boolean,
+  onAllowMicrophone: () -> Unit,
+  onOpenSettings: () -> Unit,
+) {
+  val step = entry.step
+  val reply = entry.unspokenReply
+  val ended = failure?.takeIf { it.endedTalk }
+  if (step == null && reply == null && ended == null && talk == null) return
+  val agentName = voiceAgentName(viewModel)
+  val settingsOpen = entry.settingsOpen && step == null && (reply != null || talk != null)
+  val endTalk = { viewModel.setTalkModeEnabled(false) }
+  val back: () -> Unit =
+    when {
+      settingsOpen -> ({ entry.settingsOpen = false })
+      step != null -> entry::close
+      reply != null -> entry::closeReply
+      ended != null -> ({ viewModel.acknowledgeTalkModeFailure(ended) })
+      talk?.phase == TalkPhase.Starting -> endTalk
+      else -> ({ entry.talkOpen = false })
+    }
+  VoiceWindow(onDismissRequest = back) {
+    when {
+      settingsOpen -> {
+        VoiceSettingsScreen(viewModel = viewModel, onBack = back, onOpenPhoneCapabilities = onOpenSettings)
+      }
+
+      step != null -> {
+        TalkEntryPage(
+          step = step,
+          agentName = agentName,
+          gatewayName = voiceGatewayName(viewModel),
+          busy = entry.starting,
+          connected = connected,
+          onAllowMicrophone = onAllowMicrophone,
+          onOpenSettings = onOpenSettings,
+          onRetry = { if (step == TalkEntryStep.ProviderUnavailable) entry.retryProvider() else entry.proceed() },
+          onReconnect = viewModel::refreshGatewayConnection,
+          onClose = back,
+        )
+      }
+
+      reply != null -> {
+        TalkUnspokenReplyPage(viewModel, agentName, reply, onCheckAudio = { entry.settingsOpen = true }, onClose = back)
+      }
+
+      ended != null -> {
+        TalkIssuePage(
+          icon = R.drawable.ic_symbol_mic_off,
+          title = if (entry.reachedConversation) nativeString("Talk ended") else nativeString("Couldn’t start Talk"),
+          message = ended.text,
+          action = nativeString("Retry"),
+          onAction = {
+            viewModel.acknowledgeTalkModeFailure(ended)
+            entry.start()
+          },
+          onClose = back,
+        )
+      }
+
+      talk != null -> {
+        TalkConversationPage(viewModel, agentName, talk, failure, onBack = back, onEnd = endTalk, onOpenSettings = { entry.settingsOpen = true })
+      }
+    }
+  }
 }
 
 @Composable
@@ -291,19 +414,30 @@ internal fun TalkEntryPage(
       onAction = onRetry
     }
   }
-  VoiceWindow(onDismissRequest = onClose) {
-    VoicePage(
-      title = nativeString("Talk"),
-      onBack = onClose,
-      centered = true,
-      footer = {
-        VoiceFooter(
-          secondary = { ClawTextButton(nativeString("Open chat"), onClose, it) },
-          primary = { ClawPrimaryButton(action, onAction, it, enabled = !busy, loading = busy) },
-        )
-      },
-    ) {
-      VoiceHeading(icon = ImageVector.vectorResource(icon), title = title, text = message, centered = true)
-    }
+  TalkIssuePage(icon, title, message, action, onAction, onClose, busy)
+}
+
+@Composable
+private fun TalkIssuePage(
+  icon: Int,
+  title: String,
+  message: String,
+  action: String,
+  onAction: () -> Unit,
+  onClose: () -> Unit,
+  busy: Boolean = false,
+) {
+  VoicePage(
+    title = nativeString("Talk"),
+    onBack = onClose,
+    centered = true,
+    footer = {
+      VoiceFooter(
+        secondary = { ClawTextButton(nativeString("Open chat"), onClose, it) },
+        primary = { ClawPrimaryButton(action, onAction, it, enabled = !busy, loading = busy) },
+      )
+    },
+  ) {
+    VoiceHeading(icon = ImageVector.vectorResource(icon), title = title, text = message, centered = true)
   }
 }

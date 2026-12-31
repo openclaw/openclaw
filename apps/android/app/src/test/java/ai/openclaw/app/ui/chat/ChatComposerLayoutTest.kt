@@ -1704,7 +1704,7 @@ class ChatComposerLayoutTest {
     assertFalse(viewModel.talkModeEnabled.value)
     composeRule.mainClock.advanceTimeBy(6_000)
     composeRule.onNodeWithText(message).assertIsDisplayed()
-    composeRule.onNodeWithText(nativeString("OK")).performClick()
+    composeRule.onNodeWithText(nativeString("Open chat")).performClick()
     composeRule.onNodeWithText(message).assertDoesNotExist()
     // Navigation removes Chat from composition while the runtime retains its status.
     composeRule.runOnIdle { chatVisible.value = false }

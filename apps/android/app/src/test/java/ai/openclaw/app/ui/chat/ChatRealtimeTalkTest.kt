@@ -18,7 +18,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Looper
 import android.provider.Settings
-import android.view.inspector.WindowInspector
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableStateOf
@@ -30,6 +29,8 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -290,6 +291,12 @@ class ChatRealtimeTalkTest {
     }
     composeRule.waitUntil(timeoutMillis = 5_000) { runtime.talkSetupReadiness.value.webRtcCallConfigured == false }
     composeRule.waitForIdle()
+    composeRule.onNode(hasText("Desktop") and hasAnyAncestor(isDialog())).assertDoesNotExist()
+  }
+
+  private fun closeTalkPage() {
+    val talkPage = composeRule.onAllNodesWithText("Open chat")
+    if (talkPage.fetchSemanticsNodes().isNotEmpty()) talkPage.onFirst().performClick()
   }
 
   private fun desktopCommand(open: Boolean) {
@@ -314,6 +321,7 @@ class ChatRealtimeTalkTest {
       desktopCommand(true)
       desktopCommand(false)
     }
+    closeTalkPage()
     composeRule.onAllNodes(isDialog()).assertCountEquals(0)
     duringTalkStartup {
       desktopCommand(true)
@@ -325,13 +333,16 @@ class ChatRealtimeTalkTest {
         composeRule.mainClock.autoAdvance = true
       }
     }
+    closeTalkPage()
     composeRule.onAllNodes(isDialog()).assertCountEquals(0)
     duringTalkStartup {
       desktopCommand(true)
       composeRule.runOnIdle { runtime.switchChatSession("another-session", "main") }
     }
+    closeTalkPage()
     composeRule.onAllNodes(isDialog()).assertCountEquals(0)
     duringTalkStartup { desktopCommand(true) }
+    closeTalkPage()
     composeRule.onNode(hasText("Desktop") and hasAnyAncestor(isDialog())).assertExists()
   }
 
@@ -341,9 +352,6 @@ class ChatRealtimeTalkTest {
     showTalkChat()
     requestDesktopStep()
     composeRule.onNode(hasContentDescription("Back") and hasAnyAncestor(isDialog())).performClick()
-
-    fun attachedWindows() = composeRule.runOnIdle { WindowInspector.getGlobalWindowViews().filter { it.isAttachedToWindow } }
-    val chatWindows = attachedWindows()
     duringTalkStartup {
       composeRule
         .onNode(hasText("Open desktop"))
@@ -353,8 +361,10 @@ class ChatRealtimeTalkTest {
         .performClick()
       composeRule.activityRule.scenario.moveToState(Lifecycle.State.STARTED)
     }
-    assertEquals(chatWindows, attachedWindows())
     composeRule.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+    composeRule.onAllNodes(isDialog()).assertCountEquals(1)
+    composeRule.onNodeWithText("Open chat").assertExists()
+    closeTalkPage()
     composeRule.onAllNodes(isDialog()).assertCountEquals(1)
     composeRule.onNode(hasText("Ready to recheck") and hasAnyAncestor(isDialog())).assertExists()
     assertFalse(gateway.requests.any { it.method == "question.resolve" })
