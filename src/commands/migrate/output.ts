@@ -138,7 +138,7 @@ function formatItemMessage(item: MigrationItem, mode: FormatMode): string | unde
     item.status === "error" ||
     item.status === "conflict" ||
     (item.status === "warning" && (mode === "preview" || !installation)) ||
-    (item.status === "skipped" && (mode === "preview" || !installation))
+    (item.status === "skipped" && mode === "preview")
   ) {
     return humanizeReason(item.reason) ?? item.message;
   }

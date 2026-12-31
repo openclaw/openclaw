@@ -66,7 +66,7 @@ function describeDroppedTimeLimit(raw: unknown, name: string): string {
   return typeof timeout === "number" &&
     Number.isFinite(timeout) &&
     timeout > DEFAULT_MCP_REQUEST_TIMEOUT_MS
-    ? ` Its ${Math.ceil(timeout / 1_000)} second Claude time limit is not imported, and OpenClaw stops tool calls after 60 seconds by default. To allow more, run openclaw mcp configure <name> --timeout <seconds> after the import. That limit also applies to tool discovery.`
+    ? ` Its ${Math.ceil(timeout / 1_000)} second Claude time limit is not imported.`
     : "";
 }
 

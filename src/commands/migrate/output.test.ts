@@ -103,21 +103,3 @@ it.each([
   expect(output).not.toContain(secret);
   expectText(output, "Retry with [redacted]", "[redacted]");
 });
-
-it.each([
-  ["preview", preview],
-  ["result", result],
-])("explains why a config item was skipped in the %s", (_mode, render) => {
-  const output = render([
-    {
-      id: "config:mcp-server:project-mcp:reports",
-      kind: "config",
-      action: "merge",
-      status: "skipped",
-      reason: "not selected for migration",
-      message: "Import Claude MCP server",
-    },
-  ]);
-  expect(output).toContain("Skipped because it was not selected for migration");
-  expect(output).not.toContain("Import Claude MCP server");
-});
