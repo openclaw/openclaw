@@ -91,7 +91,7 @@ it("summarizes a chat whose long user messages exceed the model window", async (
     await sendChatAndWait(
       chat.client,
       sessionKey,
-      `Report ${index}: ${"status detail ".repeat(4_300)}`,
+      `Report ${index}: ${"status detail ".repeat(4_300)}End of report ${index}.`,
       60_000,
     );
   }
@@ -100,7 +100,20 @@ it("summarizes a chat whose long user messages exceed the model window", async (
   await sendChatAndWait(chat.client, sessionKey, "What changed since the first report?", 60_000);
 
   expect(refused.filter(({ summary }) => summary)).toEqual([]);
-  expect(accepted.filter(({ summary }) => summary)).toHaveLength(1);
+  const summaries = accepted.filter(({ summary }) => summary);
+  expect(summaries).toHaveLength(1);
+  const { input } = JSON.parse(summaries[0]!.body) as {
+    input: Array<{ role?: string; content?: unknown }>;
+  };
+  const userMessages = input
+    .filter(({ role }) => role === "user")
+    .map(({ content }) => JSON.stringify(content))
+    .filter((content) => !content.includes(SUMMARY_REQUEST));
+  const report = (index: number) =>
+    userMessages.find((content) => content.includes(`Report ${index}: `));
+  expect(report(0)).toContain("characters omitted]");
+  expect(report(0)).toContain("End of report 0.");
+  expect(report(LONG_MESSAGES - 1)).toContain(`End of report ${LONG_MESSAGES - 1}.`);
   expect(accepted.at(-1)?.body).toContain("KEPT_BY_SUMMARY");
   expect(
     loadSessionEntry({
