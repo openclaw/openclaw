@@ -50,7 +50,6 @@ import {
   resolveBoundAcpDispatchSessionKey,
   resolveDispatchSendPolicy,
   resolveSessionStoreLookup,
-  selectDispatchSession,
 } from "./dispatch-from-config.context.js";
 import { createShouldEmitVerboseProgress } from "./dispatch-from-config.harness-defaults.js";
 import { createDispatchReplyOperationCoordinator } from "./dispatch-from-config.lifecycle.js";
@@ -92,7 +91,6 @@ export async function gatherDispatchRequest(
   const ctx = isFinalizedInboundContext(params.ctx)
     ? params.ctx
     : finalizeInboundContext(params.ctx);
-  const routedSessionKey = selectDispatchSession(ctx, params.cfg);
   if (!(await admitGroupSender(params.cfg, ctx))) {
     const reason = "group-sender-not-allowed";
     noteDispatchProcessedOutcome({ outcome: "skipped", reason });
@@ -216,7 +214,7 @@ export async function gatherDispatchRequest(
   const canTrackSession = diagnosticsEnabled && Boolean(sessionKey);
   const initialSessionStoreEntry = await resolveSessionStoreLookup(ctx, cfg);
   const lifecycleSessionId =
-    initialSessionStoreEntry.sessionKey === sessionKey
+    initialSessionStoreEntry.routedSessionKey === sessionKey
       ? initialSessionStoreEntry.entry?.sessionId
       : undefined;
   const operatorRefusal = readChannelOperatorRefusal(ctx);
@@ -225,7 +223,7 @@ export async function gatherDispatchRequest(
       cfg,
       ctx,
       stored: initialSessionStoreEntry,
-      sessionKey: routedSessionKey ?? sessionKey,
+      sessionKey,
     });
     const queuedFinal =
       operatorRefusal.text !== undefined &&
@@ -304,7 +302,7 @@ export async function gatherDispatchRequest(
     }
     const admittedTurnOwner = replyOperationRunState.agentTurnOwner;
     const admittedSessionId =
-      admittedTurnOwner && admittedTurnOwner.key === sessionKey
+      admittedTurnOwner && admittedTurnOwner.key === dispatchOperationSessionKey
         ? admittedTurnOwner.sessionId
         : undefined;
     messageLifecycle.markProcessed(outcome, {
@@ -373,13 +371,13 @@ export async function gatherDispatchRequest(
     : undefined;
   const acpDispatchSessionKey =
     boundAcpDispatchSessionKey ?? initialSessionStoreEntry.sessionKey ?? sessionKey;
+  const hookSessionKey =
+    boundAcpDispatchSessionKey ?? initialSessionStoreEntry.routedSessionKey ?? sessionKey;
   const sourceSessionKey = normalizeOptionalString(ctx.SessionKey);
-  const dispatchOperationSessionKey =
-    sourceSessionKey ?? initialSessionStoreEntry.sessionKey ?? sessionKey ?? acpDispatchSessionKey;
   const operationSessionStoreEntry =
     sourceSessionKey &&
-    initialSessionStoreEntry.sessionKey &&
-    sourceSessionKey !== initialSessionStoreEntry.sessionKey
+    initialSessionStoreEntry.routedSessionKey &&
+    sourceSessionKey !== initialSessionStoreEntry.routedSessionKey
       ? await resolveSessionStoreLookup(
           {
             ...ctx,
@@ -388,6 +386,8 @@ export async function gatherDispatchRequest(
           cfg,
         )
       : initialSessionStoreEntry;
+  const dispatchOperationSessionKey =
+    operationSessionStoreEntry.sessionKey ?? sessionKey ?? acpDispatchSessionKey;
   if (params.replyOptions?.abortSignal?.aborted) {
     return finishReplyOperationAborted();
   }
@@ -419,10 +419,6 @@ export async function gatherDispatchRequest(
   const sessionStoreEntry = boundAcpDispatchSessionKey
     ? await resolveSessionStoreLookup({ ...ctx, SessionKey: boundAcpDispatchSessionKey }, cfg)
     : initialSessionStoreEntry;
-  const sendPolicySessionKey =
-    sessionStoreEntry.sessionKey === initialSessionStoreEntry.sessionKey
-      ? (routedSessionKey ?? sessionKey)
-      : sessionStoreEntry.sessionKey;
   if (params.replyOptions?.abortSignal?.aborted) {
     return finishReplyOperationAborted();
   }
@@ -637,9 +633,9 @@ export async function gatherDispatchRequest(
     markInboundDedupeReplayUnsafe,
     boundAcpDispatchSessionKey,
     acpDispatchSessionKey,
+    hookSessionKey,
     dispatchKind,
     markProgress,
-    sendPolicySessionKey,
     sessionStoreEntry,
     notePreparedSession,
     resolvePreparedTranscriptBinding,

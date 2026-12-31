@@ -218,6 +218,7 @@ it.each([
       sessionKey: "global",
       entry: { sessionId: "work-global" },
     });
+    expect(turn.ctx).toMatchObject(session);
     if (!session.CommandTargetSessionKey) {
       expect(turn.dispatchOperationSessionKey).toBe("global");
     }

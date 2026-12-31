@@ -30,7 +30,7 @@ import {
 import type { FinalizedMsgContext } from "../templating.js";
 import { resolveConversationBindingContextFromMessage } from "./conversation-binding-input.js";
 import { DispatchSessionRefreshRequiredError } from "./dispatch-session-refresh-error.js";
-import { selectReplySession } from "./reply-session-selection.js";
+import { selectStoredSession } from "./reply-session-selection.js";
 import { isSlackDirectRoutedThreadTurn } from "./routed-delivery-thread.js";
 import {
   assertPreparedConversationBindingRoute,
@@ -51,45 +51,16 @@ export function shouldLetSlackRoutedThreadBypassBusyReplyOperation(params: {
   );
 }
 
-const routedSessionKeys = new WeakMap<FinalizedMsgContext, string>();
-
-export function selectDispatchSession(
-  ctx: FinalizedMsgContext,
-  cfg: OpenClawConfig,
-): string | undefined {
-  const routedSessionKey =
-    routedSessionKeys.get(ctx) ??
-    normalizeOptionalString(resolveCommandTurnTargetSessionKey(ctx) ?? ctx.SessionKey);
-  if (cfg.session?.scope !== "global" || !routedSessionKey) {
-    return routedSessionKey;
-  }
-  routedSessionKeys.set(ctx, routedSessionKey);
-  const resolve = (value: string | undefined) => {
-    const sessionKey = normalizeOptionalString(value);
-    return sessionKey ? selectReplySession(cfg, { ...ctx, SessionKey: sessionKey }) : undefined;
-  };
-  const source = resolve(ctx.SessionKey);
-  const target = resolve(ctx.CommandTargetSessionKey);
-  if (source) {
-    ctx.SessionKey = source.sessionKey;
-    ctx.AgentId = source.agentId;
-  }
-  if (target && target.agentId === (source?.agentId ?? target.agentId)) {
-    ctx.CommandTargetSessionKey = target.sessionKey;
-    ctx.AgentId = target.agentId;
-  }
-  return routedSessionKey;
-}
-
 export function resolveDispatchSendPolicy(params: {
   cfg: OpenClawConfig;
   ctx: FinalizedMsgContext;
-  stored: { sessionKey?: string; entry?: SessionEntry };
+  stored: { sessionKey?: string; routedSessionKey?: string; entry?: SessionEntry };
   sessionKey?: string;
   channel?: string;
   fallbackChannel?: string;
 }) {
-  const { cfg, ctx, stored, sessionKey } = params;
+  const { cfg, ctx, stored } = params;
+  const sessionKey = stored.routedSessionKey ?? stored.sessionKey ?? params.sessionKey;
   const storedRoute = sessionKey === (stored.sessionKey ?? sessionKey);
   return resolveSendPolicy({
     cfg,
@@ -112,17 +83,18 @@ export async function resolveSessionStoreLookup(
 ): Promise<{
   agentId?: string;
   sessionKey?: string;
+  routedSessionKey?: string;
   storePath?: string;
   entry?: SessionEntry;
   store?: Record<string, SessionEntry>;
 }> {
   assertCurrent?.();
   const targetSessionKey = resolveCommandTurnTargetSessionKey(ctx);
-  const sessionKey = normalizeOptionalString(targetSessionKey ?? ctx.SessionKey);
-  if (!sessionKey) {
+  const routedSessionKey = normalizeOptionalString(targetSessionKey ?? ctx.SessionKey);
+  if (!routedSessionKey) {
     return {};
   }
-  const agentId = resolveSessionAgentId({ sessionKey, config: cfg, fallbackAgentId: ctx.AgentId });
+  const { agentId, sessionKey } = selectStoredSession(cfg, ctx, routedSessionKey);
   const storePath =
     resolveExplicitSessionStorePathForScope({ agentId, sessionKey }) ??
     resolveSessionStorePathCore(cfg.session?.store, { agentId });
@@ -137,12 +109,13 @@ export async function resolveSessionStoreLookup(
     assertCurrent?.();
     return {
       ...target,
+      routedSessionKey,
       entry,
       store: entry ? { [sessionKey]: entry } : undefined,
     };
   } catch {
     assertCurrent?.();
-    return target;
+    return { ...target, routedSessionKey };
   }
 }
 

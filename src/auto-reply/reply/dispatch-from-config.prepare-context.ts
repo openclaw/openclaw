@@ -171,7 +171,7 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
     cfg,
     ctx,
     stored: sessionStoreEntry,
-    sessionKey: state.sendPolicySessionKey,
+    sessionKey,
     channel: state.shouldRouteToOriginating ? state.routeReplyChannel : undefined,
     fallbackChannel: replyRoute.channel,
   });
