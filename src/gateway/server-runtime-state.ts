@@ -295,7 +295,7 @@ export async function createGatewayHttpTransport(params: {
     }
     const route = findMatchingPluginNodeCapabilityRoute(resolvePluginRouteRegistry(), pathContext);
     return route
-      ? { ...route.nodeCapability, pluginMatch: plainPluginRouteMatch(route) }
+      ? { ...route.nodeCapability, pluginMatch: plainPluginRouteMatch(route, pathContext.pathname) }
       : undefined;
   };
 

@@ -9,8 +9,9 @@ import {
 } from "./path-context.js";
 import { findMatchingPluginHttpRoutes } from "./route-match.js";
 
-export function plainPluginRouteMatch(route: PluginHttpRouteRegistration) {
+export function plainPluginRouteMatch(route: PluginHttpRouteRegistration, pathname: string) {
   if (
+    (route.match === "exact" && route.path !== pathname) ||
     route.legacyListeners?.length ||
     route.source === "webhook" ||
     route.source?.endsWith("-webhook") ||
@@ -48,7 +49,7 @@ function findRoutesOutsideProtectedPaths(
   if (onGatewayMatch) {
     const match =
       routes.find((route) => route.auth === "gateway") ?? (protectedPath ? routes[0] : undefined);
-    const plainMatch = match && plainPluginRouteMatch(match);
+    const plainMatch = match && plainPluginRouteMatch(match, pathContext.pathname);
     if (plainMatch) {
       onGatewayMatch(plainMatch);
     }

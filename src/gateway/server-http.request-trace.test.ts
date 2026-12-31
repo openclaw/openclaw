@@ -264,6 +264,43 @@ it("reports only the matched HTTP route template at response finish", async () =
   expect(end.mock.calls).toEqual([[503, false, "/v1/responses"]]);
 });
 
+it("omits the plugin template when canonical dispatch reaches a rejected path alias", async () => {
+  const end = observeHttpSpanEnds();
+  const origin = await listen({
+    shouldEnforcePluginGatewayAuth: () => false,
+    handlePluginRequest: createGatewayPluginRequestHandler({
+      log: createSubsystemLogger("test/http-route"),
+      registry: createGatewayTestRegistry({
+        httpRoutes: [
+          {
+            pluginId: "a2a",
+            source: "a2a-gateway",
+            path: "/a2a/v1",
+            match: "exact",
+            auth: "plugin",
+            handler: (req, res) => {
+              const pathname = new URL(req.url ?? "/", "http://example.test").pathname;
+              res.writeHead(pathname === "/a2a/v1" ? 401 : 404).end("plugin response");
+              return true;
+            },
+          },
+        ],
+      }),
+    }),
+  });
+  for (const [path, status, template] of [
+    ["/a2a/v1", 401, "/{pluginRoute}"],
+    ["/a2a/v1/", 404, undefined],
+    ["/A2A/v1", 404, undefined],
+  ] as const) {
+    const response = await fetch(origin + path + "?probe=private-query", { method: "POST" });
+    expect(await response.text(), path).toBe("plugin response");
+    expect(response.status, path).toBe(status);
+    expect.soft(end.mock.calls, path).toEqual([[status, false, template]]);
+    end.mockClear();
+  }
+});
+
 it("retries a protected session-entry probe after background agent preparation", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     const cfg = { agents: { entries: { main: {}, worker: {} } } };

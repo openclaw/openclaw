@@ -335,7 +335,10 @@ export function createGatewayPluginRequestHandler(params: {
       (grant) => grant.pluginId === firstGatewayRoute?.pluginId,
     );
     if (presentedControlUiPluginGrants && (!firstGatewayRoute || !controlUiPluginGrant)) {
-      setGatewayPluginRoute(res, plainPluginRouteMatch(firstGatewayRoute ?? matchedRoutes[0]!));
+      setGatewayPluginRoute(
+        res,
+        plainPluginRouteMatch(firstGatewayRoute ?? matchedRoutes[0]!, pathContext.pathname),
+      );
       log.warn(
         `plugin http route blocked for mismatched control ui grant (${pathContext.canonicalPath})`,
       );
@@ -375,7 +378,7 @@ export function createGatewayPluginRequestHandler(params: {
     }
 
     if (controlUiPluginGrant && firstGatewayRoute) {
-      setGatewayPluginRoute(res, plainPluginRouteMatch(firstGatewayRoute));
+      setGatewayPluginRoute(res, plainPluginRouteMatch(firstGatewayRoute, pathContext.pathname));
       if (respondControlUiPluginAuthCookieProbe(req, res)) {
         return true;
       }
@@ -412,7 +415,7 @@ export function createGatewayPluginRequestHandler(params: {
             )) !== false
           );
         };
-        setGatewayPluginRoute(res, plainPluginRouteMatch(route));
+        setGatewayPluginRoute(res, plainPluginRouteMatch(route, pathContext.pathname));
         const handled = canRunPluginHttpRouteWithoutAdmission(route)
           ? await runRoute()
           : await runWithGatewayHttpWorkAdmission(res, runRoute);
