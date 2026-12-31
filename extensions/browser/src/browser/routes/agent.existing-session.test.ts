@@ -636,6 +636,7 @@ describe("existing-session interaction navigation guard", () => {
     } finally {
       vi.clearAllTimers();
       vi.useRealTimers();
+      vi.unstubAllEnvs();
     }
   });
 
@@ -694,6 +695,38 @@ describe("existing-session interaction navigation guard", () => {
     setWaitReadyAfter(30_000);
     const request = await startClientAction({ kind: "wait", text: "ready" });
     await expectPendingThenSuccess(request, 25_001, 4_999, successfulTab);
+  });
+
+  it.each([
+    { kind: "evaluate", key: "plugin.browser.evaluate" },
+    { kind: "wait", key: "plugin.browser.existing-session.wait" },
+    { kind: "scrollIntoView", key: "plugin.browser.scroll" },
+    { kind: "click", key: "plugin.browser.interaction" },
+  ] as const)("lets $kind finish beyond the general action timeout", async ({ kind, key }) => {
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({ "plugin.browser.action": 2_000, [key]: 90_000 }),
+    );
+    if (kind === "wait") {
+      setWaitReadyAfter(75_000);
+    } else if (kind === "click") {
+      click.mockImplementationOnce(delayed(75_000, undefined));
+    } else {
+      evaluate.mockImplementationOnce(delayed(75_000, "complete"));
+    }
+    const request = await startClientAction(
+      kind === "evaluate"
+        ? evaluateAction
+        : kind === "wait"
+          ? { kind, text: "ready" }
+          : { kind, ref: "button" },
+    );
+    await expectPendingThenSuccess(
+      request,
+      74_999,
+      1,
+      kind === "evaluate" ? { ok: true, result: "complete" } : successfulTab,
+    );
   });
 
   it("budgets a normalized click through navigation verification", async () => {
@@ -844,17 +877,27 @@ describe("existing-session interaction navigation guard", () => {
     },
   );
 
-  it("preserves the condition timeout while cancelling an outstanding snapshot", async () => {
-    withDocument.mockImplementationOnce(delayed(1_000, false));
-    const request = await startClientAction({ kind: "wait", selector: "#missing", timeoutMs: 250 });
-    await vi.advanceTimersByTimeAsync(249);
-    const snapshotSignal = withDocument.mock.calls[0]?.[0].signal;
-    expect(snapshotSignal?.aborted).toBe(false);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(snapshotSignal?.aborted).toBe(true);
-    expect(snapshotSignal?.reason).toEqual(new Error("Timed out waiting for condition"));
-    await expectClientError(request, "Timed out waiting for condition");
-  });
+  it.each([
+    { configured: 250, timeoutMs: undefined },
+    { configured: 90_000, timeoutMs: 250 },
+  ])(
+    "cancels the outstanding condition probe at the selected deadline: %j",
+    async ({ configured, timeoutMs }) => {
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({ "plugin.browser.existing-session.wait": configured }),
+      );
+      withDocument.mockImplementationOnce(delayed(1_000, false));
+      const request = await startClientAction({ kind: "wait", selector: "#missing", timeoutMs });
+      await vi.advanceTimersByTimeAsync(249);
+      const snapshotSignal = withDocument.mock.calls[0]?.[0].signal;
+      expect(snapshotSignal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(snapshotSignal?.aborted).toBe(true);
+      expect(snapshotSignal?.reason).toEqual(new Error("Timed out waiting for condition"));
+      await expectClientError(request, "Timed out waiting for condition");
+    },
+  );
 
   it("rejects a condition that finishes after its deadline before the timer runs", async () => {
     withDocument.mockImplementationOnce(async () => {

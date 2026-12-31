@@ -40,6 +40,25 @@ Page text and page errors are untrusted external content. If a site needs a sign
 - `text`, `requests`, `errors`, `emulate`, `download`, and `waitfordownload` do not work with [existing-session profiles](/tools/browser/existing-session#existing-session-feature-limitations).
 - If a screenshot times out and the next one returns a recovery error, retry later, or close and reopen that tab.
 
+## Action timeouts
+
+Set action defaults in the top-level `timeouts` map, in milliseconds. For example,
+set `plugin.browser.evaluate` to `90000` for a page script that takes 75 seconds.
+Use `plugin.browser.scroll` for scrolls and `plugin.browser.interaction` for element
+actions such as clicks and typing. For conditions, set `plugin.browser.existing-session.wait`
+on Chrome MCP or `plugin.browser.wait` on Playwright. A fixed delay runs before the
+condition check. Playwright waits for each condition separately.
+
+A supported action `timeoutMs` (CLI `--timeout-ms`) takes precedence over the matching
+setting, then `plugin.browser.action`. Without settings, Chrome MCP and single local
+tool actions use 60 seconds. Direct Playwright actions and batch steps use 8 seconds
+for element interactions and 20 seconds for evaluation, scrolling, and each condition.
+Playwright normally reserves 500 ms of the evaluation allowance for returning the result.
+
+The request also needs time for sequential steps and navigation checks. An explicit CLI
+`--timeout` limits the request separately. Driver limits and shorter transport limits
+such as `plugin.browser.mcp.request` still apply.
+
 ## Choose where the browser runs
 
 | Argument  | Values                                                             |

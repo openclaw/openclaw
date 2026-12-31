@@ -7,7 +7,7 @@ import {
 } from "openclaw/plugin-sdk/number-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
-import { BROWSER_ACT_KIND_FACTS } from "./act-kinds.js";
+import { BROWSER_ACT_KIND_FACTS, type ActKind } from "./act-kinds.js";
 import type { BrowserActRequest } from "./client-actions.types.js";
 import { DEFAULT_BROWSER_ACTION_TIMEOUT_MS } from "./constants.js";
 import { normalizeBrowserTimerDelayMs } from "./timer-delay.js";
@@ -81,38 +81,75 @@ export function normalizeActBoundedNonNegativeMs(
   return normalized;
 }
 
-export function resolveActInteractionTimeoutMs(timeoutMs?: number): number {
-  const fallbackMs = resolveTimeoutMs(
-    "plugin.browser.interaction",
-    ACT_DEFAULT_INTERACTION_TIMEOUT_MS,
-  );
-  const actionMs = resolveTimeoutMs("plugin.browser.action", DEFAULT_BROWSER_ACTION_TIMEOUT_MS);
-  return Math.min(
-    resolveTimeoutMs(
-      "plugin.browser.interaction.max",
-      Math.max(ACT_MAX_INTERACTION_TIMEOUT_MS, fallbackMs, actionMs),
-    ),
-    resolveTimerTimeoutMs(
-      timeoutMs,
-      fallbackMs,
-      resolveTimeoutMs(
-        "plugin.browser.interaction.min",
-        Math.min(ACT_MIN_TIMEOUT_MS, fallbackMs, actionMs),
-      ),
-    ),
-  );
+type TimeoutConfig = Parameters<typeof resolveTimeoutMs>[2];
+
+function resolveActDefaultMs(
+  kind: ActKind,
+  driver: "existing-session" | "playwright",
+  cfg?: TimeoutConfig,
+  fallbackMs = DEFAULT_BROWSER_ACTION_TIMEOUT_MS,
+): number {
+  const actionMs = resolveTimeoutMs("plugin.browser.action", fallbackMs, cfg);
+  switch (kind) {
+    case "wait":
+      return driver === "existing-session"
+        ? resolveTimeoutMs("plugin.browser.existing-session.wait", actionMs, cfg)
+        : resolveTimeoutMs("plugin.browser.wait", actionMs, cfg);
+    case "evaluate":
+      return resolveTimeoutMs("plugin.browser.evaluate", actionMs, cfg);
+    case "scrollIntoView":
+      return resolveTimeoutMs("plugin.browser.scroll", actionMs, cfg);
+    default:
+      return BROWSER_ACT_KIND_FACTS[kind]?.timeout === "default"
+        ? resolveTimeoutMs("plugin.browser.interaction", actionMs, cfg)
+        : actionMs;
+  }
 }
 
-export function resolveActWaitTimeoutMs(timeoutMs?: number): number {
-  const fallbackMs = resolveTimeoutMs("plugin.browser.wait", ACT_DEFAULT_WAIT_TIMEOUT_MS);
-  return Math.min(
-    resolveTimeoutMs("plugin.browser.wait.max", Math.max(ACT_MAX_WAIT_TIMEOUT_MS, fallbackMs)),
-    resolveTimerTimeoutMs(
-      timeoutMs,
-      fallbackMs,
-      resolveTimeoutMs("plugin.browser.interaction.min", Math.min(ACT_MIN_TIMEOUT_MS, fallbackMs)),
-    ),
+type ActTiming = { timeoutMs?: number; defaultTimeoutMs?: number };
+
+export function resolveActInteractionTimeoutMs(
+  timing: ActTiming = {},
+  cfg?: TimeoutConfig,
+): number {
+  return resolveActPhaseTimeoutMs("click", timing, cfg);
+}
+
+export function resolveActPhaseTimeoutMs(
+  kind: "click" | "evaluate" | "scrollIntoView" | "wait",
+  { timeoutMs, defaultTimeoutMs }: ActTiming,
+  cfg?: TimeoutConfig,
+): number {
+  const interaction = kind === "click";
+  const fallbackMs =
+    defaultTimeoutMs ??
+    resolveActDefaultMs(
+      kind,
+      "playwright",
+      cfg,
+      interaction ? ACT_DEFAULT_INTERACTION_TIMEOUT_MS : ACT_DEFAULT_WAIT_TIMEOUT_MS,
+    );
+  const maximumMs = interaction
+    ? resolveTimeoutMs(
+        "plugin.browser.interaction.max",
+        Math.max(
+          ACT_MAX_INTERACTION_TIMEOUT_MS,
+          fallbackMs,
+          resolveTimeoutMs("plugin.browser.action", DEFAULT_BROWSER_ACTION_TIMEOUT_MS, cfg),
+        ),
+        cfg,
+      )
+    : resolveTimeoutMs(
+        "plugin.browser.wait.max",
+        Math.max(ACT_MAX_WAIT_TIMEOUT_MS, fallbackMs),
+        cfg,
+      );
+  const minimumMs = resolveTimeoutMs(
+    "plugin.browser.interaction.min",
+    Math.min(ACT_MIN_TIMEOUT_MS, fallbackMs),
+    cfg,
   );
+  return Math.min(maximumMs, resolveTimerTimeoutMs(timeoutMs, fallbackMs, minimumMs));
 }
 
 function parseTimerInteger(value: unknown): number | undefined {
@@ -134,9 +171,10 @@ function multiplyExecutionBudgetMs(durationMs: number, count: number): number {
   return Math.min(MAX_TIMER_TIMEOUT_MS, durationMs * count);
 }
 
-function resolveInteractionTimeoutMs(request: BrowserActRequest): number {
+function resolveInteractionTimeoutMs(request: BrowserActRequest, cfg?: TimeoutConfig): number {
   return resolveActInteractionTimeoutMs(
-    parseTimerInteger("timeoutMs" in request ? request.timeoutMs : undefined),
+    { timeoutMs: parseTimerInteger("timeoutMs" in request ? request.timeoutMs : undefined) },
+    cfg,
   );
 }
 
@@ -149,10 +187,11 @@ function addNavigationGraceMs(durationMs: number, count = 1): number {
 
 function resolveLeafExecutionBudgetMs(
   request: Exclude<BrowserActRequest, { kind: "batch" | "wait" }>,
+  cfg?: TimeoutConfig,
 ): number {
   switch (request.kind) {
     case "click": {
-      const timeoutMs = resolveInteractionTimeoutMs(request);
+      const timeoutMs = resolveInteractionTimeoutMs(request, cfg);
       const delayMs = Math.min(ACT_MAX_CLICK_DELAY_MS, resolveNonNegativeTimerMs(request.delayMs));
       const actionMs = delayMs > 0 ? addExecutionBudgetMs(timeoutMs * 2, delayMs) : timeoutMs;
       return addNavigationGraceMs(actionMs);
@@ -171,7 +210,7 @@ function resolveLeafExecutionBudgetMs(
     case "type": {
       const phaseCount = (request.slowly ? 2 : 1) + (request.submit ? 1 : 0);
       return addNavigationGraceMs(
-        multiplyExecutionBudgetMs(resolveInteractionTimeoutMs(request), phaseCount),
+        multiplyExecutionBudgetMs(resolveInteractionTimeoutMs(request, cfg), phaseCount),
       );
     }
     case "press":
@@ -188,34 +227,23 @@ function resolveLeafExecutionBudgetMs(
           Boolean(field.ref.trim()),
       ).length;
       return addNavigationGraceMs(
-        multiplyExecutionBudgetMs(resolveInteractionTimeoutMs(request), fieldCount),
+        multiplyExecutionBudgetMs(resolveInteractionTimeoutMs(request, cfg), fieldCount),
         fieldCount,
       );
     }
     case "evaluate":
-    case "scrollIntoView": {
-      const phaseMs =
-        request.kind === "evaluate"
-          ? resolveTimeoutMs("plugin.browser.evaluate", ACT_DEFAULT_WAIT_TIMEOUT_MS)
-          : resolveTimeoutMs("plugin.browser.scroll", ACT_DEFAULT_WAIT_TIMEOUT_MS);
+    case "scrollIntoView":
       return addNavigationGraceMs(
-        Math.min(
-          resolveTimeoutMs("plugin.browser.wait.max", Math.max(ACT_MAX_WAIT_TIMEOUT_MS, phaseMs)),
-          resolveTimerTimeoutMs(
-            parseTimerInteger(request.timeoutMs),
-            phaseMs,
-            resolveTimeoutMs(
-              "plugin.browser.interaction.min",
-              Math.min(ACT_MIN_TIMEOUT_MS, phaseMs),
-            ),
-          ),
+        resolveActPhaseTimeoutMs(
+          request.kind,
+          { timeoutMs: parseTimerInteger(request.timeoutMs) },
+          cfg,
         ),
       );
-    }
     case "hover":
     case "drag":
     case "select":
-      return addNavigationGraceMs(resolveInteractionTimeoutMs(request));
+      return addNavigationGraceMs(resolveInteractionTimeoutMs(request, cfg));
     case "resize":
     case "close":
       return 0;
@@ -223,16 +251,16 @@ function resolveLeafExecutionBudgetMs(
   return 0;
 }
 
-function resolveExecutionBudgetMs(request: BrowserActRequest): number {
+function resolveExecutionBudgetMs(request: BrowserActRequest, cfg?: TimeoutConfig): number {
   if (request.kind === "batch") {
     const actions = Array.isArray(request.actions) ? request.actions.filter(isRecord) : [];
     return actions.reduce(
-      (totalMs, action) => addExecutionBudgetMs(totalMs, resolveExecutionBudgetMs(action)),
+      (totalMs, action) => addExecutionBudgetMs(totalMs, resolveExecutionBudgetMs(action, cfg)),
       0,
     );
   }
   if (request.kind !== "wait") {
-    return resolveLeafExecutionBudgetMs(request);
+    return resolveLeafExecutionBudgetMs(request, cfg);
   }
   const conditionCount = [
     Boolean(request.text),
@@ -242,35 +270,56 @@ function resolveExecutionBudgetMs(request: BrowserActRequest): number {
     Boolean(request.loadState),
     typeof request.fn === "string" && Boolean(request.fn.trim()),
   ].filter(Boolean).length;
-  const timeoutMs = resolveActWaitTimeoutMs(parseTimerInteger(request.timeoutMs));
+  const timeoutMs = resolveActPhaseTimeoutMs(
+    "wait",
+    { timeoutMs: parseTimerInteger(request.timeoutMs) },
+    cfg,
+  );
   return addExecutionBudgetMs(
     resolveNonNegativeTimerMs(request.timeMs),
     multiplyExecutionBudgetMs(timeoutMs, conditionCount),
   );
 }
 
-export function resolveExistingSessionActTimeouts(request: BrowserActRequest) {
+function hasWaitCondition(request: Extract<BrowserActRequest, { kind: "wait" }>) {
+  return [
+    request.text,
+    request.textGone,
+    request.selector,
+    request.url,
+    request.loadState,
+    request.fn,
+  ].some((value) => typeof value === "string" && Boolean(value.trim()));
+}
+
+export function resolveExistingSessionActTimeouts(
+  request: BrowserActRequest,
+  cfg?: TimeoutConfig,
+  defaultTimeoutMs?: number,
+) {
+  const hasCondition = request.kind === "wait" && hasWaitCondition(request);
   const requestedTimeoutMs =
     BROWSER_ACT_KIND_FACTS[request.kind]?.existingSessionTimeout && "timeoutMs" in request
       ? parseTimerInteger(request.timeoutMs)
       : undefined;
   const timeoutMs = normalizeBrowserTimerDelayMs(
     requestedTimeoutMs ??
-      resolveTimeoutMs("plugin.browser.action", DEFAULT_BROWSER_ACTION_TIMEOUT_MS),
+      defaultTimeoutMs ??
+      (request.kind === "wait" && !hasCondition
+        ? resolveTimeoutMs("plugin.browser.action", DEFAULT_BROWSER_ACTION_TIMEOUT_MS, cfg)
+        : resolveActDefaultMs(request.kind, "existing-session", cfg)),
   );
   let actionTimeoutMs = timeoutMs;
   if (request.kind === "wait") {
     const timeMs = resolveNonNegativeTimerMs(request.timeMs);
-    const hasCondition = [
-      request.text,
-      request.textGone,
-      request.selector,
-      request.url,
-      request.loadState,
-      request.fn,
-    ].some((value) => typeof value === "string" && Boolean(value.trim()));
     actionTimeoutMs = hasCondition
-      ? addExecutionBudgetMs(timeMs, Math.max(250, timeoutMs))
+      ? addExecutionBudgetMs(
+          timeMs,
+          Math.max(
+            resolveTimeoutMs("plugin.browser.existing-session.wait-min", 250, cfg),
+            timeoutMs,
+          ),
+        )
       : Math.max(timeMs, timeoutMs);
   }
   const verificationTimeoutMs =
@@ -285,8 +334,11 @@ export function resolveExistingSessionActTimeouts(request: BrowserActRequest) {
   };
 }
 
-function resolveBrowserActExecutionBudgetMs(request: BrowserActRequest): number {
-  const executionBudgetMs = resolveExecutionBudgetMs(request);
+function resolveBrowserActExecutionBudgetMs(
+  request: BrowserActRequest,
+  cfg?: TimeoutConfig,
+): number {
+  const executionBudgetMs = resolveExecutionBudgetMs(request, cfg);
   if (request.kind === "wait") {
     return executionBudgetMs;
   }
@@ -298,19 +350,81 @@ function resolveBrowserActExecutionBudgetMs(request: BrowserActRequest): number 
         );
   return explicitTimeoutMs === undefined
     ? Math.max(
-        resolveTimeoutMs("plugin.browser.action", DEFAULT_BROWSER_ACTION_TIMEOUT_MS),
+        resolveTimeoutMs("plugin.browser.action", DEFAULT_BROWSER_ACTION_TIMEOUT_MS, cfg),
         executionBudgetMs,
       )
     : executionBudgetMs;
 }
 
-export function resolveBrowserActRequestTimeoutMs(request: BrowserActRequest): number {
+export function resolveBrowserToolActOptions(
+  request: BrowserActRequest,
+  options: {
+    cfg?: TimeoutConfig;
+    driver: "existing-session" | "playwright" | "proxy";
+    requestedTimeoutMs?: number;
+    hasNestedTimeout: boolean;
+  },
+) {
+  const { cfg, driver, requestedTimeoutMs } = options;
+  const facts = BROWSER_ACT_KIND_FACTS[request.kind];
+  const defaultTimeoutMs =
+    driver !== "proxy" &&
+    facts?.timeout === "default" &&
+    (driver !== "existing-session" || facts.existingSessionTimeout) &&
+    (request.kind !== "wait" || hasWaitCondition(request)) &&
+    !("timeoutMs" in request && request.timeoutMs !== undefined)
+      ? resolveActDefaultMs(request.kind, driver, cfg)
+      : undefined;
+  if ((!facts?.timeout || options.hasNestedTimeout) && requestedTimeoutMs !== undefined) {
+    return { timeoutMs: requestedTimeoutMs };
+  }
+  if (!cfg?.timeouts && defaultTimeoutMs === undefined) {
+    return {};
+  }
+  const budgetMs = resolveBrowserActRequestTimeoutMs(request, cfg, defaultTimeoutMs);
+  const timeoutMs =
+    driver === "existing-session" && !facts?.existingSessionTimeout
+      ? Math.max(budgetMs, resolveBrowserActRequestTimeoutMs(request))
+      : budgetMs;
+  return { timeoutMs, defaultTimeoutMs };
+}
+
+function hasActionBudget(request: BrowserActRequest, cfg?: TimeoutConfig): boolean {
+  if (request.kind === "batch") {
+    return request.actions.some((action) => hasActionBudget(action, cfg));
+  }
+  if (request.kind === "wait" && !hasWaitCondition(request)) {
+    return false;
+  }
+  return (
+    ("timeoutMs" in request && request.timeoutMs !== undefined) ||
+    resolveActDefaultMs(request.kind, "playwright", cfg, 0) > 0 ||
+    (request.kind === "wait" && resolveActDefaultMs(request.kind, "existing-session", cfg, 0) > 0)
+  );
+}
+
+export function resolveOptionalBrowserActRequestTimeoutMs(
+  request: BrowserActRequest,
+  cfg?: TimeoutConfig,
+) {
+  return hasActionBudget(request, cfg)
+    ? resolveBrowserActRequestTimeoutMs(request, cfg)
+    : undefined;
+}
+
+export function resolveBrowserActRequestTimeoutMs(
+  request: BrowserActRequest,
+  cfg?: TimeoutConfig,
+  defaultTimeoutMs?: number,
+): number {
+  const managedRequest =
+    defaultTimeoutMs === undefined ? request : { ...request, timeoutMs: defaultTimeoutMs };
   const existingSessionBudgetMs =
-    request.kind === "batch" ? 0 : resolveExistingSessionActTimeouts(request).requestTimeoutMs;
+    request.kind === "batch" ? 0 : resolveExistingSessionActTimeouts(request, cfg).requestTimeoutMs;
   return (
     addTimerTimeoutGraceMs(
-      Math.max(resolveBrowserActExecutionBudgetMs(request), existingSessionBudgetMs),
-      resolveTimeoutMs("plugin.browser.transport-grace", BROWSER_ACTION_TRANSPORT_SLACK_MS),
+      Math.max(resolveBrowserActExecutionBudgetMs(managedRequest, cfg), existingSessionBudgetMs),
+      resolveTimeoutMs("plugin.browser.transport-grace", BROWSER_ACTION_TRANSPORT_SLACK_MS, cfg),
     ) ?? 1
   );
 }

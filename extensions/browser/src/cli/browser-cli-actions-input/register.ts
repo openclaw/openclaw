@@ -18,7 +18,7 @@ import {
   type BrowserParentOpts,
 } from "../browser-cli-shared.js";
 import {
-  runBrowserAction,
+  runBrowserAction as dispatchBrowserAction,
   requireRef,
   readFields,
   readActionsPayload,
@@ -61,6 +61,14 @@ export function registerBrowserActionInputCommands(
   browser: Command,
   parentOpts: (cmd: Command) => BrowserParentOpts,
 ) {
+  const runBrowserAction = (params: Parameters<typeof dispatchBrowserAction>[0]) =>
+    dispatchBrowserAction({
+      ...params,
+      requestTimeoutMs:
+        browser.getOptionValueSource("timeout") === "cli" && params.parent.timeout !== undefined
+          ? parseBrowserPositiveIntegerOption(params.parent.timeout, "--timeout")
+          : undefined,
+    });
   browser
     .command("navigate")
     .description("Navigate the current tab to a URL")
@@ -448,7 +456,7 @@ export function registerBrowserActionInputCommands(
     .option("--fn <js>", "Wait for JS condition (passed to waitForFunction)")
     .option(
       "--timeout-ms <ms>",
-      "How long to wait for each condition (default: 20000)",
+      "How long to wait for conditions (ms; default depends on the driver)",
       (v: string) => parseBrowserPositiveIntegerOption(v, "--timeout-ms"),
     )
     .option("--target-id <id>", BROWSER_TAB_REFERENCE_HELP)
@@ -485,7 +493,7 @@ export function registerBrowserActionInputCommands(
     .option("--ref <id>", "Ref from snapshot")
     .option(
       "--timeout-ms <ms>",
-      "How long to allow the evaluate function to run (default: 20000)",
+      "How long to allow the evaluate function to run (ms; default depends on the driver)",
       (v: string) => parseBrowserPositiveIntegerOption(v, "--timeout-ms"),
     )
     .option("--target-id <id>", BROWSER_TAB_REFERENCE_HELP)

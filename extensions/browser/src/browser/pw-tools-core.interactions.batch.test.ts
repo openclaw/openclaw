@@ -128,9 +128,69 @@ describe("executeActViaPlaywright batches", () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     expect(drainDownloads).toHaveBeenCalledOnce();
     expect(disposeDownloads).toHaveBeenCalledOnce();
     expect(cleanupDialogAbort).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { settings: {}, evaluation: 19_500, scroll: 20_000, interaction: 8_000 },
+    {
+      settings: {
+        "plugin.browser.action": 30_000,
+        "plugin.browser.evaluate": 90_000,
+        "plugin.browser.scroll": 45_000,
+      },
+      evaluation: 89_500,
+      scroll: 45_000,
+      interaction: 30_000,
+    },
+    {
+      settings: {
+        "plugin.browser.action": 30_000,
+        "plugin.browser.evaluate": -1,
+        "plugin.browser.interaction": 100_000,
+      },
+      evaluation: 29_500,
+      scroll: 30_000,
+      interaction: 100_000,
+    },
+  ])(
+    "applies Playwright deadlines to nested actions: $settings",
+    async ({ settings, evaluation, scroll, interaction }) => {
+      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify(settings));
+      const result = await batch(
+        [
+          nested([
+            { kind: "evaluate", fn: "() => true" },
+            { kind: "scrollIntoView", ref: "1" },
+            hover,
+            { ...click, timeoutMs: 2_000 },
+          ]),
+        ],
+        { evaluateEnabled: true, ...proxyPolicy },
+      );
+      expect(result.results).toEqual([{ ok: true }]);
+      expect(page.evaluate).toHaveBeenCalledWith(
+        expect.any(Function),
+        expect.objectContaining({ timeoutMs: evaluation }),
+      );
+      expect(locator.scrollIntoViewIfNeeded).toHaveBeenCalledWith(
+        expect.objectContaining({ timeout: scroll }),
+      );
+      expect(locator.hover).toHaveBeenCalledWith(expect.objectContaining({ timeout: interaction }));
+      expect(locator.click).toHaveBeenCalledWith(expect.objectContaining({ timeout: 2_000 }));
+    },
+  );
+
+  it("keeps the local tool evaluation default separate from a per-call override", async () => {
+    const action = { kind: "evaluate", fn: "() => true", defaultTimeoutMs: 180_000 } as const;
+    await executeActViaPlaywright({ ...target, action, evaluateEnabled: true, ...proxyPolicy });
+    expect(page.evaluate).toHaveBeenCalledWith(
+      expect.any(Function),
+      expect.objectContaining({ timeoutMs: 179_500 }),
+    );
   });
 
   it("releases a failed drag before the next action without hiding its error", async () => {

@@ -116,7 +116,17 @@ export function registerBrowserAgentActRoutes(
       return;
     }
     const isExistingSession = getBrowserProfileCapabilities(profileCtx.profile).usesChromeMcp;
-    const existingSessionTimeouts = resolveExistingSessionActTimeouts(action);
+    const defaultTimeoutMs =
+      BROWSER_ACT_KIND_FACTS[kind].timeout === "default" &&
+      (!isExistingSession || BROWSER_ACT_KIND_FACTS[kind].existingSessionTimeout) &&
+      !("timeoutMs" in action)
+        ? readRouteTimerTimeoutMs(body.defaultTimeoutMs)
+        : undefined;
+    const existingSessionTimeouts = resolveExistingSessionActTimeouts(
+      action,
+      undefined,
+      defaultTimeoutMs,
+    );
     const requestDeadline = isExistingSession
       ? createExistingSessionDeadline(
           existingSessionTimeouts.requestTimeoutMs,
@@ -374,6 +384,7 @@ export function registerBrowserAgentActRoutes(
                   case "wait":
                     return await waitForExistingSessionCondition({
                       ...target,
+                      timeoutMs: existingSessionTimeouts.timeoutMs,
                       timeMs: admittedAction.timeMs,
                       text: admittedAction.text,
                       textGone: admittedAction.textGone,
@@ -419,10 +430,12 @@ export function registerBrowserAgentActRoutes(
             if (assertCurrent) {
               await assertCurrent();
             }
+            const managedAction =
+              defaultTimeoutMs === undefined ? action : { ...action, defaultTimeoutMs };
             const result = await pw.executeActViaPlaywright({
               cdpUrl,
               cdpPolicy,
-              action,
+              action: managedAction,
               targetId: tab.targetId,
               evaluateEnabled,
               ...navigationPolicy,

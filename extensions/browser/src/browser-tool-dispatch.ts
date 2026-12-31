@@ -13,7 +13,6 @@ import {
   normalizeOptionalString,
   readStringValue,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { textResult } from "openclaw/plugin-sdk/tool-results";
 import { requestBrowserLogin } from "./browser-login.js";
 import type { BrowserProxyRequest } from "./browser-node-proxy.js";
@@ -32,7 +31,7 @@ import {
   wrapBrowserExternalJson,
   wrapBrowserExternalText,
 } from "./browser-tool.snapshot.js";
-import { BROWSER_ACT_KIND_FACTS } from "./browser/act-kinds.js";
+import { resolveBrowserToolActOptions } from "./browser/act-policy.js";
 import type { BrowserActionOk } from "./browser/client-actions-types.js";
 import {
   browserAct,
@@ -56,10 +55,7 @@ import {
   type BrowserTab,
   type BrowserTabsResult,
 } from "./browser/client.js";
-import {
-  DEFAULT_BROWSER_ACTION_TIMEOUT_MS,
-  DEFAULT_AI_SNAPSHOT_MAX_CHARS,
-} from "./browser/constants.js";
+import { DEFAULT_AI_SNAPSHOT_MAX_CHARS } from "./browser/constants.js";
 import { parseBrowserNavigationUrl } from "./browser/navigation-guard.js";
 import { resolveExistingUploadPaths } from "./browser/paths.js";
 
@@ -76,26 +72,6 @@ function normalizeNonNegativeDurationMs(value: unknown): number | undefined {
   return readNonNegativeIntegerParam({ value }, "value", {
     message: "timeMs must be a non-negative integer.",
   });
-}
-
-function withLocalActTimeout(
-  request: BrowserActRequest,
-  usesChromeMcp: boolean,
-  cfg?: OpenClawConfig,
-): BrowserActRequest {
-  const facts = BROWSER_ACT_KIND_FACTS[request.kind];
-  if (
-    ("timeoutMs" in request && request.timeoutMs !== undefined) ||
-    (usesChromeMcp && !facts?.existingSessionTimeout) ||
-    facts?.timeout !== "default"
-  ) {
-    return request;
-  }
-  const timedRequest = {
-    ...request,
-    timeoutMs: resolveTimeoutMs("plugin.browser.action", DEFAULT_BROWSER_ACTION_TIMEOUT_MS, cfg),
-  };
-  return timedRequest;
 }
 
 function formatAgentTab(source: BrowserTab): Record<string, unknown> {
@@ -406,18 +382,19 @@ export async function executeBrowserTabAction(context: {
     if ("timeoutMs" in request && request.timeoutMs !== undefined) {
       normalizePositiveTimeoutMs(request.timeoutMs);
     }
-    const effectiveRequest = proxyRequest
-      ? request
-      : withLocalActTimeout(request, isUserBrowserProfile, context.runtimeConfig);
+    const actOptions = resolveBrowserToolActOptions(request, {
+      cfg: context.runtimeConfig,
+      driver: proxyRequest ? "proxy" : isUserBrowserProfile ? "existing-session" : "playwright",
+      requestedTimeoutMs,
+      hasNestedTimeout: asNullableRecord(params.request)?.timeoutMs !== undefined,
+    });
     const finishActResult = async (
       result: BrowserActResponse,
       resolvedTargetId: string | undefined,
     ) => {
       const aborted = result.aborted;
       const onTabResult =
-        effectiveRequest.kind === "close" || aborted?.reason === "closed"
-          ? sessionTabs.untrack
-          : touchTab;
+        request.kind === "close" || aborted?.reason === "closed" ? sessionTabs.untrack : touchTab;
       await onTabResult(resolvedTargetId);
       let formatted = formatBrowserExternalToolResult({ kind: "act", payload: result });
       if (aborted) {
@@ -444,6 +421,7 @@ export async function executeBrowserTabAction(context: {
     };
     const dispatchAct = async (actionRequest: BrowserActRequest) => {
       const result = await browserAct(proxyRequest ?? baseUrl, actionRequest, {
+        ...actOptions,
         profile,
         signal,
       });
@@ -454,7 +432,7 @@ export async function executeBrowserTabAction(context: {
     };
     let dispatched: Awaited<ReturnType<typeof dispatchAct>>;
     try {
-      dispatched = await dispatchAct(effectiveRequest);
+      dispatched = await dispatchAct(request);
     } catch (err) {
       const proxyRoute = proxyRequest?.route();
       const usesChromeMcp = proxyRequest
@@ -475,15 +453,15 @@ export async function executeBrowserTabAction(context: {
         const tabs = availability.tabs;
         const freshTargetId = tabs.length === 1 ? readStringValue(tabs[0]?.targetId) : undefined;
         const retryRequest =
-          freshTargetId && normalizeOptionalString(effectiveRequest.targetId)
-            ? { ...effectiveRequest, targetId: freshTargetId }
+          freshTargetId && normalizeOptionalString(request.targetId)
+            ? { ...request, targetId: freshTargetId }
             : null;
         // Retarget only a caller's explicit tab: a session's remembered tab
         // must not adopt whichever tab another session left open.
         if (
           retryRequest &&
-          effectiveRequest.targetId !== implicitTargetId &&
-          canRetryChromeActAfterSoleTargetRefresh(effectiveRequest)
+          request.targetId !== implicitTargetId &&
+          canRetryChromeActAfterSoleTargetRefresh(request)
         ) {
           const retried = await dispatchAct(retryRequest);
           return await finishActResult(retried.result, retried.targetId);

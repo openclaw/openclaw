@@ -141,6 +141,7 @@ export async function assertExistingSessionPostInteractionNavigationAllowed(
 
 export async function waitForExistingSessionCondition(
   params: ChromeMcpTargetOperation & {
+    timeoutMs: number;
     timeMs?: number;
     text?: string;
     textGone?: string;
@@ -190,7 +191,7 @@ export async function waitForExistingSessionCondition(
   }
   const timeoutMs = Math.max(
     resolveTimeoutMs("plugin.browser.existing-session.wait-min", 250),
-    params.timeoutMs ?? resolveTimeoutMs("plugin.browser.existing-session.wait", 10_000),
+    params.timeoutMs,
   );
   const timeoutError = new Error("Timed out waiting for condition");
   const deadline = createExistingSessionDeadline(timeoutMs, params.signal, timeoutError);

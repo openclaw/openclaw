@@ -48,6 +48,24 @@ describe("browser navigation commands", () => {
     },
   );
 
+  it.each([
+    { flags: [], expected: 126_250 },
+    { flags: ["--timeout=30000"], expected: 30_000 },
+    { flags: ["--timeout=180000"], expected: 180_000 },
+  ])("uses only an explicit request timeout for evaluate: %j", async ({ flags, expected }) => {
+    await run(...flags, "evaluate", "--fn=() => true");
+    expect(gatewayMock).toHaveBeenCalledWith(
+      "browser.request",
+      expect.objectContaining({ timeout: String(expected + 130_000) }),
+      expect.objectContaining({
+        path: "/act",
+        timeoutMs: expected,
+        body: expect.objectContaining({ kind: "evaluate", timeoutMs: undefined }),
+      }),
+      expect.anything(),
+    );
+  });
+
   it("sends normalized resize dimensions and target id with the inherited timeout", async () => {
     await run(
       "--timeout=60000",

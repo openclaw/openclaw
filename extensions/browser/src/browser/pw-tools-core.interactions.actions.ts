@@ -2,7 +2,7 @@ import { addAbortListener } from "node:events";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { Locator, Page } from "playwright-core";
-import { resolveActInteractionTimeoutMs } from "./act-policy.js";
+import { resolveActInteractionTimeoutMs, resolveActPhaseTimeoutMs } from "./act-policy.js";
 import type { BrowserFormField } from "./client-actions.types.js";
 import { normalizeBrowserEvaluateFunctionSource } from "./evaluate-source.js";
 import { evaluateBrowserFunction } from "./page-function-runtime.js";
@@ -25,7 +25,7 @@ import {
   throwIfInteractionAborted,
   toFriendlyInteractionError,
 } from "./pw-tools-core.interactions.navigation.js";
-import { normalizeTimeoutMs, requireRef } from "./pw-tools-core.shared.js";
+import { requireRef } from "./pw-tools-core.shared.js";
 
 export async function highlightViaPlaywright(
   opts: InteractionTargetOptions & {
@@ -106,7 +106,7 @@ async function runElementInteraction(
   opts: ElementInteractionOptions,
   action: (locator: Locator, options: { timeout: number; signal: AbortSignal }) => Promise<unknown>,
   resolvedPage?: Page,
-  resolveTimeout = resolveActInteractionTimeoutMs,
+  resolveTimeout: (timing: ElementInteractionOptions) => number = resolveActInteractionTimeoutMs,
 ): Promise<void> {
   const page = resolvedPage ?? (await getRestoredPageForTarget(opts));
   if (resolvedPage) {
@@ -114,7 +114,7 @@ async function runElementInteraction(
     restoreRoleRefsForTarget({ cdpUrl: opts.cdpUrl, targetId: opts.targetId, page });
   }
   const { label, locator } = resolveInteractionElement(page, opts);
-  const timeout = resolveTimeout(opts.timeoutMs);
+  const timeout = resolveTimeout(opts);
   await runCancellablePageInteraction(
     page,
     opts,
@@ -151,7 +151,7 @@ export async function dragViaPlaywright(
     async (signal) => {
       try {
         await startLocator.dragTo(endLocator, {
-          timeout: resolveActInteractionTimeoutMs(opts.timeoutMs),
+          timeout: resolveActInteractionTimeoutMs(opts),
           signal,
         });
       } catch (error) {
@@ -239,7 +239,7 @@ export async function fillFormViaPlaywright(
   },
 ): Promise<void> {
   const page = await getRestoredPageForTarget(opts);
-  const timeout = resolveActInteractionTimeoutMs(opts.timeoutMs);
+  const timeout = resolveActInteractionTimeoutMs(opts);
   for (const field of opts.fields) {
     const { ref, type, value: rawValue } = field;
     const value = String(rawValue ?? "");
@@ -273,10 +273,7 @@ export async function evaluateViaPlaywright(
     opts.ref ? { argumentName: "el" } : undefined,
   );
   const page = await getRestoredPageForTarget(opts);
-  const outerTimeout = normalizeTimeoutMs(
-    opts.timeoutMs,
-    resolveTimeoutMs("plugin.browser.evaluate", 20_000),
-  );
+  const outerTimeout = resolveActPhaseTimeoutMs("evaluate", opts);
   let evaluateTimeout = Math.max(
     resolveTimeoutMs("plugin.browser.evaluate.min", 1000),
     outerTimeout - resolveTimeoutMs("plugin.browser.evaluate.grace", 500),
@@ -318,6 +315,6 @@ export async function scrollIntoViewViaPlaywright(opts: ElementInteractionOption
     opts,
     (locator, options) => locator.scrollIntoViewIfNeeded(options),
     undefined,
-    (timeoutMs) => normalizeTimeoutMs(timeoutMs, resolveTimeoutMs("plugin.browser.scroll", 20_000)),
+    (timing) => resolveActPhaseTimeoutMs("scrollIntoView", timing),
   );
 }

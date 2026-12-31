@@ -7,7 +7,7 @@ import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runti
 import { withTimeout } from "openclaw/plugin-sdk/text-utility-runtime";
 import { racePromiseWithAbortSignal, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { FileChooser, Locator, Page } from "playwright-core";
-import { resolveActWaitTimeoutMs } from "./act-policy.js";
+import { resolveActPhaseTimeoutMs } from "./act-policy.js";
 import type { CurrentDocumentPolicy } from "./cdp-page-session.js";
 import {
   DEFAULT_BROWSER_DOWNLOAD_TIMEOUT_MS,
@@ -118,7 +118,7 @@ export async function waitForViaPlaywright(
   },
 ): Promise<void> {
   const page = await getPageForTargetId(opts);
-  const timeout = resolveActWaitTimeoutMs(opts.timeoutMs);
+  const timeout = resolveActPhaseTimeoutMs("wait", opts);
   const fn = opts.fn;
   const predicateSource = fn ? normalizeBrowserWaitFunctionSource(fn) : "";
   const reconcileRemoteDialog = () => reconcileRemoteDialogAfterActionSettled(page, opts.signal);

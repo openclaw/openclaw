@@ -23,6 +23,7 @@ type BrowserActionResult = Awaited<ReturnType<typeof browserAct>>;
 export async function runBrowserAction(params: {
   parent: BrowserParentOpts;
   body: BrowserActRequest;
+  requestTimeoutMs?: number;
   successMessage?: string | ((result: BrowserActionResult) => string);
 }): Promise<void> {
   const result = await callBrowserRequest<BrowserActionResult>(
@@ -33,7 +34,7 @@ export async function runBrowserAction(params: {
       query: params.parent.browserProfile ? { profile: params.parent.browserProfile } : undefined,
       body: params.body,
     },
-    { timeoutMs: resolveBrowserActRequestTimeoutMs(params.body) },
+    { timeoutMs: params.requestTimeoutMs ?? resolveBrowserActRequestTimeoutMs(params.body) },
   );
   const { parent, successMessage } = params;
   const failures = (result.results ?? []).flatMap((entry, index) =>

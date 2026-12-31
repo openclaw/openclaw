@@ -137,12 +137,14 @@ export const browserDownload = createBrowserOperation<
 export async function browserAct(
   baseUrl: BrowserClientTarget,
   req: BrowserActRequest,
-  opts?: { profile?: string; timeoutMs?: number; signal?: AbortSignal },
+  opts?: { profile?: string; timeoutMs?: number; defaultTimeoutMs?: number; signal?: AbortSignal },
 ): Promise<BrowserActResponse> {
   return await postBrowserJson(
     baseUrl,
     "/act",
-    req,
+    opts?.defaultTimeoutMs === undefined
+      ? req
+      : { ...req, defaultTimeoutMs: opts.defaultTimeoutMs },
     resolveTimerTimeoutMs(opts?.timeoutMs, resolveBrowserActRequestTimeoutMs(req)),
     opts,
   );

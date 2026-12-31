@@ -33,7 +33,10 @@ export type InteractionTargetOptions = CurrentDocumentPolicy & {
 };
 
 export type NavigationTargetOptions = InteractionTargetOptions & BrowserNavigationPolicyOptions;
-export type GuardedInteractionOptions = NavigationTargetOptions & { signal?: AbortSignal };
+export type GuardedInteractionOptions = NavigationTargetOptions & {
+  signal?: AbortSignal;
+  defaultTimeoutMs?: number;
+};
 export type ElementInteractionOptions = GuardedInteractionOptions & {
   ref?: string;
   selector?: string;

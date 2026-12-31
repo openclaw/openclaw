@@ -1,5 +1,5 @@
 import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveBrowserActRequestTimeoutMs } from "./act-policy.js";
 import type { BrowserActRequest } from "./client-actions.types.js";
 
@@ -20,6 +20,31 @@ const delay = (): BrowserActRequest => ({ kind: "wait", timeMs: 30_000 });
 const fields = ["first", "second"].map((ref) => ({ ref, type: "text" }));
 
 describe("browser action request deadlines", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("sums the configured Playwright phases without borrowing the existing-session wait", () => {
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({
+        "plugin.browser.action": 30_000,
+        "plugin.browser.interaction": 10_000,
+        "plugin.browser.existing-session.wait": 90_000,
+        "plugin.browser.evaluate": 80_000,
+      }),
+    );
+    expectTimeout(
+      batch([
+        { kind: "click", ref: "button" },
+        batch([
+          { kind: "evaluate", fn: "() => true" },
+          { kind: "scrollIntoView", ref: "button" },
+        ]),
+        { kind: "wait", selector: "#ready", text: "Ready" },
+      ]),
+      185_750,
+    );
+  });
+
   it("sums the delay and every sequential wait condition", () => {
     expectTimeout({ ...wait, timeMs: 10_000, timeoutMs: 20_000 }, 135_000);
   });

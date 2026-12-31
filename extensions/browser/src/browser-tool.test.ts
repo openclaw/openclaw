@@ -275,6 +275,7 @@ it.each<{
   params: Record<string, unknown>;
   exactBody?: Record<string, unknown>;
   doctor?: true;
+  timeouts?: Record<string, number>;
 }>([
   {
     name: "requested open navigation",
@@ -351,6 +352,27 @@ it.each<{
     exactBody: { url: "https://example.com/slow", targetId: "tab-1", timeoutMs: 120_000 },
   },
   {
+    name: "node-owned evaluation with an extended action budget",
+    timeouts: { "plugin.browser.evaluate": 90_000 },
+    input: { action: "act", request: { kind: "evaluate", fn: "() => true" } },
+    gatewayTimeout: 316_250,
+    nodeTimeout: 311_250,
+    params: { path: "/act", timeoutMs: 186_250 },
+    exactBody: { kind: "evaluate", fn: "() => true" },
+  },
+  {
+    name: "explicit caller ceiling above a nested action",
+    input: {
+      action: "act",
+      timeoutMs: 4_000,
+      request: { kind: "evaluate", fn: "() => true", timeoutMs: 90_000 },
+    },
+    gatewayTimeout: 134_000,
+    nodeTimeout: 129_000,
+    params: { path: "/act", timeoutMs: 4_000 },
+    exactBody: { kind: "evaluate", fn: "() => true", timeoutMs: 90_000 },
+  },
+  {
     name: "string act wait timeout",
     input: {
       action: "act",
@@ -391,6 +413,10 @@ it.each<{
   }
   for (const reply of scenario.replies ?? []) {
     gateway.callGatewayTool.mockResolvedValueOnce(nodeReply(reply));
+  }
+  if (scenario.timeouts) {
+    const configWithTimeouts = { browser: {}, timeouts: scenario.timeouts };
+    config.loadConfig.mockReturnValue(configWithTimeouts);
   }
   await execute({ ...scenario.input, target: "node" });
   const { options, request } = nodeInvokeCall(0);
@@ -1404,6 +1430,19 @@ it.each(["completed", "aborted"] as const)(
     }
   },
 );
+
+it.each(["openclaw", "user"])("preserves the omitted evaluation timeout on %s", async (profile) => {
+  setResolvedBrowserProfiles({ user: existingSessionProfile });
+  const request = { kind: "evaluate", fn: "() => true" };
+  await createBrowserTool(undefined, () => ({
+    timeouts: { "plugin.browser.evaluate": 90_000 },
+  })).execute("call-1", { action: "act", target: "host", profile, request });
+  expect(lastMockCallArg(actions.browserAct, 2)).toMatchObject({
+    defaultTimeoutMs: 90_000,
+    timeoutMs: 186_250,
+  });
+  expect(lastMockCallArg(actions.browserAct, 1)).toEqual(request);
+});
 
 it.each<{
   name: string;

@@ -374,6 +374,36 @@ it("selects browser nodes by their catalog names and preserves exact ids", async
 });
 
 it.each([
+  { timeouts: {}, expected: 20_000 },
+  { timeouts: { "plugin.browser.evaluate": 180_000 }, expected: 20_000 },
+  { timeouts: { "plugin.browser.existing-session.wait": 180_000 }, expected: 366_250 },
+  {
+    timeouts: {
+      "plugin.browser.existing-session.wait": 180_000,
+      "plugin.browser.proxy.request": 30_000,
+    },
+    expected: 30_000,
+  },
+  {
+    timeouts: { "plugin.browser.existing-session.wait": 180_000 },
+    timeoutMs: 5_000,
+    expected: 5_000,
+  },
+])(
+  "keeps explicit node request limits separate from action defaults: %j",
+  async ({ timeouts, timeoutMs, expected }) => {
+    m.config.mockReturnValue({ timeouts });
+    const body = { kind: "wait", text: "Ready" };
+    const { respond, nodeRegistry } = await runRequest("/act", { ...click, body, timeoutMs });
+    expect(reply(respond)[0]).toBe(true);
+    expect(nodeInvocation(nodeRegistry)).toMatchObject({
+      timeoutMs: expected + 125_000,
+      params: { timeoutMs: expected, body },
+    });
+  },
+);
+
+it.each([
   ["missing", 0, "No connected browser-capable nodes"],
   ["disabled", 0, "Node browser proxy is disabled"],
   ["denied", 0, "node command not allowed"],

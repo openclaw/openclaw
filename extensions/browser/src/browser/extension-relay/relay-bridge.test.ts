@@ -165,19 +165,42 @@ it.each(["Runtime.evaluate", "Runtime.awaitPromise"])(
 
 it.each([
   { kind: "ordinary", method: "Runtime.evaluate", wait: 0, deadline: 15_000 },
+  {
+    kind: "extended evaluation",
+    method: "Runtime.callFunctionOn",
+    wait: 160_000,
+    deadline: 5_000,
+    timeouts: { "plugin.browser.evaluate": 160_000 },
+  },
+  {
+    kind: "explicit relay limit",
+    method: "Runtime.callFunctionOn",
+    wait: 2_000,
+    deadline: 1_000,
+    timeouts: { "plugin.browser.evaluate": 160_000, "plugin.browser.relay.awaited-command": 3_000 },
+  },
   { kind: "awaited", method: "Runtime.callFunctionOn", wait: 120_000, deadline: 5_000 },
-])("bounds $kind Runtime commands at their deadline", async ({ method, wait, deadline }) => {
-  const { bridge, client } = await holdCdpCommand(method, wait ? { awaitPromise: true } : {});
-  if (wait) {
-    await vi.advanceTimersByTimeAsync(wait);
-    expect(response(client, 2)).toBeUndefined();
-  }
-  await vi.advanceTimersByTimeAsync(deadline);
-  expect(response(client, 2)).toMatchObject({
-    error: { message: "extension relay command timed out: cdp" },
-  });
-  expect(bridge.extensionConnected).toBe(true);
-});
+])(
+  "bounds $kind Runtime commands at their deadline",
+  async ({ method, wait, deadline, timeouts }) => {
+    if (timeouts) {
+      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify(timeouts));
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
+    }
+    const { bridge, client } = await holdCdpCommand(method, wait ? { awaitPromise: true } : {});
+    if (wait) {
+      await vi.advanceTimersByTimeAsync(wait);
+      expect(response(client, 2)).toBeUndefined();
+    }
+    await vi.advanceTimersByTimeAsync(deadline);
+    expect(response(client, 2)).toMatchObject({
+      error: { message: "extension relay command timed out: cdp" },
+    });
+    expect(bridge.extensionConnected).toBe(true);
+  },
+);
 
 it.each(["detach", "heartbeat"])("retires awaited Runtime work on %s", async (loss) => {
   const { bridge, client, extension, cdp, sessionId } = await holdCdpCommand(

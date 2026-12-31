@@ -18,6 +18,7 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { z } from "zod";
 import { createBrowserControlContext } from "../browser-control-state.js";
 import { browserLoginForm } from "../browser-login-form.js";
@@ -54,6 +55,7 @@ import {
 } from "../browser-runtime-state.js";
 import { applyBrowserTabToolBinding } from "../browser-tool-binding.js";
 import { createBrowserToolSessionTabs } from "../browser-tool-session-tabs.js";
+import { resolveOptionalBrowserActRequestTimeoutMs } from "../browser/act-policy.js";
 import { isOperatorOnlyBrowserPageUrl } from "../browser/cdp-target-filter.js";
 import {
   BROWSER_RELAY_DESCRIPTOR_PATH,
@@ -67,6 +69,7 @@ import {
   resolveRequestedBrowserProfile,
 } from "../browser/request-policy.js";
 import { withBrowserRequestScope } from "../browser/request-scope.js";
+import { normalizeActRequest } from "../browser/routes/agent.act.normalize.js";
 import { createBrowserRouteDispatcher } from "../browser/routes/dispatcher.js";
 import type { BrowserRequest } from "../browser/routes/types.js";
 import * as registry from "../browser/session-tab-registry.js";
@@ -709,7 +712,25 @@ export async function handleBrowserGatewayRequest({
       return;
     }
 
-    const { proxyTimeoutMs, nodeInvokeTimeoutMs } = resolveBrowserProxyTimeouts(timeoutMs, cfg);
+    let requestTimeoutMs = timeoutMs;
+    if (
+      requestTimeoutMs === undefined &&
+      methodRaw === "POST" &&
+      path === "/act" &&
+      !resolveTimeoutMs("plugin.browser.proxy.request", 0, cfg)
+    ) {
+      try {
+        const action = normalizeActRequest(asNullableRecord(body) ?? {});
+        requestTimeoutMs = resolveOptionalBrowserActRequestTimeoutMs(action, cfg);
+      } catch (error) {
+        reject(ErrorCodes.INVALID_REQUEST, formatErrorMessage(error));
+        return;
+      }
+    }
+    const { proxyTimeoutMs, nodeInvokeTimeoutMs } = resolveBrowserProxyTimeouts(
+      requestTimeoutMs,
+      cfg,
+    );
     const invokeProxy = async (
       proxyRequest: Record<string, unknown>,
       command = BROWSER_PROXY_COMMAND,
