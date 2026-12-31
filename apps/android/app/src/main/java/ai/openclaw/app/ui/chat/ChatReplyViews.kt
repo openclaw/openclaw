@@ -126,11 +126,13 @@ internal class ChatOriginalRequest(
   val entryId: String,
 )
 
-/** Fills in the author and words from the loaded chat when the Gateway recorded only the ID. */
+/** Uses the loaded original, so the agent keeps the name this chat shows and a reply recorded only by ID still has words. */
 internal fun ChatMessageReply.withOriginal(messages: List<ChatMessage>): ChatMessageReply {
-  if (text != null) return this
   val original = messages.firstOrNull { it.entryId == entryId } ?: return this
-  return copy(author = author ?: if (original.role == "user") original.senderLabel ?: nativeString("You") else null, text = chatMessagePlainText(original.content))
+  return copy(
+    author = if (original.role == "user") author ?: original.senderLabel ?: nativeString("You") else null,
+    text = text ?: chatMessagePlainText(original.content),
+  )
 }
 
 /** Lights up a message the person asked to go back to, then fades. */
