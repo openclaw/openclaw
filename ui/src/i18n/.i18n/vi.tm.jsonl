@@ -13862,7 +13862,6 @@
 ["updates.history.errorOutput","Error output","Đầu ra lỗi","2026-12-04T22:55:30.743Z"]
 ["updates.history.facts.earlierVersion","Going back to an earlier version","Quay về phiên bản trước","2026-12-07T10:21:08.570Z"]
 ["updates.history.facts.installedAs","Installed as","Được cài đặt dưới dạng","2026-12-07T10:21:08.570Z"]
-["updates.history.facts.installedOn","{kind} on {branch}","{kind} trên {branch}","2026-12-07T10:21:08.570Z"]
 ["updates.history.facts.typical","Typical update","Thời gian cập nhật thông thường","2026-12-07T10:21:08.570Z"]
 ["updates.history.facts.typicalOffline","Gateway offline about {downtime}","Gateway ngoại tuyến khoảng {downtime}","2026-12-07T14:39:27.188Z"]
 ["updates.history.facts.typicalValue","About {total}","Khoảng {total}","2026-12-07T10:21:08.570Z"]

@@ -126,6 +126,12 @@ async function attemptChatSendAdmission(
   }
   if (normalization instanceof Promise || normalizedRequest.value.goalContinuation) {
     try {
+      const sibling = readChatSendSessionAdoption(
+        sessionMutationAuthorization,
+      )?.beforeAdmission?.();
+      if (sibling) {
+        await sibling;
+      }
       assertCurrent?.();
     } catch (error) {
       respondChatSendAdmissionError(error, respond);

@@ -297,6 +297,7 @@ export function readPendingSendStatus(
   presentation?: "footer",
 ): {
   reconciling?: true;
+  savedRecording?: ChatQueueItem["savedRecording"];
   error?: string;
   id: string;
   state:
@@ -328,6 +329,10 @@ export function readPendingSendStatus(
     id,
     state,
     ...(presentation === "footer" && metadata.reconciling === true ? { reconciling: true } : {}),
+    ...(state === "failed" &&
+    (metadata.savedRecording === "send" || metadata.savedRecording === "local")
+      ? { savedRecording: metadata.savedRecording }
+      : {}),
     ...(typeof metadata.error === "string" ? { error: metadata.error } : {}),
   };
 }
@@ -372,6 +377,7 @@ export function queuedSendThreadMessage(item: ChatQueueItem) {
       id: item.id,
       state: item.sendState,
       error: item.sendError,
+      savedRecording: item.savedRecording,
       reconciling:
         (item.sendAttempts ?? 0) > 0 &&
         (item.sendState === "waiting-reconnect" || item.sendState === "submitting"),

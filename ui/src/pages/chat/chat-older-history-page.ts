@@ -25,6 +25,7 @@ import {
   type StagedOlderHistory,
   readOlderHistoryWindow,
   type OlderHistoryPage,
+  type OlderHistoryRead,
 } from "./chat-history-request.ts";
 import {
   commitCurrentChatHistorySnapshot,
@@ -85,12 +86,12 @@ export async function prependNativeHistoryPage(
   first: OlderHistoryPage | undefined,
   {
     readerIntent,
-    compactFill,
+    olderRead,
     isCurrent,
     clearStaged,
   }: {
     readerIntent: boolean;
-    compactFill: boolean;
+    olderRead: () => OlderHistoryRead;
     isCurrent: () => boolean;
     clearStaged: () => void;
   },
@@ -130,7 +131,7 @@ export async function prependNativeHistoryPage(
     staged.page = null;
     const page =
       (index === 0 ? first : undefined) ??
-      (ready?.isCurrent() ? ready : await readOlderHistoryWindow(window, signal, compactFill));
+      (ready?.isCurrent() ? ready : await readOlderHistoryWindow(window, signal, olderRead()));
     if (!isCurrent()) {
       return false;
     }
@@ -158,7 +159,7 @@ export async function prependNativeHistoryPage(
       return false;
     }
     if (applied.stage && !staged.controller.signal.aborted) {
-      stageNextOlderPage(state, staged);
+      stageNextOlderPage(state, staged, olderRead());
     }
     if (!applied.prepended || applied.visible || index + 1 === limit) {
       return applied.prepended;
