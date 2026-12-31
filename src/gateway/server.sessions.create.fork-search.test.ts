@@ -261,7 +261,10 @@ test("interrupting the agent's work stops a side chat waiting for its parent's r
     agentId: "main",
     reason: new Error("agent is being deleted"),
   });
-  expect((await side).ok).toBe(false);
+  expect(await side).toMatchObject({
+    ok: false,
+    error: { code: "UNAVAILABLE", message: expect.stringContaining("agent is being deleted") },
+  });
   await interruption.released;
 });
 

@@ -128,7 +128,7 @@ export async function prepareSessionCreateParent(input: {
     });
     input.assertCurrent?.();
   }
-  const refuseParent = (candidate: typeof entry) => {
+  const admitParent = (candidate: typeof entry) => {
     if (!candidate?.sessionId) {
       return invalidSessionRequest(`unknown parent session: ${input.key}`);
     }
@@ -141,13 +141,14 @@ export async function prepareSessionCreateParent(input: {
     if (ownershipError) {
       return { ok: false as const, error: ownershipError };
     }
-    return isModelSelectionLocked(candidate)
-      ? invalidSessionRequest(MODEL_SELECTION_LOCKED_PARENT_FORK_MESSAGE)
-      : undefined;
+    if (isModelSelectionLocked(candidate)) {
+      return invalidSessionRequest(MODEL_SELECTION_LOCKED_PARENT_FORK_MESSAGE);
+    }
+    return { ok: true as const, entry: candidate, sessionId: candidate.sessionId };
   };
-  const refused = refuseParent(entry);
-  if (refused || !entry?.sessionId) {
-    return refused ?? invalidSessionRequest(`unknown parent session: ${input.key}`);
+  let parent = admitParent(entry);
+  if (!parent.ok) {
+    return parent;
   }
   if (
     input.params.fork === true &&
@@ -157,24 +158,24 @@ export async function prepareSessionCreateParent(input: {
         agentId: target.agentId,
         storePath: target.storePath,
         sessionKey: target.canonicalKey,
-        sessionId: entry.sessionId,
+        sessionId: parent.sessionId,
       },
       () => input.assertCurrent?.(),
       input.params.interruptSignal,
     ))
   ) {
-    entry = await readSessionEntryReadOnlyInWorker({
+    const reread = await readSessionEntryReadOnlyInWorker({
       agentId: target.agentId,
       storePath: target.storePath,
       sessionKey: target.canonicalKey,
     });
     input.assertCurrent?.();
-    const refusedAfterWait = refuseParent(entry);
-    if (refusedAfterWait || !entry?.sessionId) {
-      return refusedAfterWait ?? invalidSessionRequest(`unknown parent session: ${input.key}`);
+    parent = admitParent(reread);
+    if (!parent.ok) {
+      return parent;
     }
   }
-  return { ok: true as const, entry, canonicalKey: target.canonicalKey, target };
+  return { ok: true as const, entry: parent.entry, canonicalKey: target.canonicalKey, target };
 }
 
 function resolveResidentProfileId(profileId: string): string | undefined {
