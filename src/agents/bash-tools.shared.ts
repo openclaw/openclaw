@@ -118,9 +118,9 @@ export function sliceLogLines(
   text: string,
   offset?: number,
   limit?: number,
-): { slice: string; totalLines: number; totalChars: number; completeOutput: boolean } {
+): { slice: string; totalLines: number; totalChars: number } {
   if (!text) {
-    return { slice: "", totalLines: 0, totalChars: 0, completeOutput: true };
+    return { slice: "", totalLines: 0, totalChars: 0 };
   }
   const normalized = text.replace(/\r\n/g, "\n");
   const lines = normalized.split("\n");
@@ -139,13 +139,7 @@ export function sliceLogLines(
     typeof limit === "number" && Number.isFinite(limit)
       ? start + Math.max(0, Math.floor(limit))
       : undefined;
-  const selected = lines.slice(start, end);
-  return {
-    slice: selected.join("\n"),
-    totalLines,
-    totalChars,
-    completeOutput: selected.length === totalLines,
-  };
+  return { slice: lines.slice(start, end).join("\n"), totalLines, totalChars };
 }
 
 export function deriveSessionName(command: string): string | undefined {

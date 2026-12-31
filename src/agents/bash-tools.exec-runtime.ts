@@ -49,7 +49,6 @@ import {
   appendOutput,
   createProcessSession,
   markCancellationRequested,
-  MIN_PENDING_OUTPUT_CHARS,
   resolveProcessCleanupMs,
   waitForExecSession,
 } from "./bash-process-registry.js";
@@ -105,7 +104,7 @@ export const DEFAULT_MAX_OUTPUT = clampWithDefault(
 export const DEFAULT_PENDING_MAX_OUTPUT = clampWithDefault(
   readEnvInt("OPENCLAW_BASH_PENDING_MAX_OUTPUT_CHARS"),
   30_000,
-  MIN_PENDING_OUTPUT_CHARS,
+  1_000,
   200_000,
 );
 export const DEFAULT_PATH =

@@ -708,15 +708,12 @@ function bind(
       record.endedAt = endedAt;
     }
     session.endedAt = record.endedAt;
-    const cursorAtExit = record.readFlushed === true && record.readOffset === offset;
-    appendOutput(session, "stdout", sanitize(decoder.end()), cursorAtExit);
-    if (
-      cursorAtExit &&
-      session.durable?.restoredResult &&
-      (session.polledOutputChars ?? 0) === session.totalOutputChars
-    ) {
-      session.outputDelivered = true;
-    }
+    appendOutput(
+      session,
+      "stdout",
+      sanitize(decoder.end()),
+      record.readFlushed === true && record.readOffset === offset,
+    );
     terminal = true;
     session.cleanupUncertain = false;
     stopMemoryWatch();

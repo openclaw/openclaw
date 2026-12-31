@@ -219,7 +219,7 @@ export function collectFinishedProcess(
   pollScope = currentPollScope(),
 ) {
   resetPollRetrySuggestion(finished.id);
-  const delivery = prepareSessionPoll(finished, pollScope, reader);
+  const delivery = prepareSessionPoll(finished, pollScope);
   const { output: unreadOutput, outputDropped } = delivery;
   const output = unreadOutput.trim();
   const retainedOutputNote = outputDropped
@@ -239,11 +239,7 @@ export function collectFinishedProcess(
     details: finishedSessionDetails(finished.id, finished),
     acknowledge: () => {
       delivery.acknowledge();
-      acknowledgeNotifyOnExitFrom(
-        finished,
-        reader,
-        !outputDropped && (finished.polledOutputChars ?? 0) === finished.totalOutputChars,
-      );
+      acknowledgeNotifyOnExitFrom(finished, reader);
     },
   };
 }
@@ -611,7 +607,7 @@ export function createProcessTool(
             resetPollRetrySuggestion(sessionId);
             return failText(missingProcessMessage(sessionId));
           }
-          const delivery = prepareSessionPoll(scopedSession, pollScope, defaults);
+          const delivery = prepareSessionPoll(scopedSession, pollScope);
           const { output: unreadOutput, outputDropped } = delivery;
           const output = unreadOutput.trim();
           const aggregateOutputNote = renderExecDroppedOutputNote(scopedSession);
@@ -662,7 +658,7 @@ export function createProcessTool(
             return failText(`Session ${sessionId} is not backgrounded.`);
           }
           const window = resolveLogSliceWindow(params.offset, params.limit);
-          const { slice, totalLines, totalChars, completeOutput } = sliceLogLines(
+          const { slice, totalLines, totalChars } = sliceLogLines(
             record.aggregated,
             window.effectiveOffset,
             window.effectiveLimit,
@@ -700,7 +696,7 @@ export function createProcessTool(
             return result;
           }
           const acknowledged = attachInternalToolResultAcknowledgement(result, () =>
-            acknowledgeNotifyOnExitFrom(record, defaults, completeOutput),
+            acknowledgeNotifyOnExitFrom(record, defaults),
           );
           return record.finalizing
             ? acknowledged

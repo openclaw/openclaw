@@ -45,7 +45,6 @@ const DEFAULT_JOB_TTL_MS = 30 * 60 * 1000;
 const MIN_JOB_TTL_MS = 60 * 1000;
 const MAX_JOB_TTL_MS = 3 * 60 * 60 * 1000;
 const DEFAULT_PENDING_OUTPUT_CHARS = 30_000;
-export const MIN_PENDING_OUTPUT_CHARS = 1_000;
 const MAX_FINISHED_SESSION_COUNT = 50;
 const MAX_FINISHED_SESSION_OUTPUT_CHARS = 2_000_000;
 
@@ -127,8 +126,6 @@ export interface ProcessSession {
   exitNotified?: boolean;
   exitNoticeStored?: boolean;
   terminalPollObserved?: boolean;
-  outputDelivered?: true;
-  polledOutputChars?: number;
   notifyOnExitRemoval?: NotifyOnExitRemoval;
   child?: ChildProcessWithoutNullStreams;
   processActivity?: ProcessRunActivity;
@@ -671,12 +668,7 @@ export function appendOutput(
       "utf16le",
     ),
   };
-  if (alreadyRead) {
-    const prefix = session.totalOutputChars + chunk.length;
-    if (prefix <= Math.min(MIN_PENDING_OUTPUT_CHARS, pendingStreamCap(session))) {
-      session.polledOutputChars = prefix;
-    }
-  } else {
+  if (!alreadyRead) {
     const pending = session.pendingOutput[stream];
     pending.append(ownedChunk, pendingStreamCap(session), chunk.length);
     const pendingChars = pending.length;
@@ -715,16 +707,7 @@ function drainSession(session: ProcessSession) {
   return { output, outputDropped };
 }
 
-export function prepareSessionPoll(
-  session: ProcessSession,
-  scope: object | undefined,
-  reader?: Pick<ProcessSession, "agentId" | "sessionKey">,
-) {
-  const recordRead = (chars: number) => {
-    if (chars && matchesProcessOwner(session, reader)) {
-      session.polledOutputChars = (session.polledOutputChars ?? 0) + chars;
-    }
-  };
+export function prepareSessionPoll(session: ProcessSession, scope: object | undefined) {
   let delivery = session.pendingPollDelivery;
   if (!scope) {
     if (delivery && typeof session.pendingOutput === "string") {
@@ -734,14 +717,7 @@ export function prepareSessionPoll(
     if (drained.output.length > 0 || drained.outputDropped) {
       session.durable?.markRead?.();
     }
-    let remaining = drained.output.length;
-    return {
-      ...drained,
-      acknowledge() {
-        recordRead(remaining);
-        remaining = 0;
-      },
-    };
+    return { ...drained, acknowledge() {} };
   }
   if (delivery) {
     if (delivery.scope === scope) {
@@ -778,7 +754,6 @@ export function prepareSessionPoll(
     outputDropped: receipt.outputDropped,
     acknowledge() {
       if (session.pendingPollDelivery === receipt) {
-        recordRead(receipt.output.length);
         receipt.recovery = undefined;
         session.pendingPollDelivery = undefined;
         receipt.markRead?.commit();
@@ -959,13 +934,9 @@ function matchesProcessOwner(
 export function acknowledgeNotifyOnExitFrom(
   session: ProcessSession,
   reader: Pick<ProcessSession, "agentId" | "sessionKey"> | undefined,
-  completeOutput = true,
 ): void {
   if (!session.mcpTask && matchesProcessOwner(session, reader)) {
     session.terminalPollObserved = true;
-    if (completeOutput) {
-      session.outputDelivered = true;
-    }
     removeNotifyOnExit(session);
   }
 }
@@ -1068,17 +1039,14 @@ function overFinishedBudget(): boolean {
 
 function pruneFinishedSessions(): void {
   if (overFinishedBudget()) {
-    const unread = new Map<string, number>();
+    const scopeDepth = new Map<string, number>();
     const sessions = [...finishedSessions.values()];
     const newest = sessions.at(-1);
     const candidates = [];
     for (const session of sessions.toReversed()) {
-      let rank = sessions.length + 1;
-      if (!session.outputDelivered) {
-        const owner = `${session.agentId ?? ""}\0${session.scopeKey ?? ""}`;
-        rank = (unread.get(owner) ?? 0) + 1;
-        unread.set(owner, rank);
-      }
+      const owner = `${session.agentId ?? ""}\0${session.scopeKey ?? ""}`;
+      const rank = (scopeDepth.get(owner) ?? 0) + 1;
+      scopeDepth.set(owner, rank);
       if (session !== newest && !awaitsRunDelivery(session)) {
         candidates.push({ session, rank });
       }
@@ -1167,9 +1135,6 @@ const adoptedExitNotices = new WeakSet<ProcessSession>();
 
 export function markExitNoticeAdopted(session: ProcessSession): void {
   adoptedExitNotices.add(session);
-  if (session.tail.length === session.output.length) {
-    session.outputDelivered = true;
-  }
 }
 
 export function hasDeliveredExit(session: ProcessSession): boolean {
