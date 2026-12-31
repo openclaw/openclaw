@@ -441,6 +441,7 @@ export function buildChannelSetupWizardAdapterFromSetupWizard(params: {
           } else {
             const resolved = await access.resolveAllowlist({
               ...stepContext(),
+              initialCfg: cfg,
               entries: accessConfig.entries,
               prompter,
             });

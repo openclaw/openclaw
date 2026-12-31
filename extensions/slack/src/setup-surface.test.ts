@@ -228,6 +228,59 @@ it.each([true, false])(
   },
 );
 
+it("refuses transferring a saved rule through a staged workspace change", async () => {
+  setupAuth.mockImplementation(async (token) => ({
+    team_id: token === "xoxb-new-workspace" ? "T22222222" : "T11111111",
+  }));
+  const cfg = slackConfig({
+    accounts: {
+      default: {
+        botToken: "xoxb-original",
+        appToken: "xapp-test",
+        channels: { CMAIN0001: { users: ["UOWNER001"], systemPrompt: "Workspace A only." } },
+      },
+    },
+  });
+  const before = structuredClone(cfg);
+  const queued = createQueuedWizardPrompter({
+    confirmValues: [false, true, true],
+    selectValues: ["allowlist"],
+    textValues: ["xoxb-new-workspace", "team:T22222222:channel:CMAIN0001"],
+  });
+  await expect(
+    runSetupWizardConfigure({
+      configure: createConfigure("default", {
+        ...credentialOnlySlackSetupWizard,
+        groupAccess: channelSetupWizard.groupAccess,
+      }),
+      cfg,
+      prompter: queued.prompter,
+      options: { secretInputMode: "plaintext" as const },
+    }),
+  ).rejects.toThrow(/different workspace.*Channel access changes were not saved/);
+  expect(cfg).toEqual(before);
+
+  const sameWorkspace = createQueuedWizardPrompter({
+    confirmValues: [false, true, true],
+    selectValues: ["allowlist"],
+    textValues: ["xoxb-rotated", "team:T11111111:channel:CMAIN0001"],
+  });
+  const rotated = await runSetupWizardConfigure({
+    configure: createConfigure("default", {
+      ...credentialOnlySlackSetupWizard,
+      groupAccess: channelSetupWizard.groupAccess,
+    }),
+    cfg,
+    prompter: sameWorkspace.prompter,
+    options: { secretInputMode: "plaintext" as const },
+  });
+  expect(rotated.cfg.channels?.slack?.accounts?.default?.channels).toEqual({
+    "team:T11111111:channel:CMAIN0001":
+      before.channels?.slack?.accounts?.default?.channels?.CMAIN0001,
+  });
+  expect(cfg).toEqual(before);
+});
+
 function requireFirstStringArg(mock: ReturnType<typeof vi.fn>, label: string): string {
   const [call] = mock.mock.calls;
   if (!call || typeof call[0] !== "string") {

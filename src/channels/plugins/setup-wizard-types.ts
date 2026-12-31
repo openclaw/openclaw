@@ -215,6 +215,7 @@ export type ChannelSetupWizard = {
     ) => OpenClawConfig;
     resolveAllowlist?: (
       params: ChannelSetupWizardStepContext & {
+        initialCfg?: OpenClawConfig;
         entries: string[];
         prompter: Pick<WizardPrompter, "note">;
       },

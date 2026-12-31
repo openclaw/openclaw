@@ -137,8 +137,68 @@ async function promptSlackAllowFrom(params: {
   });
 }
 
+async function resolveSlackSetupEntries(
+  cfg: OpenClawConfig,
+  account: InspectedSlackAccount,
+  entries: string[],
+  identity?: SlackInstallationIdentity,
+) {
+  let resolved = await resolveSlackChannelAllowlist({ token: "", entries });
+  if (resolved.every((entry) => entry.resolved)) {
+    return resolved;
+  }
+  let usedReadAccess = false;
+  try {
+    if (account.config.postAs !== "user" && account.userTokenStatus !== "missing") {
+      try {
+        const token = await resolveSlackSetupCredential(cfg, account, "userToken");
+        if (token) {
+          resolved = await resolveSlackChannelAllowlist({ token, entries });
+          usedReadAccess = true;
+        }
+      } catch {}
+    }
+    if (!usedReadAccess) {
+      const token = await resolveSlackSetupCredential(
+        cfg,
+        account,
+        account.config.postAs === "user" ? "userToken" : "botToken",
+      );
+      resolved = await resolveSlackChannelAllowlist({ token: token ?? "", entries });
+    }
+  } catch (error) {
+    const action =
+      getSlackWebApiErrorData(error)?.error === "missing_scope"
+        ? " Grant the required Slack read permissions and reinstall the app, then try again."
+        : " Check the channel names and Slack connection, then try again.";
+    throw slackSetupError(
+      "Could not look up Slack channels " +
+        entries
+          .filter((entry) => !resolved.find((result) => result.input === entry)?.resolved)
+          .join(", ") +
+        ": " +
+        formatSlackError(error) +
+        "." +
+        action,
+    );
+  }
+  if (usedReadAccess && identity?.kind === "workspace") {
+    const readIdentity = await verifySlackSetupConnection(cfg, account, "userToken");
+    if (
+      readIdentity.kind !== "workspace" ||
+      readIdentity.teamId.toLowerCase() !== identity.teamId.toLowerCase()
+    ) {
+      throw slackSetupError(
+        "Check that this account's bot and read access use the same Slack workspace, then try again.",
+      );
+    }
+  }
+  return resolved;
+}
+
 async function resolveSlackGroupAllowlist(params: {
   cfg: OpenClawConfig;
+  initialCfg?: OpenClawConfig;
   accountId: string;
   entries: string[];
 }): Promise<SlackSetupChannelAllowlist> {
@@ -155,31 +215,26 @@ async function resolveSlackGroupAllowlist(params: {
   const entries = [...new Set([...Object.keys(previous), ...params.entries])].filter(
     (key) => key !== "*",
   );
-  let resolved = await resolveSlackChannelAllowlist({ token: "", entries });
-  let lookupToken: string | undefined;
-  try {
-    if (resolved.some((entry) => !entry.resolved)) {
-      lookupToken = await resolveSlackSetupCredential(
-        params.cfg,
-        account,
-        account.config.postAs === "user" || account.userTokenStatus !== "missing"
-          ? "userToken"
-          : "botToken",
-      );
-      resolved = await resolveSlackChannelAllowlist({ token: lookupToken ?? "", entries });
-    }
-  } catch (error) {
-    const action =
-      getSlackWebApiErrorData(error)?.error === "missing_scope"
-        ? " Grant the required Slack read permissions and reinstall the app, then try again."
-        : " Check the channel names and Slack connection, then try again.";
-    throw slackSetupError(
-      `Could not look up Slack channels ${resolved
-        .filter((entry) => !entry.resolved)
-        .map((entry) => entry.input)
-        .join(", ")}: ${formatSlackError(error)}.${action}`,
-    );
+  const unscoped = (key: string) => key !== "*" && !/^team:/i.test(key);
+  const hasBareAddition = additions.some(unscoped);
+  const hasUnscopedRule = previousEntries.some(([key]) => unscoped(key));
+  const verified = [];
+  for (const accountId of hasBareAddition || hasUnscopedRule
+    ? listSlackSetupChannelConsumers(params.cfg, account.accountId)
+    : []) {
+    const consumer =
+      accountId === account.accountId
+        ? account
+        : inspectSlackAccount({ cfg: params.cfg, accountId });
+    verified.push({
+      account: consumer,
+      identity: await verifySlackSetupConnection(params.cfg, consumer),
+    });
   }
+  const selected = verified.find((entry) => entry.account.accountId === account.accountId);
+  const workspaceId =
+    selected?.identity.kind === "workspace" ? selected.identity.teamId.toLowerCase() : undefined;
+  const resolved = await resolveSlackSetupEntries(params.cfg, account, entries, selected?.identity);
   const targets = new Map<string, SlackTarget>();
   for (const entry of resolved) {
     const target = entry.resolved && entry.id ? parseSlackTarget(entry.id) : undefined;
@@ -207,66 +262,104 @@ async function resolveSlackGroupAllowlist(params: {
   const missing = entries.filter((entry) => !targets.has(entry));
   if (missing.length > 0) {
     throw slackSetupError(
-      `Could not identify these Slack channels: ${missing.join(", ")}. Check the channel names and Slack access, then try again.`,
+      "Could not identify these Slack channels: " +
+        missing.join(", ") +
+        ". Check the channel names and Slack access, then try again.",
     );
   }
-  const matchesId = (input: string) =>
-    previousEntries.filter(([key]) => {
-      const saved = targets.get(key);
-      return saved && saved.id.toLowerCase() === targets.get(input)?.id.toLowerCase();
-    });
-  const hasBareAddition = additions.some((entry) => entry !== "*" && !targets.get(entry)?.teamId);
-  const needsWorkspace =
-    hasBareAddition ||
-    additions.some((entry) => matchesId(entry).some(([key]) => !targets.get(key)?.teamId));
-  const verified = [];
-  for (const accountId of needsWorkspace
-    ? hasBareAddition
-      ? listSlackSetupChannelConsumers(params.cfg, account.accountId)
-      : [account.accountId]
-    : []) {
-    const consumer =
-      accountId === account.accountId
-        ? account
-        : inspectSlackAccount({ cfg: params.cfg, accountId });
-    verified.push({
-      account: consumer,
-      identity: await verifySlackSetupConnection(params.cfg, consumer),
-    });
-  }
-  const selected = verified.find((entry) => entry.account.accountId === account.accountId);
-  const workspaceId =
-    selected?.identity.kind === "workspace" ? selected.identity.teamId.toLowerCase() : undefined;
   if (
-    lookupToken &&
-    workspaceId &&
-    lookupToken !== account.botToken &&
-    account.config.postAs !== "user"
+    params.initialCfg &&
+    hasUnscopedRule &&
+    previousEntries.some(
+      ([key, rule]) =>
+        rule.enabled !== false &&
+        unscoped(key) &&
+        !params.entries.includes(key) &&
+        additions.some((input) => {
+          const target = targets.get(input);
+          return (
+            target &&
+            (!target.teamId || target.teamId.toLowerCase() === workspaceId) &&
+            targets.get(key)?.id.toLowerCase() === target.id.toLowerCase()
+          );
+        }),
+    )
   ) {
-    const lookup = await verifySlackSetupConnection(params.cfg, account, "userToken");
-    if (lookup.kind !== "workspace" || lookup.teamId.toLowerCase() !== workspaceId) {
-      throw slackSetupError(
-        "Check that this account's bot and read access use the same Slack workspace, then try again.",
-      );
+    const initial = inspectSlackAccount({ cfg: params.initialCfg, accountId: account.accountId });
+    const field = account.config.postAs === "user" ? "userToken" : "botToken";
+    if (
+      initial.config.postAs !== account.config.postAs ||
+      JSON.stringify(initial.config[field]) !== JSON.stringify(account.config[field])
+    ) {
+      const savedIdentity = await verifySlackSetupConnection(params.initialCfg, initial);
+      if (
+        savedIdentity.kind !== "workspace" ||
+        !workspaceId ||
+        savedIdentity.teamId.toLowerCase() !== workspaceId
+      ) {
+        throw slackSetupError(
+          "This connection uses a different workspace. Keep the previous connection while changing saved channel rules, or edit those rules separately.",
+        );
+      }
     }
   }
-  const sameWorkspace = (left: SlackTarget | undefined, right: SlackTarget) => {
-    const a = left?.teamId?.toLowerCase() ?? workspaceId;
-    const b = right.teamId?.toLowerCase() ?? workspaceId;
-    return Boolean(left && a && b && a === b);
-  };
+  const savedScopes = [{ targets, workspaceId }];
+  if (hasUnscopedRule) {
+    for (const consumer of verified) {
+      if (consumer.account === account || consumer.identity.kind !== "workspace") {
+        continue;
+      }
+      const resolvedSaved = await resolveSlackSetupEntries(
+        params.cfg,
+        consumer.account,
+        Object.keys(previous).filter((key) => key !== "*"),
+        consumer.identity,
+      );
+      const savedTargets = new Map<string, SlackTarget>();
+      for (const entry of resolvedSaved) {
+        const target = entry.resolved && entry.id ? parseSlackTarget(entry.id) : undefined;
+        if (target?.kind !== "channel") {
+          throw slackSetupError(
+            "Could not identify " +
+              entry.input +
+              ' for Slack account "' +
+              consumer.account.accountId +
+              '". Check its channel access, then try again.',
+          );
+        }
+        savedTargets.set(entry.input, target);
+      }
+      savedScopes.push({
+        targets: savedTargets,
+        workspaceId: consumer.identity.teamId.toLowerCase(),
+      });
+    }
+  }
+  const matchingRules = (target: SlackTarget, requireWorkspace: boolean) =>
+    previousEntries.filter(([key]) =>
+      savedScopes.some((scope) => {
+        const saved = scope.targets.get(key);
+        const sourceTeam = saved?.teamId?.toLowerCase() ?? scope.workspaceId;
+        const targetTeam = target.teamId?.toLowerCase() ?? workspaceId;
+        return (
+          saved &&
+          saved.id.toLowerCase() === target.id.toLowerCase() &&
+          (!requireWorkspace || (sourceTeam && sourceTeam === targetTeam))
+        );
+      }),
+    );
   const sharedWorkspace = verified.every(
     ({ identity }) =>
       identity.kind === "workspace" && identity.teamId.toLowerCase() === workspaceId,
   );
   for (const input of additions) {
     const target = targets.get(input);
-    const matching = target
-      ? matchesId(input).filter(([key]) => sameWorkspace(targets.get(key), target))
-      : [];
+    const matching = target ? matchingRules(target, true) : [];
     if (matching.length > 1) {
       throw slackSetupError(
-        `Several saved rules apply to ${input}. Edit the channel settings directly instead of combining the rules.`,
+        "Several saved rules apply to " +
+          input +
+          ". Edit the channel settings directly instead of combining the rules.",
       );
     }
     const saved = matching[0];
@@ -274,7 +367,7 @@ async function resolveSlackGroupAllowlist(params: {
       channels.set(saved[0], saved[1]);
       continue;
     }
-    if (target && !target.teamId && !sharedWorkspace && matchesId(input).length > 0) {
+    if (target && !target.teamId && !sharedWorkspace && matchingRules(target, false).length > 0) {
       throw slackSetupError(
         "These channel rules are shared across workspaces. Use a workspace-qualified channel ID.",
       );
@@ -294,7 +387,9 @@ async function resolveSlackGroupAllowlist(params: {
         });
       } catch {
         throw slackSetupError(
-          `Account "${entry.account.accountId}" uses Enterprise Grid. Include the workspace ID with each channel and use Slack IDs for people.`,
+          'Account "' +
+            entry.account.accountId +
+            '" uses Enterprise Grid. Include the workspace ID with each channel and use Slack IDs for people.',
         );
       }
     }

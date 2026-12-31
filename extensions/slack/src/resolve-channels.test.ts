@@ -256,25 +256,34 @@ it("keeps another workspace’s rule separate from a bare channel addition", asy
   }
 });
 
-it("does not transfer shared channel rules to another workspace or unverified shared scope", async () => {
+it("preserves inherited restrictions when qualifying sibling workspace channels", async () => {
   const rule = { users: ["UOWNER001"], systemPrompt: "Staff instructions." };
   const cfg: OpenClawConfig = {
     channels: {
       slack: {
-        channels: { "#staff": rule },
+        channels: { "#staff": rule, "#quiet": { enabled: false } },
         accounts: { default: { botToken: "xoxb-a" }, sibling: { botToken: "xoxb-b" } },
       },
     },
   };
   const before = structuredClone(cfg);
-  list.mockResolvedValue({ channels: [channel("CMAIN0001", "staff")] });
   createClient.mockImplementation((token: string) => ({
-    conversations: { list },
+    conversations: {
+      list: async () => ({
+        channels:
+          token === "xoxb-b"
+            ? [channel("CSTAFFB01", "staff"), channel("CQUIETB01", "quiet")]
+            : [channel("CMAIN0001", "staff"), channel("CQUIETA01", "quiet")],
+      }),
+    },
     auth: { test: async () => ({ team_id: token === "xoxb-b" ? "T22222222" : "T11111111" }) },
   }));
-  const other = "team:T22222222:channel:CMAIN0001";
-  const next = await configureChannels(cfg, ["#staff", other]);
-  expect(next.channels?.slack?.channels).toEqual({ "#staff": rule, [other]: { enabled: true } });
+  const next = await configureChannels(cfg, [
+    "#staff",
+    "team:T22222222:channel:CSTAFFB01",
+    "team:T22222222:channel:CQUIETB01",
+  ]);
+  expect(next.channels?.slack?.channels).toEqual(before.channels?.slack?.channels);
   expect(cfg).toEqual(before);
   const scoped = structuredClone(cfg);
   scoped.channels!.slack!.channels = { "team:T11111111:channel:CMAIN0001": rule };
@@ -307,6 +316,37 @@ it("preserves valid workspace sender names when qualifying the same channel", as
     expect(next.channels?.slack?.accounts?.work?.channels).toEqual({ [qualified]: rule });
     expect(cfg).toEqual(before);
   }
+});
+
+it("uses working bot lookup when optional read access is revoked", async () => {
+  const rule = { users: ["UOWNER001"], systemPrompt: "Keep the instructions." };
+  const cfg: OpenClawConfig = {
+    channels: {
+      slack: {
+        botToken: "xoxb-working",
+        userToken: "xoxp-revoked",
+        channels: { CMAIN0001: rule },
+      },
+    },
+  };
+  const before = structuredClone(cfg);
+  createClient.mockImplementation((token: string) => ({
+    auth: { test: authTest },
+    conversations: {
+      list: async () => {
+        if (token === "xoxp-revoked") {
+          throw new Error("invalid_auth");
+        }
+        return { channels: [channel("CNEW00001", "new-room")] };
+      },
+    },
+  }));
+  const next = await configureChannels(cfg, ["CMAIN0001", "#new-room"]);
+  expect(next.channels?.slack?.channels).toEqual({
+    CMAIN0001: rule,
+    CNEW00001: { enabled: true },
+  });
+  expect(cfg).toEqual(before);
 });
 
 it("returns stable channel ids without listing a workspace", async () => {
