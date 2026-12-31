@@ -260,6 +260,7 @@ function usageCostRefreshQueueSize(databasePath: string, files: Set<string>): nu
 function collectMissingTranscripts() {
   const missing = new Map<string, "missing" | "unreadable">();
   const archives = new Map<string, string[]>();
+  const absent = new Set<string>();
   const record = (files: string[]) => {
     for (const file of files) {
       missing.set(file, missing.get(file) ?? "missing");
@@ -276,8 +277,9 @@ function collectMissingTranscripts() {
     paths: readonly string[] | undefined,
     discover = false,
   ) {
-    if (result.kind === "sessions" && paths && archives.size) {
-      if (missing.size) {
+    absent.clear();
+    if (result.kind === "sessions" && paths) {
+      if (missing.size && archives.size) {
         for (const [index, summary] of result.summaries.entries()) {
           const file = paths[index];
           if (
@@ -293,6 +295,9 @@ function collectMissingTranscripts() {
       }
       for (const index of result.missingSessionIndexes ?? []) {
         const file = paths[index];
+        if (file) {
+          absent.add(file);
+        }
         if (file && archives.has(file)) {
           missing.set(file, missing.get(file) ?? "missing");
         }
@@ -307,6 +312,7 @@ function collectMissingTranscripts() {
   return {
     missing,
     archives,
+    absent,
     recheckArchives: new Set<string>(),
     handleMissing,
     record,
@@ -706,7 +712,7 @@ async function loadAggregateCostUsageSummary(
 
 function requestUsageReportRepair(
   stores: PreparedUsageCostWorker["stores"],
-  params: UsageCostRefreshRequest & { databasePath: string },
+  params: UsageCostRefreshRequest & { databasePath: string; absent?: ReadonlySet<string> },
   covered?: Set<string>,
 ): UsageCostRefreshState | undefined {
   let publisher: UsageCostRefreshState | undefined;
@@ -734,7 +740,9 @@ function requestUsageReportRepair(
         // connection work and backfills on restart, even if this reader exits.
         covered?.add(active);
         state.requestedSessionFiles.add(active);
-        if (!state.pendingSessionFiles.has(active)) {
+        // A confirmed miss already triggers discovery. Only a live stale
+        // source needs a second targeted scan after this batch settles.
+        if (!state.pendingSessionFiles.has(active) && !params.absent?.has(file)) {
           state.staleDuringRefresh.set(active, candidates);
         }
         publisher = state;
@@ -793,6 +801,7 @@ export async function runUsageReportAfterRefresh<
       agentId: params.agentId,
       storePath: prepared.location.storePath,
       sessionFiles: wholeActor ? undefined : result.staleSessionFiles,
+      absent: losses.absent,
       rebuildRows: result.invalidRows,
       ...(wholeActor ? { staleFiles: result.summary.cacheStatus?.staleFiles } : {}),
       databasePath: prepared.location.databasePath,
@@ -919,6 +928,7 @@ export async function loadCapturedSessionCostSummariesFromCache(
       agentId: params.agentId,
       storePath,
       sessionFiles: staleSessionFiles,
+      absent: losses.absent,
       rebuildRows: result.invalidRows,
       databasePath,
       env: prepared.location.env,

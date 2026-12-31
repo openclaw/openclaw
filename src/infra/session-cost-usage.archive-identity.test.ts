@@ -1380,10 +1380,20 @@ describe("usage archive identity", () => {
     "direct",
     "fallback",
     "exact",
+    "equivalent",
+    "lost-selector",
   ] as const)(
     "repairs a %s archive selector when retention removes its winner during refresh",
     async (mode) => {
       const { manager, sessionFile, sessionId } = await archiveFixture();
+      const siblingArchive =
+        mode === "lost-selector"
+          ? await writeArchive(manager, {
+              reason: "deleted",
+              generated: true,
+              mtime: archiveTime + 500,
+            })
+          : undefined;
       manager.appendMessage(assistant(29));
       const winner = await writeArchive(manager, { reason: "deleted", mtime: archiveTime + 1000 });
       const opened: string[] = [];
@@ -1420,6 +1430,14 @@ describe("usage archive identity", () => {
           },
         });
         if (
+          siblingArchive &&
+          reply.ok &&
+          reply.value.kind === "refresh" &&
+          reply.value.disappearedDuringScan?.includes(winner)
+        ) {
+          await fs.unlink(siblingArchive);
+        }
+        if (
           (mode === "restored" || early) &&
           reply.ok &&
           reply.value.kind === "refresh" &&
@@ -1438,14 +1456,16 @@ describe("usage archive identity", () => {
       const restored = early || mode === "restored";
       const totalTokens = restored ? 46 : 17;
       const lookup = { ...usageLookup(sessionFile), sessionId };
-      if (mode === "fallback" || mode === "exact") {
-        const exact = mode === "exact";
+      if (mode === "fallback" || mode === "exact" || mode === "equivalent" || siblingArchive) {
+        const requested =
+          siblingArchive ??
+          (mode === "equivalent" ? `${path.dirname(winner)}/./${path.basename(winner)}` : winner);
         const refresh = refreshCostUsageCacheForAgent({
           ...main,
-          sessionFiles: exact ? [sessionFile, winner] : [sessionFile],
+          sessionFiles: mode === "fallback" ? [sessionFile] : [sessionFile, requested],
         });
-        if (exact) {
-          await expect(refresh).rejects.toMatchObject({ sessionFiles: [winner] });
+        if (mode !== "fallback") {
+          await expect(refresh).rejects.toMatchObject({ sessionFiles: [siblingArchive ?? winner] });
         } else {
           await expect(refresh).resolves.toBe("refreshed");
         }

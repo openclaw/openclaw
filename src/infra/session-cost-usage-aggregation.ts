@@ -1,3 +1,4 @@
+import path from "node:path";
 import { WorkerTaskError } from "@openclaw/worker-runtime";
 import type { SessionActorStorageBinding } from "../config/sessions/session-actor-storage-binding.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -111,6 +112,19 @@ export async function refreshCostUsageCacheForAgent(params: {
       }
       if (result.missingTranscripts) {
         params.onMissingTranscripts?.(result.missingTranscripts);
+        // Two selectors can lose the same winner. A sibling's successful
+        // retry cannot settle a selector lost during reselection.
+        if (params.maxFiles === undefined) {
+          for (const file of result.missingTranscripts) {
+            const source = result.archiveSources?.get(file);
+            if (
+              reselected.has(file) ||
+              (source && result.disappearedDuringScan?.includes(source))
+            ) {
+              missing.add(path.normalize(file));
+            }
+          }
+        }
       }
       if (result.unreadableFiles?.length || result.unreadableSelectors?.length) {
         params.onUnreadableTranscripts?.(
@@ -158,7 +172,8 @@ export async function refreshCostUsageCacheForAgent(params: {
             !result.missingTranscripts?.includes(file) &&
             !result.unreadableSelectors?.includes(file) &&
             !result.disappearedDuringScan?.includes(current) &&
-            (current === previous || !params.sessionFiles?.includes(previous))
+            (current === previous ||
+              !params.sessionFiles?.some((selector) => path.normalize(selector) === previous))
           ) {
             missing.delete(previous);
           }
