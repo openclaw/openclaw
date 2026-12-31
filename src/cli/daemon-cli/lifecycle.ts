@@ -460,6 +460,7 @@ export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promi
   const service = resolveGatewayService();
   let restartedWithoutServiceManager = false;
   let unmanagedPreviousLockIdentity: GatewayLockIdentity | undefined;
+  let requireVerifiedListener = false;
   const restartIntent = resolveGatewayRestartIntentOptions(opts);
   const configPorts = await resolveGatewayConfigPorts();
   let callerConfig = configPorts.config;
@@ -539,6 +540,7 @@ export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promi
           }
           restartedWithoutServiceManager = true;
           unmanagedPreviousLockIdentity = handled.previousLockIdentity;
+          requireVerifiedListener = handled.requireVerifiedListener;
           unmanagedRestartWait = resolveRestartListenerHealthWait(restartIntent);
           return handled;
         },
@@ -626,6 +628,7 @@ export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promi
           ...(unmanagedPreviousLockIdentity
             ? {
                 previousLockIdentity: unmanagedPreviousLockIdentity,
+                requireVerifiedListener,
                 waitIndefinitelyForPreviousOwner:
                   unmanagedRestartWait?.waitIndefinitelyForPreviousOwner ?? false,
               }
