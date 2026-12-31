@@ -123,6 +123,7 @@ import ai.openclaw.app.voice.TalkChime
 import ai.openclaw.app.voice.TalkChimePlayer
 import ai.openclaw.app.voice.TalkFailureNotice
 import ai.openclaw.app.voice.TalkModeManager
+import ai.openclaw.app.voice.TalkPresentation
 import ai.openclaw.app.voice.TalkPttOnceStart
 import ai.openclaw.app.voice.TalkPttStopPayload
 import ai.openclaw.app.voice.VoiceConversationRole
@@ -170,6 +171,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -2341,6 +2343,9 @@ class NodeRuntime internal constructor(
 
   val talkModeStatusText: StateFlow<String>
     get() = talkMode.statusText
+
+  internal val talkPresentation: Flow<TalkPresentation>
+    get() = talkMode.presentation
 
   internal val talkFailureNotice: StateFlow<TalkFailureNotice?>
     get() = talkMode.failureNotice
