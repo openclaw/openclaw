@@ -666,13 +666,19 @@ extension ChatViewModelOutboxTests {
         #expect(await store.loadComposerDraft(key: draftKey)?.attachments.map(\.attachment.fileName) == ["big.mov"])
     }
 
-    @Test(arguments: GatewayRejection.allCases)
+    @Test(arguments: GatewayRejection.allCases, [false, true])
     @MainActor
-    func `a rejected message returns to an idle visible composer`(rejection: GatewayRejection) async throws {
+    func `a rejected message returns to an idle visible composer`(
+        rejection: GatewayRejection,
+        custody: Bool) async throws
+    {
         let (store, _, databaseDirectory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: databaseDirectory) }
         let transport = OutboxTestTransport(healthy: false)
-        await transport.state.update { $0.staleHistoryRows = [canonicalRow("earlier answer")] }
+        await transport.state.update {
+            $0.supportsInputCustody = custody
+            $0.staleHistoryRows = [canonicalRow("earlier answer")]
+        }
         let vm = try await loadedModel(store, transport: transport)
         defer { vm.detachTransport() }
         vm.setComposerPresentationActive(true)
@@ -680,6 +686,8 @@ extension ChatViewModelOutboxTests {
         let messageID = try await rejectOnEveryAttempt("doomed", in: vm, transport: transport, rejection: rejection)
         try await waitForOutboxState { vm.input == "doomed" && !vm.messages.contains { $0.id == messageID } }
         await settleComposerDraft(vm)
+        let expectedAttempts = custody ? 1 : OpenClawChatViewModel.maxOutboxSendAttempts
+        #expect(await transport.state.startedMessages.count == expectedAttempts)
 
         let notice = try #require(vm.composerNotice)
         if rejection == .errorAck {

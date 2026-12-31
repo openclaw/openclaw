@@ -1868,7 +1868,7 @@ extension OpenClawChatViewModel {
                 command,
                 outbox: outbox,
                 reason: error.localizedDescription,
-                retry: !hasCustody)
+                retry: !hasCustody || error.retryable == true)
         } catch {
             // A socket error or timeout is ambiguous: preserve the command for
             // canonical-history reconciliation or explicit user retry.
@@ -1991,8 +1991,8 @@ extension OpenClawChatViewModel {
         retry: Bool = true) async -> OutboxFlushDisposition
     {
         outboxLogger.error("outbox flush send rejected \(reason, privacy: .public)")
-        let attempts = command.retryCount + 1
-        if !retry || attempts >= Self.maxOutboxSendAttempts {
+        let attempts = retry ? command.retryCount + 1 : Self.maxOutboxSendAttempts
+        if attempts >= Self.maxOutboxSendAttempts {
             // Terminal failure needs user action; let younger commands
             // flush instead of blocking behind it forever.
             let update = await self.failOutboxCommand(
