@@ -12,6 +12,7 @@ import {
   normalizeChatSendRequest,
   type NormalizedChatSendRequest,
 } from "./chat-send-request.js";
+import { assertAdoptedChatSendSessionSettings } from "./chat-send-session-settings.js";
 import {
   prepareChatSendNativeRuntimeRestriction,
   prepareChatSendSession,
@@ -126,6 +127,19 @@ async function attemptChatSendAdmission(
   }
   if (normalization instanceof Promise || normalizedRequest.value.goalContinuation) {
     try {
+      const { p } = normalizedRequest.value;
+      const sibling = readChatSendSessionAdoption(sessionMutationAuthorization)?.beforeAdmission?.(
+        (entry) =>
+          assertAdoptedChatSendSessionSettings({
+            admitted: undefined,
+            entry,
+            expectedPermissionMode: p.expectedPermissionMode,
+            expectedToolOverrides: p.expectedToolOverrides,
+          }),
+      );
+      if (sibling) {
+        await sibling;
+      }
       assertCurrent?.();
     } catch (error) {
       respondChatSendAdmissionError(error, respond);

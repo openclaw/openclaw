@@ -692,6 +692,56 @@ it.each(["role", "agent", "sandbox", "unprepared-role"] as const)(
     }),
 );
 
+it.each(["other connection", "replacement", "settings"] as const)(
+  "refuses early chat adoption after %s",
+  (change) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const cfg = rolePolicyConfig();
+      const client = roleClient("write", "early-sender");
+      const pending = await authorize(client, session, () => cfg);
+      using cleanup = new DisposableStack();
+      cleanup.defer(() => pending.release?.());
+      const creator = await authorize(
+        change === "other connection" ? { ...client } : client,
+        session,
+        () => cfg,
+      );
+      cleanup.defer(() => creator.release?.());
+      const entry = {
+        sessionId: "original",
+        updatedAt: 1,
+        createdActor: createdActor(client.authenticatedUserProfile!.profileId),
+        ...(change === "settings" ? { permissionMode: "workspace" as const } : {}),
+      };
+      replaceSessionEntrySync(session, entry);
+      creator.recordCreatedSession!({
+        ...session,
+        storePath: resolveSessionStorePathForScope(session, cfg),
+        sessionId: entry.sessionId,
+        entry,
+      });
+      if (change === "replacement") {
+        replaceSessionEntrySync(session, { ...entry, sessionId: "replacement", updatedAt: 2 });
+      }
+      const adoption = readChatSendSessionAdoption(pending)!.beforeAdmission!((adopted) =>
+        assertAdoptedChatSendSessionSettings({
+          admitted: undefined,
+          entry: adopted,
+          expectedPermissionMode: undefined,
+          expectedToolOverrides: undefined,
+        }),
+      );
+      if (change === "other connection") {
+        expect(adoption).toBeUndefined();
+      } else {
+        await expect(adoption).rejects.toThrow(
+          change === "settings" ? "permission settings" : "session changed",
+        );
+      }
+      expect(() => pending.assertCurrent()).toThrow("session changed");
+    }),
+);
+
 it.each([
   { creator: "sender", restricted: false, refusal: undefined },
   {
