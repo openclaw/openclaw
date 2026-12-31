@@ -45,7 +45,20 @@ extension OpenClawChatView {
         inputs: ChatRowPassInputs) -> some View
     {
         if let part = cell.part {
-            self.runPart(part, metadata: transcript.metadata, inputs: inputs)
+            if case let .row(.message(message)) = part, message.isInterruptedReply, message.presentationOwnsFooter {
+                VStack(alignment: .leading, spacing: 6) {
+                    if !message.content.isEmpty {
+                        self.runPart(part, metadata: transcript.metadata, inputs: inputs)
+                    }
+                    Label(String(localized: "Interrupted"), systemImage: "stop.circle")
+                        .font(OpenClawChatTypography.transcriptBody)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("chat-interrupted")
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                self.runPart(part, metadata: transcript.metadata, inputs: inputs)
+            }
         } else {
             self.liveAssistantContent(transcript).chatBehaviorProbe(.runTail)
         }
@@ -67,7 +80,9 @@ extension OpenClawChatView {
                 inputs: inputs,
                 desktopActionGroup: desktopActionGroup)
             #if os(iOS)
-            content.chatBehaviorProbe(.row(row))
+            content
+                .overlay { ChatReplyOriginalHighlight(rowID: row.id, scroll: self.scroll) }
+                .chatBehaviorProbe(.row(row))
             #else
             content.id(row.id).chatBehaviorProbe(.row(row))
             #endif
@@ -87,6 +102,20 @@ struct ChatRowPassInputs {
     var peers: [UUID: ChatPeerPlacement] = [:]
     /// "↩ name" lines by the row that shows them.
     var replyLines: [UUID: ChatReplyLine] = [:]
+    /// Consecutive messages forwarded from one chat, by row.
+    var forwarded: [UUID: ChatForwardedPlacement] = [:]
+    var actionSources: [OpenClawChatMessage]
+
+    var forHistoricalText: Self {
+        var inputs = self
+        inputs.actionSources = []
+        return inputs
+    }
+
+    func actionMessage(for message: OpenClawChatMessage) -> OpenClawChatMessage {
+        guard message.presentationBlockIndex != nil else { return message }
+        return self.actionSources.first { $0.id == message.id } ?? message
+    }
 
     @MainActor
     func tools(for message: OpenClawChatMessage, model: OpenClawChatViewModel) -> [OpenClawChatPendingToolCall] {

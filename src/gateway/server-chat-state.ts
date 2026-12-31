@@ -1,4 +1,5 @@
 import type { AgentPlanStep } from "../channels/streaming.js";
+import type { captureSessionEntryView } from "../config/sessions/session-entry-view.js";
 import type { AgentEventPayload, AgentAssistantSourceReceipt } from "../infra/agent-events.js";
 import type { ChatRef } from "../sessions/chat-ref.js";
 import type { ChatCanvasBlock } from "./chat-display-projection.canvas.js";
@@ -14,6 +15,7 @@ import {
   createToolEventRecipientRegistry,
   type ChatRunToolRecipientState,
 } from "./server-chat-tool-recipients.js";
+import type { DedupeEntry } from "./server-shared.js";
 
 export type ChatRunTiming = {
   ackedAtMs: number;
@@ -29,6 +31,7 @@ export type ChatRunRegistration = {
   clientRunId: string;
   chatSendTiming?: ChatRunTiming;
   chatSend?: true;
+  senderConnId?: string;
 };
 
 export type ChatRunEntry = ChatRunRegistration & {
@@ -39,6 +42,12 @@ export type ChatAbortMarker = {
   abortedAtMs: number;
   sequence: number;
   pendingInputCancellation?: { chat: ChatRef; endCause: "user-stop" };
+  unadmitted?: {
+    attemptId: string;
+    chat: ChatRef;
+    view: ReturnType<typeof captureSessionEntryView>;
+    response: DedupeEntry;
+  };
 };
 
 let chatRunOrderingSequence = 0;
@@ -397,6 +406,34 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
       const record = store.runs.get(runId);
       const snapshot = record?.bufferIsCurrent?.() === false ? undefined : record && { ...record };
       return () => projectBuffer(snapshot, { final: true });
+    },
+    captureStoppedBuffer: (runId: string) => {
+      const record = store.runs.get(runId);
+      const snapshot = record?.bufferIsCurrent?.() === false ? undefined : record && { ...record };
+      const items = Array.from(record?.assistantItems ?? [], ([id, item]) => ({ id, ...item }));
+      return (savedItemIds: readonly string[] = []) =>
+        projectBuffer(
+          snapshot && {
+            ...snapshot,
+            assistantItems: new Map(
+              items.map(({ id, source, start, end, scope, committed }) => [
+                id,
+                {
+                  source,
+                  start,
+                  end,
+                  scope,
+                  ...(committed ||
+                  source?.committedMessageSeq !== undefined ||
+                  (typeof id === "string" && savedItemIds.includes(id))
+                    ? { committed: true as const }
+                    : {}),
+                },
+              ]),
+            ),
+          },
+          { final: true },
+        );
     },
     updateBuffer: (
       runId: string,

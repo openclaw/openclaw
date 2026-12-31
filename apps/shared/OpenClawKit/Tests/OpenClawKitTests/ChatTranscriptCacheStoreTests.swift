@@ -242,13 +242,17 @@ extension OpenClawChatSQLiteTranscriptCache {
         _ scope: OpenClawChatOutboxScope,
         previousState: OpenClawChatOutboxBranchState,
         activeLeafEntryID: String? = "leaf-b",
-        branchLeafEntryIDs: Set<String> = ["leaf-b"]) async -> [OpenClawChatOutboxCommand]?
+        branchLeafEntryIDs: Set<String> = ["leaf-b"],
+        activeTranscriptEntryIDs: Set<String> = [],
+        gatewayChecksLeaf: Bool = false) async -> [OpenClawChatOutboxCommand]?
     {
         await reconcileBranchScope(
             scope,
             previousState: previousState,
             activeLeafEntryID: activeLeafEntryID,
             branchLeafEntryIDs: branchLeafEntryIDs,
+            activeTranscriptEntryIDs: activeTranscriptEntryIDs,
+            gatewayChecksLeaf: gatewayChecksLeaf,
             lastError: "branch changed")
     }
 }
@@ -285,6 +289,53 @@ final class ChatTranscriptCacheStoreTests: ClientDatabaseTestSuite, @unchecked S
                     atPath: directory.appendingPathComponent(filename).path + suffix))
             }
         }
+    }
+
+    @Test func `workspace conflict cache bounds`() {
+        func cached(
+            _ paths: [String],
+            ref: String = "refs/openclaw/worker-results/calendar") -> ChatWorkspaceConflict?
+        {
+            let message = OpenClawChatMessage(
+                role: "custom",
+                content: [],
+                timestamp: nil,
+                details: AnyCodable([
+                    "paths": AnyCodable(paths.map(AnyCodable.init)),
+                    "stagedResultRef": AnyCodable(ref),
+                ]),
+                customType: ChatWorkspaceConflict.customType)
+            return ChatWorkspaceConflict(OpenClawChatSQLiteTranscriptCache.cacheableMessage(message))
+        }
+
+        let paths = (0..<256).map { "src/\($0)" }
+        #expect(cached(paths)?.paths == paths)
+        #expect(cached(paths + ["extra"]) == nil)
+        let limit = String(repeating: "é", count: 16384)
+        #expect(cached([limit])?.paths == [limit])
+        #expect(cached([limit + "x"]) == nil)
+        #expect(cached(["file"], ref: String(repeating: "x", count: 1025)) == nil)
+    }
+
+    @Test func `workspace conflict survives reopening SQLite`() async throws {
+        let json = """
+        {"role":"custom","customType":"cloud-workspace-conflict","content":"Cloud result applied.",
+         "details":{"paths":["a/index.ts","b/index.ts","c","d","e"],"totalCount":8,
+                    "stagedResultRef":"refs/openclaw/worker-results/calendar","extra":"not cached"}}
+        """
+        let message = try JSONDecoder().decode(OpenClawChatMessage.self, from: Data(json.utf8))
+        await store.storeTestTranscript(sessionKey: "main", messages: [message])
+        try databases.close()
+
+        let reopened = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? reopened.close() }
+        let messages = await reopened.store(gatewayID: "gw-a").loadTranscript(sessionKey: "main")
+        let cached = try #require(messages.first)
+        let conflict = try #require(ChatWorkspaceConflict(cached))
+        #expect(conflict.paths == ["a/index.ts", "b/index.ts", "c", "d", "e"])
+        #expect(conflict.totalCount == 8)
+        #expect(conflict.stagedResultRef == "refs/openclaw/worker-results/calendar")
+        #expect(cached.details?.dictionaryValue?["extra"] == nil)
     }
 
     @Test func `transcript and sessions round trip as row JSON`() async throws {
@@ -1283,6 +1334,7 @@ final class ChatTranscriptCacheStoreTests: ClientDatabaseTestSuite, @unchecked S
             "client-state-outbox-queue-mode-v10",
             "client-state-composer-drafts-v11",
             "client-state-outbox-reply-v12",
+            "client-state-outbox-new-chat-v14",
         ])
     }
 }
@@ -1477,6 +1529,24 @@ final class ClientDatabaseLegacyImportTests: TemporaryDatabaseTestSuite, @unchec
         #expect(await store.enqueueCommand(outboxCommand(id: "after-repair", text: "new pairing")))
         databases.retryLegacyImport()
         #expect(await store.loadCommands().map(\.id) == ["after-repair"])
+    }
+
+    @Test func `only a failed legacy read asks for another import`() async throws {
+        let legacyURL = directory.appendingPathComponent("chat-cache.sqlite")
+        try createLegacyV2Database(at: legacyURL, gatewayID: "gw-other", commandID: "kept")
+        let retained = try OpenClawClientDatabases(directoryURL: directory, registeredGatewayIDs: ["gw-a"])
+        #expect(FileManager.default.fileExists(atPath: legacyURL.path))
+        #expect(!retained.hasUnreadLegacyDatabase)
+        try retained.close()
+
+        let readable = try Data(contentsOf: legacyURL)
+        try Data("locked".utf8).write(to: legacyURL)
+        let locked = try OpenClawClientDatabases(directoryURL: directory, registeredGatewayIDs: ["gw-other"])
+        #expect(locked.hasUnreadLegacyDatabase)
+
+        try readable.write(to: legacyURL)
+        locked.retryLegacyImport(registeredGatewayIDs: ["gw-other"])
+        #expect(await locked.store(gatewayID: "gw-other").loadCommands().map(\.id) == ["kept"])
     }
 
     @Test func `forget removes an unreadable per gateway legacy database and sidecars`() throws {
@@ -1978,6 +2048,38 @@ final class ChatCommandOutboxStoreTests: ClientDatabaseTestSuite, @unchecked Sen
         #expect(retried.attachments == [attachment])
     }
 
+    @Test(arguments: ["leaf-a", nil] as [String?])
+    func `a moved chat keeps its queue only when the Gateway checks the last read entry`(
+        lastLeaf: String?) async throws
+    {
+        let scope = OpenClawChatOutboxScope(sessionKey: "main", agentID: "main")
+        if let lastLeaf {
+            #expect(await store.updateLastActiveLeafEntryID(lastLeaf, expectedEpoch: 0, for: scope))
+        }
+        #expect(await store.enqueueCommand(outboxCommand(id: "offline", text: "send me")))
+        var state = try #require(await store.branchState(for: scope))
+        _ = try #require(await store.reconcileForTest(
+            scope, previousState: state, activeTranscriptEntryIDs: ["leaf-a"], gatewayChecksLeaf: true))
+        let claimed = try #require(await store.claimNextCommand())
+        #expect(claimed.expectedLeafEntryID == lastLeaf)
+        #expect(await store.markCommandQueued(
+            id: claimed.id, attemptVersion: claimed.attemptVersion, retryCount: 0, lastError: nil) == .updated)
+
+        state = try #require(await store.branchState(for: scope))
+        _ = try #require(await store.reconcileForTest(scope, previousState: state))
+        #expect(await store.loadCommands().map(\.status) == [.failed])
+    }
+
+    @Test func `a chat first read while a message waits checks that entry from then on`() async throws {
+        let scope = OpenClawChatOutboxScope(sessionKey: "main", agentID: "main")
+        let state = try #require(await store.branchState(for: scope))
+        #expect(await store.enqueueCommand(outboxCommand(id: "offline", text: "send me")))
+        #expect(await store.updateLastActiveLeafEntryID("first-read", expectedEpoch: 0, for: scope))
+        #expect(await !store.updateLastActiveLeafEntryID("later", expectedEpoch: 0, for: scope))
+        _ = try #require(await store.reconcileForTest(scope, previousState: state, gatewayChecksLeaf: true))
+        #expect(await store.claimNextCommand()?.expectedLeafEntryID == "first-read")
+    }
+
     @Test func `empty root reconcile permits first row and parks a wiped scope`() async throws {
         let root = OpenClawChatOutboxScope(sessionKey: "root", agentID: "main")
         let rootState = try #require(await store.branchState(for: root))
@@ -1998,7 +2100,8 @@ final class ChatCommandOutboxStoreTests: ClientDatabaseTestSuite, @unchecked Sen
             wiped,
             previousState: wipedState,
             activeLeafEntryID: nil,
-            branchLeafEntryIDs: []))
+            branchLeafEntryIDs: [],
+            activeTranscriptEntryIDs: ["leaf-a"]))
         #expect(await store.loadCommands().first(where: { $0.id == "wiped" })?.status == .failed)
     }
 

@@ -51,6 +51,11 @@ it("applies session participation selection before limiting both worker and rece
         read({ ...selection, execApprovalSelection: choice });
       expect(
         (await only({ include: [], exclude: [], ordinary: false })).map((record) => record.id),
+      ).toEqual([]);
+      expect(
+        (await only({ include: ["ordinary-plugin"], exclude: [], ordinary: false })).map(
+          (record) => record.id,
+        ),
       ).toEqual(["ordinary-plugin"]);
       expect(
         (await only({ include: ["creator"], exclude: ["unrelated"], ordinary: true })).map(

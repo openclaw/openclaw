@@ -24,6 +24,7 @@ export function mockSystemAccountHome(): void {
 
 export type SystemdManagerSnapshotFixture = {
   programArguments: string[];
+  executable?: string;
   workingDirectory?: string;
   environment?: string[];
   environmentFiles?: Array<[string, boolean]>;
@@ -35,10 +36,11 @@ export type SystemdManagerSnapshotFixture = {
 };
 
 export function buildSystemdManagerPropertyOutput(snapshot: SystemdManagerSnapshotFixture): string {
+  const executable = snapshot.executable ?? snapshot.programArguments[0];
   return [
     {
       type: "a(sasbttttuii)",
-      data: [[snapshot.programArguments[0], snapshot.programArguments, false, 0, 0, 0, 0, 0, 0, 0]],
+      data: [[executable, snapshot.programArguments, false, 0, 0, 0, 0, 0, 0, 0]],
     },
     { type: "s", data: snapshot.workingDirectory ?? "" },
     { type: "as", data: snapshot.environment ?? [] },

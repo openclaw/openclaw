@@ -8,12 +8,14 @@ import { resolveWhatsAppMediaMaxBytes } from "../accounts.js";
 import { getStatusCode } from "../session-errors.js";
 import {
   describeReplyContext,
+  extractMediaLink,
   extractContactContext,
   extractExternalAdReplyContext,
   extractLocationData,
   extractMediaKind,
   extractMentionedJids,
   extractText,
+  isForwardedMessage,
   projectWhatsAppInboundMessage,
 } from "./extract.js";
 import { resolveInboundMediaMimetype } from "./media-mimetype.js";
@@ -55,6 +57,8 @@ function logMediaMaterializationFailure(params: {
 
 export async function enrichWhatsAppInboundMessage(params: {
   msg: WAMessage;
+  revoke?: boolean;
+  skipMedia?: (parentId: string | undefined, kind: "image" | "video") => Promise<boolean>;
   sock: WASocket;
   mediaMaxMb?: number;
   authDir?: string;
@@ -65,12 +69,21 @@ export async function enrichWhatsAppInboundMessage(params: {
   const locationText = location ? formatLocationText(location) : undefined;
   const contactContext = extractContactContext(messageProjection);
   const externalAdReplyContext = extractExternalAdReplyContext(messageProjection);
+
   let mediaKind = extractMediaKind(messageProjection);
+  const header = messageProjection[0]?.albumMessage;
+  const link = extractMediaLink(msg.message ?? undefined, messageProjection, mediaKind);
+  if (
+    (mediaKind === "image" || mediaKind === "video") &&
+    (await params.skipMedia?.(link?.hdParent?.id, mediaKind))
+  ) {
+    return null;
+  }
   let body = extractText(messageProjection);
   if (locationText) {
     body = [body, locationText].filter(Boolean).join("\n").trim();
   }
-  if (!body && !mediaKind) {
+  if (!body && !mediaKind && !params.revoke && !header) {
     return null;
   }
   body = body ?? "";
@@ -116,7 +129,7 @@ export async function enrichWhatsAppInboundMessage(params: {
       notice: "[whatsapp attachment unavailable]",
     });
   }
-  if (!mediaPath && !mediaKind && replyContext?.media) {
+  if (!header && !mediaPath && !mediaKind && replyContext?.media) {
     try {
       saveInboundMedia(
         await downloadQuotedInboundMedia(msg as proto.IWebMessageInfo, sock, maxBytes),
@@ -149,11 +162,15 @@ export async function enrichWhatsAppInboundMessage(params: {
     contactContext,
     externalAdReplyContext,
     replyContext,
+    forwarded: isForwardedMessage(messageProjection),
     mediaPath,
     mediaType,
     mediaFileName,
     mediaKind,
     nativeMedia,
+    album: link?.album,
+    albumIndex: link?.index,
+    albumHeader: Boolean(header),
     mentionedJids: extractMentionedJids(messageProjection),
   };
 }

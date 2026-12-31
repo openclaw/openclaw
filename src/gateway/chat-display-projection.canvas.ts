@@ -4,6 +4,7 @@ import {
 } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { readMcpConnectAction } from "../agents/mcp-connect-action.js";
+import { isExecLikeToolName } from "../agents/tool-error-summary.js";
 import { readAutomationToolCreation } from "../chat/automation-job-result.js";
 import { extractCanvasFromDetails, extractCanvasFromText } from "../chat/canvas-render.js";
 import { isToolCallContentType, isToolResultContentType } from "../chat/tool-content.js";
@@ -49,6 +50,22 @@ export function projectToolResultDetails(
   }
   const projected: Record<string, unknown> = {};
   const name = invocation.toolName ?? invocation.name;
+  if (
+    typeof name === "string" &&
+    isExecLikeToolName(name) &&
+    (record.host === "gateway" || isDisplayRouteIdentifier(record.nodeId, 4 + 48 * 9)) &&
+    (record.status === "running" || record.status === "completed" || record.status === "failed")
+  ) {
+    if (record.host === "gateway") {
+      projected.host = record.host;
+    } else {
+      projected.nodeId = record.nodeId;
+    }
+    projected.status = record.status;
+  }
+  if (typeof name === "string" && isExecLikeToolName(name) && record.status === "running") {
+    projected.status = record.status;
+  }
   if (name === "browser" && (record.browserDownload === true || readRecord(record.download))) {
     projected.browserDownload = true;
   }
@@ -95,10 +112,13 @@ export function projectToolResultDetails(
   if (isDisplayRouteIdentifier(record.sessionKey, maxChars)) {
     projected.sessionKey = record.sessionKey;
   }
-  for (const key of ["ok", "changed", "created"] as const) {
+  for (const key of ["ok", "changed", "created", "timedOut", "bridgeDispatchStarted"] as const) {
     if (typeof record[key] === "boolean") {
       projected[key] = record[key];
     }
+  }
+  if (record.code === "SYSTEM_RUN_DENIED") {
+    projected.code = record.code;
   }
   if (typeof record.diff === "string" && record.diff.trim()) {
     const diff = truncateChatHistoryText(record.diff, maxChars);

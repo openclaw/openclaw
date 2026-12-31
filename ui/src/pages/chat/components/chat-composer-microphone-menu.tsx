@@ -73,6 +73,7 @@ export function MicrophoneMenu(props: {
       ].filter(
         (capability) =>
           capability.status !== "ready" &&
+          capability.status !== "deferred" &&
           (capability.key !== "realtime" || props.picker.showRealtimeCapability !== false),
       );
       if (

@@ -36,6 +36,7 @@ import {
   hasLegacySubagentRetainedResultWork,
   hasOperatorApprovalResolutionRefWork,
 } from "./openclaw-state-db-legacy-backfills.js";
+import { resolveOpenClawStateCanonicalSchema } from "./openclaw-state-db-maintenance.js";
 import { detectOperatorApprovalSchemaMigration } from "./openclaw-state-db-operator-approval-migration.js";
 import { hasOpenClawStatePermissionDrift } from "./openclaw-state-db-permissions.js";
 import {
@@ -63,7 +64,8 @@ type PlanRead = {
   db: DatabaseSync;
   pathname: string;
   env: NodeJS.ProcessEnv;
-  integrityCheck: "quick" | "full";
+  /** Unset for automatic callers, which never scan live shared state. */
+  integrityCheck?: "quick" | "full";
   now: number;
 };
 
@@ -95,6 +97,7 @@ const STATE_SCHEMA_REPAIR_CONDITIONS: ReadonlyArray<{
   {
     id: "integrity",
     work: ({ db, pathname, integrityCheck }) =>
+      integrityCheck !== undefined &&
       classifyStateDatabaseIntegrity(
         db,
         pathname,
@@ -171,7 +174,7 @@ const STATE_SCHEMA_REPAIR_CONDITIONS: ReadonlyArray<{
             ? Number(table.strict) !== 1
             : !(journalOptional && DOCTOR_OWNED_STATE_TABLES.some((owned) => owned === name));
         }) ||
-        collectSqliteSchemaIssues(db, OPENCLAW_STATE_SCHEMA_SQL, {
+        collectSqliteSchemaIssues(db, resolveOpenClawStateCanonicalSchema(db), {
           allowedMissingTables: [
             ...LAZY_ADDITIVE_STATE_TABLES,
             ...(journalOptional ? DOCTOR_OWNED_STATE_TABLES : []),
@@ -190,7 +193,7 @@ const STATE_SCHEMA_REPAIR_CONDITIONS: ReadonlyArray<{
       const refused = refuses(() => {
         drifted =
           findCanonicalSqliteIndexDrift(
-            OPENCLAW_STATE_SCHEMA_SQL,
+            resolveOpenClawStateCanonicalSchema(db),
             pathname,
             createSqliteTableContractReader(db),
           ).length > 0;
@@ -252,7 +255,7 @@ async function planRepair(options: {
         db,
         pathname,
         env,
-        integrityCheck: options.integrityCheck ?? "quick",
+        integrityCheck: options.integrityCheck,
         now: options.now ?? Date.now(),
       };
       for (const condition of STATE_SCHEMA_REPAIR_CONDITIONS) {

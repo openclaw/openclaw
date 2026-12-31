@@ -37,12 +37,7 @@ import type {
 
 const DEFAULT_SKILL_ARCHIVE_ROOT_MARKERS = ["SKILL.md"] as const;
 const log = createSubsystemLogger("skills");
-export const CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS = [
-  "SKILL.md",
-  "skill.md",
-  "skills.md",
-  "SKILL.MD",
-] as const;
+export { CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS } from "./clawhub-store.js";
 
 type SkillArchiveInstallPolicy = {
   config?: OpenClawConfig;

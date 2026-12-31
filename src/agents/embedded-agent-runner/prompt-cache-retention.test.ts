@@ -1,7 +1,40 @@
 import { describe, expect, it } from "vitest";
-import { resolveCacheRetention } from "./prompt-cache-retention.js";
+import { resolveCacheRetention, resolvePromptCacheInputs } from "./prompt-cache-retention.js";
 
 describe("prompt cache retention", () => {
+  it.each([undefined, {}, { fastMode: false }, { cacheRetention: undefined }])(
+    "keeps omitted retention separate from route defaults for %j",
+    (params) => {
+      expect(resolvePromptCacheInputs(params).retention).toBeUndefined();
+      expect(resolvePromptCacheInputs(params).allowsProfileDefault).toBe(true);
+      expect(resolveCacheRetention(params, "anthropic", "anthropic-messages")).toBe("short");
+      expect(resolveCacheRetention(params, "anthropic-vertex", "anthropic-messages")).toBe("short");
+      expect(
+        resolveCacheRetention(params, "amazon-bedrock-mantle", "anthropic-messages"),
+      ).toBeUndefined();
+    },
+  );
+
+  it.each(["none", "short", "long"] as const)(
+    "keeps explicit %s above legacy TTL without rewriting input",
+    (cacheRetention) => {
+      const params = Object.freeze({
+        cacheRetention,
+        cacheControlTtl: "1h",
+        promptCacheTtl: "bad",
+      });
+      const inputs = resolvePromptCacheInputs(params);
+      expect(inputs.retention).toBe(cacheRetention);
+      expect(inputs.promptCacheTtl).toBe("bad");
+      expect(inputs.streamPromptCacheTtl).toBeUndefined();
+      expect(inputs.allowsProfileDefault).toBe(false);
+      for (const provider of ["anthropic", "anthropic-vertex", "amazon-bedrock-mantle"]) {
+        expect(resolveCacheRetention(params, provider, "anthropic-messages")).toBe(cacheRetention);
+      }
+      expect(params).toEqual({ cacheRetention, cacheControlTtl: "1h", promptCacheTtl: "bad" });
+    },
+  );
+
   it("forwards native ChatGPT retention", () => {
     expect(
       resolveCacheRetention(

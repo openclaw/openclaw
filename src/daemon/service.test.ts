@@ -42,7 +42,7 @@ afterEach(() => {
 const createService = createMockGatewayService;
 const startArgs = { env: {}, stdout: process.stdout };
 const gatewayCommand = { programArguments: ["openclaw", "gateway", "run"] };
-function startableService(overrides: Partial<GatewayService> = {}) {
+function startableService(overrides: Partial<GatewayService>) {
   return createService({
     readCommand: vi.fn(async () => gatewayCommand),
     isLoaded: vi.fn(async () => true),

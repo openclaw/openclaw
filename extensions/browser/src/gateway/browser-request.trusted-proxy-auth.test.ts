@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
+import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { getFreePort } from "../browser/test-port.js";
 import { makeRequest } from "./browser-request.test-support.js";
@@ -24,7 +25,7 @@ const { stopBrowserControlService } = await import("../control-service.js");
 const { startBrowserControlServerFromConfig, stopBrowserControlServer } =
   await import("../server.js");
 const { getBridgeAuthForPort } = await import("../browser/bridge-auth-registry.js");
-const { captureRuntimeConfigAsyncReader, clearConfigCache, clearRuntimeConfigSnapshot } =
+const { captureRuntimeConfigAsyncReader, clearRuntimeConfigSnapshot } =
   await import("openclaw/plugin-sdk/runtime-config-snapshot");
 
 let root = "";
@@ -55,17 +56,19 @@ beforeEach(async () => {
   vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
   vi.stubEnv("NODE_ENV", "production");
   vi.stubEnv("VITEST", "0");
-  clearConfigCache();
   clearRuntimeConfigSnapshot();
   await captureRuntimeConfigAsyncReader()();
 });
 
 afterEach(async () => {
-  await stopBrowserControlService();
-  await stopBrowserControlServer();
-  vi.unstubAllEnvs();
-  clearConfigCache();
-  clearRuntimeConfigSnapshot();
+  try {
+    await stopBrowserControlService();
+    await stopBrowserControlServer();
+    await closeOpenClawStateDatabaseAsync();
+  } finally {
+    vi.unstubAllEnvs();
+    clearRuntimeConfigSnapshot();
+  }
   fs.rmSync(root, { recursive: true, force: true });
 });
 

@@ -1,17 +1,24 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { prepareAgentRunTerminalReply } from "../../agent-run-terminal-reply.js";
 import { textAssistant } from "../../test-helpers/sparse-transcript.test-support.js";
+import { latestSubagentRun } from "../registry/subagent-run-generation.js";
 import {
   dedupeLatestChildCompletionRows,
   readSubagentOutput,
   captureSubagentCompletionReply,
   readLatestSubagentOutputWithRetry,
+  selectCurrentRequesterCompletionRows,
 } from "./subagent-announce-output.js";
 import { outputTesting as testing } from "./subagent-announce-overrides.test-support.js";
 import {
   type ChildCompletionRow,
   prepareChildCompletionFindings,
 } from "./subagent-announce-result.js";
+import {
+  makeSettledChild,
+  REQUESTER,
+} from "./subagent-announce.requester-settle-wake.test-support.js";
+import * as announceRuntime from "./subagent-announce.runtime.js";
 
 describe("captureSubagentCompletionReply", () => {
   const sessionKey = "agent:main:subagent:child";
@@ -176,7 +183,96 @@ describe("dedupeLatestChildCompletionRows", () => {
   });
 });
 
+describe("selectCurrentRequesterCompletionRows", () => {
+  const child = (runId: string, generation: number, taskRunId?: string) =>
+    makeSettledChild({ runId, generation, taskRunId, childSessionKey: childKey });
+
+  it.each([false, true])(
+    "keeps each current task on a reused child session (frozenBatch=%s)",
+    (frozenBatch) => {
+      const first = child("first", 1, "task-1");
+      const second = child("second", 2, "task-2");
+      const stale = child("stale", 3, "task-3");
+      const runs = [first, second, stale, child("replacement", 4, "task-3")];
+      const selected = selectCurrentRequesterCompletionRows({
+        rows: [first, second, stale],
+        requesterSessionKey: REQUESTER,
+        frozenBatch,
+        latestForSession: (_, matches) => latestSubagentRun(runs, matches) ?? null,
+      });
+      expect(selected).toEqual([first, second]);
+    },
+  );
+
+  it("supersedes a live row without a task ID when the session is reused", () => {
+    const rows = [child("legacy", 1), child("current", 2, "task-2")];
+    const selected = selectCurrentRequesterCompletionRows({
+      rows,
+      requesterSessionKey: REQUESTER,
+      frozenBatch: false,
+      latestForSession: (_, matches) => latestSubagentRun(rows, matches) ?? null,
+    });
+    expect(selected.map((row) => row.runId)).toEqual(["current"]);
+  });
+});
+
 describe("readSubagentOutput", () => {
+  it("summarizes each collector page before asking for the next one", async () => {
+    const sessionTarget = {
+      agentId: "main",
+      sessionKey: "agent:main:subagent:collector",
+      sessionId: "collector",
+      storePath: "sessions.json",
+    };
+    const deps = installOutputDeps({ messages: [textAssistant("wrong source")] });
+    const readContent = vi.fn(() => "captured at the boundary");
+    const pages = vi.spyOn(announceRuntime, "readCollectorTranscriptPages");
+    onTestFinished(() => pages.mockRestore());
+    pages.mockImplementation(async function* () {
+      yield {
+        messages: [
+          {
+            role: "assistant",
+            timestamp: 99,
+            __openclaw: { recordTimestampMs: 100 },
+            get content() {
+              return readContent();
+            },
+            toolCalls: [{ name: "sessions_yield" }],
+          },
+        ],
+      };
+      expect(readContent).toHaveBeenCalled();
+      yield {
+        messages: [
+          { role: "tool", timestamp: 200, details: { status: "yielded" } },
+          { role: "user", timestamp: 201 },
+          {
+            ...textAssistant("different turn"),
+            timestamp: 150,
+            __openclaw: { recordTimestampMs: 99 },
+          },
+          textAssistant("undated"),
+        ],
+      };
+    });
+    const options = { sessionTarget, completedCollectorTurn: { startedAt: 100, endedAt: 200 } };
+    await expect(readSubagentOutput(sessionTarget.sessionKey, undefined, options)).resolves.toBe(
+      "captured at the boundary",
+    );
+    expect(pages).toHaveBeenCalledWith(sessionTarget);
+    expect(deps.callGateway).not.toHaveBeenCalled();
+    expect(deps.readSessionMessagesAsync).not.toHaveBeenCalled();
+
+    pages.mockImplementation(async function* () {
+      yield { messages: [{ role: "assistant", timestamp: 100, toolCalls: [{ name: "read" }] }] };
+      yield { messages: [{ role: "assistant", timestamp: 200, toolCalls: [{ name: "exec" }] }] };
+    });
+    await expect(
+      readSubagentOutput(sessionTarget.sessionKey, { status: "timeout" }, options),
+    ).resolves.toBe("2 tool call(s) made without visible output.");
+  });
+
   it("refuses unowned raw history and sends the recorded owner for scoped reads", async () => {
     const deps = installOutputDeps({ messages: [textAssistant("owned answer")] });
     await expect(readSubagentOutput("global")).resolves.toBeUndefined();

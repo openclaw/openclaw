@@ -11,13 +11,13 @@ import {
   SKILL_LIBRARY_MAX_FILES,
   type SkillLibraryFile,
 } from "../../../packages/gateway-protocol/src/schema/skill-library.js";
-import { resolveStateDir } from "../../config/paths.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
-import { hasErrnoCode, isErrno } from "../../infra/errno.js";
+import { hasErrnoCode, ignoreMissingPath, isErrno } from "../../infra/errno.js";
 import { ensureAbsoluteDirectory, root, walkDirectory } from "../../infra/fs-safe.js";
 import { retainMutationAuthority } from "../../infra/mutation-authority.js";
 import { parseSkillFrontmatter } from "../loading/frontmatter.js";
 import { SkillLibraryError } from "../skill-library-error.js";
+import { skillLibraryRevisionDir } from "./paths.js";
 
 export const SKILL_LIBRARY_MAX_PATH_COMPONENTS = 16;
 export const SKILL_LIBRARY_MAX_TREE_ENTRIES = SKILL_LIBRARY_MAX_FILES * 2;
@@ -248,17 +248,6 @@ export function prepareSkillLibraryBundle(files: readonly SkillLibraryFile[]) {
   };
 }
 
-export function skillLibraryRevisionDir(
-  skillId: string,
-  revision: string,
-  env?: NodeJS.ProcessEnv,
-): string {
-  if (!/^[a-f0-9-]{36}$/u.test(skillId) || !/^[a-f0-9]{64}$/u.test(revision)) {
-    throw new SkillLibraryError("INVALID_BUNDLE", "Invalid skill revision reference.");
-  }
-  return path.join(resolveStateDir(env), "skill-library", skillId, "revisions", revision);
-}
-
 async function syncDirectory(directory: string): Promise<void> {
   try {
     const handle = await fs.open(directory, "r");
@@ -275,14 +264,14 @@ async function syncDirectory(directory: string): Promise<void> {
 }
 
 async function cleanAbandonedSkillStaging(parent: string): Promise<void> {
-  for (const entry of await fs.readdir(parent, { withFileTypes: true })) {
-    const match = /^\.staging-([0-9]+)-[a-zA-Z0-9]+$/u.exec(entry.name);
-    if (!match || !entry.isDirectory()) {
+  for (const name of await fs.readdir(parent)) {
+    const match = /^\.staging-([0-9]+)-[a-zA-Z0-9]+$/u.exec(name);
+    if (!match) {
       continue;
     }
-    const staging = path.join(parent, entry.name);
-    const stat = await fs.lstat(staging);
-    if (Date.now() - stat.mtimeMs < 3_600_000) {
+    const staging = path.join(parent, name);
+    const stat = await fs.lstat(staging).catch(ignoreMissingPath);
+    if (!stat?.isDirectory() || Date.now() - stat.mtimeMs < 3_600_000) {
       continue;
     }
     try {

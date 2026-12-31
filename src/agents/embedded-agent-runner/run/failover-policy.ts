@@ -37,6 +37,7 @@ type PromptDecisionParams = ProfileDecisionParams & {
 
 type AssistantDecisionParams = ProfileDecisionParams & {
   stage: "assistant";
+  failoverCode?: string;
   terminal: AgentRunAttemptTerminal;
   signalOwnedInterruption?: boolean;
   errorMessage?: string;
@@ -150,7 +151,10 @@ export function resolveRunFailoverDecision(params: RunFailoverDecisionParams): R
     ) {
       return surfaceError;
     }
-    if (params.listedModelRejected) {
+    if (
+      params.listedModelRejected ||
+      (params.failoverReason === "format" && params.failoverCode === "unsupported_service_tier")
+    ) {
       return params.fallbackConfigured
         ? { action: "fallback_model", reason: "format" }
         : { action: "surface_error", reason: "format" };

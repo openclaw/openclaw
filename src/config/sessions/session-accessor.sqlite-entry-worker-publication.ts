@@ -48,12 +48,19 @@ import { retainSessionTranscriptWorkerPublication } from "./session-transcript-a
 import type { SessionTranscriptAuthorityReceipt } from "./session-transcript-authority.types.js";
 import type { SessionEntry } from "./types.js";
 
+function removedSessionFacts(transcriptInventoryUnchanged?: boolean): SessionRowFacts {
+  return transcriptInventoryUnchanged
+    ? { kind: "removed", transcriptInventoryUnchanged: true }
+    : { kind: "removed" };
+}
+
 export function publishSessionEntryWorkerInvalidations(
   params: {
     agentId: string;
     storePath: string;
     databaseIdentity: string;
     removedSessionKeys?: ReadonlySet<string>;
+    transcriptInventoryUnchanged?: boolean;
   },
   changedKeys: readonly string[],
   beforePublicNotifications?: () => void,
@@ -73,7 +80,9 @@ export function publishSessionEntryWorkerInvalidations(
       agentId: params.agentId,
       storePath: params.storePath,
       sessionKey,
-      ...(removed ? { facts: { kind: "removed" as const } } : { factsInvalidated: true }),
+      ...(removed
+        ? { facts: removedSessionFacts(params.transcriptInventoryUnchanged) }
+        : { factsInvalidated: true }),
     };
     bindPreparedSessionEntryPublication(change, {
       kind: "marker",
@@ -459,12 +468,13 @@ export function retainSessionEntryWorkerPublication(params: {
       }
       const changes: SessionRowChange[] = [];
       const sharingUnchanged = new Set(replacement?.sharingUnchangedKeys);
-      const { prepared, currentMetadata, readCurrent } = prepareSessionEntryPublicationFacts({
-        replacement,
-        owner,
-        databaseIdentity: params.databaseIdentity,
-        unknown,
-      });
+      const { prepared, currentMetadata, readCurrent, snapshot } =
+        prepareSessionEntryPublicationFacts({
+          replacement,
+          owner,
+          databaseIdentity: params.databaseIdentity,
+          unknown,
+        });
       const publishedKeys = new Set([...changed, ...(replacement?.current.keys() ?? [])]);
       for (const sessionKey of publishedKeys) {
         if (!current(sessionKey) && !changed.includes(sessionKey)) {
@@ -473,7 +483,6 @@ export function retainSessionEntryWorkerPublication(params: {
         const entry = replacement?.current.get(sessionKey);
         const sharingProjection =
           prepared && readCurrentSessionEntryProjection(owner, replacement, sessionKey);
-        const sharingEntry = entry ? projectSessionSharingEntry(entry) : undefined;
         const placeholder =
           initialization?.sessionKey === sessionKey ? initialization.placeholder : undefined;
         const creationSource = creation?.source;
@@ -483,7 +492,10 @@ export function retainSessionEntryWorkerPublication(params: {
           creationSource.databaseIdentity === params.databaseIdentity &&
           creationSource.agentId === params.agentId &&
           creation.sessionKey === sessionKey;
-        for (const read of preparedSharingReads.get(`${identityKey}\0${sessionKey}`) ?? []) {
+        const reads = preparedSharingReads.get(`${identityKey}\0${sessionKey}`);
+        const sharingEntry =
+          entry && (reads?.size || ownsCreation) ? projectSessionSharingEntry(entry) : undefined;
+        for (const read of reads ?? []) {
           if (placeholder) {
             revokePreparedSessionEntryPredicate(read);
           } else if (current(sessionKey)) {
@@ -524,24 +536,20 @@ export function retainSessionEntryWorkerPublication(params: {
                   }
                 : undefined;
         }
-        const currentFacts = (): SessionRowFacts | undefined => {
+        const currentFacts = (mode: "check" | "read"): SessionRowFacts | undefined => {
           if (!known || !currentMetadata(sessionKey)) {
             return undefined;
           }
           if (replacement?.previous.has(sessionKey) && !replacement.current.has(sessionKey)) {
-            return {
-              kind: "removed",
-              ...(replacement.transcriptInventoryUnchanged
-                ? { transcriptInventoryUnchanged: true }
-                : {}),
-            };
+            return removedSessionFacts(replacement.transcriptInventoryUnchanged);
           }
           const currentEntry = readCurrent(sessionKey);
           return currentEntry?.projection
             ? {
                 kind: "replacement",
                 membership: currentEntry.projection.membership,
-                communicationBinding: communicationEntryBinding(currentEntry.entry),
+                communicationBinding:
+                  mode === "read" ? communicationEntryBinding(currentEntry.entry) : undefined,
                 lifecycleChanged: !generationUnchanged.has(sessionKey),
               }
             : undefined;
@@ -551,10 +559,10 @@ export function retainSessionEntryWorkerPublication(params: {
           storePath: ownsCreation ? creationSource.path : params.storePath,
           sessionKey,
           get facts() {
-            return currentFacts();
+            return currentFacts("read");
           },
           get factsInvalidated() {
-            return currentFacts() ? undefined : true;
+            return currentFacts("check") ? undefined : true;
           },
           ...(receipt && !unknown ? { scope: "session-entry" as const } : {}),
         };
@@ -630,8 +638,8 @@ export function retainSessionEntryWorkerPublication(params: {
         sessionChanges.emitBatch([...changes, ...committedTranscriptChanges]);
         return replacement
           ? {
-              previous: new Map([...replacement.previous].filter(([key]) => current(key))),
-              current: new Map([...replacement.current].filter(([key]) => current(key))),
+              previous: snapshot(replacement.previous),
+              current: snapshot(replacement.current),
               prepared,
             }
           : undefined;

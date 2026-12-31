@@ -1,10 +1,13 @@
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
 import { buildAgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
+import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
+import { AGENT_LANE_SUBAGENT } from "../../agents/lanes.js";
 import { findModelInCatalog } from "../../agents/model-catalog-lookup.js";
 import { createPreparedModelCatalogProviderNormalizer } from "../../agents/model-catalog-provider-normalizer.js";
 import { getPublishedPreparedModelCatalogOwnerSnapshot } from "../../agents/prepared-model-catalog.js";
 import { scopePreparedModelRuntimeLease } from "../../agents/prepared-model-runtime-generation-scope.js";
+import { PreparedModelRuntimePublicationSupersededError } from "../../agents/prepared-model-runtime.errors.js";
 import {
   acquireAgentRunPreparedModelRuntime,
   loadPublishedGatewayReplyDispatchRuntime,
@@ -19,6 +22,7 @@ import type {
   SubagentAdmissionRejection,
 } from "../../agents/subagents/registry/subagent-registry.types.js";
 import { resolveAgentTimeoutMs } from "../../agents/timeout.js";
+import { resolveSessionLimitSource } from "../../config/sessions/session-entry-provenance.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
 import {
   claimAgentRunContext,
@@ -40,13 +44,17 @@ import {
   isRpcSourceRegistered,
   updateRpcSourceSessionId,
 } from "../../sessions/session-controller.rpc-sources.js";
+import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createChatAbortOps } from "../chat-abort-ops.js";
 import { abortChatRunById, registerChatAbortController } from "../chat-abort.js";
 import { readInProcessSubagentResume } from "../in-process-subagent-resume.js";
 import { prepareGatewayCronCreatorAuthorityAdmission } from "../server-methods/cron-creator-authority-admission.js";
 import { createSessionModelCatalogWait } from "../server-methods/session-model-catalog-wait.js";
-import { readSessionSendDeliveryAdmission } from "../session-send-delivery.js";
+import {
+  readSessionSendDeliveryAdmission,
+  sessionSendReplyBelongsToPeer,
+} from "../session-send-delivery.js";
 import { assertParentSubagentResumeSuccessorCurrent } from "../session-subagent-resume.js";
 import { formatForLog } from "../ws-log.js";
 import { createAgentPreacceptRefusal } from "./agent-admission-refusal.js";
@@ -55,7 +63,10 @@ import {
   readGatewayDedupeEntry,
   setGatewayDedupeEntries,
 } from "./agent-dedupe.js";
-import { canPrepareAgentSessionWorktree } from "./agent-handler-helpers.js";
+import {
+  adoptLeasedRuntimeGeneration,
+  canPrepareAgentSessionWorktree,
+} from "./agent-handler-helpers.js";
 import { resolveAgentRunAdmissionModel } from "./agent-run-admission-model.js";
 import {
   createAgentRunAdmissionRevalidator,
@@ -141,6 +152,10 @@ export async function prepareAgentRunDispatch(
   params: PrepareAgentRunDispatchParams,
 ): Promise<PreparedAgentRunDispatch | undefined> {
   const assertRequesterCurrent = captureAgentTurnRequesterAuthority(params);
+  const parentHandoff =
+    params.inputProvenance?.kind === "inter_session" &&
+    (params.inputProvenance.sourceTool === "subagent_announce" ||
+      params.inputProvenance.sourceTool === "subagent_settle");
   const privateConversationWork =
     params.privateCompletion || isSubagentCoordinationInputProvenance(params.inputProvenance);
   const controlUiVisible = !params.suppressVisibleSessionEffects && !privateConversationWork;
@@ -171,6 +186,22 @@ export async function prepareAgentRunDispatch(
     return undefined;
   }
   const { resolvedRuntime, providerFacts, modelSelection } = admission;
+  if (
+    parentResume?.recovery &&
+    (modelSelection.configuredAcpTarget ||
+      resolvedRuntime?.harness !== OPENCLAW_AGENT_RUNTIME_ID ||
+      resolvedRuntime.provider + "/" + resolvedRuntime.model !== parentResume.recovery.model)
+  ) {
+    params.io.emitAcceptance([
+      false,
+      undefined,
+      errorShape(
+        ErrorCodes.INVALID_REQUEST,
+        "The child model or runtime changed. Check the task before continuing.",
+      ),
+    ]);
+    return undefined;
+  }
   const { lifecycleStorePath } = modelSelection;
   let timeoutSeconds: number | undefined;
   let preparing = true;
@@ -240,6 +271,8 @@ export async function prepareAgentRunDispatch(
       }
       params.getAdmittedRunAbort()?.initializeTiming({
         timeoutMs,
+        fixedDeadline:
+          params.request.lane?.trim() === AGENT_LANE_SUBAGENT && Boolean(timeoutSeconds),
         onQueueTimeout: (entry) =>
           void abortChatRunById(createChatAbortOps(params.context), {
             runId: params.runId,
@@ -318,11 +351,9 @@ export async function prepareAgentRunDispatch(
         sessionId: params.getAdmittedSessionId(),
         agentId: params.activeSessionAgentId,
       })?.delivery;
-      if (
-        delivery &&
-        (delivery.source.sessionKey !== delivery.target.sessionKey ||
-          delivery.source.agentId !== delivery.target.agentId)
-      ) {
+      const replyOwnedByPeerSession =
+        delivery !== undefined && sessionSendReplyBelongsToPeer(delivery);
+      if (replyOwnedByPeerSession) {
         const { agentId, sessionKey } = delivery.source;
         activeRunAbort.entry.adapter.questionRequester = { agentId, sessionKey };
       }
@@ -331,10 +362,18 @@ export async function prepareAgentRunDispatch(
         agentId: getRpcSourceIdentity(activeRunAbort.entry).agentId,
         isControlUiVisible: controlUiVisible,
         ...(params.privateCompletion ? { sessionEventDelivery: false } : {}),
+        privateParentCompletion: params.privateCompletion && parentHandoff ? true : undefined,
         ...(privateConversationWork
           ? { projectSessionMessages: false, projectSessionActive: false }
           : {}),
+        replyOwnedByPeerSession,
         lifecycleGeneration: params.lifecycleGeneration,
+        ...(params.client?.internal?.agentRunTracking === "native_subagent" &&
+        !params.request.deliver &&
+        params.request.sessionEffects !== "visible" &&
+        isSubagentSessionKey(params.resolvedSessionKey)
+          ? { hiddenHelper: true }
+          : {}),
       });
       admittedRunContext = getAgentRunContext(params.runId);
     }
@@ -440,74 +479,111 @@ export async function prepareAgentRunDispatch(
   let replyDispatchRuntime: PreparedReplyDispatchRuntime;
   let preparedModelRuntime: PreparedAgentRunModelRuntime;
   try {
-    const listing = waitForPendingAgentModel(
-      params,
-      resolvedRuntime,
-      activeRunAbort.controller.signal,
-    );
+    const listing =
+      resolvedRuntime &&
+      waitForPendingAgentModel(params, resolvedRuntime, activeRunAbort.controller.signal);
     if (listing) {
       await listing;
     }
     const loadReplyDispatchRuntime =
       params.context.loadReplyDispatchRuntime ?? loadPublishedGatewayReplyDispatchRuntime;
-    const publishedRuntime = await loadReplyDispatchRuntime({
-      agentId: params.activeSessionAgentId,
-      abortSignal: activeRunAbort.controller.signal,
-      onRuntimeLease: (lease) => {
-        dispatchRuntimeLease = scopePreparedModelRuntimeLease(lease);
-        preparedModelRuntimeLease = dispatchRuntimeLease;
-      },
-    });
-    const publishedAdmission = revalidateAdmission();
-    if (publishedAdmission !== true) {
-      return publishedAdmission;
-    }
-    const runtimeLease = dispatchRuntimeLease;
-    if (!publishedRuntime || !runtimeLease) {
-      throw new Error(`published reply runtime missing for ${params.activeSessionAgentId}`);
-    }
-    replyDispatchRuntime = publishedRuntime;
-    const acquireRuntime = (workspaceDir: string | undefined) =>
-      runtimeLease.run(() =>
-        acquireAgentRunPreparedModelRuntime(
-          {
-            config: replyDispatchRuntime.config,
-            agentId: replyDispatchRuntime.agentId,
-            agentDir: replyDispatchRuntime.agentDir,
-            allowGatewaySubagentBinding: true,
-            workspaceDir: workspaceDir ?? replyDispatchRuntime.workspaceDir,
-            runtimePluginSelections: [
+    const runtimePreparationAttempts =
+      params.client?.internal?.syntheticClient === true &&
+      !modelSelection.configuredAcpTarget &&
+      ((params.subagentCompletions?.length && parentHandoff) ||
+        (params.client.internal.agentRunTracking === "native_subagent" &&
+          params.request.lane === AGENT_LANE_SUBAGENT &&
+          !params.request.swarmCollector &&
+          isSubagentSessionKey(params.resolvedSessionKey)))
+        ? 3
+        : 1;
+    for (let attempt = 1; ; attempt += 1) {
+      const preparationAdmission = revalidateAdmission();
+      if (preparationAdmission !== true) {
+        return preparationAdmission;
+      }
+      try {
+        const publishedRuntime = await loadReplyDispatchRuntime({
+          agentId: params.activeSessionAgentId,
+          abortSignal: activeRunAbort.controller.signal,
+          onRuntimeLease: (lease) => {
+            dispatchRuntimeLease = scopePreparedModelRuntimeLease(lease);
+            preparedModelRuntimeLease = dispatchRuntimeLease;
+          },
+        });
+        const publishedAdmission = revalidateAdmission();
+        if (publishedAdmission !== true) {
+          return publishedAdmission;
+        }
+        const runtimeLease = dispatchRuntimeLease;
+        if (!publishedRuntime || !runtimeLease) {
+          throw new Error(`published reply runtime missing for ${params.activeSessionAgentId}`);
+        }
+        replyDispatchRuntime = publishedRuntime;
+        const acquireRuntime = (workspaceDir: string | undefined) =>
+          runtimeLease.run(() =>
+            acquireAgentRunPreparedModelRuntime(
               {
-                provider: resolvedRuntime.provider,
-                modelId: resolvedRuntime.model,
-                runtime: resolvedRuntime.harness,
+                config: replyDispatchRuntime.config,
+                agentId: replyDispatchRuntime.agentId,
+                agentDir: replyDispatchRuntime.agentDir,
+                allowGatewaySubagentBinding: true,
+                workspaceDir: workspaceDir ?? replyDispatchRuntime.workspaceDir,
+                runtimePluginSelections: resolvedRuntime && [
+                  {
+                    provider: resolvedRuntime.provider,
+                    modelId: resolvedRuntime.model,
+                    runtime: resolvedRuntime.harness,
+                  },
+                ],
               },
-            ],
-          },
-          {
-            catalogMode: "static",
-            pluginGeneration: replyDispatchRuntime.pluginGeneration,
-            abortSignal: activeRunAbort.controller.signal,
-          },
-        ),
-      );
-    if (canPrepareAgentSessionWorktree(params.resolvedSessionKey, params.sessionEntry)) {
-      preparedModelRuntime = {
-        preparedModelRuntimeLease: runtimeLease,
-        acquireWorkspaceModelRuntime: acquireRuntime,
-      };
-    } else {
-      preparedModelRuntimeLease = await acquireRuntime(workspaceOverride);
-      await runtimeLease[Symbol.asyncDispose]();
-      preparedModelRuntime = { preparedModelRuntimeLease };
+              {
+                catalogMode: "static",
+                // Worktree sessions acquire after workspace preparation, which can outlive this
+                // generation. Nothing has executed yet, so a superseded selection re-admits.
+                selectedPluginGeneration: replyDispatchRuntime.pluginGeneration,
+                abortSignal: activeRunAbort.controller.signal,
+              },
+            ),
+          );
+        if (canPrepareAgentSessionWorktree(params.resolvedSessionKey, params.sessionEntry)) {
+          preparedModelRuntime = {
+            preparedModelRuntimeLease: runtimeLease,
+            acquireWorkspaceModelRuntime: acquireRuntime,
+          };
+        } else {
+          preparedModelRuntimeLease = await acquireRuntime(workspaceOverride);
+          preparedModelRuntime = { preparedModelRuntimeLease };
+        }
+        break;
+      } catch (err) {
+        if (!(err instanceof PreparedModelRuntimePublicationSupersededError)) {
+          throw err;
+        }
+        if (attempt >= runtimePreparationAttempts) {
+          parentResume?.recovery?.onPreparationExhausted();
+          throw err;
+        }
+        const retryAdmission = revalidateAdmission();
+        if (retryAdmission !== true) {
+          return retryAdmission;
+        }
+        const lease = preparedModelRuntimeLease;
+        preparedModelRuntimeLease = undefined;
+        dispatchRuntimeLease = undefined;
+        await lease?.[Symbol.asyncDispose]();
+      }
+    }
+    if (!preparedModelRuntime.acquireWorkspaceModelRuntime) {
+      await dispatchRuntimeLease?.[Symbol.asyncDispose]();
       const runtimeAdmission = revalidateAdmission();
       if (runtimeAdmission !== true) {
         return runtimeAdmission;
       }
-      replyDispatchRuntime = Object.freeze({
-        ...replyDispatchRuntime,
-        pluginGeneration: preparedModelRuntimeLease.pluginGeneration,
-      });
+      replyDispatchRuntime = adoptLeasedRuntimeGeneration(
+        replyDispatchRuntime,
+        preparedModelRuntime.preparedModelRuntimeLease,
+      );
     }
   } catch (err) {
     const failedAdmission = revalidateAdmission();
@@ -670,7 +746,7 @@ export async function prepareAgentRunDispatch(
     agentId: params.activeSessionAgentId,
     status: "accepted" as const,
     acceptedAt: Date.now(),
-    ...(pluginSubagent ? { runtime: resolvedRuntime } : {}),
+    ...(pluginSubagent && resolvedRuntime ? { runtime: resolvedRuntime } : {}),
     ...(parentResume ? { taskRunId: parentResume.taskRunId } : {}),
   };
   const completedInput = reconcileAgentRunUserTurnCompletion(
@@ -701,11 +777,13 @@ export async function prepareAgentRunDispatch(
     return rejectPreaccept(resolveAgentRunAdmissionError(ErrorCodes.UNAVAILABLE, failure));
   }
   try {
-    const trustedInternalHandoff = consumeGatewaySubagentCompletionToolHandoff(
-      params,
-      userTurn.inputProvenance,
-      resolvedRuntime,
-    );
+    const trustedInternalHandoff =
+      resolvedRuntime &&
+      consumeGatewaySubagentCompletionToolHandoff(
+        params,
+        userTurn.inputProvenance,
+        resolvedRuntime,
+      );
     if (followupCompletion) {
       assertInputOwnerCurrent();
       params.assertGatewayWorkAdmissionAllowed();
@@ -734,7 +812,7 @@ export async function prepareAgentRunDispatch(
       {
         ...params,
         sessionId: params.getAdmittedSessionId(),
-        spawnedBy: params.sessionEntry?.spawnedBy,
+        spawnedBy: resolveSessionLimitSource(params.sessionEntry).sessionKey,
         inputProvenance: userTurn.inputProvenance,
         grant: capturedOperator.authority?.grant,
         operatorAuthority: capturedOperator.authority,
@@ -772,6 +850,17 @@ export async function prepareAgentRunDispatch(
     }
     rejectPluginSubagentAdmission = undefined;
     return {
+      ...(params.client?.internal?.agentRunTracking === "native_subagent" &&
+      params.client.internal.syntheticClient &&
+      !parentResume &&
+      !params.request.deliver &&
+      !params.request.swarmCollector &&
+      !params.request.bootstrapContextMode &&
+      resolvedRuntime?.harness === OPENCLAW_AGENT_RUNTIME_ID &&
+      !modelSelection.configuredAcpTarget
+        ? { nativePreparationModel: resolvedRuntime.provider + "/" + resolvedRuntime.model }
+        : {}),
+      nativeRecoveryModel: parentResume?.recovery?.model,
       activeGatewayWorkAdmission,
       activeRunAbort,
       ...(cronCreatorAuthority ? { cronCreatorAuthority } : {}),

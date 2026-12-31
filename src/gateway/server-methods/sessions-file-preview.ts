@@ -33,7 +33,7 @@ export async function respondSessionFilePreview({
 }: {
   options: GatewayRequestHandlerOptions;
   params: SessionsFilesPreviewParams;
-  readAssets: (refs: string[]) => Promise<SessionsFilesAssetsResult>;
+  readAssets: (refs: string[], signal?: AbortSignal) => Promise<SessionsFilesAssetsResult>;
   assertCurrent: () => void;
   release: () => void;
   onGrantCreated: () => void;
@@ -150,12 +150,12 @@ export async function respondSessionFilePreview({
     documentPath: paths.documentPath,
     assertCurrent,
     release,
-    read: async (path) => {
+    read: async (path, signal) => {
       const resource = resources.get(path);
       if (!resource) {
         return undefined;
       }
-      const result = await readAssets([resource.ref]);
+      const result = await readAssets([resource.ref], signal);
       assertCurrent();
       const asset = result.assets[0];
       if (!asset || !("content" in asset) || asset.mimeType !== resource.mimeType) {

@@ -2,9 +2,11 @@ import fs from "node:fs";
 import path from "node:path";
 import type { PathAliasPolicy } from "@openclaw/fs-safe/advanced";
 import { openRootFile, type RootFileOpenResult } from "../../infra/boundary-file-read.js";
+import { isMissingPathError } from "../../infra/errno.js";
 import { FsSafeError } from "../../infra/fs-safe.js";
 import { resolveIdentityPathViaExistingAncestor } from "../../infra/path-existence.js";
 import { isPathInside } from "../../infra/path-guards.js";
+import { assertNotOpenClawIdKey } from "../openclaw-id-key-path.js";
 import type { SandboxFsMount } from "./fs-bridge.types.js";
 import { resolveSandboxFsMount, type SandboxResolvedFsPath } from "./fs-paths.js";
 import {
@@ -76,10 +78,12 @@ export class SandboxFsPathGuard {
   private readonly mountsByContainer: Array<SandboxFsMount & { canonicalHostRoot: string }>;
   private readonly runCommand: RunCommand;
   private readonly containerOnlyMounts: readonly string[];
+  private readonly assertCurrent: (() => void) | undefined;
 
   constructor(params: {
     mountsByContainer: SandboxFsMount[];
     containerOnlyMounts?: readonly string[];
+    assertCurrent?: () => void;
     runCommand: RunCommand;
   }) {
     this.mountsByContainer = params.mountsByContainer.map((mount) => ({
@@ -91,6 +95,7 @@ export class SandboxFsPathGuard {
         mount.canonicalHostRoot ?? resolveSandboxHostPathViaExistingAncestor(mount.hostRoot),
     }));
     this.runCommand = params.runCommand;
+    this.assertCurrent = params.assertCurrent;
     this.containerOnlyMounts = params.containerOnlyMounts ?? [];
   }
 
@@ -188,15 +193,226 @@ export class SandboxFsPathGuard {
     return resolved.canonicalHostPath ?? `container:${resolved.containerPath}`;
   }
 
+  async resolveReadPolicyTarget(
+    target: SandboxResolvedFsPath,
+    signal?: AbortSignal,
+  ): Promise<{
+    policyPath: string;
+    target: SandboxResolvedFsPath;
+    canonicalHostPath: string;
+  }> {
+    const resolved = await this.resolveCanonicalReadTarget(target, "authorize file reads", signal);
+    return {
+      policyPath: this.policyPathForCanonicalHostIdentity(
+        resolved.target,
+        await resolveIdentityPathViaExistingAncestor(resolved.canonicalHostPath),
+      ),
+      target: resolved.target,
+      canonicalHostPath: resolved.canonicalHostPath,
+    };
+  }
+
   async resolveReadPolicyPath(
     target: SandboxResolvedFsPath,
     signal?: AbortSignal,
   ): Promise<string> {
+    return (await this.resolveReadPolicyTarget(target, signal)).policyPath;
+  }
+
+  async resolveReadPolicyPaths(
+    target: SandboxResolvedFsPath,
+    signal?: AbortSignal,
+  ): Promise<[string, ...string[]]> {
     const resolved = await this.resolveCanonicalReadTarget(target, "authorize file reads", signal);
-    return this.policyPathForCanonicalHostIdentity(
-      resolved.target,
-      await resolveIdentityPathViaExistingAncestor(resolved.canonicalHostPath),
+    const observedPath = await resolveIdentityPathViaExistingAncestor(resolved.canonicalHostPath);
+    const first = this.policyPathForCanonicalHostIdentity(resolved.target, observedPath);
+    const canonicalHostPath = normalizeSandboxHostPath(observedPath);
+    const paths: [string, ...string[]] = [first];
+    const requestedMount = this.resolveMountByContainerPath(resolved.target.containerPath);
+    const selectedMount =
+      requestedMount && isPathInside(requestedMount.canonicalHostRoot, canonicalHostPath)
+        ? requestedMount
+        : this.mountsByContainer
+            .toSorted((a, b) => b.canonicalHostRoot.length - a.canonicalHostRoot.length)
+            .find((mount) => isPathInside(mount.canonicalHostRoot, canonicalHostPath));
+    if (!selectedMount) {
+      throw new Error(
+        `Sandbox path escapes allowed mounts; cannot authorize file reads: ${target.containerPath}`,
+      );
+    }
+    const directSourceIdentity = await this.resolveHostPathIdentity(
+      canonicalHostPath,
+      target.containerPath,
+      true,
     );
+    let anchorHostPath = canonicalHostPath;
+    const trailingSegments: string[] = [];
+    if (!directSourceIdentity) {
+      let currentPath = canonicalHostPath;
+      while (true) {
+        const parentPath = path.dirname(currentPath);
+        if (parentPath === currentPath) {
+          throw new Error(
+            `Sandbox host path identity lookup failed for copy source ${target.containerPath}`,
+          );
+        }
+        trailingSegments.unshift(path.basename(currentPath));
+        currentPath = parentPath;
+        if (await this.resolveHostPathIdentity(currentPath, target.containerPath, true)) {
+          break;
+        }
+      }
+      anchorHostPath = currentPath;
+    }
+    if (!isPathInside(selectedMount.canonicalHostRoot, anchorHostPath)) {
+      throw new Error(
+        `Sandbox host path identity lookup failed for copy source ${target.containerPath}`,
+      );
+    }
+    const prefixIdentities = new Map<string, string>();
+    let sourceIdentity: string | undefined;
+    let currentAncestorPath = anchorHostPath;
+    while (true) {
+      const identity = await this.resolveHostPathIdentity(
+        currentAncestorPath,
+        target.containerPath,
+      );
+      if (!identity) {
+        throw new Error(
+          `Sandbox host path identity lookup failed for copy source ${target.containerPath}`,
+        );
+      }
+      prefixIdentities.set(identity, currentAncestorPath);
+      sourceIdentity ??= identity;
+      const parentPath = path.dirname(currentAncestorPath);
+      if (parentPath === currentAncestorPath) {
+        break;
+      }
+      currentAncestorPath = parentPath;
+    }
+    for (const mount of this.mountsByContainer) {
+      let mountIdentity: string | null;
+      try {
+        mountIdentity = await this.resolveHostPathIdentity(
+          mount.hostRoot,
+          target.containerPath,
+          true,
+        );
+      } catch (error) {
+        if (this.mountMayNameSource(mount, target, canonicalHostPath)) {
+          throw error;
+        }
+        continue;
+      }
+      if (!mountIdentity) {
+        continue;
+      }
+      const matchedAncestorPath = prefixIdentities.get(mountIdentity);
+      if (matchedAncestorPath === undefined) {
+        continue;
+      }
+      const remainder = path.relative(matchedAncestorPath, anchorHostPath);
+      const anchorPolicyPath = normalizeContainerPathCore(
+        remainder === "."
+          ? mount.containerRoot
+          : remainder
+            ? path.posix.join(mount.containerRoot, ...remainder.split(path.sep))
+            : mount.containerRoot,
+      );
+      const policyPath = normalizeContainerPathCore(
+        trailingSegments.length > 0
+          ? path.posix.join(anchorPolicyPath, ...trailingSegments)
+          : anchorPolicyPath,
+      );
+      const effectiveMount = this.resolveMountByContainerPath(policyPath);
+      if (
+        !effectiveMount ||
+        !isPathInsideContainerRoot(effectiveMount.containerRoot, anchorPolicyPath)
+      ) {
+        continue;
+      }
+      const effectiveRelative = path.posix.relative(effectiveMount.containerRoot, policyPath);
+      if (relativePathEscapesContainerRoot(effectiveRelative)) {
+        continue;
+      }
+      const effectiveAnchorRelative = path.posix.relative(
+        effectiveMount.containerRoot,
+        anchorPolicyPath,
+      );
+      if (relativePathEscapesContainerRoot(effectiveAnchorRelative)) {
+        continue;
+      }
+      const normalizedEffectiveRelative = effectiveRelative === "." ? "" : effectiveRelative;
+      const expectedEffectiveRelative =
+        trailingSegments.length > 0
+          ? path.posix.join(effectiveAnchorRelative, ...trailingSegments)
+          : effectiveAnchorRelative === "."
+            ? ""
+            : effectiveAnchorRelative;
+      if (normalizedEffectiveRelative !== expectedEffectiveRelative) {
+        continue;
+      }
+      const effectiveRelativeSegments = normalizedEffectiveRelative
+        ? normalizedEffectiveRelative.split("/")
+        : [];
+      const effectiveHostPath = path.resolve(effectiveMount.hostRoot, ...effectiveRelativeSegments);
+      const effectiveAnchorHostPath = path.resolve(
+        effectiveMount.hostRoot,
+        ...(effectiveAnchorRelative && effectiveAnchorRelative !== "."
+          ? effectiveAnchorRelative.split("/")
+          : []),
+      );
+      const effectiveCanonicalHostPath = normalizeSandboxHostPath(
+        await resolveIdentityPathViaExistingAncestor(effectiveHostPath),
+      );
+      if (
+        getSandboxHostPathPolicyKey(effectiveCanonicalHostPath) !==
+        getSandboxHostPathPolicyKey(canonicalHostPath)
+      ) {
+        const effectiveIdentity = await this.resolveHostPathIdentity(
+          effectiveAnchorHostPath,
+          target.containerPath,
+          true,
+        );
+        if (!effectiveIdentity || effectiveIdentity !== sourceIdentity) {
+          continue;
+        }
+      }
+      if (!paths.includes(policyPath)) {
+        paths.push(policyPath);
+      }
+    }
+    return paths;
+  }
+
+  private mountMayNameSource(
+    mount: SandboxFsMount & { canonicalHostRoot: string },
+    target: SandboxResolvedFsPath,
+    canonicalHostPath: string,
+  ): boolean {
+    return (
+      isPathInside(mount.canonicalHostRoot, canonicalHostPath) ||
+      isPathInside(mount.hostRoot, canonicalHostPath) ||
+      isPathInsideContainerRoot(mount.containerRoot, target.containerPath)
+    );
+  }
+
+  private async resolveHostPathIdentity(
+    hostPath: string,
+    containerPath: string,
+    allowMissing = false,
+  ): Promise<string | null> {
+    try {
+      const stat = await fs.promises.stat(hostPath, { bigint: true });
+      return `${stat.dev}:${stat.ino}`;
+    } catch (error) {
+      if (allowMissing && isMissingPathError(error)) {
+        return null;
+      }
+      throw new Error(`Sandbox host path identity lookup failed for copy source ${containerPath}`, {
+        cause: error,
+      });
+    }
   }
 
   private policyPathForCanonicalHostIdentity(
@@ -233,6 +449,7 @@ export class SandboxFsPathGuard {
         `Sandbox path escapes allowed mounts; cannot ${action}: ${resolved.containerPath}`,
       );
     }
+    assertNotOpenClawIdKey(resolved.canonicalHostPath);
     return {
       target: {
         ...target,
@@ -277,6 +494,12 @@ export class SandboxFsPathGuard {
       signal: options.signal,
     });
     const canonicalMount = this.resolveRequiredMount(canonicalContainerPath, options.action);
+    assertNotOpenClawIdKey(
+      path.resolve(
+        canonicalMount.canonicalHostRoot,
+        path.posix.relative(canonicalMount.containerRoot, canonicalContainerPath),
+      ),
+    );
     if (
       options.requireWritable === "subtree" &&
       this.containerOnlyMounts.some((mask) =>
@@ -402,19 +625,6 @@ export class SandboxFsPathGuard {
       : `${anchoredTarget.canonicalParentPath}/${anchoredTarget.basename}`;
   }
 
-  async resolveAnchoredPinnedDirectoryEntry(
-    target: SandboxResolvedFsPath,
-    action: string,
-    signal?: AbortSignal,
-  ): Promise<PinnedSandboxDirectoryEntry> {
-    const containerPath = await this.resolveCanonicalContainerPath({
-      containerPath: target.containerPath,
-      allowFinalSymlinkForUnlink: false,
-      signal,
-    });
-    return this.resolvePinnedDirectoryEntry({ ...target, containerPath }, action);
-  }
-
   resolvePinnedDirectoryEntry(
     target: SandboxResolvedFsPath,
     action: string,
@@ -465,12 +675,61 @@ export class SandboxFsPathGuard {
     return resolveSandboxFsMount(this.mountsByContainer, normalized, this.containerOnlyMounts);
   }
 
+  async isLinkFree(containerPath: string, signal?: AbortSignal): Promise<boolean> {
+    if (!this.assertCurrent || process.platform === "win32") {
+      return false;
+    }
+    signal?.throwIfAborted();
+    this.assertCurrent();
+    const target = normalizeContainerPathCore(containerPath);
+    const outermost = this.mountsByContainer
+      .filter((mount) => isPathInsideContainerRoot(mount.containerRoot, target))
+      .toSorted((a, b) => a.containerRoot.length - b.containerRoot.length)[0];
+    if (!outermost || /[\r\n]/u.test(target)) {
+      return false;
+    }
+    let current = normalizeContainerPathCore(outermost.containerRoot);
+    const remaining = path.posix.relative(current, target).split("/").filter(Boolean);
+    for (;;) {
+      const mount = resolveSandboxFsMount(
+        this.mountsByContainer,
+        current,
+        this.containerOnlyMounts,
+        { containerOnlyAsUnmapped: true },
+      );
+      if (!mount) {
+        return false;
+      }
+      let stat: fs.Stats;
+      try {
+        stat = await fs.promises.lstat(
+          path.join(mount.canonicalHostRoot, path.posix.relative(mount.containerRoot, current)),
+        );
+      } catch (error) {
+        return isMissingPathError(error);
+      }
+      signal?.throwIfAborted();
+      this.assertCurrent();
+      if (stat.isSymbolicLink()) {
+        return false;
+      }
+      const next = remaining.shift();
+      if (next === undefined) {
+        return true;
+      }
+      current = path.posix.join(current, next);
+    }
+  }
+
   private async resolveCanonicalContainerPath(params: {
     containerPath: string;
     allowFinalSymlinkForUnlink: boolean;
     resolveIdentity?: boolean;
     signal?: AbortSignal;
   }): Promise<string> {
+    if (await this.isLinkFree(params.containerPath, params.signal)) {
+      return normalizeContainerPathCore(params.containerPath);
+    }
     const script = [
       "set -eu",
       'target="$1"',

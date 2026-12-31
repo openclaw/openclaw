@@ -7,10 +7,13 @@ import { resolveSandboxToolPolicyForAgent } from "../../agents/sandbox/tool-poli
 import type { SessionPlacementTurnParams } from "../../agents/session-placement-admission.js";
 import { withSessionPlacementComputer } from "../../agents/session-placement-computer.js";
 import { withSessionSkillResources } from "../../agents/session-placement-skill-resources.js";
-import { withSessionManagerWrite } from "../../agents/sessions/session-manager-write-admission.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
+import { appendSessionTranscriptReport } from "../../config/sessions/session-accessor.sqlite-transcript-reports.js";
 import { withSessionTranscriptHydrationCaller } from "../../config/sessions/session-transcript-hydration-caller.js";
-import { withSessionTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
+import {
+  SessionTranscriptWriterClaimReboundError,
+  withSessionTranscriptWriteAssertion,
+} from "../../config/sessions/transcript-write-context.js";
 import {
   attachErrorDiagnostic,
   formatErrorMessageForDisplay,
@@ -24,11 +27,13 @@ import {
 } from "../../plugins/runtime/gateway-request-scope.js";
 import { createWorkerWorkspaceConflictTranscriptHandlers } from "../worker-workspace-conflict-transcript.js";
 import type { PreparedWorkerComputer } from "./computer-transport.js";
+import { projectWorkerSessionPlacement } from "./placement-projector.js";
 import type {
   WorkerSessionPlacementRecord,
   WorkerSessionPlacementStore,
   WorkerSessionTurnClaim,
 } from "./placement-store.js";
+import { findPendingWorkerWorkspaceResult } from "./placement-workspace-result.js";
 import type { WorkerEnvironmentService } from "./service.js";
 import {
   createWorkerWorkspaceReconcileRequest,
@@ -40,6 +45,12 @@ import {
   WorkerTunnelOwnerDisconnectedError,
   type WorkerTunnelHandle,
 } from "./tunnel-contract.js";
+import {
+  hasAppliedWorkspaceSave,
+  hasUnfinishedWorkspaceSave,
+  holdsUnsavedDeviceWorkspace,
+} from "./unsaved-device-workspace.js";
+import type { placeChildOnParentProfile } from "./worker-session-tool-executor.js";
 import { latestDurableWorkspaceConflict, waitForTurnOperation } from "./worker-turn-admission.js";
 import { prepareWorkerTurnAttachments } from "./worker-turn-attachments.js";
 import { WorkerWorkspaceReconciliationError } from "./worker-turn-failure.js";
@@ -58,7 +69,10 @@ import {
   resumeWorkspaceAfterResultFailure,
   settleStagedWorkspaceResult,
 } from "./workspace-result-settlement.js";
-import { workerWorkspaceResultRef } from "./workspace-result-staging.js";
+import {
+  WORKER_INPUT_RESULT_SUFFIX,
+  workerWorkspaceResultRef,
+} from "./workspace-result-staging.js";
 
 type ActiveWorkerPlacement = Extract<WorkerSessionPlacementRecord, { state: "active" }>;
 type WorkspaceConflictReport = Required<WorkerWorkspaceResultConflict> & {
@@ -102,6 +116,7 @@ export function workerWorkspaceFailure(
 }
 
 export async function recoverWorkspaceBeforeTurn(params: {
+  environments: Pick<WorkerEnvironmentService, "get">;
   tunnel: WorkerTunnelHandle;
   placement: ActiveWorkerPlacement;
   placements: WorkerSessionPlacementStore;
@@ -124,6 +139,7 @@ export async function recoverWorkspaceBeforeTurn(params: {
     assertCurrent();
     await params.placements.markWorkspaceResultPending(params.turnClaim, assertCurrent);
     await reconcileWorkspaceAfterTurn({
+      environments: params.environments,
       placement: params.placement,
       placements: params.placements,
       turnClaim: params.turnClaim,
@@ -135,15 +151,47 @@ export async function recoverWorkspaceBeforeTurn(params: {
       beforeTurn: true,
     });
   } catch (error) {
-    if (params.placements.validateWorkspaceResultClaim(params.turnClaim)) {
-      await params.placements.handoffWorkspaceResultRecovery(params.turnClaim);
-    }
-    if (params.signal?.aborted && error === params.signal.reason) {
-      throw error;
-    }
     const disconnected = collectNestedErrorCandidates(error).some(
       (cause) => cause instanceof WorkerTunnelOwnerDisconnectedError,
     );
+    const aborted = params.signal?.aborted && error === params.signal.reason;
+    let abandoned = false;
+    if (
+      !disconnected &&
+      !aborted &&
+      params.turnClaim.owner.kind === "local" &&
+      params.placements.validateTurnClaim(params.turnClaim)
+    ) {
+      const pending = await findPendingWorkerWorkspaceResult(params.placements, params.turnClaim);
+      if (
+        pending &&
+        holdsUnsavedDeviceWorkspace(
+          params.environments.get(params.placement.environmentId),
+          params.placement,
+          pending,
+        ) &&
+        !(await hasUnfinishedWorkspaceSave(params.placements, pending))
+      ) {
+        await params.placements.abandonWorkspaceResult(pending, assertCurrent);
+        abandoned = true;
+      }
+    }
+    if (!abandoned && params.placements.validateWorkspaceResultClaim(params.turnClaim)) {
+      const cancelled =
+        disconnected &&
+        (await params.placements
+          .cancelWorkspaceResultAndReleaseTurn(params.turnClaim, { reason: "node-disconnect" })
+          .then(
+            () => true,
+            () => false,
+          ));
+      if (!cancelled && params.placements.validateWorkspaceResultClaim(params.turnClaim)) {
+        await params.placements.handoffWorkspaceResultRecovery(params.turnClaim);
+      }
+    }
+    if (aborted) {
+      throw error;
+    }
     throw disconnected
       ? new WorkerRunnerUnavailableError()
       : new WorkerWorkspaceReconciliationError(
@@ -154,6 +202,7 @@ export async function recoverWorkspaceBeforeTurn(params: {
 }
 
 export async function reconcileWorkspaceAfterTurn(params: {
+  environments: Pick<WorkerEnvironmentService, "get">;
   placement: ActiveWorkerPlacement;
   placements: WorkerSessionPlacementStore;
   turnClaim: WorkerSessionTurnClaim;
@@ -237,7 +286,7 @@ export async function reconcileWorkspaceAfterTurn(params: {
       let resumeAttempted = false;
       try {
         const stagedResultRef = workerWorkspaceResultRef(
-          params.turnClaim.claimId + (params.beforeTurn ? "-inputs" : ""),
+          params.turnClaim.claimId + (params.beforeTurn ? WORKER_INPUT_RESULT_SUFFIX : ""),
         );
         const reconciliation = await params.tunnel.reconcileWorkspace(
           createWorkerWorkspaceReconcileRequest({
@@ -283,43 +332,51 @@ export async function reconcileWorkspaceAfterTurn(params: {
           stagedResultRef: recordedStagedResultRef,
           workspace: params.workspace,
           report: async (report) => {
-            const manager = await withSessionTranscriptHydrationCaller("workspace-result", () =>
-              SessionManager.openAsync(transcriptTarget),
+            const committedConflict =
+              "cleared" in report
+                ? undefined
+                : {
+                    ...report,
+                    summary: formatWorkspaceConflictSummary(
+                      report.paths,
+                      report.stagedResultRef,
+                      report.totalCount,
+                    ),
+                  };
+            const appended = await withSessionTranscriptWriteAssertion(
+              transcriptTarget,
+              assertResultCurrent,
+              () =>
+                appendSessionTranscriptReport(transcriptTarget, {
+                  kind: "custom",
+                  customTypes: [],
+                  selectReport: () =>
+                    committedConflict
+                      ? {
+                          customType: WORKSPACE_CONFLICT_TRANSCRIPT_TYPE,
+                          content: committedConflict.summary,
+                          display: true,
+                          details: {
+                            paths: committedConflict.paths,
+                            stagedResultRef: committedConflict.stagedResultRef,
+                            totalCount: committedConflict.totalCount,
+                          },
+                        }
+                      : {
+                          customType: WORKSPACE_CONFLICT_CLEARED_TRANSCRIPT_TYPE,
+                          content:
+                            "A later cloud workspace result superseded the previous conflict.",
+                          display: false,
+                        },
+                }),
             );
-            assertResultCurrent();
-            await withSessionTranscriptWriteAssertion(transcriptTarget, assertResultCurrent, () =>
-              withSessionManagerWrite(manager, async () => {
-                assertResultCurrent();
-                if ("cleared" in report) {
-                  await manager.appendCustomMessageEntryAsync(
-                    WORKSPACE_CONFLICT_CLEARED_TRANSCRIPT_TYPE,
-                    "A later cloud workspace result superseded the previous conflict.",
-                    false,
-                  );
-                  return;
-                }
-                const committedConflict = {
-                  ...report,
-                  summary: formatWorkspaceConflictSummary(
-                    report.paths,
-                    report.stagedResultRef,
-                    report.totalCount,
-                  ),
-                };
-                await manager.appendCustomMessageEntryAsync(
-                  WORKSPACE_CONFLICT_TRANSCRIPT_TYPE,
-                  committedConflict.summary,
-                  true,
-                  {
-                    paths: committedConflict.paths,
-                    stagedResultRef: committedConflict.stagedResultRef,
-                    totalCount: committedConflict.totalCount,
-                  },
-                );
-                assertResultCurrent();
-                workspaceConflict = committedConflict;
-              }),
-            );
+            if (!appended.ok) {
+              throw new SessionTranscriptWriterClaimReboundError(appended.error);
+            }
+            if (committedConflict) {
+              assertResultCurrent();
+              workspaceConflict = committedConflict;
+            }
           },
         });
         await params.publishAcceptedWorkspace?.(params.turnClaim);
@@ -364,8 +421,20 @@ export async function reconcileWorkspaceAfterTurn(params: {
     if (params.beforeTurnSignal?.aborted && error === params.beforeTurnSignal.reason) {
       throw error;
     }
+    const pending = params.placements.preparedWorkspaceResult(params.turnClaim);
+    const unsaved =
+      pending?.workspaceAcceptedAtMs === null &&
+      holdsUnsavedDeviceWorkspace(
+        params.environments.get(currentPlacement.environmentId),
+        currentPlacement,
+      ) &&
+      !(await hasAppliedWorkspaceSave(params.placements, pending).catch(() => true));
     await createWorkerWorkspaceConflictTranscriptHandlers(transcriptTarget, assertResultCurrent)
-      .reportFailure(workspaceError(error))
+      .reportFailure(
+        workspaceError(error),
+        unsaved ? { directory: currentPlacement.remoteWorkspaceDir, chat: "running" } : undefined,
+        { repeat: unsaved && params.beforeTurn === true },
+      )
       .catch(() => undefined);
     if (params.beforeTurn) {
       throw error;
@@ -376,26 +445,6 @@ export async function reconcileWorkspaceAfterTurn(params: {
     );
   }
   return workspaceConflict;
-}
-
-function appendWorkspaceConflict(
-  result: EmbeddedAgentRunResult,
-  workspaceConflict: WorkspaceConflictReport,
-): EmbeddedAgentRunResult {
-  const payloads = result.payloads ? [...result.payloads] : [];
-  const textIndex = payloads.findLastIndex((payload) => typeof payload.text === "string");
-  if (textIndex === -1) {
-    payloads.push({ text: workspaceConflict.summary });
-  } else {
-    const payload = payloads[textIndex]!;
-    payloads[textIndex] = {
-      ...payload,
-      text: payload.text
-        ? `${payload.text}\n\n${workspaceConflict.summary}`
-        : workspaceConflict.summary,
-    };
-  }
-  return { ...result, payloads };
 }
 
 export async function executeRemoteExecTurn(params: {
@@ -412,6 +461,11 @@ export async function executeRemoteExecTurn(params: {
   assertRunCurrent?: () => void;
   prepareAcceptedWorkspacePublication?: (claim: WorkerSessionTurnClaim) => Promise<void>;
   publishAcceptedWorkspace?: (claim: WorkerSessionTurnClaim) => Promise<void>;
+  /** Places sessions_spawn children on this placement's exact profile. */
+  childPlacement?: Pick<
+    Parameters<typeof placeChildOnParentProfile>[0],
+    "dispatchChild" | "waitForInitialPlacement"
+  >;
 }): Promise<EmbeddedAgentRunResult> {
   const environment = params.environments.get(params.placement.environmentId);
   if (
@@ -494,10 +548,47 @@ export async function executeRemoteExecTurn(params: {
       params.turn.transcriptPrompt ??= originalPrompt;
       params.turn.prompt = `${originalPrompt}\n\n${attachmentNote}`;
     }
+    const childPlacement = params.childPlacement;
+    const inheritedChildPlacement = childPlacement && {
+      parentSessionKey: params.placement.sessionKey,
+      place: async (
+        child: { sessionId: string; sessionKey: string; agentId: string },
+        assertActive: () => void,
+        signal?: AbortSignal,
+      ) => {
+        const assertSource = () => {
+          assertActive();
+          params.assertRunCurrent?.();
+          const current = params.environments.get(environment.environmentId);
+          if (
+            !executionActive ||
+            !params.placements.validateTurnClaim(params.turnClaim) ||
+            current?.state !== "attached" ||
+            current.ownerEpoch !== environment.ownerEpoch
+          ) {
+            throw new Error("Cloud child placement lost its parent turn");
+          }
+        };
+        assertSource();
+        const { placeChildOnParentProfile: placeChild } =
+          await import("./worker-session-tool-executor.js");
+        await placeChild(
+          { ...childPlacement, placements: params.placements, environments: params.environments },
+          { ...child, sourceEnvironment: environment, assertSource, signal },
+        );
+        const record = params.placements.get(child.sessionId);
+        const placement = record && projectWorkerSessionPlacement(record);
+        if (placement?.state !== "active") {
+          throw new Error("Cloud child placement did not become active");
+        }
+        return { ok: true as const, key: child.sessionKey, sessionId: child.sessionId, placement };
+      },
+    };
     const result = await withPluginRuntimeGatewayRequestScope(
       {
         isWebchatConnect: () => false,
         ...getPluginRuntimeGatewayRequestScope(),
+        ...(inheritedChildPlacement ? { inheritedChildPlacement } : {}),
         assertNodeExecutionCurrent: (request) => {
           params.assertRunCurrent?.();
           const placement = params.placements.get(params.placement.sessionId);
@@ -514,7 +605,7 @@ export async function executeRemoteExecTurn(params: {
             request.workspace.ownerEpoch !== params.placement.activeOwnerEpoch ||
             request.workspace.workspaceDir !== params.placement.remoteWorkspaceDir ||
             placement?.state !== "active" ||
-            placement.executionMode !== "remote-exec" ||
+            placement.executionMode !== params.placement.executionMode ||
             placement.generation !== params.turnClaim.placementGeneration ||
             placement.sessionKey !== params.placement.sessionKey ||
             placement.agentId !== params.placement.agentId ||
@@ -574,6 +665,7 @@ export async function executeRemoteExecTurn(params: {
       : { ok: false, error: retainRemoteExecCleanupFailure(execution.error, diagnostic) };
   }
   const workspaceConflict = await reconcileWorkspaceAfterTurn({
+    environments: params.environments,
     placement: params.placement,
     placements: params.placements,
     turnClaim: params.turnClaim,
@@ -643,5 +735,14 @@ export async function executeRemoteExecTurn(params: {
       },
     }),
   ).catch(() => undefined);
-  return appendWorkspaceConflict(result, workspaceConflict);
+  const payloads = result.payloads ?? [];
+  const notice = {
+    text: workspaceConflict.summary,
+    ...(payloads.length > 0 ? { isStatusNotice: true } : {}),
+  };
+  return {
+    ...result,
+    payloads: [notice, ...payloads],
+    meta: { ...result.meta, workspaceConflictNotice: workspaceConflict.summary },
+  };
 }

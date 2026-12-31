@@ -111,7 +111,7 @@ function assistantItem(
 const consumedUser = (clientId: string, id = "steered-user-message") =>
   itemNotification("item/completed", { id, type: "userMessage", clientId });
 
-it("checks authored quotes from two steering submissions consumed in one native model step", async () => {
+it("checks authored quotes from every message consumed during one native turn", async () => {
   const plugin = path.join(tempDir, "quote-probe");
   const name = "quote_probe";
   await fs.mkdir(plugin);
@@ -209,7 +209,7 @@ it("checks authored quotes from two steering submissions consumed in one native 
     }
     await quote(second, true);
     await quote(first, true);
-    await quote(opener, false);
+    await quote(opener, true);
 
     await harness.notify({
       method: "rawResponse/completed",
@@ -221,7 +221,9 @@ it("checks authored quotes from two steering submissions consumed in one native 
     await harness.notify(consumedUser(c.id, c.id));
     await c.delivery;
     await quote(next, true);
-    await quote(first, false);
+    await quote(first, true);
+    await quote(opener, true);
+    await quote(decoration, false);
   } finally {
     await complete(harness);
     await run;
@@ -801,10 +803,13 @@ it("fits whole local notes for surviving steers after a final authority refusal"
   const note = "Local file: delivery.csv";
   params.hostCapabilities = {
     ...params.hostCapabilities,
-    prepareInputAttachments: async (request) => (request.turn ? note : undefined),
+    prepareInputAttachments: async ({ turn, maxChars }) =>
+      turn && note.length <= maxChars ? note : undefined,
   };
   const half = CODEX_TURN_START_TEXT_INPUT_MAX_CHARS / 2;
-  const first = "🦞".repeat(64) + "a".repeat(half - 64);
+  const updated = "🦞".repeat(64);
+  const question = "a".repeat(half - 64 - 2);
+  const first = `${updated}\n\n${question}`;
   const second = "b".repeat(half - note.length - 2);
   const gate = createAsyncGate();
   const run = runCodexAppServerAttempt(params);
@@ -827,7 +832,18 @@ it("fits whole local notes for surviving steers after a final authority refusal"
     );
     const rejection = expect(refused).rejects.toThrow("steer withdrawn");
     const delivered = Promise.all([
-      handle.queueMessage(first, options),
+      handle.messageInjectionV2!.queueMessage(
+        question,
+        {
+          ...options,
+          currentInboundContext: {
+            text: "x".repeat(CODEX_TURN_START_TEXT_INPUT_MAX_CHARS - question.length - 2),
+            consumeForSubmission: () => ({ text: updated }),
+          },
+        },
+        () => {},
+        "source-bound",
+      ),
       handle.queueMessage(second, options),
     ]);
     await gate.entered;

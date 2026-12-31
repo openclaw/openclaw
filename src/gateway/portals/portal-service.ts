@@ -754,6 +754,7 @@ export function createGatewayPortalService(params: {
         }
       });
     },
+    isPermanentPort: (port: number) => permanent.has(port),
     list: () => summarizeEntries(entries.values()),
     listClosedPermanent: (): ClosedPermanentPortal[] =>
       [...closedPermanentPorts].flatMap((port) => closedPermanentPortal(port, permanent.get(port))),

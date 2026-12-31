@@ -10,6 +10,7 @@ import {
   type SessionLifecyclePatchEffects,
 } from "../config/sessions/session-run-lifecycle-projection.js";
 import { composeSessionSourceAssertion } from "../config/sessions/session-source-authority.js";
+import { runSessionReadWithCapacityWait } from "../config/sessions/session-transcript-worker-resources.js";
 import { withOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context.js";
 import { isTerminalSessionStatus } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -29,8 +30,9 @@ import { sessionChanges } from "../sessions/session-row-changes.js";
 import { recordGatewaySessionRunFailure } from "../sessions/session-run-error.js";
 import { runOutsideAsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
 import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
+import { isProviderErrorDetailsEnabled } from "../shared/provider-run-failure-presentation.js";
 import { resolveLifecycleFailureSummary } from "./session-lifecycle-projection.js";
-import { captureSessionRestartOperatorSource } from "./session-restart-requester-source.js";
+import { captureSessionRestartSource } from "./session-restart-requester-source.js";
 import { readVisibleSessionActivityAt } from "./session-row-transcript-backfill.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
 
@@ -51,17 +53,18 @@ type GatewaySessionLifecycleEventParams = {
   };
 };
 
+const TERMINAL_LIFECYCLE_READ_CAPACITY_WAIT_MS = 30_000;
+
 export async function persistGatewaySessionLifecycleEvent(
   params: GatewaySessionLifecycleEventParams,
 ): Promise<void> {
   await runOutsideAsyncWorkScope(() => prepareGatewaySessionLifecycleEvent(params)());
 }
 
-export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecycleEventParams) {
-  const phase = resolveLifecyclePhase(params.event);
-  if (!phase) {
-    return async () => {};
-  }
+export function captureSessionLifecycleContext(
+  params: GatewaySessionLifecycleEventParams,
+  config = getRuntimeConfig(),
+) {
   const runId = params.event.runId;
   const resumeOnShutdown =
     getGatewayRestartDrainSignal().aborted &&
@@ -77,17 +80,33 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
     ? ((runId ? findSessionControllerOperationByRunId(runId) : undefined) ??
       (clientRunId ? findSessionControllerOperationByRunId(clientRunId) : undefined))
     : undefined;
-  const restartOperatorSource = captureSessionRestartOperatorSource(operation);
-  const config = getRuntimeConfig();
+  const restartSource = captureSessionRestartSource(operation);
+  return { config, resumeOnShutdown, restartSource } as const;
+}
+
+export function prepareGatewaySessionLifecycleEvent(
+  params: GatewaySessionLifecycleEventParams,
+  context = captureSessionLifecycleContext(params),
+) {
+  const phase = resolveLifecyclePhase(params.event);
+  if (!phase) {
+    return async () => {};
+  }
+  const { config, resumeOnShutdown, restartSource } = context;
+  const runId = params.event.runId;
+  const load = () =>
+    loadGatewaySessionEntryReadOnlyInWorker({
+      cfg: config,
+      key: params.sessionKey,
+      excludeInternalEffects: true,
+      ...(params.agentId ? { agentId: params.agentId } : {}),
+    });
   const prepared = measureDiagnosticsTimelineSpan(
     "gateway.session_lifecycle.read",
     () =>
-      loadGatewaySessionEntryReadOnlyInWorker({
-        cfg: config,
-        key: params.sessionKey,
-        excludeInternalEffects: true,
-        ...(params.agentId ? { agentId: params.agentId } : {}),
-      }),
+      phase === "start"
+        ? load()
+        : runSessionReadWithCapacityWait(load, TERMINAL_LIFECYCLE_READ_CAPACITY_WAIT_MS),
     { config, attributes: { runId: runId ?? null, phase }, omitErrorMessage: true },
   );
   void prepared.catch(() => undefined);
@@ -100,7 +119,7 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
         sessionEntry,
         config,
         resumeOnShutdown,
-        restartOperatorSource,
+        restartSource,
       );
     } catch (error) {
       if (
@@ -120,7 +139,7 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
                 sessionEntry,
                 config,
                 resumeOnShutdown,
-                restartOperatorSource,
+                restartSource,
               ),
           },
         )
@@ -137,7 +156,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
   sessionEntry: Awaited<ReturnType<typeof loadGatewaySessionEntryReadOnlyInWorker>>,
   config: OpenClawConfig,
   resumeOnShutdown?: true,
-  restartOperatorSource?: ReturnType<typeof captureSessionRestartOperatorSource>,
+  restartSource?: ReturnType<typeof captureSessionRestartSource>,
 ): Promise<void> {
   const { entry: previousEntry } = sessionEntry;
   if (!previousEntry) {
@@ -196,6 +215,10 @@ async function persistPreparedGatewaySessionLifecycleEvent(
           trace,
         );
   let effects: SessionLifecyclePatchEffects | undefined;
+  const failureSummary = resolveLifecycleFailureSummary(
+    params.event,
+    isProviderErrorDetailsEnabled(config, "history"),
+  );
   const write = () =>
     applySessionEntryTargetOperation(
       {
@@ -220,12 +243,12 @@ async function persistPreparedGatewaySessionLifecycleEvent(
             data: params.event.data,
           },
           currentLifecycleGeneration: getAgentEventLifecycleGeneration(),
-          lastRunError: resolveLifecycleFailureSummary(params.event),
+          lastRunError: failureSummary,
           canonicalKey: sessionEntry.canonicalKey,
           lifecycleRevision,
           exactCronRun: parseCronRunScopeSuffix(sessionEntry.canonicalKey).runId !== undefined,
           gatewayShutdown: resumeOnShutdown,
-          restartOperatorSource,
+          restartSource,
           visibleActivityAt,
           expectedWriter: params.expectedWriter,
           providerReview: providerReview
@@ -279,6 +302,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
       runId,
       error,
       errorKind,
+      sessionRefreshRequired,
       suppressErrorNotice,
       notice,
       desktopNotice,
@@ -297,6 +321,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
       runId,
       error,
       errorKind,
+      sessionRefreshRequired,
       suppressErrorNotice,
       notice,
       desktopNotice,

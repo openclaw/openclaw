@@ -4,24 +4,15 @@ title: "What gets sandboxed"
 read_when: "You want to know exactly which execution moves into the sandbox."
 ---
 
-The tool calls that run inside the sandbox, the directory discovery contract, and the parts that deliberately stay on the host.
-
 ## What gets sandboxed
 
-- Tool execution: `exec`, `ls`, `read`, `write`, `edit`, `apply_patch`, `process`, etc.
-- The optional sandboxed browser (`agents.defaults.sandbox.browser`).
+These run in the sandbox:
 
-Directory discovery uses `ls` without granting shell execution. It returns
-whole, JSON-quoted names and a filename cursor when another page is available.
-Use the same directory and returned `after` value to continue. Each page fits
-the selected model's tool-result budget; no partial filename is returned.
+- Commands and file tools: `exec`, `process`, `ls`, `read`, `write`, `edit`, `apply_patch`
+- The [sandboxed browser](/gateway/sandboxing/docker-backend#sandboxed-browser), if you turn it on
 
-Custom backends can provide `SandboxFsBridge.readDirectory({ filePath, cwd,
-signal })`, returning `{ name, isDirectory }` entries from their permitted
-filesystem roots. The method is optional for older plugins: `ls` is hidden when
-it is absent, and OpenClaw does not fall back to reading the host filesystem.
+These run on the host:
 
-Not sandboxed:
-
-- The Gateway process itself.
-- Any tool explicitly allowed to run outside an ordinary sandbox via `tools.elevated`. Elevated exec uses the configured escape path (`gateway` by default, or `node` when the exec target is `node`), but cannot escape a session whose creator role requires sandboxing. If sandboxing is off, `tools.elevated` changes nothing since exec already runs on the host. See [Elevated Mode](/tools/elevated).
+- The Gateway.
+- Plugins and MCP tools. The [sandbox tool policy](/gateway/sandbox-vs-tool-policy-vs-elevated) decides whether a sandboxed session can use them.
+- `exec` calls that you allow to leave the sandbox with [`tools.elevated`](/tools/elevated). This does not work when the creator's role requires a sandbox.

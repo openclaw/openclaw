@@ -1,10 +1,11 @@
 import { captureSessionEventTargetForHost } from "../auto-reply/reply/session-event-handoff.js";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import { WorkTurnedOffError } from "../infra/operator-authority-error.js";
 import { isCronSessionKey } from "../sessions/session-key-utils.js";
 import { waitForAgentDatabasePreparation } from "../state/agent-database-preparation-context.js";
 import { resolveAgentConfig } from "./agent-scope-config.js";
-import type { ProcessSession } from "./bash-process-registry.js";
+import { markProcessAwaitedByYield, type ProcessSession } from "./bash-process-registry.js";
 import {
   isSubagentEnvelopeSession,
   isVisibleSpawnedSession,
@@ -15,7 +16,15 @@ export async function prepareAdoptedDurableProcessNotification(
   session: ProcessSession,
 ): Promise<void> {
   session.operatorSource ??= { kind: "unavailable", reason: "no-source" };
-  session.notifySessionTarget = undefined;
+  session.notifySessionTarget = await resolveNotificationTarget(session);
+  if (!session.notifySessionTarget) {
+    session.notifyOnExit = false;
+  }
+}
+
+async function resolveNotificationTarget(
+  session: ProcessSession,
+): Promise<ProcessSession["notifySessionTarget"]> {
   const { agentId, sessionKey } = session;
   if (
     !session.notifyOnExit ||
@@ -24,17 +33,19 @@ export async function prepareAdoptedDurableProcessNotification(
     !sessionKey ||
     isCronSessionKey(sessionKey)
   ) {
-    session.notifyOnExit = false;
-    return;
+    return undefined;
   }
   const assertNotificationsEnabled = () => {
+    if (session.mcpTask) {
+      return;
+    }
     const cfg = getRuntimeConfigSnapshot();
     if (
       !cfg ||
       (resolveAgentConfig(cfg, agentId)?.tools?.exec?.notifyOnExit ??
         cfg.tools?.exec?.notifyOnExit) === false
     ) {
-      throw new Error("Automatic exec completion notifications are disabled");
+      throw new WorkTurnedOffError("Automatic exec completion notifications are disabled");
     }
   };
   try {
@@ -52,10 +63,10 @@ export async function prepareAdoptedDurableProcessNotification(
       assertNotificationsEnabled,
     );
     if (!entry || entry.archivedAt !== undefined || entry.incognito) {
-      session.notifyOnExit = false;
-      return;
+      return undefined;
     }
     if (
+      session.resumesYieldedRun === undefined &&
       isSubagentEnvelopeSession(sessionKey, { entry }) &&
       !isVisibleSpawnedSession(sessionKey, { entry })
     ) {
@@ -63,13 +74,14 @@ export async function prepareAdoptedDurableProcessNotification(
         await import("./subagents/registry/subagent-registry-read.js");
       const run = getLatestLiveSubagentRunByChildSessionKey(sessionKey, undefined, agentId);
       if (run?.pauseReason !== "sessions_yield" || run.killIntent || run.killReconciliation) {
-        session.notifyOnExit = false;
-        return;
+        return undefined;
       }
-      session.resumesYieldedRun = true;
+      if (session.resumesYieldedRun === undefined) {
+        await markProcessAwaitedByYield(session, run.runId);
+      }
     }
-    session.notifySessionTarget = target;
+    return target;
   } catch {
-    session.notifyOnExit = false;
+    return undefined;
   }
 }

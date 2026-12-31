@@ -28,6 +28,8 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { OPENAI_AZURE_REALTIME_CONVERSATION_DEFAULTS } from "./model-profiles/azure-realtime-conversation.generated.js";
+import { OPENAI_REALTIME_CONVERSATION_DEFAULTS } from "./model-profiles/realtime-conversation.generated.js";
 import {
   OPENAI_CHATGPT_SUBSCRIPTION_PROFILE_TYPES,
   resolveOpenAIChatGptSubscriptionAuth,
@@ -75,7 +77,10 @@ export const OPENAI_REALTIME_MODELS = [
   "gpt-realtime-2",
   ...OPENAI_GPT_LIVE_MODELS,
 ] as const;
-export const OPENAI_REALTIME_INPUT_TRANSCRIPTION_MODEL = "gpt-4o-mini-transcribe";
+export const AZURE_OPENAI_REALTIME_INPUT_TRANSCRIPTION_MODEL =
+  OPENAI_AZURE_REALTIME_CONVERSATION_DEFAULTS.inputTranscriptionModel;
+export const OPENAI_REALTIME_INPUT_TRANSCRIPTION_MODEL =
+  OPENAI_REALTIME_CONVERSATION_DEFAULTS.inputTranscriptionModel;
 export const OPENAI_REALTIME_CAPABILITIES: InternalRealtimeVoiceProviderCapabilities & {
   voicesByModel: Record<string, readonly string[]>;
 } = {
@@ -134,6 +139,9 @@ export const OPENAI_REALTIME_VOICES = [
   "marin",
   "cedar",
 ] as const;
+
+export const OPENAI_REALTIME_DEFAULT_VOICE: OpenAIRealtimeVoice =
+  OPENAI_REALTIME_CONVERSATION_DEFAULTS.voice;
 
 export function normalizeOpenAIRealtimeVoice(value: unknown): OpenAIRealtimeVoice | undefined {
   const normalized = normalizeOptionalLowercaseString(value);
@@ -354,6 +362,23 @@ export function normalizeOpenAIRealtimeTools(
   return normalized.length > 0 ? normalized : undefined;
 }
 
+export function resolveOpenAIRealtimeAutoResponse(autoRespondToAudio?: boolean) {
+  return autoRespondToAudio ?? OPENAI_REALTIME_CONVERSATION_DEFAULTS.turnDetection.createResponse;
+}
+
+export function resolveOpenAIRealtimeInputInterruption(
+  params: {
+    autoRespondToAudio?: boolean;
+    interruptResponseOnInputAudio?: boolean;
+  } = {},
+) {
+  return (
+    params.interruptResponseOnInputAudio ??
+    params.autoRespondToAudio ??
+    OPENAI_REALTIME_CONVERSATION_DEFAULTS.turnDetection.interruptResponse
+  );
+}
+
 export function buildOpenAIRealtimeTurnDetectionConfig(params: {
   autoRespondToAudio?: boolean;
   createResponse?: boolean;
@@ -363,16 +388,17 @@ export function buildOpenAIRealtimeTurnDetectionConfig(params: {
   silenceDurationMs?: number;
   vadThreshold?: number;
 }) {
-  const configuredAutoResponse = params.autoRespondToAudio ?? true;
+  const defaults = OPENAI_REALTIME_CONVERSATION_DEFAULTS.turnDetection;
   return {
     type: "server_vad" as const,
-    threshold: params.vadThreshold ?? 0.5,
-    prefix_padding_ms: params.prefixPaddingMs ?? 300,
-    silence_duration_ms: params.silenceDurationMs ?? 500,
-    create_response: params.createResponse ?? configuredAutoResponse,
+    threshold: params.vadThreshold ?? defaults.threshold,
+    prefix_padding_ms: params.prefixPaddingMs ?? defaults.prefixPaddingMs,
+    silence_duration_ms: params.silenceDurationMs ?? defaults.silenceDurationMs,
+    create_response:
+      params.createResponse ?? resolveOpenAIRealtimeAutoResponse(params.autoRespondToAudio),
     ...(params.includeInterruptResponse
       ? {
-          interrupt_response: params.interruptResponseOnInputAudio ?? configuredAutoResponse,
+          interrupt_response: resolveOpenAIRealtimeInputInterruption(params),
         }
       : {}),
   };
@@ -410,7 +436,9 @@ export function buildOpenAIRealtimeGaSessionPolicy(params: {
         transcription: {
           model:
             params.inputTranscriptionModel ??
-            (params.azure ? "whisper-1" : OPENAI_REALTIME_INPUT_TRANSCRIPTION_MODEL),
+            (params.azure
+              ? AZURE_OPENAI_REALTIME_INPUT_TRANSCRIPTION_MODEL
+              : OPENAI_REALTIME_INPUT_TRANSCRIPTION_MODEL),
           ...(params.language ? { language: params.language } : {}),
         },
         turn_detection: buildOpenAIRealtimeTurnDetectionConfig({

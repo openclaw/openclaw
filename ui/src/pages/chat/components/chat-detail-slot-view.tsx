@@ -35,7 +35,7 @@ async function openSessionWorkspaceFileView(
   const client = state.client;
   const epoch = state.connectionEpoch;
   const order = (workspace.navigationOrder = (workspace.navigationOrder ?? 0) + 1);
-  const preview = await openSessionWorkspaceFile(state, { path });
+  const preview = await openSessionWorkspaceFile(state, { path }, undefined, "exact");
   if (
     !preview ||
     !state.connected ||

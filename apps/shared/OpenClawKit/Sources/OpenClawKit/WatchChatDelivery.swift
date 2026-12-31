@@ -1,6 +1,5 @@
 import Foundation
 
-/// A phone-committed routing owner, captured before the Watch accepts user input.
 public struct OpenClawWatchChatDeliveryContext: Codable, Sendable, Hashable {
     public let version: Int
     public let gatewayStableID: String
@@ -105,7 +104,6 @@ public struct OpenClawWatchChatDeliveryCommand: Codable, Sendable, Equatable {
 
     public var expiresAtMs: Int64 {
         let sum = self.submittedAtMs.addingReportingOverflow(OpenClawWatchChatDeliveryCodec.lifetimeMs)
-        // Validation rejects overflow before admission; diagnostics must not trap on an invalid DTO.
         return sum.overflow ? Int64.max : sum.partialValue
     }
 
@@ -223,7 +221,6 @@ public struct OpenClawWatchChatDeliveryReceipt: Codable, Sendable, Equatable {
         return value
     }
 
-    /// Rejections are final presentation, not evidence that the phone took custody.
     public var outcome: OpenClawWatchChatDeliveryOutcome? {
         switch self.state {
         case .admitted: nil
@@ -276,7 +273,6 @@ public struct OpenClawWatchChatDeliveryError: Error, LocalizedError, Sendable, E
     }
 }
 
-/// The closed, bounded companion contract. These are app limits, not Gateway schema limits.
 public enum OpenClawWatchChatDeliveryCodec {
     public static let lifetimeMs: Int64 = 48 * 60 * 60 * 1000
     public static let maxFutureSkewMs: Int64 = 5 * 60 * 1000

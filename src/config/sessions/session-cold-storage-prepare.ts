@@ -6,7 +6,6 @@ import { requireDirectorySync, syncDirectorySync } from "../../infra/directory-d
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
-  getNodeSqliteKysely,
   iterateSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
@@ -14,6 +13,7 @@ import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { copyOwnedBuffer } from "../../shared/owned-buffer.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
+import { resolveSessionColdArchiveDirectory } from "./paths.js";
 import { publishEncodedSessionTranscriptArchive } from "./session-accessor.sqlite-archive-artifact.js";
 import type {
   SessionColdArchive,
@@ -43,7 +43,10 @@ import {
   selectSessionColdBatch,
 } from "./session-cold-storage-selection.js";
 import { selectSessionTranscriptFtsRows } from "./session-transcript-fts.js";
-import { transcriptEventJsonSql } from "./transcript-payload.js";
+import { transcriptEventJsonSql } from "./transcript-payload-read.js";
+import { selectInheritedSearchRows } from "./transcript-v2-ranges.js";
+import { assertTranscriptV2Coverage, hasTranscriptV2Storage } from "./transcript-v2-read.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 async function prepareExternalization(
   input: SessionColdBatchInput,
@@ -54,7 +57,7 @@ async function prepareExternalization(
     (database) =>
       executeSqliteQuerySync(
         database.db,
-        getNodeSqliteKysely<DB>(database.db)
+        getTranscriptKysely<DB>(database.db)
           .selectFrom("session_transcript_cold_archives")
           .selectAll()
           .where("session_id", "=", expected.session_id),
@@ -91,7 +94,7 @@ async function prepareExternalization(
           (database) =>
             executeSqliteQueryTakeFirstSync(
               database.db,
-              getNodeSqliteKysely<DB>(database.db)
+              getTranscriptKysely<DB>(database.db)
                 .selectFrom("session_transcript_cold_archive_chunks")
                 .select("archive_blob")
                 .where("session_id", "=", archive.session_id)
@@ -134,6 +137,8 @@ export async function prepareSessionColdBatchInWorker(
   const result: SessionColdBatchPrepared = {
     freePages: 0,
     cleanupSessionIds: [],
+    cleanupMarkVerdicts: [],
+    installCleanupMarks: false,
     needsReconcile: false,
     protectionKeys: [],
     prepared: [],
@@ -148,6 +153,8 @@ export async function prepareSessionColdBatchInWorker(
   result.freePages = selection.value.freePages;
   result.detachCandidates = selection.value.detachCandidates;
   result.cleanupSessionIds = selection.value.cleanupSessionIds;
+  result.cleanupMarkVerdicts = selection.value.cleanupMarkVerdicts;
+  result.installCleanupMarks = selection.value.installCleanupMarks;
   result.cleanupCursor = selection.value.cleanupCursor;
   result.cleanupFingerprint = selection.value.cleanupFingerprint;
   result.cleanupSkipped = selection.value.cleanupSkipped;
@@ -232,7 +239,7 @@ export async function prepareSessionColdBatchInWorker(
 
 function readLargestSessionColdEvent(plan: SessionColdPlan): number {
   const opened = withOpenClawAgentDatabaseReadOnly((database) => {
-    const db = getNodeSqliteKysely<DB>(database.db);
+    const db = getTranscriptKysely<DB>(database.db);
     const sizes = executeSqliteQueryTakeFirstSync(
       database.db,
       db
@@ -257,7 +264,7 @@ function readLargestSessionColdEvent(plan: SessionColdPlan): number {
       !isPostgresSqlConnection(database.db) &&
       executeSqliteQueryTakeFirstSync(
         database.db,
-        getNodeSqliteKysely<{ pragma_encoding: { encoding: string } }>(database.db)
+        getTranscriptKysely<{ pragma_encoding: { encoding: string } }>(database.db)
           .selectFrom("pragma_encoding")
           .select("encoding"),
       )?.encoding !== "UTF-8";
@@ -276,9 +283,7 @@ function prepareSessionColdArchiveInWorker(
   if (!plan.snapshot.generation) {
     throw new Error("Cannot archive a transcript without its generation");
   }
-  const directory = path.dirname(
-    resolveSessionColdArchivePath(plan.databaseOptions.path, `${"0".repeat(64)}.jsonl.zst`),
-  );
+  const directory = resolveSessionColdArchiveDirectory(plan.databaseOptions.path);
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   const chunks: SessionColdChunkMetadata[] = [];
   const encodedChunks: Buffer[] = [];
@@ -318,7 +323,8 @@ function prepareSessionColdArchiveInWorker(
           ) {
             throw new Error("Transcript changed before cold archive preparation");
           }
-          const db = getNodeSqliteKysely<DB>(database.db);
+          assertTranscriptV2Coverage(database.db, plan.sessionId);
+          const db = getTranscriptKysely<DB>(database.db);
           const encodeRange = (sequences: number[]): void => {
             const firstSeq = sequences[0]!;
             const lastSeq = sequences.at(-1)!;
@@ -412,11 +418,6 @@ function prepareSessionColdArchiveInWorker(
                   write({ kind: "index", row });
                 }
               }
-              const identities = db
-                .selectFrom("transcript_event_identities")
-                .select("event_id")
-                .where("session_id", "=", plan.sessionId);
-              const inRange = identities.where("seq", ">=", firstSeq).where("seq", "<=", lastSeq);
               for (const row of iterateSqliteQuerySync(
                 database.db,
                 selectSessionTranscriptFtsRows(database.db, plan.sessionId).where(
@@ -426,17 +427,39 @@ function prepareSessionColdArchiveInWorker(
                     .selectFrom("session_transcript_fts_rows")
                     .select("id")
                     .where("session_id", "=", plan.sessionId)
-                    .where((eb) =>
-                      eb.or([
+                    .where((eb) => {
+                      const identities = eb
+                        .selectFrom("transcript_event_identities")
+                        .select("event_id")
+                        .where("session_id", "=", plan.sessionId);
+                      const isLast = lastSeq === plan.snapshot.lastSeq;
+                      if (isLast && isPostgresSqlConnection(database.db)) {
+                        const elsewhere = identities
+                          .whereRef("event_id", "=", "message_id")
+                          .where((seq) => seq.not(seq.between("seq", firstSeq, lastSeq)));
+                        return eb.not(eb.exists(elsewhere));
+                      }
+                      const inRange = identities
+                        .where("seq", ">=", firstSeq)
+                        .where("seq", "<=", lastSeq);
+                      return eb.or([
                         eb("message_id", "in", inRange),
-                        ...(lastSeq === plan.snapshot.lastSeq
+                        ...(isLast
                           ? [eb("message_id", "is", null), eb("message_id", "not in", identities)]
                           : []),
-                      ]),
-                    ),
+                      ]);
+                    }),
                 ),
               )) {
                 write(sessionColdRecordSchema.parse({ kind: "fts", row }));
+              }
+              if (hasTranscriptV2Storage(database.db)) {
+                for (const row of iterateSqliteQuerySync(
+                  database.db,
+                  selectInheritedSearchRows(database.db, plan.sessionId, firstSeq, lastSeq + 1),
+                )) {
+                  write(sessionColdRecordSchema.parse({ kind: "fts", row }));
+                }
               }
             } catch (error) {
               if (!(error instanceof ColdArchiveLimitError) || sequences.length === 1) {

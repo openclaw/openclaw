@@ -20,7 +20,8 @@ vi.mock("../../../infra/agent-events.js", () => ({
   onAgentEvent: sharedMocks.onAgentEvent,
   registerAgentEventLifecycleRotationHandler: vi.fn(),
 }));
-vi.mock("../../../infra/agent-run-registry.js", () => ({
+vi.mock("../../../infra/agent-run-registry.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../infra/agent-run-registry.js")>()),
   getAgentRunLifecycleGeneration: () => "test-generation",
   getAgentRunContext: () => undefined,
   listAgentRunsForSession: () => [],

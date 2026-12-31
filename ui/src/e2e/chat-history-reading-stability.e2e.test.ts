@@ -89,7 +89,7 @@ suite.define(() => {
             let inputQueued = false;
             const observer = new MutationObserver(() => {
               const pane = document.querySelector(".chat-pane-cache__pane--active");
-              const transcript = pane?.querySelector<HTMLElement>(".chat-thread-inner--virtual");
+              const transcript = pane?.querySelector<HTMLElement>(".chat-thread-inner");
               const composer = pane?.querySelector<HTMLTextAreaElement>(
                 ".agent-chat__input textarea",
               );
@@ -213,7 +213,12 @@ suite.define(() => {
     try {
       const page = await context.newPage();
       await installMockGateway(page, {
-        historyMessages: [chatMessage("assistant", "- **First** item.\n- **Second** item.")],
+        historyMessages: [
+          chatMessage(
+            "assistant",
+            "Here are the two items for the checklist:\n\n- **First** item.\n- **Second** item.",
+          ),
+        ],
       });
       await page.goto(suite.server.baseUrl + "chat");
       const items = page.locator(".chat-text li");
@@ -248,6 +253,118 @@ suite.define(() => {
     }
   });
 
+  it("keeps the first question in place when a prepared page beats the mobile viewport", async () => {
+    await suite.withPage(
+      { viewport: { width: 400, height: 900 }, isMobile: true, hasTouch: true },
+      async ({ page }) => {
+        const history = (first: number, count: number, hasMore: boolean) => ({
+          messages: Array.from({ length: count }, (_, index) => {
+            const seq = first + index;
+            const text =
+              seq === 62
+                ? Array.from(
+                    { length: 120 },
+                    (_section, line) =>
+                      `Section ${line}: Follow the north trail along the ridge until you reach the next marker.`,
+                  ).join("\n\n")
+                : seq % 2
+                  ? `Question ${seq}?`
+                  : `Answer ${seq}.`;
+            return { ...message(seq), content: [{ type: "text", text }] };
+          }),
+          hasMore,
+          ...(hasMore ? { olderCursor: "older-mobile" } : {}),
+          totalMessages: 62,
+          sessionId: "reading-session",
+        });
+        const gateway = await installMockGateway(page, {
+          sessionKey: "agent:main:main",
+          sessions: [{ key: "agent:main:main", sessionId: "reading-session" }],
+          methodResponses: {
+            "chat.startup": history(55, 8, true),
+            "chat.history": history(1, 54, false),
+          },
+        });
+        await page.goto(`${suite.server.baseUrl}chat`);
+        const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
+        await thread.getByText(/^Section 119:/).waitFor();
+        await expect.poll(() => thread.evaluate((el) => el.scrollTop)).toBeGreaterThan(2_000);
+        await gateway.deferNext("chat.history");
+        await thread.hover();
+        await page.mouse.wheel(0, -230);
+        await gateway.waitForRequest("chat.history", { match: { cursor: "older-mobile" } });
+        await gateway.resolveDeferred("chat.history", history(1, 54, false));
+        await page.evaluate(
+          () =>
+            new Promise((resolve) => {
+              requestAnimationFrame(() => requestAnimationFrame(resolve));
+            }),
+        );
+        expect((await gateway.getRequests("chat.history")).length).toBe(1);
+        const paintedTops = await thread.evaluateHandle((el) => {
+          const request = window.requestAnimationFrame.bind(window);
+          const cancel = window.cancelAnimationFrame.bind(window);
+          const rows = () => [...el.querySelectorAll<HTMLElement>(".chat-virtual-row")];
+          const question = () => rows().find((row) => row.textContent?.includes("Question 55?"));
+          const awaitingPage = () =>
+            question()?.dataset.index === "0" && rows().some((row) => row.dataset.index === "6");
+          const held = new Map<number, number>();
+          window.requestAnimationFrame = (callback) => {
+            let id = 0;
+            const run = (time: number) => {
+              if (awaitingPage()) {
+                held.set(id, request(run));
+                return;
+              }
+              held.delete(id);
+              callback(time);
+            };
+            id = request(run);
+            return id;
+          };
+          window.cancelAnimationFrame = (id) => {
+            cancel(held.get(id) ?? id);
+            held.delete(id);
+          };
+          const tops: (number | null)[] = [];
+          const afterPaint = new MessageChannel();
+          afterPaint.port1.addEventListener("message", () => {
+            const row = question();
+            if (tops.length || row?.dataset.index === "54") {
+              tops.push(
+                row ? row.getBoundingClientRect().top - el.getBoundingClientRect().top : null,
+              );
+            }
+          });
+          afterPaint.port1.start();
+          const watch = () => {
+            afterPaint.port2.postMessage(null);
+            request(watch);
+          };
+          request(watch);
+          return tops;
+        });
+        await page.mouse.wheel(0, -1_000_000);
+        const first = thread.getByText("Question 55?", { exact: true });
+        await expect
+          .poll(() =>
+            first.evaluate((el) => el.closest<HTMLElement>(".chat-virtual-row")?.dataset.index),
+          )
+          .toBe("54");
+        const line = (await first.boundingBox())!;
+        const viewport = (await thread.boundingBox())!;
+        expect(line.y).toBeGreaterThanOrEqual(viewport.y);
+        expect(line.y).toBeLessThan(viewport.y + 200);
+        await expect
+          .poll(() => paintedTops.evaluate((tops) => tops.length))
+          .toBeGreaterThanOrEqual(30);
+        const tops = await paintedTops.jsonValue();
+        expect(tops.filter((top) => top === null || top < 0 || top >= 200)).toEqual([]);
+        expect(await gateway.getRequests("chat.history")).toHaveLength(1);
+      },
+    );
+  });
+
   it.each([
     { engine: "chromium", width: 390 },
     { engine: "webkit", width: 390 },
@@ -278,9 +395,10 @@ suite.define(() => {
           totalMessages: LOADED,
           sessionId: "reading-session",
         });
-        await installMockGateway(page, {
+        const gateway = await installMockGateway(page, {
           sessionKey: "agent:main:main",
           sessions: [{ key: "agent:main:main", sessionId: "reading-session" }],
+          deferredRequests: [{ method: "chat.history", match: { cursor: "older-reading" } }],
           methodResponses: {
             "chat.startup": history(161, 30, true),
             "chat.history": history(1, 160, false),
@@ -303,12 +421,23 @@ suite.define(() => {
             }),
           )
           .toBe(true);
+        const firstLine = thread.getByText("Question 161?", { exact: true });
         if (engine === "webkit") {
           await thread.press("Home");
         } else {
           await thread.hover();
+          expect(await gateway.getRequests("chat.history")).toEqual([]);
+          await page.mouse.wheel(0, -230);
+          await gateway.waitForRequest("chat.history", { match: { cursor: "older-reading" } });
+          expect(await thread.evaluate((element) => element.scrollTop)).toBeGreaterThan(1_200);
           await page.mouse.wheel(0, -(await thread.evaluate((element) => element.scrollHeight)));
         }
+        await expect.poll(() => thread.evaluate((element) => element.scrollTop)).toBe(0);
+        await firstLine.waitFor();
+        const firstLineBefore = (await firstLine.boundingBox())!;
+        await gateway.resolveDeferred("chat.history", undefined, {
+          match: { cursor: "older-reading" },
+        });
         await expect
           .poll(() =>
             thread.evaluate((element) => {
@@ -334,6 +463,15 @@ suite.define(() => {
             }),
           )
           .toEqual({ messageCount: LOADED, prefixCommitted: true, readingRunwayReady: true });
+        expect(await gateway.getRequests("chat.history")).toHaveLength(1);
+        await page.evaluate(async () => {
+          await document.fonts.ready;
+          await new Promise(requestAnimationFrame);
+          await new Promise(requestAnimationFrame);
+        });
+        expect(
+          Math.abs((await firstLine.boundingBox())!.y - firstLineBefore.y),
+        ).toBeLessThanOrEqual(MAX_READING_SHIFT_PX);
         const frames = await thread.evaluate(async (element, maxShift) => {
           const pane = element.closest(".chat-pane-cache__pane--active") as HTMLElement & {
             state: { chatMessages: unknown[] };
@@ -376,12 +514,8 @@ suite.define(() => {
               clientHeight: element.clientHeight,
               scrollHeight: element.scrollHeight,
               maximumOffset: Math.max(0, element.scrollHeight - element.clientHeight),
-              measuringAttributePresent: inner?.hasAttribute("data-measuring-rows") ?? null,
-              measuringRowCount: numeric(inner?.getAttribute("data-measuring-rows")),
               innerVisible: inner ? getComputedStyle(inner).visibility === "visible" : null,
               inner: layout(inner),
-              sizer: layout(element.querySelector<HTMLElement>(".chat-virtual-sizer")),
-              block: layout(element.querySelector<HTMLElement>(".chat-virtual-block")),
               mountedRows: element.querySelectorAll(".chat-virtual-row").length,
               mountedBubbles: element.querySelectorAll(".chat-bubble[data-message-id]").length,
               fonts: document.fonts.status,
@@ -414,13 +548,10 @@ suite.define(() => {
               const rect = bubble.getBoundingClientRect();
               const row = bubble.closest<HTMLElement>(".chat-virtual-row")!;
               const box = row.getBoundingClientRect();
-              const rowBottom = row.style.clip.startsWith("rect")
-                ? Math.min(box.bottom, box.top + Number(row.dataset.rowSize))
-                : box.bottom;
               const start = Math.max(rect.top, box.top, viewport.top);
               const painted =
                 Math.min(rect.right, viewport.right) > Math.max(rect.left, viewport.left) &&
-                Math.min(rect.bottom, rowBottom, bottom) > start;
+                Math.min(rect.bottom, box.bottom, bottom) > start;
               bubbles.set(bubble.dataset.messageId!, {
                 top: rect.top,
                 paintedFrom: painted ? start : null,

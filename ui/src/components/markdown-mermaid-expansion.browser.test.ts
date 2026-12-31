@@ -1,4 +1,4 @@
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import "../styles/base.css";
 import "./markdown-mermaid.tsx";
@@ -23,8 +23,11 @@ it("opens the shared viewer from the preview and returns keyboard focus", async 
       button.focus();
       await userEvent.keyboard(activation);
     }
-    await expect.poll(() => diagram.querySelector("dialog")?.open).toBe(true);
+    await expect.poll(() => diagram.querySelector("openclaw-image-lightbox")).not.toBeNull();
     const viewer = diagram.querySelector("openclaw-image-lightbox")!;
+    await viewer.updateComplete;
+    await vi.dynamicImportSettled();
+    await expect.poll(() => diagram.querySelector("dialog")?.open).toBe(true);
     expect(viewer.src).toBe(image.src);
     await userEvent.keyboard("{Escape}");
     await expect.poll(() => diagram.querySelector("openclaw-image-lightbox")).toBeNull();

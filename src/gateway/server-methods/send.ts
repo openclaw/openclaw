@@ -10,6 +10,7 @@ import {
   validateMessageActionParams,
   validateSendParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import {
   durableMessageBatchMayHaveReachedRecipient,
   sendDurableMessageBatchCore,
@@ -332,6 +333,7 @@ export const sendHandlers: GatewayRequestHandlers = {
                     Boolean(trustedContext.messageActionAuthorization?.scheduled)),
               };
               let payload: unknown;
+              let deliveredPayloads: readonly ReplyPayload[] | undefined;
               const useMessageRunner = request.action === "send" || canonicalAction;
               if (useMessageRunner || scopedRead || messageAuthority.assertScheduledWriteCurrent) {
                 const { runMessageAction } =
@@ -352,6 +354,9 @@ export const sendHandlers: GatewayRequestHandlers = {
                   },
                 });
                 payload = result.payload;
+                if (result.kind === "send" && result.deliveredPayloads?.length) {
+                  deliveredPayloads = result.deliveredPayloads;
+                }
                 if (result.kind === "action") {
                   settleMutation?.(channel, accountId, result.toolResult);
                 }
@@ -378,7 +383,11 @@ export const sendHandlers: GatewayRequestHandlers = {
               }
               await scheduleDeliveredSourceReplyTranscriptMirror({
                 context,
-                mirror: { ...sourceReplyMirror, deliveredPayload: payload },
+                mirror: {
+                  ...sourceReplyMirror,
+                  deliveredPayload: payload,
+                  ...(deliveredPayloads ? { deliveredPayloads } : {}),
+                },
               });
               return request.action === "download-file"
                 ? { ok: true, payload, meta: { channel } }

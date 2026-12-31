@@ -4,13 +4,13 @@ import fs from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import type * as Sdk from "@github/copilot-sdk";
+import type * as Sdk from "@microsoft/copilot-sdk";
 import { materializeErrorStack } from "openclaw/plugin-sdk/error-runtime";
 import { sha256File } from "openclaw/plugin-sdk/file-access-runtime";
 import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import copilotPluginPackage from "../package.json" with { type: "json" };
 
-const COPILOT_SDK_SPEC = `@github/copilot-sdk@${copilotPluginPackage.dependencies["@github/copilot-sdk"]}`;
+const COPILOT_SDK_SPEC = `@microsoft/copilot-sdk@${copilotPluginPackage.dependencies["@microsoft/copilot-sdk"]}`;
 
 export type CopilotSdkIdentity = Readonly<{
   entryPath: string;
@@ -82,7 +82,7 @@ async function importInstalledSdk(selectedEntry: string): Promise<LoadedCopilotS
     const manifestPath = path.join(packageRoot, "package.json");
     if (
       existsSync(manifestPath) &&
-      JSON.parse(await fs.readFile(manifestPath, "utf8")).name === "@github/copilot-sdk"
+      JSON.parse(await fs.readFile(manifestPath, "utf8")).name === "@microsoft/copilot-sdk"
     ) {
       break;
     }
@@ -146,20 +146,20 @@ async function doLoad(primaryImport?: () => Promise<typeof Sdk>): Promise<Loaded
   try {
     return primaryImport
       ? { sdk: await primaryImport() }
-      : await importInstalledSdk(fileURLToPath(import.meta.resolve("@github/copilot-sdk")));
+      : await importInstalledSdk(fileURLToPath(import.meta.resolve("@microsoft/copilot-sdk")));
   } catch (err) {
     primaryErr = err;
   }
 
   const fallbackDir = path.join(resolveStateDir(), "npm-runtime", "copilot");
-  const fallbackPath = path.join(fallbackDir, "node_modules", "@github", "copilot-sdk");
+  const fallbackPath = path.join(fallbackDir, "node_modules", "@microsoft", "copilot-sdk");
   if (!existsSync(fallbackPath)) {
     throw createMissingSdkError(primaryErr, undefined, fallbackPath);
   }
 
   try {
     const requireFromFallback = createRequire(path.join(fallbackDir, "package.json"));
-    const entry = requireFromFallback.resolve("@github/copilot-sdk");
+    const entry = requireFromFallback.resolve("@microsoft/copilot-sdk");
     return await importInstalledSdk(entry);
   } catch (fallbackErr) {
     throw createMissingSdkError(primaryErr, fallbackErr, fallbackPath);
@@ -172,9 +172,9 @@ function createMissingSdkError(
   fallbackPath: string,
 ): Error {
   const lines = [
-    "[copilot] @github/copilot-sdk is not installed.",
+    "[copilot] @microsoft/copilot-sdk is not installed.",
     "",
-    "The external @openclaw/copilot plugin depends on @github/copilot-sdk",
+    "The external @openclaw/copilot plugin depends on @microsoft/copilot-sdk",
     "including its platform-specific Copilot runtime package.",
     "Reinstall the plugin once with:",
     "",

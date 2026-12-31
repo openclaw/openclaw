@@ -33,13 +33,14 @@ const DIAGNOSTICS_DOCS_URL = "https://docs.openclaw.ai/gateway/diagnostics";
 const GATEWAY_DIAGNOSTICS_EXPORT_JSON_LABEL = "openclaw gateway diagnostics export --json";
 const DIAGNOSTICS_EXEC_SCOPE_KEY = "chat:diagnostics";
 const DIAGNOSTICS_PRIVATE_ROUTE_UNAVAILABLE =
-  "I couldn't find a private owner approval route for diagnostics. Run /diagnostics from an owner DM so the sensitive diagnostics details are not posted in this chat.";
+  "OpenClaw couldn’t find a private chat with an owner for the diagnostics request. If you’re an owner, run /diagnostics in a direct chat with OpenClaw.";
 const DIAGNOSTICS_PRIVATE_ROUTE_REPLIES = {
   delivered: "Diagnostics are sensitive. I sent the diagnostics details to the owner privately.",
-  pending: "Diagnostics are sensitive. Private delivery is pending; I can't confirm receipt yet.",
+  pending: "Diagnostics are sensitive. OpenClaw can’t confirm private delivery to the owner yet.",
   suppressed:
     "Diagnostics are sensitive. Private delivery of the diagnostics details was suppressed.",
-  failed: DIAGNOSTICS_PRIVATE_ROUTE_UNAVAILABLE,
+  failed:
+    "OpenClaw couldn’t send the diagnostics message to an owner privately. If you’re an owner, run /diagnostics in a direct chat with OpenClaw.",
 };
 
 type CodexDiagnosticsApprovalIntegration = {

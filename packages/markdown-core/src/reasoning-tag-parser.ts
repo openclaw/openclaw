@@ -343,7 +343,7 @@ export function findMarkdownCodeRegions(
   text: string,
   options?: MarkdownOwnershipOptions,
 ): MarkdownCodeRegion[] {
-  return /[`~\t]| {4}/u.test(text) ? parseMarkdownOwnership(text, options).regions : [];
+  return /[`\t]|~~~| {4}/u.test(text) ? parseMarkdownOwnership(text, options).regions : [];
 }
 
 function scanBracketOwnership(

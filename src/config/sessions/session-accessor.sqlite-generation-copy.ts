@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import path from "node:path";
+import { requireDirectorySync, syncDirectorySync } from "../../infra/directory-durability.js";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
@@ -7,10 +9,20 @@ import {
   sqliteStringSet,
 } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
+import { stageSqliteTransactionState } from "../../infra/sqlite-post-commit.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
+import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import type { TranscriptV2Database } from "../../state/openclaw-agent-transcript-v2-schema.js";
+import {
+  copyTrajectoryLogForRepair,
+  readTrajectoryLogSync,
+  readLogRecord,
+  removeTrajectoryLog,
+} from "../../trajectory/runtime-log.js";
 import {
   prepareTrajectoryPayload,
+  createTrajectoryImportDigest,
   readTrajectoryPayload,
 } from "../../trajectory/runtime-payload.js";
 import { publishSessionEntryCacheInvalidation } from "./session-accessor.sqlite-entry-cache.js";
@@ -37,6 +49,17 @@ import {
   type TranscriptPayloadRecord,
 } from "./transcript-payload.js";
 import { deriveTranscriptPredicateFields } from "./transcript-predicate-fields.js";
+import { copyTranscriptGaps, releaseTranscriptRows } from "./transcript-v2-ranges.js";
+import {
+  assertTranscriptV2Coverage,
+  hasTranscriptV2Storage,
+  isTranscriptV2,
+} from "./transcript-v2-read.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
+import { markTranscriptV2 } from "./transcript-v2.js";
+
+const getGenerationTranscriptKysely = (database: Pick<OpenClawAgentDatabase, "db">) =>
+  getTranscriptKysely<Pick<DB, "transcript_events" | "transcript_event_identities">>(database.db);
 
 export function readSqliteSessionGenerationWindows(
   database: Pick<OpenClawAgentDatabase, "db">,
@@ -59,14 +82,35 @@ export function readSqliteSessionGenerationWindows(
 }
 
 function readSqliteSessionGenerationRows(
-  database: Pick<OpenClawAgentDatabase, "db">,
+  database: Pick<OpenClawAgentDatabase, "db" | "path">,
   sessionId: string,
 ) {
   const db = getSessionKysely(database.db);
+  const log = isPostgresSqlConnection(database.db)
+    ? undefined
+    : readTrajectoryLogSync(readOpenClawAgentDatabaseIdentity(database).canonicalPath, sessionId);
+  const trajectoryEvents = iterateSqliteQuerySync(
+    database.db,
+    db
+      .selectFrom("trajectory_runtime_events")
+      .selectAll()
+      .where("session_id", "=", sessionId)
+      .orderBy("seq"),
+  );
+  if (log) {
+    const digest = createTrajectoryImportDigest();
+    for (const row of trajectoryEvents) {
+      digest.add(row);
+    }
+    const imported = digest.finish();
+    if (imported && imported !== log.importedDigest) {
+      throw new Error("Trajectory log conflicts with the session's stored events");
+    }
+  }
   return {
     identities: iterateSqliteQuerySync(
       database.db,
-      db
+      getGenerationTranscriptKysely(database)
         .selectFrom("transcript_event_identities")
         .selectAll()
         .where("session_id", "=", sessionId)
@@ -79,14 +123,8 @@ function readSqliteSessionGenerationRows(
         .selectAll()
         .where("session_id", "=", sessionId),
     ),
-    trajectoryEvents: iterateSqliteQuerySync(
-      database.db,
-      db
-        .selectFrom("trajectory_runtime_events")
-        .selectAll()
-        .where("session_id", "=", sessionId)
-        .orderBy("seq"),
-    ),
+    log,
+    trajectoryEvents,
     parentStreamEvents: iterateSqliteQuerySync(
       database.db,
       db
@@ -100,31 +138,31 @@ function readSqliteSessionGenerationRows(
 }
 
 export function readSqliteSessionGenerationClaim(
-  database: Pick<OpenClawAgentDatabase, "db">,
+  database: Pick<OpenClawAgentDatabase, "db" | "path">,
   window: SqliteSessionGenerationWindow,
 ): SqliteSessionGenerationClaim {
   return readSqliteSessionGenerationFacts(database, window, true);
 }
 
 export function readSqliteSessionGenerationComparison(
-  database: Pick<OpenClawAgentDatabase, "db">,
+  database: Pick<OpenClawAgentDatabase, "db" | "path">,
   window: SqliteSessionGenerationWindow,
 ): SqliteSessionGenerationComparison {
   return readSqliteSessionGenerationFacts(database, window, false);
 }
 
 function readSqliteSessionGenerationFacts(
-  database: Pick<OpenClawAgentDatabase, "db">,
+  database: Pick<OpenClawAgentDatabase, "db" | "path">,
   window: SqliteSessionGenerationWindow,
   custody: true,
 ): SqliteSessionGenerationClaim;
 function readSqliteSessionGenerationFacts(
-  database: Pick<OpenClawAgentDatabase, "db">,
+  database: Pick<OpenClawAgentDatabase, "db" | "path">,
   window: SqliteSessionGenerationWindow,
   custody: false,
 ): SqliteSessionGenerationComparison;
 function readSqliteSessionGenerationFacts(
-  database: Pick<OpenClawAgentDatabase, "db">,
+  database: Pick<OpenClawAgentDatabase, "db" | "path">,
   window: SqliteSessionGenerationWindow,
   custody: boolean,
 ): SqliteSessionGenerationComparison | SqliteSessionGenerationClaim {
@@ -152,7 +190,7 @@ function readSqliteSessionGenerationFacts(
       }
     }
   };
-  const events = getSessionKysely(database.db)
+  const events = getGenerationTranscriptKysely(database)
     .selectFrom("transcript_events")
     .where("session_id", "=", window.session_id)
     .orderBy("seq");
@@ -186,12 +224,21 @@ function readSqliteSessionGenerationFacts(
         ],
   );
   hashRows("rewriteWatermarks", rows.rewriteWatermarks, () => ["rewrite"]);
-  hashRows("trajectoryEvents", rows.trajectoryEvents, (row) => [
-    "trajectory",
-    row.seq,
-    row.run_id,
-    readTrajectoryPayload(row),
-  ]);
+  if (rows.log) {
+    hashRows("trajectoryEvents", rows.log.records, (row) => [
+      "trajectory",
+      row.seq,
+      row.runId,
+      readLogRecord(row),
+    ]);
+  } else {
+    hashRows("trajectoryEvents", rows.trajectoryEvents, (row) => [
+      "trajectory",
+      row.seq,
+      row.run_id,
+      readTrajectoryPayload(row),
+    ]);
+  }
   hashRows("parentStreamEvents", rows.parentStreamEvents, (row) => [
     "parentStream",
     row.seq,
@@ -247,7 +294,7 @@ export function rehomeSqliteSessionGenerationWindow(
 export function copySqliteSessionGenerationRows(params: {
   destination: OpenClawAgentDatabase;
   sessionId: string;
-  source: Pick<OpenClawAgentDatabase, "db">;
+  source: Pick<OpenClawAgentDatabase, "db" | "path">;
   sourceWindowPresent: boolean;
 }): void {
   if (
@@ -258,6 +305,7 @@ export function copySqliteSessionGenerationRows(params: {
   }
   assertSessionTranscriptHot(params.source.db, params.sessionId);
   assertSessionTranscriptHot(params.destination.db, params.sessionId);
+  assertTranscriptV2Coverage(params.source.db, params.sessionId);
   const sourceDb = getSessionKysely(params.source.db);
   const tables = [
     "transcript_event_identities",
@@ -281,16 +329,28 @@ export function copySqliteSessionGenerationRows(params: {
   ) {
     return;
   }
-  const { identities, rewriteWatermarks, trajectoryEvents, parentStreamEvents } =
+  const { identities, rewriteWatermarks, trajectoryEvents, parentStreamEvents, log } =
     readSqliteSessionGenerationRows(params.source, params.sessionId);
   const destinationDb = getSessionKysely(params.destination.db);
+  releaseTranscriptRows(params.destination.db, params.sessionId);
+  if (isTranscriptV2(params.source.db, params.sessionId)) {
+    markTranscriptV2(params.destination.db, params.sessionId);
+    copyTranscriptGaps(params.source.db, params.destination.db, params.sessionId);
+  } else if (hasTranscriptV2Storage(params.destination.db)) {
+    executeSqliteQuerySync(
+      params.destination.db,
+      getTranscriptKysely<TranscriptV2Database>(params.destination.db)
+        .deleteFrom("transcript_v2_heads")
+        .where("session_id", "=", params.sessionId),
+    );
+  }
   for (const table of tables) {
     executeSqliteQuerySync(
       params.destination.db,
       destinationDb.deleteFrom(table).where("session_id", "=", params.sessionId),
     );
   }
-  const eventQuery = sourceDb
+  const eventQuery = getGenerationTranscriptKysely(params.source)
     .selectFrom("transcript_events")
     .where("session_id", "=", params.sessionId)
     .orderBy("seq");
@@ -358,22 +418,24 @@ export function copySqliteSessionGenerationRows(params: {
       destinationDb.insertInto("transcript_rewrite_watermarks").values(row),
     );
   }
-  for (const row of trajectoryEvents) {
-    executeSqliteQuerySync(
-      params.destination.db,
-      destinationDb.insertInto("trajectory_runtime_events").values(
-        destinationEncoding === "UTF-8"
-          ? row
-          : {
-              ...row,
-              ...prepareTrajectoryPayload(
-                params.destination.db,
-                readTrajectoryPayload(row),
-                destinationEncoding ?? "UTF-8",
-              ),
-            },
-      ),
-    );
+  if (!log) {
+    for (const row of trajectoryEvents) {
+      executeSqliteQuerySync(
+        params.destination.db,
+        destinationDb.insertInto("trajectory_runtime_events").values(
+          destinationEncoding === "UTF-8"
+            ? row
+            : {
+                ...row,
+                ...prepareTrajectoryPayload(
+                  params.destination.db,
+                  readTrajectoryPayload(row),
+                  destinationEncoding ?? "UTF-8",
+                ),
+              },
+        ),
+      );
+    }
   }
   for (const row of parentStreamEvents) {
     executeSqliteQuerySync(
@@ -391,6 +453,27 @@ export function copySqliteSessionGenerationRows(params: {
       .where("session_id", "=", params.sessionId),
   );
   if (owner) {
+    const store = readOpenClawAgentDatabaseIdentity(params.destination).canonicalPath;
+    if (
+      log &&
+      !stageSqliteTransactionState(params.destination.db, {
+        stage: () => copyTrajectoryLogForRepair(store, log),
+        prepareCommit: () => {
+          requireDirectorySync(
+            syncDirectorySync(store + ".trajectories"),
+            "Repaired trajectory log",
+          );
+          requireDirectorySync(
+            syncDirectorySync(path.dirname(store)),
+            "Repaired trajectory log parent",
+          );
+        },
+        rollback: () => removeTrajectoryLog(store, params.sessionId),
+        commit() {},
+      })
+    ) {
+      throw new Error("Trajectory log copy requires the session repair transaction");
+    }
     publishSessionEntryCacheInvalidation(params.destination, { sessionKey: owner.session_key });
   }
 }

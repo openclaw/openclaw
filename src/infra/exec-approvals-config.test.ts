@@ -137,6 +137,20 @@ describe("exec approvals config", () => {
     return parsed.value;
   }
 
+  it("keeps independent manual rules when a legacy default triggers a merge within main", () => {
+    const manual = {
+      id: "manual",
+      pattern: "/usr/bin/echo",
+      argPattern:
+        "sha256:cwd-argv:v1:a2bd9cb51129dbd16e8bd653ae0eaafd990108a84abf4da7af2e76dbfdfc7fff",
+    };
+    const saved = { ...manual, id: "saved", source: "allow-always" };
+    const file = parseLegacy({ main: { allowlist: [saved, manual, saved] }, default: {} });
+    expect(file.agents?.main?.allowlist).toEqual(
+      process.platform === "win32" ? [saved] : [saved, manual],
+    );
+  });
+
   it("merges wildcard allowlist entries with agent entries", async () => {
     const dir = makeExecApprovalsTempDir();
     const prevOpenClawHome = process.env.OPENCLAW_HOME;
@@ -223,6 +237,7 @@ describe("exec approvals config", () => {
       ask: "always",
       askFallback: "deny",
       autoAllowSkills: false,
+      allowAlways: true,
     });
     expect(resolved.agentSources).toEqual({
       security: "agents.*.security",

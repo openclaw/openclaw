@@ -2,8 +2,16 @@ import Foundation
 
 extension OpenClawChatDisplayOptions {
     func isMessageVisible(_ message: OpenClawChatMessage, activeRunIDs: Set<String>) -> Bool {
+        #if os(iOS)
+        if ChatRunFailure.Attempt(message) != nil { return false }
+        if message.createdAutomations != nil { return true }
+        if message.isInterruptedReply, message.presentationOwnsFooter { return true }
+        #endif
         if let shown = self.presetVisibility(of: message, activeRunIDs: activeRunIDs) { return shown }
-        if message.content.contains(where: \.isInlineAttachment) {
+        #if os(iOS)
+        if message.role == "assistant", message.content.contains(where: { $0.displayName != nil }) { return true }
+        #endif
+        if message.hasRecommendation || message.content.contains(where: \.isInlineAttachment) {
             return true
         }
 
@@ -59,6 +67,14 @@ public enum ChatMessageVisibleText {
         return self.hasVisibleText(in: message, includeThinking: false, isUser: role == "user")
     }
 
+    #if os(iOS)
+    static func hasReasoning(in message: OpenClawChatMessage) -> Bool {
+        message.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "assistant" &&
+            AssistantTextParser.segments(from: self.displayText(in: message, includeThinking: true))
+            .contains { $0.kind == .thinking }
+    }
+    #endif
+
     fileprivate static func hasVisibleText(
         in message: OpenClawChatMessage,
         includeThinking: Bool,
@@ -71,7 +87,9 @@ public enum ChatMessageVisibleText {
            let start = text.unicodeScalars.firstIndex(where: { !CharacterSet.whitespacesAndNewlines.contains($0) })
         {
             let first = text.unicodeScalars[start]
-            if first != "<", first != "≮", first != "[", !text[start...].hasPrefix(ChatInternalContext.header) {
+            if first != "<", first != "≮", first != "[", first != "\u{E200}",
+               !text[start...].hasPrefix(ChatInternalContext.header)
+            {
                 return true
             }
         }
@@ -86,6 +104,9 @@ public enum ChatMessageVisibleText {
         // Shared content stays unchanged for mobile and channel clients.
         if let summary = message.desktopFailureSummary { return summary }
         #endif
+        if message.isOversizedPlaceholder {
+            return String(localized: "This message is too large to display here.")
+        }
         let isAssistant = message.role.trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased() == "assistant"
         let parts = message.content.compactMap { content -> String? in

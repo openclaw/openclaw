@@ -1,11 +1,13 @@
 import {
   executeSqliteQuerySync,
-  getNodeSqliteKysely,
+  executeSqliteQueryTakeFirstSync,
   prepareSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
+import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import { renewAgentDatabaseMaintenanceAuthorityIfPresent } from "../../state/openclaw-agent-db-lease.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import { SESSION_TRANSCRIPT_COLD_CLEANUP_MARKS_TABLE } from "../../state/openclaw-agent-session-transcript-archive-schema.js";
 import type { SessionColdRecord } from "./session-cold-storage-codec.js";
 import { createSessionTranscriptFtsInserter } from "./session-transcript-fts.js";
 import {
@@ -15,6 +17,7 @@ import {
   type TranscriptPayloadRecord,
   type PreparedTranscriptPayload,
 } from "./transcript-payload.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 export type SessionColdWriteRecord = SessionColdRecord & {
   preparedPayload?: PreparedTranscriptPayload;
@@ -29,7 +32,7 @@ function createColdEventInserter(
   const inserts = new Map<number, ReturnType<typeof prepareInsert>>();
   const prepareInsert = (count: number) =>
     prepareSqliteQuerySync<readonly Row[]>(database.db, (parameter) =>
-      getNodeSqliteKysely<DB>(database.db)
+      getTranscriptKysely<DB>(database.db)
         .insertInto("transcript_events")
         .values(
           Array.from({ length: count }, (_, index) => ({
@@ -73,18 +76,66 @@ function createColdEventInserter(
       insert = prepareInsert(rows.length);
       inserts.set(rows.length, insert);
     }
-    insert(
-      rows.map((row) => ({
+    const events = rows.map((row) => {
+      const payload =
+        mode === "navigation"
+          ? prepareColdTranscriptPayload(database.db, row.eventJson)
+          : (row.preparedPayload ?? prepareTranscriptPayloadForReuse(database.db, row.eventJson))
+              .payload;
+      return {
         session_id: sessionId,
         seq: row.seq,
         created_at: row.createdAt,
-        ...(mode === "navigation"
-          ? prepareColdTranscriptPayload(database.db, row.eventJson)
-          : (row.preparedPayload ?? prepareTranscriptPayloadForReuse(database.db, row.eventJson))
-              .payload),
-      })),
-    );
+        ...payload,
+      };
+    });
+    insert(events);
   };
+}
+
+function invalidateSessionColdCleanupMarkInTransaction(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  session_id: string,
+): void {
+  if (isPostgresSqlConnection(database.db)) {
+    return;
+  }
+  const db = getTranscriptKysely<DB & { sqlite_schema: { name: string | null; type: string } }>(
+    database.db,
+  );
+  if (
+    executeSqliteQueryTakeFirstSync(
+      database.db,
+      db
+        .selectFrom("sqlite_schema")
+        .select("name")
+        .where("type", "=", "table")
+        .where("name", "=", SESSION_TRANSCRIPT_COLD_CLEANUP_MARKS_TABLE),
+    )
+  ) {
+    executeSqliteQuerySync(
+      database.db,
+      db
+        .insertInto("session_transcript_cold_cleanup_marks")
+        .columns(["session_id", "archive_sha256", "archived_at", "epoch"])
+        .expression(
+          db
+            .selectFrom("session_transcript_cold_archives")
+            .select((eb) => ["session_id", "archive_sha256", "archived_at", eb.val(1).as("epoch")])
+            .where("session_id", "=", session_id),
+        )
+        .onConflict((conflict) =>
+          conflict.column("session_id").doUpdateSet((eb) => ({
+            epoch: eb("session_transcript_cold_cleanup_marks.epoch", "+", 1),
+            verified_rule: null,
+            verified_at: null,
+            verified_max_seq: null,
+            archive_sha256: eb.ref("excluded.archive_sha256"),
+            archived_at: eb.ref("excluded.archived_at"),
+          })),
+        ),
+    );
+  }
 }
 
 export function writeSessionColdRecordsInTransaction(
@@ -93,7 +144,8 @@ export function writeSessionColdRecordsInTransaction(
   records: Iterable<SessionColdWriteRecord>,
   mode: "restore" | "navigation",
 ): void {
-  const db = getNodeSqliteKysely<DB>(database.db);
+  const db = getTranscriptKysely<DB>(database.db);
+  invalidateSessionColdCleanupMarkInTransaction(database, session_id);
   const insertEvents = createColdEventInserter(database, session_id, mode);
   const eventRows: Parameters<typeof insertEvents>[0][number][] = [];
   const identityRows: DB["transcript_event_identities"][] = [];

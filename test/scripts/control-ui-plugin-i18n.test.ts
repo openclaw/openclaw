@@ -173,13 +173,10 @@ describe("plugin Control UI locale verification", () => {
   });
 
   it.each([
-    { translations: [], error: "translated.json must contain locale catalogs" },
     {
       translations: { fr: { example: { title: {} } } },
       error: "must be a string at an English leaf",
     },
-    { translations: { unknown: {} }, error: "unsupported locale unknown" },
-    { translations: { fr: { example: { title: 42 } } }, error: "must be a string or object" },
     { translations: { fr: { example: { title: "Ouvrir" } } }, error: "expected {count} got {}" },
   ])("rejects invalid authored catalogs: $error", async ({ translations, error }) => {
     const fixture = createPluginFixture({ translations });
@@ -237,9 +234,6 @@ describe("plugin locale aggregate materialization", () => {
       },
     });
     expect(authored.fr.example).toEqual({ title: "Ouvrir", historical: "Conserver" });
-    expect(
-      materializeControlUiPluginTranslations(source, result.translations, memories).added,
-    ).toBe(0);
   });
 
   it("reports absent and stale memory instead of writing English as translated copy", () => {

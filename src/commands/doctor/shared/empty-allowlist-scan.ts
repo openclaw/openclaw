@@ -1,4 +1,5 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveChannelDmAllowFrom } from "../../../channels/plugins/dm-access.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import {
   getDoctorChannelCapabilities,
@@ -12,13 +13,18 @@ type ScanEmptyAllowlistPolicyWarningsParams = Partial<ChannelDoctorEmptyAllowlis
   doctorFixCommand: string;
 };
 
-function resolveDoctorAccountDmAccess(account: DoctorAccountRecord, parent?: DoctorAccountRecord) {
+function resolveDoctorAccountDmAccess(
+  account: DoctorAccountRecord,
+  parent?: DoctorAccountRecord,
+  dmAllowFromKey?: string,
+) {
   const dm = asNullableRecord(account.dm);
   const parentDm = asNullableRecord(parent?.dm);
   return {
     dmPolicy: account.dmPolicy ?? dm?.policy ?? parent?.dmPolicy ?? parentDm?.policy ?? undefined,
-    effectiveAllowFrom:
-      account.allowFrom ?? parent?.allowFrom ?? dm?.allowFrom ?? parentDm?.allowFrom,
+    effectiveAllowFrom: dmAllowFromKey
+      ? resolveChannelDmAllowFrom({ account, parent, dmAllowFromKey })
+      : (account.allowFrom ?? parent?.allowFrom ?? dm?.allowFrom ?? parentDm?.allowFrom),
   };
 }
 
@@ -44,7 +50,13 @@ export async function scanEmptyAllowlistPolicyWarnings(
     parent?: DoctorAccountRecord,
     options: { suppressGroupAllowlistWarning?: boolean } = {},
   ) => {
-    const { dmPolicy, effectiveAllowFrom } = resolveDoctorAccountDmAccess(account, parent);
+    const capabilities = getDoctorChannelCapabilities(channelName);
+    const { dmAllowFromKey, dmSupportsPairing } = capabilities;
+    const { dmPolicy, effectiveAllowFrom } = resolveDoctorAccountDmAccess(
+      account,
+      parent,
+      dmAllowFromKey,
+    );
     const context = {
       account,
       channelName,
@@ -53,15 +65,24 @@ export async function scanEmptyAllowlistPolicyWarnings(
       parent,
       prefix,
     };
-    if (dmPolicy === "allowlist" && !hasAllowFromEntries(effectiveAllowFrom)) {
+    if (
+      dmPolicy === "allowlist" &&
+      (!dmAllowFromKey || effectiveAllowFrom !== undefined) &&
+      !hasAllowFromEntries(effectiveAllowFrom)
+    ) {
+      const key = dmAllowFromKey ?? "allowFrom";
+      const recovery =
+        dmSupportsPairing === false || dmAllowFromKey
+          ? ""
+          : `, or run "${params.doctorFixCommand}" to auto-migrate from pairing store when entries exist`;
       warnings.push(
-        `- ${prefix}.dmPolicy is "allowlist" but allowFrom is empty — all DMs will be blocked. Add sender IDs to ${prefix}.allowFrom, or run "${params.doctorFixCommand}" to auto-migrate from pairing store when entries exist.`,
+        `- ${prefix}.dmPolicy is "allowlist" but ${key} is empty — all DMs will be blocked. Add sender IDs to ${prefix}.${key}${recovery}.`,
       );
     }
     const groupPolicy = account.groupPolicy ?? parent?.groupPolicy;
     if (
       groupPolicy === "allowlist" &&
-      getDoctorChannelCapabilities(channelName).warnOnEmptyGroupSenderAllowlist &&
+      capabilities.warnOnEmptyGroupSenderAllowlist &&
       !(
         channelName &&
         (options.suppressGroupAllowlistWarning ||
@@ -70,8 +91,7 @@ export async function scanEmptyAllowlistPolicyWarnings(
     ) {
       const rawGroupAllowFrom = account.groupAllowFrom ?? parent?.groupAllowFrom;
       const groupAllowFrom = hasAllowFromEntries(rawGroupAllowFrom) ? rawGroupAllowFrom : undefined;
-      const fallbackToAllowFrom =
-        getDoctorChannelCapabilities(channelName).groupAllowFromFallbackToAllowFrom;
+      const fallbackToAllowFrom = capabilities.groupAllowFromFallbackToAllowFrom;
       const effectiveGroupAllowFrom =
         groupAllowFrom ?? (fallbackToAllowFrom ? effectiveAllowFrom : undefined);
       if (!hasAllowFromEntries(effectiveGroupAllowFrom)) {
@@ -109,10 +129,15 @@ export async function scanEmptyAllowlistPolicyWarnings(
         if (hasAllowFromEntries(rawGroupAllowFrom)) {
           return true;
         }
-        if (!getDoctorChannelCapabilities(channelName).groupAllowFromFallbackToAllowFrom) {
+        const capabilities = getDoctorChannelCapabilities(channelName);
+        if (!capabilities.groupAllowFromFallbackToAllowFrom) {
           return false;
         }
-        const { effectiveAllowFrom } = resolveDoctorAccountDmAccess(account, channelConfig);
+        const { effectiveAllowFrom } = resolveDoctorAccountDmAccess(
+          account,
+          channelConfig,
+          capabilities.dmAllowFromKey,
+        );
         return hasAllowFromEntries(effectiveAllowFrom);
       });
 

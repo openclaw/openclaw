@@ -625,6 +625,54 @@ describe("resolveTelegramFetch", () => {
     }
   });
 
+  it.each(["ECONNRESET", "EPIPE", "ECONNREFUSED"] as const)(
+    "moves getFile to the next route on %s without changing the sticky route",
+    async (code) => {
+      undiciFetch
+        .mockRejectedValueOnce(buildFetchFallbackError(code))
+        .mockResolvedValueOnce({ ok: true } as Response)
+        .mockResolvedValueOnce({ ok: true } as Response);
+
+      const transport = resolveTelegramTransport(undefined, STICKY_IPV4_FALLBACK_NETWORK);
+      try {
+        await expect(transport.fetch("https://api.telegram.org/botx/getFile")).resolves.toEqual({
+          ok: true,
+        });
+        await expect(transport.fetch("https://api.telegram.org/botx/getMe")).resolves.toEqual({
+          ok: true,
+        });
+        expect(undiciFetch).toHaveBeenCalledTimes(3);
+        const primary = getDispatcherFromUndiciCall(1);
+        expectStickyAutoSelectDispatcher(primary);
+        expect(getDispatcherFromUndiciCall(2).options?.connect).toMatchObject({
+          family: 4,
+          autoSelectFamily: false,
+        });
+        expect(getDispatcherFromUndiciCall(3)).toBe(primary);
+      } finally {
+        await transport.close();
+      }
+    },
+  );
+
+  it.each(["sendMessage", "sendPhoto", "sendDocument"] as const)(
+    "does not replay %s on another route after a reset",
+    async (method) => {
+      const resetErr = buildFetchFallbackError("ECONNRESET");
+      undiciFetch.mockRejectedValueOnce(resetErr).mockResolvedValueOnce({ ok: true } as Response);
+
+      const transport = resolveTelegramTransport(undefined, STICKY_IPV4_FALLBACK_NETWORK);
+      try {
+        await expect(transport.fetch(`https://api.telegram.org/botx/${method}`)).rejects.toBe(
+          resetErr,
+        );
+        expect(undiciFetch).toHaveBeenCalledTimes(1);
+      } finally {
+        await transport.close();
+      }
+    },
+  );
+
   it("does not arm sticky fallback from caller-provided dispatcher failures", async () => {
     primeStickyFallbackRetry();
 

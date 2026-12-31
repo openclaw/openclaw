@@ -174,9 +174,27 @@ function normalizeGeminiBaseUrl(raw: string): string {
   return url.search ? url.href : url.href.replace(/\/$/, "");
 }
 
+export function buildGeminiDocumentRequest(
+  client: GeminiEmbeddingClient,
+  input: EmbeddingInput,
+  taskType = "RETRIEVAL_DOCUMENT",
+  documentFormatApplied?: boolean,
+) {
+  return buildGeminiEmbeddingRequest({
+    input,
+    model: client.model,
+    role: "document",
+    documentFormatApplied,
+    modelPath: client.modelPath,
+    taskType,
+    outputDimensionality: client.outputDimensionality,
+  });
+}
+
 export async function createGeminiEmbeddingProvider(
   options: MemoryEmbeddingProviderCreateOptions,
 ): Promise<{ provider: MemoryEmbeddingProvider; client: GeminiEmbeddingClient }> {
+  const { taskType } = options;
   const client = await resolveGeminiEmbeddingClient(options);
   const embedUrl = resolveEmbeddingEndpointUrl(client.baseUrl, `${client.modelPath}:embedContent`);
   const batchUrl = resolveEmbeddingEndpointUrl(
@@ -200,7 +218,7 @@ export async function createGeminiEmbeddingProvider(
         model: client.model,
         role: "query",
         queryInstructionApplied: callOptions?.queryInstructionApplied,
-        taskType: options.taskType ?? "RETRIEVAL_QUERY",
+        taskType: taskType ?? "RETRIEVAL_QUERY",
         outputDimensionality,
       }),
       signal: callOptions?.signal,
@@ -223,15 +241,7 @@ export async function createGeminiEmbeddingProvider(
       endpoint: batchUrl,
       body: {
         requests: inputs.map((input) =>
-          buildGeminiEmbeddingRequest({
-            input,
-            model: client.model,
-            role: "document",
-            documentFormatApplied: callOptions?.documentFormatApplied,
-            modelPath: client.modelPath,
-            taskType: options.taskType ?? "RETRIEVAL_DOCUMENT",
-            outputDimensionality,
-          }),
+          buildGeminiDocumentRequest(client, input, taskType, callOptions?.documentFormatApplied),
         ),
       },
       signal: callOptions?.signal,

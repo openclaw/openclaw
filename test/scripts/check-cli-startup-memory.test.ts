@@ -65,10 +65,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function runStartupMemoryCheckWithHelpSamples(
-  helpSamplesMb: number[],
-  tempRoot = tempRoots.make("openclaw-startup-memory-test-"),
-) {
+function runStartupMemoryCheckWithHelpSamples(helpSamplesMb: number[], tempRoot: string) {
   let sampleIndex = 0;
   const homes = new Set<string>();
   const result = runCheck(reportArgs(tempRoot), {

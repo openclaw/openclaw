@@ -29,13 +29,23 @@ import {
 import {
   resolveUiSelectedSessionAgentId,
   resolveUiConversationIdentity,
+  resolveStoredUiConversationIdentity,
+  uiConversationMatches,
 } from "../../lib/sessions/session-key.ts";
+import { settleChatFailureEvidence } from "./chat-failure-evidence.ts";
 import type { ChatHistoryCursor } from "./chat-history-pagination.ts";
 import { matchesCompactionOperation } from "./chat-progress.ts";
 import { reconcileChatReasoning, type ChatReasoningHost } from "./chat-reasoning.ts";
-import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
-import type { CompactionStatus, ProviderPolicyNotice } from "./tool-stream-contract.ts";
+import { isPendingSendMessage } from "./chat-thread-item-identity.ts";
+import { steerTargetRunId } from "./stream-causal-boundary.ts";
+import type {
+  ChatContextHandoff,
+  ChatRunContinuation,
+  CompactionStatus,
+  ProviderPolicyNotice,
+} from "./tool-stream-contract.ts";
 
+export const pendingHistoryReads = new WeakMap<object, () => Promise<unknown> | undefined>();
 const chatSessionProjections = new WeakMap<
   object,
   {
@@ -55,6 +65,7 @@ type ChatSessionProjectionOwner = ChatComposerScope &
   ChatReasoningHost & {
     sessionKey: string;
     chatMessages: unknown[];
+    chatRunId?: string | null;
     chatHistoryCursor?: ChatHistoryCursor;
     chatSubmissions?: ApplicationChatSubmissions;
     currentSessionId?: string | null;
@@ -62,6 +73,8 @@ type ChatSessionProjectionOwner = ChatComposerScope &
     compactionStatus?: CompactionStatus | null;
     compactionClearTimer?: number | null;
     providerPolicyNotice?: ProviderPolicyNotice | null;
+    chatContextHandoff?: ChatContextHandoff | null;
+    chatRunContinuation?: ChatRunContinuation | null;
   };
 
 function resetCompactionProjection(owner: ChatSessionProjectionOwner): void {
@@ -90,6 +103,10 @@ function isInitialSubmissionReceipt(
   );
 }
 
+export function awaitsSteerTranscript(message: unknown): boolean {
+  return isPendingSendMessage(message) || Boolean(steerTargetRunId(message));
+}
+
 function readChatSubmissionBatch(owner: ChatSessionProjectionOwner, scope: SessionProjectionScope) {
   const submissions = owner.chatSubmissions;
   if (!submissions) {
@@ -98,32 +115,39 @@ function readChatSubmissionBatch(owner: ChatSessionProjectionOwner, scope: Sessi
   const sessionKey = scope.sessionKey ?? owner.sessionKey;
   const client = owner.client;
   const handoff = submissions.readInitial(sessionKey, client ?? null, scope.sessionId);
-  const key = chatOutboxDeliveryKey(owner, {
-    sessionKey,
-    agentId: scope.agentId ?? resolveUiSelectedSessionAgentId(owner),
-  });
+  // Custody uses stored addresses; the entry's live target is checked below.
+  const key = chatOutboxDeliveryKey(
+    owner,
+    resolveStoredUiConversationIdentity(
+      owner,
+      sessionKey,
+      scope.agentId ?? resolveUiSelectedSessionAgentId(owner),
+    ),
+  );
   const deliveredInScope = (runId: string) => {
     const entry = submissions.readDelivered(key + runId, client ?? owner);
     return entry?.kind === "delivered" &&
+      uiConversationMatches(owner, sessionKey, entry.sessionKey, entry.agentId, scope.agentId) &&
       (!entry.sessionId || !scope.sessionId || entry.sessionId === scope.sessionId)
       ? entry
       : undefined;
   };
   const retire = (runId: string, awaitTranscriptReceipt = false) => {
     const entry = deliveredInScope(runId);
-    if (entry && !(awaitTranscriptReceipt && persistedSteerTargetRunId(entry.message))) {
+    if (entry && !(awaitTranscriptReceipt && awaitsSteerTranscript(entry.message))) {
       entry.pending = false;
     }
   };
   return {
     initial: handoff,
+    deliveredInScope,
     accept: (runIds: ReadonlySet<string>, awaitTranscriptReceipt = false) => {
       runIds.forEach((runId) => retire(runId, awaitTranscriptReceipt));
       if (handoff && runIds.has(handoff.pendingRunId)) {
         retireInitialChatSubmission(handoff);
       }
     },
-    ownsPendingSteer: (identity: SessionMessageIdentity | null) => {
+    ownsPendingSubmission: (identity: SessionMessageIdentity | null) => {
       const runId = identity?.idempotencyKey?.replace(/:user$/u, "");
       const entry = runId ? deliveredInScope(runId) : undefined;
       return Boolean(
@@ -131,8 +155,7 @@ function readChatSubmissionBatch(owner: ChatSessionProjectionOwner, scope: Sessi
         !identity.isImported &&
         identity.id === null &&
         identity.sequence === null &&
-        entry?.pending &&
-        persistedSteerTargetRunId(entry.message),
+        entry?.pending,
       );
     },
     receive: (message: unknown, identity: SessionMessageIdentity | null, persisted = false) => {
@@ -152,8 +175,8 @@ function readChatSubmissionBatch(owner: ChatSessionProjectionOwner, scope: Sessi
         retire(runId);
       }
       const delivered = deliveredInScope(runId);
-      if (!receipt && !identity.isImported && delivered && !delivered.pending) {
-        return undefined;
+      if (!receipt && !identity.isImported && (delivered || isPendingSendMessage(message))) {
+        return delivered?.pending ? delivered.message : undefined;
       }
       if (!handoff || identity.isImported || runId !== handoff.pendingRunId) {
         return message;
@@ -167,7 +190,7 @@ function readChatSubmissionBatch(owner: ChatSessionProjectionOwner, scope: Sessi
   };
 }
 
-function admitRetainedSteerProjection(
+function admitRetainedSubmissionProjection(
   owner: ChatSessionProjectionOwner,
   projection: SessionProjectionState,
 ): SessionProjectionState {
@@ -175,7 +198,7 @@ function admitRetainedSteerProjection(
   let next = projection;
   for (const entry of projection.entries) {
     const runId = entry.identity?.sendId ?? entry.identity?.runId;
-    if (!entry.pending && runId && submissions?.ownsPendingSteer(entry.identity)) {
+    if (!entry.pending && runId && submissions?.ownsPendingSubmission(entry.identity)) {
       next = reduceSessionProjection(next, {
         type: "sendPending",
         runId,
@@ -234,7 +257,7 @@ export function getChatSessionProjection(
     return createSessionProjection(scope);
   }
   if (!current) {
-    const projection = admitRetainedSteerProjection(
+    const projection = admitRetainedSubmissionProjection(
       owner,
       createSessionProjection(scope, owner.chatMessages),
     );
@@ -255,12 +278,55 @@ export function getChatSessionProjection(
   return scopedProjection;
 }
 
+export function advanceProjectedInputLeaf(
+  owner: ChatSessionProjectionOwner,
+  entryId: string,
+  inputIndex = owner.chatMessages.length - 1,
+  leaf = owner.chatDisplayedLeafEntryId,
+): boolean {
+  const current = chatSessionProjections.get(owner);
+  const projection = current?.projection;
+  const input = projection?.entries[inputIndex];
+  if (
+    !current ||
+    !projection ||
+    input?.pending ||
+    input?.identity?.id !== entryId ||
+    !input.identity.sequence ||
+    input.message !== owner.chatMessages[inputIndex]
+  ) {
+    return false;
+  }
+  const previous = readSessionMessageIdentity(owner.chatMessages[inputIndex - 1]);
+  const followsLeaf =
+    leaf === null
+      ? input.identity.sequence === 1
+      : Boolean(leaf && previous?.id === leaf && previous.sequence === input.identity.sequence - 1);
+  if (!followsLeaf) {
+    return false;
+  }
+  current.projection = {
+    ...projection,
+    scope: { ...projection.scope, activeLeafEntryId: entryId },
+  };
+  owner.chatDisplayedLeafEntryId = entryId;
+  return true;
+}
+
 export function getChatRunProjection(owner: object, runId: string) {
   return chatSessionProjections.get(owner)?.projection?.runs[runId];
 }
 
 export function getChatRunOwner(owner: object): string | undefined {
   return chatSessionProjections.get(owner)?.runId;
+}
+
+export function setActiveChatRun(owner: ChatSessionProjectionOwner, runId: string): void {
+  if (owner.chatRunId === runId) {
+    return;
+  }
+  void pendingHistoryReads.get(owner)?.();
+  owner.chatRunId = runId;
 }
 
 export function setChatRunOwner(
@@ -314,6 +380,8 @@ export function publishChatSessionProjection(
     if (sessionChanged) {
       owner.chatReasoning = null;
       owner.providerPolicyNotice = null;
+      owner.chatContextHandoff = null;
+      owner.chatRunContinuation = null;
     }
     if (
       sessionChanged ||
@@ -430,17 +498,18 @@ export function publishChatSessionProjectionMessages(
 
 const userIdentities = new WeakMap<
   readonly unknown[],
-  { userIds: Set<string>; sendKeys: Set<string>; steerSendKeys: Set<string> }
+  { userIds: Set<string>; sends: Map<string, unknown> }
 >();
 
 export function selectChatInputDisplay(
   messages: readonly unknown[],
   queue: readonly ChatQueueItem[],
   inputs: ChatPendingInputsPage["items"],
+  replaceSending?: (message: unknown, input: ChatPendingInputsPage["items"][number]) => boolean,
 ) {
   let identities = userIdentities.get(messages);
   if (!identities) {
-    identities = { userIds: new Set(), sendKeys: new Set(), steerSendKeys: new Set() };
+    identities = { userIds: new Set(), sends: new Map() };
     for (const message of messages) {
       const identity = readSessionMessageIdentity(message);
       if (identity?.role === "user") {
@@ -448,29 +517,37 @@ export function selectChatInputDisplay(
           identities.userIds.add(identity.id);
         }
         if (identity.idempotencyKey) {
-          identities.sendKeys.add(identity.idempotencyKey);
-          if (persistedSteerTargetRunId(message)) {
-            identities.steerSendKeys.add(identity.idempotencyKey);
-          }
+          identities.sends.set(identity.idempotencyKey, message);
         }
       }
     }
     userIdentities.set(messages, identities);
   }
-  const { userIds, sendKeys, steerSendKeys } = identities;
+  const { userIds, sends } = identities;
   const accepted = new Set(inputs.map((input) => input.runId));
-  const retainedSteer = (runId: string | undefined) =>
-    Boolean(runId && (steerSendKeys.has(runId) || steerSendKeys.has(`${runId}:user`)));
-  const unseenInputs = inputs.filter(
-    (input) => !userIds.has(input.id) && !retainedSteer(input.runId),
-  );
+  let remaining = messages.length;
+  const unseenInputs = inputs.filter((input) => {
+    if (userIds.has(input.id)) {
+      return false;
+    }
+    const local = input.runId && (sends.get(input.runId) ?? sends.get(`${input.runId}:user`));
+    if (!local || !awaitsSteerTranscript(local)) {
+      return true;
+    }
+    if (!replaceSending?.(local, input)) {
+      return false;
+    }
+    remaining--;
+    return true;
+  });
   return {
+    hasHistory: remaining > 0,
     queue: queue.filter(
       (item) =>
         !item.sendRunId ||
         (!accepted.has(item.sendRunId) &&
-          !sendKeys.has(item.sendRunId) &&
-          !sendKeys.has(`${item.sendRunId}:user`)),
+          !sends.has(item.sendRunId) &&
+          !sends.has(`${item.sendRunId}:user`)),
     ),
     pendingInputs: unseenInputs.filter(
       (input) =>
@@ -493,14 +570,17 @@ export function reconcileChatInputCustody(
       .map((item) => item.runId)
       .filter((runId) => typeof runId === "string"),
   );
-  retireChatSubmissionDisplay(owner, acceptedRunIds, { awaitTranscriptReceipt: true });
+  retireChatSubmissionDisplay(owner, acceptedRunIds, {
+    awaitTranscriptReceipt: true,
+    receipts,
+  });
   const retiredDisplayRunIds = new Set(
     [
       ...(page?.items ?? [])
         .filter((input) => input.state !== "queued" || input.queued)
         .map((input) => input.runId),
       ...receipts
-        .filter((receipt) => receipt.state === "pending" && (receipt.cancelled || receipt.queued))
+        .filter((receipt) => receipt.state === "pending" && receipt.cancelled)
         .map((receipt) => receipt.runId),
     ].filter((runId) => typeof runId === "string"),
   );
@@ -511,15 +591,34 @@ export function reconcileChatInputCustody(
   };
 }
 
+export function clearConsumedSendStatus(submission: RetainedChatSubmission | undefined): void {
+  if (submission?.kind !== "delivered" || !submission.pending) {
+    return;
+  }
+  const pending = submission.message["__openclaw"];
+  if (pending?.kind === "pending-send" && pending.state) {
+    const { state: _state, ...metadata } = pending;
+    submission.message = { ...submission.message, __openclaw: metadata };
+  }
+}
+
 export function retireChatSubmissionDisplay(
   owner: ChatSessionProjectionOwner,
   acceptedRunIds: ReadonlySet<string>,
-  options: { awaitTranscriptReceipt?: boolean } = {},
+  options: {
+    awaitTranscriptReceipt?: boolean;
+    receipts?: ChatInputReceipts;
+  } = {},
 ): void {
   const scope = readChatSessionProjectionScope(owner, {
     agentId: resolveUiSelectedSessionAgentId(owner),
   });
   const submissions = readChatSubmissionBatch(owner, scope);
+  for (const receipt of options.receipts ?? []) {
+    if (receipt.state === "consumed") {
+      clearConsumedSendStatus(submissions?.deliveredInScope(receipt.runId));
+    }
+  }
   submissions?.accept(acceptedRunIds, options.awaitTranscriptReceipt);
   if (acceptedRunIds.size) {
     const projection = getChatSessionProjection(owner, scope);
@@ -527,6 +626,7 @@ export function retireChatSubmissionDisplay(
       projection,
       acceptedRunIds,
       options.awaitTranscriptReceipt,
+      submissions?.deliveredInScope,
     );
     if (retired !== projection) {
       publishChatSessionProjection(owner, retired);
@@ -538,21 +638,35 @@ function retirePendingUserEntries(
   projection: SessionProjectionState,
   acceptedRunIds: ReadonlySet<string>,
   awaitTranscriptReceipt = false,
+  deliveredInScope?: NonNullable<ReturnType<typeof readChatSubmissionBatch>>["deliveredInScope"],
 ): SessionProjectionState {
-  const entries = projection.entries.filter(
-    (entry) =>
-      !(
-        entry.pending &&
-        entry.identity?.role === "user" &&
-        !(awaitTranscriptReceipt && persistedSteerTargetRunId(entry.message)) &&
-        entry.identity.id === null &&
-        entry.identity.sequence === null &&
-        acceptedRunIds.has(entry.pendingRunId ?? "")
-      ),
-  );
-  return entries.length === projection.entries.length
-    ? projection
-    : { ...projection, entries, messages: entries.map((entry) => entry.message) };
+  let changed = false;
+  const entries = projection.entries.flatMap((entry) => {
+    if (
+      !entry.pending ||
+      entry.identity?.role !== "user" ||
+      entry.identity.id !== null ||
+      entry.identity.sequence !== null ||
+      !acceptedRunIds.has(entry.pendingRunId ?? "")
+    ) {
+      return entry;
+    }
+    if (awaitTranscriptReceipt) {
+      const submission = entry.pendingRunId && deliveredInScope?.(entry.pendingRunId);
+      if (submission && submission.pending && submission.message !== entry.message) {
+        changed = true;
+        return { ...entry, message: submission.message };
+      }
+      if (awaitsSteerTranscript(entry.message)) {
+        return entry;
+      }
+    }
+    changed = true;
+    return [];
+  });
+  return changed
+    ? { ...projection, entries, messages: entries.map((entry) => entry.message) }
+    : projection;
 }
 
 export function shouldDisplayChatSubmission(
@@ -583,8 +697,9 @@ export function admitChatSubmission(
     (pendingInputs?.some(
       (input) =>
         input.runId === submission.pendingRunId &&
-        (input.queued ||
-          !(submission.kind === "delivered" && persistedSteerTargetRunId(submission.message))),
+        (input.state !== "queued" ||
+          input.queued ||
+          !(submission.kind === "delivered" && awaitsSteerTranscript(submission.message))),
     ) ||
       (submission.kind === "initial" &&
         owner.chatMessages.some((message) =>
@@ -668,15 +783,13 @@ export function reduceChatSessionProjection(
   }
   projection = reduceSessionProjection(projection, { ...preparedEvent, scope });
   if (event.type === "snapshotLoaded") {
-    projection = admitRetainedSteerProjection(owner, projection);
+    projection = admitRetainedSubmissionProjection(owner, projection);
   }
   if (event.type === "sessionReset" && projection !== current) {
     submissions?.accept(
       new Set(
         current.entries.flatMap((entry) =>
-          entry.pendingRunId && persistedSteerTargetRunId(entry.message)
-            ? [entry.pendingRunId]
-            : [],
+          entry.pendingRunId && awaitsSteerTranscript(entry.message) ? [entry.pendingRunId] : [],
         ),
       ),
     );
@@ -684,6 +797,8 @@ export function reduceChatSessionProjection(
     delete owner.chatHistoryCursor;
     resetCompactionProjection(owner);
     owner.providerPolicyNotice = null;
+    owner.chatContextHandoff = null;
+    owner.chatRunContinuation = null;
   }
   const initialIndex = initialRunId
     ? projection.entries.findIndex((entry) => entry.pending && entry.pendingRunId === initialRunId)
@@ -704,6 +819,18 @@ export function reduceChatSessionProjection(
       entries.splice(outputIndex, 0, initial);
       projection = { ...projection, entries, messages: entries.map((entry) => entry.message) };
     }
+  }
+  if (
+    projection.messages !== current.messages &&
+    (preparedEvent.type === "snapshotLoaded" || preparedEvent.type === "messagePersisted")
+  ) {
+    settleChatFailureEvidence(
+      owner,
+      scope.sessionKey ?? owner.sessionKey,
+      scope.agentId,
+      projection.entries,
+      preparedEvent,
+    );
   }
   publishChatSessionProjection(owner, projection);
   return projection;

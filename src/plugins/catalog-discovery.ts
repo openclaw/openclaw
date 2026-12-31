@@ -7,7 +7,11 @@ import type {
   PluginsInspectResult,
   PluginsListResult,
 } from "../../packages/gateway-protocol/src/schema/plugins.js";
-import { comparePluginCatalogEntries } from "../../packages/plugin-package-contract/src/catalog-order.js";
+import { declaredPluginCapabilities } from "../../packages/plugin-package-contract/src/capabilities.js";
+import {
+  comparePluginCatalogEntries,
+  usesPluginCatalogOrder,
+} from "../../packages/plugin-package-contract/src/catalog-order.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type {
   ClawHubPluginCatalogEntry,
@@ -16,6 +20,7 @@ import type {
 import { buildPluginCapabilitySummary } from "./capability-summary.js";
 import { emptyInstalledPluginComponents } from "./installed-plugin-components.js";
 import { projectPluginOverviewCapabilities } from "./installed-plugin-overview.js";
+import type { PluginManifestRecord } from "./manifest-registry.types.js";
 
 const DISCOVERY_ID_PREFIX = "ch_";
 const LOCAL_DISCOVERY_ID_PREFIX = "local_";
@@ -77,7 +82,7 @@ function encodeDiscoveryId(prefix: string, identity: string): string {
   return `${prefix}${Buffer.from(normalized, "utf8").toString("base64url")}`;
 }
 
-function encodePluginDiscoveryId(packageName: string): string {
+export function encodePluginDiscoveryId(packageName: string): string {
   const normalized = packageName.trim();
   if (!normalized) {
     throw new Error("Cannot encode an empty ClawHub package identity.");
@@ -128,15 +133,31 @@ export function joinClawHubPluginCatalog(params: {
   includeBundledOnly?: boolean;
   intent?: "all" | "bundled" | "trending" | "official" | "updated" | "featured";
   category?: string;
+  capabilityFilter?: {
+    slugs: readonly string[];
+    manifests: ReadonlyMap<string, Pick<PluginManifestRecord, "artifactContracts">>;
+  };
   query?: string;
   cursor?: string;
 }): PluginDiscoveryEntry[] {
   const localIndex = indexClawHubPlugins(params.local.plugins);
+  const filter = params.capabilityFilter;
+  const matches = (id: string) => {
+    if (!filter) {
+      return true;
+    }
+    const declared = declaredPluginCapabilities(filter.manifests.get(id)?.artifactContracts);
+    return filter.slugs.every((slug) => declared.includes(slug));
+  };
   const remote = params.remote.map((plugin) => {
     const localPlugin = localIndex.get(normalizedAlias(plugin.packageName) ?? "");
     const categories = [
       ...new Set([...plugin.categories, ...(localPlugin?.capabilityCategories ?? [])]),
     ];
+    const local = projectLocalFacts(localPlugin, params.local.mutationAllowed);
+    if (localPlugin?.installed && !matches(localPlugin.id)) {
+      local.publishedOnlyCapabilityMatch = true;
+    }
     return {
       id: encodePluginDiscoveryId(plugin.packageName),
       catalog: {
@@ -159,7 +180,7 @@ export function joinClawHubPluginCatalog(params: {
         ...(plugin.trendingRank !== undefined ? { trendingRank: plugin.trendingRank } : {}),
         publishedToClawHub: true,
       },
-      local: projectLocalFacts(localPlugin, params.local.mutationAllowed),
+      local,
     };
   });
   if ((!params.includeBundledOnly && params.intent !== "all") || params.cursor) {
@@ -172,6 +193,7 @@ export function joinClawHubPluginCatalog(params: {
   const localOnly = params.local.plugins
     .filter(
       (plugin) =>
+        matches(plugin.id) &&
         !publishedPackages.has(normalizedAlias(localClawHubIdentity(plugin))) &&
         ((params.intent === "all" &&
           plugin.installed &&
@@ -182,7 +204,7 @@ export function joinClawHubPluginCatalog(params: {
             ))) ||
           (params.includeBundledOnly &&
             plugin.origin === "bundled" &&
-            (params.intent !== "bundled" || !localClawHubIdentity(plugin)))),
+            (params.intent !== "bundled" || Boolean(filter) || !localClawHubIdentity(plugin)))),
     )
     .filter((plugin) => {
       const categories = localDiscoveryCategories(plugin);
@@ -206,7 +228,7 @@ export function joinClawHubPluginCatalog(params: {
       ),
     );
   const joined = [...localOnly, ...remote];
-  return params.intent === "all" && !query
+  return !query && usesPluginCatalogOrder(params.intent, params.category)
     ? joined.toSorted((left, right) => comparePluginCatalogEntries(left, right, params.category))
     : joined;
 }

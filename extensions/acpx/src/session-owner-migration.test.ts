@@ -10,6 +10,7 @@ import {
   resetPluginStateStoreForTests,
 } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import type { PluginDoctorStateMigrationContext } from "openclaw/plugin-sdk/runtime-doctor-migrations";
+import { cleanupSessionStateForTest } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it } from "vitest";
 import { fixtureSession, ownerRuntimeOptions } from "./runtime-process.test-support.js";
@@ -20,10 +21,17 @@ import { resolveAcpxSessionResource } from "./session-resource.js";
 type Claim = Awaited<
   ReturnType<NonNullable<PluginDoctorStateMigrationContext["inspectAcpSessionClaims"]>>
 >["claims"][number];
-const directories = useAutoCleanupTempDirTracker(afterEach);
+const directories = useAutoCleanupTempDirTracker((removeDirectories) =>
+  afterEach(async () => {
+    for (const stateDir of directories.dirs) {
+      await cleanupSessionStateForTest({ stateDir });
+    }
+    resetPluginStateStoreForTests();
+    removeDirectories();
+  }),
+);
 const target = { ...fixtureSession("global"), agentId: "work" };
 const ownerResource = resolveAcpxSessionResource(target);
-afterEach(() => resetPluginStateStoreForTests());
 const ownedRecord = (raw: Record<string, unknown>, resource: string) => ({
   ...raw,
   name: resource,

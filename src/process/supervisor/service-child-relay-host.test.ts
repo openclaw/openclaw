@@ -9,6 +9,7 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { runCommandWithTimeout, type CommandOptions } from "../exec-runner.js";
 import { withCommandProcessScope } from "../exec-spawn.js";
+import { OOM_SCORE_WRAP_SCRIPT, OOM_SCORE_WRAP_SHELL } from "../linux-oom-score-spawn.js";
 import { closeOwnedStdioProcess } from "../owned-stdio.js";
 import { runWithSpawnBroker } from "../spawn-broker/context.js";
 import { createSpawnBrokerHost } from "../spawn-broker/host.js";
@@ -209,17 +210,57 @@ it.each([
   }
 });
 
+it.each([false, true])("settles scheduled argv on relay loss (granted=%s)", async (granted) => {
+  const stub = mockWritableRelay();
+  const onInputSubmitted = vi.fn();
+  const writes = vi.spyOn(stub.control, "write");
+  const starting = startRelay({ args: ["prompt"], input: "", onInputSubmitted });
+  const { start, emit } = relayPeer(stub);
+  if (granted) {
+    emit({ type: "prepared" });
+    await nextTurn();
+  }
+  const launched = writes.mock.calls.some(([chunk]) => String(chunk).includes('"type":"launch"'));
+  closeStub(stub);
+  await expect(starting).rejects.toThrow(/identity lost/);
+  expect(onInputSubmitted).toHaveBeenCalledTimes(granted ? 1 : 0);
+  expect(start.type).toBe("prepare");
+  expect(launched).toBe(granted);
+});
+
 it("reports a Linux startup failure ahead of its unconfirmed cleanup", async () => {
   const stub = mockWritableRelay("linux");
-  const outcome = startRelay().catch((error: unknown) => error);
-  const { emit } = relayPeer(stub);
-  emit({ type: "startup-error", anchorPid: 1235, error: "spawn synthetic-command ENOENT" });
+  const onInputSubmitted = vi.fn();
+  const outcome = childAdapter
+    .createChildAdapter({
+      argv: ["synthetic-command", "prompt"],
+      env: { OPENCLAW_CHILD_OOM_SCORE_ADJ: "1" },
+      ownProcessTree: true,
+      input: "",
+      onInputSubmitted,
+    })
+    .then(({ ready }) => ready)
+    .catch((error: unknown) => error);
+  const { start, emit } = await vi.waitFor(() => relayPeer(stub));
+  emit({ type: "prepared" });
+  await nextTurn();
+  emit({
+    type: "startup-error",
+    anchorPid: 1235,
+    error: "spawn synthetic-command ENOENT",
+    errorDetails: { message: "spawn synthetic-command ENOENT", syscall: "spawn synthetic-command" },
+  });
   emit({ type: "closing", reason: "lineage-lost", descendantsReaped: undefined });
   stub.control.destroy();
   stub.lineage.end();
   stub.disconnectMock();
   stub.emitExit(1);
   const error = await outcome;
+  expect(start).toMatchObject({
+    command: OOM_SCORE_WRAP_SHELL,
+    args: ["-c", OOM_SCORE_WRAP_SCRIPT, "synthetic-command", "prompt"],
+  });
+  expect(onInputSubmitted).not.toHaveBeenCalled();
   expect(error).toBeInstanceOf(AggregateError);
   expect((error as AggregateError).message).toBe("spawn synthetic-command ENOENT");
   expect((error as AggregateError).errors).toEqual([
@@ -233,7 +274,9 @@ it("reports a Linux startup failure ahead of its unconfirmed cleanup", async () 
 it("bounds a refused launch when the waiting anchor never answers its cancel", async () => {
   clock();
   const stub = mockWritableRelay();
+  const onInputSubmitted = vi.fn();
   const outcome = startRelay({
+    onInputSubmitted,
     initiateSpawn: () => {
       throw new Error("launch authority revoked");
     },
@@ -242,6 +285,7 @@ it("bounds a refused launch when the waiting anchor never answers its cancel", a
   relayPeer(stub).emit({ type: "prepared" });
   await nextTurn();
   await vi.advanceTimersByTimeAsync(GRACEFUL_CANCEL_TIMEOUT_MS * 2);
+  expect(onInputSubmitted).not.toHaveBeenCalled();
   expect(await outcome).toMatchObject({
     message: "launch authority revoked",
     errors: [
@@ -749,6 +793,64 @@ it.each(["darwin", "linux", "uncertified"] as const)(
       exit: { code: 0, signal: null },
     });
     expect(platform === "linux" ? groupProbe.mock.calls : []).toEqual([]);
+  },
+);
+
+it.each(["silent", "draining", "stuck"] as const)(
+  "separates a %s native anchor from one still finishing forced cleanup",
+  async (mode) => {
+    const f = mockWritableRelay("linux");
+    const starting = startRelay();
+    const { emit } = relayPeer(f);
+    emit({ type: "ready", commandPid: 1234, anchorPid: 1235 });
+    const adapter = await starting;
+    const kill = vi.spyOn(process, "kill").mockReturnValue(true);
+    const now = clock();
+    const advance = async (ms: number) => {
+      now.mockReturnValue(performance.now() + ms);
+      await vi.advanceTimersByTimeAsync(ms);
+      await nextTurn();
+    };
+    const [outcomes, settled] = observeSettlement(
+      Promise.allSettled([adapter.wait(), adapter.waitForExtinction()]),
+    );
+    runWithProcessCleanupBudget({ deadline: 13_000, warn: vi.fn() }, () => adapter.kill("SIGTERM"));
+    await advance(1_500);
+    if (mode !== "silent") {
+      emit({ type: "cancel-received" });
+    }
+    await advance(750);
+    const ownerKill = [-f.child.pid!, "SIGKILL"];
+    if (mode === "silent") {
+      expect(kill.mock.calls).toContainEqual(ownerKill);
+      const [, extinction] = await outcomes;
+      expect(extinction).toMatchObject({
+        reason: expect.objectContaining({
+          message: expect.stringContaining("did not answer forced cancellation"),
+        }),
+      });
+      return;
+    }
+    expect(settled).not.toHaveBeenCalled();
+    expect(kill.mock.calls).not.toContainEqual(ownerKill);
+    if (mode === "stuck") {
+      await advance(750);
+      expect(kill.mock.calls).toContainEqual(ownerKill);
+      expect((await outcomes).map((result) => result.status)).toEqual(["rejected", "rejected"]);
+      return;
+    }
+    emit({ type: "root-result", code: null, signal: "SIGKILL" });
+    f.stdout.end();
+    f.stderr.end();
+    f.lineage.end();
+    emit({ type: "closing", reason: "cancel", descendantsReaped: true });
+    await nextTurn();
+    f.control.destroy();
+    f.disconnectMock();
+    f.emitExit(0);
+    await advance(100);
+    expect((await outcomes).map((result) => result.status)).toEqual(["fulfilled", "fulfilled"]);
+    expect(kill.mock.calls).not.toContainEqual(ownerKill);
   },
 );
 

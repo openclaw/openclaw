@@ -1,4 +1,5 @@
 import { createMemo, onSettled } from "solid-js";
+import { isSettingsTakeover } from "../app-navigation.ts";
 import { sameRouteLocation } from "../app-route-paths.ts";
 import type { ShellViewHost } from "../app/app-shell-view-state.ts";
 import { hasOperatorReadAccess } from "../app/operator-access.ts";
@@ -172,7 +173,16 @@ export function ShellSettingsSidebar(props: {
           ? context.agents.listRead
           : null,
       agentIdentity: context.agentIdentity,
-      settingsAgentSelection: context.settingsAgentSelection,
+      settingsAgentSelection:
+        props.sidebarProps.activeRouteId === "settings" ||
+        isSettingsTakeover(
+          props.sidebarProps.activeRouteId,
+          gatewaySnapshot.hello?.controlUiTabs,
+          host.routeState.location,
+          context.basePath,
+        )
+          ? context.settingsAgentSelection
+          : context.agentSelection,
       activePathname: host.routeState.location?.pathname ?? "",
       activeSearch: host.routeState.location?.search ?? "",
       activeHash: host.routeState.location?.hash ?? "",

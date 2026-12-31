@@ -1,12 +1,16 @@
 import { execFileSync } from "node:child_process";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { countProviderBranches, main } from "../../scripts/check-provider-branching-ratchet.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createNestedGitEnv } from "../helpers/temp-repo.js";
 import { fixtureFiles } from "./script-fixture-files.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => vi.restoreAllMocks());
+beforeEach(() => vi.stubEnv("GITHUB_ACTIONS", ""));
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
 
 it.each([
   ['if (provider === "zai") {', 1],
@@ -29,7 +33,6 @@ it("passes at the allowlisted count and fails when a file adds a branch", () => 
   const sourcePath = "src/agents/example.ts";
   const lean = 'export const lean = (provider: string) => provider === "ollama";\n';
   write(sourcePath, lean);
-  // Test helpers are out of scope, including files inside a test-helpers directory.
   write("src/agents/test-helpers/live-candidates.ts", lean);
   write("config/provider-branching-allowlist.txt", `${sourcePath}\t1\n`);
   for (const args of [["init"], ["add", "."], ["commit", "-m", "fixture"]]) {

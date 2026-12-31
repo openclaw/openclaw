@@ -1,5 +1,10 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+  captureAgent,
+  makeCall,
+  user,
+} from "../../../packages/agent-core/src/agent-loop.test-support.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { typeCheckSources } from "../../../test/helpers/typescript.js";
 import { projectAgentHistoryActivity } from "../../infra/agent-activity-events.js";
@@ -85,6 +90,7 @@ import {
   selectRuns,
   waitAtBoundary,
 } from "./agents-wait-tool.test-support.js";
+import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 
 function persistCollectorReadFixture(
   state: Pick<RegistryState, "publishSubagentRunsAfterAtomicStore">,
@@ -203,6 +209,61 @@ describe("agents_wait", () => {
     registryEvents.read
       .mockReset()
       .mockImplementation(async (runIds) => preparedRuns(() => selectRuns(records, runIds)));
+  });
+
+  it("lets a chat correction end agents_wait while the child keeps running", async () => {
+    const child = addRun("working");
+    const tool = createMainSessionWaitTool();
+    const call = {
+      ...makeCall(tool.name),
+      arguments: { ids: [child.runId], awaitResults: true, timeoutSeconds: 3 },
+    };
+    const { agent, requests } = captureAgent([tool], {}, [
+      [call],
+      [{ type: "text", text: "done" }],
+    ]);
+    const run = agent.prompt("Collect the child result");
+    await vi.waitFor(() => expect(registryEvents.listeners.size).toBe(1));
+    const correction = user("Stop waiting");
+    agent.admitSteeringMessage(correction, "after-tool")();
+    await run;
+    expect(requests[1]?.slice(-2)).toMatchObject([
+      { role: "toolResult", details: { reason: "user_steer" } },
+      correction,
+    ]);
+    expect(registryEvents.listeners.size).toBe(0);
+    expect(child.execution.status).toBe("running");
+    addRun(child.runId, { status: "done" });
+    expect((await tool.execute("collect", { ids: [child.runId] })).details).toMatchObject({
+      completed: [{ runId: child.runId, result: "result-working" }],
+    });
+  });
+
+  it("keeps agents_wait running for another session's message until the child finishes", async () => {
+    const child = addRun("working");
+    const tool = createMainSessionWaitTool();
+    const call = {
+      ...makeCall(tool.name),
+      arguments: { ids: [child.runId], awaitResults: true, timeoutSeconds: 30 },
+    };
+    const { agent, requests } = captureAgent([tool], {}, [
+      [call],
+      [{ type: "text", text: "done" }],
+    ]);
+    const run = agent.prompt("Collect the child result");
+    await vi.waitFor(() => expect(registryEvents.listeners.size).toBe(1));
+    const report = user("Report from another session");
+    agent.admitSteeringMessage(report, "after-step")();
+    addRun(child.runId, { status: "done" });
+    registryEvents.listeners.forEach((listener) => listener());
+    await run;
+    expect(requests[1]?.slice(-2)).toMatchObject([
+      {
+        role: "toolResult",
+        details: { completed: [{ runId: child.runId, result: "result-working" }] },
+      },
+      report,
+    ]);
   });
 
   it("composes real collector outputs through discovery, describe, and generated declarations", async () => {
@@ -450,6 +511,43 @@ describe("agents_wait", () => {
       expect(wait.state.result).toBeUndefined();
       await vi.advanceTimersByTimeAsync(1);
       expect(wait.state.result).toEqual({ completed: [], pending: ["clock-step"] });
+    },
+  );
+
+  it.each([
+    { args: { timeoutSeconds: 300 }, expectedMs: 150_000 },
+    { args: { awaitResults: true }, expectedMs: 150_000 },
+    { args: { awaitResults: true, timeoutSeconds: 300 }, expectedMs: 150_000 },
+    { args: { timeoutSeconds: 1 }, expectedMs: 1_000 },
+  ])(
+    "returns pending after $expectedMs ms with a transport deadline and $args",
+    async ({ args, expectedMs }) => {
+      vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+      addRun("slow-child");
+      const tool = createMainSessionWaitTool();
+      const controller = new AbortController();
+      const settled = vi.fn();
+      const waiting = observe(
+        withGatewayToolCallerIdentity(
+          {
+            agentId: "main",
+            sessionKey: MAIN,
+            collectorWaitDeadlineMs: performance.now() + 150_000,
+          },
+          () => tool.execute("wait", { ids: ["slow-child"], ...args }, controller.signal),
+        ).then(settled),
+      );
+      onTestFinished(async () => {
+        controller.abort();
+        await waiting;
+        vi.useRealTimers();
+      });
+      await vi.advanceTimersByTimeAsync(expectedMs - 1);
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toHaveBeenCalledWith(
+        expect.objectContaining({ details: { completed: [], pending: ["slow-child"] } }),
+      );
     },
   );
 

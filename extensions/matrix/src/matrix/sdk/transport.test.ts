@@ -1,3 +1,6 @@
+import { calculateRetryBackoff } from "matrix-js-sdk/lib/http-api/index.js";
+import { createClient } from "matrix-js-sdk/lib/matrix.js";
+import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MatrixMediaSizeLimitError } from "../media-errors.js";
@@ -105,6 +108,38 @@ describe("performMatrixRequest", () => {
       } finally {
         await client.stopWithoutPersist();
       }
+    });
+  });
+
+  it("ends SDK requests as AbortError once the client generation stops, so the SDK never retries them", async () => {
+    const { MatrixClient } = await import("../sdk.js");
+    let requestReceived!: () => void;
+    const received = new Promise<void>((resolve) => {
+      requestReceived = resolve;
+    });
+    // A homeserver that never answers, like a slow one during account startup.
+    await withServer(requestReceived, async (url) => {
+      const client = new MatrixClient(url, "fixture-token", {
+        encryption: false,
+        ssrfPolicy: { allowPrivateNetwork: true },
+      });
+      const inFlight = client
+        .getUserProfile("@fixture:example.org")
+        .catch((error: unknown) => error);
+      await received;
+      client.abortPendingRequests();
+      const afterStop = await client
+        .getUserProfile("@fixture:example.org")
+        .catch((error: unknown) => error);
+
+      // matrix-js-sdk retries connection errors for about 30 s, but not AbortError.
+      for (const error of [await inFlight, afterStop]) {
+        expect(error).toMatchObject({ name: "AbortError" });
+        expect(calculateRetryBackoff(error, 1, true)).toBe(-1);
+      }
+      // A request rejected before dispatch keeps its proven-unsent custody.
+      expect(afterStop).toBeInstanceOf(PlatformMessageNotDispatchedError);
+      await client.stopWithoutPersist();
     });
   });
 
@@ -260,18 +295,26 @@ describe("createMatrixGuardedFetch", () => {
     expect(cancel).toHaveBeenCalledOnce();
   });
 
-  it("strips matrix-js-sdk state_after sync opt-in from /sync requests", async () => {
+  it("strips the SDK's state_after opt-in without dropping the sync filter or timeout", async () => {
     const runtimeFetch = stubResponse("{}", { "content-type": "application/json" });
+    runtimeFetch.mockResolvedValueOnce(Response.json({ filter_id: "abc" }));
+    const client = createClient({
+      baseUrl: "http://127.0.0.1:8008",
+      userId: "@user:example.org",
+      accessToken: "fixture-token",
+      fetchFn: guardedFetch(),
+    });
 
-    const response = await guardedFetch()(
-      "http://127.0.0.1:8008/_matrix/client/v3/sync?filter=abc&org.matrix.msc4222.use_state_after=true&timeout=30000",
-    );
-
-    await expect(response.json()).resolves.toEqual({});
-    expect(runtimeFetch).toHaveBeenCalledTimes(1);
-    expect(runtimeFetch.mock.calls.at(0)?.[0]).toBe(
-      "http://127.0.0.1:8008/_matrix/client/v3/sync?filter=abc&timeout=30000",
-    );
+    try {
+      await client.syncLeftRooms();
+      const syncUrl = runtimeFetch.mock.lastCall?.[0];
+      expect.assert(typeof syncUrl === "string");
+      const url = new URL(syncUrl);
+      expect(url.pathname).toBe("/_matrix/client/v3/sync");
+      expect(Object.fromEntries(url.searchParams)).toEqual({ filter: "abc", timeout: "0" });
+    } finally {
+      client.stopClient();
+    }
   });
 });
 

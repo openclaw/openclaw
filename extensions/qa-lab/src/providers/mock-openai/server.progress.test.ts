@@ -6,6 +6,7 @@ import {
   buildChannelStreamingFixtureEvents,
   resolveTelegramChannelStreamingPause,
 } from "./mock-openai-events.js";
+import { classifyMockOpenAiRequest, normalizeResponsesInput } from "./mock-openai-input.js";
 import {
   anthropicCall,
   completedResult,
@@ -55,7 +56,7 @@ const NOTIFICATION_CONTEXT = {
 };
 
 const RUNNING_OUTPUT =
-  "Command still running (session lucky-slug, pid 3128). Use process (list/poll/log/write/send-keys/submit/paste/kill/clear/remove) for follow-up.";
+  "Command still running (session lucky-slug, pid 3128), times out in 30m. Use process (list/poll/log/write/send-keys/submit/paste/kill/clear) to control it. New output while it runs does not start another turn.";
 const EXIT_ZERO = "\n\nProcess exited with code 0.";
 
 function expectStage(payload: unknown, phase: string, text: string) {
@@ -300,6 +301,32 @@ it.each<[string, ProgressResult[], boolean, string]>([
   expectResponseText(await requestProgress("responses", prompt, results), expected);
 });
 
+it("preserves the Telegram current-session answer through the candidate completion check", async () => {
+  const server = await startMockServer();
+  const turn = userInputs(
+    "Telegram current session_status QA check. Call session_status with sessionKey set to current, then reply with the exact QA marker and resolved session key.",
+    functionCall(
+      "dispatch_action",
+      { id: "session_status", args: { sessionKey: "current" } },
+      "status",
+    ),
+    makeToolOutputWithCallId(
+      "status",
+      "🧵 Session: agent:qa:telegram:group:-123 • updated just now",
+    ),
+  );
+  const final = await respond(server, turn);
+  expectResponseText(final, "QA-TELEGRAM-CURRENT-SESSION-OK agent:qa:telegram:group:-123");
+  const check = await respond(server, [
+    ...turn,
+    ...outputItems(final),
+    ...userInputs(
+      "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status.",
+    ),
+  ]);
+  expectResponseText(check, "NO_REPLY");
+});
+
 it("selects commentary, exec, and final delivery for the actual Telegram scenario prompt", async () => {
   const server = await startMockServer();
   const captured = new Error("captured the scenario's provider input");
@@ -338,6 +365,42 @@ it("selects commentary, exec, and final delivery for the actual Telegram scenari
     { type: "function_call", name: "exec" },
   ]);
   const call = outputToolCall(plan, "exec");
+  const result = makeToolOutputWithCallId(String(call.call_id), "SLACK-QA-OUTPUT-00000000");
+  const completed = [...input, ...outputItems(plan), result];
+  const answer = await request(completed);
+  expectStage(answer, "final_answer", "SLACK-QA-COMMENTARY-DONE-00000000");
+  const checkInput = [
+    ...completed,
+    ...outputItems(answer),
+    ...userInputs(
+      "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status.",
+    ),
+  ];
+  expectResponseText(await request(checkInput), "NO_REPLY");
+  const debug = await readDebugRequest(server);
+  expect(debug.requestKind).toBe("fixture-completion-check");
+  expect(debug.toolOutputCallId).toBe(call.call_id);
+  expect(debug.plannedToolName).toBeUndefined();
+  const items = normalizeResponsesInput(checkInput);
+  for (const [index, change] of [
+    [-2, { content: [{ type: "output_text", text: "SLACK-QA-COMMENTARY-DONE-FFFFFFFF" }] }],
+    [-2, { phase: "commentary" }],
+    [-3, { output: "SLACK-QA-OUTPUT-FFFFFFFF" }],
+    [-3, { is_error: true }],
+    [-3, { isError: true }],
+    [-3, { call_id: "other" }],
+    [-4, { name: "read" }],
+    [-4, { arguments: JSON.stringify({ command: "other" }) }],
+    [-5, { content: [{ type: "output_text", text: "SLACK-QA-COMMENTARY-FFFFFFFF" }] }],
+    [0, { content: "An unrelated operation" }],
+    [-1, { content: "Continue unfinished work" }],
+  ] as const) {
+    const changed = items.with(index, { ...items.at(index), ...change });
+    expect(classifyMockOpenAiRequest(changed, {}), JSON.stringify(change)).not.toBe(
+      "fixture-completion-check",
+    );
+  }
+
   const running = [...input, call, makeToolOutputWithCallId(String(call.call_id), RUNNING_OUTPUT)];
   const poll = outputToolCall(await request(running), "process");
   expect(poll.arguments).toBe(

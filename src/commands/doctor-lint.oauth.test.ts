@@ -27,8 +27,9 @@ vi.mock("../flows/doctor-health-contributions.js", () => ({
 vi.mock("../agents/prepared-model-catalog.js", () => ({
   readPreparedModelCatalog: async () => [],
 }));
+// mock-isolation: OAuth custody is real; coding-tool construction is outside this boundary.
 vi.mock("../agents/agent-tools.js", () => ({
-  createOpenClawCodingTools: () => [],
+  createOpenClawCodingToolsInternalAsync: async () => [],
 }));
 vi.mock("../plugins/provider-runtime.js", () => ({
   inspectProviderToolSchemasWithPlugin: () => [],
@@ -160,13 +161,14 @@ describe("Doctor OAuth snapshot isolation", () => {
         const network = rotatingOAuthServer(rejected);
         mocks.fetch.mockImplementation(network.fetch);
         await withMcpOAuthProviderForTest({ identity: IDENTITY }, async (provider) => {
-          await provider.saveClientInformation?.({ client_id: "fixture-client" });
+          await provider.saveClientInformation?.({ client_id: "fixture-client", issuer: ISSUER });
           await provider.saveDiscoveryState?.({ authorizationServerUrl: ISSUER });
           await provider.saveTokens({
             access_token: "fixture-access-0",
             refresh_token: "fixture-refresh-0",
             token_type: "Bearer",
             expires_in: rejected ? 3600 : -1,
+            issuer: ISSUER,
           });
         });
         const databasePath = resolveOpenClawStateSqlitePath(process.env);

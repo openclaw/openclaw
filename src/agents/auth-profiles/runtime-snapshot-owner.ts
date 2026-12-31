@@ -14,6 +14,7 @@ import {
   resolveLegacyAuthProfileSourceCandidates,
   type LegacyAuthProfileSource,
 } from "./legacy-source-files.js";
+import { resolveOAuthRenewal, type OAuthRenewal } from "./oauth-shared.js";
 import { shouldUseMainOwnerForLocalOAuthCredential } from "./ownership.js";
 import {
   resolveSharedAuthStoreOwnership,
@@ -372,6 +373,7 @@ export function runtimeAuthMetadataState(
               otherModelCooldowns: stats.otherModelCooldowns,
               disabledUntil: stats.disabledUntil,
               disabledReason: stats.disabledReason,
+              signInRejected: stats.signInRejected,
             };
             return Object.values(availability).some((value) => value !== undefined)
               ? [[profileId, availability] as const]
@@ -389,7 +391,8 @@ export function classifyRuntimeAuthProfileSnapshotChange(
   next:
     | Pick<OwnedRuntimeAuthProfileStoreSnapshotEntry, "store" | "owner" | "legacyCandidates">
     | undefined,
-): "unchanged" | "availability" | "catalog" {
+  confirmedRenewal?: OAuthRenewal,
+): "unchanged" | "availability" | "catalog" | OAuthRenewal {
   const metadata = (entry: typeof previous, includeAvailability = true) =>
     entry && {
       state: runtimeAuthMetadataState(entry.store, includeAvailability),
@@ -399,9 +402,23 @@ export function classifyRuntimeAuthProfileSnapshotChange(
   if (isDeepStrictEqual(metadata(previous), metadata(next))) {
     return "unchanged";
   }
-  return isDeepStrictEqual(metadata(previous, false), metadata(next, false))
-    ? "availability"
-    : "catalog";
+  const previousFacts = metadata(previous, false);
+  const nextFacts = metadata(next, false);
+  if (isDeepStrictEqual(previousFacts, nextFacts)) {
+    return "availability";
+  }
+  if (
+    !confirmedRenewal ||
+    !previousFacts ||
+    !nextFacts ||
+    !isDeepStrictEqual(
+      { ...previousFacts, state: { ...previousFacts.state, profiles: {} } },
+      { ...nextFacts, state: { ...nextFacts.state, profiles: {} } },
+    )
+  ) {
+    return "catalog";
+  }
+  return resolveOAuthRenewal(previousFacts.state.profiles, nextFacts.state.profiles) ?? "catalog";
 }
 
 export function pruneAuthProfileStoreReferences(

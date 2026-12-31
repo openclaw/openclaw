@@ -95,7 +95,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
   const archiveActor = gatewayClientSessionCreator(client);
   const callerScopes = client?.connect.scopes ?? [];
   const callerIsAdmin = client === null || callerScopes.includes(ADMIN_SCOPE);
-  const directPermissionSelection = client !== null && !isSyntheticGatewayCaller(client);
+  const directClient = client !== null && !isSyntheticGatewayCaller(client);
   const commandSelection = getGatewayToolCallerIdentity();
   const pluginOwnerId = client?.internal?.pluginRuntimeOwnerId;
   const discovery = await discoverSessionPatchTargets(cfg, params);
@@ -228,16 +228,18 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
     prepared: activePrepared,
   } = preparation;
 
-  const catalogWait = createSessionModelCatalogWait(
-    [
-      params.signal,
-      client?.connectionSignal,
-      operatorAuthority?.signal,
-      client?.internal?.operatorRunAuthority?.signal,
-      client?.internal?.operatorAccessAuthority?.signal,
-    ],
-    "The session was not changed",
-  );
+  const newWait = () =>
+    createSessionModelCatalogWait(
+      [
+        params.signal,
+        client?.connectionSignal,
+        operatorAuthority?.signal,
+        client?.internal?.operatorRunAuthority?.signal,
+        client?.internal?.operatorAccessAuthority?.signal,
+      ],
+      "The session was not changed",
+    );
+  const catalogWait = newWait();
   const catalogs = createSessionPatchCatalogPreparation(
     (agentId) => catalogWait.run(() => params.context.loadGatewayModelCatalogSnapshot({ agentId })),
     params.diagnostics,
@@ -263,8 +265,10 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
         loadCatalog: catalogs.load,
       });
       timing?.mark("lifecycleAdmission");
+      const { kind, byPatch } = patchGroups.resolveSessionPatchLifecycleTargets(activePrepared);
       await runSessionMutation({
-        ...patchGroups.resolveSessionPatchLifecycleTargets(activePrepared),
+        kind,
+        targets: [...byPatch.values()],
         prepare: async () => {
           for (const target of activePrepared) {
             target.archivePreparation?.drain.handoffToMutation();
@@ -455,7 +459,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                           patch: target.fullPatch,
                           recordFullAccessConsent:
                             callerIsAdmin &&
-                            (directPermissionSelection ||
+                            (directClient ||
                               isSessionPermissionSelectionTarget(
                                 commandSelection,
                                 target.targetAgentId,
@@ -490,6 +494,9 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                           callerCanConsent: callerIsAdmin && !isSyntheticGatewayCaller(client),
                           operatorAuthority,
                           catalog: (await catalogs.available(target.targetAgentId))?.entries,
+                          hydrateThinkingCatalog: false,
+                          waitForRuntimeChoice:
+                            params.targets.length > 1 ? newWait().run : catalogWait.run,
                           validateModelSelection: projected.validateModelSelection,
                           placement: { context: params.context, sessionKey: primaryKey },
                         });
@@ -656,7 +663,10 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                 const groupStore = {
                   includeArchiveUndoMarkers: Boolean(params.archiveUndo),
                   ...(storage ? { env: storage.env, retainedExecution: storage.execution } : {}),
-                  onLifecycleCommitted: () => afterLifecycleCommit.forEach((apply) => apply()),
+                  onLifecycleCommitted: () => {
+                    afterLifecycleCommit.forEach((apply) => apply());
+                    params.onLabelCommitted?.();
+                  },
                   afterCommitted: patchEffects.createSessionPatchCategoryRegistration(params),
                   assertCommitAllowed,
                   sessionKeys: selectedSessionKeys,
@@ -666,6 +676,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                   store: groupStore,
                   followSharingRegistration: params.followSharingRegistration,
                   targets: group,
+                  onResponseBaseline: params.onResponseBaseline,
                   project: projectGroup,
                   timing: groupTiming,
                 });
@@ -694,9 +705,11 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                   if (outcome.ok && outcome.applied) {
                     modelSelection.refreshSessionPatchQueuedSelection({
                       cfg,
+                      operatorPolicy: operatorAuthority?.modelPolicy,
                       entry: outcome.entry,
+                      directClient,
                       patch: target.fullPatch,
-                      sessionKey: target.canonicalKey,
+                      target: byPatch.get(target)!,
                       agentId: target.targetAgentId,
                       catalog: (await catalogs.available(target.targetAgentId))?.entries,
                     });
@@ -743,11 +756,12 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
   }
 
   timing?.mark("effects");
-  const archivedSessionsCommitted = await patchEffects.publishSessionPatchEffects({
+  const effects = await patchEffects.publishSessionPatchEffects({
     cfg,
     context: params.context,
     callerScopes,
     callerCanManageCron: callerIsAdmin,
+    readSessionSharing: params.readSessionSharing,
     requesterProfileId: operatorAuthority?.profileId,
     diagnostics: params.diagnostics,
     targets: activePrepared.flatMap((target) => {
@@ -776,7 +790,8 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
   }
   return {
     ok: true as const,
-    archivedSessionsCommitted,
+    ...effects,
+    operatorPolicy: operatorAuthority?.modelPolicy,
     cfg,
     outcomes: outcomes as MutationOutcome[],
     preparedByIndex,

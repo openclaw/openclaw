@@ -1,6 +1,7 @@
 import type { Model } from "@openclaw/llm-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { streamSimpleOpenAIResponses } from "../providers/openai-responses.js";
+import { modelRequestBodyState } from "./model-request-body.js";
 import {
   responsesServiceTierObserver,
   type ResponsesServiceTierObservation,
@@ -10,6 +11,7 @@ import type { SdkResponse } from "./openai-responses-sdk.test-support.js";
 const sseState = vi.hoisted(() => ({
   outcomes: [] as Array<Error | SdkResponse>,
   requests: [] as Array<Record<string, unknown>>,
+  requestBodies: [] as Uint8Array<ArrayBuffer>[],
 }));
 
 vi.mock("openai", async () => {
@@ -39,6 +41,7 @@ function completedResponse(
   cacheWriteTokens = 0,
   cacheWriteDetails?: { ttl_30m_tokens: number; ttl_12h_tokens: number },
   billedTicks?: unknown,
+  modelId = model.id,
 ): SdkResponse {
   return {
     data: (async function* () {
@@ -46,7 +49,7 @@ function completedResponse(
         type: "response.completed",
         response: {
           id: "resp_priced",
-          model: "gpt-5.5",
+          model: modelId,
           status: "completed",
           service_tier: serviceTier,
           output: [
@@ -80,6 +83,7 @@ describe("managed Responses transport service-tier pricing", () => {
   afterEach(() => {
     sseState.outcomes.length = 0;
     sseState.requests.length = 0;
+    sseState.requestBodies.length = 0;
   });
 
   it.each([
@@ -117,8 +121,63 @@ describe("managed Responses transport service-tier pricing", () => {
   });
 
   it.each([
+    { route: "managed", id: "gpt-6-astra" },
+    { route: "simple", id: "gpt-6-astra" },
+    { route: "managed", id: "gpt-6.1-sol" },
+    { route: "simple", id: "gpt-6.1-sol" },
+    { route: "proxy", id: "gpt-6-astra" },
+    { route: "proxy", id: "gpt-6.1-sol" },
+  ])("prices $id Ultrafast on the $route route", async ({ route, id }) => {
+    sseState.outcomes.push(
+      completedResponse("ultrafast", 250_000, 250_000, undefined, undefined, id),
+    );
+    const streamFn =
+      route === "simple" ? streamSimpleOpenAIResponses : createOpenAIResponsesTransportStreamFn();
+    const result = await (
+      await streamFn(
+        {
+          ...model,
+          id,
+          baseUrl: route === "proxy" ? "https://proxy.example/v1" : model.baseUrl,
+          cost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
+        },
+        { messages: [] },
+        {
+          apiKey: "test-key",
+          transport: "sse",
+          onPayload: (payload: unknown) => ({
+            ...(payload as Record<string, unknown>),
+            service_tier: "ultrafast",
+          }),
+        },
+      )
+    ).result();
+    expect(result.stopReason).toBe("stop");
+    expect(sseState.requests[0]?.service_tier).toBe("ultrafast");
+    expect(result.usage.cost).toMatchObject(
+      route === "proxy"
+        ? {
+            input: 1,
+            output: 10,
+            cacheRead: 0.025,
+            cacheWrite: 0.625,
+            total: expect.closeTo(11.65, 10),
+          }
+        : {
+            input: 6,
+            output: 60,
+            cacheRead: expect.closeTo(0.15, 10),
+            cacheWrite: 3.75,
+            total: expect.closeTo(69.9, 10),
+          },
+    );
+  });
+
+  it.each([
     { route: "managed", tier: "flex", expected: 6 },
     { route: "simple", tier: "flex", expected: 6 },
+    { route: "managed", tier: "fast", expected: 30 },
+    { route: "simple", tier: "fast", expected: 30 },
     { route: "managed", tier: undefined, expected: 12 },
     { route: "simple", tier: undefined, expected: 12 },
   ] as const)(
@@ -153,6 +212,103 @@ describe("managed Responses transport service-tier pricing", () => {
       expect(result.usage.cost.total).toBeCloseTo(expected, 6);
     },
   );
+
+  it.each([
+    { route: "managed", served: undefined, baseUrl: "https://proxy.example/v1", expected: 12 },
+    { route: "simple", served: undefined, baseUrl: "https://proxy.example/v1", expected: 12 },
+    { route: "managed", served: "fast", baseUrl: "https://proxy.example/v1", expected: 30 },
+    { route: "simple", served: "fast", baseUrl: "https://proxy.example/v1", expected: 30 },
+    { route: "managed", served: undefined, baseUrl: "https://us.api.openai.com/v1", expected: 30 },
+    { route: "simple", served: undefined, baseUrl: "https://us.api.openai.com/v1", expected: 30 },
+  ] as const)(
+    "preserves Fast pricing on $route at $baseUrl (served=$served)",
+    async ({ route, served, baseUrl, expected }) => {
+      sseState.outcomes.push(completedResponse(served));
+      const streamFn =
+        route === "simple" ? streamSimpleOpenAIResponses : createOpenAIResponsesTransportStreamFn();
+      const result = await (
+        await streamFn(
+          { ...model, baseUrl },
+          { messages: [] },
+          {
+            apiKey: "test-key",
+            transport: "sse",
+            onPayload: (payload: unknown) => ({
+              ...(payload as Record<string, unknown>),
+              service_tier: "fast",
+            }),
+          },
+        )
+      ).result();
+      expect(sseState.requests[0]?.service_tier).toBe("fast");
+      expect(result.stopReason).toBe("stop");
+      expect(result.usage.cost.total).toBe(expected);
+    },
+  );
+
+  it.each([
+    { route: "managed", encoder: "toJSON" },
+    { route: "simple", encoder: "toJSON" },
+    { route: "managed", encoder: "final encoder" },
+    { route: "simple", encoder: "final encoder" },
+  ])("prices $route from the bytes after $encoder removes the tier", async ({ route, encoder }) => {
+    sseState.outcomes.push(completedResponse(undefined));
+    const options = {
+      apiKey: "test-key",
+      transport: "sse" as const,
+      onPayload: (payload: unknown) => ({
+        ...(payload as Record<string, unknown>),
+        service_tier: "ultrafast",
+        ...(encoder === "toJSON"
+          ? {
+              toJSON(this: Record<string, unknown>) {
+                const wire = { ...this };
+                delete wire.toJSON;
+                delete wire.service_tier;
+                return wire;
+              },
+            }
+          : {}),
+      }),
+    };
+    if (encoder === "final encoder") {
+      modelRequestBodyState(options).encode = async (payload, finalize) => {
+        const wire = { ...((finalize ? finalize(payload) : payload) as Record<string, unknown>) };
+        delete wire.service_tier;
+        return { body: new TextEncoder().encode(JSON.stringify(wire, null, 2)), stream: true };
+      };
+    }
+    const streamFn =
+      route === "simple" ? streamSimpleOpenAIResponses : createOpenAIResponsesTransportStreamFn();
+    const result = await (
+      await streamFn({ ...model, id: "gpt-6.1-sol" }, { messages: [] }, options)
+    ).result();
+    const wire = JSON.parse(new TextDecoder().decode(sseState.requestBodies[0]));
+    expect(wire).not.toHaveProperty("service_tier");
+    expect(result.stopReason).toBe("stop");
+    expect(result.usage.cost.total).toBe(12);
+  });
+
+  it.each(["managed", "simple"])("observes the raw scale tier on %s", async (route) => {
+    sseState.outcomes.push(completedResponse("default"));
+    const observed: ResponsesServiceTierObservation[] = [];
+    const options = {
+      apiKey: "test-key",
+      transport: "sse" as const,
+      onPayload: (payload: unknown) => ({
+        ...(payload as Record<string, unknown>),
+        service_tier: "scale",
+      }),
+    };
+    responsesServiceTierObserver.set(options, (value) => observed.push(value));
+    const streamFn =
+      route === "simple" ? streamSimpleOpenAIResponses : createOpenAIResponsesTransportStreamFn();
+    const result = await (await streamFn(model, { messages: [] }, options)).result();
+    expect(result.stopReason).toBe("stop");
+    expect(observed).toEqual([
+      expect.objectContaining({ requestedTier: "scale", responseTier: "default" }),
+    ]);
+  });
 
   it.each([
     { route: "managed", ttl: "30m", expectedWrite: 2.5 },
