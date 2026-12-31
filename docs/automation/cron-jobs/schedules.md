@@ -48,7 +48,9 @@ Agent turns and main-session events missed while the Gateway was offline wait ab
 | ------------------------- | ------------------------ | ------- | ------------------------------------------------------------------------------ |
 | `--lifetime` (`lifetime`) | `temporary` or `lasting` | Unset   | Labels the job and keeps a completed one-shot disabled instead of deleting it. |
 
-Use `openclaw automations edit <job-id> --lifetime temporary` for a short-term task or `lasting` for one you plan to reuse. Both labels have the same scheduling behavior. Setting either turns off deletion after a successful run. Do not combine a lifetime with `--delete-after-run` or `deleteAfterRun: true`.
+A `temporary` job retires when its one-shot succeeds or it reports that its task is finished and requests a stop. A `lasting` job pauses instead. Do not combine a lifetime with `--delete-after-run` or `deleteAfterRun: true`.
+
+Retired jobs cannot run and are removed after 30 days by default (`cron.retiredJobRetention`). Before removal, use `openclaw automations edit <job-id> --lifetime lasting` to keep the job without restarting it. Enabling it also cancels retirement, but allows scheduled runs. Pausing alone never starts the timer.
 
 ### Heartbeat task migration
 

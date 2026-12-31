@@ -385,6 +385,14 @@ it.each([
     message: {
       ...message(runId, "Helper result"),
       provenance: { kind: "inter_session", sourceTool },
+      __openclaw: {
+        requesterOrigin: {
+          sessionKey: "agent:main:sender",
+          messageProvider: "telegram",
+          senderId: "1001",
+          senderUsername: "guest",
+        },
+      },
     },
     recoverySource,
     trackCompletion: true,
@@ -403,7 +411,11 @@ it.each([
   await closeOpenClawAgentDatabasesAsync();
   expect(readEntry()).toMatchObject({
     lifecycleRunId: runId,
-    resumeAfterRestart: { sourceRunId: runId, admittedSource: recoverySource },
+    resumeAfterRestart: {
+      sourceRunId: runId,
+      admittedSource: recoverySource,
+      sourcePolicy: { sender: { senderId: "1001", senderUsername: "guest" } },
+    },
   });
   expect(await submitted(`${runId}:user`)).toEqual(receipt.message);
 });

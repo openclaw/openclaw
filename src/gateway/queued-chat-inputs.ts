@@ -47,6 +47,7 @@ import { chatRef } from "../sessions/chat-ref.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
 import { readReplyRecipient } from "../sessions/reply-recipient.js";
 import { isCronRunSessionKey } from "../sessions/session-key-utils.js";
+import { captureSourcePolicy } from "../sessions/source-policy.js";
 import { MEDIA_ONLY_USER_TEXT } from "../sessions/user-turn-media.js";
 import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
 import { wakeForOwed, type OwedWake } from "../sessions/wake.js";
@@ -315,6 +316,9 @@ async function recoverSessionSend(
       {
         operatorAuthority: authority?.authority,
         permissionCeiling: operatorSource.permissionCeiling,
+        restored: {
+          policy: captureSourcePolicy({}, message["__openclaw"]?.requesterOrigin),
+        },
         assertCurrent,
       },
     );
@@ -535,13 +539,15 @@ export async function continueSessionQueuedInputs(
     try {
       if (owedKind && typeof owedText === "string") {
         const requester = JSON.stringify(owedSource) ?? "";
+        const sourcePolicy = originFacts?.sourcePolicy;
+        const access = JSON.stringify([requester, sourcePolicy]);
         const admitRequester =
-          admitOwed.get(requester) ??
+          admitOwed.get(access) ??
           (() =>
             run(() =>
-              captureOwedRequesterTarget(chatRef(target), owedSource, context, assertCurrent),
+              captureOwedRequesterTarget(chatRef(target), originFacts, context, assertCurrent),
             ));
-        admitOwed.set(requester, admitRequester);
+        admitOwed.set(access, admitRequester);
         owedResults.push({
           owed: {
             id: row.idempotency_key,
@@ -552,6 +558,7 @@ export async function continueSessionQueuedInputs(
               sourceRunId: normalizeOptionalString(originFacts?.sourceRunId),
               execDelivery: readExecExitDelivery(originFacts?.execDelivery),
               mcpTask: originFacts?.mcpTask === true || undefined,
+              sourcePolicy,
             },
           },
           sessionId: target.sessionId,

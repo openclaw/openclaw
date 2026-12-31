@@ -13,6 +13,7 @@ import type { EngineConnection } from "../../infra/sql-connection.js";
 import { sqlPublicationAnchor } from "../../infra/sql-connection.js";
 import { stageSqliteTransactionState } from "../../infra/sqlite-post-commit.js";
 import { SESSION_CREATE_SOURCE_TOOL } from "../../sessions/input-provenance.js";
+import { captureSourcePolicy } from "../../sessions/source-policy.js";
 import { AsyncContext } from "../../shared/async-context.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
@@ -759,6 +760,7 @@ export function resolveSessionPendingInputAppend(
     row?.message_json ?? owner.messageJson,
     owner.redeliveredMedia,
   );
+  delete asOptionalRecord(asOptionalRecord(input)?.originFacts)?.sourcePolicy;
   const sourceTool =
     input.provenance?.kind === "inter_session" ? input.provenance.sourceTool : undefined;
   const requesterRecovery =
@@ -771,6 +773,7 @@ export function resolveSessionPendingInputAppend(
           runId: row.run_id,
           originSourceJson: row.origin_source_json,
           independentSessionOnly: sourceTool === "sessions_send",
+          sourcePolicy: captureSourcePolicy({}, input["__openclaw"]?.requesterOrigin),
         }
       : undefined;
   return {

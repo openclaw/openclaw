@@ -113,7 +113,14 @@ it.each(["temporary", "lasting"] as const)(
     await f.restart();
     const saved = f.cron.getJob(job.id);
     expect(saved).toMatchObject({ lifetime, enabled: false });
+    expect(saved?.state.retiredAtMs).toBe(lifetime === "temporary" ? atMs : undefined);
     expect(saved?.state.nextRunAtMs).toBeUndefined();
+    if (lifetime === "temporary") {
+      await f.cron.update(job.id, { lifetime: "lasting" });
+      expect(await f.cron.run(job.id, "force")).toMatchObject({ ran: false, reason: "disabled" });
+      await f.cron.update(job.id, { enabled: true });
+      expect(f.cron.getJob(job.id)?.state.retiredAtMs).toBeUndefined();
+    }
     await f.tick(atMs + 1_000);
     expect(f.deps.runSessionEvent).toHaveBeenCalledOnce();
   },

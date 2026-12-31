@@ -7,7 +7,10 @@ import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { createAgentRunRestartAbortError } from "../agents/run-termination.js";
 import type { dispatchInboundMessage } from "../auto-reply/dispatch.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
-import { readSessionEventTargetPermissionCeiling } from "../auto-reply/reply/session-event-target.js";
+import {
+  readSessionEventTargetPermissionCeiling,
+  readSessionEventTargetTurnSender,
+} from "../auto-reply/reply/session-event-target.js";
 import { getRequesterProfile } from "../auto-reply/requester-profile.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
@@ -373,9 +376,17 @@ it.each([
     };
     openOpenClawAgentDatabase({ agentId: fixture.scope.agentId, path: retained.target.storePath })
       .db.prepare(
-        "UPDATE session_pending_inputs SET message_json = json_remove(json_set(message_json, '$.provenance', json(?)), '$.__openclaw.senderIdentity'), origin_source_json = json_set(origin_source_json, '$.permissionCeiling', 'read-only') WHERE input_id = ?",
+        "UPDATE session_pending_inputs SET message_json = json_remove(json_set(message_json, '$.provenance', json(?), '$.__openclaw.requesterOrigin', json(?)), '$.__openclaw.senderIdentity'), origin_source_json = json_set(origin_source_json, '$.permissionCeiling', 'read-only') WHERE input_id = ?",
       )
-      .run(JSON.stringify(provenance), inputId);
+      .run(
+        JSON.stringify(provenance),
+        JSON.stringify({
+          sessionKey: fixture.scope.sessionKey,
+          messageProvider: "webchat",
+          senderId: "visitor-7",
+        }),
+        inputId,
+      );
     if (sender === "without access") {
       persistDevices(resolveStateDir(), [], "both");
     }
@@ -402,6 +413,9 @@ it.each([
         recoveredInputProvenance: provenance,
       });
       expect(readSessionEventTargetPermissionCeiling(options.expectedTarget!)).toBe("read-only");
+      expect(readSessionEventTargetTurnSender(options.expectedTarget!)).toMatchObject({
+        senderId: "visitor-7",
+      });
       return;
     }
     expect((await listSessionPendingInputs(fixture.scope)).items).toMatchObject([

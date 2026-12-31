@@ -39,7 +39,7 @@ export function getMediaFileExtension(value: string): string | undefined {
   if (!filename) {
     return undefined;
   }
-  return /\.([a-zA-Z0-9]+)$/.exec(filename)?.[1]?.toLowerCase();
+  return /\.([a-zA-Z0-9]+(?:_[a-zA-Z0-9]+)*)$/.exec(filename)?.[1]?.toLowerCase();
 }
 
 const VIDEO_MEDIA_FILE_EXTENSIONS = new Set([
