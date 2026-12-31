@@ -444,6 +444,47 @@ it.each`
   },
 );
 
+it.each([
+  [
+    "--include",
+    "",
+    "--include must not be blank. Use --clear to remove the tool filter, or pass tool names/globs.",
+  ],
+  [
+    "--include",
+    "   ",
+    "--include must not be blank. Use --clear to remove the tool filter, or pass tool names/globs.",
+  ],
+  [
+    "--include",
+    ",",
+    "--include must not be blank. Use --clear to remove the tool filter, or pass tool names/globs.",
+  ],
+  [
+    "--exclude",
+    "",
+    "--exclude must not be blank. Use --clear to remove the tool filter, or pass tool names/globs.",
+  ],
+  [
+    "--exclude",
+    "   ",
+    "--exclude must not be blank. Use --clear to remove the tool filter, or pass tool names/globs.",
+  ],
+  [
+    "--exclude",
+    ",",
+    "--exclude must not be blank. Use --clear to remove the tool filter, or pass tool names/globs.",
+  ],
+] as const)(
+  "mcp tools rejects blank %s %j without deleting toolFilter",
+  async (flag, value, message) => {
+    await setServer(filteredServer);
+    const before = await fs.readFile(configPath, "utf8");
+    await expectFailure(message, "tools", "docs", `${flag}=${value}`);
+    expect(await fs.readFile(configPath, "utf8")).toBe(before);
+  },
+);
+
 it.each(
   ["__proto__", "constructor", "prototype"].flatMap((key) =>
     ["--env", "--header"].map((flag) => ({ key, flag })),
