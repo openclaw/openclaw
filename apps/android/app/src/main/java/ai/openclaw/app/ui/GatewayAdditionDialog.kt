@@ -133,6 +133,7 @@ internal fun GatewayAdditionDialog(
           ) {
             Column(Modifier.padding(horizontal = 12.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
               ClawTextField(
+                outlined = true,
                 value = address,
                 onValueChange = {
                   address = it
@@ -143,6 +144,7 @@ internal fun GatewayAdditionDialog(
                 modifier = Modifier.testTag("gateway-add-address"),
               )
               ClawTextField(
+                outlined = true,
                 value = token,
                 onValueChange = {
                   token = it
@@ -153,6 +155,7 @@ internal fun GatewayAdditionDialog(
                 secret = true,
               )
               ClawTextField(
+                outlined = true,
                 value = password,
                 onValueChange = {
                   password = it
