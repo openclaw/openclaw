@@ -181,21 +181,11 @@ export const finalizeSubagentCleanup = async (
     );
     return;
   }
-  const awaitsDescendantsForRequester =
-    action === "requester_waiting" &&
-    Date.now() < resolveAnnounceDeliveryDeadline(entry, Date.now()) &&
-    (await params.countPendingDescendantRuns(entry.childSessionKey, assertCurrent, {
-      excludeSettledDelivery: true,
-    })) > 0;
-  assertCurrent();
-  if (
-    action === "delivered" ||
-    (action === "requester_waiting" && !awaitsDescendantsForRequester)
-  ) {
+  const finishDelivered = async (handoff: "delivered" | "requester_waiting") => {
     const finalizeDelivery = (draft: SubagentRunRecord) => {
       const delivery = ensureDeliveryState(draft);
       const shouldCreditDelivery =
-        resolveAnnounceCleanupOutcome(action, {
+        resolveAnnounceCleanupOutcome(handoff, {
           delivered: delivery.status === "delivered",
           handedOff: false,
         }) === "delivered";
@@ -227,7 +217,7 @@ export const finalizeSubagentCleanup = async (
       completion.fallbackResultText = undefined;
       completion.fallbackCapturedAt = undefined;
     };
-    if (action === "delivered") {
+    if (handoff === "delivered") {
       await finishCleanup(
         false,
         entry.endedReason ?? SUBAGENT_ENDED_REASON_COMPLETE,
@@ -237,6 +227,9 @@ export const finalizeSubagentCleanup = async (
       await commit(finalizeDelivery);
       await finishCleanup(false, entry.endedReason ?? SUBAGENT_ENDED_REASON_COMPLETE);
     }
+  };
+  if (action === "delivered" || action === "requester_waiting") {
+    await finishDelivered(action);
     return;
   }
 
@@ -265,6 +258,10 @@ export const finalizeSubagentCleanup = async (
     expired,
     activeDescendants: activeDescendantRuns,
   });
+  if (remainingAction === "requester_waiting") {
+    await finishDelivered(remainingAction);
+    return;
+  }
   if (remainingAction === "history") {
     await finalizeResumedAnnounceGiveUp(context, {
       entry,

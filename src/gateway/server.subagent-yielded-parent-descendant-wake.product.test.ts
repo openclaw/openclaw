@@ -5,10 +5,17 @@ import { readRequestText } from "../../test/helpers/gateway-integration-fixtures
 import { startOpenAiResponsesModelServer } from "../../test/helpers/openai-responses-model-fixture.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred } from "../../test/helpers/promise.js";
-import { resetSubagentRegistryForTests } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
+import { subscribeSubagentRunChanges } from "../agents/subagents/registry/subagent-registry-publication.js";
+import {
+  getSubagentRunByRunId,
+  resetSubagentRegistryForTests,
+} from "../agents/subagents/registry/subagent-registry.test-helpers.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
-import { createSubagentModelConfig } from "./server.subagent-stop-settlement.product.test-support.js";
+import {
+  createSubagentModelConfig,
+  findSubagentSpawnReceipt,
+} from "./server.subagent-stop-settlement.product.test-support.js";
 import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
 
 const ROOT_PROMPT = "Check both partitions through a coordinator and report the combined result.";
@@ -20,11 +27,21 @@ const BRAVO = "BRAVO-RESULT-9c07";
 const INTERIM = "Both checks started; waiting for them.";
 const FINAL = `COORDINATOR-FINAL: ${ALPHA} ${BRAVO}`;
 
-type ResponsesItem = { type?: unknown; name?: unknown; call_id?: unknown };
+type ResponsesItem = { type?: unknown; name?: unknown; call_id?: unknown; output?: unknown };
 
 function inputItems(body: unknown): ResponsesItem[] {
   const input = (body as { input?: unknown }).input;
   return Array.isArray(input) ? (input as ResponsesItem[]) : [];
+}
+
+function spawnOutput(body: unknown): unknown {
+  const items = inputItems(body);
+  const call = items.find(
+    (item) => item.type === "function_call" && item.name === "sessions_spawn",
+  );
+  return items.find(
+    (item) => item.type === "function_call_output" && item.call_id === call?.call_id,
+  )?.output;
 }
 
 function calls(body: unknown, name: string): number {
@@ -36,6 +53,8 @@ async function startModelServer(rootYields: boolean) {
   const rootInputs: string[] = [];
   let rootAnswered = false;
   const coordinatorWaiting = createDeferred();
+  const coordinatorHeld = createDeferred();
+  const coordinatorSpawned = createDeferred<string>();
   const rootFinal = createDeferred<string>();
   async function handleRequest(request: IncomingMessage, response: ServerResponse) {
     const raw = await readRequestText(request);
@@ -46,6 +65,10 @@ async function startModelServer(rootYields: boolean) {
       if (calls(body, "sessions_spawn") === 0) {
         writeToolCall(response, "sessions_spawn", { task: COORDINATOR_TASK, context: "isolated" });
         return;
+      }
+      const receipt = findSubagentSpawnReceipt(spawnOutput(body));
+      if (receipt) {
+        coordinatorSpawned.resolve(receipt.runId);
       }
       if (rootYields && calls(body, "sessions_yield") === 0) {
         writeToolCall(response, "sessions_yield", {});
@@ -90,10 +113,7 @@ async function startModelServer(rootYields: boolean) {
       return;
     }
     if (raw.includes(BRAVO_TASK)) {
-      await coordinatorWaiting.promise;
-      await new Promise<void>((resolve) => {
-        setTimeout(resolve, 500);
-      });
+      await coordinatorHeld.promise;
       reply(BRAVO, "bravo");
       return;
     }
@@ -114,6 +134,8 @@ async function startModelServer(rootYields: boolean) {
     url: `${server.baseUrl}/v1`,
     rootInputs,
     rootFinal: rootFinal.promise,
+    coordinatorSpawned: coordinatorSpawned.promise,
+    releaseBravo: coordinatorHeld.resolve,
     close: server.close,
   };
 }
@@ -162,6 +184,7 @@ it.each([
       configPath: state.configPath,
       token: "descendant-wake-token",
     });
+    let stopRows: (() => void) | undefined;
     try {
       await gateway.server.startupSettled;
       await gateway.client.request("chat.send", {
@@ -170,6 +193,24 @@ it.each([
         idempotencyKey: `descendant-wake-${randomUUID()}`,
         deliver: false,
       });
+      const coordinatorRunId = await within(
+        model.coordinatorSpawned,
+        30_000,
+        () => "root never spawned the coordinator",
+      );
+      const releaseWhenHeld = () => {
+        const run = getSubagentRunByRunId(coordinatorRunId);
+        if (
+          run?.execution.status === "terminal" &&
+          (run.wakeOnDescendantSettle === true ||
+            (run.requesterSettleWake?.requesterYieldBatch === true &&
+              run.delivery?.status === "pending"))
+        ) {
+          model.releaseBravo();
+        }
+      };
+      stopRows = subscribeSubagentRunChanges("persistence", releaseWhenHeld);
+      releaseWhenHeld();
       const delivered = await within(
         model.rootFinal,
         30_000,
@@ -177,8 +218,14 @@ it.each([
           `root never received the coordinator's final answer; root inputs carried the interim reply: ${model.rootInputs.some((input) => input.includes(INTERIM))}`,
       );
       expect(delivered).toContain(FINAL);
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 2_000);
+      });
+      expect(model.rootInputs.filter((input) => input.includes(FINAL))).toHaveLength(1);
       expect(model.rootInputs.filter((input) => input.includes(INTERIM))).toEqual([]);
     } finally {
+      stopRows?.();
+      model.releaseBravo();
       await disconnectGatewayClient(gateway.client);
       await gateway.server.close({ reason: "descendant wake proof complete" });
       await model.close();
