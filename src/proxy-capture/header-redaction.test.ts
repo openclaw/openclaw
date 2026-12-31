@@ -57,10 +57,10 @@ describe("redactedCaptureHeaders", () => {
     expect(contentType).toBe("application/json");
     expect(
       redactCaptureText(
-        "echo Bearer synthetic-cloudflare-token synthetic-subscription-key",
+        "echo Bearer synthetic-cloudflare-token synthetic-cloudflare-token synthetic-subscription-key",
         redactHeaderValues,
       ),
-    ).toBe("echo *** ***");
+    ).toBe("echo *** *** ***");
   });
 
   it("redacts caller-declared sensitive header names regardless of case", () => {
@@ -104,7 +104,7 @@ describe("redactedCaptureHeaders", () => {
   });
 
   it("masks mixed form and JSON spellings without rewriting unrelated escapes", () => {
-    const { redactHeaderValues } = prepareCaptureRequestHeaders({ "x-api-key": "m +/α" });
+    const { redactHeaderValues } = prepareCaptureRequestHeaders({ "x-api-key": "Key m +/α" });
     const ordinary = String.raw`keep %2d \u002e \/: `;
     for (const reflection of ["%6d+%2B%2f%Ce%b1", String.raw`\u006d +\/\u03B1`]) {
       expect(redactCaptureText(ordinary + reflection, redactHeaderValues)).toBe(ordinary + "***");
@@ -115,7 +115,7 @@ describe("redactedCaptureHeaders", () => {
   });
 
   it("masks a clipped escape only when it continues the reflected credential", () => {
-    const { redactHeaderValues } = prepareCaptureRequestHeaders({ "x-api-key": "m +/α" });
+    const { redactHeaderValues } = prepareCaptureRequestHeaders({ "x-api-key": "Key m +/α" });
     const prefix = "keep %2d: ";
     for (const reflection of [
       "%6d+%2B/%",

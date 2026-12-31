@@ -480,16 +480,19 @@ export function collectRequestHeaderSecretValues(
       }
       return values;
     }
-    if (!AUTHORIZATION_SECRET_HEADERS.has(normalizedHeaderName)) {
+    if (normalizedHeaderName === "cookie" || normalizedHeaderName === "set-cookie") {
       return [headerValue];
     }
-    const authorization = /^\s*(\S+)\s+(.+?)\s*$/u.exec(headerValue);
-    const credentialComponent = authorization?.[2];
+    const prefixed = /^\s*(\S+)\s+(.+?)\s*$/u.exec(headerValue);
+    const credentialComponent = prefixed?.[2];
     if (!credentialComponent) {
       return [headerValue];
     }
     const values = [headerValue, credentialComponent];
-    if (authorization?.[1]?.toLowerCase() === "basic") {
+    if (
+      AUTHORIZATION_SECRET_HEADERS.has(normalizedHeaderName) &&
+      prefixed?.[1]?.toLowerCase() === "basic"
+    ) {
       const bytes = Buffer.from(credentialComponent, "base64");
       if (
         bytes.toString("base64").replace(/[=]+$/u, "") === credentialComponent.replace(/[=]+$/u, "")
