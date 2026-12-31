@@ -80,6 +80,7 @@ export type BackgroundSummary = {
   idle?: Promise<void>;
   /** An early summary runs, or continues once the idle one ends. */
   early?: true;
+  notesUnclaimed?: true;
   /** A turn waits to apply it, so it stays usable beside that turn's message. */
   awaited?: true;
   signal: AbortSignal;

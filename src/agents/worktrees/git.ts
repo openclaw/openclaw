@@ -224,7 +224,7 @@ async function withGitRefAdmission<
   const notice = waiting
     ? setTimeout(() => {
         createSubsystemLogger("agents/worktrees").warn(
-          "Managed worktree registration is waiting for repository repair or another Git operation (30-second wait limit).",
+          "Managed worktree registration is waiting for repository repair or another Git operation (30-second limit without queue progress).",
         );
       }, 1_000)
     : undefined;
@@ -253,6 +253,7 @@ async function withGitRefAdmission<
         return run(args);
       },
       waiting ? (signal ? AbortSignal.any([signal, waiting.signal]) : waiting.signal) : signal,
+      deadline,
     );
   } catch (error) {
     if (!entered && signal?.aborted && error === signal.reason) {

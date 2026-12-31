@@ -302,8 +302,16 @@ describe("buildCliSpeechProvider", () => {
       voiceCompatible: true,
     });
     const ffmpegArgs = requireFfmpegArgs();
-    expectArgsContainSequence(ffmpegArgs, ["-c:a", "libopus", "-b:a", "64k"]);
+    expectArgsContainSequence(ffmpegArgs, ["-c:a", "libopus", "-b:a", "32k"]);
     expect(ffmpegArgs[ffmpegArgs.indexOf("-i") + 1]).toMatch(/\.ogg$/);
+  });
+
+  it("keeps the higher Opus bitrate for ordinary audio files", async () => {
+    const script = createCliFixture();
+    const result = await synthesize(baseProviderConfig(script, { outputFormat: "opus" }));
+
+    expect(result).toMatchObject({ outputFormat: "opus", voiceCompatible: false });
+    expectArgsContainSequence(requireFfmpegArgs(), ["-c:a", "libopus", "-b:a", "64k"]);
   });
 
   it("converts an M4A file to the configured MP3 target", async () => {

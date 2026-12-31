@@ -528,6 +528,8 @@ export type SessionControllerInput = {
   fromPerson?: boolean;
   /** The chat still waits for a result of its own, so its last message has not come yet. */
   chatAwaitsResult?: () => boolean;
+  /** Stop held it back until someone resumes the queue. */
+  paused?: boolean;
   /** Its turn was already put back once before it started. */
   putBack?: boolean;
   readonly continuationCaller?: Readonly<{
@@ -608,9 +610,10 @@ export function isWaitingForegroundDirectTurn(input: SessionControllerInput): bo
 
 export function waitsForChatResult(input: SessionControllerInput): boolean {
   return (
-    (input.policy.mode === "followup" || input.policy.mode === "collect") &&
-    input.steer?.requestedAtSequence === undefined &&
-    input.chatAwaitsResult?.() === true
+    input.paused === true ||
+    ((input.policy.mode === "followup" || input.policy.mode === "collect") &&
+      input.steer?.requestedAtSequence === undefined &&
+      input.chatAwaitsResult?.() === true)
   );
 }
 
