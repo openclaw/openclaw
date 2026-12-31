@@ -44,6 +44,46 @@ vi.mock("@modelcontextprotocol/client", async (importOriginal) => ({
 describe("MCP OAuth provider", () => {
   beforeEach(() => authMock.mockReset());
 
+  it("limits native initialization redirects to HTTPS, localhost and IP literals", async () => {
+    await withTempHome(async () => {
+      using httpFetch = vi
+        .spyOn(mcpHttp, "buildMcpOAuthHttpFetch")
+        .mockImplementation(() => async () => new Response("{}"));
+      const client = new AbortController();
+      try {
+        for (const [url, maxRedirects] of [
+          ["https://docs.example.test/mcp", 10],
+          ["http://localhost/mcp", 10],
+          ["http://127.0.0.1/mcp", 10],
+          ["http://[::1]/mcp", 10],
+          ["http://docs.example.test/mcp", 0],
+        ] as const) {
+          await saveMcpOAuthAccessTokenForTest(operatorMcpOAuthIdentity("docs", url), "fixture");
+          const patch = await buildCodexUserMcpServersThreadConfigPatchForRuntime(
+            { mcp: { servers: { docs: { url, auth: "oauth" } } } },
+            { localCodex: { signal: client.signal, sessionId: "redirect" } },
+          );
+          const entry = patch?.mcp_servers.docs;
+          assert(entry && typeof entry === "object" && !Array.isArray(entry));
+          const headers = entry.http_headers;
+          assert(headers && typeof headers === "object" && !Array.isArray(headers));
+          assert(typeof entry.url === "string" && typeof headers.Authorization === "string");
+          const response = await fetch(entry.url, {
+            method: "POST",
+            headers: { authorization: headers.Authorization, "content-type": "application/json" },
+            body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }),
+          });
+          expect(await response.text()).toBe("{}");
+          expect(httpFetch).toHaveBeenLastCalledWith(
+            expect.objectContaining({ resourceUrl: url, maxRedirects }),
+          );
+        }
+      } finally {
+        client.abort();
+      }
+    }, "openclaw-mcp-native-redirect-");
+  });
+
   it("keeps a native Codex projection bound to one OAuth grant through refresh and rotation", async () => {
     await withTempHome(async () => {
       using httpFetch = vi.spyOn(mcpHttp, "buildMcpOAuthHttpFetch");

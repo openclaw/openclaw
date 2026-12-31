@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import http from "node:http";
+import { isIP } from "node:net";
 import { pipeline } from "node:stream/promises";
 import { STDIO_DEFAULT_MAX_BUFFER_SIZE } from "@modelcontextprotocol/client";
 import { JSONRPCMessageSchema } from "@modelcontextprotocol/core";
@@ -263,6 +264,15 @@ export function prepareCodexMcpOAuthProjection(
   };
 }
 
+function allowsStartupRedirects(resource: string) {
+  const { protocol, hostname } = new URL(resource);
+  return (
+    protocol === "https:" ||
+    hostname === "localhost" ||
+    isIP(hostname.replace(/^\[|\]$/gu, "")) !== 0
+  );
+}
+
 async function forward(
   req: http.IncomingMessage,
   res: http.ServerResponse,
@@ -338,7 +348,7 @@ async function forward(
     clientCert: config.clientCert,
     clientKey: config.clientKey,
     requestTimeoutMs: config.requestTimeoutMs,
-    maxRedirects: initializing ? 10 : 0,
+    maxRedirects: initializing && allowsStartupRedirects(config.url) ? 10 : 0,
     onFinalUrl: initializing
       ? (url) => {
           binding.upstreamUrl = url;

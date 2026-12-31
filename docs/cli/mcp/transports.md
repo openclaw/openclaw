@@ -241,10 +241,12 @@ when the thread started, even after an MCP reload. Until Codex supports resolvin
 credentials before each request, OpenClaw uses an authenticated loopback adapter
 for that server and sign-in only. Codex 0.180.0 or newer uses a direct,
 authenticated local connection even when outbound proxies are configured. Older
-custom app-servers keep their previous connection behavior. Same-origin startup
-redirects are supported; redirected or rejected tool calls are never retried
-automatically. Signing out, replacing the
-grant, removing the server from the session, or disconnecting the app-server
+custom app-servers keep their previous connection behavior.
+
+For same-origin startup redirects, use HTTPS unless the server URL uses
+`localhost` or an IP address. OpenClaw never retries redirected or rejected tool
+calls automatically. Signing out, replacing the grant, removing the server from
+the session, or disconnecting the app-server
 closes the old connection, including open event streams. Each JSON-RPC request
 can contain up to 10 MiB, including any encoded attachments.
 
