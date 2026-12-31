@@ -659,9 +659,10 @@ export function createSessionActivitySummaries(deps: {
   const unsubscribeFacts = subscribeActivitySummaryEntryReceipts(states, drop);
   const ensure = async (
     requested: ActivitySummaryTarget,
-    entry: SessionEntry | undefined,
+    initialEntry: SessionEntry | undefined,
     runEnded = false,
   ) => {
+    let entry = initialEntry;
     const target = eventTarget(requested.key, requested.agentId)!;
     if (isCronSessionKey(target.key)) {
       return { state: "unavailable" as const };
