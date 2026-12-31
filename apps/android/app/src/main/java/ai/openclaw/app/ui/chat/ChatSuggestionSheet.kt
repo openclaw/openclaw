@@ -132,6 +132,18 @@ internal fun ChatSuggestionSheet(
   }
 }
 
+/** A command waiting for someone else. A person who cannot send here cannot decide it either. */
+@Composable
+internal fun ChatApprovalWaitingRow(
+  command: String,
+  ownerName: String?,
+) = ClawRow(
+  title = command,
+  detail = ownerName?.let { nativeString("Waiting for \$name’s approval", it) } ?: nativeString("Waiting for the owner’s approval"),
+  icon = symbol(R.drawable.ic_symbol_terminal),
+  horizontalPadding = 18.dp,
+)
+
 /** The message field of someone who can only suggest. It has no way to send a message. */
 @Composable
 internal fun ChatSuggestionComposer(

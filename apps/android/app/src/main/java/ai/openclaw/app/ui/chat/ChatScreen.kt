@@ -43,6 +43,7 @@ import ai.openclaw.app.gatewayConnectionStatusForDisplay
 import ai.openclaw.app.i18n.joinedNativeText
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.nativeText
+import ai.openclaw.app.i18n.resolveNativeTextResource
 import ai.openclaw.app.i18n.verbatimText
 import ai.openclaw.app.operatorScopesAllowAdmin
 import ai.openclaw.app.operatorScopesAllowRead
@@ -945,13 +946,17 @@ internal fun ChatScreen(
   val conversationStatus: @Composable () -> Unit = {
     if (pendingApproval != null) {
       key(composerOwner, pendingApproval.id) {
-        ChatApprovalCard(
-          approval = pendingApproval,
-          agentName = viewModel.chatComposerAgentName(composerOwner),
-          gatewayName = settingsGatewayName(viewModel),
-          onReview = { reviewedApproval = pendingApproval.id },
-          onResolve = { viewModel.resolveExecApproval(pendingApproval.id, it) },
-        )
+        if (activeSession == null || activeSession.draftAccess() == ChatDraftAccess.Send) {
+          ChatApprovalCard(
+            approval = pendingApproval,
+            agentName = viewModel.chatComposerAgentName(composerOwner),
+            gatewayName = settingsGatewayName(viewModel),
+            onReview = { reviewedApproval = pendingApproval.id },
+            onResolve = { viewModel.resolveExecApproval(pendingApproval.id, it) },
+          )
+        } else {
+          ChatApprovalWaitingRow(pendingApproval.commandText.resolveNativeTextResource(), activeSession.ownerName)
+        }
       }
     }
     // The connection line already says this; any other failure still shows while offline.
