@@ -199,6 +199,8 @@ describe("failover classification", () => {
     "Tool input is temporarily rejected",
     "Choose another model. Image input is unavailable right now",
     "Temporarily unavailable",
+    "The model is temporarily limited to 8k tokens; shorten the request",
+    "The service is temporarily rejecting images; remove them",
     "The `speed` parameter can't be used with this model. Remove it and try again later.",
     "Request rejected. Retry-After: 15 seconds",
     "Remove the option, then try again",
@@ -214,6 +216,8 @@ describe("failover classification", () => {
   it.each([
     restarting.message,
     "The model is temporarily unavailable",
+    "The host is temporarily down",
+    "The endpoint is temporarily offline",
     "Model gpt-5.4 is temporarily unavailable",
     "Images were accepted. The provider's servers are at capacity",
     "Model synthetic-model is currently unavailable",

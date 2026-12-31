@@ -257,7 +257,7 @@ function hasIndependentTransientMessage(
 const OUTAGE_CODE_RE = /(?:^|_)temporarily_unavailable$/i;
 
 const OUTAGE_TEXT_RE =
-  /\b(?:models?|hosts?|servers?|services?|backends?|providers?|upstreams?|engines?|endpoints?|apis?)\b(?:[^.;!?\n]|\.(?=\S))*\b(?:temporarily|currently unavailable|unavailable right now|restarting|starting up|at capacity)\b/i;
+  /\b(?:models?|hosts?|servers?|services?|backends?|providers?|upstreams?|engines?|endpoints?|apis?)\b(?:[^.;!?\n]|\.(?=\S))*\b(?:temporarily (?:unavailable|down|offline|overloaded)|currently unavailable|unavailable right now|restarting|starting up|at capacity)\b/i;
 
 const REQUEST_FIELD_RE =
   /(?<![a-z])(?:parameters?|arguments?|fields?|options?|propert(?:y|ies))(?![a-z])/i;
