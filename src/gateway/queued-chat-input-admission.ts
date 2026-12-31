@@ -13,6 +13,7 @@ type QueuedChatInputTarget = {
   runId: string;
   message: PersistedUserTurnMessage;
   requestHash: string;
+  acceptedAt?: number;
 };
 
 type QueuedChatInputAdmission = {
@@ -32,4 +33,9 @@ export const queuedChatInputAdmission = resolveGlobalSingleton(
 export function readQueuedChatInputAdmission(runId: string): QueuedChatInputAdmission | undefined {
   const current = queuedChatInputAdmission.getStore();
   return current?.target.runId === runId ? current : undefined;
+}
+
+export function isRestoredInputPaused(runId: string, queuePausedAt: number | undefined): boolean {
+  const acceptedAt = readQueuedChatInputAdmission(runId)?.target.acceptedAt;
+  return acceptedAt !== undefined && acceptedAt <= (queuePausedAt ?? 0);
 }
