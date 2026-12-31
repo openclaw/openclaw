@@ -73,12 +73,13 @@ export function isLeftoverFolder(folder: string, configured: readonly string[]):
       return false;
     }
     if (hasContent("-wal")) {
-      ({ owner, used } = hasContent("-shm")
-        ? readInPlace(resolveReadOnlyShmSqliteFileUri(file))
-        : withArtifactPreservingStateReads(
-            () => readFolderDatabase(pathname, () => openSqliteReadOnlyDatabase(pathname)),
-            { agentDatabases: true },
-          ));
+      ({ owner, used } =
+        owner && hasContent("-shm")
+          ? readInPlace(resolveReadOnlyShmSqliteFileUri(file))
+          : withArtifactPreservingStateReads(
+              () => readFolderDatabase(pathname, () => openSqliteReadOnlyDatabase(pathname)),
+              { agentDatabases: true },
+            ));
     }
     if (
       !owner ||
