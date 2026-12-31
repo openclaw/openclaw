@@ -6,6 +6,7 @@ import { exitAfterSignalExitBarriers } from "../cli/signal-exit-barrier.js";
 import { isVerbose } from "../global-state.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { readLoggingConfig } from "./config.js";
+import { tryWriteAsyncRegularFileConsoleLine } from "./console-stdio-transport.js";
 import { resolveEnvLogLevelOverride } from "./env-log-level.js";
 import { formatJsonConsoleLine } from "./json-console-line.js";
 import { type LogLevel, normalizeLogLevel } from "./levels.js";
@@ -208,17 +209,29 @@ function writeFormattedConsoleOutput(params: {
           })
         : redactConsoleText(stack ?? params.formatted, params.foldSeparators);
     const line = timestamp ? `${timestamp} ${rendered}` : rendered;
+    const targetStream =
+      loggingState.forceConsoleToStderr ||
+      params.level === "warn" ||
+      params.level === "error" ||
+      params.level === "fatal" ||
+      params.level === "trace"
+        ? "stderr"
+        : "stdout";
     clearActiveProgressLine();
     if (loggingState.forceConsoleToStderr) {
-      process.stderr.write(`${line}\n`);
+      if (!tryWriteAsyncRegularFileConsoleLine("stderr", line)) {
+        process.stderr.write(`${line}\n`);
+      }
     } else if (
       consoleStyle !== "json" &&
       !timestamp &&
       params.args.length === 0 &&
       stack === undefined
     ) {
-      params.write.apply(console, params.args as []);
-    } else {
+      if (!tryWriteAsyncRegularFileConsoleLine(targetStream, "", params.write)) {
+        params.write.apply(console, params.args as []);
+      }
+    } else if (!tryWriteAsyncRegularFileConsoleLine(targetStream, line, params.write)) {
       params.write.call(console, line);
     }
   } catch (err) {
