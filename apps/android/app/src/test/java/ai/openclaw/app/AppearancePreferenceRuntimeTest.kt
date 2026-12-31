@@ -254,6 +254,11 @@ class AppearancePreferenceRuntimeTest {
         assertEquals(null, prefs.appearanceAccentArgb.value)
         assertEquals(0xFF14B8A6L, runtime.gatewayAccentArgb.value)
         assertEquals(null, runtime.appearancePreferenceScopeForEdit())
+
+        disconnect()
+        assertEquals("Going offline keeps the Gateway accent", 0xFF14B8A6L, runtime.gatewayAccentArgb.value)
+        runtime.prepareForGatewaySetup()
+        assertEquals("Another Gateway must not inherit the accent", null, runtime.gatewayAccentArgb.value)
       }
     }
 
