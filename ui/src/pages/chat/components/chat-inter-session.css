@@ -3,6 +3,10 @@
   margin-top: 22px;
 }
 
+.chat-group.chat-group--sent-message {
+  padding-block-start: var(--space-3);
+}
+
 .chat-inter-session-message {
   max-width: 100%;
   min-width: 0;

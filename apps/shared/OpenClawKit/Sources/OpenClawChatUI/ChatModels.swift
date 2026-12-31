@@ -1538,6 +1538,7 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
     /// The same `sessionInfo` object read as a full row, so a chat outside the capped roster keeps its title.
     public let sessionRow: OpenClawChatSessionEntry?
     public let inFlightRun: OpenClawChatInFlightRun?
+    public let inFlightRunUnclipped: Bool?
     public let inputConsumptions: [InputConsumption]?
     public let activity: [OpenClawChatHistoryActivity]?
     public let kind: String?
@@ -1569,6 +1570,7 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
         self.sessionInfo = sessionInfo
         self.sessionRow = nil
         self.inFlightRun = inFlightRun
+        self.inFlightRunUnclipped = nil
         self.inputConsumptions = inputConsumptions
         self.activity = activity
         self.kind = kind
@@ -1596,6 +1598,7 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
             try values.decodeIfPresent(OpenClawChatSessionInfo.self, forKey: .sessionInfo)
         }
         self.inFlightRun = try values.decodeIfPresent(OpenClawChatInFlightRun.self, forKey: .inFlightRun)
+        self.inFlightRunUnclipped = try? values.decode(Bool.self, forKey: .inFlightRunUnclipped)
         self.inputConsumptions = try values.decodeIfPresent([InputConsumption].self, forKey: .inputConsumptions)
         self.pendingInputs = try? values.decode(PendingInputs.self, forKey: .pendingInputs)
         self.inputReceipts = try? values.decode([PendingInput].self, forKey: .inputReceipts)
@@ -1609,6 +1612,7 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case sessionKey, sessionId, messages, thinkingLevel, sessionInfo, inFlightRun, inputConsumptions
+        case inFlightRunUnclipped
         case pendingInputs, inputReceipts, activity, kind, deltaCursor, olderCursor, hasMore, windowReset
     }
 }
@@ -1717,6 +1721,7 @@ public struct OpenClawChatEventPayload: Codable, Sendable {
     public let agentId: String?
     public let state: String?
     public let message: AnyCodable?
+    public var replace: Bool?
     public let errorMessage: String?
     /// With `state == "status"`: what the run is doing before it produces anything.
     public var phase: String?

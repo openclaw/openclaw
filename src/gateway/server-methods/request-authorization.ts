@@ -520,6 +520,7 @@ export async function authorizeGatewayRequestPreDispatch(params: {
         try {
           const preparedAccess = await prepareGatewaySessionAccessAuthority({
             policy: sessionPolicy,
+            method: params.method,
             methodOwner: params.methodRegistry
               .descriptors()
               .find((descriptor) => descriptor.name === params.method)?.owner,
