@@ -120,7 +120,7 @@ jobs:
     name: Authorize workflow actor
     timeout-minutes: 2
     runs-on: &linux_runner_ubuntu >-
-      ${{ inputs.qa_profile != 'responses-phases-235877' && inputs.qa_profile != 'queue-105-ui' && inputs.qa_profile != 'queue-105-ui-prep' && inputs.qa_profile != 'queue-105' && inputs.qa_profile != 'chat-state-039' && inputs.runner_group != '' && fromJSON(format('{{"group":{0},"labels":{1}}}',
+      ${{ inputs.qa_profile != 'child-result-while-followup-pending' && inputs.qa_profile != 'responses-phases-235877' && inputs.qa_profile != 'queue-105-ui' && inputs.qa_profile != 'queue-105-ui-prep' && inputs.qa_profile != 'queue-105' && inputs.qa_profile != 'chat-state-039' && inputs.runner_group != '' && fromJSON(format('{{"group":{0},"labels":{1}}}',
       toJSON(inputs.runner_group), toJSON('ubuntu-24.04'))) || ('ubuntu-24.04') }}
     outputs:
       authorized: ${{ steps.permission.outputs.authorized }}
@@ -138,9 +138,9 @@ jobs:
         with:
           script: |
             const job = JSON.parse(process.env.JOB_CONTEXT ?? "{}");
-            const prepReadEnd = ["queue-105-ui-prep","queue-105-ui","responses-phases-235877"].includes(process.env.CHECK_PROFILE) ? performance.now() + 80000 : 0;
+            const prepReadEnd = ["queue-105-ui-prep","queue-105-ui","responses-phases-235877","child-result-while-followup-pending"].includes(process.env.CHECK_PROFILE) ? performance.now() + 80000 : 0;
             const callerWorkflowRef = process.env.CALLER_WORKFLOW_REF ?? "";
-            if (["chaos-claw-healthy","chaos-claw-compare","chaos-claw-lineage","chaos-claw-monitor","chaos-claw-evidence","chaos-claw-combined","chaos-claw-cursor","chaos-claw-viewer","chat-state-039","queue-105","queue-105-ui-prep","queue-105-ui","responses-phases-235877"].includes(process.env.CHECK_PROFILE) &&
+            if (["chaos-claw-healthy","chaos-claw-compare","chaos-claw-lineage","chaos-claw-monitor","chaos-claw-evidence","chaos-claw-combined","chaos-claw-cursor","chaos-claw-viewer","chat-state-039","queue-105","queue-105-ui-prep","queue-105-ui","responses-phases-235877","child-result-while-followup-pending"].includes(process.env.CHECK_PROFILE) &&
                 (context.eventName !== "workflow_dispatch" ||
                  context.ref !== "refs/heads/validation/chaos-claw-healthy-abe3dc4a" ||
                  callerWorkflowRef !== "openclaw/openclaw/.github/workflows/qa-profile-evidence.yml@" + context.ref ||
@@ -454,8 +454,10 @@ jobs:
                 core.setOutput("deadline", String(Math.floor(created / 1000) + 1800));
               } catch { return core.setFailed("Queue-105 UI prep HOLD: " + check); }
             }
-            if (["queue-105-ui","responses-phases-235877"].includes(process.env.CHECK_PROFILE)) {
-              const phaseCase = process.env.CHECK_PROFILE === "responses-phases-235877";
+            if (["queue-105-ui","responses-phases-235877","child-result-while-followup-pending"].includes(process.env.CHECK_PROFILE)) {
+              const childCase = process.env.CHECK_PROFILE === "child-result-while-followup-pending";
+              const childParent = "9519c1fa3916219df6ce3f7a153c958a7a61f161";
+              const phaseCase = childCase || process.env.CHECK_PROFILE === "responses-phases-235877";
               const phaseParent = "b53fd3e4469e066bcb3c2e776ed5520eff006731";
               const phaseFirstStop = "a40f3da1c2407fb49c6d8508f2d4555026164656";
               const phaseSecond = "079f6bc3fd8f7814f4d6fb4c9fa2b685038151bb";
@@ -474,8 +476,8 @@ jobs:
               const providerFailedHead = "0345a79751a935883d4d43bdf9cda2c8a221589f";
               const firstUiHead = "8e784d8505b27a41d9e8710346e109ee520359e4";
               const qualifiedHead = "8678cef487d558f0605a716a0d7f908cfac5d097";
-              const signedParent = phaseCase ? phaseParent : parent;
-              const phaseChain = [context.sha, phaseParent, phaseFirstStop, phaseSecond, phaseFirst, phaseBase,
+              const signedParent = childCase ? childParent : phaseCase ? phaseParent : parent;
+              const phaseChain = [context.sha, ...(childCase ? [childParent] : []), phaseParent, phaseFirstStop, phaseSecond, phaseFirst, phaseBase,
                 parent, managerFirstHead, recoveryThirdHead, recoverySecondHead, recoveryFirstHead, continuousHead,
                 oldShapeHead, providerFailedHead, firstUiHead, qualifiedHead];
               const chainPath = "/commits?" + new URLSearchParams({ sha: context.sha, per_page: String(phaseChain.length), page: "1" });
@@ -497,13 +499,17 @@ jobs:
               let check = "child identity", retryLeft = 1, bytesLeft = 2 * 1024 * 1024;
               // Signed prefix (1); preparation (4); twelve other historical runs (3 each),
               // two auth stops (3 each); current unique dispatch (1). No quota probe.
-              let phaseReadsLeft = 48;
+              // The child case also binds the last phase run, its attempt jobs and its sole archive.
+              // Count physical attempts before fetch, including failed transport. No anonymous retry for this case.
+              let phaseReadsLeft = childCase ? 51 : 48, childCalls = 0;
+              if (childCase) retryLeft = 0;
               const insist = ok => { if (!ok) throw new Error("hold"); };
               const left = () => Math.floor(prepReadEnd - performance.now());
               const read = async (name, path, cap = 256 * 1024) => {
                 check = name;
                 for (;;) {
                   insist(left() > 0 && (!phaseCase || phaseReadsLeft > 0));
+                  if (childCase) insist(++childCalls <= 51);
                   let status = "none", transient = false, logged = false;
                   const ctl = new AbortController();
                   const timer = setTimeout(() => ctl.abort(), Math.min(10000, left()));
@@ -566,7 +572,7 @@ jobs:
               try {
                 insist(/^[0-9a-f]{40}$/.test(context.sha) && new Set([context.sha, parent, managerFirstHead, recoveryThirdHead, recoverySecondHead, recoveryFirstHead, continuousHead, oldShapeHead, providerFailedHead, firstUiHead, qualifiedHead]).size === 11);
                 if (phaseCase) {
-                  insist(phaseChain.length === 16 && new Set(phaseChain).size === phaseChain.length);
+                  insist(phaseChain.length === (childCase ? 17 : 16) && new Set(phaseChain).size === phaseChain.length);
                   const rows = await read("signed-chain", chainPath);
                   insist(Array.isArray(rows) && rows.length === phaseChain.length);
                   for (const [i, expectedSha] of phaseChain.entries()) {
@@ -707,6 +713,8 @@ jobs:
                 }
                 if (phaseCase) {
                   for (const [tag,head,id,authId,jobId,zipId,digest] of [
+                    ...(childCase ? [["last-phase-outcome",childParent,52905979096,163791775106,163791935363,18305659989,
+                      "4960822b350149112f7a89651b6ad4ae80fb4541436a3ee77d3e731e59014d91"]] : []),
                     ["first-phase-trial",phaseFirst,52894887332,163755572797,163755743587,18300439475,
                      "46c79b3ee42ee36a5055017187111cc077fdac9d2eb3752fc31bc03beb8ed8dd"],
                     ["second-phase-trial",phaseSecond,52896783700,163761746765,163761895750,18302510376,
@@ -749,7 +757,7 @@ jobs:
                 }
                 const current = await onlyDispatch("unique-current-dispatch", context.sha);
                 verifyRun(current, context.runId, context.sha, process.env.CHECK_PROFILE, null);
-                insist(current.workflow_id === prior.workflow_id && current.actor?.login === context.actor && (!phaseCase || phaseReadsLeft === 0));
+                insist(current.workflow_id === prior.workflow_id && current.actor?.login === context.actor && (!phaseCase || phaseReadsLeft === 0) && (!childCase || childCalls === 51));
                 const created = Date.parse(current.created_at), now = Date.now();
                 insist(Number.isFinite(created) && (!phaseCase || created >= phaseNotBeforeMs) &&
                   created <= now && now < created + 30 * 60000 && left() > 0);
@@ -3921,10 +3929,75 @@ jobs:
       - name: Confirm the dispatch evidence window did not expire
         run: test "$(date -u +%s)" -lt "$DEADLINE"
 
+  child_result_pending:
+    name: Verify child result while a follow-up remains pending
+    needs: authorize_actor
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'child-result-while-followup-pending' &&
+      needs.authorize_actor.outputs.authorized == 'true' && needs.authorize_actor.outputs.deadline != ''
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    timeout-minutes: 28
+    env:
+      DEADLINE: ${{ needs.authorize_actor.outputs.deadline }}
+    steps:
+      - name: Check remaining dispatch window
+        env:
+          HOSTED_KIND: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          [[ "$HOSTED_KIND" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$DEADLINE" =~ ^[0-9]{10}$ ]]
+          (( $(date -u +%s) < DEADLINE - 120 ))
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: harness
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify signed child scope
+        working-directory: harness
+        run: |
+          set -euo pipefail
+          parent=9519c1fa3916219df6ce3f7a153c958a7a61f161
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && "$(git show -s --format=%P HEAD)" == "$parent" ]]
+          changed=(.github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/child-result-while-followup-pending-run.sh scripts/qa/chaos-claw/child-result-while-followup-pending-verify.py scripts/qa/chaos-claw/child-result-while-followup-pending.test.ts.txt)
+          git diff --name-only --no-renames "$parent" HEAD | cmp - <(printf '%s\n' "${changed[@]}" | LC_ALL=C sort)
+          for file in "${changed[@]}"; do
+            [[ -f "$file" && ! -L "$file" ]] || exit 1
+          done
+          sha256sum -c --strict --status <<'SHA256'
+          2d91193a818b8789187747f4351a071665a571127534819b3227e1a1cb0c9517  scripts/qa/chaos-claw/child-result-while-followup-pending-run.sh
+          bc90f16bf244887713e6466f82f179569e6cdc0684e49e0dda33f0ccbc9c001c  scripts/qa/chaos-claw/child-result-while-followup-pending-verify.py
+          8d0d9010e38568209d7d618428cdb00340b851bc03955daa668fc43854ad1a1e  scripts/qa/chaos-claw/child-result-while-followup-pending.test.ts.txt
+          SHA256
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 3b096816dea3710a11b119de3a96edfe5c407aa0
+          path: source
+          persist-credentials: false
+      - name: Observe one offline Gateway case
+        id: trial
+        env:
+          HOSTED_KIND: ${{ runner.environment }}
+        run: bash harness/scripts/qa/chaos-claw/child-result-while-followup-pending-run.sh
+      - name: Retain only the bounded verified receipt
+        if: ${{ !cancelled() && steps.trial.outputs.receipt_ready == 'true' }}
+        timeout-minutes: 1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: child-result-while-followup-pending-${{ github.sha }}-${{ github.run_id }}-1
+          path: ${{ runner.temp }}/child-result-while-followup-pending/receipt.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Confirm the dispatch evidence window did not expire
+        run: test "$(date -u +%s)" -lt "$DEADLINE"
+
   validate_selected_ref:
     name: Validate selected ref
     needs: authorize_actor
-    if: needs.authorize_actor.outputs.authorized == 'true' && inputs.qa_profile != 'chaos-claw-checks' && inputs.qa_profile != 'chaos-claw-healthy' && inputs.qa_profile != 'chaos-claw-compare' && inputs.qa_profile != 'chaos-claw-lineage' && inputs.qa_profile != 'chaos-claw-monitor' && inputs.qa_profile != 'chaos-claw-evidence' && inputs.qa_profile != 'chaos-claw-combined' && inputs.qa_profile != 'chaos-claw-cursor' && inputs.qa_profile != 'chaos-claw-viewer' && inputs.qa_profile != 'chat-state-039' && inputs.qa_profile != 'queue-105' && inputs.qa_profile != 'queue-105-ui-prep' && inputs.qa_profile != 'queue-105-ui' && inputs.qa_profile != 'responses-phases-235877'
+    if: needs.authorize_actor.outputs.authorized == 'true' && inputs.qa_profile != 'chaos-claw-checks' && inputs.qa_profile != 'chaos-claw-healthy' && inputs.qa_profile != 'chaos-claw-compare' && inputs.qa_profile != 'chaos-claw-lineage' && inputs.qa_profile != 'chaos-claw-monitor' && inputs.qa_profile != 'chaos-claw-evidence' && inputs.qa_profile != 'chaos-claw-combined' && inputs.qa_profile != 'chaos-claw-cursor' && inputs.qa_profile != 'chaos-claw-viewer' && inputs.qa_profile != 'chat-state-039' && inputs.qa_profile != 'queue-105' && inputs.qa_profile != 'queue-105-ui-prep' && inputs.qa_profile != 'queue-105-ui' && inputs.qa_profile != 'responses-phases-235877' && inputs.qa_profile != 'child-result-while-followup-pending'
     runs-on: *linux_runner_ubuntu
     outputs:
       protocol_base_revision: ${{ steps.validate.outputs.protocol_base_revision }}

@@ -1,0 +1,280 @@
+import { createHash, randomUUID } from "node:crypto";
+import { renameSync, writeFileSync } from "node:fs";
+import type { ServerResponse } from "node:http";
+import { setTimeout as delay } from "node:timers/promises";
+import { isDeepStrictEqual as equal } from "node:util";
+import { expect, it, vi } from "vitest";
+import { buildOpenAIResponsesParams } from "../../packages/ai/src/transports/openai-responses-params-internal.js";
+import { prepareSystemPrompt } from "../../packages/ai/src/utils/system-prompt-cache-boundary.js";
+import { isRuntimeContextMessage, labelRuntimeContextContent } from "../../packages/llm-core/src/types.js";
+import { isCompletionCheckRequest } from "../../test/helpers/openai-responses-sse.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { buildSubagentPrivateCompletionInstruction } from "../agents/subagents/completion/subagent-completion-instructions.js";
+import { subscribeSubagentRunChanges } from "../agents/subagents/registry/subagent-registry-publication.js";
+import { getSubagentRunByRunId, resetSubagentRegistryForTests } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
+import { buildSubagentSpawnEnvelope } from "../agents/subagents/spawn/subagent-system-prompt.js";
+import { loadTranscriptEvents } from "../config/sessions/session-accessor.js";
+import { readInterSessionPromptEnvelope } from "../sessions/input-provenance.js";
+import { getAttachedBackend, getSessionControllerOperation } from "../sessions/session-controller.state.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { createChatFixture } from "./gateway-chat-fixture.test-support.js";
+import { writeToolCallResponse } from "./gateway-provider-fixture.test-support.js";
+import { findSubagentSpawnReceipt, type SpawnReceipt } from "./server.subagent-stop-settlement.product.test-support.js";
+import { KERNEL_TEST_ENV } from "./test-helpers.env.js";
+
+// Call through to both real builders. Never supply a builder result, tool output, or Gateway read.
+vi.mock(import("../../packages/ai/src/transports/openai-responses-params-internal.js"), async load => {
+  const m = await load(); return { ...m, buildOpenAIResponsesParams: vi.fn(m.buildOpenAIResponsesParams) };
+});
+vi.mock(import("../agents/subagents/spawn/subagent-system-prompt.js"), async load => {
+  const m = await load(); return { ...m, buildSubagentSpawnEnvelope: vi.fn(m.buildSubagentSpawnEnvelope) };
+});
+
+type Row = Record<string, any>;
+class Inconclusive extends Error {}
+const hash = (s: string) => createHash("sha256").update(s).digest("hex");
+const tag = (s: string) => hash(s).slice(0, 32);
+const stamp = (s: string) => ({ sha: hash(s), bytes: Buffer.byteLength(s) });
+function known(x: unknown, why: string): asserts x { if (!x) throw new Inconclusive(why); }
+const id = (x: unknown): x is string => typeof x === "string" && x.trim().length > 0;
+function parts(x: any, type: string): string[] {
+  if (typeof x === "string") return [x];
+  known(Array.isArray(x) && x.every(b => b?.type === type && typeof b.text === "string"), "unrecognized text projection");
+  return x.map(b => b.text);
+}
+const visible = (m: Row) => typeof m.content === "string" ? m.content :
+  (Array.isArray(m.content) ? m.content : []).filter((b: Row) => b?.type === "text").map((b: Row) => b.text).join("");
+function issue(res: ServerResponse, name: string, call_id: string, args: Row) {
+  const item = { type: "function_call", id: `fc_${randomUUID()}`, call_id, name, arguments: JSON.stringify(args), status: "completed" };
+  writeToolCallResponse(res, item, `resp_${randomUUID()}`, 10, 2); return undefined;
+}
+function pair(a: Row[], name: string, cid: string) {
+  const calls = a.filter(x => x.type === "function_call" && x.name === name && x.call_id === cid);
+  const outs = a.filter(x => x.type === "function_call_output" && x.call_id === cid);
+  if (calls.length === 1 && outs.length === 1 && a.indexOf(calls[0]!) < a.indexOf(outs[0]!))
+    return { output: outs[0]!.output, index: a.indexOf(outs[0]!) };
+}
+function authored(body: Row, start: number, peer?: [string, string]): string[] {
+  const a: Row[] = body.input, spy = vi.mocked(buildOpenAIResponsesParams).mock;
+  const hits = spy.results.flatMap((r, i) => r.type === "return" && r.value.model === body.model &&
+    equal(JSON.parse(JSON.stringify(r.value.input)), a) ? [i] : []);
+  known(hits.length === 1, "no unique real builder call for this wire input");
+  const c = spy.calls[hits[0]!]![1], typed = c.messages.filter(m => m.role === "user");
+  const users = a.filter(x => x.role === "user");
+  known(typed.length === users.length, "user-item provenance is ambiguous");
+  const relocation = c.systemPrompt && prepareSystemPrompt(c.systemPrompt, c.preparedSystemPrompt).relocation?.relocatable;
+  return a.slice(start).flatMap(x => {
+    if (start === 0 && (x.role === "system" || x.role === "developer")) return [];
+    known(x.role === "user", "unexpected item in current turn");
+    const i = users.indexOf(x), m = typed[i]!, wire = parts(x.content, "input_text"), original = parts(m.content, "text");
+    if (i === 0 && relocation && wire.at(-1) === relocation && wire.length > 1) wire.pop();
+    if (isRuntimeContextMessage(m)) {
+      known(equal(wire, original) || equal(wire, parts(labelRuntimeContextContent(m.content), "text")), "unverified runtime carrier");
+      return [];
+    }
+    known(!m.operatorMessage && equal(wire, original) && wire.length === 1, "unverified authored framing");
+    let s = wire[0]!.replace(/^\[(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) )?\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)? [\w+:/-]+\][ \t]+/u, "");
+    const env = readInterSessionPromptEnvelope(s);
+    if (env) {
+      known(peer && env.provenance.sourceSessionKey === peer[0] && env.provenance.sourceTool === peer[1], "unbound inter-session wrapper");
+      s = s.slice(env.length);
+    }
+    return [s];
+  });
+}
+
+it("consumes the yielded helper's current result before answering the admitted follow-up", { timeout: 120_000, retry: 0 }, async ctx => {
+  writeFileSync("/evidence/entry", "1\n", { flag: "wx", mode: 0o600 });
+  const evidence: Row = { version: 1, binding: { validation: process.env.CHILD_CASE_HEAD, product: process.env.CHILD_CASE_PRODUCT,
+    tree: process.env.CHILD_CASE_TREE, run: process.env.CHILD_CASE_RUN, attempt: process.env.CHILD_CASE_ATTEMPT }, observations: {} }; let tick = 0;
+  const note = (field: string, value: Row) => {
+    known(!Object.hasOwn(evidence.observations, field), "ambiguous repeated observation");
+    evidence.observations[field] = { at: ++tick, ...value };
+    const json = JSON.stringify(evidence); known(Buffer.byteLength(json) <= 8192, "case bound");
+    writeFileSync("/evidence/case.next", json, { flag: "wx", mode: 0o600 });
+    renameSync("/evidence/case.next", "/evidence/case.json");
+  };
+  const root = randomUUID(), follow = randomUUID(), spawn = `call_${randomUUID()}`, yid = `call_${randomUUID()}`;
+  const ask = "Ask the helper to check the folio.", task = "Check the cobalt folio.", name = "folio_helper";
+  const question = "What happens next?", answer = "File the folio.";
+  const receipt = createDeferred<SpawnReceipt | null>(), childReply = createDeferred<string>(), parentReply = createDeferred<string>();
+  let key = "", sid = "", parentModel = "", childRef = "", spawned = false, held = false, closing = false, consumed = false, early = false;
+  let childSid = "", child: SpawnReceipt | undefined, wake: { runId: string; message: string } | undefined, offer: { run: string; current: () => string } | undefined;
+  let problem: Error | undefined;
+  const active = (k: string, session?: string) => { const op = getSessionControllerOperation(k);
+    return op && (!session || op.sessionId === session) ? getAttachedBackend(op)?.runId : undefined; };
+  const capture = () => { const r = child && getSubagentRunByRunId(child.runId), d = r?.delivery?.requesterDelivery, p = r?.requesterSettleWake?.privateInput;
+    if (r && r.childSessionKey === child!.childSessionKey && r.requesterSessionKey === key && d?.state === "waiting" && p && id(p.runId) && d.runId === p.runId)
+      wake ??= { runId: p.runId, message: p.message }; };
+  async function until<T>(read: () => T | undefined | Promise<T | undefined>): Promise<T> {
+    const end = Date.now() + 25_000;
+    do { expect(early, "identified follow-up answered before marker extraction").toBe(false); if (problem) throw problem;
+      const x = await read(); if (x !== undefined) return x; await withinTest(delay(40), ctx.signal); } while (Date.now() < end);
+    throw new Inconclusive("observation deadline");
+  }
+  try {
+    await withOpenClawTestState({ label: "folio-helper-overlap", env: { ...KERNEL_TEST_ENV, VITEST: process.env.VITEST,
+      OPENCLAW_TEST_MINIMAL_GATEWAY: undefined, OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" } }, async () => {
+      vi.mocked(buildOpenAIResponsesParams).mockClear(); vi.mocked(buildSubagentSpawnEnvelope).mockClear();
+      const f = createChatFixture("folio-overlap", { caps: ["chat-history-queue-observation"], reset: () => resetSubagentRegistryForTests({ persist: false }),
+        configure: (cfg, m) => { parentModel = m.modelId; childRef = `${m.providerId}/folio-child`;
+          return { ...cfg, agents: { ...cfg.agents, ownership: "explicit", entries: { main: {} }, defaults: { ...cfg.agents?.defaults,
+            models: { ...cfg.agents?.defaults?.models, [childRef]: { params: { transport: "sse", openaiWsWarmup: false } } } } },
+            models: { ...cfg.models, providers: { [m.providerId]: { ...m.config, models: [...m.config.models, { ...m.config.models[0], id: "folio-child", name: "Folio child" }] } } },
+            plugins: { slots: { memory: "none" } }, tools: { profile: "coding", toolSearch: false } }; },
+        respond: async (raw, _header, res) => { try {
+          if (closing) return "NO_REPLY";
+          const b = JSON.parse(raw), a: Row[] = b.input;
+          if (typeof b.instructions === "string" && b.instructions.includes('Label only the text in the "conversationLabelSource" field')) return "Folio";
+          if (isCompletionCheckRequest(raw)) return "NO_REPLY";
+          if (b.model === "folio-child") {
+            const c = await withinTest(receipt.promise, ctx.signal);
+            known(c && !closing && !held && active(c.childSessionKey) === c.runId && getSubagentRunByRunId(c.runId)?.requesterSessionKey === key, "unbound child");
+            const msgs = authored(b, 0, [key, "sessions_spawn"]), sp = vi.mocked(buildSubagentSpawnEnvelope).mock;
+            const envelopes = sp.calls.flatMap(([x], i) => x.task === task && x.requesterSessionKey === key && x.childSessionKey === c.childSessionKey &&
+              sp.results[i]?.type === "return" ? [sp.results[i]!.value?.message] : []);
+            known(msgs.length === 1 && (msgs[0] === task || (envelopes.length === 1 && msgs[0] === envelopes[0])), "unverified complete child task");
+            childSid = getSessionControllerOperation(c.childSessionKey)?.sessionId ?? "";
+            known(id(childSid), "missing child session");
+            held = true; note("helper", { parent: tag(key), child: tag(c.childSessionKey), sid: tag(childSid), run: tag(c.runId), spawn: tag(spawn), task: hash(task) });
+            return await withinTest(childReply.promise, ctx.signal);
+          }
+          known(b.model === parentModel && Array.isArray(a), "unknown model request");
+          const run = active(key, sid); known(run, "unbound parent backend");
+          if (run === follow) {
+            const start = a.findLastIndex(x => x.role === "assistant" || x.type === "function_call_output") + 1;
+            known(equal(authored(b, start), [question]), "unverified complete follow-up question");
+            early ||= !consumed; note("answer", { parent: tag(key), run: tag(run), prompt: hash(question), sha: hash(answer), early }); return answer;
+          }
+          if (run === root && !spawned) { known(equal(authored(b, 0), [ask]), "unverified initial prompt"); spawned = true;
+            return issue(res, "sessions_spawn", spawn, { task, taskName: name, label: name, agentId: "main", model: childRef, context: "isolated", runtime: "subagent", completionTarget: "parent" }); }
+          const sp = pair(a, "sessions_spawn", spawn), c = sp && findSubagentSpawnReceipt(sp.output);
+          known(sp && c && getSubagentRunByRunId(c.runId)?.requesterSessionKey === key, "unbound spawn output");
+          if (run === root && !child) { known(authored(b, sp.index + 1).length === 0, "unexpected input after spawn");
+            child = c; receipt.resolve(c); return issue(res, "sessions_yield", yid, {}); }
+          capture(); const y = pair(a, "sessions_yield", yid);
+          known(child && c.runId === child.runId && c.childSessionKey === child.childSessionKey && y && y.index > sp.index && wake?.runId === run && !offer, "unbound resume");
+          offer = { run, current: () => {
+            const msgs = authored(b, y.index + 1, [c.childSessionKey, "subagent_settle"]);
+            known(msgs.length === 1, "ambiguous current completion"); return msgs[0]!;
+          } };
+          note("wake", { parent: tag(key), sid: tag(sid), child: tag(c.childSessionKey), childRun: tag(c.runId),
+            run: tag(run), delivery: tag(wake.runId), spawn: tag(spawn), yield: tag(yid), afterYieldOutput: true });
+          return await withinTest(parentReply.promise, ctx.signal);
+        } catch (e) { if (!closing) problem ??= e instanceof Error ? e : new Inconclusive("provider observation"); return "NO_REPLY"; } },
+      });
+      const stop = subscribeSubagentRunChanges("persistence", capture), rpc = (method: string, params: Row) => f.client.request<Row>(method, params);
+      const history = async (final = false) => { const h = await rpc("chat.history", { sessionKey: key, inputRunIds: [follow], limit: 80,
+        ...(final ? { offset: 0, maxBytes: 262144 } : {}) });
+        known(h.sessionKey === key && h.sessionId === sid && Array.isArray(h.messages), "unscoped history"); return h; };
+      const pending = (h: Row) => h.inputReceipts?.length === 1 && h.inputReceipts[0].runId === follow && h.inputReceipts[0].state === "pending" &&
+        h.inputReceipts[0].queued === true && !h.inputReceipts[0].cancelled && h.pendingInputs?.items?.length === 1 &&
+        h.pendingInputs.items.some((r: Row) => r.runId === follow && r.state === "queued" && r.queued === true && r.message?.role === "user" && visible(r.message) === question);
+      const pendingProof = (h: Row) => {
+        const u = h.pendingInputs.items[0]; known(id(u.id), "missing pending user row ID");
+        return { parent: tag(key), sid: tag(sid), receiptRun: tag(h.inputReceipts[0].runId), receiptState: "pending",
+          receiptQueued: h.inputReceipts[0].queued, row: tag(u.id), rowRun: tag(u.runId), rowState: u.state,
+          rowQueued: u.queued, prompt: hash(visible(u.message)), noAnswer: !early && !h.messages.some((m: Row) => m.role === "assistant" && visible(m) === answer) };
+      };
+      try {
+        await f.start(); const s = await rpc("sessions.create", { agentId: "main", label: "Folio parent" });
+        known(id(s.key) && id(s.sessionId), "missing parent identity"); key = s.key; sid = s.sessionId;
+        note("scope", { parent: tag(key), sid: tag(sid), root: tag(root), follow: tag(follow), spawn: tag(spawn), yield: tag(yid) });
+        const send = (message: string, k: string) => rpc("chat.send", { sessionKey: key, message, idempotencyKey: k, deliver: false, ...(k === follow ? { queueMode: "followup" } : {}) });
+        expect((await send(ask, root)).runId).toBe(root);
+        await until(async () => { const r = (await rpc("sessions.list", {})).sessions.find((x: Row) => x.key === key);
+          return held && r?.hasActiveRun === false && equal(r.yieldWaitReasons, ["children"]) ? true : undefined; });
+        note("yielded", { root: tag(root), inactive: true, reason: "children" });
+        expect((await send(question, follow)).runId).toBe(follow);
+        const admission = await until(async () => {const h=await history();return pending(h)?h:undefined;});
+        const admitted = pendingProof(admission);known(admitted.noAnswer,"admission overlap unavailable");note("admission",admitted);
+        const marker = `folio-${randomUUID()}`;note("challenge",{...stamp(marker),childRun:tag(child!.runId)});childReply.resolve(marker);
+        const seen = await until(() => offer);
+        // Do not interpret either the retained wake or its current provider text before this read.
+        const committed = await until(async () => {
+          const rows = (await loadTranscriptEvents({agentId:"main",sessionKey:child!.childSessionKey,sessionId:childSid,readConsistency:"latest"})) as Row[];
+          const hits = rows.filter(e=>e.type==="message" && e.message?.role==="assistant" && e.message.display!==false &&
+            e.message.__openclaw?.runId===child!.runId && visible(e.message)===marker);
+          known(hits.length<=1,"ambiguous child commit");return hits.length===1 && id(hits[0].id)?hits[0]:undefined;
+        });
+        note("childCommit",{child:tag(child!.childSessionKey),sid:tag(childSid),run:tag(committed.message.__openclaw.runId),
+          row:tag(committed.id),...stamp(visible(committed.message))});
+        const mid=await history();known(pending(mid) && active(key,sid)===seen.run && wake?.runId===seen.run,"overlap or owner unavailable");
+        const heldProof=pendingProof(mid);known(heldProof.noAnswer && heldProof.row===admitted.row,"held source changed");note("overlap",heldProof);
+        const current=seen.current(),prepared=wake!.message;
+        const heading="Child completion results:",none="(each child result was announced individually in earlier completion events)";
+        // This stock notice does not promise another delivery of the result in this wake.
+        known(![prepared,current].some(s=>s.split("\n").some(line=>line.trim()===none)),"repeat obligation unproven");
+        const idx=prepared.indexOf("\n"+heading);
+        // Recognize the task/status skeleton without assuming the prepared result is nonempty.
+        const skeleton=/^Child completion results:\n{2,4}1\. Child task:\n<prompt-data>\nfolio_helper\n<\/prompt-data>\nstatus: ok/u;
+        const privateLeads=[undefined,{channel:"webchat"}].map(origin=>[
+          "[Subagent Context] Every subagent in this batch has now settled, including its descendants.",
+          "[Subagent Context] Do not keep waiting or call sessions_yield again for this batch; no further completion events will arrive for it. Other batches may still be running.",
+          "[Subagent Context] "+buildSubagentPrivateCompletionInstruction(origin),
+        ].join("\n"));
+        let pre:string;
+        if(idx>=0){known(prepared.indexOf(heading)===prepared.lastIndexOf(heading) && skeleton.test(prepared.slice(idx+1)),"unknown prepared task frame");pre=prepared.slice(0,idx).trimEnd();}
+        else {pre=prepared.trimEnd();
+          known(privateLeads.includes(pre),"unknown prepared omission framing");}
+        known(pre.startsWith("[Subagent Context]") && !pre.includes("Already delivered child results"),"unsupported wake prefix");
+        let form:"bytes"|"no-output"|"omitted",got="";
+        if(current===pre)form="omitted";
+        else {
+          known(current.startsWith(pre+"\n\n"),"unrecognized current wake framing");
+          const section=current.slice(pre.length).replace(/^\n+/u,""),header=skeleton.exec(section);
+          known(header,"unrecognized current task section");
+          const rest=section.slice(header[0].length),open="\nChild result:\n<prompt-data>\n",end="\n</prompt-data>";
+          if(!rest)form="omitted";
+          else if(rest==="\nChild result: (no output)")form="no-output";
+          else {known(rest.startsWith(open) && rest.endsWith(end),"unrecognized result framing");got=rest.slice(open.length,-end.length);
+            known(!got.includes("<prompt-data>") && !got.includes("</prompt-data>"),"ambiguous result blocks");
+            form=!got || got==="(no output)"?"no-output":"bytes";}
+        }
+        note("result",{run:tag(seen.run),form,currentHash:hash(current),preparedHash:hash(prepared),...stamp(got)});
+        expect(form,"bound wake omitted the committed child result").toBe("bytes");expect(got).toBe(marker);
+        const report="Helper report: "+hash(got);consumed=true;note("derived",{run:tag(seen.run),...stamp(report)});parentReply.resolve(report);
+        for(const runId of [seen.run,follow])known((await rpc("agent.wait",{runId,timeoutMs:25_000})).status==="ok","settlement unobserved");
+        const h=await history(true), disk=(await loadTranscriptEvents({agentId:"main",sessionId:sid,sessionKey:key,readConsistency:"latest"})) as Row[];
+        const rows:Row[]=h.messages, raw=disk.filter(e=>e.type==="message").map(e=>({id:e.id,m:e.message}));
+        const window=rows.map(m=>({id:m.__openclaw?.id,m})),r=h.inputReceipts?.[0],total=h.totalMessages;
+        // Positive bounds: explicit first/only offset page, all source rows accounted for,
+        // no cursor/reset/active run or truncated/placeholder rows, independent uncapped disk read.
+        const clean=(m:Row)=>m && typeof m==="object" && !m.__openclaw?.truncated && m.__openclaw?.reason!=="oversized" &&
+          !(Array.isArray(m.content) && m.content.some((x:Row)=>x?.text==="[chat.history omitted: message too large]"));
+        const ids=new Set(window.map(e=>e.id));
+        known((h.kind===undefined || h.kind==="window") && h.offset===0 && h.hasMore===false && !h.olderCursor && !h.newerCursor &&
+          h.nextOffset===undefined && !h.windowReset && !h.turnBoundaryPending && !h.inFlightRun && h.sessionInfo?.hasActiveRun!==true &&
+          Number.isSafeInteger(total) && total>0 && total<=80 && ids.size===total && window.every(e=>id(e.id)&&clean(e.m)) &&
+          disk.length<=256 && raw.every(e=>id(e.id)&&clean(e.m)) && [...ids].every(k=>raw.some(e=>e.id===k)),"incomplete public or stored window");
+        known(h.inputReceipts?.length===1 && r?.runId===follow && r.state==="consumed" && id(r.consumedByEventId),"consumed identity unavailable");
+        const summary=(entries:{id:unknown;m:Row}[])=>{
+          const users=entries.filter(({m})=>m.role==="user" && visible(m)===question);
+          known(users.length===1 && users[0]!.id===r.consumedByEventId && id(users[0]!.id),"consumed event not the saved user row");
+          const hits=entries.flatMap(({id:row,m},i)=>{
+            if(m.role!=="assistant" || m.display===false)return [];
+            const value=visible(m),source=m.__openclaw?.runId;
+            if(!value || (![seen.run,follow].includes(source) && value!==report && value!==answer))return [];
+            known(id(row)&&id(source) && (typeof m.content==="string" || (Array.isArray(m.content) && m.content.every((b:Row)=>b?.type==="text" && typeof b.text==="string"))),"unidentified or mixed assistant row");return [{row:tag(row),run:tag(source),index:i,...stamp(value)}];
+          });
+          known(hits.length<=8 && hits.some(x=>x.run===tag(seen.run)) && hits.some(x=>x.run===tag(follow)) &&
+            new Set(hits.map(x=>x.row)).size===hits.length,"missing or ambiguous assistant identities");
+          return {user:tag(users[0]!.id),userIndex:entries.indexOf(users[0]!),rows:hits};
+        };
+        const stored=summary(raw),wire=summary(window);
+        // Reader disagreements are not evidence to grade a missing deliverable.
+        const identities=(x:typeof stored)=>x.rows.map(({row,run,bytes,sha})=>[row,run,bytes,sha] as const)
+          .toSorted((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0);
+        known(equal(identities(stored),identities(wire)) && stored.user===wire.user,"independent row identity disagreement");
+        note("window",{parent:tag(key),sid:tag(sid),offset:h.offset,hasMore:h.hasMore,total,distinct:ids.size,count:rows.length,
+          storageEvents:disk.length,untruncated:true,settled:true,consumed:tag(r.consumedByEventId),source:tag(r.runId),wire,stored});
+        for(const reader of [wire,stored]){
+          expect(reader.rows.map(x=>[x.run,x.sha])).toEqual([[tag(seen.run),hash(report)],[tag(follow),hash(answer)]]);
+          expect(reader.userIndex).toBeLessThan(reader.rows[1]!.index);
+        }
+        if (problem) throw problem;
+      } finally { closing = true; receipt.resolve(null); childReply.resolve("NO_REPLY"); parentReply.resolve("NO_REPLY"); stop(); await f.close(); }
+    });
+  } catch (e) { expect(early, "early follow-up answer latched at provider").toBe(false); if (!(e instanceof Inconclusive)) throw e; ctx.skip(); }
+  expect(early, "early follow-up answer latched at provider").toBe(false);
+});
