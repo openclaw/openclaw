@@ -32,8 +32,7 @@ const {
   expectReusedPrefix,
 } = createBackgroundCompactionHarness();
 
-/** Tool calls in a request that carry no real result yet. */
-const openCalls = (body: string) => {
+const unansweredToolCalls = (body: string) => {
   const blocks = (JSON.parse(body) as { messages: Array<{ content: unknown }> }).messages.flatMap(
     ({ content }) => (Array.isArray(content) ? content.filter(isRecord) : []),
   );
@@ -56,7 +55,6 @@ const finishSummary = async () => {
   await settled();
 };
 
-/** Two short turns, then a turn whose tool rounds grow the chat. */
 const startLongTurn = async (key: string, steps: ToolStep[], lastSize = 5_000) => {
   await send(key, "First question", 1_000);
   await send(key, "Second question", 1_000);
@@ -86,7 +84,6 @@ const finished = async (runId: string) => {
 const runLongTurn = async (...args: Parameters<typeof startLongTurn>) => {
   expect(await finished(await startLongTurn(...args))).toBe("ok");
 };
-/** A finished long turn whose summary is still being written. */
 const endBeforeSummary = async (key: string) => {
   const runId = await startLongTurn(
     key,
@@ -104,7 +101,7 @@ const reachTrigger = async (key: string, before: string) => {
   await send(key, "Asked at the trigger", 5_000);
   expect(answers.at(-1)).toContain(before);
   expect(answers.at(-1)).toContain("carried-by-checkpoint");
-  expect(openCalls(answers.at(-1)!)).toEqual([]);
+  expect(unansweredToolCalls(answers.at(-1)!)).toEqual([]);
   expect(compactions(key)).toBe(1);
 };
 
@@ -124,10 +121,10 @@ describe("shared gateway", () => {
 
     expect(requests.lastIndexOf("summary")).toBeLessThan(4);
     expect(count("summary")).toBe(1);
-    expect(openCalls(summaryBodies[0]!)).toEqual([]);
+    expect(unansweredToolCalls(summaryBodies[0]!)).toEqual([]);
     expectReusedPrefix(answers[0]!, summaryBodies[0]!);
     expect(answers.at(-1)).toContain("carried-by-checkpoint");
-    expect(openCalls(answers.at(-1)!)).toEqual([]);
+    expect(unansweredToolCalls(answers.at(-1)!)).toEqual([]);
     expect(compactions(key)).toBe(1);
   }, 180_000);
 
@@ -272,7 +269,7 @@ describe("shared gateway", () => {
     expect(count("summary")).toBe(1);
     expect(answers.at(-1)).toContain("Steered into the turn");
     expect(answers.at(-1)).toContain("carried-by-checkpoint");
-    expect(openCalls(answers.at(-1)!)).toEqual([]);
+    expect(unansweredToolCalls(answers.at(-1)!)).toEqual([]);
   }, 180_000);
 
   it("answers on another model that was chosen while a long turn's summary is being written", async () => {
@@ -302,7 +299,7 @@ describe("shared gateway", () => {
     await send(key, "Asked on the other model", 5_000);
     expect(JSON.parse(answers.at(-1)!)).toMatchObject({ model: OTHER_MODEL });
     expect(answers.at(-1)).toContain("Asked on the other model");
-    expect(openCalls(answers.at(-1)!)).toEqual([]);
+    expect(unansweredToolCalls(answers.at(-1)!)).toEqual([]);
   }, 180_000);
 
   it("continues after a restart that interrupts a long turn and its summary", async () => {
@@ -379,23 +376,18 @@ describe("shared memory gateway", () => {
     expect(count("notes")).toBe(1);
   }, 180_000);
 
-  it.each(["before", "after"] as const)(
-    "saves notes once when a summary for the size limit is ready %s the long turn ends",
+  it.each(["at once", "after the turn"] as const)(
+    "saves notes once when the last tool round starts a summary for the size limit that is ready %s",
     async (moment) => {
       await start("memory");
-      const key = `agent:main:long-turn-size-${moment}`;
+      const key = `agent:main:long-turn-size-${moment.replaceAll(" ", "-")}`;
       vi.spyOn(SessionManager.prototype, "isNearHistoryGuard").mockReturnValue(true);
-      await runLongTurn(
-        key,
-        [
-          { size: 70_000 },
-          { size: 71_000, before: moment === "before" ? finishSummary : summaryAsked },
-        ],
-        72_000,
-      );
-      if (moment === "after") {
+      fx.summaries = moment === "at once" ? "write" : "hold";
+      await runLongTurn(key, [{ size: 70_000 }], 72_000);
+      if (moment === "after the turn") {
         await until(() => expect(stored(key)?.status).toBe("done"));
         await waitForSessionMaintenance(key);
+        await summaryAsked();
         held.shift()?.();
       }
       await until(() => expect(stored(key)?.idleSummary).toBeDefined());
