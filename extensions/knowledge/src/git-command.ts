@@ -2,7 +2,6 @@ import { spawnSync } from "node:child_process";
 import { MessageChannel, receiveMessageOnPort, type MessagePort } from "node:worker_threads";
 
 export const MAX_GIT_OUTPUT_BYTES = 64 * 1024 * 1024;
-const REPLY_GRACE_MS = 30_000;
 
 export type GitCommand = {
   argv: [string, ...string[]];
@@ -50,7 +49,6 @@ export function createHostGit(announce: (channel: GitChannel) => void): RunGit {
     connection ??= connect();
     const { port, signal } = connection;
     const id = ++nextId;
-    const deadline = Date.now() + command.timeoutMs + REPLY_GRACE_MS;
     port.postMessage({ id, command } satisfies GitRequest);
     for (;;) {
       const seen = Atomics.load(signal, 0);
@@ -59,8 +57,8 @@ export function createHostGit(announce: (channel: GitChannel) => void): RunGit {
       if (reply?.id === id) {
         return reply.result ?? runGitHere(command);
       }
-      if (!reply && Atomics.wait(signal, 0, seen, deadline - Date.now()) === "timed-out") {
-        return { status: null, stdout: "" };
+      if (!reply) {
+        Atomics.wait(signal, 0, seen);
       }
     }
   };
