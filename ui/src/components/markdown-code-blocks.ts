@@ -44,7 +44,7 @@ export function markdownHighlightingPending(): boolean {
   return highlighterLoad !== undefined && readHighlighter() === undefined;
 }
 
-function encodeCodeBlockCopyPayload(value: string): string {
+export function encodeCodeBlockCopyPayload(value: string): string {
   const payload = JSON.stringify(value).replaceAll("<", "\\u003c").replaceAll(">", "\\u003e");
   return `${blockArtCopyPayloadPrefix}${payload}`;
 }
@@ -281,8 +281,7 @@ export function renderMarkdownCodeBlock(
   return `<div class="${wrapperClass}${tree ? " code-block-wrapper--json" : ""}${hiddenLineCount ? " is-collapsible" : ""}">${header}${tree}<div class="code-block-viewport" data-markdown-key="viewport">${codeBlock}</div>${expandButton}</div>`;
 }
 
-export function markdownCodeBlockLayout(text: string, lang: string) {
-  const lineCount = countCodeBlockLines(text);
+export function markdownCodeBlockLayoutFromLines(lineCount: number, lang: string) {
   return {
     long: lineCount > CODE_STICKY_ACTIONS_LINE_THRESHOLD,
     wrapperClass: `code-block-wrapper${lineCount > CODE_STICKY_ACTIONS_LINE_THRESHOLD ? " code-block-wrapper--long" : ""}`,
@@ -290,6 +289,24 @@ export function markdownCodeBlockLayout(text: string, lang: string) {
       ? 0
       : Math.max(0, lineCount - CODE_PREVIEW_LINE_COUNT),
   };
+}
+
+export function markdownCodeBlockExpandLabels(hiddenLineCount: number) {
+  const hiddenCount = { count: String(hiddenLineCount) };
+  return {
+    ariaLabel: t(
+      hiddenLineCount === 1 ? "chat.codeBlock.showHiddenLine" : "chat.codeBlock.showHiddenLines",
+      hiddenCount,
+    ),
+    text: t(
+      hiddenLineCount === 1 ? "chat.codeBlock.hiddenLine" : "chat.codeBlock.hiddenLines",
+      hiddenCount,
+    ),
+  };
+}
+
+export function markdownCodeBlockLayout(text: string, lang: string) {
+  return markdownCodeBlockLayoutFromLines(countCodeBlockLines(text), lang);
 }
 
 export function markdownCodeBlockCopyAttributes(text: string) {

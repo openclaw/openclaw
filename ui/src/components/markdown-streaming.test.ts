@@ -511,3 +511,110 @@ describe("community LaTeX streaming regressions", () => {
     );
   });
 });
+
+describe("streaming open fenced code blocks", () => {
+  it.each([
+    { name: "interactive", options: { codeBlockInteraction: "interactive" as const } },
+    { name: "wrap", options: { codeBlockInteraction: "wrap" as const } },
+    { name: "plain", options: { codeBlockChrome: "none" as const } },
+  ])(
+    "matches full-render DOM at every chunk and reuses the code text node ($name)",
+    ({ options }) => {
+      const chunks = [
+        "Intro paragraph.\n\n```ts\n",
+        "export function sum(a: number, b: number) {\n",
+        "  const total = a + b;\n",
+        "  if (total < 0) return 0;\n",
+        "  const doubled = total * 2;\n",
+        "  const label = `sum=${doubled}`;\n",
+        "  const items = [a, b, total];\n",
+        "  const prefix = items.join(",
+        ");\n",
+        "  const suffix = `<${prefix}>`;\n",
+        "  console.log(label, ",
+        "suffix);\n",
+        "  return doubled;\n",
+        "}\n",
+        "```\n\nDone.",
+      ];
+      const streamKey = `fence-parity-${options.codeBlockInteraction ?? options.codeBlockChrome}`;
+      const incHost = document.createElement("div");
+      const refHost = document.createElement("div");
+      const inc = new MarkdownDomReconciler(incHost);
+      const ref = new MarkdownDomReconciler(refHost);
+      let source = "";
+      let trackedCode: Element | null = null;
+      let trackedText: Text | null = null;
+      let preservedSteps = 0;
+      try {
+        for (let i = 0; i < chunks.length; i++) {
+          source += chunks[i]!;
+          const parts = toStreamingMarkdownDomParts(source, options, streamKey);
+          inc.update(streamKey, source, parts);
+          const unkeyed = toStreamingMarkdownDomParts(source, options);
+          ref.update(`ref-${i}`, source, unkeyed);
+          expect(incHost.innerHTML.replaceAll("<!---->", "")).toBe(
+            refHost.innerHTML.replaceAll("<!---->", ""),
+          );
+          const code = incHost.querySelector("code");
+          const text = Array.from(code?.childNodes ?? []).find(
+            (node): node is Text => node instanceof Text,
+          );
+          if (i >= 8 && i <= 11 && trackedCode && trackedText) {
+            expect(code).toBe(trackedCode);
+            expect(text).toBe(trackedText);
+            preservedSteps++;
+          }
+          if (i === 7 && code && text instanceof Text) {
+            trackedCode = code;
+            trackedText = text;
+          }
+        }
+        expect(preservedSteps).toBeGreaterThanOrEqual(3);
+      } finally {
+        inc.dispose();
+        ref.dispose();
+      }
+    },
+  );
+
+  it("isolates interleaved fenced streams and toggles long-block class past 300 lines", () => {
+    const options = { codeBlockInteraction: "interactive" as const };
+    const hostA = document.createElement("div");
+    const hostB = document.createElement("div");
+    const recA = new MarkdownDomReconciler(hostA);
+    const recB = new MarkdownDomReconciler(hostB);
+    try {
+      let srcA = "```ts\n";
+      let srcB = "```py\n";
+      for (let line = 1; line <= 305; line++) {
+        srcA += `const row${line} = ${line};\n`;
+        if (line % 50 === 0 || line === 301) {
+          srcB += `val_${line} = ${line}\n`;
+          recB.update("stream-b", srcB, toStreamingMarkdownDomParts(srcB, options, "stream-b"));
+        }
+        if (line === 1 || line === 10 || line === 299 || line === 301 || line === 305) {
+          recA.update("stream-a", srcA, toStreamingMarkdownDomParts(srcA, options, "stream-a"));
+        }
+      }
+      const refAHost = document.createElement("div");
+      const refBHost = document.createElement("div");
+      const refA = new MarkdownDomReconciler(refAHost);
+      const refB = new MarkdownDomReconciler(refBHost);
+      try {
+        refA.update("ref-a", srcA, toStreamingMarkdownDomParts(srcA, options));
+        refB.update("ref-b", srcB, toStreamingMarkdownDomParts(srcB, options));
+        expect(hostA.innerHTML).toBe(refAHost.innerHTML);
+        expect(hostB.innerHTML).toBe(refBHost.innerHTML);
+        expect(hostA.querySelector(".code-block-wrapper--long")).not.toBeNull();
+        expect(hostB.querySelector(".code-block-wrapper--long")).toBeNull();
+      } finally {
+        refA.dispose();
+        refB.dispose();
+      }
+    } finally {
+      recA.dispose();
+      recB.dispose();
+    }
+  });
+});

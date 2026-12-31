@@ -199,20 +199,31 @@ function scanStableStreamingMarkdown(
   let mathCloser = cursor.mathCloser;
   let mathScanEnd = cursor.mathScanEnd;
   const detailsStack: MarkdownDetailsFrame[] = [];
-  const codeStart = cursor.openFence
-    ? 0
-    : Math.min(cursor.lastLiteralOffset, cursor.containerOffset ?? cursor.lastLiteralOffset);
-  const codeInput = markdownLocal.slice(codeStart);
-  const codeRegions = / {4}|\t/u.test(codeInput)
-    ? findMarkdownCodeRegions(codeInput).map((region) => ({
-        start: region.start + codeStart,
-        end: region.end + codeStart,
-        block: region.block,
-      }))
-    : [];
-  let codeSpans: ReturnType<typeof findMarkdownCodeSpans> | undefined = codeRegions.length
-    ? codeRegions.map(({ start, end }) => [start, end])
-    : undefined;
+  let codeRegions: { start: number; end: number; block: boolean }[] | undefined;
+  let codeSpans: ReturnType<typeof findMarkdownCodeSpans> | undefined;
+  const ensureCodeRegions = () => {
+    if (codeRegions !== undefined) {
+      return codeRegions;
+    }
+    const codeStart = cursor.openFence
+      ? 0
+      : Math.min(cursor.lastLiteralOffset, cursor.containerOffset ?? cursor.lastLiteralOffset);
+    const codeInput = markdownLocal.slice(codeStart);
+    codeRegions = / {4}|\t/u.test(codeInput)
+      ? findMarkdownCodeRegions(codeInput).map((region) => ({
+          start: region.start + codeStart,
+          end: region.end + codeStart,
+          block: region.block,
+        }))
+      : [];
+    if (codeRegions.length && !codeSpans) {
+      codeSpans = codeRegions.map(({ start, end }) => [start, end]);
+    }
+    return codeRegions;
+  };
+  if (!cursor.openFence) {
+    ensureCodeRegions();
+  }
   const findRawHtmlRange = createStreamingRawHtmlScanner(
     markdownLocal,
     Math.min(cursor.boundary, cursor.containerOffset ?? cursor.boundary),
@@ -356,14 +367,16 @@ function scanStableStreamingMarkdown(
   }
 
   let lastLiteralEnd = lastLiteralOffset;
-  for (const region of codeRegions) {
-    if (!region.block) {
-      continue;
+  if (!(cursor.openFence && openFence)) {
+    for (const region of ensureCodeRegions()) {
+      if (!region.block) {
+        continue;
+      }
+      if (region.start < boundary && boundary < region.end) {
+        boundary = region.start;
+      }
+      lastLiteralEnd = Math.max(lastLiteralEnd, region.end);
     }
-    if (region.start < boundary && boundary < region.end) {
-      boundary = region.start;
-    }
-    lastLiteralEnd = Math.max(lastLiteralEnd, region.end);
   }
 
   return {

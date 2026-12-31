@@ -1,5 +1,9 @@
 import { SESSION_TITLE_TARGET_SELECTOR } from "../components/session-progress-hovercard-target.ts";
-import { markdownContentHtml, type MarkdownContent } from "./markdown-content.ts";
+import {
+  hasMarkdownContent,
+  markdownContentHtml,
+  type MarkdownContent,
+} from "./markdown-content.ts";
 
 export type MarkdownMediaRoot = {
   setConnected: (connected: boolean) => void;
@@ -120,6 +124,9 @@ function parseCanonical(
 ): CanonicalNode[] {
   if (typeof html !== "string" && "table" in html) {
     return parseCanonical(html.table.full(), prefix, incremental, sessionTitleSelector, previous);
+  }
+  if (typeof html !== "string" && "fence" in html) {
+    return parseCanonical(html.fence.full(), prefix, incremental, sessionTitleSelector, previous);
   }
   const template = document.createElement("template");
   const prepared = typeof html !== "string";
@@ -407,7 +414,7 @@ export class MarkdownDomReconciler {
   ): void {
     this.#clearPreview();
     const stableHtml = markdownContentHtml(stableContent);
-    const tailHtml = markdownContentHtml(tailContent);
+    const hasTail = hasMarkdownContent(tailContent);
     if (this.#messageKey !== messageKey) {
       this.#releaseMedia();
     }
@@ -426,7 +433,7 @@ export class MarkdownDomReconciler {
         const previous = this.#tail;
         previous.html = completed;
         this.#tail = undefined;
-        if (tailHtml) {
+        if (hasTail) {
           const completedNodes = parseCanonical(
             completed,
             media?.prefix ?? "",
@@ -452,7 +459,7 @@ export class MarkdownDomReconciler {
         this.#fragments.push(this.#createFragment(completed, false));
       }
     }
-    if (tailHtml) {
+    if (hasTail) {
       if (this.#tail) {
         this.#tail.html = tailContent;
       } else {
@@ -560,6 +567,125 @@ export class MarkdownDomReconciler {
     return true;
   }
 
+  #updateFence(fragment: Fragment): boolean {
+    const before = fragment.parsedHtml;
+    const after = fragment.html;
+    if (
+      !before ||
+      typeof before === "string" ||
+      !("fence" in before) ||
+      typeof after === "string" ||
+      !("fence" in after) ||
+      before.fence.version !== after.fence.base
+    ) {
+      return false;
+    }
+    const { fence } = after;
+    const prevFence = before.fence;
+    if (fence.interactive && (prevFence.hiddenLineCount === 0) !== (fence.hiddenLineCount === 0)) {
+      return false;
+    }
+    if (fragment.children.length !== 1) {
+      return false;
+    }
+    const root = fragment.children[0]!;
+    let preNode: RenderedNode | undefined;
+    let viewportNode: RenderedNode | undefined;
+    let headerNode: RenderedNode | undefined;
+    let expandNode: RenderedNode | undefined;
+    if (root.tag === "pre") {
+      preNode = root;
+    } else if (root.tag === "div" && root.element) {
+      for (const child of root.children) {
+        if (child.key === "header") {
+          headerNode = child;
+        } else if (child.key === "viewport") {
+          viewportNode = child;
+          preNode = child.children.find((entry) => entry.tag === "pre");
+        } else if (child.tag === "pre") {
+          preNode = child;
+        } else if (child.key === "expand") {
+          expandNode = child;
+        }
+      }
+    } else {
+      return false;
+    }
+    const codeNode = preNode?.children.find((entry) => entry.tag === "code");
+    if (!codeNode || codeNode.children.length !== 1) {
+      return false;
+    }
+    const textRange = codeNode.children[0]!;
+    const textNode = textRange.start.nextSibling;
+    if (!(textNode instanceof Text) || textNode.nextSibling !== textRange.end) {
+      return false;
+    }
+    if (fence.delta.length > 0) {
+      textNode.appendData(fence.delta);
+      textRange.canonical = undefined;
+      codeNode.canonical = undefined;
+      preNode!.canonical = undefined;
+      if (viewportNode) {
+        viewportNode.canonical = undefined;
+      }
+      root.canonical = undefined;
+    }
+    const syncAttr = (node: RenderedNode, name: string, value: string) => {
+      node.element!.setAttribute(name, value);
+      const existing = node.attributes.find((entry) => entry[0] === name);
+      if (existing) {
+        existing[1] = value;
+      } else {
+        node.attributes.push([name, value]);
+      }
+      node.canonical = undefined;
+    };
+    if (root.tag === "div" && root.element && prevFence.wrapperClass !== fence.wrapperClass) {
+      syncAttr(root, "class", fence.wrapperClass);
+    }
+    if (fence.copyPayload !== undefined && fence.copyPayload !== prevFence.copyPayload) {
+      const actionsNode = headerNode?.children.find(
+        (entry) => entry.tag === "div" && entry.element?.classList.contains("code-block-actions"),
+      );
+      const copyNode = actionsNode?.children.find((entry) => entry.key === "copy");
+      if (!copyNode?.element) {
+        return false;
+      }
+      syncAttr(copyNode, "data-code", fence.copyPayload);
+      actionsNode!.canonical = undefined;
+      headerNode!.canonical = undefined;
+      root.canonical = undefined;
+    }
+    if (
+      fence.interactive &&
+      fence.hiddenLineCount > 0 &&
+      fence.hiddenLineCount !== prevFence.hiddenLineCount
+    ) {
+      if (!expandNode?.element || !fence.expandAriaLabel || !fence.expandText) {
+        return false;
+      }
+      const labelSpan = expandNode.children[1];
+      const labelRange = labelSpan?.children[0];
+      const labelText = labelRange?.start.nextSibling;
+      if (
+        !labelSpan ||
+        !labelRange ||
+        !(labelText instanceof Text) ||
+        labelText.nextSibling !== labelRange.end
+      ) {
+        return false;
+      }
+      syncAttr(expandNode, "aria-label", fence.expandAriaLabel);
+      labelText.data = fence.expandText;
+      labelRange.canonical = undefined;
+      labelSpan.canonical = undefined;
+      root.canonical = undefined;
+    }
+    fragment.canonical = [];
+    fragment.parsedHtml = after;
+    return true;
+  }
+
   #renderFragments(media?: MarkdownDomMedia): void {
     this.#usedSlots = new Set();
     const prefix = media?.prefix ?? "";
@@ -570,7 +696,7 @@ export class MarkdownDomReconciler {
           !media &&
           !fragment.prefix &&
           fragment === this.#tail &&
-          this.#updateTable(fragment, selector)
+          (this.#updateTable(fragment, selector) || this.#updateFence(fragment))
         ) {
           continue;
         }

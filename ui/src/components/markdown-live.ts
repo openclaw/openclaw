@@ -1,7 +1,13 @@
 import { stripUnsupportedCitationControlMarkers } from "../../../src/shared/text/citation-control-markers.js";
 import { truncateText } from "../lib/format.ts";
 import { markdownContentHtml, type MarkdownContent } from "../lib/markdown-content.ts";
-import { markdownHighlightingPending } from "./markdown-code-blocks.ts";
+import {
+  encodeCodeBlockCopyPayload,
+  markdownCodeBlockCopyText,
+  markdownCodeBlockExpandLabels,
+  markdownCodeBlockLayoutFromLines,
+  markdownHighlightingPending,
+} from "./markdown-code-blocks.ts";
 import {
   MARKDOWN_PARSE_LIMIT,
   normalizeMarkdownRenderOptions,
@@ -178,6 +184,141 @@ function renderTableTail(
   };
 }
 
+const TOP_LEVEL_OPEN_FENCE_RE = /^(`{3,}|~{3,})([^\n]*)$/u;
+const BLOCK_ART_CHAR_RE = /[▀▄█]/u;
+
+function countCodeLines(text: string): number {
+  let lines = 1;
+  let index = -1;
+  while ((index = text.indexOf("\n", index + 1)) >= 0 && index < text.length - 1) {
+    lines += 1;
+  }
+  return lines;
+}
+
+function countNewlines(text: string): number {
+  let count = 0;
+  let index = -1;
+  while ((index = text.indexOf("\n", index + 1)) >= 0) {
+    count += 1;
+  }
+  return count;
+}
+
+function renderOpenFenceTail(
+  input: string,
+  env: MarkdownRenderEnv,
+  options: string,
+  initialMath: number,
+  state: NonNullable<ReturnType<typeof streamingMarkdownState>>,
+): MarkdownContent | undefined {
+  if (env.progressBars || env.humanMentions.length) {
+    state.fence = undefined;
+    return undefined;
+  }
+  const firstBreak = input.indexOf("\n");
+  if (firstBreak < 0) {
+    state.fence = undefined;
+    return undefined;
+  }
+  const cached = state.fence;
+  const previous =
+    cached?.options === options && input.startsWith(cached.markdown) ? cached : undefined;
+  let lang: string;
+  let bodyStart: number;
+  if (previous) {
+    lang = previous.lang;
+    bodyStart = previous.bodyStart;
+  } else {
+    const opener = TOP_LEVEL_OPEN_FENCE_RE.exec(input.slice(0, firstBreak));
+    if (!opener) {
+      state.fence = undefined;
+      return undefined;
+    }
+    const marker = opener[1]!;
+    const info = opener[2]!;
+    if (marker[0] === "`" && info.includes("`")) {
+      state.fence = undefined;
+      return undefined;
+    }
+    lang = info.trim().split(/\s+/u)[0] ?? "";
+    bodyStart = firstBreak + 1;
+  }
+  const rawBody = input.slice(bodyStart);
+  const deltaRaw = previous ? input.slice(previous.markdown.length) : rawBody;
+  if (BLOCK_ART_CHAR_RE.test(deltaRaw) || deltaRaw.includes("\0")) {
+    state.fence = undefined;
+    return undefined;
+  }
+  const code = rawBody;
+  let lineCount: number;
+  if (previous) {
+    if (!previous.rawBody) {
+      lineCount = countCodeLines(code);
+    } else if (!deltaRaw) {
+      lineCount = previous.lineCount;
+    } else {
+      const addedBreaks = countNewlines(deltaRaw);
+      const prevEndedBreak = previous.rawBody.endsWith("\n") ? 1 : 0;
+      const nextEndedBreak = rawBody.endsWith("\n") ? 1 : 0;
+      lineCount = previous.lineCount + addedBreaks + prevEndedBreak - nextEndedBreak;
+    }
+  } else {
+    lineCount = countCodeLines(code);
+  }
+  const { wrapperClass, hiddenLineCount } = markdownCodeBlockLayoutFromLines(lineCount, lang);
+  const interactive = env.codeBlockInteraction === "interactive";
+  const wrapOnly = env.codeBlockInteraction === "wrap";
+  const copyEnabled = env.codeBlockChrome !== "none" && !wrapOnly;
+  const version =
+    previous && input === previous.markdown ? previous.version : Symbol("streaming-markdown-fence");
+  state.fence = {
+    options,
+    markdown: input,
+    bodyStart,
+    lang,
+    rawBody,
+    code,
+    lineCount,
+    version,
+  };
+  const renderFull = () =>
+    renderSanitizedMarkdown(
+      input,
+      { ...env, mathBudget: { rendered: initialMath } },
+      false,
+      renderMarkdownTokens,
+    );
+  const initialContent = previous ? undefined : renderFull();
+  let cachedHtml: string | undefined =
+    initialContent === undefined ? undefined : markdownContentHtml(initialContent);
+  const delta = deltaRaw;
+  const expandLabels =
+    interactive && hiddenLineCount > 0 ? markdownCodeBlockExpandLabels(hiddenLineCount) : undefined;
+  const copyPayload = copyEnabled
+    ? encodeCodeBlockCopyPayload(markdownCodeBlockCopyText(code))
+    : undefined;
+  return {
+    get html() {
+      cachedHtml ??= markdownContentHtml(renderFull());
+      return cachedHtml;
+    },
+    fragment: undefined,
+    fence: {
+      base: previous?.version,
+      version,
+      delta,
+      wrapperClass: `${wrapperClass}${interactive && hiddenLineCount > 0 ? " is-collapsible" : ""}`,
+      hiddenLineCount,
+      expandAriaLabel: expandLabels?.ariaLabel,
+      expandText: expandLabels?.text,
+      copyPayload,
+      interactive,
+      full: () => initialContent ?? renderFull(),
+    },
+  };
+}
+
 export function toStreamingMarkdownDomParts(
   markdownLocal: string,
   options: MarkdownRenderOptions = {},
@@ -281,8 +422,16 @@ export function toStreamingMarkdownDomParts(
     state && tailRepairStart !== null && tail.length <= MARKDOWN_PARSE_LIMIT
       ? renderTableTail(tail, env, renderKey, mathBudget.rendered, state)
       : undefined;
+  const fence =
+    state && tailRepairStart === null && tail.length <= MARKDOWN_PARSE_LIMIT
+      ? renderOpenFenceTail(tail, env, renderKey, mathBudget.rendered, state)
+      : undefined;
+  if (state && !fence) {
+    state.fence = undefined;
+  }
   const tailHtml =
     table ??
+    fence ??
     renderSanitizedMarkdown(
       tail,
       { ...env, mathBudget: { rendered: mathBudget.rendered } },
