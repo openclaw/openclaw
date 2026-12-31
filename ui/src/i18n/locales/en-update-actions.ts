@@ -187,6 +187,8 @@ const enUpdateActions = {
     runStatusReadError: en.updates.runStatusReadError,
     skippedGuidance: en.updates.skippedGuidance,
     outcomeUnknown: en.updates.outcomeUnknown,
+    nowRunning: en.updates.nowRunning,
+    notApplied: en.updates.notApplied,
     triage: {
       hostHint: en.updates.triage.hostHint,
       failedTitle: "Diagnose failed update",
