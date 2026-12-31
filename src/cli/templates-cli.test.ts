@@ -157,6 +157,16 @@ describe("templates cli", () => {
     vi.restoreAllMocks();
   });
 
+  it.each([
+    ["inspect", ""],
+    ["add", "  ", "--dry-run"],
+    ["validate", ""],
+    ["dev", ".", "--workspace", ""],
+    ["add", ".", "--dry-run", "--workspace", "  "],
+  ])("rejects blank Template paths: %s %s", async (...args) => {
+    await expect(runCli(["templates", ...args, "--json"])).rejects.toThrow(/must not be blank/);
+  });
+
   it("does not announce an added agent when the workspace appears after planning", async () => {
     const workspace = join(tempDirs.make("openclaw-template-add-"), "workspace");
     const { applyTemplateAddPlanStateless } = await vi.importActual<
