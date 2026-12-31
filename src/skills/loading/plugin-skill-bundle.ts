@@ -14,7 +14,6 @@ import {
   SKILL_LIBRARY_MAX_PATH_COMPONENTS,
   SKILL_LIBRARY_MAX_TREE_ENTRIES,
 } from "../library/bundle.js";
-import { isDirectorySkillInstruction } from "./skill-root-discovery.js";
 
 export function validatePluginSkillPath(value: string): void {
   const parts = value.split("/");
@@ -46,22 +45,19 @@ export async function readPluginSkillBundle(params: {
   pluginRoot: string;
   rootPath: string;
   name: string;
-  entryPath?: string;
   rejectHardlinks: boolean;
   path?: string;
 }): Promise<PluginsSkillsReadResult> {
   if (params.rootPath !== ".") {
     validatePluginSkillPath(params.rootPath);
   }
-  const entryPath = params.entryPath ?? "SKILL.md";
-  validatePluginSkillPath(entryPath);
-  const selectedPath = params.path ?? entryPath;
+  const selectedPath = params.path ?? "SKILL.md";
   validatePluginSkillPath(selectedPath);
   const owner = await root(params.pluginRoot);
   const result: PluginsSkillsReadResult = {
     name: params.name,
     rootPath: params.rootPath,
-    entryPath,
+    entryPath: "SKILL.md",
     files: [],
     directories: [],
     inventoryComplete: true,
@@ -111,24 +107,7 @@ export async function readPluginSkillBundle(params: {
       file.status = "deferred";
     }
   }
-  if (isDirectorySkillInstruction(entryPath)) {
-    await visit("", 0);
-  } else {
-    if (selectedPath !== entryPath) {
-      throw new Error("Plugin skill file not found.");
-    }
-    const entry = await owner.stat(`${params.rootPath}/${entryPath}`);
-    result.files.push({
-      path: entryPath,
-      sizeBytes: entry.size,
-      status:
-        !entry.isFile || entry.isSymbolicLink
-          ? "unavailable"
-          : entry.size > SKILL_LIBRARY_MAX_FILE_BYTES
-            ? "too-large"
-            : "deferred",
-    });
-  }
+  await visit("", 0);
   if (params.path !== undefined && !result.files.some((file) => file.path === selectedPath)) {
     throw new Error("Plugin skill file not found.");
   }

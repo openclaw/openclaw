@@ -6,7 +6,6 @@ import {
 } from "../../skills/library/bundle.js";
 import { createSyntheticSourceInfo } from "../../skills/loading/skill-contract.js";
 import { projectSkillsPromptCatalog } from "../../skills/loading/skill-prompt-catalog.js";
-import { isDirectorySkillInstruction } from "../../skills/loading/skill-root-discovery.js";
 import { prepareSkillResourceDelivery } from "../../skills/runtime/resources.js";
 import { prepareSkillReadIndex } from "../../skills/runtime/skill-read-index.js";
 import { clearSkillFileHost } from "../../skills/skill-file-host.js";
@@ -195,15 +194,17 @@ export async function transferSkillResources(params: {
         .map((skill) => skill.sourcePath)
         .filter((sourcePath): sourcePath is string => sourcePath !== undefined),
     );
-    const resolvedSkills = (params.snapshot.resolvedSkills ?? []).filter(
-      (skill) => skill.filePath.startsWith("node://") || deliveredSourcePaths.has(skill.filePath),
+    const instructionsOnly = new Set(
+      delivery.skills.filter((skill) => skill.sourcePath === undefined).map((skill) => skill.name),
     );
+    const retained = (skill: NonNullable<SkillSnapshot["resolvedSkills"]>[number]) =>
+      skill.filePath.startsWith("node://") ||
+      deliveredSourcePaths.has(skill.filePath) ||
+      (!skill.baseDir && instructionsOnly.has(skill.name));
+    const resolvedSkills = (params.snapshot.resolvedSkills ?? []).filter(retained);
     const skippedSkillNames = new Set(
       (params.snapshot.resolvedSkills ?? [])
-        .filter(
-          (skill) =>
-            !skill.filePath.startsWith("node://") && !deliveredSourcePaths.has(skill.filePath),
-        )
+        .filter((skill) => !retained(skill))
         .map((skill) => skill.name),
     );
     const retainedSkillNames = new Set([
@@ -249,23 +250,19 @@ export async function transferSkillResources(params: {
           }
         } while (offset < file.bytes.length);
       }
-      const selectedIndex = resolvedSkills.findIndex(
-        (candidate) => candidate.filePath === skill.sourcePath,
+      const selectedIndex = resolvedSkills.findIndex((candidate) =>
+        skill.sourcePath !== undefined
+          ? candidate.filePath === skill.sourcePath
+          : !candidate.baseDir && candidate.name === skill.name,
       );
       const selected = resolvedSkills[selectedIndex];
       const sourceBase =
         selected?.baseDir ?? (skill.sourcePath ? path.dirname(skill.sourcePath) : undefined);
-      if (!sourceBase) {
-        throw new Error("Resource source path missing.");
-      }
       const remoteBase = `${params.remoteWorkspaceDir.replaceAll("\\", "/")}/${directory}/${index}`;
+      if (sourceBase) {
+        mounts.push({ hostPath: sourceBase, containerPath: remoteBase });
+      }
       const filePath = `${remoteBase}/SKILL.md`;
-      const sourcePath = selected?.filePath ?? skill.sourcePath;
-      mounts.push(
-        sourcePath && !isDirectorySkillInstruction(sourcePath)
-          ? { hostPath: sourcePath, containerPath: filePath }
-          : { hostPath: sourceBase, containerPath: remoteBase },
-      );
       const sourceSkill =
         selected ??
         params.snapshot.discoverySkills?.find((candidate) => candidate.name === skill.name);

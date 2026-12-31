@@ -10,17 +10,23 @@ import {
   readFileDescriptorBoundedSync,
 } from "../../infra/boundary-file-read.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
+import { CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS } from "../lifecycle/clawhub-store.js";
 import type { ParsedSkillFrontmatter } from "../types.js";
 import { parseSkillFrontmatter } from "./frontmatter.js";
 import type { Skill } from "./skill-contract.js";
 import { materializeSkill } from "./skill-materializer.js";
-import {
-  isDirectorySkillInstruction,
-  type LocalSkillLoadDiagnostic,
-} from "./skill-root-discovery.js";
 import { tryRealpath } from "./symlink-targets.js";
 
-export type { LocalSkillLoadDiagnostic } from "./skill-root-discovery.js";
+export type LocalSkillLoadDiagnostic = {
+  kind: "read" | "invalid";
+  path: string;
+  message: string;
+};
+
+export function isDirectorySkillInstruction(filePath: string): boolean {
+  const name = path.win32.basename(filePath).toLowerCase();
+  return CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS.some((marker) => marker.toLowerCase() === name);
+}
 
 export type LoadedLocalSkill = {
   skill: Skill;
@@ -242,10 +248,12 @@ export function loadSingleSkillDirectory(params: {
     return null;
   }
   const { raw } = file;
+  const instructionsOnly =
+    params.fileName !== undefined && !isDirectorySkillInstruction(params.fileName);
 
   const fallbackName = params.fallbackName ?? path.basename(params.skillDir).trim();
   const filePath = path.resolve(skillFilePath);
-  const baseDir = path.resolve(params.skillDir);
+  const baseDir = instructionsOnly ? "" : path.resolve(params.skillDir);
   let loaded = localSkillContentCache.get(raw);
   if (loaded && !loaded.frontmatter.name?.trim() && loaded.skill.name !== fallbackName) {
     loaded = undefined;
@@ -261,11 +269,7 @@ export function loadSingleSkillDirectory(params: {
     }
     const name = frontmatter.name?.trim() || fallbackName;
     const description = frontmatter.description?.trim();
-    if (
-      params.fileName &&
-      !isDirectorySkillInstruction(params.fileName) &&
-      !extractFrontmatterBlock(raw)
-    ) {
+    if (instructionsOnly && !extractFrontmatterBlock(raw)) {
       return null;
     }
     if (!name || !description) {
@@ -310,8 +314,14 @@ export function loadSingleSkillDirectory(params: {
       ...loaded.skill,
       filePath,
       baseDir,
+      ...(instructionsOnly ? { readContent: raw } : {}),
       source: params.source,
-      sourceInfo: { ...loaded.skill.sourceInfo, path: filePath, baseDir, source: params.source },
+      sourceInfo: {
+        ...loaded.skill.sourceInfo,
+        path: filePath,
+        baseDir: baseDir || undefined,
+        source: params.source,
+      },
     },
     frontmatter: { ...loaded.frontmatter },
     content: raw,

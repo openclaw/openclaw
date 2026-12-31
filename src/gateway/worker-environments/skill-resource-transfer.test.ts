@@ -7,29 +7,19 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { finalizeAgentToolAvailability } from "../../agents/agent-tool-availability.js";
 import { readCodeModeSkill, resolveCodeModeSkills } from "../../agents/code-mode-skills.js";
-import {
-  remapSkillReferencePaths,
-  resolveSandboxSkillRuntimeInputs,
-} from "../../agents/embedded-agent-runner/sandbox-skills.js";
-import { preparePluginHarnessSkills } from "../../agents/embedded-agent-runner/skill-runtime.js";
+import { resolveSandboxSkillRuntimeInputs } from "../../agents/embedded-agent-runner/sandbox-skills.js";
 import { bindHostSkillCatalog } from "../../agents/harness/host-skills.js";
-import {
-  buildSandboxFsMounts,
-  resolveSandboxFsPathWithMounts,
-} from "../../agents/sandbox/fs-paths.js";
 import { withSessionSkillResources } from "../../agents/session-placement-skill-resources.js";
 import { createAgentToolsSandboxContext } from "../../agents/test-helpers/agent-tools-sandbox-context.js";
 import { createInstalledSkillTools } from "../../agents/tools/installed-skill-tools.js";
 import { registerAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import { NodeWorkerWorkspaceRuntime } from "../../node-host/node-worker-workspace.js";
 import { formatSkillsCompactForPrompt } from "../../skills/loading/skill-contract.js";
-import { loadSkillRootRecords } from "../../skills/loading/skill-root-loader.js";
 import { loadWorkspaceSkills } from "../../skills/loading/workspace-skill-loader.js";
 import { buildSkillSnapshot } from "../../skills/loading/workspace-skill-prompt.js";
 import { readWorkspaceSkillSources } from "../../skills/loading/workspace-skill-source-reader.js";
 import { resolveWorkspaceSkillSourcePlan } from "../../skills/loading/workspace-skill-sources.js";
 import { resolveSkillEnvFromSnapshot } from "../../skills/runtime/env-overrides.js";
-import { closeSkillsWatchers } from "../../skills/runtime/refresh.js";
 import {
   readSkillResourceFiles,
   resolveExplicitSkillResource,
@@ -250,89 +240,6 @@ async function expectRejectedResourceRequest(
   expect(injected).toBe(true);
   await expectMissing(transport.allocated!);
 }
-
-it.each(["ssh", "node"])(
-  "preserves flat source references and directory companions after %s delivery",
-  async (kind) => {
-    const workspace = await fs.realpath(temps.make("flat-transfer-source-"));
-    const agents = path.join(workspace, "agents");
-    const body = (name: string) =>
-      `---\nname: ${name}\ndescription: Transfer\n---\n${name} bytes.\n`;
-    for (const name of ["review", "review.md.notes"]) {
-      await writeFile(agents, `${name}.md`, body(name));
-    }
-    await writeFile(agents, "directory/SKILL.md", body("directory"));
-    await writeFile(agents, "directory/reference.txt", "Companion bytes.\n");
-    const config = { skills: { load: { watch: false } } };
-    const snapshot = await buildSkillSnapshot(workspace, {
-      entries: loadSkillRootRecords({
-        dir: agents,
-        source: "openclaw-extra",
-        markdownFiles: true,
-      }),
-      config,
-      watch: false,
-    });
-    const carrier = await createCarrier(kind);
-    try {
-      await withResources(await transfer(carrier, snapshot), async (resources) => {
-        await withSessionSkillResources(resources, async () => {
-          const { sandbox } = resourceCatalog(resources, carrier.workspace);
-          const mounts = buildSandboxFsMounts(sandbox);
-          const resolve = (filePath: string) =>
-            resolveSandboxFsPathWithMounts({
-              filePath,
-              cwd: workspace,
-              defaultWorkspaceRoot: sandbox.workspaceDir,
-              defaultContainerRoot: sandbox.containerWorkdir,
-              mounts,
-            }).containerPath;
-          const harness = await preparePluginHarnessSkills({
-            attempt: { config, bootstrapWorkspaceDir: workspace, skillsSnapshot: snapshot },
-            effectiveWorkspace: carrier.workspace,
-            sandbox,
-            sessionAgentId: "main",
-          });
-          for (const source of snapshot.resolvedSkills!) {
-            const delivered = resources.snapshot.resolvedSkills!.find(
-              (skill) => skill.name === source.name,
-            )!;
-            expect(await fs.readFile(resolve(source.filePath), "utf8")).toBe(body(source.name));
-            expect(harness.skillReferencePaths).toContainEqual({
-              skillFile: source.filePath,
-              readPath: delivered.filePath,
-            });
-          }
-          const short = path.join(agents, "review.md");
-          const long = path.join(agents, "review.md.notes.md");
-          const companion = path.join(agents, "directory/reference.txt");
-          const references = [
-            short,
-            long,
-            `${short}#section`,
-            `${short}.unknown`,
-            `${short}.`,
-            companion,
-          ];
-          expect(remapSkillReferencePaths(references.join("\n"), harness.skillReferencePaths)).toBe(
-            [
-              resolve(short),
-              resolve(long),
-              `${resolve(short)}#section`,
-              `${short}.unknown`,
-              `${resolve(short)}.`,
-              resolve(companion),
-            ].join("\n"),
-          );
-          expect(await fs.readFile(resolve(companion), "utf8")).toBe("Companion bytes.\n");
-        });
-      });
-      await expectMissing(carrier.allocated!);
-    } finally {
-      await closeSkillsWatchers(true);
-    }
-  },
-);
 
 it.each(["prompt", "discovery"])(
   "shares delivered paired-node %s instructions with search and read",

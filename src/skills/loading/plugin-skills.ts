@@ -21,8 +21,7 @@ import { isPathInside } from "../../security/scan-paths.js";
 import { isArtifactPreservingStateRead } from "../../state/artifact-preserving-state-reads.js";
 import type { PluginSkillRoot, ResolvedPluginSkillRoot } from "./plugin-skill-root.js";
 import { resolvePluginSkillsDir } from "./skill-paths.js";
-import { isDirectorySkillInstruction } from "./skill-root-discovery.js";
-import { loadSkillRootRecords } from "./skill-root-loader.js";
+import { loadSkillRootRecords, selectPluginEntries } from "./skill-root-loader.js";
 
 const log = createSubsystemLogger("skills");
 
@@ -268,8 +267,10 @@ type PluginSkillManifest = Pick<
 >;
 
 function resolvePluginSkillRecords(record: PluginSkillManifest, config?: OpenClawConfig) {
-  const records = new Map<string, ReturnType<typeof loadSkillRootRecords>[number]>();
-  for (const root of resolveDeclaredPluginSkillRoots(record, record.skills)) {
+  const records: Parameters<typeof selectPluginEntries>[0] = [];
+  for (const [index, root] of [
+    ...resolveDeclaredPluginSkillRoots(record, record.skills),
+  ].entries()) {
     for (const loaded of loadSkillRootRecords({
       ...root,
       source: record.origin === "bundled" ? "bundled" : "plugin",
@@ -278,18 +279,20 @@ function resolvePluginSkillRecords(record: PluginSkillManifest, config?: OpenCla
         ? { config, acceptDirectChild: isAgentPluginSkillChild }
         : {}),
     })) {
-      records.set(loaded.skill.filePath, loaded);
+      records.push({
+        dir: loaded.skill.baseDir || path.dirname(loaded.skill.filePath),
+        filePath: loaded.skill.filePath,
+        sourceOrder: -index,
+        published: false,
+        discoveryIndex: records.length,
+        linkName: loaded.skill.baseDir ? path.basename(loaded.skill.baseDir) : undefined,
+        entry: loaded,
+      });
     }
   }
-  const loaded = [...records.values()];
-  const directoryNames = new Set(
-    loaded
-      .filter(({ skill }) => isDirectorySkillInstruction(skill.filePath))
-      .map(({ skill }) => skill.name),
-  );
-  return loaded.filter(
-    ({ skill }) => isDirectorySkillInstruction(skill.filePath) || !directoryNames.has(skill.name),
-  );
+  return [
+    ...new Map(selectPluginEntries(records).map((entry) => [entry.skill.filePath, entry])).values(),
+  ];
 }
 
 export function resolvePluginSkillDetails(
@@ -327,12 +330,35 @@ export async function readPluginSkill(
   if (!pluginRoot) {
     throw new Error("Installed plugin root not found.");
   }
+  const { skill } = matches[0]!;
+  if (!skill.baseDir && typeof skill.readContent === "string") {
+    const entryPath = path.basename(skill.filePath);
+    if (selection?.path !== undefined && selection.path !== entryPath) {
+      throw new Error("Plugin skill file not found.");
+    }
+    return {
+      name,
+      rootPath:
+        path.relative(pluginRoot, path.dirname(skill.filePath)).split(path.sep).join("/") || ".",
+      entryPath,
+      files: [
+        {
+          path: entryPath,
+          sizeBytes: Buffer.byteLength(skill.readContent),
+          status: "ready" as const,
+          content: skill.readContent,
+        },
+      ],
+      directories: [],
+      inventoryComplete: true,
+      ...(record.version ? { version: record.version } : {}),
+    };
+  }
   const { readPluginSkillBundle } = await import("./plugin-skill-bundle.js");
   const result = await readPluginSkillBundle({
     pluginRoot,
     rootPath: path.relative(pluginRoot, matches[0]!.skill.baseDir).split(path.sep).join("/") || ".",
     name,
-    entryPath: path.basename(matches[0]!.skill.filePath),
     rejectHardlinks: shouldRejectHardlinkedPluginFiles(record),
     path: selection?.path,
   });

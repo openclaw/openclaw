@@ -1,7 +1,5 @@
 import path from "node:path";
-import { escapeRegExp } from "../../shared/regexp.js";
 import type { Skill } from "../loading/skill-contract.js";
-import { isDirectorySkillInstruction } from "../loading/skill-root-discovery.js";
 import { resolveSkillFileHost } from "../skill-file-host.js";
 import type { SkillEntry, SkillSnapshot } from "../types.js";
 import { resolveSkillReadPath } from "../workspace-skill-read-path.js";
@@ -19,28 +17,12 @@ type SkillReadFacts = {
 
 const skillReadFacts = new WeakMap<SkillSnapshot, SkillReadFacts>();
 
-export function replaceSkillFileReferences(
-  text: string,
-  replacements: ReadonlyMap<string, string>,
-): string {
-  if (!replacements.size) {
-    return text;
-  }
-  const alternatives = [...replacements.keys()]
-    .toSorted((a, b) => b.length - a.length)
-    .map(escapeRegExp);
-  const pattern = new RegExp(
-    `(?:${alternatives.join("|")})(?=$|[\\s\\x22\\x27\\x60<>()\\[\\]{},;:#?]|\\.(?=$|\\s))`,
-    "g",
-  );
-  return text.replace(pattern, (source) => replacements.get(source) ?? source);
-}
-
 function resolveSkillReadRoots(skills: readonly Skill[], previous: readonly SkillReadRoot[] = []) {
-  const roots = new Map(
-    previous.map((root) => [path.resolve(root.directoryPath, root.fileName ?? "."), root]),
-  );
+  const roots = new Map(previous.map((root) => [root.directoryPath, root]));
   for (const skill of skills) {
+    if (!skill.baseDir && skill.readContent !== undefined) {
+      continue;
+    }
     if (resolveSkillFileHost(skill) === "workspace") {
       continue;
     }
@@ -49,19 +31,16 @@ function resolveSkillReadRoots(skills: readonly Skill[], previous: readonly Skil
     const root = baseDir || (filePath ? path.dirname(filePath) : "");
     if (root && path.isAbsolute(root)) {
       const directoryPath = path.resolve(root);
-      const fileName =
-        filePath && !isDirectorySkillInstruction(filePath) ? path.basename(filePath) : undefined;
-      const key = path.resolve(directoryPath, fileName ?? ".");
-      if (!roots.has(key)) {
+      if (!roots.has(directoryPath)) {
         const identity =
           filePath && path.resolve(path.dirname(filePath)) === directoryPath
             ? skill.resourceRootIdentity
             : undefined;
         roots.set(
-          key,
+          directoryPath,
           identity
-            ? prepareSkillReadRoot(directoryPath, identity, fileName)
-            : captureSkillReadRoot(directoryPath, fileName),
+            ? prepareSkillReadRoot(directoryPath, identity)
+            : captureSkillReadRoot(directoryPath),
         );
       }
     }

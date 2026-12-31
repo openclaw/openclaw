@@ -232,7 +232,8 @@ it("reads selected flat instructions without admitting their shared siblings", a
       name,
       description: name,
       filePath: path.join(baseDir, `${name}.md`),
-      baseDir,
+      baseDir: "",
+      readContent: `Selected ${name} instruction.\n`,
       source: "plugin",
     }),
   );

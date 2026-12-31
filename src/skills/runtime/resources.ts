@@ -2,7 +2,6 @@ import { isUtf8 } from "node:buffer";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { FsSafeError } from "@openclaw/fs-safe/errors";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { Value } from "typebox/value";
 import {
@@ -36,7 +35,6 @@ import {
 import { normalizeSkillIndexName } from "../discovery/skill-index.js";
 import {
   prepareSkillBundle,
-  readSkillBundleFile,
   readSkillBundleTree,
   readSkillLibraryManifestTree,
   SkillTreeDirectoryError,
@@ -47,23 +45,19 @@ import {
   captureSkillLibraryPreparation,
   prepareSkillLibrarySelection,
 } from "../library/selection.js";
+import { CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS } from "../lifecycle/clawhub-store.js";
 import { loadSingleSkillDirectory } from "../loading/local-loader.js";
 import { createSyntheticSourceInfo, type Skill } from "../loading/skill-contract.js";
 import { readSkillSourceInstall } from "../loading/skill-entry-metadata.js";
 import { shouldSyncSkillPath } from "../loading/skill-paths.js";
 import { mapSkillsPromptCatalog } from "../loading/skill-prompt-catalog.js";
 import { formatSkillsForPromptBounded } from "../loading/skill-prompt-limits.js";
-import { isDirectorySkillInstruction } from "../loading/skill-root-discovery.js";
 import { resolveSkillTelemetrySource } from "../loading/source.js";
 import { recordSkillFileHost, resolveSkillFileHost } from "../skill-file-host.js";
 import { SkillLibraryError } from "../skill-library-error.js";
 import type { ExplicitSkillSelection, SkillSnapshot, SkillResourceSourceReader } from "../types.js";
 import { resolveSkillReadPath } from "../workspace-skill-read-path.js";
-import {
-  prepareSkillReadIndex,
-  replaceSkillFileReferences,
-  resolveSkillResourceCandidates,
-} from "./skill-read-index.js";
+import { prepareSkillReadIndex, resolveSkillResourceCandidates } from "./skill-read-index.js";
 
 const log = createSubsystemLogger("skills/resources");
 
@@ -91,18 +85,20 @@ export async function resolveExplicitSkillResource(
 ): Promise<Skill | null> {
   const skillDir = path.dirname(selection.path);
   const rootRealPath = await fs.realpath(skillDir);
-  const fileName = path.basename(selection.path);
   const skill = loadSingleSkillDirectory({
     skillDir,
     rootRealPath,
-    fileName,
-    fallbackName: isDirectorySkillInstruction(fileName)
-      ? undefined
-      : path.basename(fileName, ".md"),
+    fileName: path.basename(selection.path),
+    fallbackName: selection.name,
     source: "openclaw-resources",
     maxBytes: SKILL_LIBRARY_MAX_FILE_BYTES,
   })?.skill;
-  return skill ? { ...skill, name: readSkillSourceInstall(skillDir)?.name ?? skill.name } : null;
+  return skill
+    ? {
+        ...skill,
+        name: (skill.baseDir ? readSkillSourceInstall(skillDir)?.name : undefined) ?? skill.name,
+      }
+    : null;
 }
 
 function allowsShippedSkillHardlinks(skill: Skill, rootRealPath: string): boolean {
@@ -126,23 +122,18 @@ export async function readSkillResourceFiles(
     assertFileAccess?: (requestedPath: string, canonicalPath: string) => void;
   },
 ): Promise<SkillLibraryFile[] | null> {
-  const readOptions = {
-    symlinks: "follow-within-root" as const,
-    allowHardlinks: (rootRealPath: string) => allowsShippedSkillHardlinks(skill, rootRealPath),
-    assertFileAccess: options.assertFileAccess,
-  };
-  if (!isDirectorySkillInstruction(skill.filePath)) {
-    try {
-      return [await readSkillBundleFile(skill.baseDir, skill.filePath, readOptions)];
-    } catch (error) {
-      if (options.allowMissingRoot && isMissingPathError(error)) {
-        return null;
-      }
-      throw error;
+  if (!skill.baseDir) {
+    if (typeof skill.readContent !== "string") {
+      throw new Error("Skill instructions are unavailable");
     }
+    return [{ path: "SKILL.md", content: skill.readContent }];
   }
   try {
-    return await readSkillBundleTree(skill.baseDir, shouldSyncSkillPath, readOptions);
+    return await readSkillBundleTree(skill.baseDir, shouldSyncSkillPath, {
+      symlinks: "follow-within-root",
+      allowHardlinks: (rootRealPath) => allowsShippedSkillHardlinks(skill, rootRealPath),
+      assertFileAccess: options.assertFileAccess,
+    });
   } catch (error) {
     if (options.allowMissingRoot && isMissingDiscoveredSkillRoot(error)) {
       log.warn("Skipping stale discovered skill during worker resource preparation.", {
@@ -309,19 +300,18 @@ export async function prepareSkillResourceDelivery(
   }
   const deliveredCandidates = [...required, ...discovery];
   const deliverySlots = Math.max(SKILL_RESOURCE_MAX_SKILLS, required.length);
-  const {
-    name: nameSchema,
-    displayName: displayNameSchema,
-    description: descriptionSchema,
-  } = SkillResourceDeliverySchema.properties.skills.items.properties;
+  const metadata = SkillResourceDeliverySchema.properties.skills.items.properties;
+  const bound = (value: string, field: "displayName" | "description") =>
+    truncateUtf16Safe(value, metadata[field].maxLength ?? value.length);
   let manifests: Awaited<ReturnType<typeof readSkillLibrarySelectionManifests>>;
   for (const [index, skill] of deliveredCandidates.entries()) {
     if (skills.length === deliverySlots) {
       break;
     }
-    const directoryInstruction = isDirectorySkillInstruction(skill.filePath);
-    if (!directoryInstruction && !Value.Check(nameSchema, skill.name)) {
-      log.warn("Skipping flat skill with an unsupported worker name.", { file: skill.filePath });
+    if (!skill.baseDir && !Value.Check(metadata.name, skill.name)) {
+      log.warn("Skipping instruction-only skill with an unsupported worker name.", {
+        file: skill.filePath,
+      });
       continue;
     }
     const pin = snapshot.librarySelections?.find((selection) => selection.name === skill.name);
@@ -345,21 +335,24 @@ export async function prepareSkillResourceDelivery(
           manifest.files_json,
           pin.revision,
         );
+      } else if (!skill.baseDir) {
+        if (typeof skill.readContent !== "string") {
+          throw new Error("Skill instructions are unavailable");
+        }
+        if (
+          index >= required.length &&
+          Buffer.byteLength(skill.readContent) > SKILL_LIBRARY_MAX_FILE_BYTES
+        ) {
+          log.warn("Skipping oversized discovery-only instructions.", { file: skill.filePath });
+          continue;
+        }
+        files = await readSkillResourceFiles(skill, { allowMissingRoot: false });
       } else {
         files = await getSourceReader(skill).readSkillFiles(skill, {
           allowMissingRoot: !explicitlySelected,
         });
       }
     } catch (error) {
-      if (
-        !directoryInstruction &&
-        index >= required.length &&
-        error instanceof FsSafeError &&
-        error.code === "too-large"
-      ) {
-        log.warn("Skipping oversized discovery-only flat skill.", { file: skill.filePath });
-        continue;
-      }
       throw contextualizeSkillResourceError(skill, error);
     }
     library.assertCurrent();
@@ -374,11 +367,13 @@ export async function prepareSkillResourceDelivery(
     }
     if (!files.some((file) => file.path === "SKILL.md")) {
       const marker = path.win32.basename(skill.filePath);
-      files = files.map((file) =>
-        (marker === "SKILL.md" ? file.path.toLowerCase() === "skill.md" : file.path === marker)
-          ? { ...file, path: "SKILL.md" }
-          : file,
-      );
+      if (CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS.some((name) => name === marker)) {
+        files = files.map((file) =>
+          (marker === "SKILL.md" ? file.path.toLowerCase() === "skill.md" : file.path === marker)
+            ? { ...file, path: "SKILL.md" }
+            : file,
+        );
+      }
     }
     let bundle: ReturnType<typeof prepareSkillBundle>;
     try {
@@ -430,32 +425,19 @@ export async function prepareSkillResourceDelivery(
         : skill.filePath;
     skills.push({
       name: skill.name,
-      sourcePath,
+      ...(skill.baseDir ? { sourcePath } : {}),
       modelVisible:
         (snapshot.resolvedSkills?.some((selected) => selected.filePath === skill.filePath) ??
           false) ||
         explicitlySelected,
       ...(skill.displayName
         ? {
-            displayName: directoryInstruction
+            displayName: skill.baseDir
               ? skill.displayName
-              : truncateUtf16Safe(
-                  skill.displayName,
-                  "maxLength" in displayNameSchema &&
-                    typeof displayNameSchema.maxLength === "number"
-                    ? displayNameSchema.maxLength
-                    : skill.displayName.length,
-                ),
+              : bound(skill.displayName, "displayName"),
           }
         : {}),
-      description: directoryInstruction
-        ? skill.description
-        : truncateUtf16Safe(
-            skill.description,
-            "maxLength" in descriptionSchema && typeof descriptionSchema.maxLength === "number"
-              ? descriptionSchema.maxLength
-              : skill.description.length,
-          ),
+      description: skill.baseDir ? skill.description : bound(skill.description, "description"),
       revision: bundle.revision,
       files: bundle.files.map(({ path: filePath, bytes, executable }) => {
         const text = isUtf8(bytes) && !bytes.includes(0) ? bytes.toString("utf8") : undefined;
@@ -544,7 +526,6 @@ export async function materializeSkillResources(
       await fs.mkdir(directory, { mode: 0o700 });
     }
     const pathMappings: [source: string, target: string, name?: string][] = [];
-    const flatMappings = new Map<string, string>();
     const resolvedSkills: NonNullable<SkillSnapshot["resolvedSkills"]> = [];
     for (const { skill, bundle } of bundles) {
       const name = normalizeSkillIndexName(skill.name).slice(0, 40) || "skill";
@@ -567,17 +548,11 @@ export async function materializeSkillResources(
         { name: skill.name, filePath: skill.sourcePath ?? filePath },
         "workspace",
       );
-      const directoryInstruction = isDirectorySkillInstruction(skill.sourcePath ?? filePath);
       for (const source of skill.sourcePath ? [virtualPath, skill.sourcePath] : [virtualPath]) {
-        pathMappings.push([source, filePath, skill.name]);
-        if (directoryInstruction) {
-          pathMappings.push([
-            source.slice(0, -path.win32.basename(source).length),
-            `${baseDir}${path.sep}`,
-          ]);
-        } else if (!flatMappings.has(source)) {
-          flatMappings.set(source, filePath);
-        }
+        pathMappings.push(
+          [source, filePath, skill.name],
+          [source.slice(0, -path.win32.basename(source).length), `${baseDir}${path.sep}`],
+        );
       }
       resolvedSkills.push({
         name: skill.name,
@@ -593,13 +568,10 @@ export async function materializeSkillResources(
     }
     scope?.onPhase?.("files-ready");
     assertCurrent();
-    const rewriteMappings = pathMappings
-      .filter(([source]) => !flatMappings.has(source))
-      .toSorted(([left], [right]) => right.length - left.length);
     const rewritePaths = (text: string) =>
-      rewriteMappings.reduce(
+      pathMappings.reduce(
         (rewritten, [source, target]) => rewritten.replaceAll(source, target),
-        replaceSkillFileReferences(text, flatMappings),
+        text,
       );
     const snapshot = {
       skills: resolvedSkills.map((skill) => ({ name: skill.name, skillKey: skill.name })),

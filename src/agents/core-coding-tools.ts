@@ -225,9 +225,7 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
       ? createSkillReadPathResolver(skillReadRoots, [options.codingRoot, options.containmentRoot])
       : () => undefined;
   const attachmentReadRoot = !sandboxRoot ? options.attachmentReadRoot : undefined;
-  const skillReadRootPaths = skillReadRoots
-    ?.filter((root) => root.fileName === undefined)
-    .map((root) => root.directoryPath);
+  const skillReadRootPaths = skillReadRoots?.map((root) => root.directoryPath);
   const hostReadRoots = attachmentReadRoot
     ? [...(skillReadRootPaths ?? []), attachmentReadRoot]
     : skillReadRootPaths;
@@ -366,19 +364,15 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
                 allowLinkedWorktrees: !options.strictWorkspaceRoot,
                 resolutionCwd: options.codingRoot,
                 normalizeGuardedPathParams: true,
-                ownFile: async (filePath) => {
-                  if (resolveSelectedSkillRead(filePath)?.fileName !== undefined) {
-                    return filePath;
-                  }
-                  if (spillOwner) {
-                    const expired = await readOwnSpillExpiry(spillOwner, filePath);
-                    if (expired) {
-                      throw new Error(expired);
+                ownFile: spillOwner
+                  ? async (filePath) => {
+                      const expired = await readOwnSpillExpiry(spillOwner, filePath);
+                      if (expired) {
+                        throw new Error(expired);
+                      }
+                      return resolveOwnSpillFile(spillOwner, filePath);
                     }
-                    return resolveOwnSpillFile(spillOwner, filePath);
-                  }
-                  return undefined;
-                },
+                  : undefined,
               },
         )
       : read;
@@ -393,10 +387,13 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
       bindAgentToolReplaySafety(
         wrapReadToolWithSkillContent(
           sandboxRoot ? wrapped : wrapWorkspaceSkillRead(wrapped, skills, options),
-          skills?.map((skill) => ({
-            filePath: resolveSkillReadPath(skill),
-            readContent: skill.readContent,
-          })),
+          skills?.flatMap((skill) => {
+            const filePath = resolveSkillReadPath(skill);
+            const content = { filePath, readContent: skill.readContent };
+            return !skill.baseDir && filePath !== skill.filePath
+              ? [content, { ...content, filePath: skill.filePath }]
+              : [content];
+          }),
           {
             modelContextWindowTokens: options.modelContextWindowTokens,
             imageSanitization: options.imageSanitization,

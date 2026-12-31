@@ -230,7 +230,6 @@ it("rewrites unambiguous XML catalog locations without choosing between same-nam
   await writeSkill("guide");
   const delivery = (await prepare(await loadSnapshot()))!;
   const name = "Review & Guide";
-  const flatSource = path.join(workspace, "review.md");
   const source = delivery.skills[0]!;
   const materialized = await materialize({
     ...delivery,
@@ -238,7 +237,6 @@ it("rewrites unambiguous XML catalog locations without choosing between same-nam
       { ...source, name, displayName: "first", sourcePath: "/first/SKILL.md" },
       { ...source, name, displayName: "second", sourcePath: "/second&source/SKILL.md" },
       { ...source, name: name.toLowerCase(), sourcePath: "/first/SKILL.md" },
-      { ...source, name: "flat-guide", sourcePath: flatSource },
     ],
   });
   const skills = materialized.snapshot.resolvedSkills!;
@@ -256,12 +254,6 @@ it("rewrites unambiguous XML catalog locations without choosing between same-nam
       `<location>${escapeSkillXml(second.filePath)}</location>`,
     ),
   );
-  const flatTarget = skills.find((skill) => skill.name === "flat-guide")!.filePath;
-  expect(
-    materialized.rewriteReferences(
-      [flatSource, `${flatSource}.notes.md`, `${flatSource}#section`].join("\n"),
-    ),
-  ).toBe([flatTarget, `${flatSource}.notes.md`, `${flatTarget}#section`].join("\n"));
 });
 
 it("rewrites catalog locations in a full system prompt that names the catalog tag inline", async () => {
@@ -430,7 +422,7 @@ it.runIf(process.platform !== "win32")(
   },
 );
 
-it("bounds flat metadata without changing instructions and skips stale files", async () => {
+it("delivers admitted instructions without a folder and bounds optional metadata", async () => {
   const directory = path.join(workspace, "agents");
   await fs.mkdir(directory);
   const description = `${"x".repeat(1023)}🦞${"x".repeat(403)}`;
@@ -450,15 +442,11 @@ it("bounds flat metadata without changing instructions and skips stale files", a
       limits: { maxSkillsInPrompt: 0, maxSkillFileBytes: 2 * 1024 * 1024 },
     },
   };
-  const names = process.platform === "win32" ? ["healthy", "stale"] : ["aux", "healthy", "stale"];
+  const names = process.platform === "win32" ? ["healthy"] : ["aux", "healthy"];
   for (const name of names) {
     await fs.writeFile(path.join(directory, `${name}.md`), flatMarkdown);
   }
-  await Promise.all(
-    Array.from({ length: 513 }, (_, index) =>
-      fs.writeFile(path.join(directory, `support-${index}.txt`), "Unrelated documentation.\n"),
-    ),
-  );
+  await fs.writeFile(path.join(directory, "unselected.txt"), "Unselected companion.");
   const snapshot = await buildSkillSnapshot(workspace, {
     entries: loadSkillRootRecords({
       dir: directory,
@@ -473,55 +461,26 @@ it("bounds flat metadata without changing instructions and skips stale files", a
   expect(snapshot.resolvedSkills).toEqual([]);
   expect(snapshot.discoverySkills?.some((skill) => skill.name === oversizedName)).toBe(true);
   expect(snapshot.discoverySkills?.some((skill) => skill.filePath === oversizedFile)).toBe(true);
+  await fs.rm(directory, { recursive: true });
   const initial = (await prepare(snapshot))!;
   expect(initial.skills.map((skill) => skill.name)).toEqual(names);
   await expect(
     prepare(snapshot, [{ name: "oversized-file", path: oversizedFile }]),
   ).rejects.toMatchObject(invalidBundle(/skill="oversized-file".*file exceeds limit/s));
   for (const skill of initial.skills) {
+    expect(skill.sourcePath).toBeUndefined();
     expect(skill.description).toBe("x".repeat(1023));
     expect(skill.displayName).toBe("h".repeat(255));
     const bundle = prepareSkillBundle(skill.files);
     expect(bundle.files.map((file) => file.path)).toEqual(["SKILL.md"]);
     expect(bundle.files[0]?.bytes).toEqual(Buffer.from(flatMarkdown));
   }
-  const missing = path.join(directory, "stale.md");
-  await fs.unlink(missing);
-  expect((await prepare(snapshot))?.skills.map((skill) => skill.name)).toEqual(names.slice(0, -1));
-  await expect(prepare(snapshot, [{ name: "stale", path: missing }])).rejects.toMatchObject(
-    invalidBundle(/skill="stale".*root=.*agents/s),
-  );
+  const worker = await materialize(initial);
+  for (const skill of worker.snapshot.resolvedSkills) {
+    expect(await fs.readdir(skill.baseDir)).toEqual(["SKILL.md"]);
+    expect(await read(skill.filePath)).toBe(flatMarkdown);
+  }
 });
-
-it.runIf(process.platform !== "win32").each(["outside", "sibling", "hardlink", "oversized"])(
-  "rejects a flat instruction replaced with %s content",
-  async (kind) => {
-    const directory = path.join(workspace, "agents");
-    await fs.mkdir(directory);
-    const instruction = path.join(directory, "reviewer.md");
-    await fs.writeFile(instruction, markdown);
-    const snapshot = await buildSkillSnapshot(workspace, {
-      entries: loadSkillRootRecords({
-        dir: directory,
-        source: "openclaw-extra",
-        markdownFiles: true,
-      }),
-      watch: false,
-    });
-    releases.push(() => closeSkillsWatchers(true));
-    await fs.unlink(instruction);
-    if (kind === "oversized") {
-      await fs.writeFile(instruction, Buffer.alloc(1024 * 1024 + 1, "x"));
-    } else {
-      const target = path.join(kind === "outside" ? workspace : directory, "replacement.txt");
-      await fs.writeFile(target, "Unselected instructions.\n");
-      await (kind === "hardlink" ? fs.link(target, instruction) : fs.symlink(target, instruction));
-    }
-    await expect(prepare(snapshot)).rejects.toMatchObject(
-      invalidBundle(/skill="reviewer".*root=.*agents/s),
-    );
-  },
-);
 
 it("names an unavailable explicit skill and root", async () => {
   await writeSkill("visible");

@@ -8,6 +8,7 @@ import { shouldRejectHardlinkedPluginFiles } from "../../plugins/hardlink-policy
 import type { SkillEntry } from "../types.js";
 import {
   loadSingleSkillDirectory,
+  isDirectorySkillInstruction,
   type LoadedLocalSkill,
   type LocalSkillLoadDiagnostic,
 } from "./local-loader.js";
@@ -22,7 +23,6 @@ import {
   canonicalSkillDirForSource,
   discoverPluginSkills,
   discoverSkillCandidates,
-  isDirectorySkillInstruction,
   resolveSkillDiscoveryLimits,
   type CandidateSkillDir,
 } from "./skill-root-discovery.js";
@@ -132,7 +132,7 @@ function loadContainedSkillRecord(
   if (!loaded) {
     return null;
   }
-  const sourceInstall = readSkillSourceInstall(params.skillDir);
+  const sourceInstall = loaded.skill.baseDir ? readSkillSourceInstall(params.skillDir) : undefined;
   const record: LoadedSkillRecord = {
     skill: sourceInstall?.name
       ? { ...loaded.skill, name: sourceInstall.name, displayName: sourceInstall.name }
@@ -140,7 +140,7 @@ function loadContainedSkillRecord(
     frontmatter: loaded.frontmatter,
     sourceInstall,
   };
-  if (!params.canonicalSkillDir) {
+  if (!record.skill.baseDir || !params.canonicalSkillDir) {
     return record;
   }
   const originalBaseDir = path.resolve(record.skill.baseDir);
@@ -228,11 +228,15 @@ export function loadSkillRootRecords(
   });
   const maxSkillsLoadedPerSource = Math.max(0, limits.maxSkillsLoadedPerSource);
   const loadedSkills: LoadedSkillRecord[] = [];
+  const isFlat = (candidate: CandidateSkillDir) =>
+    params.markdownFiles === true &&
+    candidate.fileName !== undefined &&
+    !isDirectorySkillInstruction(candidate.fileName);
   const loadCandidate = (candidate: CandidateSkillDir, accept?: NameFilter) => {
     const record = loadContainedSkillRecord({
       skillDir: candidate.skillDir,
       fileName: candidate.fileName,
-      fallbackName: params.markdownFiles && candidate.fileName ? candidate.name : undefined,
+      fallbackName: isFlat(candidate) ? candidate.name : undefined,
       rootRealPath: candidate.skillDirRealPath,
       readDir: candidate.skillDirRealPath,
       nameQuery: accept ? { stat: candidate.skillFileStat, accept } : undefined,
@@ -248,10 +252,11 @@ export function loadSkillRootRecords(
     if (record) {
       if (
         candidate.fileName &&
-        !params.markdownFiles &&
+        !isFlat(candidate) &&
         loadedSkills.some(
           ({ skill }) =>
-            skill.name === record.skill.name || isPathInside(candidate.skillDir, skill.baseDir),
+            skill.name === record.skill.name ||
+            (Boolean(skill.baseDir) && isPathInside(candidate.skillDir, skill.baseDir)),
         )
       ) {
         return null;
@@ -274,7 +279,7 @@ export function loadSkillRootRecords(
 
   const additionalSkills: LoadedSkillRecord[] = [];
   for (const candidate of discovered.candidates) {
-    if (configuredRootLoaded && !candidate.fileName) {
+    if (configuredRootLoaded && !isFlat(candidate)) {
       continue;
     }
     const directSkill =
@@ -282,7 +287,7 @@ export function loadSkillRootRecords(
     if (
       params.mode !== "audit" &&
       !directSkill &&
-      (!discovered.rootIsSkill || candidate.fileName !== undefined) &&
+      (!discovered.rootIsSkill || isFlat(candidate)) &&
       loadedSkills.length >= maxSkillsLoadedPerSource
     ) {
       if (!remaining) {
@@ -399,7 +404,7 @@ type RankedPluginFile = {
   linkName?: string;
 } & ({ entry: SourceEntry } | Pick<DeferredSkill, "read">);
 
-function selectPluginEntries(
+export function selectPluginEntries(
   files: RankedPluginFile[],
   confirmedLinks?: ReadonlyMap<string, number>,
 ): SourceEntry[] {
@@ -412,6 +417,8 @@ function selectPluginEntries(
         confirmedLinks?.get(file.dir) === file.sourceOrder)
     ) {
       file.linkName = path.basename(file.dir);
+    } else if (!isDirectorySkillInstruction(file.filePath)) {
+      file.linkName = path.basename(file.filePath, path.extname(file.filePath));
     }
     if ("entry" in file) {
       unresolved.add(file.entry.skill.name);
@@ -420,8 +427,6 @@ function selectPluginEntries(
   }
   const strongestFirst = files.toSorted(
     (a, b) =>
-      Number(isDirectorySkillInstruction(b.filePath)) -
-        Number(isDirectorySkillInstruction(a.filePath)) ||
       b.sourceOrder - a.sourceOrder ||
       comparePluginSkillDirNames(b.linkName ?? "", a.linkName ?? "") ||
       (a.linkName === undefined ? b.discoveryIndex - a.discoveryIndex : 0) ||
@@ -451,15 +456,21 @@ function selectPluginEntries(
       }
     }
   }
-  const directoryNames = new Set(
-    entries
-      .filter(({ skill }) => isDirectorySkillInstruction(skill.filePath))
-      .map(({ skill }) => skill.name),
+  const inlineNames = new Set(
+    entries.filter(({ skill }) => !skill.baseDir).map(({ skill }) => skill.name),
   );
+  const selected = new Set<string>();
   return entries
-    .filter(
-      ({ skill }) => isDirectorySkillInstruction(skill.filePath) || !directoryNames.has(skill.name),
-    )
+    .filter(({ skill }) => {
+      if (!inlineNames.has(skill.name)) {
+        return true;
+      }
+      if (selected.has(skill.name)) {
+        return false;
+      }
+      selected.add(skill.name);
+      return true;
+    })
     .toReversed();
 }
 
@@ -513,7 +524,7 @@ export function loadWorkspaceSkillSourceEntries(
       entry.sourceOrder = sourceOrder;
       pluginFiles.push({
         ...position(
-          publishedTarget ?? entry.skill.baseDir,
+          publishedTarget ?? (entry.skill.baseDir || path.dirname(entry.skill.filePath)),
           sourceOrder,
           path.basename(entry.skill.filePath),
         ),
