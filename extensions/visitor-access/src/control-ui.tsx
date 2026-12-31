@@ -583,8 +583,9 @@ function Visitors(props: {
                     />
                   </label>
                   <p>
-                    Inviting an existing visitor resets their expiry. Leave the note blank to keep
-                    any previous note. Share the invitation yourself; no email is sent.
+                    Inviting an existing visitor resets their expiry. A blank note keeps the
+                    previous note only for an active invitation. After expiry, re-enter any note you
+                    want to share. Share the invitation yourself; no email is sent.
                   </p>
                 </>
               )}

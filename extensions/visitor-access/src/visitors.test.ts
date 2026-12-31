@@ -360,7 +360,8 @@ describe("VisitorAccessService", () => {
     });
     expect(fixture.emails()).toEqual([previous.email, "manual@example.com"]);
     expect(fixture.grants.size).toBe(1);
-    expect(renewed.text).toContain("Renewed");
+    expect(renewed.text).toContain("Renewed @visitor (" + previous.email + ")");
+    expect(renewed.details.githubLogin).toBe("visitor");
     expect(renewed.text).toContain("restricted guest");
 
     fixture.gatewayRequest.mockResolvedValueOnce({

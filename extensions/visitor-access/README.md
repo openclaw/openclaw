@@ -123,8 +123,10 @@ invitation renewable.
 **Renew** extends the selected active lifetime from now. It cannot restart an
 expired invitation, even while its record remains before the hourly sweep.
 After expiry, use **Invite visitor** explicitly to start a new lifetime and
-welcome setup. Leaving the note blank retains both the note
-and its recorded inviter, including in copied invitations and the pending welcome.
+welcome setup, using the current inviter and only a newly supplied note; an old
+note and its author do not carry into the new lifetime. On an active invitation,
+leaving the note blank retains both the note and its recorded inviter, including
+in copied invitations and the pending welcome.
 Entering a replacement note attributes it to the current verified administrator,
 or uses neutral wording when no author profile is available; it never credits
 the previous inviter for replacement text.

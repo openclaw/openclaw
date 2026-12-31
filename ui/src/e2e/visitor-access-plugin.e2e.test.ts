@@ -922,6 +922,16 @@ suite.define(() => {
           .getByText("Profile linked · Sign-in activity: recorded · Welcome: pending")
           .waitFor();
         await button("Invite visitor").click();
+        await surface
+          .getByRole("dialog")
+          .getByText("A blank note keeps the previous note only for an active invitation.", {
+            exact: false,
+          })
+          .waitFor();
+        await surface
+          .getByRole("dialog")
+          .getByText("After expiry, re-enter any note you want to share.", { exact: false })
+          .waitFor();
         await surface.getByLabel("Invite by").selectOption("github");
         await surface.getByLabel("GitHub login").fill("river");
         await surface.getByLabel("Days from now").fill("7");

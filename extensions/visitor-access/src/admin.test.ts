@@ -376,9 +376,12 @@ it.each([
   const grant = visitorGrant(email, {
     expiresAt: NOW + 1000,
     note: "Original note",
+    invitedBy: { profileId: "alex", label: "Alex" },
     onboarding: { state: "ready", welcomeSessionKey: "agent:main:example-welcome", updatedAt: NOW },
   });
-  const { fixture, call } = setup({ grants: [grant], emails: [email] });
+  const { fixture, call, readInviter } = setup({ grants: [grant], emails: [email] });
+  const morgan = { profileId: "morgan", label: "Morgan" };
+  readInviter.mockResolvedValue(morgan);
   await fixture.service.initialize();
   const register = vi.spyOn(fixture.store, "register");
   const fetch = fixture.fetcher.getMockImplementation()!;
@@ -417,7 +420,17 @@ it.each([
     expect(fixture.fetcher).not.toHaveBeenCalled();
   }
   fixture.fetcher.mockImplementation(fetch);
-  expect(await call("invite", { email, days: 3 })).toMatchObject([true, { email }]);
+  expect(await call("invite", { email, days: 3 })).toMatchObject([
+    true,
+    {
+      email,
+      outcome: "invited",
+      noteStored: false,
+      invitationText: expect.stringContaining("Morgan invited you to OpenClaw."),
+    },
+  ]);
+  expect(fixture.grants.get(email)?.invitedBy).toEqual(morgan);
+  expect(fixture.grants.get(email)?.note).toBeUndefined();
   expect(fixture.grants.get(email)?.grantId).not.toBe(grant.grantId);
   expect(fixture.grants.get(email)?.onboarding?.state).toBe("pending");
 });

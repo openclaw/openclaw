@@ -474,15 +474,15 @@ export class VisitorAccessService {
         const githubLogin =
           operation === "renew" ? previous?.githubLogin : (resolvedLogin ?? previous?.githubLogin);
         const provenance = invitedVia?.slice(0, 256) ?? previous?.invitedVia;
-        const grant: VisitorGrant = {
+        const createGrant = (retained: VisitorGrant | undefined): VisitorGrant => ({
           ...(typeof target === "string" ? { email: target } : { githubAccountId: target }),
           ...(githubLogin ? { githubLogin } : {}),
           ...(provenance ? { invitedVia: provenance } : {}),
           ...invitationMetadata(
-            previous,
+            retained,
             {
               invitedBy:
-                forControlUi && previous
+                forControlUi && retained
                   ? input.note === undefined
                     ? undefined
                     : (invitedBy ?? null)
@@ -491,9 +491,9 @@ export class VisitorAccessService {
             },
             now,
           ),
-          createdAt: previous?.createdAt ?? now,
+          createdAt: retained?.createdAt ?? now,
           expiresAt,
-        };
+        });
         const accountSeats = await this.policy.readAccountSeats(assertSelectionCurrent);
         let gatewayAccess = "";
         let invitationLogin = resolvedLogin;
@@ -521,7 +521,7 @@ export class VisitorAccessService {
               mutationStarted = true;
             }
             if (!previous) {
-              await this.registerGrant({ ...grant, expiresAt: now }, store);
+              await this.registerGrant({ ...createGrant(undefined), expiresAt: now }, store);
             }
             return [...new Set([...targets, target])];
           },
@@ -537,7 +537,10 @@ export class VisitorAccessService {
           (renewal !== undefined || previous.expiresAt === null || previous.expiresAt > Date.now());
         const grantId =
           renewal?.grantId ?? (continuous ? grantIdSchema.parse(previous.grantId) : randomUUID());
-        grant.grantId = grantId;
+        const grant = {
+          ...createGrant(forControlUi && !continuous ? undefined : previous),
+          grantId,
+        };
         if (!renewal && !continuous) {
           grant.onboarding = { state: "pending", updatedAt: now };
         }
@@ -557,9 +560,12 @@ export class VisitorAccessService {
         await this.registerGrant(grant, writeStore);
         return visitorInviteResult({
           accountSeats,
-          renewed: previous !== undefined,
+          renewed: forControlUi ? Boolean(continuous) : previous !== undefined,
           target,
-          grant: { ...grant, grantId, githubLogin: invitationLogin },
+          grant:
+            forControlUi && renewal && typeof target === "number"
+              ? { ...grant, githubLogin: invitationLogin }
+              : grant,
           gatewayAccess,
           signInUrl,
           noteSupplied: input.note !== undefined,
