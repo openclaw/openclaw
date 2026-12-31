@@ -368,22 +368,25 @@ export default defineSingleProviderPluginEntry({
         if (code === CLAWROUTER_POOL_UNAVAILABLE_CODE && status === undefined) {
           return "route_unavailable";
         }
-        if (provider?.trim().toLowerCase() === PROVIDER_ID && status === 403) {
-          if (code === "model_not_allowed") {
+        if (provider?.trim().toLowerCase() !== PROVIDER_ID) {
+          return undefined;
+        }
+        if (status === 402 || status === 403) {
+          const routeCode = status === 402 ? "provider_budget_exhausted" : "model_not_allowed";
+          if (code === routeCode) {
             return "route_unavailable";
           }
-          if (code === undefined || code === "403") {
+          if (code === undefined || code === String(status)) {
             try {
-              const body = readRecord(JSON.parse(errorMessage.replace(/^403:\s*/, "")));
-              if (readRecord(body?.error)?.code === "model_not_allowed") {
+              const prefix = status === 402 ? /^402(?:\s+|:\s*)/ : /^403:\s*/;
+              const body = readRecord(JSON.parse(errorMessage.replace(prefix, "")));
+              if (readRecord(body?.error)?.code === routeCode) {
                 return "route_unavailable";
               }
             } catch {}
           }
         }
-        return provider?.trim().toLowerCase() === PROVIDER_ID &&
-          status === 400 &&
-          /\bcredit balance is too low\b/i.test(errorMessage)
+        return status === 400 && /\bcredit balance is too low\b/i.test(errorMessage)
           ? "route_unavailable"
           : undefined;
       },

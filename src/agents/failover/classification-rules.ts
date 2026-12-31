@@ -245,6 +245,9 @@ export function classifyFailoverClassificationFromHttpStatus(
     return null;
   }
   if (status === 402) {
+    if (opts?.preserveProviderSignalClassification && messageReason === "route_unavailable") {
+      return messageClassification;
+    }
     if (!message) {
       return toReasonClassification("billing");
     }

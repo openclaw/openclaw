@@ -389,6 +389,20 @@ it("does not consult AWS auth when the proxy key is absent", async () => {
   });
 });
 
+it.each(["provider_budget_exhausted", "budget_exhausted"])(
+  "preserves a Converse %s denial without retrying",
+  async (code) => {
+    await withFixture(async (f) => {
+      f.state.response = () =>
+        Response.json({ error: { code, message: "Denied" } }, { status: 402 });
+      const result = await (await f.call()(f.model, context, { apiKey: KEY })).result();
+      expect(result).toMatchObject({ stopReason: "error", errorCode: code });
+      expect(result.errorMessage).toContain("API error (402)");
+      expect(f.requests).toHaveLength(1);
+    });
+  },
+);
+
 it.each(["truncated", "wrong MIME", "server error"])(
   "does not retry an unusable %s response",
   async (failure) => {
