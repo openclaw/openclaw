@@ -399,8 +399,9 @@ export function createGatewayChatMetadataRuntime(params: {
       const id = normalizeAgentId(agentId);
       const owner = (read: PreparedMetadataGeneration) =>
         read.facts.agents.find((agent) => agent.agentId === id)?.owner.isCurrent;
+      const retired = owner(retry.generation);
       const successor = owner(generation);
-      if (!successor || successor === owner(retry.generation)) {
+      if (!successor || successor === retired) {
         throw retry.error;
       }
     }
@@ -567,7 +568,13 @@ export function createGatewayChatMetadataRuntime(params: {
           draft?.owner ?? readParams.requesterProfileId,
           authority,
           !readParams.sessionKey && !readParams.sessionEntry,
-        ),
+        ).catch(async (error: unknown) => {
+          if (!(error instanceof PreparedModelRuntimePublicationSupersededError)) {
+            throw error;
+          }
+          await withCurrentReadAuthority(authority, () => assertPreparedAgentCurrent(agent));
+          throw new ChatMetadataStaleError(error.message);
+        }),
       );
       const readAccountSelection = await withCurrentReadAuthority(authority, () =>
         prepareChatAccountSelection({

@@ -4,6 +4,8 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
+import { apiKey } from "../../agents/model-catalog-fixtures.test-support.js";
+import { createPreparedAccountCatalogAccess } from "../../agents/prepared-model-runtime.catalog-auth.js";
 import { PreparedModelRuntimePublicationSupersededError as SupersededError } from "../../agents/prepared-model-runtime.errors.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -11,10 +13,12 @@ import {
   patchSessionEntryCore,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
+import { publishSessionEntryWorkerMetadataInvalidation } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { requireNodeSqlite } from "../../infra/node-sqlite.js";
+import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import * as userModelAccounts from "../../state/user-model-accounts.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
@@ -35,11 +39,92 @@ import {
   chatMetadataCommandFields,
   connectChatMetadataAccount,
   createChatMetadataHarness,
+  createChatMetadataOwner,
   createOtherAgentChatMetadataFixture,
 } from "./chat-metadata-runtime.test-support.js";
+import * as modelsListResult from "./models-list-result.js";
 import type { GatewayRequestContext, GatewayRequestHandlerOptions, RespondFn } from "./types.js";
 
 type MetadataFixture = ReturnType<typeof createPersonalMetadataFixture>;
+
+it.each(["no session", "saved session", "saved session invalidated by a harmless write"])(
+  "reads the replacement owner's models during catalog refresh with %s",
+  async (scenario) => {
+    await withOpenClawTestState({ layout: "state-only" }, async () => {
+      const config: OpenClawConfig = {
+        agents: {
+          entries: { main: {} },
+          defaults: { model: "test/first@test:prepared", modelPolicy: { allow: ["test/*"] } },
+        },
+      };
+      setRuntimeConfigSnapshot(config);
+      const sessionKey = "agent:main:catalog-refresh";
+      if (scenario !== "no session") {
+        await upsertSessionEntryCore(
+          { agentId: "main", sessionKey },
+          { sessionId: "catalog-refresh", updatedAt: 1 },
+        );
+      }
+      const harness = createChatMetadataHarness(config, { useDefaultProjection: true });
+      const pluginRegistry = createEmptyPluginRegistry();
+      const owner = (id: string) => ({
+        ...createChatMetadataOwner(config, id, {}, "test", "openai-completions"),
+        pluginRegistry,
+      });
+      let current = true;
+      harness.setAuthStore({ version: 1, profiles: { "test:prepared": apiKey("test") } });
+      harness.setOwner({
+        ...owner("first"),
+        accountCatalog: createPreparedAccountCatalogAccess(() => current),
+        isCurrent: () => current,
+      });
+      try {
+        await harness.refresh();
+        const prepare = modelsListResult.prepareModelsListResult;
+        using projection = vi
+          .spyOn(modelsListResult, "prepareModelsListResult")
+          .mockImplementationOnce(async (params) => {
+            current = false;
+            harness.setOwner(owner("second"));
+            await harness.refresh();
+            try {
+              return await prepare(params);
+            } finally {
+              if (scenario === "saved session invalidated by a harmless write") {
+                const scope = { agentId: "main", sessionKey };
+                await patchSessionEntryCore(scope, () => ({ thinkingLevel: "high" }));
+                const row = await sessionReads.loadGatewaySessionEntryReadOnlyAsync(sessionKey);
+                publishSessionEntryWorkerMetadataInvalidation({
+                  ...scope,
+                  storePath: row.storePath,
+                  databaseIdentity: expectDefined(
+                    row.capturedReadSource?.databaseIdentity,
+                    "database",
+                  ),
+                });
+              }
+            }
+          });
+        const respond = vi.fn<RespondFn>();
+        await callMetadata({
+          params: scenario === "no session" ? { agentId: "main" } : { sessionKey },
+          context: createDirectChatContext({
+            getRuntimeConfig: () => config,
+            readChatMetadata: harness.runtime.read,
+          }),
+          respond,
+        });
+        expect(respond).toHaveBeenCalledExactlyOnceWith(
+          true,
+          expect.objectContaining({ models: [expect.objectContaining({ id: "second" })] }),
+        );
+        expect(projection).toHaveBeenCalledTimes(2);
+      } finally {
+        await harness.runtime.stop();
+      }
+    });
+  },
+);
 
 it("reports a retired command owner as retryable without claiming startup", async () => {
   const config = { agents: { entries: { main: {} } } };

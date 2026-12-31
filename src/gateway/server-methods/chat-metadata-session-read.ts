@@ -185,15 +185,13 @@ export async function prepareChatMetadataSessionRead(params: {
           params.cfg,
           assertRefreshable,
         );
-        try {
-          const prepared = await reading;
-          return await prepared.value;
-        } catch (error) {
+        const prepared = await reading.catch(async (error: unknown) => {
           failure ??= { error };
           release();
           await Promise.allSettled(preparation ? [preparation] : []);
           throw failure.error;
-        }
+        });
+        return await prepared.value;
       },
     };
   } catch (error) {
