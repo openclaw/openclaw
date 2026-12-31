@@ -210,6 +210,12 @@ const enSessionOrganization = {
     automationPauseMore: "+{count} more",
     archiveAnyway: "Archive anyway",
     deleteAnyway: "Delete anyway",
+    deleteAutomationUnverified:
+      "Chat deleted. Some linked automations may still be running. Check Automations.",
+    deleteAutomationUnavailable:
+      "Could not check all linked automations. Review them in Automations, then try again.",
+    deleteAutomationChanged:
+      "The linked automations changed. Review them again before deleting the chat.",
     archiveAdminOnly: automation.archiveAdminOnly,
     archiveAutomationRetired: automation.archiveAutomationRetired,
     restoredReview: automation.restoredReview,

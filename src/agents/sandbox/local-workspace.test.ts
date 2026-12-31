@@ -48,7 +48,7 @@ function createLocalSandbox(
     }),
     backend,
   };
-  const bridge = createSandboxFsBridge({ sandbox });
+  const bridge = createSandboxFsBridge({ sandbox, assertCurrent });
   sandbox.fsBridge = bridge;
   const bind = (projection: Partial<Parameters<typeof bindLocalSandboxWorkspace>[1]> = {}) =>
     bindLocalSandboxWorkspace(sandbox, {
@@ -227,6 +227,8 @@ it.runIf(process.platform !== "win32")(
     await expect(bridge.writeFile({ filePath: "blocked.txt", data: "no" })).rejects.toThrow(
       "revoked",
     );
+    await expect(bridge.readFile({ filePath: "note.txt" })).rejects.toThrow("revoked");
+    await expect(bridge.stat({ filePath: "note.txt" })).rejects.toThrow("revoked");
     await expect(fs.stat(path.join(root, "blocked.txt"))).rejects.toMatchObject({
       code: "ENOENT",
     });
@@ -285,9 +287,13 @@ it.runIf(process.platform !== "win32")(
       }
     });
     bind();
+    await fs.mkdir(path.join(root, "real"));
+    await fs.symlink("real", path.join(root, "linked"));
     await expect(
-      bridge.writeFile({ filePath: "late.txt", data: "must not write" }),
+      bridge.writeFile({ filePath: "linked/late.txt", data: "must not write" }),
     ).rejects.toThrow("revoked during preparation");
-    await expect(fs.stat(path.join(root, "late.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.stat(path.join(root, "real", "late.txt"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
   },
 );
