@@ -1,9 +1,9 @@
 import type { CapturedSessionEntryReadSource } from "./session-entry-read-source.types.js";
 import type {
-  PendingInputRead,
   PendingInputSnapshot,
   PendingInputSourceRead,
   PendingInputSourceSnapshot,
+  PendingInputStageRead,
 } from "./session-pending-input-operations.types.js";
 
 export type RegisteredRunOccurrence = {
@@ -24,17 +24,17 @@ export type Value = { kind: "session-pending-input-source"; snapshot: PendingInp
 export type Reader = (
   input: Omit<Input, "kind" | "database">,
 ) => Promise<PendingInputSourceSnapshot>;
-export type ReadInput = {
-  kind: "session-pending-input-read";
+export type StageInput = {
+  kind: "session-pending-input-stage";
   database: { agentId: string; path: string };
   env: NodeJS.ProcessEnv;
-  input: PendingInputRead;
+  input: PendingInputStageRead;
   source: CapturedSessionEntryReadSource;
 };
-export type ReadValue = {
-  kind: "session-pending-input-read";
-  snapshot: PendingInputSnapshot | PendingInputSourceSnapshot | undefined;
+export type StageValue = {
+  kind: "session-pending-input-stage";
+  snapshot: PendingInputSnapshot | undefined;
 };
-export type PendingInputReader = (
-  input: Omit<ReadInput, "kind" | "database">,
-) => Promise<PendingInputSnapshot | PendingInputSourceSnapshot | undefined>;
+export type StageReader = (
+  input: Omit<StageInput, "kind" | "database">,
+) => Promise<PendingInputSnapshot | undefined>;

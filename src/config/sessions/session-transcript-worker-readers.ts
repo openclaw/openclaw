@@ -570,9 +570,9 @@ const readers: Readers & ThisType<ReaderContext> = {
     (input) => ({ kind: "session-pending-input-source", ...input }),
     (value) => value.snapshot,
   ),
-  readPendingInput: reader(
-    "session-pending-input-read",
-    (input) => ({ kind: "session-pending-input-read", ...input }),
+  readPendingInputStage: reader(
+    "session-pending-input-stage",
+    (input) => ({ kind: "session-pending-input-stage", ...input }),
     (value) => value.snapshot,
   ),
   readConversationDelivery: reader(

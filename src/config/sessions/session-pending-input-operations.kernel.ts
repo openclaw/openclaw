@@ -43,6 +43,7 @@ import type {
   PendingInputMutationReceipt,
   PendingInputRead,
   PendingInputSnapshot,
+  PendingInputStageRead,
 } from "./session-pending-input-operations.types.js";
 import { readPendingInputSourceInDatabase } from "./session-pending-input-source.kernel.js";
 import {
@@ -91,6 +92,20 @@ function readPendingInputStage(
   };
 }
 
+export function readPendingInputStageSnapshot(
+  database: Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">,
+  input: PendingInputStageRead,
+): PendingInputSnapshot {
+  if (readSessionEntryIdentity(database, input.sessionKey)?.sessionId !== input.sessionId) {
+    return { kind: "stage", current: false };
+  }
+  return readPendingInputStage(
+    database,
+    input,
+    readSessionPendingInputByKey(database, input, input.idempotencyKey),
+  );
+}
+
 export function readPendingInput(
   database: Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">,
   input: PendingInputRead,
@@ -98,14 +113,7 @@ export function readPendingInput(
   if (input.kind === "source") {
     return readPendingInputSourceInDatabase(database, input);
   }
-  if (readSessionEntryIdentity(database, input.sessionKey)?.sessionId !== input.sessionId) {
-    return { kind: "stage", current: false } satisfies PendingInputSnapshot;
-  }
-  return readPendingInputStage(
-    database,
-    input,
-    readSessionPendingInputByKey(database, input, input.idempotencyKey),
-  );
+  return readPendingInputStageSnapshot(database, input);
 }
 
 export function mutatePendingInput(

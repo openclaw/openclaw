@@ -17,7 +17,7 @@ type PendingInputIdentity = {
 
 export type PendingInputRead = PendingInputStageRead | PendingInputSourceRead;
 
-type PendingInputStageRead = PendingInputIdentity & {
+export type PendingInputStageRead = PendingInputIdentity & {
   kind: "stage";
   trackCompletion: boolean;
 };

@@ -454,10 +454,6 @@ async function loadAgentPendingInputOperations() {
   const pending = await import("../config/sessions/session-pending-input-operations.kernel.js");
   const kernel = await import("../config/sessions/session-pending-input-withdrawal.worker.js");
   return {
-    "session.pendingInputs.read": (
-      input: Parameters<typeof pending.readPendingInput>[1],
-      { open },
-    ) => pending.readPendingInput(open(), input),
     "session.pendingInputs.mutate": (
       input: Parameters<typeof pending.mutatePendingInput>[0],
       context,
@@ -650,7 +646,6 @@ export function createAgentWorkerOperationLoaders(
     "conversation.authority": loadConversationRegistryOperations,
     "conversation.delivery.transition": loadConversationDeliveryOperations,
     "session.pendingInputs.withdraw": loadAgentPendingInputOperations,
-    "session.pendingInputs.read": loadAgentPendingInputOperations,
     "session.pendingInputs.mutate": loadAgentPendingInputOperations,
     "session.archivePruning.deletePublished": loadAgentArchivePruningOperations,
     "session.archivePruning.pruneRetention": loadAgentArchivePruningOperations,

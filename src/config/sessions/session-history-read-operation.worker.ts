@@ -272,18 +272,20 @@ async function prepareHistoryRead(
       );
       return () => ({ kind: request.kind, snapshot: read() });
     }
-    case "session-pending-input-read": {
-      const [{ assertCapturedSessionEntryReadSource }, { readPendingInput }] = await Promise.all([
-        import("./session-entry-read-source.js"),
-        import("./session-pending-input-operations.kernel.js"),
-      ]);
+    case "session-pending-input-stage": {
+      const [{ assertCapturedSessionEntryReadSource }, { readPendingInputStageSnapshot }] =
+        await Promise.all([
+          import("./session-entry-read-source.js"),
+          import("./session-pending-input-operations.kernel.js"),
+        ]);
       const read = await prepareDatabaseRead(
         { ...request.database, env: request.env },
         (database) => {
           assertCapturedSessionEntryReadSource(request.source, database);
-          return readPendingInput(database, request.input);
+          return readPendingInputStageSnapshot(database, request.input);
         },
         () => undefined,
+        { snapshot: true },
       );
       return () => ({ kind: request.kind, snapshot: read() });
     }

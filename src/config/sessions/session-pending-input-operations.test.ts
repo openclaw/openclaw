@@ -1,3 +1,4 @@
+import { channel } from "node:diagnostics_channel";
 import { serialize } from "node:v8";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -8,14 +9,17 @@ import { buildAgentRunTerminalOutcome } from "../../agents/agent-run-terminal-ou
 import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { isSqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
+import { readDatabasePathIdentitySync } from "../../infra/sqlite-worker-identity.js";
 import * as admission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
+import { classifyWorkerTask } from "../../infra/sqlite-worker-request-class.js";
 import { PluginInstance } from "../../plugins/plugin-instance.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { fold, owe, retireUnusedInput, withhold } from "../../sessions/owed.js";
 import { readWithdrawnUserTurnInputId } from "../../sessions/user-turn-transcript-admission.js";
 import { completeUserTurnProcessing } from "../../sessions/user-turn-transcript-processing.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import { OpenClawAgentDatabaseReadOnlyScope } from "../../state/openclaw-agent-db-readonly-scope.js";
 import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
@@ -31,6 +35,8 @@ import {
   type SessionPendingInputReceipt,
 } from "./session-accessor.pending-inputs.js";
 import { writeSessionEntry } from "./session-accessor.sqlite-entry-store.js";
+import { appendTranscriptMessageSync } from "./session-accessor.sqlite-transcript-write.kernel.js";
+import { prepareSessionHistoryReadOperation } from "./session-history-read-operation.worker.js";
 import { SessionPendingInputCustodyError } from "./session-pending-input-custody-error.js";
 import { mutatePendingInput, readPendingInput } from "./session-pending-input-operations.kernel.js";
 import type { PendingInputMutation } from "./session-pending-input-operations.types.js";
@@ -718,5 +724,78 @@ it("reads pending-input stage state on the read-only worker without waiting for 
     } finally {
       releaseWriter.resolve();
       await Promise.allSettled([heldWriter, store.release()]);
+    }
+  }));
+
+it("reads pending-input stage evidence in one consistent snapshot across concurrent promotion", () =>
+  withFixture(async ({ database, stage }) => {
+    expect(classifyWorkerTask("session-pending-input-stage")).toBe("session-pending-input-stage");
+    const runId = "promoted-during-read";
+    const receipt = await stage(runId, undefined, false);
+    const identity = readDatabasePathIdentitySync(database.path);
+    const runRead = await prepareSessionHistoryReadOperation({
+      kind: "session-pending-input-stage",
+      database: { agentId: scope.agentId, path: database.path },
+      env: process.env,
+      source: {
+        agentId: scope.agentId,
+        path: database.path,
+        databaseIdentity: identity.key.slice(5),
+        ...(identity.birthtime ? { databaseBirthtime: identity.birthtime } : {}),
+      },
+      input: {
+        sessionKey: scope.sessionKey,
+        sessionId: scope.sessionId,
+        idempotencyKey: `${runId}:user`,
+        kind: "stage",
+        trackCompletion: false,
+      },
+    });
+    const statements = channel("openclaw.database.statement");
+    let promoted = false;
+    let promotionError: unknown;
+    const onStatement = (event: unknown) => {
+      if (
+        !promoted &&
+        isRecord(event) &&
+        typeof event.sql === "string" &&
+        event.sql.includes("session_pending_inputs")
+      ) {
+        promoted = true;
+        try {
+          const appended = receipt.run(() =>
+            appendTranscriptMessageSync(
+              { ...scope, storePath: database.path },
+              { message: message(runId) },
+            ),
+          );
+          if (!appended.ok) {
+            promotionError = appended.error;
+          }
+        } catch (error) {
+          promotionError = error;
+        }
+      }
+    };
+    statements.subscribe(onStatement);
+    const readOnlyScope = new OpenClawAgentDatabaseReadOnlyScope();
+    try {
+      const during = readOnlyScope.run({ agentId: scope.agentId, path: database.path }, () =>
+        runRead(),
+      ).snapshot;
+      expect(promoted).toBe(true);
+      expect(promotionError).toBeUndefined();
+      expect(during?.existing?.run_id).toBe(runId);
+      expect(during?.committed).toBeUndefined();
+      const after = readOnlyScope.run({ agentId: scope.agentId, path: database.path }, () =>
+        runRead(),
+      ).snapshot;
+      expect(after?.existing).toBeUndefined();
+      expect(after?.committed?.message.idempotencyKey).toBe(`${runId}:user`);
+    } finally {
+      readOnlyScope.close();
+      statements.unsubscribe(onStatement);
+      receipt.finish("interrupted", "failed");
+      await receipt.settled?.();
     }
   }));

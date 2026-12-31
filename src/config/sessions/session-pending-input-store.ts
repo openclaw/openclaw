@@ -28,6 +28,8 @@ import {
   type PendingInputMutationGuard,
   type PendingInputMutationReceipt,
   type PendingInputRead,
+  type PendingInputSnapshot,
+  type PendingInputSourceSnapshot,
 } from "./session-pending-input-operations.types.js";
 import { captureSessionStoreReadTarget } from "./session-store-read-target.js";
 import { buildSessionTranscriptTurnExpectedState } from "./session-transcript-turn-state.js";
@@ -277,14 +279,22 @@ export async function preparePendingInputStore(
                   ],
                 }),
           };
-          const result = await withSessionHistoryWorkerDatabase(
+          const result = await withSessionHistoryWorkerDatabase<
+            PendingInputSnapshot | PendingInputSourceSnapshot | undefined
+          >(
             readOptions,
-            (reader) =>
-              reader.readPendingInput({
-                input,
-                env: options.env ?? captured.env,
-                source: readSource,
-              }),
+            async (reader) =>
+              input.kind === "source"
+                ? await reader.readPendingInputSource({
+                    input,
+                    env: options.env ?? captured.env,
+                    source: readSource,
+                  })
+                : await reader.readPendingInputStage({
+                    input,
+                    env: options.env ?? captured.env,
+                    source: readSource,
+                  }),
             sessionStoreLane,
           );
           assertOpen();
