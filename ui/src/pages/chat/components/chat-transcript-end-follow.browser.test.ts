@@ -291,6 +291,22 @@ it("moves only the column and its working indicators while a reply grows", async
   expect(moving.replacement).toBe(moving.column);
 });
 
+it("returns a short chat to its place after a reply grows", async () => {
+  const { host, row, text, resized, top } = await mountWorkingRun();
+  host.earlierRowHeight = 40;
+  host.requestRender();
+  await host.updateComplete;
+  await settleFrames();
+  const initial = top(text);
+  const slides = resized(() => row.closest(".chat-thread-inner")!.getAnimations());
+  text.style.height = "120px";
+  const started = await slides;
+  expect(started).not.toHaveLength(0);
+  await Promise.all(started.map((slide) => slide.finished));
+  await settleFrames();
+  expect(top(text)).toBeCloseTo(initial, 0);
+});
+
 it("settles a working indicator that mounts before the column starts moving", async () => {
   const { row, text, indicator, register, resized } = await mountWorkingRun();
   const column = row.closest(".chat-thread-inner")!;
