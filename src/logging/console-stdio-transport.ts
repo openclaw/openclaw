@@ -6,7 +6,6 @@ import { formatConsoleDiagnosticLine } from "./json-console-line.js";
 const DEFAULT_MAX_QUEUED_LINES = 4_096;
 const DEFAULT_MAX_QUEUED_BYTES = 4 * 1024 * 1024;
 const DEFAULT_MAX_BATCH_BYTES = 64 * 1024;
-const BOUND_NATIVE_FUNCTION_SOURCE = "function () { [native code] }";
 
 type NativeWriteAsync = (
   fd: number,
@@ -19,32 +18,28 @@ type NativeWriteAsync = (
 
 type NativeWriteSync = (fd: number, buffer: Buffer, offset: number, length: number) => number;
 
+export type AsyncFdTarget = {
+  fd: number;
+  stream?: NodeJS.WriteStream;
+};
+
 export type AsyncFdWriterOptions = {
   maxQueuedLines?: number;
   maxQueuedBytes?: number;
   maxBatchBytes?: number;
   writeAsync?: NativeWriteAsync;
   writeSync?: NativeWriteSync;
-  onError?: (err: NodeJS.ErrnoException) => void;
+  isProcessExiting?: () => boolean;
+  onError?: (err: NodeJS.ErrnoException, target: AsyncFdTarget) => void;
+  onWriteSuccess?: () => void;
 };
 
 export type AsyncFdWriter = {
-  enqueue: (chunk: string) => void;
+  enqueue: (chunk: string | Buffer, target?: AsyncFdTarget) => void;
   flush: () => Promise<void>;
   drainSync: () => void;
   hasPending: () => boolean;
 };
-
-const nativeConsole = console;
-const nativeConsoleMethods = new Set<unknown>(
-  [console.log, console.info, console.warn, console.error, console.debug].filter((fn) => {
-    try {
-      return Function.prototype.toString.call(fn) === BOUND_NATIVE_FUNCTION_SOURCE;
-    } catch {
-      return false;
-    }
-  }),
-);
 
 function formatDroppedMarker(count: number): string {
   const message = `[openclaw] console output queue overflow; dropped ${count} line${count === 1 ? "" : "s"}`;
@@ -83,8 +78,14 @@ function writeBufferSync(fd: number, buffer: Buffer, writeSync: NativeWriteSync)
   }
 }
 
+type QueuedEntry = {
+  buffer: Buffer;
+  target: AsyncFdTarget;
+};
+
 type ClaimedBatch = {
-  text: string;
+  buffer: Buffer;
+  target: AsyncFdTarget;
   includesLineBreak: boolean;
   includesDropped: number;
   includesFailed: number;
@@ -92,31 +93,37 @@ type ClaimedBatch = {
 };
 
 export function createAsyncFdWriter(fd: number, options: AsyncFdWriterOptions = {}): AsyncFdWriter {
+  const defaultTarget: AsyncFdTarget = { fd };
   const maxQueuedLines = options.maxQueuedLines ?? DEFAULT_MAX_QUEUED_LINES;
   const maxQueuedBytes = options.maxQueuedBytes ?? DEFAULT_MAX_QUEUED_BYTES;
   const maxBatchBytes = options.maxBatchBytes ?? DEFAULT_MAX_BATCH_BYTES;
   const writeAsync: NativeWriteAsync = options.writeAsync ?? fs.write;
   const writeSync: NativeWriteSync = options.writeSync ?? fs.writeSync;
+  const isProcessExiting = options.isProcessExiting ?? (() => false);
   const onError = options.onError;
+  const onWriteSuccess = options.onWriteSuccess;
 
-  const queue: Array<{ text: string; bytes: number } | undefined> = [];
+  const queue: Array<QueuedEntry | undefined> = [];
   let queueHead = 0;
   let queuedBytes = 0;
   let droppedCount = 0;
   let failedBatches = 0;
   let lastWriteErrorCode: string | undefined;
+  let lastTarget: AsyncFdTarget = defaultTarget;
   let needsLineBreak = false;
   let writing = false;
   let writeInFlight = false;
   let activeBuffer: Buffer | null = null;
   let activeOffset = 0;
-  let activeBatchMeta: Omit<ClaimedBatch, "text"> | null = null;
+  let activeTarget: AsyncFdTarget = defaultTarget;
+  let activeBatchMeta: Omit<ClaimedBatch, "buffer" | "target"> | null = null;
   let scheduled: NodeJS.Immediate | null = null;
   let exiting = false;
   let exitBlockedByInFlight = false;
   const flushWaiters: Array<() => void> = [];
 
   const queuedLength = () => queue.length - queueHead;
+  const isExiting = () => exiting || isProcessExiting();
 
   const clearQueue = () => {
     queue.length = 0;
@@ -125,7 +132,6 @@ export function createAsyncFdWriter(fd: number, options: AsyncFdWriterOptions = 
     droppedCount = 0;
     failedBatches = 0;
     lastWriteErrorCode = undefined;
-    needsLineBreak = false;
   };
 
   const shiftQueued = () => {
@@ -135,7 +141,7 @@ export function createAsyncFdWriter(fd: number, options: AsyncFdWriterOptions = 
     }
     queue[queueHead] = undefined;
     queueHead += 1;
-    queuedBytes -= item.bytes;
+    queuedBytes -= item.buffer.length;
     if (queueHead === queue.length) {
       queue.length = 0;
       queueHead = 0;
@@ -157,7 +163,7 @@ export function createAsyncFdWriter(fd: number, options: AsyncFdWriterOptions = 
   };
 
   const resolveWaitersIfIdle = () => {
-    if (writing || scheduled !== null || queuedLength() > 0 || droppedCount > 0) {
+    if (writing || scheduled !== null) {
       return;
     }
     resolveWaiters();
@@ -167,41 +173,51 @@ export function createAsyncFdWriter(fd: number, options: AsyncFdWriterOptions = 
     if (queuedLength() === 0 && droppedCount === 0) {
       return undefined;
     }
-    const parts: string[] = [];
+    const firstItem = queue[queueHead];
+    const target = firstItem ? firstItem.target : lastTarget;
+    const parts: Buffer[] = [];
     let batchBytes = 0;
     const includesLineBreak = needsLineBreak;
     if (needsLineBreak) {
       needsLineBreak = false;
-      parts.push("\n");
+      parts.push(Buffer.from("\n", "utf8"));
       batchBytes += 1;
     }
     const includesFailed = failedBatches;
     const includesFailedCode = lastWriteErrorCode;
     if (failedBatches > 0) {
-      const marker = formatWriteFailureMarker(failedBatches, lastWriteErrorCode);
+      const marker = Buffer.from(
+        formatWriteFailureMarker(failedBatches, lastWriteErrorCode),
+        "utf8",
+      );
       failedBatches = 0;
       lastWriteErrorCode = undefined;
       parts.push(marker);
-      batchBytes += Buffer.byteLength(marker, "utf8");
+      batchBytes += marker.length;
     }
     const includesDropped = droppedCount;
     if (droppedCount > 0) {
-      const marker = formatDroppedMarker(droppedCount);
+      const marker = Buffer.from(formatDroppedMarker(droppedCount), "utf8");
       droppedCount = 0;
       parts.push(marker);
-      batchBytes += Buffer.byteLength(marker, "utf8");
+      batchBytes += marker.length;
     }
+    let includedRecords = 0;
     while (queuedLength() > 0) {
       const next = queue[queueHead];
       if (!next) {
         break;
       }
-      if (parts.length > 0 && batchBytes + next.bytes > maxBytes) {
+      if (next.target.fd !== target.fd || next.target.stream !== target.stream) {
+        break;
+      }
+      if (includedRecords > 0 && batchBytes + next.buffer.length > maxBytes) {
         break;
       }
       shiftQueued();
-      parts.push(next.text);
-      batchBytes += next.bytes;
+      parts.push(next.buffer);
+      batchBytes += next.buffer.length;
+      includedRecords += 1;
       if (batchBytes >= maxBytes) {
         break;
       }
@@ -210,7 +226,8 @@ export function createAsyncFdWriter(fd: number, options: AsyncFdWriterOptions = 
       return undefined;
     }
     return {
-      text: parts.join(""),
+      buffer: parts.length === 1 ? parts[0]! : Buffer.concat(parts, batchBytes),
+      target,
       includesLineBreak,
       includesDropped,
       includesFailed,
@@ -218,18 +235,19 @@ export function createAsyncFdWriter(fd: number, options: AsyncFdWriterOptions = 
     };
   };
 
-  const writeSlice = (buffer: Buffer, offset: number) => {
+  const writeSlice = (buffer: Buffer, offset: number, target: AsyncFdTarget) => {
     activeBuffer = buffer;
     activeOffset = offset;
+    activeTarget = target;
     const chunkLength = Math.min(buffer.length - offset, maxBatchBytes);
     try {
       writeInFlight = true;
-      writeAsync(fd, buffer, offset, chunkLength, null, (err, bytesWritten) => {
+      writeAsync(target.fd, buffer, offset, chunkLength, null, (err, bytesWritten) => {
         writeInFlight = false;
         if (err) {
           if (err.code === "EINTR") {
-            if (!exiting) {
-              writeSlice(buffer, offset);
+            if (!isExiting()) {
+              writeSlice(buffer, offset, target);
             }
             return;
           }
@@ -238,17 +256,16 @@ export function createAsyncFdWriter(fd: number, options: AsyncFdWriterOptions = 
           activeOffset = 0;
           activeBatchMeta = null;
           writing = false;
+          if (offset > 0 && buffer[offset - 1] !== 0x0a) {
+            needsLineBreak = true;
+          }
           if (err.code === "EBADF" || err.code === "EPIPE" || err.code === "EIO") {
             clearQueue();
-            onError?.(err);
+            onError?.(err, target);
             resolveWaitersIfIdle();
             return;
           }
-          if (offset > 0) {
-            if (buffer[offset - 1] !== 0x0a) {
-              needsLineBreak = true;
-            }
-          } else if (failedMeta) {
+          if (offset === 0 && failedMeta) {
             if (failedMeta.includesLineBreak) {
               needsLineBreak = true;
             }
@@ -257,19 +274,18 @@ export function createAsyncFdWriter(fd: number, options: AsyncFdWriterOptions = 
           }
           failedBatches += 1;
           lastWriteErrorCode = err.code ?? failedMeta?.includesFailedCode ?? "error";
-          onError?.(err);
-          if (!exiting && queuedLength() > 0) {
-            startWrite();
-            return;
-          }
+          onError?.(err, target);
           resolveWaitersIfIdle();
           return;
+        }
+        if (bytesWritten > 0) {
+          onWriteSuccess?.();
         }
         const nextOffset = offset + bytesWritten;
         activeOffset = nextOffset;
         if (bytesWritten > 0 && nextOffset < buffer.length) {
-          if (!exiting) {
-            writeSlice(buffer, nextOffset);
+          if (!isExiting()) {
+            writeSlice(buffer, nextOffset, target);
           }
           return;
         }
@@ -277,7 +293,7 @@ export function createAsyncFdWriter(fd: number, options: AsyncFdWriterOptions = 
         activeOffset = 0;
         activeBatchMeta = null;
         writing = false;
-        if (!exiting && (queuedLength() > 0 || droppedCount > 0)) {
+        if (!isExiting() && (queuedLength() > 0 || droppedCount > 0)) {
           startWrite();
           return;
         }
@@ -298,7 +314,7 @@ export function createAsyncFdWriter(fd: number, options: AsyncFdWriterOptions = 
       clearImmediate(scheduled);
       scheduled = null;
     }
-    if (exiting || writing) {
+    if (isExiting() || writing) {
       return;
     }
     const batch = claimBatch(maxBatchBytes);
@@ -313,11 +329,11 @@ export function createAsyncFdWriter(fd: number, options: AsyncFdWriterOptions = 
       includesFailed: batch.includesFailed,
       includesFailedCode: batch.includesFailedCode,
     };
-    writeSlice(Buffer.from(batch.text, "utf8"), 0);
+    writeSlice(batch.buffer, 0, batch.target);
   };
 
   const scheduleWrite = () => {
-    if (exiting || writing || scheduled !== null) {
+    if (isExiting() || writing || scheduled !== null) {
       return;
     }
     scheduled = setImmediate(() => {
@@ -327,15 +343,24 @@ export function createAsyncFdWriter(fd: number, options: AsyncFdWriterOptions = 
   };
 
   return {
-    enqueue(chunk: string) {
-      if (exiting) {
+    enqueue(chunk: string | Buffer, target?: AsyncFdTarget) {
+      const resolvedTarget = target ?? defaultTarget;
+      lastTarget = resolvedTarget;
+      const buffer = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : Buffer.from(chunk);
+      if (buffer.length === 0) {
+        return;
+      }
+      if (isExiting()) {
         if (!exitBlockedByInFlight) {
-          writeBufferSync(fd, Buffer.from(chunk, "utf8"), writeSync);
+          if (needsLineBreak) {
+            needsLineBreak = false;
+            writeBufferSync(resolvedTarget.fd, Buffer.from("\n", "utf8"), writeSync);
+          }
+          writeBufferSync(resolvedTarget.fd, buffer, writeSync);
         }
         return;
       }
-      const bytes = Buffer.byteLength(chunk, "utf8");
-      if (bytes > maxQueuedBytes) {
+      if (buffer.length > maxQueuedBytes) {
         droppedCount += 1;
         scheduleWrite();
         return;
@@ -343,19 +368,19 @@ export function createAsyncFdWriter(fd: number, options: AsyncFdWriterOptions = 
       for (;;) {
         if (
           queuedLength() === 0 ||
-          (queuedLength() < maxQueuedLines && queuedBytes + bytes <= maxQueuedBytes)
+          (queuedLength() < maxQueuedLines && queuedBytes + buffer.length <= maxQueuedBytes)
         ) {
           break;
         }
         shiftQueued();
         droppedCount += 1;
       }
-      queue.push({ text: chunk, bytes });
-      queuedBytes += bytes;
+      queue.push({ buffer, target: resolvedTarget });
+      queuedBytes += buffer.length;
       scheduleWrite();
     },
     flush() {
-      if (exiting) {
+      if (isExiting()) {
         return Promise.resolve();
       }
       if (scheduled) {
@@ -365,7 +390,7 @@ export function createAsyncFdWriter(fd: number, options: AsyncFdWriterOptions = 
       if (!writing && (queuedLength() > 0 || droppedCount > 0)) {
         startWrite();
       }
-      if (!writing && scheduled === null && queuedLength() === 0 && droppedCount === 0) {
+      if (!writing && scheduled === null) {
         return Promise.resolve();
       }
       return new Promise<void>((resolve) => {
@@ -389,7 +414,7 @@ export function createAsyncFdWriter(fd: number, options: AsyncFdWriterOptions = 
         return;
       }
       if (activeBuffer && activeOffset < activeBuffer.length) {
-        writeBufferSync(fd, activeBuffer.subarray(activeOffset), writeSync);
+        writeBufferSync(activeTarget.fd, activeBuffer.subarray(activeOffset), writeSync);
       }
       activeBuffer = null;
       activeOffset = 0;
@@ -400,7 +425,7 @@ export function createAsyncFdWriter(fd: number, options: AsyncFdWriterOptions = 
         if (!batch) {
           break;
         }
-        writeBufferSync(fd, Buffer.from(batch.text, "utf8"), writeSync);
+        writeBufferSync(batch.target.fd, batch.buffer, writeSync);
       }
       resolveWaiters();
     },
@@ -410,40 +435,122 @@ export function createAsyncFdWriter(fd: number, options: AsyncFdWriterOptions = 
   };
 }
 
-type StdioTarget = "stdout" | "stderr";
-
 type RegularFileTarget = {
   fd: number;
   fileKey: string;
   stream: NodeJS.WriteStream;
 };
 
-type VerifiedWriterEntry = {
+type PatchedStreamEntry = {
   stream: NodeJS.WriteStream;
-  verified: boolean;
+  target: RegularFileTarget;
 };
 
 type StdioTransportState = {
   enabled: boolean;
-  regularFileCache: WeakMap<object, { fd: number; target?: RegularFileTarget }>;
-  verifiedWriters: WeakMap<object, VerifiedWriterEntry>;
-  writers: Map<string, AsyncFdWriter>;
+  exiting: boolean;
   hooksInstalled: boolean;
+  patchedStreams: Map<NodeJS.WriteStream, PatchedStreamEntry>;
+  writers: Map<string, AsyncFdWriter>;
+  reportedExternalFailureKeys: Set<string>;
 };
 
 const transportState = resolveGlobalSingleton<StdioTransportState>(
   Symbol.for("openclaw.consoleStdioTransport"),
   () => ({
     enabled: false,
-    regularFileCache: new WeakMap(),
-    verifiedWriters: new WeakMap(),
-    writers: new Map(),
+    exiting: false,
     hooksInstalled: false,
+    patchedStreams: new Map(),
+    writers: new Map(),
+    reportedExternalFailureKeys: new Set(),
   }),
 );
 
-export function setAsyncRegularFileConsoleEnabled(enabled: boolean): void {
-  transportState.enabled = enabled;
+function resolveRegularFileTarget(stream: NodeJS.WriteStream): RegularFileTarget | undefined {
+  if (stream.isTTY) {
+    return undefined;
+  }
+  const fd: unknown = Reflect.get(stream, "fd");
+  if (typeof fd !== "number" || !Number.isInteger(fd) || fd < 0) {
+    return undefined;
+  }
+  try {
+    const stat = fs.fstatSync(fd, { bigint: true });
+    if (stat.isFile()) {
+      return { fd, fileKey: `${stat.dev}:${stat.ino}`, stream };
+    }
+  } catch {}
+  return undefined;
+}
+
+function reportExternalWriteFailure(
+  fileKey: string,
+  target: AsyncFdTarget,
+  err: NodeJS.ErrnoException,
+): void {
+  if (target.stream === process.stderr || transportState.reportedExternalFailureKeys.has(fileKey)) {
+    return;
+  }
+  const stderrPatched = transportState.patchedStreams.get(process.stderr);
+  if (stderrPatched) {
+    if (stderrPatched.target.fileKey === fileKey) {
+      return;
+    }
+    transportState.reportedExternalFailureKeys.add(fileKey);
+    const stderrWriter = getWriterForTarget(stderrPatched.target);
+    stderrWriter.enqueue(formatWriteFailureMarker(1, err.code), {
+      fd: stderrPatched.target.fd,
+      stream: process.stderr,
+    });
+    return;
+  }
+  const stderrTarget = resolveRegularFileTarget(process.stderr);
+  if (stderrTarget) {
+    if (stderrTarget.fileKey === fileKey) {
+      return;
+    }
+    transportState.reportedExternalFailureKeys.add(fileKey);
+    const stderrWriter = getWriterForTarget(stderrTarget);
+    stderrWriter.enqueue(formatWriteFailureMarker(1, err.code), {
+      fd: stderrTarget.fd,
+      stream: process.stderr,
+    });
+    return;
+  }
+  transportState.reportedExternalFailureKeys.add(fileKey);
+  try {
+    process.stderr.write(formatWriteFailureMarker(1, err.code));
+  } catch {}
+}
+
+function handleAsyncWriteError(
+  fileKey: string,
+  target: AsyncFdTarget,
+  err: NodeJS.ErrnoException,
+): void {
+  if (err.code === "EPIPE" || err.code === "EIO") {
+    if (target.stream && target.stream.listenerCount("error") > 0) {
+      target.stream.emit("error", err);
+    }
+    return;
+  }
+  reportExternalWriteFailure(fileKey, target, err);
+}
+
+function getWriterForTarget(target: RegularFileTarget): AsyncFdWriter {
+  let writer = transportState.writers.get(target.fileKey);
+  if (!writer) {
+    writer = createAsyncFdWriter(target.fd, {
+      isProcessExiting: () => transportState.exiting,
+      onError: (err, failingTarget) => handleAsyncWriteError(target.fileKey, failingTarget, err),
+      onWriteSuccess: () => {
+        transportState.reportedExternalFailureKeys.delete(target.fileKey);
+      },
+    });
+    transportState.writers.set(target.fileKey, writer);
+  }
+  return writer;
 }
 
 function installProcessHooks(): void {
@@ -455,120 +562,60 @@ function installProcessHooks(): void {
     void flushConsoleStdioTransport();
   });
   registerProcessExitCleanup(() => {
+    transportState.exiting = true;
     for (const writer of transportState.writers.values()) {
       writer.drainSync();
     }
   });
 }
 
-function getRegularFileStdioTarget(stream: NodeJS.WriteStream): RegularFileTarget | undefined {
-  if (stream.isTTY || Object.hasOwn(stream, "write")) {
-    return undefined;
+function attachStreamAsyncWrite(stream: NodeJS.WriteStream): void {
+  if (transportState.patchedStreams.has(stream)) {
+    return;
   }
-  const fd: unknown = Reflect.get(stream, "fd");
-  if (typeof fd !== "number" || !Number.isInteger(fd) || fd < 0) {
-    return undefined;
+  if (Object.hasOwn(stream, "write") || Object.hasOwn(stream, "_write")) {
+    return;
   }
-  const cached = transportState.regularFileCache.get(stream);
-  if (cached && cached.fd === fd) {
-    return cached.target;
+  const target = resolveRegularFileTarget(stream);
+  if (!target) {
+    return;
   }
-  let target: RegularFileTarget | undefined;
-  try {
-    const stat = fs.fstatSync(fd, { bigint: true });
-    if (stat.isFile()) {
-      target = { fd, fileKey: `${stat.dev}:${stat.ino}`, stream };
-    }
-  } catch {}
-  transportState.regularFileCache.set(stream, { fd, target });
-  return target;
-}
-
-function handleAsyncWriteError(target: RegularFileTarget, err: NodeJS.ErrnoException): void {
-  if ((err.code === "EPIPE" || err.code === "EIO") && target.stream.listenerCount("error") > 0) {
-    target.stream.emit("error", err);
-  }
-}
-
-function getWriterForTarget(target: RegularFileTarget): AsyncFdWriter {
-  let writer = transportState.writers.get(target.fileKey);
-  if (!writer) {
-    installProcessHooks();
-    writer = createAsyncFdWriter(target.fd, {
-      onError: (err) => handleAsyncWriteError(target, err),
-    });
-    transportState.writers.set(target.fileKey, writer);
-  }
-  return writer;
-}
-
-function probeConsoleWriter(
-  resolved: RegularFileTarget,
-  line: string,
-  writer: (...args: unknown[]) => void,
-): boolean {
-  const stream = resolved.stream;
-  const expected = `${line}\n`;
-  const proto: unknown = Object.getPrototypeOf(stream);
-  const protoWrite = proto && typeof proto === "object" ? Reflect.get(proto, "write") : undefined;
-  if (typeof protoWrite !== "function") {
-    transportState.verifiedWriters.set(writer, { stream, verified: false });
-    return false;
-  }
-  transportState.verifiedWriters.set(writer, { stream, verified: false });
-  let matched = false;
-  let sawOtherWrite = false;
-  const writeProbe = function (this: NodeJS.WriteStream, chunk: unknown, ...rest: unknown[]) {
-    if (!matched && !sawOtherWrite && typeof chunk === "string" && chunk === expected) {
-      matched = true;
-      getWriterForTarget(resolved).enqueue(chunk);
-      return true;
-    }
-    sawOtherWrite = true;
-    return Boolean(Reflect.apply(protoWrite, this, [chunk, ...rest]));
+  const asyncWrite = function (
+    chunk: string | Uint8Array,
+    encoding: BufferEncoding,
+    callback: (error?: Error | null) => void,
+  ): void {
+    const buffer =
+      typeof chunk === "string"
+        ? Buffer.from(chunk, encoding)
+        : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+    getWriterForTarget(target).enqueue(buffer, { fd: target.fd, stream });
+    callback();
   };
-  Object.defineProperty(stream, "write", {
-    value: writeProbe,
+  Object.defineProperty(stream, "_write", {
+    value: asyncWrite,
     configurable: true,
     writable: true,
   });
-  try {
-    writer.call(console, line);
-  } finally {
-    Reflect.deleteProperty(stream, "write");
-  }
-  transportState.verifiedWriters.set(writer, { stream, verified: matched && !sawOtherWrite });
-  return true;
+  transportState.patchedStreams.set(stream, { stream, target });
 }
 
-export function tryWriteAsyncRegularFileConsoleLine(
-  target: StdioTarget,
-  line: string,
-  writer?: (...args: unknown[]) => void,
-): boolean {
-  if (!transportState.enabled) {
-    return false;
+function detachPatchedStreams(): void {
+  for (const stream of transportState.patchedStreams.keys()) {
+    Reflect.deleteProperty(stream, "_write");
   }
-  const stream = target === "stderr" ? process.stderr : process.stdout;
-  const resolved = getRegularFileStdioTarget(stream);
-  if (!resolved) {
-    return false;
+  transportState.patchedStreams.clear();
+}
+
+export function setAsyncRegularFileConsoleEnabled(enabled: boolean): void {
+  transportState.enabled = enabled;
+  if (!enabled) {
+    detachPatchedStreams();
+    return;
   }
-  if (writer !== undefined) {
-    if (console !== nativeConsole || !nativeConsoleMethods.has(writer)) {
-      return false;
-    }
-    const cached = transportState.verifiedWriters.get(writer);
-    if (cached && cached.stream === stream) {
-      if (!cached.verified) {
-        return false;
-      }
-    } else {
-      return probeConsoleWriter(resolved, line, writer);
-    }
-  }
-  getWriterForTarget(resolved).enqueue(`${line}\n`);
-  return true;
+  installProcessHooks();
+  attachStreamAsyncWrite(process.stdout);
+  attachStreamAsyncWrite(process.stderr);
 }
 
 export async function flushConsoleStdioTransport(): Promise<void> {

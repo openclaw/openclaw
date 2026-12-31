@@ -50,7 +50,7 @@ describe("console-stdio-transport", () => {
     expect(stepSizes.length).toBeGreaterThan(1);
   });
 
-  it("enforces queue limits and formats overflow notices in JSON when consoleStyle is json", async () => {
+  it("enforces queue limits and settles flush waiters if an overflow notice write fails with ENOSPC", async () => {
     setLoggerOverride({ level: "silent", consoleLevel: "warn", consoleStyle: "json" });
     const file = makeTempFile("overflow.log");
     const fd = fs.openSync(file, "w");
@@ -70,6 +70,19 @@ describe("console-stdio-transport", () => {
       message: "[openclaw] console output queue overflow; dropped 2 lines",
     });
     expect(lines.slice(1)).toEqual(["line-2", "line-3"]);
+
+    const enospc = Object.assign(new Error("no space"), { code: "ENOSPC" });
+    let failedCalls = 0;
+    const failingWriter = createAsyncFdWriter(1, {
+      maxQueuedBytes: 10,
+      writeAsync: (_fd, _buf, _off, _len, _pos, cb) => {
+        failedCalls += 1;
+        queueMicrotask(() => cb(enospc, 0));
+      },
+    });
+    failingWriter.enqueue(`${"z".repeat(20)}\n`);
+    await failingWriter.flush();
+    expect(failedCalls).toBe(1);
   });
 
   it("drains queued writes synchronously on exit and blocks late exit writes while a write is in flight", () => {
@@ -137,27 +150,41 @@ describe("console-stdio-transport", () => {
     expect(JSON.parse(lines[2]!)).toEqual({ msg: "recovered" });
   });
 
-  it("routes async EIO write failures to onError and drops remaining queued writes", async () => {
+  it("routes async EIO write failures to onError, drops remaining queued writes, and preserves partial-record boundaries", async () => {
+    const file = makeTempFile("eio-boundary.log");
+    const fd = fs.openSync(file, "w");
     const onError = vi.fn();
-    let writeCalls = 0;
+    let callCount = 0;
     const eio = Object.assign(new Error("write EIO"), { code: "EIO" });
-    const writer = createAsyncFdWriter(1, {
-      maxBatchBytes: 6,
-      onError,
-      writeAsync: (_fd, _buf, _off, _len, _pos, cb) => {
-        writeCalls += 1;
-        queueMicrotask(() => cb(eio, 0));
-      },
-    });
-    writer.enqueue("first\n");
-    writer.enqueue("second\n");
-    await writer.flush();
-    expect(writeCalls).toBe(1);
-    expect(onError).toHaveBeenCalledWith(eio);
-    expect(writer.hasPending()).toBe(false);
+    try {
+      const writer = createAsyncFdWriter(fd, {
+        maxBatchBytes: 16,
+        onError,
+        writeAsync: (targetFd, buffer, offset, length, position, cb) => {
+          callCount += 1;
+          if (callCount === 2) {
+            queueMicrotask(() => cb(eio, 0));
+            return;
+          }
+          fs.write(targetFd, buffer, offset, length, position, cb);
+        },
+      });
+      writer.enqueue('{"msg":"0123456789abcdef"}\n');
+      writer.enqueue('{"msg":"dropped-after-eio"}\n');
+      await writer.flush();
+      expect(callCount).toBe(2);
+      expect(onError).toHaveBeenCalledWith(eio, { fd });
+      writer.enqueue('{"msg":"shutdown-notice"}\n');
+      await writer.flush();
+    } finally {
+      fs.closeSync(fd);
+    }
+    const lines = fs.readFileSync(file, "utf8").trim().split("\n");
+    expect(lines[0]).toBe('{"msg":"01234567');
+    expect(JSON.parse(lines[1]!)).toEqual({ msg: "shutdown-notice" });
   });
 
-  it("preserves stdout+stderr order when enabled for Gateway and keeps CLI redirects synchronous by default", () => {
+  it("preserves stdout+stderr order, console.group indentation, and CLI sync defaults", () => {
     const outFile = makeTempFile("shared-stdio.log");
     const outFd = fs.openSync(outFile, "w");
     const script = `
@@ -181,7 +208,9 @@ describe("console-stdio-transport", () => {
       log.info("ready");
       log.warn("retrying");
       log.info("recovered");
-      console.log("captured-line");
+      console.group();
+      console.log("grouped-line");
+      console.groupEnd();
       if (syncBeforeGateway !== 1 || syncStreamWrites !== 1) {
         process.exitCode = 42;
       }
@@ -202,17 +231,84 @@ describe("console-stdio-transport", () => {
       fs.closeSync(outFd);
     }
     expect(result.status).toBe(0);
-    const lines = fs.readFileSync(outFile, "utf8").trim().split("\n");
+    const lines = fs.readFileSync(outFile, "utf8").split("\n").filter(Boolean);
     const idxCli = lines.findIndex((line) => line.includes("cli-sync-line"));
     const idxReady = lines.findIndex((line) => line.includes("ready"));
     const idxRetrying = lines.findIndex((line) => line.includes("retrying"));
     const idxRecovered = lines.findIndex((line) => line.includes("recovered"));
-    const idxCaptured = lines.findIndex((line) => line.includes("captured-line"));
+    const grouped = lines.find((line) => line.includes("grouped-line"));
     expect(idxCli).toBeGreaterThanOrEqual(0);
     expect(idxReady).toBeGreaterThan(idxCli);
     expect(idxRetrying).toBeGreaterThan(idxReady);
     expect(idxRecovered).toBeGreaterThan(idxRetrying);
-    expect(idxCaptured).toBeGreaterThan(idxRecovered);
+    expect(grouped).toMatch(/^ {2}.*grouped-line$/);
+  });
+
+  it("keeps inherited descriptors distinct on a shared inode and flushes stderr first used during exit", () => {
+    const sharedFile = makeTempFile("shared-append.log");
+    fs.writeFileSync(sharedFile, "existing-prefix\n");
+    const stdoutFd = fs.openSync(sharedFile, "r+");
+    const stderrFd = fs.openSync(sharedFile, "a");
+    const sharedScript = `
+      import { setAsyncRegularFileConsoleEnabled } from "./src/logging/console-stdio-transport.ts";
+      import { flushLogger } from "./src/logging/logger.ts";
+      setAsyncRegularFileConsoleEnabled(true);
+      console.log("overwritten");
+      console.error("appended");
+      await flushLogger();
+    `;
+    let sharedRes;
+    try {
+      sharedRes = spawnSync(
+        process.execPath,
+        ["--import", "./scripts/tsx.mjs", "--input-type=module", "-e", sharedScript],
+        {
+          cwd: process.cwd(),
+          stdio: ["ignore", stdoutFd, stderrFd],
+          encoding: "utf8",
+          env: { ...process.env, VITEST: "" },
+        },
+      );
+    } finally {
+      fs.closeSync(stdoutFd);
+      fs.closeSync(stderrFd);
+    }
+    expect(sharedRes.status).toBe(0);
+    const sharedContent = fs.readFileSync(sharedFile, "utf8");
+    expect(sharedContent).toContain("overwritten\n");
+    expect(sharedContent.endsWith("appended\n")).toBe(true);
+
+    const outFile = makeTempFile("exit-stdout.log");
+    const errFile = makeTempFile("exit-stderr.log");
+    const outFd = fs.openSync(outFile, "w");
+    const errFd = fs.openSync(errFile, "w");
+    const exitScript = `
+      import { setAsyncRegularFileConsoleEnabled } from "./src/logging/console-stdio-transport.ts";
+      setAsyncRegularFileConsoleEnabled(true);
+      console.log("stdout-first");
+      process.on("exit", () => {
+        process.stderr.write("stderr-during-exit\\n");
+      });
+    `;
+    let exitRes;
+    try {
+      exitRes = spawnSync(
+        process.execPath,
+        ["--import", "./scripts/tsx.mjs", "--input-type=module", "-e", exitScript],
+        {
+          cwd: process.cwd(),
+          stdio: ["ignore", outFd, errFd],
+          encoding: "utf8",
+          env: { ...process.env, VITEST: "" },
+        },
+      );
+    } finally {
+      fs.closeSync(outFd);
+      fs.closeSync(errFd);
+    }
+    expect(exitRes.status).toBe(0);
+    expect(fs.readFileSync(outFile, "utf8")).toBe("stdout-first\n");
+    expect(fs.readFileSync(errFile, "utf8")).toBe("stderr-during-exit\n");
   });
 
   it("keeps preloaded custom Console bound methods writing to their configured sink", () => {

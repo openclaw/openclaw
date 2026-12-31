@@ -12,7 +12,6 @@ import { isVerbose } from "../global-state.js";
 import { hasInternalDiagnosticEventInterest } from "../infra/diagnostic-event-listener-presence.js";
 import { areDiagnosticsEnabledForProcess } from "../infra/diagnostic-events.js";
 import { defaultRuntime, type OutputRuntimeEnv, type RuntimeEnv } from "../runtime.js";
-import { tryWriteAsyncRegularFileConsoleLine } from "./console-stdio-transport.js";
 import {
   formatConsoleTimestamp,
   formatJsonConsoleLine,
@@ -202,17 +201,13 @@ function writeConsoleLine(level: LogLevel, line: string, opts: { redacted?: bool
       : line;
   const redacted = opts.redacted ? sanitized : redactSensitiveText(sanitized);
   const sink = loggingState.rawConsole ?? console;
-  const useStderr = loggingState.forceConsoleToStderr || level === "error" || level === "fatal";
-  const targetStream = useStderr || level === "warn" ? "stderr" : "stdout";
-  const writer = useStderr
-    ? (sink.error ?? console.error)
-    : level === "warn"
-      ? (sink.warn ?? console.warn)
-      : (sink.log ?? console.log);
-  if (tryWriteAsyncRegularFileConsoleLine(targetStream, redacted, writer)) {
-    return;
+  if (loggingState.forceConsoleToStderr || level === "error" || level === "fatal") {
+    (sink.error ?? console.error)(redacted);
+  } else if (level === "warn") {
+    (sink.warn ?? console.warn)(redacted);
+  } else {
+    (sink.log ?? console.log)(redacted);
   }
-  writer(redacted);
 }
 
 function shouldSuppressProbeConsoleLine(params: {
