@@ -510,6 +510,12 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
           : "";
       const taskEcho = replay || (taskText && params.isDeliveredTaskEcho?.(taskText));
       const suppress = replay || (interim && taskEcho);
+      const terminalEchoMedia =
+        !interim && taskNotification && taskEcho && keepStreamed && params.omitPreToolText
+          ? omitCliPreToolText(candidate, result.text.trim(), {
+              isDeliveredMedia: params.isDeliveredTaskMedia,
+            })
+          : undefined;
       const nextText =
         keepStreamed && params.omitPreToolText
           ? omitCliPreToolText(
@@ -588,6 +594,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       const settled: CliOutput = {
         ...result,
         ...(taskEchoes && { taskEchoes }),
+        ...(terminalEchoMedia !== undefined && { terminalEchoMedia }),
         ...(!interim && replay && { terminalReplayText: finalMessageText }),
         ...(resultOnlyClose && { resultOnlyClose: true as const }),
         ...(output?.taskNotificationParts && {

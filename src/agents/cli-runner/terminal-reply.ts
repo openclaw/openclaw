@@ -68,7 +68,12 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
   const mirroredTexts = output.pendingUserReply
     ? new Set(output.messagingToolSourceReplyPayloads?.map((payload) => payload.text?.trim()))
     : undefined;
-  const echoesMirror = output.taskNotificationClose && mirroredTexts?.has(prepared.text.trim());
+  const echoesMirror =
+    output.taskNotificationClose &&
+    (mirroredTexts?.has(prepared.text.trim()) ||
+      (output.pendingUserReply &&
+        output.terminalEchoMedia !== undefined &&
+        !context.params.finalAnswerOnly));
   const earlierParts =
     output.answerNativeIds && !context.params.finalAnswerOnly
       ? (output.textParts ?? []).map((part, index) => {
@@ -78,6 +83,12 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
             : "";
         })
       : [];
+  if (echoesMirror && output.terminalEchoMedia && !context.params.finalAnswerOnly) {
+    if (earlierParts.at(-1) === "") {
+      earlierParts.pop();
+    }
+    earlierParts.push(output.terminalEchoMedia);
+  }
   const emptyClose =
     prepared.terminalReply.disposition === "empty" &&
     !output.errorText &&

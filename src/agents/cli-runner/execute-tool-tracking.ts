@@ -111,6 +111,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     () => cliLoopbackCorrelationOverflowed,
   );
   const deliveredSourceTexts = new Set<string>();
+  const deliveredSourceMedia = new Set<string>();
   const messagingToolSentTexts = new Set<string>();
   const messagingToolSentMediaUrls = new Set<string>();
   const messagingToolSentTargets = new Map<string, MessagingToolSend>();
@@ -283,6 +284,9 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         appendUniqueCliMessagingEvidence(messagingToolSentTexts, [content.text]);
       }
       appendUniqueCliMessagingEvidence(messagingToolSentMediaUrls, content.mediaUrls ?? []);
+    }
+    if (deliveredCurrentSourceReply) {
+      appendUniqueCliMessagingEvidence(deliveredSourceMedia, content.mediaUrls ?? []);
     }
     if (deliveredCurrentSourceReply || (sourceReplyPayload && sourceReplyFinal)) {
       didDeliverSourceReplyViaMessageTool ||= deliveredCurrentSourceReply && !progress;
@@ -702,6 +706,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
       yieldTurnEnd.beginInput();
     },
     isDeliveredTaskMedia: (url: string) =>
+      deliveredSourceMedia.has(url) ||
       messagingToolSourceReplyPayloads.some(
         (payload) => payload.mediaUrl === url || payload.mediaUrls?.includes(url),
       ),

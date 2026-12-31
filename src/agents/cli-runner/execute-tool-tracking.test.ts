@@ -352,13 +352,13 @@ describe("CLI message send evidence", () => {
     const interrupt = vi.fn(async () => {});
     tracking.registerTurnInterrupt({ interrupt });
 
-    const send = (text: string, final?: boolean) => {
+    const send = (text: string, final?: boolean, media?: string) => {
       const name = "mcp__openclaw__message";
       tracking.handleCliToolUseStart({
         name,
         toolCallId: text,
         kind: "mcp_tool_use",
-        args: { action: "send", message: text, final },
+        args: { action: "send", message: text, final, media },
       });
       tracking.handleCliToolResult({
         name,
@@ -445,8 +445,11 @@ describe("CLI message send evidence", () => {
     },
   );
 
-  it("checkpoints each folded native fragment for readers without coveredNativeIds", () => {
-    const replies = ["Status:", "Ready.", "NO_REPLY"].map((text, i) => ({
+  it.each([
+    ["Status:", "Ready.", "**Status:** Ready."],
+    ['{"state":', '"ready"}', '{"state":"ready"}'],
+  ])("checkpoints folded fragments for older readers: %s %s", (first, second, folded) => {
+    const replies = [first, second, "NO_REPLY"].map((text, i) => ({
       text,
       cliSessionId: "session",
       messageId: "response",
@@ -455,13 +458,13 @@ describe("CLI message send evidence", () => {
     }));
     const rows = resolveCliAssistantRows({
       output: { text: "NO_REPLY", answerNativeIds: { 0: ["0", "1"] } },
-      nativeFallbackParts: ["**Status:** Ready.", ""],
+      nativeFallbackParts: [folded, ""],
       nativeReplies: replies,
       sourceReplyWasDelivered: false,
     });
     expect(rows.nativeReplies).toMatchObject([
       { externalId: "0", text: "NO_REPLY" },
-      { externalId: "1", text: "**Status:** Ready." },
+      { externalId: "1", text: folded },
       { externalId: "2", text: "NO_REPLY" },
     ]);
   });
@@ -1487,6 +1490,64 @@ describe("CLI message send evidence", () => {
     });
     expect(completed.payloads?.map((p) => p.text)).toEqual(["Report ready."]);
   });
+
+  it.each(["MEDIA:/tmp/chart.png", "[[audio_as_voice]]\nMEDIA:/tmp/clip.ogg", ""])(
+    "keeps only unsent media on a terminal task echo: %s",
+    (attachment) => {
+      const { context, tracking, send } = startSteeredTurn();
+      tracking.onInputSubmitted(true, createSteerRecorder());
+      send("Done.", true, "/tmp/sent.png");
+      context.params.messageChannel = "telegram";
+      const parser = createClaudeParser({
+        omitPreToolText: true,
+        isDeliveredTaskEcho: tracking.isDeliveredTaskEcho,
+        isDeliveredTaskMedia: tracking.isDeliveredTaskMedia,
+      });
+      const result = { type: "result", subtype: "success", session_id: "session" };
+      parser.push(
+        joinJsonlFrames(
+          { type: "system", subtype: "init", session_id: "session" },
+          { ...result, result: "Summary ready.", openclaw_interim_result: true },
+          claudeMessageStart(),
+          claudeTextDelta("Checking.\nMEDIA:/tmp/sent.png\n" + attachment),
+          claudeBlockStart({ type: "tool_use", id: "read", name: "Read", input: {} }, 1),
+          claudeBlockStop(1),
+          claudeMessageStop(),
+          claudeMessageStart(),
+          claudeTextDelta("Done."),
+          {
+            ...result,
+            result: "Done.",
+            origin: { kind: "task-notification" },
+            openclaw_current_input_task: true,
+          },
+          "",
+        ),
+      );
+      parser.finish();
+      const output = tracking.withExecutionEvidence(parser.getOutput()!);
+      expect(tracking.isDeliveredTaskMedia("/tmp/sent.png")).toBe(true);
+      for (const withMirror of [true, false]) {
+        const evidence = withMirror
+          ? output
+          : { ...output, messagingToolSourceReplyPayloads: undefined };
+        const preparedReply = prepareCliRunTerminalReply(context, evidence);
+        const delivered = buildCliRunResult({
+          context,
+          output: evidence,
+          preparedReply,
+          usedHistoryPrompt: false,
+          userTurnHandled: true,
+          sessionBindingDisabled: false,
+          preparedContextAgentMeta: {},
+        });
+        expect(preparedReply.text).toBe(["Summary ready.", attachment].filter(Boolean).join("\n"));
+        expect(delivered.payloads?.map((p) => p.text)).toEqual(
+          [withMirror && "Done.", "Summary ready.", attachment].filter(Boolean),
+        );
+      }
+    },
+  );
 
   it.each(["note", "held", "media", "voice"])(
     "preserves pre-tool content when suppressing an interim task echo: %s",

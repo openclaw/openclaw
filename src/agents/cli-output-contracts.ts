@@ -69,6 +69,7 @@ export type CliOutput = {
   rawText?: string;
   rawFinalText?: string;
   terminalReplayText?: string;
+  terminalEchoMedia?: string;
   sessionId?: string;
   resumeCheckpointId?: string | null;
   usage?: CliUsage;
