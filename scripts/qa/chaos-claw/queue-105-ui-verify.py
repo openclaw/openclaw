@@ -11,7 +11,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 PROFILE = "queue-105-ui"
-PARENT = "958ab76cac2d7eba52b3709c331dda9b75bbbe3a"
+PARENT = "b0151e1adbcb3a78fa324d925e575eb10f643e4e"
 PROVIDER_FAILED_HEAD = "0345a79751a935883d4d43bdf9cda2c8a221589f"
 FIRST_UI_HEAD = "8e784d8505b27a41d9e8710346e109ee520359e4"
 OFFLINE_FAILED_HEAD = "9149b1eade6e8beae301877cd46876670113d533"
@@ -221,10 +221,18 @@ def provider_diagnostic(p):
     flags={"stream","modelMatches","messages","labelHint","completionHint","runtimeHint"}
     slots=p["slots"]
     need(type(slots) is list and len(slots)==min(2,arrivals or 0),"provider slots")
-    for s in slots:
-        need(type(s) is dict and set(s)==set(enums)|flags|{"exactPost"} and type(s["exactPost"]) is bool and
+    for i,s in enumerate(slots):
+        need(type(s) is dict and set(s)==set(enums)|flags|{"exactPost","stockSuffix"} and
+             type(s["exactPost"]) is bool and type(s["stockSuffix"]) is bool and
              all(s[k] is None or type(s[k]) is bool for k in flags) and
              all(s[k] in values.split() for k,values in enums.items()),"provider slot projection")
+        if s["stockSuffix"]:
+            need(i==1 and slots[0]["kind"]=="amber" and slots[0]["decision"]=="accepted" and s["kind"]=="blue" and
+                 s["decision"]=="accepted" and s["arrival"]=="after-amber-finish" and s["exactPost"] and
+                 s["stream"] is True and s["modelMatches"] is True and s["runtimeHint"] is True and
+                 s["labelHint"] is False and s["completionHint"] is False and s["lastUserCard"]=="none" and
+                 s["earlierUserCard"]=="both" and s["tailRole"]=="user" and s["lastUser"]=="tail" and
+                 s["content"]=="input-text","stock suffix evidence")
 
 
 def fresh_diagnostic(f):
@@ -283,7 +291,9 @@ def trial(status):
     result=dict(profile=PROFILE,case="fresh-tab-history-recovery",suite=SUITE,title=TITLE,signedParent=PARENT,
                 harness=build["harness"],product=PRODUCT,tree=TREE,run=build["run"],attempt=1,
                 priorRun="52876054317",priorHead="4ac8376837015e3c54b381b2c39dd4b637e496b7",priorArtifact="18292977369",
-                recoveryThirdAttempt=dict(run="52884131985",head=PARENT,attempt=1,jobs=["163719875098","163719985690"],
+                recoveryManagerAttempt=dict(run="52886206569",head=PARENT,attempt=1,jobs=["163726908766","163727031985"],
+                                            artifact="18298205741",sha256="5a72dab2ecc901e57aff2eaf72b2fe1ca0b42cd91839bade11e4f96d3c377bb7"),
+                recoveryThirdAttempt=dict(run="52884131985",head="958ab76cac2d7eba52b3709c331dda9b75bbbe3a",attempt=1,jobs=["163719875098","163719985690"],
                                           artifact="18297260425",sha256="e8411296aef137c75895ac1cf85cd03412d3e8933c2046528ae85114d8fbe769"),
                 recoverySecondAttempt=dict(run="52882095507",head="bbccf46651d2fb45e04b17a01c9ad1be0623b686",attempt=1,jobs=["163713069851","163713172540"],
                                            artifact="18296275997",sha256="eceda11f0f3744e8fc23aaedd9028d67c47405720b59467e3a724eb53aae271f"),

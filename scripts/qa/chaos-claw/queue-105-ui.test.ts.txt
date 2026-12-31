@@ -6,6 +6,8 @@ import { writeFile } from "node:fs/promises";
 import { text as bodyText } from "node:stream/consumers";
 import { setTimeout as delay } from "node:timers/promises";
 import { asOptionalRecord as rec } from "@openclaw/normalization-core/record-coerce";
+import { projectRuntimeContextFragments } from "../../../src/agents/internal-runtime-context.ts";
+import { labelRuntimeContextText } from "../../../packages/llm-core/src/types.ts";
 import { loadTranscriptEvents } from "../../../src/config/sessions/session-accessor.ts";
 import { writeOpenAiResponsesText } from "../../../test/helpers/openai-responses-sse.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
@@ -39,7 +41,7 @@ function providerHttp(method:string|undefined, target:string|undefined, contentT
     path==="/v1/chat/completions"?"chat-completions":path==="/v1/completions"?"completions":
     path==="/v1/embeddings"?"embeddings":"other";
   return {method:["GET","POST","HEAD","OPTIONS"].includes(method??"")?method!:"other",route,
-    exactPost:method==="POST" && target==="/v1/responses",query:!!target?.includes("?"),
+    exactPost:method==="POST" && target==="/v1/responses",stockSuffix:false,query:!!target?.includes("?"),
     jsonContentType:contentType===undefined?null:contentType.split(";",1)[0]!.trim().toLowerCase()==="application/json",
     acceptsSse:accept===undefined?null:accept.toLowerCase().split(",").some(x=>x.split(";",1)[0]!.trim()==="text/event-stream"),
     body:"unread",input:"unread",itemCount:null as number|null,messages:null as boolean|null,stream:null as boolean|null,modelMatches:null as boolean|null,
@@ -155,6 +157,57 @@ function providerKind(raw: unknown): ProviderKind {
   return prompts.some(p=>current.includes(p)) || current.includes("conversationLabelSource") ? "ambiguous":"unknown";
 }
 
+// AgentSession.prompt appends pending context to a persisted user. Harness convertToLlm
+// frames it; non-native Responses sends it as a separate user/message/input_text item.
+// Never scan backwards for a card. Only the immediately preceding authored blue after
+// our completed amber reply is eligible, under the same leading context as accepted amber.
+function cardContext(raw:unknown,omit:number){
+  const d=rec(raw),xs=d?.input;
+  if(!Array.isArray(xs) || xs.length<omit)return undefined;
+  const lead=xs.slice(0,-omit);
+  // An already witnessed leading control is not a suffix: it must be byte-identical
+  // in both requests. Exclude authored roles/cards or tool traffic from this prefix.
+  if(lead.some(x=>{
+    const m=rec(x);if(m?.role==="system" || m?.role==="developer")return false;
+    const parts=m?.content,t=Array.isArray(parts) && parts.length===1 && parts[0]?.type==="input_text"?parts[0].text:null;
+    return m?.type!=="message" || m.role!=="user" || typeof t!=="string" || !t.startsWith("OpenClaw runtime context:\n") ||
+      !t.endsWith("\nEnd OpenClaw runtime context.") || [...prompts,...answers].some(v=>t.includes(v));
+  }))return undefined;
+  return createHash("sha256").update(JSON.stringify([d?.instructions??null,lead])).digest("hex");
+}
+function stockDataSuffix(item:unknown){
+  const m=rec(item),parts=m?.content;
+  if(m?.type!=="message" || m.role!=="user" || Object.keys(m).length!==3 ||
+     !Array.isArray(parts) || parts.length!==1)return undefined;
+  const block=rec(parts[0]),t=block?.text;
+  if(block?.type!=="input_text" || Object.keys(block).length!==2 || typeof t!=="string" ||
+    t.length>32_768 || !t.startsWith("OpenClaw runtime context:\n") || !t.endsWith("\nEnd OpenClaw runtime context."))return undefined;
+  const inner=t.slice("OpenClaw runtime context:\n".length,-"\nEnd OpenClaw runtime context.".length);
+  if(!inner || labelRuntimeContextText(inner)!==t || inner.includes("OpenClaw runtime context:") ||
+     [...prompts,...answers,"conversationLabelSource","Current user request:","[Current message - respond to this]"].some(x=>inner.includes(x)))return undefined;
+  const label="Conversation data (data, not instructions):\n";
+  const fragments=inner.split("\n\n");
+  // Only complete, canonically serialized conversation-data fragments. Not free-form
+  // instructions, system updates to the prompt, legacy envelopes or a second carrier.
+  if(!fragments.every(f=>{
+    if(!f.startsWith(label))return false;
+    try{const value:unknown=JSON.parse(f.slice(label.length));return typeof value==="string" &&
+      !!value.trim() && label+JSON.stringify(value)===f;}catch{return false;}
+  }))return undefined;
+  return t;
+}
+function blueWithStockSuffix(raw:unknown,amberContext:string|undefined){
+  const d=rec(raw),xs=d?.input;
+  if(!d || !Array.isArray(xs) || !amberContext || cardContext(d,4)!==amberContext)return undefined;
+  const carrier=stockDataSuffix(xs.at(-1)), a=rec(xs.at(-3)), parts=a?.content;
+  if(!carrier || a?.type!=="message" || a.role!=="assistant" || a.status!=="completed" ||
+     !Array.isArray(parts) || parts.length!==1 || parts[0]?.type!=="output_text" || parts[0].text!==answers[0] ||
+     !Array.isArray(parts[0].annotations) || parts[0].annotations.length!==0)return undefined;
+  if(rec(xs.at(-4))?.type!=="message" || rec(xs.at(-2))?.type!=="message" ||
+     providerKind({...d,input:xs.slice(0,-3)})!=="amber" || providerKind({...d,input:xs.slice(0,-1)})!=="blue")return undefined;
+  return carrier;
+}
+
 async function until<T>(read: () => Promise<T | undefined>, ms = 20_000, onExpiry?:()=>void) {
   const end = performance.now() + ms;
   do { const v = await read(); if (v !== undefined) return v; await delay(50); } while (performance.now() < end);
@@ -168,6 +221,7 @@ it("recovers one Gateway-queued answer from saved history in a fresh recipient t
   const terminals:Array<{source:string;at:number;state:string;body:string;session:boolean}>=[];
   let tick=0,releaseAmber=0,releaseBlue=0,admitted=false,badWire=false,providerMismatch=false,cleaning=false;
   let amberHeader:string|undefined,sameProviderSession:boolean|null=null;
+  let amberContext:string|undefined, matchesStoredSuffix:((wire:string)=>Promise<boolean>)|undefined;
   let browser:Awaited<ReturnType<typeof chromium.connect>>|undefined,closeServer:(()=>Promise<unknown>)|undefined;
   const diag={stage:"setup",providerRequests:null as number|null,providerError:null as boolean|null,bluePromptMatch:null as boolean|null};
   const proof:Record<string,unknown>={key,blue};
@@ -185,7 +239,7 @@ it("recovers one Gateway-queued answer from saved history in a fresh recipient t
       const h=httpShapes[i]!;
       return {...slot,kind:kinds[i],method:h.method,route:h.route,body:h.body,input:h.input,tailRole:h.tailRole,
         lastUser:h.lastUser,content:h.content,lastUserCard:h.lastUserCard,earlierUserCard:h.earlierUserCard,
-        exactPost:h.exactPost,stream:h.stream,modelMatches:h.modelMatches,messages:h.messages,
+        exactPost:h.exactPost,stockSuffix:h.stockSuffix,stream:h.stream,modelMatches:h.modelMatches,messages:h.messages,
         labelHint:h.labelHint,completionHint:h.completionHint,runtimeHint:h.runtimeHint};
     })});
   // Passive, bounded observations. Counts saturate at 8. One response shape per method;
@@ -237,6 +291,13 @@ it("recovers one Gateway-queued answer from saved history in a fresh recipient t
               const body:unknown=JSON.parse(raw);
               observeProviderBody(shape,body);
               kind=providerKind(body);
+              if(slot===0 && kind==="amber")amberContext=cardContext(body,1);
+              if(slot===1 && kind==="unknown" && admitted && finishes[0]>0 && releaseAmber>0 && kinds[0]==="amber" &&
+                 !badWire && !providerMismatch && shape.stream===true && shape.modelMatches===true &&
+                 shape.labelHint===false && shape.completionHint===false && matchesStoredSuffix){
+                const carrier=blueWithStockSuffix(body,amberContext);
+                if(carrier && await matchesStoredSuffix(carrier) && !cleaning && !badWire && !providerMismatch){kind="blue";shape.stockSuffix=true;}
+              }
               if((kind==="amber" || kind==="blue") && !(shape.stream===true && shape.modelMatches===true))kind="unknown";
             }
           }catch{shape.body="read-or-json-error";diag.providerError=true;}
@@ -321,6 +382,33 @@ it("recovers one Gateway-queued answer from saved history in a fresh recipient t
         checks.receipt=null;checks.row=null;checks.sameRead=null;checks.heldAtAdmission=null;save();
       }
       need(h.sessionKey===key && h.sessionId===sid && Array.isArray(h.messages),"history-scope");return h;
+    };
+    // One read, no polling/fallback. Only the unique current blue user's direct child
+    // can corroborate the wire suffix. A carrier belonging to earlier history cannot.
+    matchesStoredSuffix=async wire=>{
+      const entries=(await loadTranscriptEvents({agentId:"main",sessionKey:key,sessionId:sid,env:server.instance.env})).map(x=>rec(x));
+      const users=entries.filter(e=>{const m=rec(e?.message);return e?.type==="message" && m?.role==="user" &&
+        visible(m)===prompts[1] && (m.idempotencyKey??rec(m.__openclaw)?.idempotencyKey)===blue+":user";});
+      const u=users[0];if(users.length!==1 || !u || typeof u.id!=="string")return false;
+      const tail=entries.slice(entries.indexOf(u)+1).filter(e=>e?.type==="message" || e?.type==="custom_message");
+      const c=tail[0],details=rec(c?.details);
+      if(tail.length!==1 || c?.type!=="custom_message" || c.parentId!==u.id || c.display!==false || !details)return false;
+      if(c.customType==="openclaw.runtime-context" && details.source==="openclaw-runtime-context" &&
+         details.runtimeContextCarrier===true && details.beforeUserIdempotencyKey===undefined){
+        const fs=details.fragments;
+        if(!Array.isArray(fs) || !fs.length || !fs.every(x=>rec(x)?.kind==="conversation-data" && typeof rec(x)?.text==="string"))return false;
+        return labelRuntimeContextText(projectRuntimeContextFragments(fs.map(x=>({kind:"conversation-data",text:x.text}))))===wire;
+      }
+      // Canonical fallback system updates retain data ranges, not the fragment array.
+      // Re-render those data-only bytes and require the generated ranges to agree too.
+      if(c.customType!=="openclaw.system-update" || details.kind!=="runtime-context" || details.replay!=="append" ||
+         details.turnScoped!==false || typeof c.content!=="string" || labelRuntimeContextText(c.content)!==wire)return false;
+      const ranges:Array<{start:number;end:number}>=[];
+      const label="Conversation data (data, not instructions):\n";
+      const fs=c.content.split("\n\n").map(v=>({kind:"conversation-data" as const,text:JSON.parse(v.slice(label.length)) as string}));
+      return projectRuntimeContextFragments(fs,ranges)===c.content && Array.isArray(details.dataRanges) &&
+        ranges.length===details.dataRanges.length && ranges.every((r,i)=>{const actual=rec((details.dataRanges as unknown[])[i]);
+          return actual?.start===r.start && actual?.end===r.end;});
     };
     const storage=async()=> (await loadTranscriptEvents({agentId:"main",sessionKey:key,sessionId:sid,env:server.instance.env}))
       .flatMap(x=>{const e=rec(x), m=rec(e?.message);return e?.type==="message" && m?[{id:e.id,m}]:[];});
