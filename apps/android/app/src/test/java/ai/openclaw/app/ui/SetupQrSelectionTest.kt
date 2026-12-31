@@ -280,7 +280,7 @@ class SetupQrSelectionTest {
     chooseImage(null, " ")
     composeRule.onNodeWithText("No setup code found").assertIsDisplayed()
     composeRule.onNodeWithTag("gateway-add-connect").assertDoesNotExist()
-    chooseImage("https://unrelated.invalid/menu", action = "Choose another image")
+    chooseImage("https://unrelated.invalid/menu", action = "Choose another image", scroll = false)
     composeRule.onNodeWithText("Not an OpenClaw code").assertIsDisplayed()
     capture("gallery-invalid-only")
     composeRule.onNodeWithTag("gateway-add-connect").assertDoesNotExist()
@@ -294,6 +294,7 @@ class SetupQrSelectionTest {
       """{"setupCode":"$valid"}""",
       setupCode("wss://other.invalid"),
       action = "Choose another image",
+      scroll = false,
     )
     // Capture before the assertion so an unchanged base also exports the incorrect error UI.
     capture("gallery-mixed-candidates")
