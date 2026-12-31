@@ -188,6 +188,7 @@ export async function prepareSessionPrincipalRunAuthority(
   let identity: PreparedUserProfileIdentity | undefined;
   let sharing: ReturnType<typeof resolveSessionMutationAuthorization>["authorization"];
   let storePath: string | undefined;
+  let withoutRole = false;
   const release = () => {
     sharing?.release?.();
     admitted?.release();
@@ -201,6 +202,8 @@ export async function prepareSessionPrincipalRunAuthority(
     if (!admitted && !recap && params.profileId !== GATEWAY_OWNER_PROFILE_ID) {
       identity = await prepareUserProfileIdentity(params.profileId);
       const subject = operatorRoleSubject(identity.readCurrentProfile());
+      const enforced = isOperatorRoleEnforcedFor(getConfig(), subject);
+      withoutRole = !enforced && !subject.openclawIdMember;
       admitted = await restoreSessionOperatorSource({
         context: params.context,
         profileId: params.profileId,
@@ -208,10 +211,7 @@ export async function prepareSessionPrincipalRunAuthority(
         agentId: params.agentId,
         sessionKey: params.sessionKey,
         storePath: params.storePath,
-        memberOnly:
-          !params.preserveRecordedSource &&
-          isOperatorRoleEnforcedFor(getConfig(), subject) &&
-          !subject.openclawIdMember,
+        memberOnly: !params.preserveRecordedSource && enforced && !subject.openclawIdMember,
         assertCurrent,
       });
     }
@@ -219,7 +219,7 @@ export async function prepareSessionPrincipalRunAuthority(
     if (!admitted) {
       const { profileId, agentId, operation } = params;
       const automation =
-        identity &&
+        withoutRole &&
         continuesAutomationStart(await readSessionEntryReadOnlyInWorker(params, assertCurrent));
       const start = { scopes: ["operator.write"], gatewayAccessGrant: null, assignedRole: null };
       const facts = automation
