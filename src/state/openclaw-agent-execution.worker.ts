@@ -551,6 +551,7 @@ function openAgentDatabaseBackend(
           command.type === "session.turn.commit" && command.input.options.voiceTranscript;
         return Promise.all([
           preparing,
+          registry.prepare("session.entries.replace"),
           voice
             ? import("../config/sessions/session-turn.worker.js").then((turn) =>
                 turn.prepareVoiceTranscriptCommit(),
