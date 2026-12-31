@@ -703,7 +703,7 @@ describe("printDaemonStatus", () => {
     expect(errors).toContain("may be from an earlier run");
   });
 
-  it("names the installed service's journal instead of the caller's profile", () => {
+  it("keeps the caller profile for the retry but uses the installed service for the journal", () => {
     withMockedPlatform("linux", () =>
       withEnv({ OPENCLAW_PROFILE: "isolated" }, () => {
         printDaemonStatus({
@@ -713,7 +713,9 @@ describe("printDaemonStatus", () => {
           },
           gateway,
           port: emptyPort("free"),
+          rpc: { ok: false, kind: "connect" },
         });
+        expect(output()).toContain("openclaw --profile isolated gateway status --deep");
         expect(output(runtime.error)).toContain("journalctl --user -u openclaw-gateway.service");
         expect(output(runtime.error)).not.toContain("openclaw-gateway-isolated.service");
       }),

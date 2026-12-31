@@ -35,7 +35,7 @@ import {
 } from "../../plugins/plugin-version-drift.js";
 import { defaultRuntime } from "../../runtime.js";
 import { displayPath } from "../../utils.js";
-import { formatCliCommand } from "../command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "../command-format.js";
 import { formatServiceCommand, quoteCliArg } from "../quote-cli-arg.js";
 import {
   createCliStatusTextStyles,
@@ -68,6 +68,7 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
 
   const { rich, label, accent, infoText, okText, warnText, errorText } =
     createCliStatusTextStyles();
+  const deepStatusCommand = formatRecoveryCommand("openclaw gateway status --deep");
   const spacer = () => defaultRuntime.log("");
   const printError = (message: string) => defaultRuntime.error(errorText(message));
   const printWarning = (message: string) => defaultRuntime.error(warnText(message));
@@ -288,7 +289,7 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
           terminalText`Warning: this OpenClaw command is version ${status.cli.version}, but the running Gateway is version ${gatewayVersion}.`,
         );
         printWarning(
-          `Check \`openclaw --version\`, \`${formatOpenClawPathLookupCommand()}\`, and \`openclaw gateway status --deep\`; use the CLI matching the running Gateway before repairing shared config or plugins.`,
+          `Check \`openclaw --version\`, \`${formatOpenClawPathLookupCommand()}\`, and \`${deepStatusCommand}\`; use the CLI matching the running Gateway before repairing shared config or plugins.`,
         );
       }
     } else if (serviceInstallLine) {
@@ -353,13 +354,13 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
         } else if (status.health?.healthy === true && status.health.staleGatewayPids.length === 0) {
           defaultRuntime.log(
             warnText(
-              "Gateway process is running and owns the gateway port, but readiness is not yet confirmed. Warm-up is still possible. Try openclaw gateway status --deep again shortly; check the connection credentials/config and logs if it stays unresponsive.",
+              `Gateway process is running and owns the gateway port, but readiness is not yet confirmed. Warm-up is still possible. Try ${deepStatusCommand} again shortly; check the connection credentials/config and logs if it stays unresponsive.`,
             ),
           );
         } else {
           defaultRuntime.log(
             warnText(
-              "Readiness is not confirmed. A running service process does not prove the Gateway is available; inspect the service logs and openclaw gateway status --deep.",
+              `Readiness is not confirmed. A running service process does not prove the Gateway is available; inspect the service logs and ${deepStatusCommand}.`,
             ),
           );
         }
@@ -450,7 +451,7 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
         : errorText(terminalText`Service inspection failed: ${serviceInspectionDetail}`),
     );
     if (!managerUnavailable) {
-      printError(`Retry: ${formatCliCommand("openclaw gateway status --deep")}`);
+      printError(`Retry: ${deepStatusCommand}`);
     }
     spacer();
   }

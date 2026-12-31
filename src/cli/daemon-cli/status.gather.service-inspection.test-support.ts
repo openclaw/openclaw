@@ -7,6 +7,7 @@ import {
 } from "../../daemon/service-inspection-error.js";
 import { CommandProcessCleanupError } from "../../process/exec-result.js";
 import { defaultRuntime } from "../../runtime.js";
+import { withEnvAsync } from "../../test-utils/env.js";
 import { withMockedPlatform } from "../../test-utils/vitest-spies.js";
 import { registerGatewayCli } from "../gateway-cli/register.js";
 import { expectNoCalls } from "./lifecycle-assertions.test-support.js";
@@ -111,14 +112,19 @@ export function registerServiceInspectionStatusTests(params: {
     );
     params.setCliConfig({ gateway: { bind: "loopback", auth: { token: "caller-token" } } });
     const { program, writeJson } = createStatusCommand();
-    await program.parseAsync(["gateway", "status", "--json"], { from: "user" });
+    await withEnvAsync({ OPENCLAW_PROFILE: "default" }, () =>
+      program.parseAsync(["gateway", "status", "--json"], { from: "user" }),
+    );
 
     expect(writeJson.mock.calls[0]?.[0]).toMatchObject({
       service: {
         loaded: null,
         command: null,
         targetRole: "diagnostic-only",
-        runtime: { inspectionFailure: { code: "service-runtime-inspection-failed" } },
+        runtime: {
+          inspectionFailure: { code: "service-runtime-inspection-failed" },
+          detail: expect.stringContaining("openclaw --profile default gateway status --deep"),
+        },
       },
       rpc: { ok: true },
     });

@@ -48,6 +48,7 @@ import {
 } from "../../plugins/plugin-version-drift.js";
 import { withLiveStateReads } from "../../state/artifact-preserving-state-reads.js";
 import { VERSION } from "../../version.js";
+import { formatRecoveryCommand } from "../command-format.js";
 import { resolveGatewayLocalPortOverride } from "../gateway-port-option.js";
 import { parseTimeoutMsWithFallback } from "../parse-timeout.js";
 import { formatGatewayServiceInstallationDrift, type GatewayCrashHistory } from "./shared.js";
@@ -665,7 +666,7 @@ async function gatherDaemonStatusImpl(
       runtime: runtime?.inspectionFailure
         ? {
             ...runtime,
-            detail: `${runtime.detail}; retry with openclaw gateway status --deep`,
+            detail: `${runtime.detail}; retry with ${formatRecoveryCommand("openclaw gateway status --deep")}`,
           }
         : runtime,
       configAudit,
