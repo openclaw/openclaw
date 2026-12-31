@@ -605,14 +605,12 @@ export async function saveQueuedAgentStop(
 ) {
   const hold = holdSessionControllerSourceWithdrawal(input);
   try {
-    const saved = await stop(() => {
-      if (!isCurrent()) {
-        throw new Error("Run changed before cancellation; retry Stop.");
+    const assertSaved = (ok: boolean) => {
+      if (!ok) {
+        throw new Error("Queued message cancellation was not confirmed; retry Stop.");
       }
-    });
-    if (!saved) {
-      throw new Error("Run changed before cancellation; retry Stop.");
-    }
+    };
+    assertSaved(await stop(() => assertSaved(isCurrent())));
   } finally {
     hold.release();
   }

@@ -130,7 +130,7 @@ it.each([
   "extraSystemPrompt",
   "deliver",
   "replyChannel",
-  "reset",
+  "reset follow-up",
 ])("only saves an ordinary sender's recoverable agent request: %s", async (kind) => {
   const profileId = "cli-sender";
   const scopes = ["operator.write"];
@@ -152,9 +152,9 @@ it.each([
       kind === "sessions_send" || kind === "subagent"
         ? { kind: "inter_session", sourceTool: kind === "subagent" ? "subagent_announce" : kind }
         : undefined,
-    ...(kind === "reset" ? { effectiveTranscriptInputText: "/reset the counter" } : {}),
+    ...(kind === "reset follow-up" ? { effectiveTranscriptInputText: "/reset the counter" } : {}),
     request: {
-      message: "user input",
+      message: kind === "reset follow-up" ? "/new /reset the counter" : "user input",
       idempotencyKey: "admitted-session-run",
       deliver: kind === "deliver",
       ...(kind === "replyChannel" ? { replyChannel: "telegram" } : {}),
@@ -177,6 +177,11 @@ it.each([
       lane: "custom",
       model: "test-override",
     });
+  } else if (kind === "reset follow-up") {
+    expect(options.recoverySource).toHaveProperty(
+      "agentRequest.idempotencyKey",
+      "admitted-session-run",
+    );
   } else if (kind === "sessions_send") {
     expect(options.recoverySource).toMatchObject({ kind: "gateway" });
     expect(options.recoverySource).not.toHaveProperty("agentRequest");

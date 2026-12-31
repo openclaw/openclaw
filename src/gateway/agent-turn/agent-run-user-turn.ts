@@ -47,7 +47,6 @@ import {
 } from "../../sessions/user-turn-transcript.js";
 import type { SubagentCompletion } from "../../shared/subagent-completion.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
-import { isAgentSessionResetCommand } from "../agent-command-policy.js";
 import {
   INLINE_IMAGE_DURABLE_OMISSION_MARKER,
   persistInboundImagesForTranscript,
@@ -75,7 +74,6 @@ import type { AgentTurnContext, AgentTurnIo, AgentTurnPrincipal } from "./types.
 function captureQueuedAgentSource(params: Parameters<typeof prepareAgentRunUserTurn>[0]) {
   if (
     params.inputProvenance ||
-    isAgentSessionResetCommand(params.effectiveTranscriptInputText) ||
     !params.resolvedSessionKey ||
     !isAttendedSessionCreator(params.client) ||
     restartResumeSkipReason(params.resolvedSessionKey, params.sessionEntry)

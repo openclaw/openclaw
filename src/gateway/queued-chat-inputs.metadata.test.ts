@@ -4,6 +4,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { createEnteredGate, createTestCheckpoint } from "../agents/entered-gate.test-support.js";
+import * as harnessHooks from "../agents/harness/hook-helpers.js";
 import { loadRunReplyDispatchRuntime } from "../agents/prepared-run-reply-dispatch-runtime.js";
 import { createAgentRunRestartAbortError } from "../agents/run-termination.js";
 import type { dispatchInboundMessage } from "../auto-reply/dispatch.js";
@@ -81,6 +82,7 @@ import * as chatSession from "./server-methods/chat-send-session.js";
 import type { RespondFn } from "./server-methods/types.js";
 import { GatewayRequestEntryLifetime } from "./server-request-entry.js";
 import { workAdmissionUnavailableError } from "./server-request-lifecycle.js";
+import * as resetService from "./session-reset-service.js";
 import {
   persistRunningSessionsForRestart,
   resumeMarkedSessions,
@@ -274,6 +276,7 @@ it("saves Stop before confirming a recovered message is cancelled despite a temp
 
 const recoveryModes = [
   "limited",
+  "rewritten reset",
   "revoked",
   "consumed",
   "delivered",
@@ -288,7 +291,8 @@ const recoveryModes = [
 it.each(recoveryModes)(
   "recovers only an unconsumed CLI agent input under its accepted source: %s",
   async (mode) => {
-    const scopes = ["operator.read", "operator.write"];
+    const rewrite = mode === "rewritten reset";
+    const scopes = rewrite ? ["operator.admin"] : ["operator.read", "operator.write"];
     const { fixture: created, source } = await createFixture(
       mode === "limited"
         ? "agent:main:dashboard:".padEnd(513, "a")
@@ -297,10 +301,20 @@ it.each(recoveryModes)(
     );
     await using fixture = created;
     const runId = "queued-cli-agent";
-    const message = "/stop\n\n  Cafe\u0301  \u001b[31mred\u001b[0m\n\tlast line";
+    const message = rewrite
+      ? "/reset the counter"
+      : "/stop\n\n  Cafe\u0301  \u001b[31mred\u001b[0m\n\tlast line";
+    const submitted = rewrite ? "ordinary input" : message;
+    using reset = vi.spyOn(resetService, "performGatewaySessionReset");
+    using hook = vi.spyOn(harnessHooks, "runAgentHarnessBeforeMessageWriteHook");
+    if (rewrite) {
+      hook.mockImplementationOnce(({ message: original }) =>
+        original.role === "user" ? { ...original, content: message } : original,
+      );
+    }
     const turn = await userTurn.prepareAgentRunUserTurn({
       request: {
-        message,
+        message: submitted,
         idempotencyKey: runId,
         sessionKey: fixture.scope.sessionKey,
         deliver: mode === "delivered",
@@ -316,8 +330,8 @@ it.each(recoveryModes)(
       sessionEntry: source.entry,
       resolvedSessionKey: fixture.scope.sessionKey,
       activeSessionAgentId: fixture.scope.agentId,
-      message,
-      effectiveTranscriptInputText: message,
+      message: submitted,
+      effectiveTranscriptInputText: submitted,
       runId,
       images: [],
       offloadedRefs: [],
@@ -465,7 +479,7 @@ it.each(recoveryModes)(
     }
     await continueSessionQueuedInputs(fixture.context, retained.target, retained);
     await fixture.finishDispatch();
-    if (mode !== "limited" && mode !== "consumed") {
+    if (!rewrite && mode !== "limited" && mode !== "consumed") {
       expect(dispatch).not.toHaveBeenCalled();
       expect((await listSessionPendingInputs(fixture.scope)).items).toMatchObject([
         { state: "cancelled", endCause: mode === "revoked" ? "revoked" : "restart-unrecoverable" },
@@ -496,8 +510,12 @@ it.each(recoveryModes)(
           client: expect.objectContaining({ connect: expect.objectContaining({ scopes }) }),
         }),
       );
+      expect(reset).not.toHaveBeenCalled();
       expect(warn).not.toHaveBeenCalled();
       expect(agentCommandMock).toHaveBeenCalledTimes(1);
+      if (rewrite) {
+        expect(agentCommandMock.mock.calls[0]?.[0].message).toContain(message);
+      }
     }
     expect(
       fixture

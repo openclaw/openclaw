@@ -326,6 +326,7 @@ export function prepareChatSessionAbort(
 
   let workerCancellationPersistence: Promise<string[]> | undefined;
   let stopExecution: SessionStopExecution | undefined;
+  const failures = new Set<unknown>();
   const result: ChatSessionAbortResult = { aborted: false, runIds: [], unauthorized: false };
   const recordRun = (runId: string) => {
     result.aborted = true;
@@ -500,20 +501,22 @@ export function prepareChatSessionAbort(
     result,
     abort: abortAuthorizedRuns,
     async stop() {
-      const failures = isExplicitRunStopSource(params.stopSource)
-        ? await saveQueuedAgentStops(targetByInput.keys(), params.assertCurrent)
-        : [];
-      const outcome = abortAuthorizedRuns();
-      throwCollectedErrors(failures, "Queued agent cancellation failed");
-      return outcome;
+      if (isExplicitRunStopSource(params.stopSource)) {
+        for (const error of await saveQueuedAgentStops(
+          targetByInput.keys(),
+          params.assertCurrent,
+        )) {
+          failures.add(error);
+        }
+      }
+      return abortAuthorizedRuns();
     },
     async finish() {
-      let stopFailure: unknown;
       params.markPhase?.("stopSettlement");
       try {
         await stopExecution?.completed;
       } catch (error) {
-        stopFailure = error;
+        failures.add(error);
       }
       params.markPhase?.("terminalPersistence");
       const abortedRunIds = new Set(result.runIds);
@@ -531,10 +534,6 @@ export function prepareChatSessionAbort(
         ]),
       );
 
-      const failures = new Set<unknown>();
-      if (stopFailure !== undefined) {
-        failures.add(stopFailure);
-      }
       for (const settled of [worker, terminal, exec, waiting]) {
         if (settled.status === "rejected") {
           failures.add(settled.reason);
@@ -543,12 +542,7 @@ export function prepareChatSessionAbort(
       if (params.session && !params.session.ok) {
         failures.add(params.session.error);
       }
-      if (failures.size > 0) {
-        const errors = [...failures];
-        throw errors.length === 1
-          ? errors[0]
-          : new AggregateError(errors, "Chat cancellation persistence failed");
-      }
+      throwCollectedErrors([...failures], "Chat cancellation persistence failed");
     },
   };
 }

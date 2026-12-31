@@ -268,7 +268,11 @@ export async function registerAgentTurnSourceAdmission({
 }) {
   if (
     !sessionKey ||
-    matchAgentSessionResetCommand(source.preflight.request.message ?? "", principal)
+    matchAgentSessionResetCommand(
+      source.preflight.request.message,
+      source.preflight.runId,
+      principal,
+    )
   ) {
     return undefined;
   }
