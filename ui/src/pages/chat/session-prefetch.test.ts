@@ -233,10 +233,13 @@ describe("saved chat refresh", () => {
       row(`agent:main:recent-${index}`, NOW - index),
     );
     updatePrefetch(prefetchState(request, rows));
-    await advancePrefetch(60_000);
-    expect(request.mock.calls.map(sessionKeyFromCall)).toEqual(
-      rows.slice(0, 19).map(({ key }) => key),
-    );
+    const refreshed = rows.slice(0, 19).map(({ key }) => key);
+    for (const key of refreshed) {
+      await advancePrefetch();
+      expect(request.mock.calls.map(sessionKeyFromCall).at(-1)).toBe(key);
+    }
+    await advancePrefetch();
+    expect(request.mock.calls.map(sessionKeyFromCall)).toEqual(refreshed);
   });
 
   it.each(["presented alias", "fresh snapshot", "full presented cache"])(
