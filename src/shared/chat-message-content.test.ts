@@ -125,6 +125,33 @@ it("labels tool-use narration followed by tool activity within its turn", () => 
   expect(labelInterim(labeled)).toEqual(labeled);
 });
 
+it("labels consecutive tool-use narration before tool activity", () => {
+  const narration = {
+    role: "assistant",
+    content: [{ type: "text", text: "Looking first." }],
+    stopReason: "toolUse",
+  };
+  const nextNarration = {
+    role: "assistant",
+    content: [{ type: "text", text: "Checking details." }],
+    stopReason: "toolUse",
+  };
+  const toolCall = {
+    role: "assistant",
+    content: [{ type: "toolCall", id: "call-1", name: "read" }],
+    stopReason: "toolUse",
+  };
+  const labeled = labelInterim([
+    { role: "user", content: "go" },
+    narration,
+    nextNarration,
+    toolCall,
+  ]);
+  expect(messagePhase(labeled[1])).toBe("commentary");
+  expect(messagePhase(labeled[2])).toBe("commentary");
+  expect(labeled[3]).toBe(toolCall);
+});
+
 it.each([
   [
     "a final answer without tool activity",
@@ -136,6 +163,23 @@ it.each([
         stopReason: "toolUse",
       },
       { role: "assistant", content: "Done.", stopReason: "stop" },
+    ],
+  ],
+  [
+    "an unlabelled reply before a later tool call",
+    [
+      { role: "user", content: "go" },
+      { role: "assistant", content: [{ type: "text", text: "Narration." }], stopReason: "toolUse" },
+      {
+        role: "assistant",
+        content: [{ type: "text", text: "Earlier reply." }],
+        stopReason: "stop",
+      },
+      {
+        role: "assistant",
+        content: [{ type: "toolCall", id: "call-1", name: "read" }],
+        stopReason: "toolUse",
+      },
     ],
   ],
   [

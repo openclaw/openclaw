@@ -158,6 +158,21 @@ function hasLabelableInterimText(entry: Record<string, unknown>): boolean {
   return hasUnphasedText;
 }
 
+function hasVisibleAssistantText(entry: Record<string, unknown>): boolean {
+  return (
+    Array.isArray(entry.content) &&
+    entry.content.some((block) => {
+      const record = asOptionalObjectRecord(block);
+      return Boolean(
+        record &&
+        isAssistantTextContentBlockType(record.type) &&
+        typeof record.text === "string" &&
+        record.text.trim(),
+      );
+    })
+  );
+}
+
 export function hasDerivedAssistantCommentaryText(message: unknown): boolean {
   const entry = asOptionalObjectRecord(message);
   if (!entry || !Array.isArray(entry.content)) {
@@ -237,6 +252,15 @@ export function labelUnphasedInterimCommentary<T>(messages: readonly T[]): T[] {
         break;
       }
       if (resolveAssistantMessagePhase(later) === "final_answer") {
+        break;
+      }
+      if (
+        role === "assistant" &&
+        resolveAssistantMessagePhase(later) !== "commentary" &&
+        typeof later.stopReason === "string" &&
+        later.stopReason.toLowerCase() !== "tooluse" &&
+        hasVisibleAssistantText(later)
+      ) {
         break;
       }
     }
