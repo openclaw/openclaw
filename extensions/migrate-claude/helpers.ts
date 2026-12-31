@@ -40,16 +40,19 @@ export function sanitizeName(name: string): string {
 
 export async function readJsonObject(
   filePath: string | undefined,
+  consulted?: Set<string>,
 ): Promise<Record<string, unknown>> {
-  const opened = filePath
-    ? await fs
-        .realpath(filePath)
-        .then((resolvedPath) => readRegularFile({ filePath: resolvedPath }))
-        .catch(() => undefined)
-    : undefined;
+  if (!filePath) {
+    return {};
+  }
+  const opened = await fs
+    .realpath(filePath)
+    .then((resolvedPath) => readRegularFile({ filePath: resolvedPath }))
+    .catch(() => undefined);
   if (!opened) {
     return {};
   }
+  consulted?.add(filePath);
   const content = decodeUtf8Input(
     opened.buffer,
     `Claude configuration file ${filePath} (re-save or re-encode it as UTF-8, then rerun the migration)`,

@@ -596,9 +596,10 @@ it.each([
     const { context, desktop } = await sharedMcp(codeServer, desktopServer);
     const plan = await provider.plan(context);
     expect(plan.summary.conflicts).toBe(0);
-    expect(plan.additionalSources).toEqual([
-      fromDesktop ? path.join(root, ".claude.json") : desktop,
-    ]);
+    expect(plan.additionalSources ?? []).toEqual(fromDesktop ? [] : [desktop]);
+    expect(plan.items).toContainEqual(
+      expect.objectContaining({ source: fromDesktop ? desktop : path.join(root, ".claude.json") }),
+    );
     const result = await provider.apply(context, plan);
 
     expect(result.summary.errors).toBe(0);
@@ -609,6 +610,62 @@ it.each([
     const manual = result.items.filter((item) => item.kind === "manual");
     const recovery = expect.stringContaining("openclaw mcp set");
     expect(manual).toMatchObject(expected ? [] : [{ reason: recovery, message: recovery }]);
+  },
+);
+
+it.each([{}, { mcpServers: {} }])(
+  "tracks a consulted Desktop file with no MCP definitions for confirmation: %j",
+  async (contents) => {
+    const { context, desktop } = await sharedMcp(commandServer, commandServer);
+    await writeJson(desktop, contents);
+    const plan = await provider.plan(context);
+    expect(plan.additionalSources).toEqual([desktop]);
+    expect(plan.items.some((item) => item.source === desktop)).toBe(false);
+    const result = await provider.apply(context, plan);
+    expect(result.summary.errors).toBe(0);
+    expect(context.config.mcp?.servers).toEqual({
+      filesystem: commandServer,
+      time: { command: "uvx", args: ["mcp-server-time"] },
+    });
+    expect(await readText(workspaceDir, "USER.md")).toContain("# Instructions");
+  },
+);
+
+it("does not include a directory in place of a Desktop file in the source snapshot", async () => {
+  const { context, desktop } = await sharedMcp(commandServer, commandServer);
+  await fs.rename(desktop, desktop + ".bak");
+  await fs.mkdir(desktop);
+  const plan = await provider.plan(context);
+  expect(plan.additionalSources ?? []).toEqual([]);
+  expect(plan.items.some((item) => item.source === desktop)).toBe(false);
+});
+
+it.each([false, true])(
+  "skips unsupported names without failing the import (overwrite=%s)",
+  async (overwrite) => {
+    const { context, desktop } = await sharedMcp(commandServer, commandServer);
+    const names = ["constructor", "prototype", "__proto__"];
+    await writeJson(desktop, {
+      mcpServers: Object.fromEntries([...names, "toString"].map((name) => [name, commandServer])),
+    });
+    const ctx = { ...context, overwrite };
+    const plan = await provider.plan(ctx);
+    const manual = plan.items.filter((item) => item.kind === "manual");
+    expect(manual).toHaveLength(names.length);
+    for (const name of names) {
+      const recovery = expect.stringContaining(`"${name}". Rename it in Claude and retry.`);
+      expect(manual).toContainEqual(
+        expect.objectContaining({ status: "skipped", message: recovery, reason: recovery }),
+      );
+    }
+    const result = await provider.apply(ctx, plan);
+    expect(result.summary.errors).toBe(0);
+    expect(context.config.mcp?.servers).toEqual({
+      filesystem: commandServer,
+      time: { command: "uvx", args: ["mcp-server-time"] },
+      toString: commandServer,
+    });
+    expect(await readText(workspaceDir, "USER.md")).toContain("# Instructions");
   },
 );
 

@@ -97,7 +97,7 @@ class MigrationConfigPatchConflictError extends Error {
 
 const MIGRATION_REASON_UNSAFE_CONFIG_PATCH_PATH = "unsafe config patch path";
 
-function isSafeMigrationConfigPath(path: readonly string[]): boolean {
+export function isSafeMigrationConfigPath(path: readonly string[]): boolean {
   return (
     path.length > 0 && path.every((segment) => segment.length > 0 && !isBlockedObjectKey(segment))
   );

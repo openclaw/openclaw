@@ -5,6 +5,7 @@ import {
   createMigrationConfigPatchItem,
   createMigrationManualItem,
   hasMigrationConfigPatchConflict,
+  isSafeMigrationConfigPath,
 } from "openclaw/plugin-sdk/migration";
 import {
   canonicalizeConfiguredMcpServer,
@@ -55,7 +56,7 @@ function comparableMcpSettings({ value, unsupported }: McpDefinition) {
   return { settings: withMcpDefaults(value), unsupported };
 }
 
-async function collectMcpSources(source: ClaudeSource) {
+async function collectMcpSources(source: ClaudeSource, additionalSources: Set<string>) {
   const sources = new Map<string, McpDefinition[]>();
   const add = (
     sourceId: string,
@@ -88,7 +89,7 @@ async function collectMcpSources(source: ClaudeSource) {
       }
     }
   };
-  const projectMcp = await readJsonObject(source.projectMcpPath);
+  const projectMcp = await readJsonObject(source.projectMcpPath, additionalSources);
   add(
     "project-mcp",
     "project .mcp.json",
@@ -96,7 +97,7 @@ async function collectMcpSources(source: ClaudeSource) {
     projectMcp.mcpServers ?? projectMcp,
   );
 
-  const claudeJson = await readJsonObject(source.userClaudeJsonPath);
+  const claudeJson = await readJsonObject(source.userClaudeJsonPath, additionalSources);
   add(
     "user-claude-json",
     `user ${source.userClaudeJsonPath}`,
@@ -116,7 +117,7 @@ async function collectMcpSources(source: ClaudeSource) {
     );
   }
 
-  const desktopConfig = await readJsonObject(source.desktopConfigPath);
+  const desktopConfig = await readJsonObject(source.desktopConfigPath, additionalSources);
   add("desktop", "Claude Desktop config", source.desktopConfigPath, desktopConfig.mcpServers);
   return sources;
 }
@@ -166,13 +167,8 @@ export async function buildClaudePlan(ctx: MigrationProviderContext): Promise<Mi
     })),
   );
   if (!memoryOnly) {
-    for (const [name, definitions] of await collectMcpSources(source)) {
+    for (const [name, definitions] of await collectMcpSources(source, additionalSources)) {
       const [first, ...others] = definitions.filter(({ value }) => Object.keys(value).length > 0);
-      for (const entry of definitions) {
-        if (entry !== first) {
-          additionalSources.add(entry.sourcePath);
-        }
-      }
       const omitted = new Set(definitions.flatMap(({ unsupported }) => Object.keys(unsupported)));
       if (omitted.size) {
         const labels = ["timeout", "alwaysLoad", "oauth", "headersHelper"].filter((key) =>
@@ -188,21 +184,29 @@ export async function buildClaudePlan(ctx: MigrationProviderContext): Promise<Mi
       if (!first) {
         continue;
       }
+      additionalSources.delete(first.sourcePath);
+      const path = ["mcp", "servers"];
+      const supported = isSafeMigrationConfigPath([...path, name]);
       const settings = comparableMcpSettings(first);
-      if (others.some((other) => !isDeepStrictEqual(comparableMcpSettings(other), settings))) {
+      if (
+        !supported ||
+        others.some((other) => !isDeepStrictEqual(comparableMcpSettings(other), settings))
+      ) {
         const recovery = "Add the one you want with openclaw mcp set.";
+        const reason = supported
+          ? `Claude MCP server "${name}" was not imported because its settings differ between ${[first, ...others].map(({ sourceLabel }) => sourceLabel).join(" and ")}. ${recovery}`
+          : `OpenClaw migration cannot import an MCP server named "${name}". Rename it in Claude and retry.`;
         items.push(
           createMigrationManualItem({
             id: `manual:mcp-server:${sanitizeName(name)}`,
             source: first.sourcePath,
-            message: `Claude MCP server "${name}" was not imported because its settings differ between ${[first, ...others].map(({ sourceLabel }) => sourceLabel).join(" and ")}. ${recovery}`,
-            recommendation: `The settings for "${name}" differ. ${recovery}`,
+            message: reason,
+            recommendation: supported ? `The settings for "${name}" differ. ${recovery}` : reason,
           }),
         );
         continue;
       }
       const patch = { [name]: first.value };
-      const path = ["mcp", "servers"];
       items.push(
         createMigrationConfigPatchItem({
           id: `config:mcp-server:${sanitizeName(first.sourceId)}:${sanitizeName(name)}`,
