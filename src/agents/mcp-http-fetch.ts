@@ -107,11 +107,15 @@ function buildMcpHttpFetchWithRedirectPolicy(
         : init;
     const host = params.preserveHostHeader ? new Headers(init?.headers).get("host") : null;
     if (host && init?.dispatcher && new URL(url).origin === scopedOrigin) {
+      const resource = new URL(url);
       const dispatcher = init.dispatcher.compose(
         (dispatch) => (options, handler) =>
           dispatch(
             {
               ...options,
+              ...(resource.protocol === "https:"
+                ? { servername: resource.hostname.replace(/^\[|\]$/gu, "") }
+                : {}),
               headers: Array.isArray(options.headers)
                 ? [...options.headers, "host", host]
                 : options.headers && Symbol.iterator in options.headers
