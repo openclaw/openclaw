@@ -43,7 +43,7 @@ export function recoveryConsumptionFixture(
   fixtureOptions: {
     previewFailure?: boolean;
     waivedFailure?: boolean;
-    normalCiReceiptAndroid?: "true" | "false";
+    receiptInputs?: Record<string, Record<string, string>>;
     omittedPluginJob?: boolean;
     waiverPolicySha?: string;
   } = {},
@@ -215,9 +215,7 @@ export function recoveryConsumptionFixture(
       sourceFile(q, ".github/workflows/" + spec.workflow),
       sourceFile(q),
     );
-    if (role === "normalCi" && fixtureOptions.normalCiReceiptAndroid !== undefined) {
-      inputs.include_android = fixtureOptions.normalCiReceiptAndroid;
-    }
+    Object.assign(inputs, fixtureOptions.receiptInputs?.[role]);
     const current = {
       ...run(id, ".github/workflows/" + spec.workflow),
       display_title: displayTitle,

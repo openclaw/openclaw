@@ -321,6 +321,10 @@ The `image` and `video` sections also support a reference-image input node:
     }
     ```
 
+    Your workflow decides how the reference image is used. OpenClaw sends it to `inputImageNodeId`
+    even when the request labels it `first_frame` or `last_frame`, so check that the workflow puts it
+    where you want it.
+
     OpenClaw does not pass input videos into Comfy workflows.
 
   </Accordion>

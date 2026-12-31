@@ -76,6 +76,7 @@ const projection = {
   ensureMaterialized: async () => {},
   ancestorRows: () => [],
   prepareMembership: async () => {},
+  needsEntryPreparation: () => false,
   needsMembershipPreparation: () => false,
   withPreparedExactRows: (async (queries, consume) => {
     queries(runtimeConfigState.value);

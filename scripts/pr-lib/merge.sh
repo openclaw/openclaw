@@ -14,17 +14,14 @@ is_mainline_drift_critical_path_for_merge() {
 print_file_list_with_limit() {
   local label="$1"
   local file_path="$2"
-  local limit="${3:-12}"
-
-  local count
-  count=$(wc -l < "$file_path" | tr -d ' ') || return 1
-  [[ "$count" =~ ^[0-9]+$ ]] || return 1
+  local count="$3"
+  local limit=12
   if [ "$count" -eq 0 ]; then
     return 0
   fi
 
   echo "$label ($count):" || return 1
-  sed -n "1,${limit}p" "$file_path" | sed 's/^/  - /' || return 1
+  sed -n "1,${limit}s/^/  - /p" "$file_path" || return 1
   if [ "$count" -gt "$limit" ]; then
     echo "  ... +$((count - limit)) more" || return 1
   fi
@@ -135,6 +132,10 @@ requalify_fork_prior_ci_dispatch() (
     "$MERGE_ADMIN_EVIDENCE" "$(jq -er .evidenceSha256 <<< "$MERGE_PRIOR_CI_PROOF")" >/dev/null || return 1
 )
 
+mainline_drift_recovery_message() {
+  echo "mainline drift is relevant to this PR. Integrate the latest origin/main into the PR branch, push it, then review and prepare the new head for PR #$1."
+}
+
 # Return 0 for relevant drift, 1 for unrelated drift, and 2 for failed evaluation.
 # The caller uses a conditional, so every fallible evidence operation is checked.
 mainline_drift_requires_sync() (
@@ -193,13 +194,13 @@ mainline_drift_requires_sync() (
   fi
 
   if [ "$overlap_count" -gt 0 ] || [ "$critical_count" -gt 0 ]; then
-    print_file_list_with_limit "Mainline files overlapping prepared files" "$overlap_file" || return 2
-    print_file_list_with_limit "Mainline files touching merge-critical infrastructure" "$critical_file" || return 2
+    print_file_list_with_limit "Mainline files overlapping prepared files" "$overlap_file" "$overlap_count" || return 2
+    print_file_list_with_limit "Mainline files touching merge-critical infrastructure" "$critical_file" "$critical_count" || return 2
     echo "Mainline drift relevance: relevant input changes found." || return 2
     return 0
   fi
 
-  print_file_list_with_limit "Mainline-only drift files" "$delta_file" || return 2
+  print_file_list_with_limit "Mainline-only drift files" "$delta_file" "$delta_count" || return 2
   echo "Mainline drift relevance: no overlap with prepared files and no critical infra drift." || return 2
   return 1
 )
@@ -489,7 +490,7 @@ merge_verify() {
       # GitHub enforces required checks and conflicts. Relevant drift stays
       # advisory unless OPENCLAW_PR_STRICT_DRIFT=1.
       if [ "${OPENCLAW_PR_STRICT_DRIFT:-}" = "1" ]; then
-        echo "Merge verify failed: mainline drift is relevant to this PR; run scripts/pr prepare-sync-head $pr before merge."
+        echo "Merge verify failed: $(mainline_drift_recovery_message "$pr")"
         exit 1
       fi
       echo "Merge verify: WARNING — mainline drift is relevant to this PR; proceeding (OPENCLAW_PR_STRICT_DRIFT=1 restores the hard gate)."
@@ -1399,7 +1400,7 @@ merge_run() {
           "$PREP_HEAD_SHA" "$MERGE_OBSERVED_MAIN" || drift_result=$?
         [ "$drift_result" -lt 2 ] || return 1
         if [ "$drift_result" -eq 0 ] && [ "${OPENCLAW_PR_STRICT_DRIFT:-}" = 1 ]; then
-          merge_outcome_stop "mainline drift is relevant to this PR; run scripts/pr prepare-sync-head $pr before merge"
+          merge_outcome_stop "$(mainline_drift_recovery_message "$pr")"
           return 1
         fi
       fi

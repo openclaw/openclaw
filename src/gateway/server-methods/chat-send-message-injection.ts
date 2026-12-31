@@ -5,6 +5,10 @@ import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-con
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import { bindWorkerToolPreparation } from "../../agents/harness/host-private-capabilities.js";
 import { bindPreparedToolAuthority } from "../../agents/harness/tool-authority-preparation.js";
+import {
+  resolveRequesterPrincipalKey,
+  type RequesterOrigin,
+} from "../../agents/requester-origin.js";
 import { resolveCommandAuthorizationAsync } from "../../auto-reply/command-auth.js";
 import { resolveEnvelopeFormatOptions } from "../../auto-reply/envelope.js";
 import type { GetReplyOptions } from "../../auto-reply/get-reply-options.types.js";
@@ -40,7 +44,10 @@ import { hasStagedMediaFacts } from "../../media/media-facts.js";
 import { finalizeRuntimePromptImages } from "../../media/runtime-prompt-image-provenance.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
-import type { SessionControllerInput } from "../../sessions/session-controller.contracts.js";
+import type {
+  ReplyToolAuthorityOverlay,
+  SessionControllerInput,
+} from "../../sessions/session-controller.contracts.js";
 import { captureReplySessionExecutionSelection } from "../../sessions/session-controller.execution-selection.js";
 import {
   finalizeReplyMessageInjectionAttempt,
@@ -69,7 +76,7 @@ import type { ChatSendDiagnostics } from "./chat-send-diagnostics.js";
 import { buildChatSendReplyInjectionText } from "./chat-send-reply-context.js";
 import type { NormalizedChatSendRequest } from "./chat-send-request.js";
 import type { PreparedChatSendSession } from "./chat-send-session.js";
-import type { prepareChatSendUserTurn } from "./chat-send-user-turn.js";
+import { isChatWindowClient, type prepareChatSendUserTurn } from "./chat-send-user-turn.js";
 import type { GatewayRequestContext } from "./types.js";
 
 const mediaDocumentContextLoader = createLazyImportLoader(
@@ -98,13 +105,28 @@ export async function prepareChatSendSteerDocumentContext(input: {
     });
 }
 
+function nameCapturedRequester(
+  caller: ReplyToolAuthorityOverlay,
+  requesterOrigin: RequesterOrigin | undefined,
+): ReplyToolAuthorityOverlay {
+  const principal = (overlay: ReplyToolAuthorityOverlay) =>
+    resolveRequesterPrincipalKey({ ...overlay, messageChannel: overlay.originatingChannel });
+  const requester = resolveRequesterPrincipalKey({ requesterOrigin });
+  if (!requester || principal(caller)) {
+    return caller;
+  }
+  const named = { ...caller, senderId: requesterOrigin?.senderId ?? undefined };
+  return principal(named) === requester ? named : caller;
+}
+
 export function createChatSendMessageInjectionStarter(params: {
   target: ReplyMessageInjectionTarget | undefined;
+  finishDecision?: () => void;
   sourceRef: RpcSourceRef;
   abortSignal: AbortSignal;
   request: Pick<
     NormalizedChatSendRequest,
-    "p" | "rawMessage" | "supportsTaskSuggestions" | "activeSteer" | "clientInfo"
+    "p" | "rawMessage" | "supportsTaskSuggestions" | "activeSteer" | "clientInfo" | "goalStart"
   >;
   session: Pick<
     PreparedChatSendSession,
@@ -124,6 +146,7 @@ export function createChatSendMessageInjectionStarter(params: {
   logGateway: GatewayRequestContext["logGateway"];
   assertCurrent?: () => void;
   operatorAuthority?: AdmittedRunOperatorAuthority;
+  ownerRequesterOrigin?: RequesterOrigin;
   diagnostics?: ChatSendDiagnostics;
 }) {
   const { p, rawMessage, supportsTaskSuggestions, activeSteer } = params.request;
@@ -144,6 +167,7 @@ export function createChatSendMessageInjectionStarter(params: {
     shouldWaitForAutomation(target?.runId, inputChannel, input.mailbox.owner.active);
   input.steer = {
     timing: chatInput ? "after-tool" : undefined,
+    allowPendingUserInputAnswer: params.request.goalStart ? false : undefined,
     waitsForAutomation: () => waitsForAutomation(undefined),
     requestedAtSequence:
       chatInput &&
@@ -158,7 +182,14 @@ export function createChatSendMessageInjectionStarter(params: {
       return followup ? start(assertCurrent, target, followup) : undefined;
     },
   };
-  return start;
+  const { finishDecision } = params;
+  return finishDecision
+    ? () => {
+        const starting = start();
+        void starting.then((attempt) => attempt?.acceptance).then(finishDecision, finishDecision);
+        return starting;
+      }
+    : start;
 
   function start(
     assertRetryCurrent: () => void,
@@ -264,10 +295,11 @@ export function createChatSendMessageInjectionStarter(params: {
         cfg,
         commandAuthorized: ctx.CommandAuthorized === true,
       });
-      const overlay = resolveInboundReplyToolAuthorityOverlay({
+      const inbound = resolveInboundReplyToolAuthorityOverlay({
         ctx,
         sessionEntry: {
           spawnedBy: entry?.spawnedBy,
+          $creatorSession: entry?.$creatorSession,
           permissionMode: params.admittedSessionSettings?.permissionMode,
           toolOverrides: params.admittedSessionSettings?.toolOverrides,
         },
@@ -275,6 +307,7 @@ export function createChatSendMessageInjectionStarter(params: {
         operatorAuthority: params.operatorAuthority,
         disableTools: false,
       });
+      const overlay = nameCapturedRequester(inbound, params.ownerRequesterOrigin);
       const {
         traceAuthorized: _trace,
         allowCollaborativeSteering: _collaboration,
@@ -414,7 +447,8 @@ export function createChatSendMessageInjectionStarter(params: {
             : {}),
           allowPendingUserInputAnswer: replaceQuestion
             ? false
-            : preparedJoin?.allowPendingUserInputAnswer,
+            : (input.steer?.allowPendingUserInputAnswer ??
+              preparedJoin?.allowPendingUserInputAnswer),
           ...(replaceQuestion
             ? {
                 onQueueAccepted: (accepted: boolean) => {
@@ -453,6 +487,9 @@ export function createChatSendMessageInjectionStarter(params: {
           ...(preparedJoin
             ? {}
             : { taskSuggestionDeliveryMode: supportsTaskSuggestions ? "gateway" : undefined }),
+          ...(isChatWindowClient(params.request.clientInfo)
+            ? { fromChatWindow: true as const }
+            : {}),
           userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
         },
       };
@@ -483,12 +520,15 @@ export function createChatSendMessageInjectionStarter(params: {
 export function createChatSendInjectionDisposition(
   run: Parameters<typeof refuseCollaborativeSteering>[0],
   queue: QueueConfig | undefined,
+  settleGoalRefusal?: () => Promise<string>,
 ) {
   let collaborationBlocked = false;
   let rejection:
     | Extract<Awaited<ReplyMessageInjectionAttempt["outcome"]>, { status: "rejected" }>
     | undefined;
-  const runState: ReplyOperationRunState = {};
+  const runState: ReplyOperationRunState = {
+    settleCollaborativeSteeringRefusal: settleGoalRefusal,
+  };
   const isRefused = () =>
     (collaborationBlocked && queue?.collaborativeSteeringFallback === "reject") ||
     (runState.admission?.status === "skipped" &&
@@ -510,6 +550,7 @@ export function createChatSendInjectionDisposition(
       if (outcome?.status === "rejected" && outcome.reason === "collaborative_steering_disabled") {
         collaborationBlocked = true;
         if (queue?.collaborativeSteeringFallback === "reject") {
+          runState.collaborativeSteeringRefusalNotice = await settleGoalRefusal?.();
           runState.admission = { status: "skipped", reason: "collaborative-steering-disabled" };
         }
         return undefined;

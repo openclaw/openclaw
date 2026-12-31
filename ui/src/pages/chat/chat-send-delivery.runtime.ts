@@ -11,7 +11,6 @@ import {
   INTERRUPTED_SETTINGS_WAIT_ERROR,
   sameQueuedDeliveryVersion,
 } from "../../lib/chat/outbox-store-codec.ts";
-import { chatOutboxDeliveryKey } from "../../lib/chat/outbox-store.ts";
 import { isAgentRuntimeRestrictionErrorDetails } from "../../lib/protocol-validators.generated/session-input.js";
 import {
   scopedAgentIdForSession,
@@ -19,7 +18,7 @@ import {
 } from "../../lib/sessions/navigation.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { discardChatAttachmentDataUrls } from "./attachment-payload-store.ts";
-import { readChatResetTargetAccess, reserveSteerOrder } from "./chat-commands.ts";
+import { readChatCommandTargetAccess } from "./chat-commands.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
   chatHistoryRequests,
@@ -46,7 +45,7 @@ import {
   settleQueuedChatSendFailure,
 } from "./chat-send-queue-runtime.ts";
 import {
-  chatSendDisplayTarget,
+  chatSendJoinsRun,
   deliveryStateWriter,
   finishChatDeliveryAdmission,
   queuedChatRejectionState,
@@ -103,7 +102,7 @@ export async function sendPreparedChatQueueItem(
   const presentationSessionKey =
     options?.routingSessionKey ?? queued.routingSessionKey ?? queued.sessionKey ?? queuedSessionKey;
   const storageMode = options?.storageMode ?? "durable";
-  const approvedReset = queued.localCommandName === "reset" && Boolean(options?.target);
+  const approvedCommand = options?.target ? queued.localCommandName : undefined;
   if (
     storageMode === "durable" &&
     (queued.attachments?.length || queued.attachmentPayload || queued.attachmentStorageError)
@@ -218,11 +217,13 @@ export async function sendPreparedChatQueueItem(
           { routingSessionKey, presentationSessionKey },
         );
       }
-      if (approvedReset) {
+      if (approvedCommand) {
         prepared = {
           ...prepared,
           refreshSessions: true,
-          text: prepared.localCommandArgs ? `/reset ${prepared.localCommandArgs}` : "/reset",
+          text: prepared.localCommandArgs
+            ? `/${approvedCommand} ${prepared.localCommandArgs}`
+            : `/${approvedCommand}`,
         };
       }
       const submitted = trimHumanMentions(prepared.text, prepared.mentions);
@@ -260,7 +261,7 @@ export async function sendPreparedChatQueueItem(
           presentationSessionKey,
         });
       if (options?.target) {
-        const access = readChatResetTargetAccess(host, options.target);
+        const access = readChatCommandTargetAccess(host, options.target);
         if (!access.allowed) {
           if (!setState("failed", access.reason)) {
             return storageFailed();
@@ -307,19 +308,18 @@ export async function sendPreparedChatQueueItem(
       const runId = prepared.sendRunId ?? generateUUID();
       const startedAt = Date.now();
       const requestStartedAtMs = performance.now();
-      const { displayTargetRunId, waitingForInjection } = prepared.sendAttempts
-        ? prepared
-        : chatSendDisplayTarget(
+      const waitingForInjection = prepared.sendAttempts
+        ? prepared.waitingForInjection
+        : chatSendJoinsRun(
             host,
             runId,
             isVisible() &&
-              (prepared.queueMode === "steer" ||
-                (!prepared.queueMode && options?.allowActiveRunSend === true)),
+              prepared.queueMode !== "interrupt" &&
+              Boolean(prepared.queueMode || options?.allowActiveRunSend),
           );
       const sendingItem = updateQueuedSendItem(host, storageMode, id, (item) => ({
         ...item,
         sendAttempts: (item.sendAttempts ?? 0) + 1,
-        displayTargetRunId,
         waitingForInjection,
         ...(options?.offlineAdmission?.mode === "guarded"
           ? { offlineTarget: "guarded" as const }
@@ -341,7 +341,6 @@ export async function sendPreparedChatQueueItem(
         allowNativeRecovery && isVisible()
           ? captureChatNativeRuntimeRecovery(host, route)
           : undefined;
-      let steerSubmission: ReturnType<ChatHost["chatSubmissions"]["retain"]>;
       const buildSubmittedUserMessage = () =>
         buildLocalUserMessage(
           {
@@ -351,7 +350,6 @@ export async function sendPreparedChatQueueItem(
             attachments,
             createdAt: startedAt,
             runId,
-            displayTargetRunId,
             waitingForInjection,
           },
           "complete",
@@ -391,33 +389,7 @@ export async function sendPreparedChatQueueItem(
               ? null
               : expectedLeafEntryId;
         const steering = prepared.queueMode === "steer" && isVisible() && hasDirectSessionRun(host);
-        const steersSessionRun = steering && !host.chatRunId;
-        if (steering && isVisible()) {
-          const projectedMessage = buildSubmittedUserMessage();
-          if (projectedMessage) {
-            steerSubmission = host.chatSubmissions.retain({
-              kind: "delivered",
-              deliveryKey: chatOutboxDeliveryKey(host, scope, runId),
-              requestOrder: reserveSteerOrder(host),
-              owner: host.client!,
-              sessionKey: route,
-              agentId: prepared.agentId,
-              sessionId: prepared.sessionId ?? host.currentSessionId ?? undefined,
-              pendingRunId: runId,
-              message: projectedMessage,
-            });
-            reduceChatSessionProjection(
-              host,
-              { type: "sendPending", runId, message: projectedMessage },
-              {
-                scope: readChatSessionProjectionScope(host, {
-                  sessionKey: route,
-                  agentId: prepared.agentId,
-                }),
-              },
-            );
-          }
-        }
+        const joinsSessionRun = (steering || waitingForInjection) && !host.chatRunId;
         const request = routingSessionKey === undefined ? requestStoredChatSend : requestChatSend;
         const ack = await request(host, {
           message,
@@ -430,6 +402,12 @@ export async function sendPreparedChatQueueItem(
           agentId: prepared.agentId,
           ...(sendingItem.offlineTarget === "guarded"
             ? { requireIdle: true, retryAbortedAttempt: options?.retryAbortedAttempt }
+            : {}),
+          ...((sendingItem.offlineTarget !== "guarded" || !options?.retryAbortedAttempt) &&
+          !attachments.some((clip) => clip.recordedAudio && !clip.recordingRevision) &&
+          sendingItem.localCommandName !== "reset" &&
+          (sendingItem.sessionId || sendingItem.localCommandName || sendingItem.intent)
+            ? { resentOnReconnect: true }
             : {}),
           retryLifecycleRevision: sendingItem.retryLifecycleRevision,
           settingsPrepared,
@@ -461,9 +439,6 @@ export async function sendPreparedChatQueueItem(
             return setState("waiting-reconnect") ? "pending" : storageFailed();
           }
           const error = formatTerminalChatSendAckError(ack, "chat");
-          if (steerSubmission) {
-            steerSubmission.pending = false;
-          }
           finishSending();
           const restoreCommand = options?.restoreOnTerminalFailure === true && restoreComposer();
           const attempted =
@@ -523,7 +498,7 @@ export async function sendPreparedChatQueueItem(
         }
         const completed = ack.status === "ok";
         if (!completed && isVisible()) {
-          if ((!host.chatRunId && !steersSessionRun) || prepared.queueMode === "interrupt") {
+          if ((!host.chatRunId && !joinsSessionRun) || prepared.queueMode === "interrupt") {
             adoptStartedChatRun(host, ack.runId, startedAt);
           }
           const acknowledgedAt = performance.now();
@@ -665,21 +640,6 @@ export async function sendPreparedChatQueueItem(
           }
           return "failed";
         }
-        if (steerSubmission) {
-          steerSubmission.pending = false;
-        }
-        if (prepared.queueMode === "steer" && isVisible()) {
-          reduceChatSessionProjection(
-            host,
-            { type: "sendFailed", runId },
-            {
-              scope: readChatSessionProjectionScope(host, {
-                sessionKey: route,
-                agentId: prepared.agentId,
-              }),
-            },
-          );
-        }
         const restriction =
           err instanceof GatewayRequestError && isAgentRuntimeRestrictionErrorDetails(err.details)
             ? err.details
@@ -749,7 +709,7 @@ export async function sendPreparedChatQueueItem(
               scope,
               retryDelayMs,
               chatOutboxDrainDependencies,
-              options?.offlineAdmission,
+              options?.retryGuard,
             ),
           { finishSending, isVisible, presentationSessionKey },
         );

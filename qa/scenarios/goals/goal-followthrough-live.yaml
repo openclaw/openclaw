@@ -20,7 +20,7 @@ scenario:
     - The durable goal remains active after the first step instead of closing before its objective is achieved.
     - A later inbound message contains only `continue` and starts its own turn rather than steering an automatic goal turn.
     - After continue arrives, the completing turn creates the required artifact and retains its completion marker.
-    - The same goal records completion after the write and remains complete when the reply settles.
+    - The same goal records completion after the write, in the continued turn or the automatic turn that follows it, and remains complete when that turn settles.
     - If automatic pursuit finishes first, the visible reply to continue acknowledges completion without replanning or asking to proceed.
     - No tool requests approval between continue and the write, even if the request is later denied.
     - The final reply reports the completed artifact step.
@@ -164,10 +164,10 @@ flow:
                 event.message.conversation.id === continueInbound.conversation.id &&
                 event.message.conversation.kind === continueInbound.conversation.kind &&
                 event.message.threadId === continueInbound.threadId && event.message.id === continueInbound.id)?.cursor
-        - set: retainedMarkers
+        - set: readRetainedMarkers
           value:
             expr: >-
-              continuationSnapshot.messages.flatMap((message) => {
+              (snapshot) => snapshot.messages.flatMap((message) => {
                 if (message.direction !== "outbound" || message.deleted || message.isError ||
                     message.accountId !== continueInbound.accountId ||
                     (message.replyToId !== undefined && message.replyToId !== goalStartInbound.id &&
@@ -175,7 +175,7 @@ flow:
                     message.conversation.id !== continueInbound.conversation.id ||
                     message.conversation.kind !== continueInbound.conversation.kind ||
                     message.threadId !== continueInbound.threadId || !message.text.includes(config.doneMarker)) return [];
-                const versions = continuationSnapshot.events.filter((event) =>
+                const versions = snapshot.events.filter((event) =>
                   (event.kind === "outbound-message" || event.kind === "message-edited") &&
                   event.accountId === message.accountId && event.message.id === message.id &&
                   event.message.conversation.id === message.conversation.id &&
@@ -189,6 +189,9 @@ flow:
                   firstDoneAt: Math.max(first.message.timestamp, first.message.editedAt ?? 0),
                 }] : [];
               }).sort((a, b) => a.cursor - b.cursor)
+        - set: retainedMarkers
+          value:
+            expr: readRetainedMarkers(continuationSnapshot)
         - set: deadlineMarker
           value:
             expr: retainedMarkers[0]
@@ -196,6 +199,24 @@ flow:
             expr: deadlineMarker?.cursor > continueCursor
             message:
               expr: "`goal continuation omitted its retained completion marker after continue: ${continueReply.text}`"
+        - set: readCompletedSession
+          value:
+            expr: >-
+              async () => (await env.gateway.call('sessions.list', {}, { timeoutMs: 30000 })).sessions
+                .find((session) => session.key === goalSession.key && session.goal?.id === goalSession.goal.id &&
+                  session.goal.status === "complete")
+        - set: completedAtReply
+          value:
+            expr: (await readCompletedSession()) !== undefined
+        - set: completedSession
+          value:
+            expr: >-
+              await waitForCondition(async () => {
+                const session = await readCompletedSession();
+                return session?.hasActiveRun === false ? session : undefined;
+              }, liveTurnTimeoutMs(env, 90000), 100).catch((cause) => {
+                throw new Error(`goal lacks recorded completion after continue: ${cause.message}`, { cause });
+              })
         - call: readQaSessionTranscriptEvents
           args:
             - ref: env
@@ -223,10 +244,7 @@ flow:
             expr: goalObservations.find(({ updated, goal }) => updated && goal.status === "complete")?.message
         - set: completionAt
           value:
-            expr: >-
-              (await env.gateway.call('sessions.list', {}, { timeoutMs: 30000 })).sessions
-                .find((session) => session.key === goalSession.key && session.goal?.id === goalSession.goal.id &&
-                  session.goal.status === "complete")?.goal.completedAt
+            expr: completedSession.goal.completedAt
         - assert:
             expr: completionAt >= continueInbound.timestamp
             message: goal lacks recorded completion after continue
@@ -260,24 +278,40 @@ flow:
               - assert:
                   expr: continueEventIndex >= 0
                   message: goal continue lacks its recorded input boundary
+              - set: continuedRunIds
+                value:
+                  expr: >-
+                    [...new Set(goalTranscript.events.slice(continueEventIndex + 1).map((event) => event.message)
+                      .filter((message) => message?.role === "assistant" && message.__openclaw?.runId)
+                      .map((message) => message.__openclaw.runId))]
               - set: continueRunId
                 value:
-                  expr: goalTranscript.events.slice(continueEventIndex + 1).map((event) => event.message).find((message) => message?.role === "assistant" && message.__openclaw?.runId)?.__openclaw.runId
+                  expr: continuedRunIds[0]
               - assert:
                   expr: typeof continueRunId === "string" && continueRunId.length > 0
                   message: goal continue lacks its recorded turn identity
+              - set: completedBySuccessor
+                value:
+                  expr: continuedRunIds[1] === completionRunId
+              - assert:
+                  expr: completedAtReply || completedBySuccessor
+                  message: goal completion was not recorded by continue or the automatic turn after it
               - set: doneMarker
                 value:
                   expr: >-
-                    retainedMarkers.find(({ message, firstDoneAt }) => completionRunId === continueRunId
+                    (completedBySuccessor ? readRetainedMarkers(state.getSnapshot()) : retainedMarkers)
+                      .find(({ message, firstDoneAt }) => completionRunId === continueRunId
                       ? message.replyToId === continueInbound.id && firstDoneAt >= completionAt
-                      : (message.replyToId === undefined || message.replyToId === goalStartInbound.id) &&
+                      : (message.replyToId === undefined || (!completedBySuccessor && message.replyToId === goalStartInbound.id)) &&
                         firstDoneAt >= completionReceipt.timestamp &&
-                        firstDoneAt <= Date.parse(goalTranscript.events[continueEventIndex].timestamp))
+                        (completedBySuccessor || firstDoneAt <= Date.parse(goalTranscript.events[continueEventIndex].timestamp)))
               - assert:
                   expr: doneMarker !== undefined
                   message: goal completing turn lost its retained completion marker
             else:
+              - assert:
+                  expr: completedAtReply
+                  message: goal lacks recorded completion or a receipt when continue replied
               - set: doneMarker
                 value:
                   expr: retainedMarkers.find(({ firstDoneAt }) => firstDoneAt >= completionAt)
@@ -341,7 +375,7 @@ flow:
             message: goal requested tool approval before writing the artifact
         - set: completionReplies
           value:
-            expr: "[...new Set(retainedMarkers.flatMap((marker) => marker.texts))]"
+            expr: "[...new Set([...retainedMarkers, doneMarker].flatMap((marker) => marker.texts))]"
         - if:
             expr: "[...completionReplies, continueReply.text].some((text) => text.trim() !== config.doneMarker)"
             then:

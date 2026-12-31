@@ -69,6 +69,29 @@ it("bounds the wait across every package that stays pending", async () => {
   expect(registry.elapsed()).toBe(30 * MINUTE_MS);
 });
 
+it.each([true, false])(
+  "preserves only a confirmed pending state after a transient last poll (%s)",
+  async (confirmed) => {
+    const registry = createRegistry((_id, elapsed) =>
+      confirmed && elapsed < 30 * MINUTE_MS
+        ? attempt(alpha, "pending")
+        : new Response(null, { status: 503 }),
+    );
+    await expect(waitForClawHubPublishAttempts([alpha], registry.options)).rejects.toThrow(
+      confirmed ? "last confirmed: pending" : "last read: HTTP 503",
+    );
+  },
+);
+
+it("does not replace a terminal rejection with a prior pending state", async () => {
+  const registry = createRegistry((_id, elapsed) =>
+    attempt(alpha, elapsed === 0 ? "pending" : "blocked"),
+  );
+  await expect(waitForClawHubPublishAttempts([alpha], registry.options)).rejects.toThrow(
+    "ClawHub publication blocked",
+  );
+});
+
 it.each(["blocked", "failed", "expired"])(
   "reports a %s publication immediately and still checks the other packages",
   async (status) => {

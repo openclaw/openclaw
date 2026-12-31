@@ -883,3 +883,26 @@ it("announces a stale refresh without adding a notice to the page", () => {
     container.querySelector(".settings-control__sr-label[role='status']")?.textContent,
   ).toContain("Showing the last available status");
 });
+
+it("keeps the last message and refresh ages current between snapshots", async ({
+  onTestFinished,
+}) => {
+  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+  onTestFinished(() => void vi.useRealTimers());
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  const lastInboundAt = Date.now() - 2 * 60_000;
+  const props = channelProps(
+    { slack: { configured: true, running: true } },
+    { channelAccounts: { slack: [{ accountId: "default", lastInboundAt }] } },
+  );
+  props.channels.channelsLastSuccess = lastInboundAt;
+  const hub = renderHub(props);
+  const tooltip = () =>
+    hub.querySelector("button[aria-label='Refresh']")?.closest("openclaw-tooltip")?.content;
+  expect(hub.textContent).toContain("Last message 2m ago");
+  expect(tooltip()).toBe("Updated 2m ago");
+
+  await vi.advanceTimersByTimeAsync(6 * 60_000);
+  expect(hub.textContent).toContain("Last message 8m ago");
+  expect(tooltip()).toBe("Updated 8m ago");
+});

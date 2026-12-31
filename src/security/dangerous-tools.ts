@@ -1,5 +1,6 @@
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { AUTOMATIONS_TOOL_NAME } from "../agents/tools/automations-tool-name.js";
+import type { ScheduledRequesterCeiling } from "../gateway/scheduled-requester-ceiling.types.js";
 
 export const DEFAULT_GATEWAY_HTTP_TOOL_DENY = [
   "exec",
@@ -11,6 +12,7 @@ export const DEFAULT_GATEWAY_HTTP_TOOL_DENY = [
   "apply_patch",
   "terminal",
   "portal",
+  "sessions_create",
   "sessions_spawn",
   "sessions_send",
   "conversations_list",
@@ -99,11 +101,7 @@ function isGatewayOwnerOnlyCoreTool(toolName: string): boolean {
 export function hasGatewayOwnerToolAuthority(
   senderIsOwner: boolean | undefined,
   operatorAuthority?: AdmittedRunOperatorAuthority,
-  turnTainted = false,
 ): boolean {
-  if (turnTainted && senderIsOwner !== true) {
-    return false;
-  }
   return operatorAuthority ? operatorAuthority.grant.owner : senderIsOwner === true;
 }
 
@@ -111,30 +109,24 @@ export function assertGatewayOwnerToolAuthority(
   toolName: string,
   senderIsOwner: boolean | undefined,
   operatorAuthority: AdmittedRunOperatorAuthority,
-  turnTainted = false,
 ): void {
   if (!isGatewayOwnerOnlyCoreTool(toolName)) {
     return;
   }
   if (
-    !hasGatewayOwnerToolAuthority(senderIsOwner, operatorAuthority, turnTainted) ||
+    !hasGatewayOwnerToolAuthority(senderIsOwner, operatorAuthority) ||
     (senderIsOwner !== true && !retainedOperatorToolNames.has(toolName))
   ) {
-    throw new Error(
-      turnTainted && senderIsOwner !== true
-        ? "Owner-level tools cannot run on a tainted turn."
-        : `${toolName} requires current owner-level tool authority.`,
-    );
+    throw new Error(`${toolName} requires current owner-level tool authority.`);
   }
 }
 
 export function resolveGatewayOwnerOnlyToolDenylist(
   senderIsOwner?: boolean,
   operatorAuthority?: AdmittedRunOperatorAuthority,
-  turnTainted = false,
 ): string[] {
   if (operatorAuthority) {
-    const eligible = hasGatewayOwnerToolAuthority(senderIsOwner, operatorAuthority, turnTainted);
+    const eligible = hasGatewayOwnerToolAuthority(senderIsOwner, operatorAuthority);
     return GATEWAY_OWNER_ONLY_CORE_TOOLS.filter(
       (name) => !eligible || (senderIsOwner !== true && !retainedOperatorToolNames.has(name)),
     );
@@ -144,9 +136,13 @@ export function resolveGatewayOwnerOnlyToolDenylist(
   );
 }
 
+export function resolveScheduledChildOwnerToolDenylist(): string[] {
+  return GATEWAY_OWNER_ONLY_CORE_TOOLS.filter((name) => !retainedOperatorToolNames.has(name));
+}
+
 export function resolveOperatorScopedToolDenylist(
   senderIsOwner: boolean | undefined,
-  operatorAuthority: AdmittedRunOperatorAuthority | undefined,
+  operator: AdmittedRunOperatorAuthority | ScheduledRequesterCeiling | undefined,
 ): string[] {
-  return operatorAuthority || senderIsOwner === true ? [] : ["session_project"];
+  return operator || senderIsOwner === true ? [] : ["session_project"];
 }

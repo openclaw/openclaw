@@ -352,6 +352,7 @@ export async function runModelProviderApiKeyMutation(
   owner: ModelProviderConfigMutationOwner & {
     canMutate: () => boolean;
     refreshProviders: () => Promise<string | null>;
+    onKeySaved: (profileId: string) => void;
     checkSavedKey: (receipt: { profileId?: string }) => Promise<ModelProviderRowMessage | null>;
   },
   params: {
@@ -379,6 +380,10 @@ export async function runModelProviderApiKeyMutation(
           profileId?: string;
         }>("models.authSetApiKey", { provider, agentId, profileId, apiKey });
         invalidateModelAuthStatusRequests(client);
+        const savedId = receipt.profileId ?? profileId;
+        if (savedId && isCurrent()) {
+          owner.onKeySaved(savedId);
+        }
         return receipt;
       },
       { canDispatch: () => isCurrent() && owner.canMutate() },

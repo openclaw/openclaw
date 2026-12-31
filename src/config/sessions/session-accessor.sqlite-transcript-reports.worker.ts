@@ -41,6 +41,10 @@ import { resolveTranscriptAppendRefusal } from "./session-accessor.sqlite-transc
 import { requestSessionEntryCurrentAdmission } from "./session-entry-current-admission.worker.js";
 import type { SessionEntryCurrentSource } from "./session-entry-current.types.js";
 import { assistantReportUpdate } from "./session-transcript-report-policy.js";
+import {
+  type TranscriptReportRunIndex,
+  writeTranscriptReportRunsInTransaction,
+} from "./session-transcript-report-runs.js";
 import { SessionTranscriptWriterClaimReboundError } from "./transcript-write-context.js";
 import type { InternalSessionEntry } from "./types.js";
 
@@ -101,6 +105,7 @@ export function bindSqliteWorkerBackend(
     | {
         facts: PreparedTranscriptReport;
         version: SessionTranscriptContextVersion;
+        reportRuns?: TranscriptReportRunIndex;
       }
     | undefined;
   return bindSqliteWorkerDatabase<TranscriptReportWorkerOperations>(database.db, {
@@ -121,16 +126,18 @@ export function bindSqliteWorkerBackend(
             if (coldArchive) {
               return ok("cold");
             }
-            prepared = {
-              facts: prepareTranscriptReportSelection(
-                database,
-                resolved,
-                command.input,
-                version.generation,
-              ),
-              version,
-            };
-            return ok(prepared.facts);
+            let reportRuns: TranscriptReportRunIndex | undefined;
+            const facts = prepareTranscriptReportSelection(
+              database,
+              resolved,
+              command.input,
+              version.generation,
+              (index) => {
+                reportRuns = index;
+              },
+            );
+            prepared = { facts, version, reportRuns };
+            return ok(facts);
           },
           { operationLabel: "session.transcript.report.prepare" },
         );
@@ -206,6 +213,9 @@ export function bindSqliteWorkerBackend(
               command.input,
               projection,
             );
+            if (plan.reportRuns) {
+              writeTranscriptReportRunsInTransaction(database, resolved.sessionId, plan.reportRuns);
+            }
           }
           let commitGranted = false;
           const authorizeCommit = () => {

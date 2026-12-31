@@ -64,7 +64,11 @@ describe("host parameter projection", () => {
     const common = { ...session, runtimeSettings };
     const runtime = { ...common, runtimeContext, abortSignal };
     await engine.assemble({ ...common, messages: [message], prompt: "hello" });
-    await engine.compact({ ...runtime, sessionTarget });
+    await engine.compact({
+      ...runtime,
+      sessionTarget,
+      runtimeContext: { ...runtimeContext, requestFromEntryId: "original-user-entry" },
+    });
     await engine.maintain?.({
       ...runtime,
       sessionFile: "/tmp/session-1.jsonl",
@@ -154,7 +158,11 @@ describe("host parameter projection", () => {
         const common = { ...session, runtimeSettings };
         const runtime = { ...common, runtimeContext, abortSignal };
         expect(a).toMatchObject({ ...common, prompt: "hello" });
-        expect(c).toMatchObject({ ...runtime, sessionTarget });
+        expect(c).toMatchObject({
+          ...runtime,
+          sessionTarget,
+          runtimeContext: { ...runtimeContext, requestFromEntryId: "original-user-entry" },
+        });
         expect(m).toMatchObject(runtime);
         expect(t).toMatchObject({ ...runtime, sessionTarget, advancementKey: "turn-1" });
       }

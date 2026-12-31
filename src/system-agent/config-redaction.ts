@@ -26,7 +26,8 @@ import {
   isConfigSchemaStructuredValueMismatch,
   type ConfigSchemaResponse,
 } from "../config/schema.js";
-import { findWildcardHintMatch } from "../config/schema.shared.js";
+import { resolveLookupChildSchema } from "../config/schema.lookup.js";
+import { asSchemaObject, findWildcardHintMatch } from "../config/schema.shared.js";
 import { isSensitiveConfigPath } from "../config/sensitive-paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -609,6 +610,29 @@ function parseConfigReviewPath(
   });
 }
 
+export function isSystemAgentConfigTextTarget(path: string, value: string): boolean {
+  const metadata = resolveSystemAgentConfigRedactionMetadata();
+  let tokens: readonly ConcreteConfigPathSegment[];
+  try {
+    tokens = resolveConfigMetadataPath(parseConfigReviewPath(path, metadata), metadata);
+  } catch {
+    return false;
+  }
+  if (metadata.isSecretTargetPath(tokens)) {
+    return false;
+  }
+  const parts = tokens.map(String);
+  let schema = asSchemaObject(metadata.schema.schema);
+  for (const part of parts) {
+    schema = schema && resolveLookupChildSchema(schema, part);
+  }
+  const type = schema?.type;
+  if (type === undefined) {
+    return !isConfigSchemaStructuredValueMismatch(metadata.schema, parts, value);
+  }
+  return type === "string" || (Array.isArray(type) && type.includes("string"));
+}
+
 function isPartialConfigSecretRefPath(
   tokens: readonly ConcreteConfigPathSegment[],
   metadata: SystemAgentConfigRedactionMetadata,
@@ -625,9 +649,32 @@ export function formatSystemAgentConfigReviewPath(path: string): string {
     : escapeApprovalReviewJson(JSON.stringify(path));
 }
 
+type ConfigApprovalRetry = "arguments" | "reference" | "provider";
+
+const LOCAL_REFERENCE_HELP =
+  "For a private file or exec reference, an administrator on the Gateway host can use openclaw config set locally with --ref-source, --ref-provider, and --ref-id. See https://docs.openclaw.ai/cli/config#config-set-modes.";
+
+export function formatSystemAgentConfigApprovalRefusal(
+  operation: SystemAgentOperation,
+  retry?: ConfigApprovalRetry,
+): string {
+  switch (retry) {
+    case "provider":
+      return `No change was made. Ordinary approvals can’t safely display this secret provider or reference. For model sign-in, send \`configure model provider <id>\` or use a credential already in the Gateway’s secret store. Keep API keys out of chat. Configure new resolvers on the Gateway host. ${LOCAL_REFERENCE_HELP}`;
+    case "arguments":
+      return "No change was made. Retry with config set and the complete updated args list so the command and its credential arguments can be reviewed together.";
+    case "reference":
+      return `No change was made. Retry with config set-ref and the complete SecretRef source, provider, and id so its target can be reviewed. ${LOCAL_REFERENCE_HELP}`;
+    default:
+      return operation.kind === "config-unset"
+        ? "This configuration change includes details that ordinary approvals can’t safely display. No change was made. An admin with access to the computer running OpenClaw can inspect the configuration and use openclaw config unset locally."
+        : "This configuration change includes details that ordinary approvals can’t safely display. No change was made. An admin with access to the computer running OpenClaw can inspect the configuration and use openclaw config set locally. For a SecretRef, use --ref-source, --ref-provider, and --ref-id. See https://docs.openclaw.ai/cli/config#config-set-modes.";
+  }
+}
+
 export function describeSystemAgentConfigApproval(
   operation: SystemAgentOperation,
-): { description: string } | { unavailable: true; retry?: "arguments" | "reference" } | undefined {
+): { description: string } | { unavailable: true; retry?: ConfigApprovalRetry } | undefined {
   if (operation.kind !== "config-unset") {
     return describeConfigApproval(operation);
   }
@@ -770,22 +817,30 @@ function describeConfigApproval(
   if (isPartialConfigSecretRefPath(metadataTokens, metadata)) {
     return { unavailable: true, retry: "reference" };
   }
+  const hiddenTarget = () =>
+    operation.kind !== "config-unset" &&
+    parts[1] === "providers" &&
+    (parts[0] === "secrets" ||
+      (parts[0] === "models" && (parts.length === 3 || parts[3] === "apiKey")))
+      ? ({ unavailable: true, retry: "provider" } as const)
+      : ({ unavailable: true } as const);
   if (hasSensitiveConfigPathData(parts, metadata)) {
-    return { unavailable: true };
+    return hiddenTarget();
   }
-  const projected =
-    operation.kind === "config-unset"
-      ? undefined
-      : project(
-          tokens,
-          operation.kind === "config-set"
-            ? parseConfigSetValue(operation.value, false)
-            : {
-                source: operation.secret === undefined ? operation.source : "store",
-                provider: operation.provider ?? "default",
-                id: operation.id,
-              },
-        );
+  let projected: unknown;
+  if (operation.kind === "config-set-ref") {
+    const ref: SecretRef = {
+      source: operation.secret === undefined ? operation.source : "store",
+      provider: operation.provider ?? "default",
+      id: operation.id,
+    };
+    if (!isReviewableConfigSecretRef(ref)) {
+      return hiddenTarget();
+    }
+    projected = project(tokens, ref);
+  } else if (operation.kind === "config-set") {
+    projected = project(tokens, parseConfigSetValue(operation.value, false));
+  }
   const currentCommandPath = [...tokens.slice(0, -1), "command"];
   const currentCommand =
     contextualArgsConfigPathKind(parts, metadata) === "array"
@@ -799,7 +854,7 @@ function describeConfigApproval(
       ? `\nCurrent command: ${escapeApprovalReviewJson(JSON.stringify(project(currentCommandPath, currentCommand)))}`
       : "";
   if (unavailable) {
-    return { unavailable: true };
+    return hiddenTarget();
   }
   if (argumentsRequired) {
     return { unavailable: true, retry: "arguments" };

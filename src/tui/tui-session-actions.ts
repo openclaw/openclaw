@@ -1,4 +1,4 @@
-import type { TUI } from "@earendil-works/pi-tui";
+import { getCapabilities, type TUI } from "@earendil-works/pi-tui";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString, type FastMode } from "@openclaw/normalization-core/string-coerce";
 import type { SessionsPatchResult } from "../../packages/gateway-protocol/src/index.js";
@@ -13,8 +13,10 @@ import {
   parseAgentSessionKey,
 } from "../routing/session-key.js";
 import { readPrivateCommandDisplay } from "../shared/private-command-display.js";
+import { readRunFailureNotice } from "../shared/run-failure-notice.js";
 import { createTuiRefreshCoalescer } from "./coalesced-refresh.js";
 import type { ChatLog } from "./components/chat-log.js";
+import { MAX_MESSAGE_IMAGE_PREVIEWS } from "./components/message-images.js";
 import type { TuiAgentsList, TuiBackend, TuiSessionMutationResult } from "./tui-backend.js";
 import {
   formatPrimitiveString,
@@ -69,6 +71,7 @@ type SessionActionContext = {
   updateAutocompleteProvider: () => void;
   setActivityStatus: (text: string) => void;
   invalidateRunOwnership?: () => void;
+  isLocalRunId?: (runId: string) => boolean;
   clearLocalRunIds?: () => void;
   rememberSessionKey?: (sessionKey: string) => void | Promise<void>;
   onSessionSelection?: (history?: Promise<TuiHistoryLoadResult>) => void | Promise<void>;
@@ -520,15 +523,34 @@ export function createSessionActions(context: SessionActionContext) {
             includeTuiHistoryMessage(message, state.sessionInfo.verboseLevel),
         },
       });
-      const restoreBtw = incarnation?.isCurrent() ? chatLog.captureBtw() : undefined;
+      const keepBtw = incarnation?.isCurrent() === true;
+      const restoreBtw = keepBtw ? chatLog.captureBtw() : undefined;
       chatLog.clearAll();
-      btw.clear();
+      if (!keepBtw) {
+        btw.clear();
+      }
       chatLog.addSystem(`session ${state.currentSessionKey}`);
       const activityByMessageId = new Map(
         record.activity?.map((entry) => [entry.messageId, entry.items]),
       );
       for (const entry of projection.entries) {
         const message = entry.message as Record<string, unknown>;
+        if (
+          message.role === "custom" &&
+          message.customType === "run-failed-before-reply" &&
+          message.display === true
+        ) {
+          const notice = readRunFailureNotice(message);
+          const text = notice?.summary ?? extractTextFromMessage(message);
+          if (text) {
+            const runId = notice?.runId ?? entry.identity?.runId ?? undefined;
+            chatLog.addFailure(`run error: ${text}`, runId);
+            if (runId) {
+              chatLog.showFailureHint(runId, state.liveTerminalErrors?.get(runId));
+            }
+          }
+          continue;
+        }
         if (isCommandMarkedMessage(message)) {
           const text = extractTextFromMessage(message);
           if (text) {
@@ -537,7 +559,11 @@ export function createSessionActions(context: SessionActionContext) {
           continue;
         }
         if (message.role === "user") {
-          const text = extractTextFromMessage(message);
+          const limit =
+            getCapabilities().images && client.loadImage ? MAX_MESSAGE_IMAGE_PREVIEWS : 0;
+          const text = extractTextFromMessage(message, {
+            imagePreviewLimit: entry.pending || entry.live ? undefined : limit,
+          });
           if (text) {
             const liveUserMessage = readTuiSessionUserMessage({ message });
             if (entry.pending && entry.pendingRunId) {
@@ -693,7 +719,12 @@ export function createSessionActions(context: SessionActionContext) {
         sessionKey: selection.sessionKey,
         ...(!parseAgentSessionKey(selection.sessionKey) ? { agentId: selection.agentId } : {}),
       };
-      const result = await sendTuiStop(client, target, params?.wholeSession, pendingRunId);
+      const turnRunId =
+        !params?.wholeSession && !opts.local && activeRunId && context.isLocalRunId?.(activeRunId)
+          ? activeRunId
+          : null;
+      const stopTarget = turnRunId ? { ...target, runId: turnRunId } : target;
+      const result = await sendTuiStop(client, stopTarget, params?.wholeSession, pendingRunId);
       const history = result.aborted
         ? undefined
         : await client.loadHistory({ ...target, limit: 1 });
@@ -724,10 +755,9 @@ export function createSessionActions(context: SessionActionContext) {
           dropPendingRun(runId);
         }
       }
-      if (pendingRunId) {
+      if (pendingRunId && (!turnRunId || turnRunId === pendingRunId || clearIdleRun)) {
         const pendingDraft = submit.getPendingSubmitDraft(state);
-        submit.clearPendingSubmit(state, pendingRunId);
-        if (pendingDraft?.runId === pendingRunId) {
+        if (submit.clearPendingSubmit(state, pendingRunId) && pendingDraft) {
           dropPendingRun(pendingRunId);
         }
       }

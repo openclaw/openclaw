@@ -222,6 +222,48 @@ describe("server-owned pending input display", () => {
     ]);
   });
 
+  it.each([
+    ["revoked", "permission to deliver it here"],
+    ["policy-refused", "command notifications are off"],
+    ["restart-unrecoverable", undefined],
+    ["failed", undefined],
+    ["user-stop", undefined],
+  ] as const)("says why a command result was held back: %s", (endCause, reason) => {
+    const held = {
+      id: "held-result",
+      acceptedAt: 100,
+      state: "cancelled" as const,
+      endCause,
+      message: {
+        role: "user",
+        content: [],
+        provenance: { kind: "internal_system", sourceTool: "exec" },
+        timestamp: 100,
+        __openclaw: { id: "pending:held-result" },
+      },
+    };
+    for (const [showToolCalls, canResend] of [
+      [true, true],
+      [false, true],
+      [true, false],
+    ] as const) {
+      const items = buildPendingInputItems([held], { showToolCalls, canResend });
+      expect(items).toEqual(
+        reason
+          ? [
+              expect.objectContaining({
+                kind: "notice",
+                text: expect.stringMatching(
+                  new RegExp(`${reason}.*\\.${canResend ? " If you still need it, .+" : "$"}`),
+                ),
+                retiredPendingInput: { id: "held-result" },
+              }),
+            ]
+          : [],
+      );
+    }
+  });
+
   it("keeps cached local submissions available after pane remount", async () => {
     const host = makeChatHost({ ...pendingScope, requestHandlers: {} });
     const runId = "cached-delivery";

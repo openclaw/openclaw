@@ -137,6 +137,7 @@ it.each(["failure", "exhaustion"] as const)("stops automatic fills after %s", as
 it("pages only when a vertical pull reaches the transcript", async () => {
   const { pane, thread, request, setHeight } = setup();
   setHeight(2000);
+  thread.scrollTop = 1_400;
   const output = thread.appendChild(document.createElement("pre"));
   output.style.overflowY = "auto";
   Object.defineProperties(output, { clientHeight: { value: 100 }, scrollHeight: { value: 400 } });
@@ -156,6 +157,9 @@ it("pages only when a vertical pull reaches the transcript", async () => {
   output.scrollTop = 0;
   swipe(200);
   expect(request.mock.calls[0]?.[1]).toMatchObject({ cursor: "older-2" });
+  expect(pane.history.loadingOlder).toBe(false);
+  thread.scrollTop = 1_200;
+  pane.evaluateHistoryEdge();
   await pane.loadOlderMessages();
 });
 

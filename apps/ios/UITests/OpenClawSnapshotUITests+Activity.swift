@@ -15,6 +15,29 @@ extension OpenClawSnapshotUITests {
         start.press(forDuration: 0.08, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
     }
 
+    func testReplyMovesActivityAsideUntilCancelled() throws {
+        self.launchApp(for: Self.activityTarget, additionalArguments: [
+            "--openclaw-activity-fixture", "--openclaw-activity-fixture-status-marks",
+            "--openclaw-activity-fixture-working", "4", "-openclaw.chat.showTaskProgress", "NO",
+        ])
+        let app = try XCTUnwrap(self.app)
+        let workers = self.activityPill("subagents", in: app)
+        XCTAssertTrue(workers.waitForExistence(timeout: 8))
+        let leading = workers.frame.minX
+        let message = app.staticTexts[
+            "Ready when you are. I can check a project, coordinate an agent, or prepare the next step.",
+        ]
+        message.press(forDuration: 0.8)
+        app.buttons["Reply"].tap()
+        let cancel = app.buttons["chat-reply-pill-cancel"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+        XCTAssertEqual(cancel.frame.midY, workers.frame.midY, accuracy: 1)
+        XCTAssertLessThan(cancel.frame.maxX, workers.frame.minX)
+        cancel.tap()
+        XCTAssertTrue(cancel.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(workers.frame.minX, leading, accuracy: 1)
+    }
+
     func testSwarmWorkerOpensItsChatAndReturnsToParent() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "iPhone activity dock")
         self.continueAfterFailure = false
@@ -526,7 +549,10 @@ extension OpenClawSnapshotUITests {
     }
 
     func testActivityPillsSitInOneRowAboveTheComposer() throws {
-        launchApp(for: Self.activityTarget, additionalArguments: ["--openclaw-activity-fixture"])
+        launchApp(for: Self.activityTarget, additionalArguments: [
+            "--openclaw-activity-fixture", "--openclaw-activity-fixture-plan", "running",
+            "--openclaw-queue-menu-fixture", "--openclaw-reply-delay-ms", "30000",
+        ])
         let app = try XCTUnwrap(self.app)
         let subagents = self.activityPill("subagents", in: app)
         let goal = self.activityPill("goal", in: app)
@@ -547,6 +573,7 @@ extension OpenClawSnapshotUITests {
         let surface = app.otherElements["chat-composer-surface"]
         XCTAssertTrue(surface.exists)
         XCTAssertLessThanOrEqual(progress.frame.maxY, surface.frame.minY)
+        let gap = surface.frame.minY - subagents.frame.maxY
         let leading = surface.frame.minX
         XCTAssertEqual(subagents.frame.minX, leading, accuracy: 1)
         assertMinimumTouchTarget(goal)
@@ -554,10 +581,17 @@ extension OpenClawSnapshotUITests {
         XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Plan, ")).firstMatch.exists)
 
         if UIDevice.current.userInterfaceIdiom == .phone {
-            self.chatMessageInput(in: app).tap()
+            let input = self.chatMessageInput(in: app)
+            input.tap()
             XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
             XCTAssertEqual(surface.frame.minX, leading, accuracy: 1)
             XCTAssertEqual(subagents.frame.minX, leading, accuracy: 1)
+            input.typeText("Compare prices too.")
+            app.buttons["chat-send-message"].tap()
+            let queued = app.descendants(matching: .any)["chat-queued-messages"].firstMatch
+            XCTAssertTrue(queued.waitForExistence(timeout: 5))
+            XCTAssertLessThanOrEqual(queued.frame.maxY, subagents.frame.minY)
+            XCTAssertEqual(surface.frame.minY - subagents.frame.maxY, gap, accuracy: 1)
         }
     }
 

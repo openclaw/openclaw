@@ -21,12 +21,21 @@ import type { PreparedCliRunContext } from "../agents/cli-runner/types.js";
 import { openHarnessToolLoopback } from "../agents/harness/host-tool-loopback.js";
 import "../auto-reply/dispatch.js";
 import { prewarmConfigDrivenReplyRuntime } from "../auto-reply/reply/get-reply-from-config.runtime.js";
-import * as sessionEvents from "../auto-reply/reply/session-event-batch.js";
 import type { SessionEventReceipt } from "../auto-reply/reply/session-event-contract.js";
+import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { replaceSessionEntry, updateSessionEntry } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import {
+  onInternalDiagnosticEvent,
+  waitForDiagnosticEventsDrained,
+} from "../infra/diagnostic-events.js";
+import {
+  createDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+  type DiagnosticTraceContext,
+} from "../infra/diagnostic-trace-context.js";
 import { withExecRequestTurn } from "../infra/exec-request-context.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
@@ -94,8 +103,8 @@ beforeAll(async () => {
     resolveExecutionArgs: ({ baseArgs }) => baseArgs,
   });
   mcp.setMinimalCliPrepareDeps(preparation.setCliRunnerPrepareTestDeps);
-  const enqueue = sessionEvents.enqueueBatchedSessionEventForHost;
-  vi.spyOn(sessionEvents, "enqueueBatchedSessionEventForHost").mockImplementation((...args) => {
+  const enqueue = sessionEvents.enqueueSessionEventForHost;
+  vi.spyOn(sessionEvents, "enqueueSessionEventForHost").mockImplementation((...args) => {
     const receipt = enqueue(...args);
     receipts.push(receipt);
     return receipt;
@@ -311,6 +320,9 @@ it.for<[string, string, string, string, string[] | undefined, ("native" | "exact
         content: [{ text: expect.stringContaining("Command still running") }],
       });
       await withinTest(waitForExecScope(sessionKey), signal);
+      await vi.waitFor(() => expect(receipts.length).toBeGreaterThan(receiptIndex), {
+        timeout: 10_000,
+      });
       const receipt = expectDefined(receipts[receiptIndex], "background exec completion");
       await expect(withinTest(receipt.accepted, signal)).resolves.toEqual({ ok: true });
       const outcome = await withinTest(receipt.settled, signal);
@@ -335,9 +347,18 @@ it.for<[string, string, string, string, string[] | undefined, ("native" | "exact
   },
 );
 
-it("keeps the original request's process custody across CLI loopback callbacks", async ({
+it("keeps process custody and launch traces separate across CLI loopback callbacks", async ({
   signal,
+  onTestFinished,
 }) => {
+  const completions = new Map<string, DiagnosticTraceContext | undefined>();
+  onTestFinished(
+    onInternalDiagnosticEvent((event) => {
+      if (event.type === "exec.process.completed" && event.sessionKey) {
+        completions.set(event.sessionKey, event.trace);
+      }
+    }),
+  );
   const start = async (label: string) => {
     const sessionId = `mcp-custody-${label}`;
     const sessionKey = `agent:main:${sessionId}`;
@@ -385,7 +406,10 @@ it("keeps the original request's process custody across CLI loopback callbacks",
         }),
     );
     contexts.push(context);
-    const call = await connectPreparedTurn(context, signal);
+    const launch = createDiagnosticTraceContext();
+    const call = await runWithDiagnosticTraceContext(launch, () =>
+      connectPreparedTurn(context, signal),
+    );
     const result = await call("tools/call", {
       command: `node -e "const f=require('node:fs');f.writeFileSync('${label}.started','1');const t=setInterval(()=>{if(f.existsSync('${label}.release')){clearInterval(t);f.writeFileSync('${label}.effect','1')}},10)"`,
       background: true,
@@ -394,10 +418,10 @@ it("keeps the original request's process custody across CLI loopback callbacks",
     await vi.waitFor(async () =>
       expect(await fs.readFile(workspacePath(`${label}.started`), "utf8")).toBe("1"),
     );
+    return { sessionKey, launch };
   };
   try {
-    await start("selected");
-    await start("unrelated");
+    const launches = [await start("selected"), await start("unrelated")];
     const cancellation = captureExecRequestCancellation(
       {},
       (identity) => identity.initiatingPersonalOperator?.profileId === "selected",
@@ -411,9 +435,115 @@ it("keeps the original request's process custody across CLI loopback callbacks",
       expect(await fs.readFile(workspacePath("unrelated.effect"), "utf8")).toBe("1"),
     );
     await expectMissing("selected.effect");
+    await withinTest(
+      Promise.all(launches.map(({ sessionKey }) => waitForExecScope(sessionKey))),
+      signal,
+    );
+    await waitForDiagnosticEventsDrained();
+    for (const { sessionKey, launch } of launches) {
+      expect(completions.get(sessionKey)).toEqual(launch);
+    }
   } finally {
     for (const label of ["selected", "unrelated"]) {
       await fs.writeFile(workspacePath(`${label}.release`), "1");
     }
+  }
+});
+
+it("routes background exec completion to currentMessagingTarget over MCP loopback", async ({
+  signal,
+}) => {
+  const sessionId = "mcp-loopback-messaging-target";
+  const sessionKey = "agent:main:discord:channel:thread-1";
+  const session = { agentId: "main", sessionKey, sessionId };
+  sessionKeys.push(sessionKey);
+  const entry = {
+    sessionId,
+    lifecycleRevision: "original",
+    updatedAt: Date.now(),
+    sessionStartedAt: Date.now(),
+    permissionMode: "full" as const,
+  };
+  await replaceSessionEntry({ agentId: "main", sessionKey }, entry);
+  const runId = `${sessionId}-source`;
+  const admission = prepareSystemAgentRunAdmission(config, runId, "main", "exec-completion-test");
+  admissions.push(admission);
+  const storePath = resolveSessionStorePathCore(config.session?.store, { agentId: "main" });
+  const loopback = expectDefined(
+    await openHarnessToolLoopback({
+      attempt: {
+        config,
+        ...session,
+        sessionEntry: entry,
+        sessionTarget: { ...session, storePath },
+        sessionFile: state.path(`${sessionId}.jsonl`),
+        workspaceDir: state.workspaceDir,
+        cwd: state.workspaceDir,
+        provider: "acp-antigravity",
+        modelId: "stub",
+        modelHasVision: false,
+        prompt: "Start background exec from auto-thread.",
+        skillsSnapshot: { prompt: "", skills: [] },
+        senderIsOwner: true,
+        messageProvider: "discord",
+        messageChannel: "discord",
+        currentChannelId: "channel:parent-1",
+        currentMessagingTarget: "channel:thread-1",
+        runId,
+        timeoutMs: 60_000,
+        abortSignal: signal,
+        admittedRunContext: await admission.admit("embedded"),
+      },
+      config,
+      assertActive: () => admission.assertCurrent(),
+      signal,
+      options: { hostOwnedTools: ["exec", "process"] },
+    }),
+    "native harness loopback",
+  );
+  loopbacks.push(loopback);
+  const enqueueSpy = vi.mocked(sessionEvents.enqueueSessionEventForHost);
+  const callsBefore = enqueueSpy.mock.calls.length;
+  const receiptsBefore = receipts.length;
+  try {
+    const response = await fetch(loopback.url, {
+      method: "POST",
+      signal,
+      headers: { ...loopback.headers, "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name: "exec",
+          arguments: {
+            command: `node -e "process.stdout.write('MCP_THREAD_OK\\n')"`,
+            background: true,
+          },
+        },
+      }),
+    });
+    expect(response.status).toBe(200);
+    expect(await mcp.readMcpPayload(response)).toMatchObject({ result: { isError: false } });
+    await withinTest(waitForExecScope(sessionKey), signal);
+    await withinTest(
+      vi.waitFor(
+        () => {
+          const match = enqueueSpy.mock.calls
+            .slice(callsBefore)
+            .find(([, params]) => params?.sessionKey === sessionKey);
+          expect(match?.[1]?.deliveryContext).toMatchObject({
+            channel: "discord",
+            to: "channel:thread-1",
+          });
+        },
+        { timeout: 10_000 },
+      ),
+      signal,
+    );
+  } finally {
+    const created = receipts.slice(receiptsBefore);
+    created.forEach((receipt) => receipt.cancel());
+    await Promise.all(created.map((receipt) => receipt.settled));
   }
 });

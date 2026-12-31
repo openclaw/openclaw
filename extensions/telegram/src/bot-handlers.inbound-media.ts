@@ -54,6 +54,7 @@ import {
   buildTelegramGroupPeerId,
   buildTelegramThreadParams,
   getTelegramTextParts,
+  isCaptionlessTelegramAudio,
   joinTelegramTextParts,
   hasBotMention,
   resolveTelegramPrimaryMedia,
@@ -173,11 +174,7 @@ export function createTelegramInboundMedia({
         ? threadSpec.id
         : undefined;
     const textParts = getTelegramTextParts(msg);
-    const documentMime = msg.document?.mime_type?.split(";")[0]?.trim().toLowerCase();
-    const mayNeedDownload =
-      !textParts.text.trim() &&
-      Boolean(msg.audio ?? msg.voice ?? documentMime?.startsWith("audio/"));
-    if (!isGroup || !hasInboundMedia(msg) || mayNeedDownload) {
+    if (!isGroup || !hasInboundMedia(msg) || isCaptionlessTelegramAudio(msg)) {
       return "process";
     }
     const sessionState = await resolveTelegramSessionState({
@@ -403,7 +400,7 @@ export function createTelegramInboundMedia({
       }
       const allMedia: TelegramMediaRef[] = [];
       const selection = new Map<string, Message | "exclude">();
-      const mediaRuntime = resolveMediaRuntime(
+      using mediaRuntime = resolveMediaRuntime(
         ...entry.spooledReplayParticipants.map((participant) => participant.abortSignal),
       );
       let skippedCount = 0;
