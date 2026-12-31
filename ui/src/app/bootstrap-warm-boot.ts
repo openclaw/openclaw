@@ -30,6 +30,7 @@ export function subscribeWarmBootConnection(
   gateway: ApplicationGateway,
   record: BootRecord | null,
   onRejected: () => void,
+  settleBoot?: (matches: boolean) => void,
 ): () => void {
   let connectionRevision = gateway.connectionRevision;
   let pendingBoot = record;
@@ -109,6 +110,9 @@ export function subscribeWarmBootConnection(
     retainedScope =
       snapshot.hello?.auth?.recoveryScope ?? (snapshot.client?.recoveryScope || undefined);
     const scopeMismatch = previousScope !== undefined && previousScope !== retainedScope;
+    if (pendingBoot?.confirmOnBoot) {
+      settleBoot?.(Boolean(pendingBoot.recoveryScope) && !scopeMismatch);
+    }
     const legacy = pendingBoot?.recoveryScope ? null : pendingBoot;
     const profile = snapshot.selfUser && snapshot.selfUser.id;
     if (!scopeMismatch && legacy && profile === undefined && !snapshot.selfProfileFailed) {

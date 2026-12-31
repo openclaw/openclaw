@@ -621,6 +621,8 @@ public struct OpenClawChatHistoryMarker: Codable, Hashable, Sendable {
     public let tokensBefore: Double?
     public let tokensAfter: Double?
 
+    var idle: Bool?
+
     public init(kind: String, id: String? = nil, tokensBefore: Double? = nil, tokensAfter: Double? = nil) {
         self.kind = kind
         self.id = id
@@ -717,6 +719,9 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         var recordTimestampMs: Double?
         /// What woke a row that resumes this session's own work (web `chat-turn-boundary.ts:91-99`).
         var continuation: Continuation?
+        var contextHandoff: ContextHandoff?
+        var lateMedia: Bool?
+        var idle: Bool?
         /// People this message names, as the sender picked them (`chat.send` `mentions`).
         var humanMentions: [OpenClawChatHumanMention]?
         var appContext: [AppContextItem]?
@@ -733,6 +738,11 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
 
         struct Continuation: Codable, Hashable, Sendable {
             let source: String?
+        }
+
+        struct ContextHandoff: Codable, Hashable, Sendable {
+            let idle: Bool?
+            let promptTokensBefore: Double?
         }
 
         struct ReplyPreview: Codable, Hashable, Sendable {
@@ -1029,9 +1039,14 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         let abort = try? container.nestedContainer(keyedBy: AbortKeys.self, forKey: .openclawAbort)
         self.isOwnerAborted = (try? abort?.decode(Bool.self, forKey: .aborted)) == true
         self.activity = try? container.decodeIfPresent([OpenClawAgentActivityItem].self, forKey: .activity)
-        let completions = (try? container.decodeIfPresent(
+        var completions = (try? container.decodeIfPresent(
             [ChatLossySubagentCompletion].self,
             forKey: .subagentCompletions))?.compactMap(\.value)
+        if completions == nil, wireCustomType == ChatTaskNotice.customType {
+            completions = (try? container.nestedContainer(keyedBy: TaskNoticeKeys.self, forKey: .details)
+                .decode([ChatLossySubagentCompletion].self, forKey: .completions))?
+                            .compactMap(\.value).filter { $0.outcome != "update" }
+        }
         self.subagentCompletions = completions?.isEmpty == false ? completions : nil
         self.turnBoundary = decodedOpenClaw?.turnBoundary
         self.steerTargetRunID = decodedOpenClaw?.steerTargetRunId
@@ -1050,6 +1065,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
                 tokensBefore: decodedOpenClaw?.tokensBefore,
                 tokensAfter: decodedOpenClaw?.tokensAfter)
         }
+        self.historyMarker?.idle = decodedOpenClaw?.idle
 
         let decodedContent: [OpenClawChatMessageContent] = if let decoded = try? container.decode(
             [OpenClawChatMessageContent].self,
@@ -1257,6 +1273,9 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
                     seq: self.sourceMetadata?.seq,
                     recordTimestampMs: self.sourceMetadata?.recordTimestampMs,
                     continuation: self.sourceMetadata?.continuation,
+                    contextHandoff: self.sourceMetadata?.contextHandoff,
+                    lateMedia: self.sourceMetadata?.lateMedia,
+                    idle: self.historyMarker?.idle,
                     humanMentions: self.sourceMetadata?.humanMentions,
                     appContext: self.sourceMetadata?.appContext,
                     replyToId: self.sourceMetadata?.replyToId,
@@ -1289,6 +1308,10 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         }
         #endif
         try container.encode(self.privateCommandRedactedContent ?? self.content, forKey: .content)
+    }
+
+    private enum TaskNoticeKeys: String, CodingKey {
+        case completions
     }
 
     private enum AbortKeys: String, CodingKey {
@@ -1332,6 +1355,9 @@ extension OpenClawChatMessage.OpenClawMetadata {
         self.recordTimestampMs = (try? container.decodeIfPresent(AnyCodable.self, forKey: .recordTimestampMs))?
             .doubleValue
         self.continuation = try? container.decodeIfPresent(Continuation.self, forKey: .continuation)
+        self.contextHandoff = try? container.decodeIfPresent(ContextHandoff.self, forKey: .contextHandoff)
+        self.lateMedia = try? container.decodeIfPresent(Bool.self, forKey: .lateMedia)
+        self.idle = try? container.decodeIfPresent(Bool.self, forKey: .idle)
         self.humanMentions = try? container.decodeIfPresent([OpenClawChatHumanMention].self, forKey: .humanMentions)
         if let items = try? container.decodeIfPresent([AppContextItem].self, forKey: .appContext),
            (1...16).contains(items.count),

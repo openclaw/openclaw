@@ -25,8 +25,9 @@ import { formatUiError, formatUiExternalText } from "../lib/format-error.ts";
 import { createGatewayRetryOwner } from "../lib/gateway-retry.ts";
 import { resolveSessionKey } from "../lib/sessions/navigation.ts";
 import { readSessionDefaults } from "../lib/sessions/session-key.ts";
+import { forgetSessionPlacementRecoveries } from "../lib/sessions/session-placement-recovery-storage-scope.ts";
 import { generateUUID } from "../lib/uuid.ts";
-import { retireBootComposer } from "./boot-composer.ts";
+import { requireBootDraftReview, retireBootComposer } from "./boot-composer.ts";
 import {
   pendingReconnectReply,
   type ConnectionBootstrapCoordinator,
@@ -181,6 +182,9 @@ export function createApplicationGateway(
       previous.hello !== snapshot.hello ||
       snapshot.phase !== "connected"
     ) {
+      if (previous.phase === "connected") {
+        requireBootDraftReview();
+      }
       selfProfile.invalidate();
       selfProfileRetry.reset();
     }
@@ -234,6 +238,7 @@ export function createApplicationGateway(
           error.code === "UNAVAILABLE" &&
           error.retryable
         ) {
+          requireBootDraftReview();
           selfProfileRetry.schedule(() => {
             if (isCurrentHello(requestClient, hello) && snapshot.selfUser === undefined) {
               refreshSelfProfile();
@@ -351,13 +356,13 @@ export function createApplicationGateway(
     setUnavailableDeadline("suspensionPhase");
     stopped = false;
     const { sessionKey: requestedSessionKey, startupSignIn, ...connectionOverrides } = overrides;
+    const gatewayUrlChanged = nextGatewayUrl !== connection.gatewayUrl;
     const logicalGatewayChanged =
+      gatewayUrlChanged &&
       gatewayCredentialScope(nextGatewayUrl) !== gatewayCredentialScope(connection.gatewayUrl);
-    const scopedCredentials = resolveGatewayCredentialsForUrlEdit(
-      connection.gatewayUrl,
-      nextGatewayUrl,
-      connection,
-    );
+    const scopedCredentials = logicalGatewayChanged
+      ? resolveGatewayCredentialsForUrlEdit(connection.gatewayUrl, nextGatewayUrl, connection)
+      : connection;
     const nextConnection = {
       ...connection,
       ...connectionOverrides,
@@ -384,7 +389,7 @@ export function createApplicationGateway(
         !startupSignIn ||
         connectionRevision ||
         everConnected ||
-        nextGatewayUrl !== connection.gatewayUrl ||
+        gatewayUrlChanged ||
         connection.token ||
         connection.password ||
         connection.bootstrapToken ||
@@ -413,9 +418,6 @@ export function createApplicationGateway(
       replacingSocket = false;
       return;
     }
-    const gatewayUrlChanged =
-      connectionOverrides.gatewayUrl !== undefined &&
-      connectionOverrides.gatewayUrl !== connection.gatewayUrl;
     const targetSelection = gatewayUrlChanged
       ? loadGatewaySessionSelection(nextConnection.gatewayUrl)
       : null;
@@ -443,10 +445,11 @@ export function createApplicationGateway(
     );
     canvasSurface.stop();
 
-    const scheduleReload = (buildId: string, reloadOnce?: boolean) => {
+    const scheduleReload = (buildId: string, refusal?: "required-update" | "refused-handshake") => {
       void scheduleStaleChunkReload({
         buildId,
-        reloadOnce,
+        reloadOnce: refusal !== undefined,
+        reason: refusal ?? "required-update",
         ...createGatewayControlUiReloadOptions(
           gateway,
           () => isCurrentClient(nextClient) && isSameOriginGateway(nextConnection.gatewayUrl),
@@ -460,7 +463,15 @@ export function createApplicationGateway(
       snapshot.phase === "reconnecting" &&
       options.connectionBootstrap?.waitingForReply(nextClient) === true;
     const clientOptions: GatewayBrowserClientOptions = {
-      ...credentials.prepare(nextConnection, credentialsChanged, client),
+      ...credentials.prepare(
+        nextConnection,
+        credentialsChanged ||
+          accessWithdrawnClient ||
+          snapshot.accessLost === true ||
+          client?.offlineRecoveryRetired === true,
+        client,
+        options.clientOptions?.nativeConnectAuth ? null : snapshot.hello,
+      ),
       clientName: options.clientOptions?.clientName ?? "openclaw-control-ui",
       clientVersion: CONTROL_UI_BUILD_INFO.version ?? "dev",
       clientBuildId: CONTROL_UI_BUILD_INFO.buildId,
@@ -612,7 +623,10 @@ export function createApplicationGateway(
           const serverBuildId = normalizeNullableString(
             asOptionalRecord(error?.details)?.gatewayBuildId,
           );
-          scheduleReload(mismatchId ?? serverBuildId ?? CONTROL_UI_BUILD_INFO.buildId, true);
+          scheduleReload(
+            mismatchId ?? serverBuildId ?? CONTROL_UI_BUILD_INFO.buildId,
+            buildMismatch ? "required-update" : "refused-handshake",
+          );
         }
         const startupPending =
           !buildMismatch &&
@@ -814,6 +828,8 @@ export function createApplicationGateway(
       connect,
       isStopped: () => stopped,
       retireOfflineAccess: () => {
+        forgetSessionPlacementRecoveries(connection.gatewayUrl, client?.recoveryScope);
+        forgetSessionPlacementRecoveries(connection.gatewayUrl, client?.offlineRecoveryScope);
         retireBootComposer();
         credentials.retire(true);
         client?.retireOfflineRecoveryScope?.();

@@ -1,4 +1,4 @@
-import { takeBootComposer } from "../../app/boot-composer.ts";
+import { bootComposerElement, takeBootComposer } from "../../app/boot-composer.ts";
 import {
   composerInputHasFocus,
   focusComposerInput,
@@ -15,26 +15,44 @@ export function adoptBootComposer(
   >,
 ): void {
   const state = pane.state;
-  if (!pane.ownsRouteComposer || !state) {
+  if (!pane.ownsRouteComposer || !state || !bootComposerElement()) {
     return;
   }
   const { context } = pane;
   const account = context.bootDraftAccount;
-  const boot = takeBootComposer(state.sessionKey, account === "waiting" || account === "pending");
-  if (!boot || account === "changed") {
-    return;
-  }
   const composer = getChatComposerState(pane.presentationId);
-  if (composer.editRevision) {
+  const pending = account === "pending";
+  const preview = composer.presentation.bootDraft;
+  const textarea = composer.composerTextarea;
+  const releasePreview = () => {
+    if (context.bootDraftAccount !== "matched") {
+      composer.composerComposing = false;
+    }
+    composer.updatePresentation((view) => {
+      view.bootDraft = undefined;
+    });
+  };
+  const boot = takeBootComposer(
+    state.sessionKey,
+    pending || account === "waiting",
+    pending && !composer.editRevision ? { textarea, release: releasePreview } : undefined,
+  );
+  if (!boot || account === "changed" || (composer.editRevision && !preview)) {
     return;
   }
-  const saved = state.chatMessage.trim() ? state.chatMessage : "";
-  const draft = saved && boot.text !== saved ? `${saved}\n${boot.text}` : boot.text;
-  if (boot.text) {
+  const text = preview?.value ?? boot.text;
+  const saved = !pending && state.chatMessage.trim() ? state.chatMessage : "";
+  const draft = saved && text !== saved ? `${saved}\n${text}` : text;
+  if (pending) {
+    composer.updatePresentation((view) => {
+      view.bootDraft = { key: state.sessionKey, value: text };
+    });
+  } else if (text) {
     state.handleChatDraftChange(draft, saved ? (state.chatMentions ?? []) : []);
-    if (boot.submit && !saved && account === "matched") {
+    if (boot.submit && !composer.editRevision && !saved && account === "matched") {
       const { sessionKey } = state;
       const { connectionRevision } = context.gateway;
+      const { hello } = context.gateway.snapshot;
       queueComposerSubmit(
         composer,
         draft,
@@ -43,14 +61,14 @@ export function adoptBootComposer(
           pane.state === state &&
           state.sessionKey === sessionKey &&
           context.gateway.connectionRevision === connectionRevision &&
+          context.gateway.snapshot.hello === hello &&
           context.bootDraftAccount === "matched",
       );
     }
   }
-  if (!boot.focused) {
+  if (preview || !boot.focused) {
     return;
   }
-  const textarea = composer.composerTextarea;
   if (!textarea?.isConnected) {
     composer.restoreComposerFocus = true;
     return;

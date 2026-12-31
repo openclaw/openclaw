@@ -1,12 +1,30 @@
 import path from "node:path";
+import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { installWarmReloadTranscriptProbe } from "../../../scripts/perf/warm-reload-transcript-probe.ts";
 import { projectChatDisplayMessages } from "../../../src/gateway/chat-display-projection.ts";
 import type { ChatPageHost } from "../pages/chat/chat-state-host.ts";
-import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import {
+  controlUiSessionUrl,
+  installMockGateway,
+  type MockGatewayControls,
+} from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { createActiveTranscriptReloadFixture } from "../test-helpers/control-ui-team-scale-history-fixture.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+
+async function reloadCachedTranscript(page: Page, gateway: MockGatewayControls) {
+  await page.reload();
+  await gateway.waitForRequest("connect");
+  await page.locator("#openclaw-boot-composer").waitFor();
+  const saved = page.getByText("Verification 24", { exact: true });
+  expect(await saved.count()).toBe(0);
+  expect(await page.locator(".chat-bubble").count()).toBe(0);
+  await gateway.deferNext("chat.startup");
+  await gateway.deferNext("chat.message.get");
+  await gateway.resolveDeferred("connect");
+  await saved.waitFor();
+}
 
 function afterTwoFrames(): Promise<void> {
   return new Promise<void>((resolve) => {
@@ -18,7 +36,7 @@ function refreshedTranscriptIsAtEnd(): boolean {
   const thread = document.querySelector<HTMLElement>(".chat-thread");
   return Boolean(
     thread?.querySelector(
-      '.chat-virtual-row[data-virtual-row-key="group:assistant:msg:id:active-reload-fresh-result:0"]',
+      '.chat-virtual-row[data-virtual-row-key="row:msg:id:active-reload-fresh-result:0"]',
     ) && thread.scrollHeight - thread.clientHeight - thread.scrollTop <= 1,
   );
 }
@@ -84,12 +102,13 @@ suite.define(() => {
           await page.addInitScript({
             content: `(() => { const __name = (fn) => fn; (${installWarmReloadTranscriptProbe.toString()})(${JSON.stringify(anchor)}); })();`,
           });
-          await page.reload();
-          await gateway.waitForRequest("connect");
-          await page.locator(".chat-thread-inner--virtual").waitFor({ state: "visible" });
+          await reloadCachedTranscript(page, gateway);
+          await page.locator(".chat-thread-inner").waitFor({ state: "visible" });
           await page.waitForFunction(() => Reflect.get(window, "__activeTranscriptReload").ready);
           await gateway.setHistoryMessages(twoRounds ? fixture.intermediate : fixture.live);
-          await gateway.resolveDeferred("connect");
+          await gateway.resolveDeferred("chat.startup");
+          await gateway.waitForRequest("chat.message.get");
+          await gateway.resolveDeferred("chat.message.get");
           await page
             .locator('[data-position-marker-id="active-reload-fresh-result"]')
             .waitFor({ state: "attached" });
@@ -112,12 +131,9 @@ suite.define(() => {
             }, fixture.live.length);
             if (anchor === "end" && appendedPairs === 1) {
               await page.waitForFunction(() => {
-                const run = document.querySelector<HTMLElement>(
-                  '.chat-thread .chat-virtual-row[data-virtual-row-key^="agent-run:"]',
-                );
-                return (
-                  run?.textContent.includes("The synthetic inspection is complete.") &&
-                  Math.abs(run.getBoundingClientRect().height - Number(run.dataset.rowSize)) <= 0.5
+                const rows = document.querySelectorAll(".chat-thread .chat-virtual-row");
+                return [...rows].some((row) =>
+                  row.textContent.includes("The synthetic inspection is complete."),
                 );
               });
               await page.waitForFunction(refreshedTranscriptIsAtEnd);
@@ -130,7 +146,7 @@ suite.define(() => {
                 const thread = document.querySelector<HTMLElement>(".chat-thread");
                 return (
                   thread?.querySelector(
-                    '.chat-virtual-row[data-virtual-row-key="group:assistant:msg:id:active-reload-fresh-result-7:0"]',
+                    '.chat-virtual-row[data-virtual-row-key="row:msg:id:active-reload-fresh-result-7:0"]',
                   ) && thread.scrollHeight - thread.clientHeight - thread.scrollTop <= 1
                 );
               });
@@ -191,14 +207,10 @@ suite.define(() => {
                 .filter((frame) => frame.distanceFromEnd <= 1)
                 .flatMap((frame) =>
                   frame.rows.filter(
-                    (row) => row.key === "group:assistant:msg:id:active-reload-fresh-result-7:0",
+                    (row) => row.key === "row:msg:id:active-reload-fresh-result-7:0",
                   ),
                 );
               expect(landed.length).toBeGreaterThan(0);
-              expect(
-                landed.every((row) => Math.abs(row.height - row.size) <= 0.5),
-                JSON.stringify(result),
-              ).toBe(true);
               expect(
                 landed.every((row) => Math.abs(row.y - landed.at(-1)!.y) <= 1),
                 JSON.stringify(result),
@@ -214,7 +226,7 @@ suite.define(() => {
       );
     },
   );
-  it("keeps the complete displayed Markdown while reloading offline and reconnecting", async () => {
+  it("restores complete Markdown after account confirmation and through live refresh", async () => {
     await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
       const sessionKey = "agent:main:chat:long-answer";
       const row = createControlUiSessionRow(sessionKey, "Synthetic long answer", 1, {
@@ -246,8 +258,7 @@ suite.define(() => {
         const pane = document.querySelector(".chat-pane-cache__pane--active");
         await Reflect.get(pane!, "sessionSnapshotStore").flush();
       });
-      await page.reload();
-      await gateway.waitForRequest("connect");
+      await reloadCachedTranscript(page, gateway);
       await body.waitFor();
       if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
         await page.screenshot({ path: path.join(suite.artifactDir, "cached.png") });
@@ -266,8 +277,9 @@ suite.define(() => {
       await search.press("Escape");
       await expect.poll(() => search.count()).toBe(0);
       await expect.poll(() => followUp.count()).toBe(1);
-      await gateway.resolveDeferred("connect");
+      await gateway.resolveDeferred("chat.startup");
       await gateway.waitForRequest("chat.message.get");
+      await gateway.resolveDeferred("chat.message.get");
       expect(await body.textContent()).toBe(liveText);
       expect(
         Math.abs(

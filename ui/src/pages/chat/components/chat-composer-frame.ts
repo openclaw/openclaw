@@ -111,10 +111,12 @@ export function createChatComposerContext(
   }
   const draftScope = state.composerDraftScope;
   const composition = interaction.composition();
+  const preview = state.presentation.bootDraft;
+  const boot = preview?.key === props.sessionKey ? preview : undefined;
   const visibleDraft =
     state.composerComposing && composition?.key === draftKey
       ? composition.value
-      : (props.getDraft?.() ?? props.draft);
+      : (boot?.value ?? props.getDraft?.() ?? props.draft);
   state.composerInputRef ??= (element?: Element) => {
     state.composerInput = replaceComposerPopoverAnchor(state.composerInput, element);
   };
@@ -126,11 +128,7 @@ export function createChatComposerContext(
     }
     state.composerTextarea = nextTextarea;
     if (nextTextarea) {
-      observeTextareaOverflow(
-        nextTextarea,
-        () => props.getTranscriptElement?.() ?? null,
-        () => state.composerContext,
-      );
+      observeTextareaOverflow(nextTextarea, () => state.composerContext);
       scheduleTextareaHeightAdjustment(nextTextarea);
       if (state.restoreComposerFocus) {
         state.restoreComposerFocus = false;
@@ -265,6 +263,7 @@ export function createChatComposerContext(
 
   const recalling = () => state.pendingRecallRevision === state.editRevision;
   const canSubmitDraft = (draft: string) =>
+    !boot &&
     props.canSend &&
     (!props.modelRequiredReason ||
       (!goalComposer.active &&
@@ -386,6 +385,15 @@ export function createChatComposerContext(
     state.tasks()?.clearAccepted();
     adjustTextareaHeight(target, { nativeInput: true });
     target.dir = detectTextDirection(target.value);
+    if (boot) {
+      state.editRevision += 1;
+      state.updatePresentation((view) => {
+        if (view.bootDraft) {
+          view.bootDraft.value = target.value;
+        }
+      });
+      return;
+    }
     const mentions = getMentions();
     const nextMentions = updateHumanMentions(
       props.getDraft?.() ?? props.draft,
@@ -414,7 +422,7 @@ export function createChatComposerContext(
   const handleBeforeInput = (event: InputEvent) => {
     prediction?.dismiss();
     const target = event.target;
-    if (!(target instanceof HTMLTextAreaElement) || target !== state.composerTextarea) {
+    if (boot || !(target instanceof HTMLTextAreaElement) || target !== state.composerTextarea) {
       return;
     }
     state.mentionInput = {
@@ -458,6 +466,9 @@ export function createChatComposerContext(
     syncComposerValue(target, typedAtSign);
   };
   const handleSelect = (event: Event) => {
+    if (boot) {
+      return;
+    }
     // SAFETY: Selection and keyup listeners are attached only to the composer textarea.
     const target = event.target as HTMLTextAreaElement;
     if (
@@ -501,7 +512,7 @@ export function createChatComposerContext(
     const target = event.target as HTMLTextAreaElement;
     state.composerComposing = false;
     interaction.setComposition(null);
-    if (!state.dictation?.locksComposer) {
+    if (!boot && !state.dictation?.locksComposer) {
       const normalizedDraft = normalizeChatComposerDraft(target.value);
       if (target.value !== normalizedDraft) {
         target.value = normalizedDraft;
@@ -555,7 +566,9 @@ export function createChatComposerContext(
     devicePicker,
     interaction.setError,
   );
-  const dictation = props.gatewayClient || props.onToggleRealtimeTalk ? voice.dictation : undefined;
+  const dictation =
+    !boot && (props.gatewayClient || props.onToggleRealtimeTalk) ? voice.dictation : undefined;
+  dictationOptions.enabled = !boot;
   const handleDictationStart = () => {
     interaction.setError(null);
     const target = state.composerTextarea;

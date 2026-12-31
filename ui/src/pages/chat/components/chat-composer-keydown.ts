@@ -69,6 +69,12 @@ export function createComposerKeyDownHandler({
       return;
     }
 
+    if (state.presentation.bootDraft?.key === props.sessionKey) {
+      if (matchesSendShortcut(event, sendShortcut)) {
+        event.preventDefault();
+      }
+      return;
+    }
     if (state.emojiMenu.handleKeydown(event, props.paneId)) {
       return;
     }

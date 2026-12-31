@@ -170,7 +170,7 @@ Open **Home** from the sidebar's **Pages** menu, or select a session in the side
 
 ### Attachments and dictation
 
-Tap the composer microphone to dictate; only the final transcript is added to the draft. Long-press it for **Record voice note**. Photos and files can come from **+** (Camera, Gallery, Files, Location) or the Android Sharesheet.
+Tap the microphone to dictate. Switching apps stops dictation and keeps the preview in your draft. Long-press for **Record voice note**. Attach files via **+** (Camera, Gallery, Files, Location) or the Android Sharesheet.
 
 | Limit               | Value                                                                  |
 | ------------------- | ---------------------------------------------------------------------- |

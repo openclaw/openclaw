@@ -9,7 +9,10 @@ import {
   isDashboardSessionKey,
   parseAgentSessionKey,
 } from "../lib/sessions/session-key.ts";
-import { prewarmChatSnapshot } from "../pages/chat/chat-snapshot-prewarm.ts";
+import {
+  prewarmChatSnapshot,
+  stageProtectedChatSnapshot,
+} from "../pages/chat/chat-snapshot-prewarm.ts";
 import { resolveChatSnapshotKey } from "../pages/chat/session-snapshot-key.ts";
 import { resolveControlUiDocumentMode } from "./approval-deep-link.ts";
 import { finishBootFrame } from "./boot-composer.ts";
@@ -33,7 +36,7 @@ function prewarmBootChat(
   lastSessionKey: string,
   location: RouteLocation,
   basePath: string,
-): void {
+) {
   const target = sessionRefFromPath(location.pathname, basePath, record.agents.mainKey);
   const path = location.pathname.slice(basePath.length).replace(/\/$/u, "");
   if (!target && path !== "" && path !== "/chat") {
@@ -59,7 +62,10 @@ function prewarmBootChat(
   if (record.recoveryScope && document.documentElement.hasAttribute("data-openclaw-boot-chat")) {
     void openControlUiDatabase().catch(() => undefined);
   }
-  void prewarmChatSnapshot(
+  const prewarm = record.confirmOnBoot
+    ? stageProtectedChatSnapshot
+    : (key: string) => void prewarmChatSnapshot(key);
+  return prewarm(
     resolveChatSnapshotKey(
       {
         agentsList: record.agents,
@@ -131,15 +137,13 @@ export function prepareApplicationStartup() {
     get bootRecord() {
       return readStartupBootRecord();
     },
-    prewarmChatSnapshot(confirmed?: BootRecord) {
-      if (!snapshotReadStarted) {
-        const bootRecord = confirmed ?? readStartupBootRecord();
-        if (!bootRecord) {
-          return;
-        }
-        snapshotReadStarted = true;
-        prewarmBootChat(bootRecord, settings.sessionKey, applicationLocation, basePath);
+    prewarmChatSnapshot(record?: BootRecord) {
+      const bootRecord = !snapshotReadStarted && (record ?? readStartupBootRecord());
+      if (!bootRecord) {
+        return undefined;
       }
+      snapshotReadStarted = true;
+      return prewarmBootChat(bootRecord, settings.sessionKey, applicationLocation, basePath);
     },
     history,
     basePath,

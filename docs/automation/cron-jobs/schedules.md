@@ -38,7 +38,19 @@ These flags work with both `openclaw automations add` and `openclaw automations 
 
 **Control UI hours:** **Hourly → Between hours** includes the last hour: 08:00–22:00 runs at 22:00. **Run now** works outside that range unless you enable **Only run during set hours**, which can use its own time zone.
 
-**Missed runs:** After a restart, sleep, or delayed wake, up to five overdue jobs run immediately. The rest wait for that batch, then start 5 seconds apart, so a long run can push them past their shown next-run times. Pacing happens before condition checks. At startup, missed agent turns and main-session events wait about two minutes. `openclaw automations run <job-id> --due` runs only if the job is due; both `--due` and forced runs check the condition first.
+**Missed runs:** After a restart, sleep, or delayed wake, up to five overdue jobs can run immediately. The rest wait for any commands and scripts in that batch to finish, then become eligible 5 seconds apart. They do not wait for agent turns or main-session events to finish, but they still need an available run slot. Pacing happens before condition checks.
+
+Agent turns and main-session events missed while the Gateway was offline wait about two minutes after startup. Those due during startup can run immediately. `openclaw automations run <job-id> --due` runs only if the job is due; both `--due` and forced runs check the condition first.
+
+### Job lifetime
+
+| Flag (API field)          | Type                     | Default | Behavior                                                                       |
+| ------------------------- | ------------------------ | ------- | ------------------------------------------------------------------------------ |
+| `--lifetime` (`lifetime`) | `temporary` or `lasting` | Unset   | Labels the job and keeps a completed one-shot disabled instead of deleting it. |
+
+A `temporary` job retires when its one-shot succeeds or it reports that its task is finished and requests a stop. A `lasting` job pauses instead. Do not combine a lifetime with `--delete-after-run` or `deleteAfterRun: true`.
+
+Retired jobs cannot run and are removed after 30 days by default (`cron.retiredJobRetention`). Before removal, use `openclaw automations edit <job-id> --lifetime lasting` to keep the job without restarting it. Enabling it also cancels retirement, but allows scheduled runs. Pausing alone never starts the timer.
 
 ### Heartbeat task migration
 

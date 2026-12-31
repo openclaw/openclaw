@@ -282,7 +282,8 @@ export function createSidebarSessionWindow(
   );
   const items = createMemo(() => {
     const ready = view();
-    if (ready && (ready.height > 0 || inputs().length === 0)) {
+    const restoring = !current[0]?.row.snapshot && host().sidebarSnapshot?.windowKeys;
+    if (ready && !restoring && (ready.height > 0 || inputs().length === 0)) {
       return new Map(ready.items.map((item) => [item.row.key, item]));
     }
     const keys = new Set(host().sidebarSnapshot?.windowKeys);

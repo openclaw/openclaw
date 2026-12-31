@@ -918,7 +918,6 @@ export default function controlUiViteConfig(
       },
       rolldownOptions: {
         preserveEntrySignatures: "allow-extension",
-        treeshake: { manualPureFunctions: ["renderProcessNodeVersionCheck"] },
         output: {
           codeSplitting: controlUiCodeSplitting,
           strictExecutionOrder: true,

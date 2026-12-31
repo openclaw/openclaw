@@ -47,16 +47,12 @@ suite.define(() => {
     await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
     await gateway.waitForRequest("connect");
     await gateway.resolveDeferred("connect");
-    await page.locator('.chat-bubble[data-entry-id="final-answer"]').waitFor();
+    const finalAnswer = page.locator('.chat-bubble[data-entry-id="final-answer"]');
+    await finalAnswer.waitFor();
     await page.waitForFunction(() => {
       const pane = document.querySelector(".chat-pane-cache__pane--active");
       const cache = pane && Reflect.get(pane, "state")?.chatMessagesBySession;
-      return (
-        cache &&
-        [...cache.values()].some(({ snapshot }) =>
-          Object.keys(snapshot.widgetHeights ?? {}).some((key) => key.startsWith("row:v1:")),
-        )
-      );
+      return cache && [...cache.values()].some(({ snapshot }) => snapshot);
     });
     await page.evaluate(async () => {
       await Reflect.get(
@@ -110,8 +106,14 @@ suite.define(() => {
     });
     await page.reload();
     await gateway.waitForRequest("connect");
+    await page.locator("#openclaw-boot-composer").waitFor();
+    expect(await finalAnswer.count()).toBe(0);
+    expect(await page.evaluate(() => Reflect.get(window, "railRestoreFrames"))).toEqual([]);
+    await gateway.deferNext("chat.startup");
+    await gateway.deferNext("chat.history");
+    await gateway.resolveDeferred("connect");
     await page.waitForFunction(() => Reflect.get(window, "railRestoreFrames").length >= 2);
-    await page.locator('.chat-bubble[data-entry-id="final-answer"]').evaluate(async (bubble) => {
+    await finalAnswer.evaluate(async (bubble) => {
       await new Promise<void>((resolve) => {
         const observer = new IntersectionObserver(
           () => {

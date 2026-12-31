@@ -35,14 +35,8 @@ async function checkPairing(bootstrapProfile?: "owner") {
     scopes: ["operator.admin"],
   });
   const onHello = vi.fn();
-  const options = {
-    url,
-    bootstrapProfile,
-    bootstrapToken: "handoff",
-    token: "old-secret",
-    onHello,
-  };
-  const client = createClient(options);
+  const pairing = { bootstrapProfile, bootstrapToken: "handoff" };
+  const client = createClient({ url, ...pairing, token: "old-secret", onHello });
   const auth = {
     role: "operator",
     scopes: ["operator.read", "operator.write"],
@@ -97,14 +91,7 @@ it.each([
   ["tailscale authentication", "tailscale", "token", undefined, true],
 ] as const)(
   "retains existing grant and boot data on %s reconnect",
-  async (
-    _name,
-    method,
-    authMode,
-    recoveryMigrationAllowed,
-    confirmOnBoot,
-    protectedGrant?: boolean,
-  ) => {
+  async (_name, method, authMode, migrationAllowed, confirmOnBoot, protectedGrant?: boolean) => {
     const url = `ws://${new URL(window.location.href).host}`;
     const scope = gatewayCredentialScope(url);
     const key = "openclaw.device.auth.v1:" + scope;
@@ -116,14 +103,8 @@ it.each([
       ...(protectedGrant ? { confirmOnBoot: true } : {}),
     };
     const sibling = { token: "node-token", role: "node", scopes: [], updatedAtMs: 1 };
-    localStorage.setItem(
-      key,
-      JSON.stringify({
-        version: 1,
-        deviceId: "device-1",
-        tokens: { operator: grant, node: sibling },
-      }),
-    );
+    const tokens = { operator: grant, node: sibling };
+    localStorage.setItem(key, JSON.stringify({ version: 1, deviceId: "device-1", tokens }));
     const saved = makeBootRecord(scope, {
       authMethod: "device-token",
       recoveryScope: "account-a",
@@ -154,23 +135,19 @@ it.each([
     const first = await challengeConnect(client, "legacy-grant-reconnect");
     expect(first.connectFrame.params.auth).toEqual({ deviceToken: grant.token });
     expect(first.connectFrame.params.scopes).toEqual(grant.scopes);
+    const auth = {
+      method,
+      role: grant.role,
+      scopes: grant.scopes,
+      deviceToken: grant.token,
+      recoveryScope: "account-a",
+      recoveryMigrationAllowed: migrationAllowed,
+    };
     first.ws.emitMessage({
       type: "res",
       id: first.connectFrame.id,
       ok: true,
-      payload: {
-        type: "hello-ok",
-        protocol: PROTOCOL_VERSION,
-        auth: {
-          method,
-          role: grant.role,
-          scopes: grant.scopes,
-          deviceToken: grant.token,
-          recoveryScope: "account-a",
-          recoveryMigrationAllowed,
-        },
-        snapshot: { authMode },
-      },
+      payload: { type: "hello-ok", protocol: PROTOCOL_VERSION, auth, snapshot: { authMode } },
     });
     await vi.advanceTimersByTimeAsync(0);
     expect(onHello).toHaveBeenCalledOnce();

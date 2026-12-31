@@ -24,6 +24,7 @@ export type * from "./session-types.ts";
 export type SessionCacheOptions = {
   initialRosterVisible?: boolean;
   bootRecord?: BootRecord | null;
+  confirmation?: Promise<boolean>;
   connectionBootstrap?: ConnectionBootstrapCoordinator;
 };
 

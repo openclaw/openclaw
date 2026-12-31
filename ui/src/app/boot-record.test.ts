@@ -104,13 +104,12 @@ describe("Control UI boot record", () => {
     try {
       const http = window.location.origin + page.basePath;
       const ws = http.replace(/^http/u, "ws");
-      expect(bootDocumentProfile(http + "?one=1")).toBe("demo");
+      const first = http + "?one=1";
+      expect(bootDocumentProfile(first)).toBe("demo");
       expect(bootDocumentProfile(ws + "?two=2")).toBe("demo");
       expect(bootDocumentProfile(http + "/other")).toBeUndefined();
       expect(bootDocumentProfile("https://other.example.test/demo")).toBeUndefined();
-      expect(gatewayCredentialScope(http + "?one=1")).not.toBe(
-        gatewayCredentialScope(http + "?two=2"),
-      );
+      expect(gatewayCredentialScope(first)).not.toBe(gatewayCredentialScope(http + "?two=2"));
       expect(gatewayCredentialScope(http)).not.toBe(gatewayCredentialScope(ws));
     } finally {
       root.removeAttribute(attr);
@@ -260,27 +259,24 @@ describe("Control UI boot record", () => {
   ] as const)(
     "keeps the %i-byte data budget when confirmation metadata is added",
     async (bytes, fits) => {
+      const byteLength = (json: string) => new TextEncoder().encode(json).length;
       const saved = record({ recoveryScope: "account-a", sectionOrder: [""] });
-      saved.sectionOrder = [
-        "x".repeat(bytes - new TextEncoder().encode(JSON.stringify(saved)).length),
-      ];
-      const original = JSON.stringify(saved);
-      expect(new TextEncoder().encode(original).length).toBe(bytes);
+      saved.sectionOrder = ["x".repeat(bytes - byteLength(JSON.stringify(saved)))];
+      expect(byteLength(JSON.stringify(saved))).toBe(bytes);
       await write(saved);
       expect(readBootRecord(recordScope, credential)).toEqual(fits ? saved : null);
 
       for (const confirmOnBoot of [true, false]) {
         const confirmed = { ...saved, confirmOnBoot };
         const json = JSON.stringify(confirmed);
-        expect(new TextEncoder().encode(json).length).toBe(bytes + (confirmOnBoot ? 21 : 22));
+        expect(byteLength(json)).toBe(bytes + (confirmOnBoot ? 21 : 22));
         await write(confirmed);
         expect(readBootRecord(recordScope, credential)).toEqual(fits ? confirmed : null);
         expect(localStorage.getItem(recordKey)).toBe(fits ? json : null);
 
         localStorage.setItem(recordKey, json);
-        expect(readBootRecordProfileId(recordScope, "account-a")).toBe(
-          fits ? "profile-a" : undefined,
-        );
+        const profile = readBootRecordProfileId(recordScope, "account-a");
+        expect(profile).toBe(fits ? "profile-a" : undefined);
         expect(readBootRecord(recordScope, credential)).toEqual(fits ? confirmed : null);
         expect(localStorage.getItem(recordKey)).toBe(fits ? json : null);
       }

@@ -10,6 +10,7 @@ import {
   bootRecordOwner,
   clearBootRecords,
   readBootRecord,
+  requiresBootConfirmation,
   resolveBootRecordAuth,
   sameBootRecordOwner,
   selectBootRecordSignIn,
@@ -55,6 +56,36 @@ export function readCredentialBootRecord(
   return record;
 }
 
+function confirmedReplacementScope(
+  connection: ApplicationGatewayConnection,
+  previousScope: string | undefined,
+  hello: GatewayHelloOk | null | undefined,
+  freshGrant: boolean | undefined,
+) {
+  const auth = hello?.auth;
+  if (
+    !previousScope ||
+    previousScope !== auth?.recoveryScope ||
+    connection.bootstrapToken ||
+    connection.password ||
+    requiresBootConfirmation(auth.method) ||
+    requiresBootConfirmation(hello?.snapshot?.authMode, connection.gatewayUrl)
+  ) {
+    return undefined;
+  }
+  if (connection.token.trim()) {
+    return auth.method === "token" ? previousScope : undefined;
+  }
+  if (!auth.method || !auth.deviceToken) {
+    return undefined;
+  }
+  const grant = loadCurrentDeviceAuthToken(connection.gatewayUrl);
+  return grant?.token === auth.deviceToken &&
+    (grant.confirmOnBoot === false || (grant.confirmOnBoot === undefined && freshGrant))
+    ? previousScope
+    : undefined;
+}
+
 export function createGatewayCredentials(ownsWarmBoot: boolean) {
   const canOwnWarmBoot = ownsWarmBoot && !isRemoteControlUiIngress();
   let scope: string | undefined;
@@ -67,25 +98,39 @@ export function createGatewayCredentials(ownsWarmBoot: boolean) {
     },
     prepare(
       connection: ApplicationGatewayConnection,
-      credentialsChanged: boolean,
-      previousClient: Pick<GatewayBrowserClient, "offlineRecoveryScope"> | null,
+      accessChanged: boolean,
+      previousClient:
+        | (Pick<GatewayBrowserClient, "offlineRecoveryScope"> & {
+            readonly receivedFreshGrant?: boolean;
+          })
+        | null,
+      previousHello?: GatewayHelloOk | null,
     ): GatewayCredentials {
       scope = gatewayCredentialScope(connection.gatewayUrl);
-      const boot =
-        canOwnWarmBoot && !credentialsChanged ? readCredentialBootRecord(connection, true) : null;
+      const canRecover = canOwnWarmBoot && !accessChanged;
+      const boot = canRecover ? readCredentialBootRecord(connection, true) : null;
+      const previousScope = previousClient?.offlineRecoveryScope;
+      let offlineRecoveryScope: string | undefined;
       if (boot) {
         capturedOwner = bootRecordOwner(boot);
         selectBootRecordSignIn(boot.authMethod);
+        if (!boot.confirmOnBoot && (!previousScope || previousScope === boot.recoveryScope)) {
+          offlineRecoveryScope = boot.recoveryScope;
+        }
+      } else if (canRecover) {
+        offlineRecoveryScope = confirmedReplacementScope(
+          connection,
+          previousScope,
+          previousHello,
+          previousClient?.receivedFreshGrant,
+        );
       }
       return {
+        offlineRecoveryScope,
         offlineRecoveryAuth: boot && {
           authMethod: boot.authMethod,
           credential: boot.confirmOnBoot ? "" : boot.credential,
         },
-        offlineRecoveryScope:
-          boot && !boot.confirmOnBoot
-            ? (previousClient?.offlineRecoveryScope ?? boot.recoveryScope)
-            : undefined,
         url: connection.gatewayUrl,
         token: connection.token.trim() ? connection.token : undefined,
         bootstrapToken: connection.bootstrapToken.trim() ? connection.bootstrapToken : undefined,
@@ -98,12 +143,9 @@ export function createGatewayCredentials(ownsWarmBoot: boolean) {
         return;
       }
       selectBootRecordSignIn(auth?.method);
-      const credentials = resolveBootRecordAuth(auth, token);
       liveOwner = auth?.recoveryScope
         ? { recoveryScope: auth.recoveryScope }
-        : credentials
-          ? bootRecordOwner(credentials)
-          : undefined;
+        : (resolveBootRecordAuth(auth, token) ?? undefined);
     },
     connectionAfterHello(connection: ApplicationGatewayConnection, controlUiBuildFresh: boolean) {
       const preserveInitialConnection =

@@ -262,12 +262,11 @@ export async function generatePostgresSchemas(
       );
       const stateSchemaVersion: number = OPENCLAW_STATE_SCHEMA_VERSION;
       db.exec(
-        name === "state" && stateSchemaVersion <= 43
+        name === "state" && stateSchemaVersion === 42
           ? withLegacySubagentMaintenanceProtected(rawSchemaSql)
           : rawSchemaSql,
       );
       if (name === "state") {
-        db.exec("DROP INDEX IF EXISTS idx_state_leases_expiry");
         for (const fragment of fragments) {
           db.exec(fragment.sql());
         }

@@ -463,8 +463,14 @@ suite.define(() => {
       });
       await page.reload();
       await gateway.waitForRequest("connect");
-      await preview.waitFor();
+      await page.locator("#openclaw-boot-composer").waitFor();
+      expect(await preview.count()).toBe(0);
+      expect(await page.evaluate(() => window.widgetReloadFrames)).toEqual([]);
+      await gateway.deferNext("chat.startup");
       await gateway.resolveDeferred("connect");
+      await preview.waitFor();
+      await page.waitForFunction(() => window.widgetReloadFrames!.length > 0);
+      await gateway.resolveDeferred("chat.startup");
       await gateway.waitForRequest("canvas.document.view");
       await page.waitForFunction(
         () => {

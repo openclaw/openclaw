@@ -464,6 +464,7 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
     const catalogRouteKey = parseCatalogSessionKey(routeSessionKey);
     if (
       snapshot.client &&
+      !snapshot.accessLost &&
       (state.connected || snapshot.phase === "connecting" || snapshot.phase === "reconnecting") &&
       !catalogRouteKey &&
       (sourceChanged || this.connectedClient !== snapshot.client)

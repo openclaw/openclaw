@@ -1,17 +1,25 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Page } from "playwright";
-import { assert, expect, it } from "vitest";
+import { assert, expect, it, onTestFinished } from "vitest";
+import { CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE } from "../../../src/gateway/control-ui-bootstrap-contract.js";
+import { escapeHtml } from "../../../src/shared/html-escape.js";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import {
   controlUiSessionUrl,
   createControlUiMockBootstrapConfig,
   installControlUiMockBootstrapDocument,
   installMockGateway,
+  type MockGatewayControls,
   type MockGatewayWindow,
 } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { seedChatSettings, splitColumns } from "./chat-layout-fixtures.test-support.ts";
-import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { twoFrames } from "./chat-presentation.test-support.ts";
+import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
+import {
+  createControlUiE2eSuite,
+  holdModuleResponse,
+} from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Control UI boot composer" });
 const sessionKey = "agent:main:boot-composer";
@@ -24,6 +32,9 @@ const phoneOptions = {
     "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
 };
 
+const viewerConfig = () =>
+  createControlUiMockBootstrapConfig({ bootstrapPreferences: { profileId: "demo" } });
+
 async function bootGateway(
   page: Page,
   heldMethods: string[],
@@ -31,10 +42,7 @@ async function bootGateway(
   initialSessionKey = sessionKey,
 ) {
   if (identified) {
-    await installControlUiMockBootstrapDocument(
-      page,
-      createControlUiMockBootstrapConfig({ bootstrapPreferences: { profileId: "demo" } }),
-    );
+    await installControlUiMockBootstrapDocument(page, viewerConfig());
   }
   return installMockGateway(page, {
     sessionKey: initialSessionKey,
@@ -64,6 +72,31 @@ async function connect(gateway: Awaited<ReturnType<typeof installMockGateway>>) 
   await gateway.waitForRequest("connect");
   await gateway.resolveDeferred("connect");
 }
+
+async function enterBootDraft(page: Page, draft: string) {
+  const boot = page.locator("#openclaw-boot-composer");
+  await boot.fill(draft);
+  await boot.press("Enter");
+  const pane = page.locator('openclaw-chat-pane[aria-hidden="false"]');
+  return { boot, pane, composer: pane.locator(".agent-chat__composer-combobox textarea") };
+}
+
+async function retryProfile(gateway: MockGatewayControls) {
+  await gateway.deferNext("users.self");
+  await gateway.rejectDeferred("users.self", {
+    code: "UNAVAILABLE",
+    message: "Profile unavailable",
+    retryable: true,
+  });
+}
+
+function expectDraftAccount(page: Page, account: "matched" | "unknown") {
+  return expect
+    .poll(() => evaluateControlUiContext(page, (ctx) => ctx.bootDraftAccount))
+    .toBe(account);
+}
+
+const draftSend = (message: string) => [{ params: { sessionKey, message } }];
 
 suite.define(() => {
   it("expands the clipped cold connection recovery instruction beside the phone draft", async () => {
@@ -146,6 +179,10 @@ suite.define(() => {
   });
 
   it.each([
+    ["direct", "confirmed"],
+    ["paired", "confirmed"],
+    ["automatic", "confirmed"],
+    ["manual", "confirmed"],
     ["direct", "match"],
     ["direct", "mismatch"],
     ["direct", "forbidden"],
@@ -157,6 +194,11 @@ suite.define(() => {
     ["automatic", "unknown"],
     ["direct", "edit"],
     ["direct", "clear"],
+    ["direct", "retry-enter"],
+    ["direct", "append"],
+    ["direct", "append-mismatch"],
+    ["direct", "back"],
+    ["direct", "reload"],
     ["direct", "replace"],
     ["direct", "erase"],
     ["direct", "switch"],
@@ -164,7 +206,7 @@ suite.define(() => {
     ["paired", "match"],
     ["paired", "mismatch"],
     ["paired", "unknown"],
-  ] as const)("opens chat while identity retries on %s sign-in (%s)", async (mode, action) => {
+  ] as const)("hands off startup input on %s sign-in (%s)", async (mode, action) => {
     await suite.withPage({ viewport }, async ({ page }) => {
       await page.clock.install();
       const automatic = mode === "automatic";
@@ -172,7 +214,13 @@ suite.define(() => {
       if (automatic) {
         await page.route(base + "**", async (route) => {
           const url = route.request().url().replace(base, suite.server.baseUrl);
-          await route.fulfill({ response: await route.fetch({ url }) });
+          const response = await route.fetch({ url });
+          if (action === "unknown" || !route.request().isNavigationRequest()) {
+            return route.fulfill({ response });
+          }
+          const config = escapeHtml(JSON.stringify(viewerConfig()));
+          const html = `<html ${CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE}="${config}"`;
+          await route.fulfill({ response, body: (await response.text()).replace("<html", html) });
         });
         await page.route(base + ".well-known/openclaw/browser-bootstrap", (route) =>
           route.fulfill({ json: { bootstrapToken: "demo-bootstrap", bootstrapProfile: "owner" } }),
@@ -181,16 +229,19 @@ suite.define(() => {
       const gateway = await bootGateway(
         page,
         ["connect", "sessions.resolve", "users.self"],
-        action !== "unknown",
+        !automatic && action !== "unknown",
       );
       await page.goto(controlUiSessionUrl(base, sessionKey));
-      const boot = page.locator("#openclaw-boot-composer");
+      if (action === "reload") {
+        await page.reload();
+      }
       const draft = "Review the itinerary";
-      await boot.fill(draft);
-      await boot.press("Enter");
+      const { boot, pane, composer } = await enterBootDraft(page, draft);
       expect(await boot.getAttribute("data-submit-queued")).toBe("");
-      if (action === "edit" || action === "clear") {
-        await boot.fill(action === "edit" ? "New itinerary" : "");
+      const edited = action === "edit" || action === "reload";
+      const earlyText = edited ? "New itinerary" : action === "clear" ? "" : draft;
+      if (earlyText !== draft) {
+        await boot.fill(earlyText);
         expect(await boot.getAttribute("data-submit-queued")).toBeNull();
       }
       const { params } = await gateway.waitForRequest("connect");
@@ -234,30 +285,61 @@ suite.define(() => {
       }
       await gateway.resolveDeferred("connect");
       await gateway.waitForRequest("users.self");
-      await gateway.deferNext("users.self");
-      await gateway.rejectDeferred("users.self", {
-        code: "UNAVAILABLE",
-        message: "Profile unavailable",
-        retryable: true,
-      });
+      const confirmed = action === "confirmed";
+      if (!confirmed) {
+        await retryProfile(gateway);
+      }
       const switchChat = () =>
         evaluateControlUiContext(page, (ctx) =>
           ctx.replace("chat", { pathname: "/chat/main/other" }),
         );
       await gateway.waitForRequest("sessions.resolve");
+      if (action === "retry-enter") {
+        await expect.poll(() => boot.getAttribute("data-submit-queued")).toBeNull();
+        expect(await boot.isEditable()).toBe(true);
+        await boot.press("Enter");
+        expect(await boot.getAttribute("data-submit-queued")).toBeNull();
+        expect(await gateway.getRequests("chat.send")).toEqual([]);
+      }
       if (action === "redirect") {
         await switchChat();
         await page.waitForURL("**/chat/main/other");
       }
       await gateway.resolveDeferred("sessions.resolve");
       await page.getByText("Earlier reply", { exact: true }).waitFor();
-      await page.clock.fastForward(30_000);
-      await gateway.waitForRequest("users.self", { after: 1 });
-      const composer = page.locator(
-        'openclaw-chat-pane[aria-hidden="false"] .agent-chat__composer-combobox textarea',
-      );
+      if (!confirmed) {
+        await page.clock.fastForward(30_000);
+        await gateway.waitForRequest("users.self", { after: 1 });
+      }
       expect(await gateway.getRequests("chat.send")).toEqual([]);
-      expect(await composer.inputValue()).toBe(action === "unknown" ? draft : "");
+      expect(await composer.inputValue()).toBe(action === "redirect" ? "" : earlyText);
+      if (action === "append" || action === "append-mismatch" || action === "back") {
+        expect(await composer.evaluate((el) => el === document.activeElement)).toBe(true);
+        await page.keyboard.type(" for Friday");
+        expect(await composer.inputValue()).toBe(`${draft} for Friday`);
+        await retryProfile(gateway);
+        await page.clock.fastForward(60_000);
+        await gateway.waitForRequest("users.self", { after: 2 });
+        await page.keyboard.type(" morning");
+        expect(await composer.inputValue()).toBe(`${draft} for Friday morning`);
+        await composer.press("Enter");
+        expect(
+          await pane.evaluate(
+            (el: HTMLElement & { state: { chatMessage: string } }) => el.state.chatMessage,
+          ),
+        ).toBe("");
+        expect(await storedDrafts(page)).not.toContain(draft);
+        expect(JSON.stringify(await gateway.getRequests())).not.toContain(draft);
+        expect(await gateway.getRequests("chat.send")).toEqual([]);
+        if (action === "back") {
+          await leaveAndReturn(page);
+          expect(await boot.inputValue()).toBe("");
+          return;
+        }
+        if (action === "append-mismatch") {
+          await composer.dispatchEvent("compositionstart");
+        }
+      }
       if (action === "switch") {
         await switchChat();
       }
@@ -278,43 +360,128 @@ suite.define(() => {
           code: action === "failed" ? "INVALID_REQUEST" : "FORBIDDEN",
           message: "Cannot confirm the viewer",
         });
-        await expect
-          .poll(() => evaluateControlUiContext(page, (ctx) => ctx.bootDraftAccount))
-          .toBe("unknown");
+        await expectDraftAccount(page, "unknown");
         expect(await boot.count()).toBe(0);
         expect(await composer.inputValue()).toBe("");
         expect(await gateway.getRequests("chat.send")).toEqual([]);
         return;
       }
-      const id = action === "mismatch" ? "demo-other" : "demo";
+      const id = action === "mismatch" || action === "append-mismatch" ? "demo-other" : "demo";
       await gateway.resolveDeferred("users.self", {
         profile: { id, displayName: id, emails: [], updatedAt: 1 },
       });
       await expect
         .poll(() => evaluateControlUiContext(page, (ctx) => ctx.gateway.snapshot.selfUser?.id))
         .toBe(id);
-      if (action === "match") {
+      if (confirmed) {
         await gateway.waitForRequest("chat.send");
-      } else if (action === "switch" || action === "redirect") {
+      } else {
         await page.clock.fastForward(3_000);
       }
       const text =
         action === "replace"
           ? "Keep the new note"
-          : action === "edit"
-            ? "New itinerary"
-            : action === "unknown"
-              ? draft
+          : action === "append"
+            ? `${draft} for Friday morning`
+            : edited || action === "unknown" || action === "match" || action === "retry-enter"
+              ? earlyText
               : "";
       await expect.poll(() => composer.inputValue()).toBe(text);
-      expect(await gateway.getRequests("chat.send")).toMatchObject(
-        action === "match" ? [{ params: { sessionKey, message: draft } }] : [],
-      );
+      const sends = await gateway.getRequests("chat.send");
+      expect(sends).toMatchObject(confirmed ? draftSend(draft) : []);
+      if (action === "retry-enter") {
+        await composer.press("Enter");
+        await gateway.waitForRequest("chat.send");
+        expect(await gateway.getRequests("chat.send")).toMatchObject(draftSend(draft));
+      }
+      if (action === "append-mismatch") {
+        await composer.press("Control+z");
+        expect(await composer.inputValue()).toBe("");
+        expect(await storedDrafts(page)).not.toContain(draft);
+      }
       if (automatic) {
         await page.unrouteAll({ behavior: "wait" });
       }
     });
   });
+
+  it.each(["continuous", "before handoff", "reconnect", "retry"] as const)(
+    "keeps a startup command bound to its connection (%s)",
+    async (mode) => {
+      await suite.withPage({ viewport }, async ({ page }) => {
+        await page.clock.install();
+        const interrupted = mode !== "continuous";
+        const route =
+          mode === "before handoff"
+            ? await holdModuleResponse(
+                page,
+                controlUiE2eBuiltModuleRequest("ui/src/pages/chat/route-entry.ts"),
+              )
+            : null;
+        if (route) {
+          onTestFinished(route.release);
+        }
+        const gateway = await bootGateway(page, ["connect", "users.self"], true);
+        const draft = "/itinerary check the dates";
+        const profile = { profile: { id: "demo", displayName: "Demo", emails: [], updatedAt: 1 } };
+        const history = ["sessions.messages.subscribe", "chat.startup", "chat.history"];
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+        const { boot, pane, composer } = await enterBootDraft(page, draft);
+        const queued = pane.locator(".agent-chat__input--submit-queued");
+        await gateway.waitForRequest("connect");
+        for (const method of history) {
+          await gateway.setMethodDelay(method, "forever");
+        }
+        await gateway.resolveDeferred("connect");
+        await gateway.waitForRequest("users.self");
+        await gateway.resolveDeferred("users.self", profile);
+        await expectDraftAccount(page, "matched");
+        if (route) {
+          await route.request;
+          expect(await boot.inputValue()).toBe(draft);
+          expect(await boot.getAttribute("data-submit-queued")).toBe("");
+        } else {
+          await queued.waitFor();
+          expect(await composer.inputValue()).toBe(draft);
+          expect(await boot.count()).toBe(0);
+        }
+        expect(await gateway.getRequests("chat.send")).toEqual([]);
+        if (interrupted) {
+          await gateway.deferNext("connect");
+          await gateway.deferNext("users.self");
+          await gateway.closeLatest(4000, "Restart while history is pending");
+          await gateway.waitForRequest("connect", { after: 1 });
+          await gateway.resolveDeferred("connect");
+          await gateway.waitForRequest("users.self", { after: 1 });
+          if (mode === "retry") {
+            await retryProfile(gateway);
+            await page.clock.fastForward(30_000);
+            await gateway.waitForRequest("users.self", { after: 2 });
+          }
+          const field = route ? boot : composer;
+          expect(await field.inputValue()).toBe(draft);
+          expect(await field.isEditable()).toBe(true);
+          expect(await gateway.getRequests("chat.send")).toEqual([]);
+          await gateway.resolveDeferred("users.self", profile);
+          await expectDraftAccount(page, "matched");
+          route?.release();
+        }
+        for (const method of history) {
+          await gateway.setMethodDelay(method, null);
+        }
+        await page.getByText("Earlier reply", { exact: true }).waitFor();
+        await expect.poll(() => queued.count()).toBe(0);
+        if (interrupted) {
+          expect(await gateway.getRequests("chat.send")).toEqual([]);
+          expect(await composer.inputValue()).toBe(draft);
+          expect(await composer.isEditable()).toBe(true);
+          await composer.press("Enter");
+        }
+        await gateway.waitForRequest("chat.send");
+        expect(await gateway.getRequests("chat.send")).toMatchObject(draftSend(draft));
+      });
+    },
+  );
 
   it("retires queued startup input when the sidebar leaves an unresolved chat", async () => {
     await suite.withPage({ viewport }, async ({ page }) => {
@@ -326,9 +493,8 @@ suite.define(() => {
         "agent:main:12345678-1234-4321-8123-123456789abc",
       );
       await page.goto(`${suite.server.baseUrl}chat/main/itinerary-12345678`);
-      const boot = page.locator("#openclaw-boot-composer");
-      await boot.fill("Only send to the original itinerary");
-      await boot.press("Enter");
+      const draft = "Only send to the original itinerary";
+      const { boot, composer } = await enterBootDraft(page, draft);
       expect(await boot.getAttribute("data-submit-queued")).toBe("");
       await connect(gateway);
       await gateway.waitForRequest("sessions.resolve", { match: { shortId: "12345678" } });
@@ -340,27 +506,17 @@ suite.define(() => {
       await other.waitFor();
       expect(new URL(page.url()).pathname).toBe("/chat/main/itinerary-12345678");
       expect(await page.locator("openclaw-chat-pane").count()).toBe(0);
-      expect(await boot.inputValue()).toBe("Only send to the original itinerary");
-      await expect
-        .poll(() => evaluateControlUiContext(page, (ctx) => ctx.bootDraftAccount))
-        .toBe("matched");
+      expect(await boot.inputValue()).toBe(draft);
+      await expectDraftAccount(page, "matched");
       expect(await gateway.getRequests("chat.send")).toEqual([]);
 
       await other.click();
       await page.waitForURL("**/chat/main/other");
       await gateway.resolveDeferred("sessions.resolve");
       await page.getByText("Earlier reply", { exact: true }).waitFor();
-      const composer = page.locator(
-        'openclaw-chat-pane[aria-hidden="false"] .agent-chat__composer-combobox textarea',
-      );
       await composer.waitFor();
       await page.clock.fastForward(3_000);
-      await page.evaluate(
-        () =>
-          new Promise((resolve) => {
-            requestAnimationFrame(() => requestAnimationFrame(resolve));
-          }),
-      );
+      await twoFrames(page);
       expect(await composer.inputValue()).toBe("");
       expect(await gateway.getRequests("chat.send")).toEqual([]);
     });

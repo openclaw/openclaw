@@ -888,9 +888,10 @@ struct RootTabsPresentationTests {
         // Search takes the slot after the last page.
         #expect(rail(menuButtonTop: 179, offersShare: false) == (4, [.chat, .sessions, .cron], false))
         #expect(rail(menuButtonTop: 179, offersShare: true) == (3, [.chat, .sessions], false))
-        // A Live Activity pushes the menu button down; the chat's buttons fold before navigation leaves.
+        // A Live Activity pushes the menu button down; pages leave and the chat keeps its buttons.
         #expect(rail(menuButtonTop: 269, offersShare: false) == (2, [.chat], false))
-        #expect(rail(menuButtonTop: 269, offersShare: true) == (2, [.chat], true))
+        #expect(rail(menuButtonTop: 269, offersShare: true) == (2, [.chat], false))
+        #expect(rail(menuButtonTop: 280, offersShare: true) == (2, [.chat], true))
         // A single slot belongs to Search.
         #expect(rail(menuButtonTop: 300, offersShare: true) == (1, [], true))
         // The keyboard leaves room only for the menu button, New Chat and the chat menu.

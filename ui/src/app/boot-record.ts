@@ -94,8 +94,13 @@ function credentialFingerprint(credential: string | null | undefined): string | 
   return value ? fnv1aUtf16(value).toString(16) : null;
 }
 
-export function requiresBootConfirmation(method: unknown): boolean {
-  return method === "trusted-proxy" || method === "password" || method === "tailscale";
+export function requiresBootConfirmation(method: unknown, gatewayUrl?: string): boolean {
+  return (
+    method === "trusted-proxy" ||
+    method === "password" ||
+    method === "tailscale" ||
+    (gatewayUrl !== undefined && Boolean(bootDocumentProfile(gatewayUrl)))
+  );
 }
 
 const viewerEndpoint = (url: string) => gatewayOriginScope(url).replace(/^http/u, "ws");
@@ -198,10 +203,11 @@ export function readBootRecord(
   const storage = getSafeLocalStorage();
   let key = bootRecordKey(scope, true);
   try {
-    if (storage?.getItem(key) == null || !credentialForMethod("token")) {
+    let json = storage?.getItem(key);
+    if (json == null || !credentialForMethod("token")) {
       key = bootRecordKey(scope);
+      json = storage?.getItem(key);
     }
-    const json = storage?.getItem(key);
     if (json == null) {
       return null;
     }

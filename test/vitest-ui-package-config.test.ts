@@ -325,8 +325,9 @@ export default {
         const browserProject = (projectRoot: string) =>
           [
             browser,
-            `${browser}-mock-registry`,
-            ...(browser === "webkit" ? ["webkit-outbox-quota", "webkit-draft-scan"] : []),
+            ...(browser === "webkit"
+              ? ["webkit-outbox-quota", "webkit-draft-scan"]
+              : ["chromium-mock-registry"]),
           ].map((name) => ({
             name,
             isolate: name !== browser,
@@ -343,10 +344,7 @@ export default {
           path.join(uiRoot, "src/lib/chat/composer-draft-scan.browser.test.ts"),
         );
         expect(standalone?.files).toContain(
-          path.join(
-            uiRoot,
-            "src/pages/chat/components/chat-transcript-geometry-updates.browser.test.tsx",
-          ),
+          path.join(uiRoot, "src/pages/chat/components/chat-transcript-scroll.browser.test.ts"),
         );
         if (browser === "chromium") {
           expect(standalone?.files).toContain(
@@ -367,7 +365,7 @@ export default {
       }),
   );
 
-  it("keeps the isolated WebKit quota tests free of the geometry name filter", async () => {
+  it("isolates the WebKit quota tests", async () => {
     const includeFile = path.join(tempDirs.make("ui-quota-selection-"), "include.json");
     writeJson(includeFile, ["ui/src/lib/chat/outbox-payload-store.browser.test.ts"]);
     const { createUiBrowserVitestConfig } = await import("../ui/vitest.config.ts");

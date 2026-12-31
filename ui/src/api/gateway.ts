@@ -28,11 +28,7 @@ import {
   CONTROL_UI_ROLE_REFRESH_CAP,
   SESSION_REPLY_PARTS,
 } from "../../../src/gateway/control-ui-bootstrap-contract.js";
-import {
-  bootDocumentProfile,
-  requiresBootConfirmation,
-  resolveBootRecordAuth,
-} from "../app/boot-record.ts";
+import { requiresBootConfirmation, resolveBootRecordAuth } from "../app/boot-record.ts";
 import { reportBrowserAccessDenied } from "../app/browser-http.ts";
 import { trackForegroundActivity } from "../app/foreground-activity.ts";
 import { NativeGatewayAuthUnavailableError } from "../app/native-gateway-auth-contract.ts";
@@ -579,6 +575,11 @@ export class GatewayBrowserClient {
   }
 
   #offlineStorageRetired = false;
+  #receivedFreshGrant = false;
+
+  get receivedFreshGrant(): boolean {
+    return this.#receivedFreshGrant;
+  }
 
   get offlineRecoveryRetired(): boolean {
     return this.#offlineStorageRetired;
@@ -655,6 +656,9 @@ export class GatewayBrowserClient {
             role: plan.params.role ?? CONTROL_UI_OPERATOR_ROLE,
           }
         : null);
+    this.#receivedFreshGrant = Boolean(
+      binding && auth?.method === "token" && auth.deviceToken && !plan.selectedAuth.storedToken,
+    );
     if (binding && auth?.deviceToken) {
       const role = auth.role ?? binding.role;
       const scopes =
@@ -671,8 +675,7 @@ export class GatewayBrowserClient {
         confirmOnBoot:
           ownerBootstrap ||
           requiresBootConfirmation(auth.method) ||
-          requiresBootConfirmation(hello.snapshot?.authMode) ||
-          Boolean(bootDocumentProfile(this.#opts.url))
+          requiresBootConfirmation(hello.snapshot?.authMode, this.#opts.url)
             ? true
             : auth.method === "bootstrap-token" ||
                 (auth.method === "device-token" && !plan.selectedAuth.storedToken)

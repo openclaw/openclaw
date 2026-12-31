@@ -40,6 +40,7 @@ const sidebarScopes = new Map<
     revision: number | undefined;
     snapshot: Promise<SidebarSnapshotModel | null>;
     claimed: boolean;
+    protected: boolean;
   }
 >();
 
@@ -65,6 +66,7 @@ export function subscribeSidebarBootRetirement(
 export function admitSidebarBootScope(
   gateway: { readonly connectionRevision?: number },
   record: Pick<BootRecord, "scope" | "recoveryScope" | "profileId">,
+  confirmation?: Promise<boolean>,
 ): () => void {
   if (!record.recoveryScope) {
     return () => {};
@@ -79,13 +81,18 @@ export function admitSidebarBootScope(
     revision: gateway.connectionRevision,
     snapshot: Promise.resolve<SidebarSnapshotModel | null>(null),
     claimed: false,
+    protected: Boolean(confirmation),
   };
   sidebarScopes.set(gateway, entry);
   entry.snapshot = Promise.all([
     import("./session-snapshot-store.ts"),
     import("../../components/sidebar-snapshot-data.ts"),
+    confirmation,
   ])
-    .then(async ([{ SessionSnapshotStore }, { parseSidebarSnapshot }]) => {
+    .then(async ([{ SessionSnapshotStore }, { parseSidebarSnapshot }, confirmed]) => {
+      if (confirmed === false || sidebarScopes.get(gateway) !== entry) {
+        return null;
+      }
       const store = new SessionSnapshotStore();
       store.connect();
       try {

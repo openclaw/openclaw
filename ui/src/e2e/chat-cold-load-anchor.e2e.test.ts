@@ -158,7 +158,7 @@ suite.define(() => {
     },
   );
 
-  it("paints the cached tail, title, reply metadata, and progress before hello and reconciles in place", async () => {
+  it.each([false, true])("reconciles the cached chat in place (paired=%s)", async (paired) => {
     await suite.withPage(
       {
         viewport: { width: 1200, height: 900 },
@@ -236,9 +236,9 @@ suite.define(() => {
         ];
         const gateway = await installMockGateway(page, {
           sessionKey,
-          authMethod: "trusted-proxy",
+          authMethod: paired ? "device-token" : "trusted-proxy",
           subscriptionInitialHistory: false,
-          authMode: "trusted-proxy",
+          authMode: paired ? "token" : "trusted-proxy",
           featureMethods: ["chat.metadata", "chat.startup", "progressCard.get"],
           heldMethods: ["connect"],
           sessions: [session],
@@ -350,6 +350,16 @@ suite.define(() => {
         });
         await page.addInitScript(() => window.coldLoadTitleTrace?.holdCacheRead());
         await page.reload();
+        await gateway.waitForRequest("connect");
+        if (!paired) {
+          await page.locator("#openclaw-boot-composer").waitFor();
+          expect(await page.getByText(session.label, { exact: true }).count()).toBe(0);
+          expect(await page.locator(".chat-thread .chat-text").count()).toBe(0);
+          expect(await gateway.getRequests("chat.startup")).toHaveLength(0);
+          expect(await gateway.getRequests("sessions.messages.subscribe")).toHaveLength(0);
+          await gateway.deferNext("chat.startup");
+          await gateway.resolveDeferred("connect");
+        }
         await page.waitForFunction(() => window.coldLoadTitleTrace?.cacheReadPending);
         const pendingTitles = await page.evaluate(async () => {
           const titles: string[] = [];
@@ -396,7 +406,7 @@ suite.define(() => {
           window.coldLoadCard = document.querySelector('[data-progress-card-placement="details"]');
           return window.coldLoadSamples.slice(-20);
         });
-        expect(await gateway.getRequests("chat.startup")).toHaveLength(0);
+        expect(await gateway.getRequests("chat.startup")).toHaveLength(paired ? 0 : 1);
         expect(samples).toHaveLength(20);
         const titleWrites = await page.evaluate(() =>
           window.coldLoadTitleTrace
@@ -407,15 +417,21 @@ suite.define(() => {
         expect(titleWrites?.some((event) => event.title === "New session")).toBe(false);
         expectFrames(samples, session.label);
         expect(await gateway.getRequests("sessions.messages.unsubscribe")).toHaveLength(0);
-        await gateway.waitForRequest("connect");
         await page.evaluate(() => {
           window.coldLoadReconcileStart = window.coldLoadSamples?.length ?? 0;
           window.coldLoadTitleTrace?.mark("reconcile");
         });
-        expect(await gateway.getRequests("sessions.messages.subscribe")).toHaveLength(0);
+        expect(await gateway.getRequests("sessions.messages.subscribe")).toHaveLength(
+          paired ? 0 : 1,
+        );
         expect(await gateway.getRequests("sessions.messages.unsubscribe")).toHaveLength(0);
-        await gateway.resolveDeferred("connect");
+        if (paired) {
+          await gateway.resolveDeferred("connect");
+        }
         await gateway.waitForRequest("chat.startup");
+        if (!paired) {
+          await gateway.resolveDeferred("chat.startup");
+        }
         await gateway.waitForRequest("progressCard.get");
         await page.waitForFunction(() => {
           const pane = document.querySelector(".chat-pane-cache__pane--active") as

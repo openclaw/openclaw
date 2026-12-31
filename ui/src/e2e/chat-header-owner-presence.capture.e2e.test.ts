@@ -83,10 +83,10 @@ async function checkHeader(face: "chat" | "dashboard") {
       await gateway.waitForRequest("connect");
       await gateway.resolveDeferred("connect");
       await waitForControlUiGatewayReady(page);
-      const hello = await evaluateControlUiContext(
-        page,
-        (context) => context.gateway.snapshot.hello,
-      );
+      const { hello, selfId } = await evaluateControlUiContext(page, (app) => ({
+        hello: app.gateway.snapshot.hello,
+        selfId: app.gateway.snapshot.selfUser?.id,
+      }));
       await gateway.emitGatewayEvent("presence", { presence: hello?.snapshot?.presence });
       const header = page.locator(".chat-pane__header").first();
       const faces = header.locator(".chat-pane__presence .viewer-facepile");
@@ -99,7 +99,8 @@ async function checkHeader(face: "chat" | "dashboard") {
         await count(`[data-viewer-id="${id}"]`, 1);
       }
       await sharing.waitFor({ state: "visible" });
-      await page.getByText("Synthetic cached conversation.", { exact: true }).waitFor();
+      const conversation = page.getByText("Synthetic cached conversation.", { exact: true });
+      await conversation.waitFor();
       await page.evaluate(async () => {
         const pane = document.querySelector(".chat-pane-cache__pane--active");
         await Reflect.get(pane!, "sessionSnapshotStore").flush();
@@ -124,7 +125,23 @@ async function checkHeader(face: "chat" | "dashboard") {
       });
       await page.reload();
       await gateway.waitForRequest("connect");
-      await page.getByText("Synthetic cached conversation.", { exact: true }).waitFor();
+      await page.locator("aside.sidebar").waitFor();
+      expect(await header.count()).toBe(0);
+      expect(await conversation.count()).toBe(0);
+      expect(await faces.count()).toBe(0);
+      expect(await sharing.count()).toBe(0);
+      await gateway.deferNext("chat.startup");
+      await gateway.setMethodDelay("sessions.list", "forever");
+      await gateway.setMethodDelay("sessions.describe", "forever");
+      await gateway.setMethodDelay("chat.history", "forever");
+      await gateway.resolveDeferred("connect", {
+        ...hello,
+        snapshot: {
+          ...hello?.snapshot,
+          presence: hello?.snapshot?.presence?.filter((row) => row.user?.id === selfId),
+        },
+      });
+      await conversation.waitFor();
       expect(await header.locator(".viewer-avatar--overflow").textContent()).toBe("+2");
       const placeholder = header.locator("[inert] .chat-pane__sharing-trigger");
       await placeholder.waitFor({ state: "visible" });
@@ -137,13 +154,11 @@ async function checkHeader(face: "chat" | "dashboard") {
         membershipReads.length,
       );
       const cachedAvatar = await header.locator('[data-viewer-id="profile-ada"]').elementHandle();
-      await gateway.resolveDeferred("connect", {
-        ...hello,
-        snapshot: {
-          ...hello?.snapshot,
-          presence: hello?.snapshot?.presence?.filter((row) => row.user?.id === "profile-operator"),
-        },
-      });
+      await gateway.waitForRequest("sessions.messages.subscribe");
+      await gateway.resolveDeferred("chat.startup");
+      await gateway.setMethodDelay("chat.history", null);
+      await gateway.setMethodDelay("sessions.describe", null);
+      await gateway.setMethodDelay("sessions.list", null);
       await waitForControlUiGatewayReady(page);
       await header.locator("button.chat-pane__sharing-trigger").waitFor({ state: "visible" });
       expect(await sharing.boundingBox()).toEqual(cachedSharingBox);

@@ -167,7 +167,7 @@ export function createSidebarSnapshot(host: {
         const boot = consumeSidebarBootScope(gateway);
         if (boot?.revision === revision) {
           scope = boot.scope;
-          pending = true;
+          pending = !boot.protected;
           const current = captureScope();
           void boot.snapshot.then((model) => {
             synchronize();

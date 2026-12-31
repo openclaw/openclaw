@@ -70,7 +70,7 @@ async function seedBoundaryQueue(
 
 suite.define(() => {
   it.each(["archived", "read-only", "active", "deleted-parent"] as const)(
-    "restores %s session presentation before reconnect and accepts changed live state",
+    "restores %s session presentation after sign-in and accepts changed live state",
     async (mode) => {
       await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
         const archived = mode === "archived" || mode === "deleted-parent";
@@ -180,6 +180,13 @@ suite.define(() => {
         });
         await page.reload();
         await gateway.waitForRequest("connect");
+        expect(await page.getByText(text, { exact: true }).count()).toBe(0);
+        expect(await breadcrumb.count()).toBe(0);
+        const reads = ["sessions.messages.subscribe", "sessions.list", "sessions.describe"];
+        for (const method of reads) {
+          await gateway.deferNext(method);
+        }
+        await gateway.resolveDeferred("connect");
         await page.getByText(text, { exact: true }).waitFor();
         const paints = await page.evaluate(async () => {
           await new Promise(requestAnimationFrame);
@@ -207,7 +214,6 @@ suite.define(() => {
         }
         if (mode === "deleted-parent") {
           expect(await breadcrumb.count()).toBe(0);
-          await gateway.resolveDeferred("connect");
           return;
         }
         expect(await breadcrumb.textContent()).toBe(parent.displayName);
@@ -229,7 +235,10 @@ suite.define(() => {
         };
         await gateway.setSessionsListResponse({ sessions: [live] });
         await gateway.setMethodResponse("sessions.describe", { session: live });
-        await gateway.resolveDeferred("connect");
+        for (const method of reads) {
+          await gateway.waitForRequest(method);
+          await gateway.resolveDeferred(method);
+        }
         await expect.poll(() => unarchive.count()).toBe(mode === "active" ? 1 : 0);
         await expect.poll(() => breadcrumb.count()).toBe(0);
         if (mode !== "active") {
@@ -326,15 +335,22 @@ suite.define(() => {
       await gateway.waitForRequest("connect");
       try {
         expect(await gateway.getRequests("connect")).toHaveLength(1);
+        expect(await page.getByText("Original first-thread reply", { exact: true }).count()).toBe(
+          0,
+        );
+        expect(await getInitialHistoryRequests(gateway)).toHaveLength(0);
+        await gateway.deferNext("sessions.messages.subscribe");
+        await gateway.deferNext("chat.startup");
+        await gateway.resolveDeferred("connect");
         await expectReply("Original first-thread reply");
         expect(await pane.getByText("New second-thread reply", { exact: true }).count()).toBe(0);
-        expect(await getInitialHistoryRequests(gateway)).toHaveLength(0);
         await page.screenshot({
           path: join(suite.artifactDir, "matrix-cached-first-thread.png"),
           fullPage: true,
         });
       } finally {
-        await gateway.resolveDeferred("connect");
+        await gateway.resolveDeferred("sessions.messages.subscribe");
+        await gateway.resolveDeferred("chat.startup");
       }
       await expect
         .poll(async () => (await getInitialHistoryRequests(gateway, first.key)).length)

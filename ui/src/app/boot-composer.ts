@@ -6,10 +6,9 @@ import type { ApplicationGatewaySnapshot } from "./gateway.ts";
 export function bootDraftAccount(
   snapshot: ApplicationGatewaySnapshot,
   record: BootRecord | null,
-  viewer: string | undefined,
+  writer: string | undefined,
 ) {
-  const writer = viewer;
-  const scope = !viewer || viewer === record?.profileId ? record?.recoveryScope : undefined;
+  const scope = !writer || writer === record?.profileId ? record?.recoveryScope : undefined;
   if (snapshot.phase !== "connected") {
     if (scope && !record?.confirmOnBoot && scope === snapshot.client?.offlineRecoveryScope) {
       return "unknown";
@@ -40,14 +39,35 @@ type BootComposerDraft = {
   scroll: readonly [left: number, top: number];
 };
 
-const BOOT_COMPOSER_ID = "openclaw-boot-composer";
+const bootInput = () => globalThis.document?.getElementById?.("openclaw-boot-composer");
 
 let element: HTMLTextAreaElement | null = null;
 let pendingSession: string | undefined;
+let enteredHere = false;
+let preview: { textarea: HTMLTextAreaElement | null; release: () => void } | undefined;
 let scroll: readonly [left: number, top: number] = [0, 0];
-let stopHistory: (() => void) | undefined;
 let stopReloadGuard: (() => void) | undefined;
 const committedBootRegions = new Set<"sidebar" | "transcript">();
+
+export function requireBootDraftReview(): void {
+  element?.removeAttribute("data-submit-queued");
+  element?.setAttribute("data-review-required", "");
+}
+
+function watchBootInput() {
+  const input = bootInput();
+  if (input && input instanceof HTMLTextAreaElement) {
+    return listen(input, "beforeinput", () => {
+      if (!input.value) {
+        enteredHere = true;
+        input.autocomplete = "off";
+      }
+    });
+  }
+  return undefined;
+}
+
+let stopInput = watchBootInput();
 
 export function finishBootFrame(region?: "sidebar" | "transcript"): void {
   if (!region || committedBootRegions.add(region).size === 2) {
@@ -56,7 +76,7 @@ export function finishBootFrame(region?: "sidebar" | "transcript"): void {
 }
 
 export function adoptBootComposer(applicationRoute: boolean): void {
-  const candidate = document.getElementById(BOOT_COMPOSER_ID);
+  const candidate = bootInput();
   if (!(candidate instanceof HTMLTextAreaElement)) {
     return;
   }
@@ -66,21 +86,23 @@ export function adoptBootComposer(applicationRoute: boolean): void {
   }
   element = candidate;
   scroll = [candidate.scrollLeft, candidate.scrollTop];
+  const current = () => preview?.textarea ?? candidate;
   const releaseGuard = registerControlUiReloadGuard(
-    () => candidate.value.length === 0,
-    () => candidate.focus({ preventScroll: true }),
+    () => current().value.length === 0,
+    () => current().focus({ preventScroll: true }),
   );
   const stopBeforeUnload = listen(window, "beforeunload", (event) => {
-    if (candidate.value.length > 0) {
+    if (current().value.length > 0) {
       event.preventDefault();
       event.returnValue = "";
     }
   });
+  const stopHistory = listen(globalThis, "popstate", retireBootComposer);
   stopReloadGuard = () => {
     releaseGuard();
     stopBeforeUnload();
+    stopHistory();
   };
-  stopHistory = listen(globalThis, "popstate", retireBootComposer);
 }
 
 export function bootComposerElement(): HTMLTextAreaElement | null {
@@ -105,7 +127,11 @@ export function settleBootComposer(): void {
   }
 }
 
-export function takeBootComposer(sessionKey?: string, pending = false): BootComposerDraft | null {
+export function takeBootComposer(
+  sessionKey?: string,
+  pending = false,
+  pendingPreview?: typeof preview,
+): BootComposerDraft | null {
   const textarea = element;
   if (!textarea) {
     return null;
@@ -116,7 +142,18 @@ export function takeBootComposer(sessionKey?: string, pending = false): BootComp
   }
   if (pending) {
     pendingSession = sessionKey;
-    return null;
+    if (
+      preview ||
+      !pendingPreview ||
+      (!enteredHere &&
+        (!textarea.value || document.documentElement.hasAttribute("data-openclaw-boot-reload")))
+    ) {
+      return null;
+    }
+    preview = pendingPreview;
+    if (preview.textarea) {
+      preview.textarea.autocomplete = "off";
+    }
   }
   const draft: BootComposerDraft = {
     text: textarea.value,
@@ -125,17 +162,23 @@ export function takeBootComposer(sessionKey?: string, pending = false): BootComp
     selection: [textarea.selectionStart, textarea.selectionEnd, textarea.selectionDirection],
     scroll: textarea.isConnected ? [textarea.scrollLeft, textarea.scrollTop] : scroll,
   };
-  retireBootComposer();
+  if (!pending) {
+    retireBootComposer();
+  }
   return draft;
 }
 
 export function retireBootComposer(): void {
+  stopInput?.();
+  stopInput = undefined;
+  preview?.textarea?.removeAttribute("autocomplete");
+  preview?.release();
+  preview = undefined;
   stopReloadGuard?.();
   stopReloadGuard = undefined;
-  stopHistory?.();
-  stopHistory = undefined;
-  (element ?? globalThis.document?.getElementById?.(BOOT_COMPOSER_ID))?.remove();
+  (element ?? bootInput())?.remove();
   element = null;
   pendingSession = undefined;
+  enteredHere = false;
   scroll = [0, 0];
 }

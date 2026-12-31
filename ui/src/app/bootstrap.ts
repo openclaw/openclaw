@@ -164,18 +164,29 @@ export function bootstrapApplication(
   const router = createApplicationRouter();
   const draftRecord = initial.readStartupBootRecord(true);
   const bootRecord = draftRecord?.confirmOnBoot ? null : draftRecord;
-  let awaitingBoot = draftRecord?.confirmOnBoot;
+  const confirmation = draftRecord?.confirmOnBoot ? Promise.withResolvers<boolean>() : undefined;
+  let awaitingBoot = confirmation;
   let warmBoot = bootRecord !== null;
   const warmBootConnectionRevision = gateway.connectionRevision;
-  initial.prewarmChatSnapshot();
+  let admitChat = initial.prewarmChatSnapshot(draftRecord ?? undefined);
   if (startsApplicationRouter && !firstRunDefaultLanding) {
     warmApplicationRouteModule(router, applicationLocation, basePath);
   }
+  const settleBoot = (matches: boolean) => {
+    if (matches && admitChat) {
+      admitChat();
+    }
+    admitChat = undefined;
+    awaitingBoot?.resolve(matches);
+    awaitingBoot = undefined;
+  };
+  const rejectBoot = () => {
+    settleBoot(false);
+    warmBoot = false;
+    finishBootFrame();
+  };
   const stopWarmBootConnection = ownsWarmBoot
-    ? subscribeWarmBootConnection(gateway, draftRecord, () => {
-        warmBoot = false;
-        finishBootFrame();
-      })
+    ? subscribeWarmBootConnection(gateway, draftRecord, rejectBoot, settleBoot)
     : undefined;
   const agents = createAgentCapability(gateway);
   const startupLifecycle = createStartupLifecycle();
@@ -242,13 +253,6 @@ export function bootstrapApplication(
   }
   let firstPreferencesConnection = true;
   const stopBootstrapPreferences = gateway.subscribe((snapshot) => {
-    if (awaitingBoot && snapshot.phase === "connected") {
-      const scope = snapshot.hello?.auth?.recoveryScope ?? snapshot.client?.recoveryScope;
-      if (scope && draftRecord?.recoveryScope === scope) {
-        initial.prewarmChatSnapshot(draftRecord);
-      }
-      awaitingBoot = !scope && snapshot.client?.recoveryScopeReady === false;
-    }
     const account = draftAccount();
     if (
       account === "changed" ||
@@ -309,6 +313,9 @@ export function bootstrapApplication(
     }
     return channels;
   };
+  const sessionTarget = startsApplicationRouter
+    ? sessionRefFromPath(applicationLocation.pathname, basePath)
+    : null;
   const stopForegroundBootstrap = subscribeForegroundChatBootstrap({
     router,
     chatSubmissions,
@@ -316,9 +323,7 @@ export function bootstrapApplication(
     agents,
     agentSelection,
     connectionBootstrap,
-    initialChatRoute:
-      startsApplicationRouter &&
-      sessionRefFromPath(applicationLocation.pathname, basePath) !== null,
+    initialChatRoute: sessionTarget !== null,
   });
   const scopeUpgrade = createScopeUpgradeCapability(gateway);
   const sessions = createSessionCapability(gateway, agentSelection, {
@@ -326,7 +331,8 @@ export function bootstrapApplication(
       !startsApplicationRouter ||
       (!usesBrowserDrawer(isMobileNavLayout()) &&
         navigationUsesSessionRoster(routeIdFromPath(applicationLocation.pathname, basePath))),
-    bootRecord,
+    bootRecord: draftRecord,
+    confirmation: confirmation?.promise,
     connectionBootstrap,
   });
   const bootRecordPersistence = ownsWarmBoot
@@ -768,6 +774,9 @@ export function bootstrapApplication(
       if (startsApplicationRouter) {
         if (deferInitialLocationUntilGateway && initialFirstRunDecision) {
           steps.push(() => initialFirstRunDecision);
+        }
+        if (confirmation && sessionTarget?.kind === "literal" && sessionTarget.slugCandidate) {
+          steps.push(() => sessions.whenCachedRosterSettled());
         }
         steps.push(async () => {
           const pendingNavigation = pendingRouterStartNavigation;

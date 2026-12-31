@@ -309,6 +309,26 @@ it.each([false, true])(
   },
 );
 
+it("keeps pending edits local until a replacement confirms their owner", async () => {
+  const h = await setup();
+  h.offline();
+  await h.patch(true);
+  h.replace();
+  const replacement = h.current();
+  expect(replacement.offlineRecoveryScope).toBeUndefined();
+  expect(h.row()?.archived).toBe(true);
+  expect(h.writes()).toEqual([]);
+  const recoveryScope = "other-owner";
+  Object.assign(replacement, { recoveryScope });
+  replacement.testOptions.onHello?.({
+    ...gatewayHelloForMethods(["sessions.patch", "sessions.list", "sessions.subscribe"]),
+    auth: { role: "operator", scopes: ["operator.admin"], recoveryScope },
+  });
+  await vi.waitFor(() => expect(h.gateway.snapshot.deferredIntentCount).toBe(0));
+  expect(h.writes()).toEqual([]);
+  expect(h.row()?.archived).not.toBe(true);
+});
+
 it.each(["archive", "delete"])("rolls back a rejected offline %s", async (kind) => {
   const h = await setup();
   h.offline();

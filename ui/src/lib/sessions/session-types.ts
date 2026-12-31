@@ -152,6 +152,7 @@ export type SessionGateway = {
   readonly snapshot: {
     client: GatewayBrowserClient | null;
     phase: ApplicationGatewayPhase;
+    accessLost?: boolean;
     deferredIntentCount?: number;
     deferredIntentDraining?: boolean;
     restartPending?: boolean;

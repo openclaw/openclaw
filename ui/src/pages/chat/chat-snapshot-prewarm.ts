@@ -62,13 +62,33 @@ function matchesDockingViewport(layout: unknown): boolean {
   }
 }
 
-export function prewarmChatSnapshot(cacheKey: string): Promise<void> {
+function loadSnapshotStore() {
+  return import("./session-snapshot-store.ts");
+}
+
+export function stageProtectedChatSnapshot(cacheKey: string) {
+  const generation = snapshotStoreGeneration;
+  const record = Promise.all([readStoredChatSnapshotRecord(cacheKey), loadSnapshotStore()])
+    .then(([value, store]) =>
+      generation === snapshotStoreGeneration
+        ? (store.discardObsoleteProjection(cacheKey, value) ?? value)
+        : undefined,
+    )
+    .catch(() => undefined);
+  return () => {
+    if (generation === snapshotStoreGeneration) {
+      void prewarmChatSnapshot(cacheKey, record);
+    }
+  };
+}
+
+export function prewarmChatSnapshot(cacheKey: string, staged?: Promise<unknown>): Promise<void> {
   discardPrewarmedChatSnapshot();
   const generation = snapshotStoreGeneration;
   const entry: PrewarmedSnapshot = {
     cacheKey,
     cancelled: false,
-    promise: readStoredChatSnapshotRecord(cacheKey)
+    promise: (staged ?? readStoredChatSnapshotRecord(cacheKey))
       .then((record) => {
         if (entry.cancelled || generation !== snapshotStoreGeneration) {
           return undefined;
@@ -90,7 +110,7 @@ export function prewarmChatSnapshot(cacheKey: string): Promise<void> {
   entry.ready = (async () => {
     try {
       const [{ readPrewarmedChatSnapshot }] = await Promise.all([
-        import("./session-snapshot-store.ts"),
+        loadSnapshotStore(),
         loadChatHistoryStateValidator(),
       ]);
       if (pending !== entry || (await readPrewarmedChatSnapshot(cacheKey))) {

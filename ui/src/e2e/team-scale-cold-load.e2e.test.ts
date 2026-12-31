@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Page } from "playwright";
-import { expect, inject, it } from "vitest";
+import { expect, inject, it, onTestFinished } from "vitest";
 import { startControlUiBenchGatewayServer } from "../../../scripts/lib/control-ui-bench-gateway-server.ts";
 import {
   persistColdLoadWarmState,
@@ -17,6 +17,7 @@ import {
   controlUiSessionUrl,
   createControlUiMockBootstrapConfig,
   installMockGateway,
+  type MockGatewayControls,
   navigateToControlUiSession,
 } from "../test-helpers/control-ui-e2e.ts";
 import { createTeamScaleSidebarListOwner } from "../test-helpers/control-ui-sidebar-list-fixture.ts";
@@ -138,11 +139,71 @@ function queryHandler(method: string, run: (params: Record<string, unknown>) => 
   };
 }
 
+async function reloadTeam(
+  page: Page,
+  gateway: MockGatewayControls,
+  paired: boolean,
+  checkProtected?: () => Promise<void>,
+) {
+  await page.reload();
+  await gateway.waitForRequest("connect");
+  const method = await page.evaluate(() => {
+    const key = Object.keys(localStorage).find((name) =>
+      name.startsWith("openclaw.control.bootRecord.v1:"),
+    );
+    const record: unknown = key && JSON.parse(localStorage.getItem(key) ?? "null");
+    return record && typeof record === "object" && "authMethod" in record && record.authMethod;
+  });
+  expect(method).toBe(paired ? "device-token" : "trusted-proxy");
+  if (paired) {
+    return () => gateway.resolveDeferred("connect");
+  }
+  await page.locator("aside.sidebar").waitFor();
+  const titles = /Project (dashboard|discussion) \d+/;
+  expect(await page.getByText(titles).count()).toBe(0);
+  expect(await page.getByText("Synthetic scheduled check 1", { exact: true }).count()).toBe(0);
+  expect(await page.locator(".chat-virtual-row, .chat-text, .chat-image-frame").count()).toBe(0);
+  for (const row of await page.locator(".sidebar-recent-session").all()) {
+    expect((await row.textContent())?.trim()).toBe("New session");
+    expect(await row.locator(".sidebar-recent-session__title-skeleton").count()).toBe(1);
+  }
+  expect(await gateway.getRequests("sessions.messages.subscribe")).toHaveLength(0);
+  expect(await gateway.getRequests("sessions.list")).toHaveLength(0);
+  expect(await gateway.getRequests("chat.startup")).toHaveLength(0);
+  const fresh = [
+    "sessions.messages.subscribe",
+    "sessions.list",
+    "chat.history",
+    "cron.list",
+    "progressCard.get",
+    "sessions.resolve",
+    "controlUi.sessionPreview",
+    "forge.preview",
+  ];
+  await gateway.deferNext("chat.startup");
+  for (const name of fresh) {
+    await gateway.setMethodDelay(name, "forever");
+  }
+  await checkProtected?.();
+  await gateway.resolveDeferred("connect");
+  await gateway.waitForRequest("sessions.messages.subscribe");
+  const header = page.locator(".chat-pane__session-title-text");
+  await header.filter({ hasText: /^Project dashboard 1$/ }).waitFor();
+  await page.locator(".sidebar-recent-session", { hasText: titles }).first().waitFor();
+  await page.locator(".chat-virtual-row").first().waitFor();
+  return async () => {
+    for (const name of fresh) {
+      await gateway.setMethodDelay(name, null);
+    }
+    await gateway.resolveDeferred("chat.startup");
+  };
+}
+
 suite.define(() => {
   let sandboxAssets: ReturnType<typeof createControlUiTeamScaleFixture>["assets"] | undefined;
   const sandbox = useCanvasSandboxFixture((pathname) => sandboxAssets?.get(pathname));
 
-  it("loads a paged Team roster, pinned MCP dashboard, plugins, and inline widgets through a deep link", async () => {
+  it.each([false, true])("loads the Team dashboard and Details (paired=%s)", async (paired) => {
     const sandboxConfig = sandbox("");
     const fixture = createControlUiTeamScaleFixture({
       baseUrl: suite.server.baseUrl,
@@ -193,6 +254,9 @@ suite.define(() => {
         page,
         {
           ...fixture.scenario,
+          ...(paired
+            ? { authMethod: "device-token", authMode: "token", deviceToken: "synthetic-device" }
+            : {}),
           deferredMethods: ["connect"],
           featureMethods: [...fixture.scenario.featureMethods!, "progressCard.refresh"],
         },
@@ -425,8 +489,10 @@ suite.define(() => {
         await page.evaluate(readStoredWarmState, { ...warmInput, includeDrafts: true }),
       ).toEqual({ ...baseline, drafts: 0 });
       liveJobName = "A refreshed scheduled check 1";
-      await page.reload();
-      await gateway.waitForRequest("connect");
+      const resume = await reloadTeam(page, gateway, paired);
+      if (!paired) {
+        await gateway.waitForRequest("cron.list");
+      }
       await details.getByText("Synthetic scheduled check 1", { exact: true }).waitFor();
       expect(await sectionOrder()).toEqual(expectedSections);
       expect(await details.locator("openclaw-panel-loading-skeleton").count()).toBe(0);
@@ -440,7 +506,8 @@ suite.define(() => {
       ).toBe("·1");
       const cachedAppearance = await appearance();
       const chatUrl = page.url();
-      for (const [control, method] of controls) {
+      const offlineControls = paired ? controls : [];
+      for (const [control, method] of offlineControls) {
         expect(await control.getAttribute("aria-disabled")).toBe("true");
         expect(await control.getAttribute("disabled")).toBeNull();
         await control.scrollIntoViewIfNeeded();
@@ -463,7 +530,7 @@ suite.define(() => {
         .elementHandles();
       await waitForLayoutSettled(page, ".chat-details-desktop-body__content");
       const before = await geometry();
-      await gateway.resolveDeferred("connect");
+      await resume();
       await details.getByText(liveJobName, { exact: true }).waitFor();
       for (const [control] of controls) {
         await expect.poll(() => control.getAttribute("aria-disabled")).toBeNull();
@@ -490,7 +557,12 @@ suite.define(() => {
     sandboxAssets = fixture.assets;
     const facts = fixture.lateRowFacts!;
     const scenario = { ...fixture.scenario, deferredMethods: ["connect"] };
-    http.setFixtureReader((pathname, url) => {
+    const mediaPath = /assistant-media|artifacts\/download/u;
+    let pendingMedia: Promise<void> | undefined;
+    http.setFixtureReader(async (pathname, url) => {
+      if (pendingMedia && mediaPath.test(pathname)) {
+        await pendingMedia;
+      }
       if (pathname === "/control-ui-config.json") {
         return {
           body: JSON.stringify(createControlUiMockBootstrapConfig(scenario)),
@@ -603,7 +675,16 @@ suite.define(() => {
             "sessionSnapshotStore",
           ).flush();
         });
+        const stored = await page.evaluate(readStoredWarmState, {
+          sessionKey: fixture.selectedSessionKey,
+        });
+        expect(stored.transcript.messages.length).toBeGreaterThan(0);
         const requests = http.requests.length;
+        const mediaRequests = () =>
+          http.requests.slice(requests).filter(({ url }) => mediaPath.test(url));
+        const { promise, resolve: releaseMedia } = Promise.withResolvers<void>();
+        pendingMedia = promise;
+        onTestFinished(() => releaseMedia());
         await page.addInitScript(() => {
           const gates = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
           // oxlint-disable-next-line typescript/unbound-method -- call(this) preserves the native image receiver.
@@ -623,8 +704,16 @@ suite.define(() => {
             }
           });
         });
-        await page.reload();
-        await gateway.waitForRequest("connect");
+        const resume = await reloadTeam(page, gateway, false, async () => {
+          const titles = [facts.sessionTitle, ...facts.updateSources.map(({ title }) => title)];
+          for (const title of titles) {
+            expect(await page.getByText(title, { exact: true }).count()).toBe(0);
+          }
+          for (const method of ["sessions.resolve", "controlUi.sessionPreview"]) {
+            expect(await gateway.getRequests(method)).toHaveLength(0);
+          }
+          expect(mediaRequests()).toEqual([]);
+        });
         const text = thread.locator(".chat-group--inter-session .chat-bubble").last();
         await text.waitFor({ state: "attached" });
         await waitForLayoutSettled(page, ".chat-thread-inner");
@@ -675,9 +764,6 @@ suite.define(() => {
             counts: expect.objectContaining({ activity: 1 }),
           }),
         );
-        for (const method of ["sessions.resolve", "controlUi.sessionPreview"]) {
-          expect(await gateway.getRequests(method)).toHaveLength(0);
-        }
         expect(
           await thread
             .locator(".chat-image-frame img")
@@ -685,12 +771,10 @@ suite.define(() => {
               images.map((image) => image.getAttribute("src")?.startsWith("blob:")),
             ),
         ).toEqual([true, true]);
-        expect(
-          http.requests
-            .slice(requests)
-            .filter(({ url }) => /assistant-media|artifacts\/download/.test(url)),
-        ).toEqual([]);
-        await gateway.resolveDeferred("connect");
+        const completed = mediaRequests().filter((request) => request.completedAtMs !== undefined);
+        expect(completed).toEqual([]);
+        releaseMedia();
+        await resume();
         await page.waitForFunction(() =>
           Reflect.get(document.querySelector(".chat-pane-cache__pane--active")!, "transcriptReady"),
         );

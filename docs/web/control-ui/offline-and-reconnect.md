@@ -98,6 +98,10 @@ later offline reload. Online chat still works and saved data is retained.
   send the previous account's input.
 - A rejected sign-in or pairing, **Forget this browser**, and a credential change
   end cached access.
+- While a chat is open and visible, the Control UI refreshes its saved copies of up
+  to 20 recent conversations, including ones you haven't opened in this browser. It
+  skips archived conversations and waits for running ones to finish. Incognito
+  conversations are never cached.
 - Anyone with access to the browser profile can read its cached data. Clearing
   site data removes it, including drafts and sign-in state.
 
@@ -131,7 +135,8 @@ Personal sidebar pins work offline.
 
 You can type while signing in. A send queued during startup goes through only
 when the Gateway confirms the same account and you still have access to the chat.
-If you started typing without a known account, review the draft and send it yourself.
+If the account check has to retry or you started typing without a known account,
+your draft stays editable and unsent. Review it and send it yourself after sign-in.
 A different account cannot see the draft.
 
 After the first connection, text and attachment messages queue in the tab and

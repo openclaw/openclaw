@@ -276,16 +276,21 @@ suite.define(() => {
     },
   );
 
-  it.each([false, true])(
-    "reads Outputs after startup settles and releases hidden demand (history error=%s)",
-    async (historyError) => {
+  it.each([
+    { historyError: false, paired: false },
+    { historyError: true, paired: false },
+    { historyError: false, paired: true },
+    { historyError: true, paired: true },
+  ])(
+    "reads Outputs after startup settles and releases hidden demand (history error=$historyError, paired=$paired)",
+    async ({ historyError, paired }) => {
       const outputsOptions = { ...options, viewport: { width: 1280, height: 1000 } };
       await suite.withPage(outputsOptions, async ({ page }) => {
         const gateway = await installMockGateway(page, {
           ...scenario,
-          authMethod: "trusted-proxy",
+          authMethod: paired ? "device-token" : "trusted-proxy",
           subscriptionInitialHistory: false,
-          authMode: "trusted-proxy",
+          authMode: paired ? "token" : "trusted-proxy",
           heldMethods: ["connect", "chat.startup"],
           methodResponses: {
             "artifacts.list": {
@@ -325,6 +330,14 @@ suite.define(() => {
         );
         await page.reload();
         await gateway.waitForRequest("connect");
+        if (!paired) {
+          await page.locator("#openclaw-boot-composer").waitFor();
+          await nextPaint(page);
+          expect(await transcript.count()).toBe(0);
+          expect(await gateway.getRequests("chat.startup")).toHaveLength(0);
+          await gateway.resolveDeferred("connect");
+          await gateway.waitForRequest("chat.startup");
+        }
         await transcript.waitFor();
         await openChatDetails(page);
         await module.request;
@@ -333,10 +346,12 @@ suite.define(() => {
           .getByRole("status", { name: "Loading…", exact: true })
           .waitFor({ state: "attached" });
         await nextPaint(page);
-        expect(await gateway.getRequests("chat.startup")).toHaveLength(0);
-        await gateway.resolveDeferred("connect");
-        await gateway.waitForRequest("chat.startup");
-        await nextPaint(page);
+        expect(await gateway.getRequests("chat.startup")).toHaveLength(paired ? 0 : 1);
+        if (paired) {
+          await gateway.resolveDeferred("connect");
+          await gateway.waitForRequest("chat.startup");
+          await nextPaint(page);
+        }
         expect(
           await gateway.getRequests("artifacts.list", { messageRole: "assistant" }),
         ).toHaveLength(0);

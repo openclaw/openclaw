@@ -216,16 +216,13 @@ async function openStaleCachedChat(page: Page) {
   });
   await page.goto(controlUiSessionUrl(suite.server.baseUrl, cached));
   await page.getByText("Cached thread line 40:", { exact: false }).waitFor();
-  // A real visit leaves measured row heights in the snapshot it saves.
   const cachedSnapshotKey = await page
     .waitForFunction((target) => {
       const pane = document.querySelector(".chat-pane-cache__pane--active");
-      const cache: Map<string, { snapshot?: { widgetHeights?: object } }> | undefined =
+      const cache: Map<string, { snapshot?: object }> | undefined =
         pane && Reflect.get(pane, "state")?.chatMessagesBySession;
       const entry = cache && [...cache].find(([key]) => key.endsWith(`\u0000${target}`));
-      return entry && Object.keys(entry[1].snapshot?.widgetHeights ?? {}).length > 0
-        ? entry[0]
-        : "";
+      return entry?.[1].snapshot ? entry[0] : "";
     }, cached)
     .then((key) => key.jsonValue());
   await page.evaluate(async () => {
@@ -389,11 +386,14 @@ suite.define(() => {
       expect(await composer.inputValue()).toBe(value);
       expect(await blockers.count()).toBe(0);
     };
-    await expect.poll(rows).toEqual([saved.content]);
-    await expectDraft(draft);
-    const edited = "Draft edited with the cached chat open";
-    await composer.fill(edited);
-    await expectDraft(edited);
+    const boot = page.locator("#openclaw-boot-composer");
+    expect(await boot.isEditable()).toBe(true);
+    expect(await boot.inputValue()).toBe(draft);
+    expect(await rows()).toEqual([]);
+    const edited = "Draft edited while confirming sign-in";
+    await boot.fill(edited);
+    expect(await boot.inputValue()).toBe(edited);
+    expect(await rows()).toEqual([]);
     expect(await gateway.getRequests("chat.send")).toEqual([]);
     expect(await getInitialHistoryRequests(gateway)).toEqual([]);
     if (switched) {
@@ -416,7 +416,7 @@ suite.define(() => {
       });
       await gateway.resolveDeferred("connect");
       await page.waitForFunction(() => Reflect.has(window, "resumeDeviceTokenDigest"));
-      expect(await rows()).toEqual([saved.content]);
+      await expect.poll(rows).toEqual([saved.content]);
       await expectDraft(edited);
       expect(await pane.locator(".chat-send-btn--send").isDisabled()).toBe(true);
       expect(await gateway.getRequests("chat.send")).toEqual([]);

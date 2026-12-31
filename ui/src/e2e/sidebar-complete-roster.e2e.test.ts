@@ -213,6 +213,19 @@ suite.define(() => {
           );
 
           await page.reload();
+          await gateway.waitForRequest("connect");
+          await sidebar.waitFor();
+          await sidebar.locator(".sidebar-recent-session__title-skeleton").waitFor();
+          expect(await sidebar.getAttribute("data-snapshot-state")).toBe("live");
+          expect(await indicators()).toEqual([
+            { key: fixture.selectedSessionKey, unread: 0, badges: [] },
+          ]);
+          const childMatch = { spawnedBy: parentKey };
+          await gateway.deferNext("sessions.list", ownerMatch);
+          await gateway.deferNext("sessions.list", rootLast ? { ownerFirst: true } : childMatch);
+          await gateway.setMethodDelay("sessions.list", "forever");
+          const connectedAt = await page.evaluate(() => performance.now());
+          await gateway.resolveDeferred("connect");
           await page.locator('aside.sidebar[data-snapshot-state="cached"]').waitFor();
           await capture("cached");
           const cachedGeometry = await geometry();
@@ -241,17 +254,8 @@ suite.define(() => {
                   .map((row) => row.getAttribute("data-session-key")),
               { top: commonTop, bottom: commonBottom },
             );
-          const childMatch = { spawnedBy: parentKey };
-          await gateway.deferNext("sessions.list", ownerMatch);
-          if (rootLast) {
-            await gateway.deferNext("sessions.list", { ownerFirst: true });
-          } else {
-            await gateway.deferNext("sessions.list", childMatch);
-          }
-          await gateway.waitForRequest("connect");
           await pauseVirtualClock(page);
-          const connectedAt = await page.evaluate(() => performance.now());
-          await gateway.resolveDeferred("connect");
+          await gateway.setMethodDelay("sessions.list", null);
           await page.clock.runFor(100);
           const canonical = await gateway.waitForRequest("sessions.list", {
             match: { ownerFirst: true },

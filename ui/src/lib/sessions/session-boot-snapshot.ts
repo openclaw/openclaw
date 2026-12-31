@@ -18,10 +18,12 @@ import type { SessionGateway, SessionState } from "./session-types.ts";
 export function createSessionBootSnapshot(
   gateway: SessionGateway,
   agentSelection: { readonly state: { readonly selectedId: string | null } },
-  { bootRecord }: { bootRecord?: BootRecord | null },
+  { bootRecord, confirmation }: { bootRecord?: BootRecord | null; confirmation?: Promise<boolean> },
   host: { readState: () => SessionState; publish: (state: SessionState) => void },
 ) {
-  const stopAdmission = bootRecord ? admitSidebarBootScope(gateway, bootRecord) : undefined;
+  const stopAdmission = bootRecord
+    ? admitSidebarBootScope(gateway, bootRecord, confirmation)
+    : undefined;
   const scope = bootRecord?.recoveryScope
     ? {
         gatewayScope: bootRecord.scope,
@@ -84,9 +86,10 @@ export function createSessionBootSnapshot(
     }
     return undefined;
   });
-  let routingDefaults = bootRecord
-    ? { mainKey: bootRecord.agents.mainKey, scope: bootRecord.agents.scope }
-    : undefined;
+  let routingDefaults =
+    bootRecord && !confirmation
+      ? { mainKey: bootRecord.agents.mainKey, scope: bootRecord.agents.scope }
+      : undefined;
   const settled = new Promise<void>((resolve) => {
     if (!bootRecord || gateway.snapshot.phase === "connected") {
       resolve();
@@ -102,7 +105,7 @@ export function createSessionBootSnapshot(
         const roster = snapshot.roster;
         if (
           roster &&
-          gateway.snapshot.phase !== "connected" &&
+          (confirmation || gateway.snapshot.phase !== "connected") &&
           agentSelection.state.selectedId === initialAgentId &&
           roster.agentId === initialAgentId &&
           host.readState().result === null
@@ -145,7 +148,7 @@ export function createSessionBootSnapshot(
         cachedProfileId = undefined;
         retirement.abort();
         clear();
-      } else if (snapshot.phase === "connected") {
+      } else if (!confirmation && snapshot.phase === "connected") {
         retirement.abort();
       }
     },

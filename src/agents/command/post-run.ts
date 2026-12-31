@@ -365,6 +365,7 @@ export async function finalizeEmbeddedAgentCommand(params: {
               model: agentMeta?.model ?? fallbackModel,
               thinkLevel: effectiveTurnThinkLevel,
               thinkingCatalog: effectiveTurnThinkingCatalog,
+              fastMode: params.opts.fastMode,
               profiles: maintenanceProfiles,
               senderIsOwner: params.opts.senderIsOwner,
             }),

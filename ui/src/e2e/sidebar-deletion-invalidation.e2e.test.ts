@@ -212,6 +212,10 @@ suite.define(() => {
         const pages = [page, await context.newPage()];
         const row = (target: typeof page, key: string) =>
           target.locator(`aside.sidebar [data-session-key="${key}"]`);
+        const retainedBadge = (target: typeof page) =>
+          row(target, retained.key).locator(
+            `[data-pull-request-state="open"][aria-label*="#${captureNumber}"]`,
+          );
         const gateways: Array<Awaited<ReturnType<typeof installMockGateway>>> = [];
         for (const target of pages) {
           const gateway = await installMockGateway(target, {
@@ -271,10 +275,7 @@ suite.define(() => {
             },
             { key: retained.key, number: captureNumber },
           );
-          await row(target, retained.key)
-            .locator(`[data-pull-request-state="open"][aria-label*="#${captureNumber}"]`)
-            .first()
-            .waitFor();
+          await retainedBadge(target).first().waitFor();
           await target.evaluate(() => window.openclawDeletionSnapshotProbe.captured);
         }
         await pauseVirtualClock(page);
@@ -348,9 +349,22 @@ suite.define(() => {
           path: `${suite.artifactDir}/${subagent ? "subagent" : "normal"}-live.png`,
         });
         await page.reload();
-        await gateways[0]!.waitForRequest("connect");
+        const gateway = gateways[0]!;
+        await gateway.waitForRequest("connect");
+        await page.locator("aside.sidebar").waitFor();
+        const retainedRow = row(page, retained.key);
+        const retainedTitle = retainedRow.getByText(retained.label, { exact: true });
+        await retainedRow.first().waitFor();
+        expect(await retainedTitle.count()).toBe(0);
+        expect(await retainedBadge(page).count()).toBe(0);
+        expect(await row(page, deleted.key).count()).toBe(0);
+        await gateway.setMethodDelay("sessions.list", "forever");
+        await gateway.setMethodDelay("sessions.describe", "forever");
+        await gateway.resolveDeferred("connect");
         await page.locator('aside.sidebar[data-snapshot-state="cached"]').waitFor();
-        await row(page, retained.key).first().waitFor();
+        await retainedRow.first().waitFor();
+        await retainedTitle.first().waitFor();
+        await retainedBadge(page).first().waitFor();
         expect(await row(page, deleted.key).count()).toBe(0);
         await page.locator("aside.sidebar").screenshot({
           path: `${suite.artifactDir}/${subagent ? "subagent" : "normal"}-cached.png`,

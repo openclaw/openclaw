@@ -1605,7 +1605,10 @@
             return;
           }
           event.preventDefault();
-          input.toggleAttribute("data-submit-queued", input.value.trim() !== "");
+          input.toggleAttribute(
+            "data-submit-queued",
+            !input.hasAttribute("data-review-required") && input.value.trim() !== "",
+          );
         });
         input.addEventListener("input", function () {
           input.removeAttribute("data-submit-queued");

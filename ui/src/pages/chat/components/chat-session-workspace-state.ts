@@ -42,6 +42,14 @@ export function clearWorkspaceTimer(workspace: SessionWorkspaceState | undefined
   }
 }
 
+export function retireSessionWorkspaceFileLinks(workspace: SessionWorkspaceState | undefined) {
+  if (!workspace) {
+    return;
+  }
+  workspace.fileLinksRetired = true;
+  workspace.retireFileLinks?.();
+}
+
 const checkoutSidebarContents = new WeakSet<object>();
 
 export function trackSessionCheckoutSidebar(content: SidebarSelection) {
@@ -73,6 +81,7 @@ export function getSessionWorkspace(state: SessionWorkspaceHost): SessionWorkspa
   }
   clearSessionCheckoutSidebar(state);
   clearWorkspaceTimer(current);
+  retireSessionWorkspaceFileLinks(current);
   const next = createSessionWorkspaceState(state);
   state.sessionWorkspaceState = next;
   return next;
@@ -429,6 +438,7 @@ export function retireSessionWorkspaceCheckout(state: SessionWorkspaceHost) {
   }
   clearSessionCheckoutSidebar(state);
   clearWorkspaceTimer(current);
+  retireSessionWorkspaceFileLinks(current);
   state.sessionWorkspaceState = createSessionWorkspaceState(state);
   for (const [role, count] of artifactDemands.get(state) ?? []) {
     if (count > 0) {

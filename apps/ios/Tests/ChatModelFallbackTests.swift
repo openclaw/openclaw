@@ -57,6 +57,42 @@ final class ChatModelFallbackTests: XCTestCase {
         XCTAssertEqual(OpenClawChatViewModel.dedupeMessages([route, replay]).count, 1)
     }
 
+    func testAnIdleReturnShowsOneLinePerRequest() throws {
+        func reply(_ id: String, before: Int?) -> String {
+            let size = before.map { #","promptTokensBefore":\#($0)"# } ?? ""
+            return #"{"role":"assistant","provider":"openai","model":"gpt-4o","content":"\#(id)","#
+                + #""usage":{"input":10,"contextUsage":{"state":"available","promptTokens":59000,"totalTokens":59100}},"#
+                + #""__openclaw":{"id":"\#(id)","contextHandoff":{"omitted":40,"idle":true\#(size)}}}"#
+        }
+        let rows = [
+            #"{"role":"user","content":"Hello again","__openclaw":{"id":"ask"}}"#,
+            reply("first", before: 212_000),
+            #"{"role":"user","content":"Faster","__openclaw":{"id":"steer","steerTargetRunId":"run"}}"#,
+            reply("second", before: 212_000),
+            #"{"role":"user","content":"photo.png","__openclaw":{"id":"late","lateMedia":true}}"#,
+            reply("retry", before: 212_000),
+            #"{"role":"user","content":"And now?","__openclaw":{"id":"next"}}"#,
+            reply("third", before: nil),
+            #"{"role":"assistant","content":"Plain","__openclaw":{"id":"plain","contextHandoff":{"omitted":4}}}"#,
+            #"{"role":"system","content":"Compaction","__openclaw":{"id":"summary","kind":"compaction","#
+                + #""idle":true,"tokensBefore":180000,"tokensAfter":42000}}"#,
+        ]
+        let decoded = try JSONDecoder().decode(
+            [OpenClawChatMessage].self, from: Data("[\(rows.joined(separator: ","))]".utf8))
+        let saved = try JSONDecoder().decode([OpenClawChatMessage].self, from: JSONEncoder().encode(decoded))
+        for messages in [decoded, saved] {
+            let built = ChatTranscriptRow.build(from: messages)
+            let lines = built.enumerated().compactMap { index, row -> String? in
+                guard case let .historyDivider(line) = row else { return nil }
+                return "\(index) " + [line.label, line.metric].compactMap(\.self).joined(separator: " · ")
+            }
+            XCTAssertEqual(
+                lines,
+                ["1 Idle compacted · 212k → 59k tokens", "8 Idle compacted", "11 Idle compacted · 180k → 42k tokens"])
+            XCTAssertEqual(Set(built.map(\.id)).count, built.count)
+        }
+    }
+
     func testOnlyCompleteAssistantNoticesReplaceProse() throws {
         let original = try self.notice()
         let prose = try XCTUnwrap(original.content.first?.text)

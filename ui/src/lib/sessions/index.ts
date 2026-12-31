@@ -77,7 +77,7 @@ export function createSessionCapability(
   agentSelection: SelectedAgentSource,
   cacheOptions: SessionCacheOptions = {},
 ): SessionCapability {
-  let state = createSessionState(cacheOptions.bootRecord);
+  let state = createSessionState(cacheOptions.confirmation ? null : cacheOptions.bootRecord);
   let presentation: SessionCapability["presentation"] = { result: null, agentId: null };
   let reconnectListRevision: number | null = null;
   let presentationProfileId =
@@ -463,7 +463,9 @@ export function createSessionCapability(
     const selfUserId = presentationScope.displayUser?.id.trim() || null;
     const samePresentationScope = presentationKey === presentationScope.key;
     const retainDeferredIntents =
-      samePresentationScope && Boolean(next.deferredIntentCount || next.deferredIntentDraining);
+      !next.accessLost &&
+      samePresentationScope &&
+      Boolean(next.deferredIntentCount || next.deferredIntentDraining);
     const identityChanged =
       (previousClient !== null && previousClient !== next.client) || !samePresentationScope;
     presentationKey = presentationScope.key;
@@ -486,7 +488,9 @@ export function createSessionCapability(
       reconnectListRevision = canonicalListRevision + 1;
     }
     roster.observeGateway(next, connectionChanged);
-    cacheLifecycle.synchronize(next);
+    if (!retainDeferredIntents || next.phase !== "reconnecting" || state.resultCached) {
+      cacheLifecycle.synchronize(next);
+    }
     connectionClient = next.client;
     githubPublication.observeRows([]);
     if (connectionChanged) {

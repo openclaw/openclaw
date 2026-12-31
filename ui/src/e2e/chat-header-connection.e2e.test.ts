@@ -80,9 +80,14 @@ suite.define(() => {
       await capture("empty", panel);
     }));
 
-  it.each(["chat", "dashboard"] as const)(
-    "keeps cached %s header geometry through a slow or failed connection",
-    async (face) => {
+  it.each([
+    { face: "chat", paired: false },
+    { face: "dashboard", paired: false },
+    { face: "chat", paired: true },
+    { face: "dashboard", paired: true },
+  ] as const)(
+    "keeps cached $face header geometry through a slow or failed connection (paired=$paired)",
+    async ({ face, paired }) => {
       await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
         const fixture = createControlUiTeamScaleFixture({
           baseUrl: suite.server.baseUrl,
@@ -114,6 +119,9 @@ suite.define(() => {
           page,
           {
             ...fixture.scenario,
+            ...(paired
+              ? { authMethod: "device-token", authMode: "token", deviceToken: undefined }
+              : {}),
             sessionArchiveFiltering: true,
             heldMethods: ["connect", "sessions.branches.list", "chat.history"],
             methodResponses: {
@@ -205,7 +213,8 @@ suite.define(() => {
         });
         const capture = async (name: string) => {
           if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
-            await page.screenshot({ path: path.join(suite.artifactDir, `${face}-${name}.png`) });
+            const stage = paired ? `paired-${name}` : name;
+            await page.screenshot({ path: path.join(suite.artifactDir, `${face}-${stage}.png`) });
           }
         };
 
@@ -217,23 +226,38 @@ suite.define(() => {
           .poll(async () => {
             await page.clock.runFor(16);
             return (
-              (await gateway.getRequests("connect")).length > 0 && (await conversation.isVisible())
+              (await gateway.getRequests("connect")).length > 0 &&
+              (await (paired ? conversation : page.locator("aside.sidebar")).isVisible())
             );
           })
           .toBe(true);
+        expect(await status.count()).toBe(0);
+        expect(await header.locator(".chat-header-session-menu__trigger").count()).toBe(0);
+        if (!paired) {
+          expect(await conversation.count()).toBe(0);
+          expect(await header.count()).toBe(0);
+          expect(await boundary.count()).toBe(0);
+          await page.clock.fastForward(2_000);
+          expect(await conversation.count()).toBe(0);
+          expect(await header.count()).toBe(0);
+          await gateway.deferNext("chat.startup");
+          await gateway.setMethodDelay("sessions.list", "forever");
+          await gateway.setMethodDelay("sessions.describe", "forever");
+          await page.clock.resume();
+          await gateway.resolveDeferred("connect");
+          await conversation.waitFor();
+        }
         await page.evaluate(() => document.fonts.ready.then(() => undefined));
         expect.soft(await boundary.textContent()).toBe(finalBoundary);
         await capture("boot");
-        expect(await status.count()).toBe(0);
-        expect(await header.locator(".chat-header-session-menu__trigger").count()).toBe(0);
         const before = await geometry();
         expect.soft(before).toEqual(settled);
         expect.soft(await footerGeometry()).toEqual(settledFooter);
-        await page.clock.fastForward(2_000);
-        await status.waitFor({ state: "visible" });
-        expect.soft(await geometry()).toEqual(before);
-        expect(
-          await status.evaluate((element) => {
+        if (paired) {
+          await page.clock.fastForward(2_000);
+          await status.waitFor({ state: "visible" });
+          expect.soft(await geometry()).toEqual(before);
+          const placement = await status.evaluate((element) => {
             const indicator = element.getBoundingClientRect();
             const headerBounds = element.closest(".chat-pane__header")!.getBoundingClientRect();
             const hit = document.elementFromPoint(
@@ -266,14 +290,25 @@ suite.define(() => {
                     indicator.bottom,
                 ),
             };
-          }),
-        ).toEqual({ belowHeader: true, centerOffset: 0, onTop: true, lanesBelow: true });
-        expect(await status.locator(".chat-pane__connection-state").textContent()).toBe(
-          "Connecting",
-        );
-        await capture("slow");
-        await page.clock.resume();
-        await gateway.resolveDeferred("connect");
+          });
+          expect(placement).toEqual({
+            belowHeader: true,
+            centerOffset: 0,
+            onTop: true,
+            lanesBelow: true,
+          });
+          expect(await status.locator(".chat-pane__connection-state").textContent()).toBe(
+            "Connecting",
+          );
+          await capture("slow");
+          await page.clock.resume();
+          await gateway.resolveDeferred("connect");
+        } else {
+          await gateway.waitForRequest("sessions.messages.subscribe");
+          await gateway.resolveDeferred("chat.startup");
+          await gateway.setMethodDelay("sessions.describe", null);
+          await gateway.setMethodDelay("sessions.list", null);
+        }
         await status.waitFor({ state: "hidden" });
         await header.locator(".chat-header-session-menu__trigger").waitFor();
         expect.soft(await boundary.textContent()).toBe(finalBoundary);

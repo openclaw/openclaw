@@ -341,6 +341,13 @@ suite.define(() => {
             expect(requestedComposition).toHaveLength(1);
             return;
           }
+          await gateway.waitForRequest("connect");
+          expect(await details.locator("section.chat-details-session").count()).toBe(0);
+          expect(await progress.count()).toBe(0);
+          if (!archived) {
+            await gateway.deferNext("sessions.processes.list");
+          }
+          await gateway.resolveDeferred("connect");
           if (environmentModule && compositionModule) {
             await compositionModule.request;
             compositionModule.release();
@@ -356,7 +363,6 @@ suite.define(() => {
             ).toBe(0);
             environmentModule.release();
           }
-          await gateway.waitForRequest("connect");
           await details.locator("section.chat-details-session").waitFor();
           if (archived) {
             expect(await progress.count()).toBe(0);
@@ -374,8 +380,9 @@ suite.define(() => {
               );
             }
           }
-          if (!delayedEnvironment) {
-            await gateway.resolveDeferred("connect");
+          if (!delayedEnvironment && !archived) {
+            await gateway.waitForRequest("sessions.processes.list");
+            await gateway.resolveDeferred("sessions.processes.list");
           }
           await details.getByText("feature/verification", { exact: true }).waitFor();
           if (!archived) {
@@ -432,7 +439,7 @@ suite.define(() => {
           }
           expect(new Set(frames.map((frame) => frame.progress))).toEqual(new Set([loaded]));
           if (delayedEnvironment) {
-            await gateway.resolveDeferred("connect");
+            await gateway.resolveDeferred("sessions.processes.list");
             return;
           }
           if (!archived && face === "chat") {

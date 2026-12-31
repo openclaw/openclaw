@@ -52,7 +52,7 @@ const requestSchema = z.union(
   ],
   {
     error:
-      "ClawHub cards take either query (with optional kind) to search, or plugin or skill alone to name one exact package.",
+      "ClawHub cards take either query (with optional kind) to search, or plugin or skill alone to name one exact package. Omit clawhub to send an ordinary message.",
   },
 );
 

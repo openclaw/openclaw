@@ -100,6 +100,16 @@ export function waitForPrewarmedChatSnapshot(
   );
 }
 
+export function discardObsoleteProjection(sessionKey: string, value: unknown) {
+  if (
+    value !== undefined &&
+    asOptionalRecord(value)?.projectionVersion !== CHAT_SNAPSHOT_PROJECTION_VERSION
+  ) {
+    return deleteStoredChatSnapshot(sessionKey, "cache-eviction");
+  }
+  return undefined;
+}
+
 async function readSnapshotRecord(
   sessionKey: string,
   value: unknown,
@@ -108,8 +118,9 @@ async function readSnapshotRecord(
   if (value === undefined || !isCurrent() || !isPersistableChatSnapshotKey(sessionKey)) {
     return null;
   }
-  if (asOptionalRecord(value)?.projectionVersion !== CHAT_SNAPSHOT_PROJECTION_VERSION) {
-    await deleteStoredChatSnapshot(sessionKey, "cache-eviction");
+  const eviction = discardObsoleteProjection(sessionKey, value);
+  if (eviction) {
+    await eviction;
     return null;
   }
   const record = await parseSnapshotRecord(value, sessionKey);

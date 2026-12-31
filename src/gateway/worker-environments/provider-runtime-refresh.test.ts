@@ -444,25 +444,21 @@ describe("worker environment runtime upgrades", () => {
               }),
             ],
       );
-      await gitInit(testState.root);
-      const fixture = await createHarness(testState.stateDb, restarted.placements, {
-        workspacePath: testState.root,
-      });
       const openWorkspace = async () => {
         expect(h.events).toEqual(unchanged ? [] : ["stopped", "installed"]);
         return {
-          ...fixture.tunnelHandle(h.environment.ownerEpoch),
+          ...recovery.tunnelHandle(h.environment.ownerEpoch),
           environmentId: h.environment.environmentId,
         };
       };
       vi.spyOn(h.tunnelManager, "start").mockImplementation(openWorkspace);
       vi.mocked(h.nodeTunnelManager.start).mockImplementation(openWorkspace);
       h.destroy.mockImplementation(async () => {
-        expect(fixture.log).toContain("workspace:verify-local");
+        expect(recovery.log).toContain("workspace:verify-local");
         expect(await restarted.placements.listPendingWorkspaceResultsAsync()).toMatchObject([
           { workspaceAcceptedAtMs: expect.any(Number) },
         ]);
-        fixture.log.push("provider:release");
+        recovery.log.push("provider:release");
       });
       const publicationAuthority: boolean[] = [];
       const unsubscribe = sessionChanges.subscribeFacts(() => {
@@ -508,7 +504,7 @@ describe("worker environment runtime upgrades", () => {
                 support.assistantEvent(identity, "recovery cannot execute"),
               ),
             ).resolves.toEqual({ ok: false, closeReason: "placement-mismatch" });
-            fixture.log.push("worker-authority:denied-before-io");
+            recovery.log.push("worker-authority:denied-before-io");
           }
           await reconcileEnvironment(environmentId);
         },
@@ -530,7 +526,7 @@ describe("worker environment runtime upgrades", () => {
         expect(restarted.placements.get(REQUEST.sessionId)).toMatchObject({
           state: "reclaimed",
           turnClaim: null,
-          workspaceBaseManifestRef: fixture.reconciledManifestRef,
+          workspaceBaseManifestRef: recovery.reconciledManifestRef,
         });
         expect(await restarted.placements.listPendingWorkspaceResultsAsync()).toEqual([]);
       } finally {

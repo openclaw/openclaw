@@ -5,13 +5,13 @@ import { resolveThemeBranding } from "../../../packages/gateway-protocol/src/the
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { AgentsListResult, GatewayAgentRow, GatewaySessionRow } from "../api/types.ts";
-import type { RouteId } from "../app-routes.ts";
 import {
   createSessionCapabilityHarness,
   sessionsResult,
 } from "../lib/sessions/session-capability.test-support.ts";
 import { setupSidebarTest } from "../test-helpers/app-sidebar-setup.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
+import type { ShellRouteState } from "./app-host-route-state.ts";
 import { createShellOwner, mountShellView, settleShell } from "./app-host-solid.test-support.ts";
 import { bootstrapApplication } from "./bootstrap.ts";
 import type { ApplicationContext } from "./context.ts";
@@ -19,7 +19,7 @@ import { currentThemeBranding, setCurrentThemeBranding } from "./theme-branding.
 
 type ShellDocumentTitleState = {
   activeSessionKey: string;
-  routeState: { routeId?: RouteId };
+  routeState: ShellRouteState;
   runtime?: { context: ApplicationContext };
   syncDocumentTitle: () => void;
 };
@@ -71,7 +71,7 @@ async function createConnectedSessionShell() {
   mountShellView(shell);
   shell.connect();
   await settleShell(shell);
-  shell.routeState = { routeId: "chat" };
+  shell.routeState = { routeId: "chat", renderedSessionKey: active.key };
   shell.activeSessionKey = active.key;
   await vi.dynamicImportSettled();
   await settleShell(shell);
@@ -149,19 +149,22 @@ describe("OpenClaw shell document title", () => {
     },
   );
 
-  it("uses the active session's derived title for a non-main chat", () => {
+  it("never titles an incoming chat link with the previous selection", () => {
     const session: GatewaySessionRow = {
       key: "agent:main:dashboard:quarterly-launch",
       kind: "direct",
       updatedAt: 1,
       derivedTitle: "Quarterly launch plan",
     };
-    const shell = createShell(createContext({ sessions: [session] }));
+    const previous = { ...session, key: "agent:main:previous", derivedTitle: "Previous chat" };
+    const shell = createShell(createContext({ sessions: [previous, session] }));
+    shell.activeSessionKey = previous.key;
     shell.routeState = { routeId: "chat" };
-    shell.activeSessionKey = session.key;
-
     shell.syncDocumentTitle();
+    expect(document.title).toBe("Chat — OpenClaw");
 
+    shell.routeState = { routeId: "chat", renderedSessionKey: session.key };
+    shell.syncDocumentTitle();
     expect(document.title).toBe("Quarterly launch plan — OpenClaw");
   });
 
@@ -207,7 +210,7 @@ describe("OpenClaw shell document title", () => {
     sessions.patchRowLocal(background.key, { derivedTitle: "Retired title" });
     expect(document.title).toBe("New context is pending");
     await settleShell(shell);
-    shell.routeState = { routeId: "chat" };
+    shell.routeState = { routeId: "chat", renderedSessionKey: background.key };
     shell.activeSessionKey = background.key;
     await settleShell(shell);
     replacement.sessions.patchRowLocal(background.key, { derivedTitle: "Replacement title" });
@@ -231,7 +234,7 @@ describe("OpenClaw shell document title", () => {
         agentsList: roster("main", [{ id: "molty", name: "Molty" }]),
       }),
     );
-    shell.routeState = { routeId: "chat" };
+    shell.routeState = { routeId: "chat", renderedSessionKey: "global" };
     shell.activeSessionKey = "global";
 
     shell.syncDocumentTitle();
@@ -249,7 +252,7 @@ describe("OpenClaw shell document title", () => {
     const shell = createShell(
       createContext({ sessions: [session], agentsList: roster("main", []) }),
     );
-    shell.routeState = { routeId: "chat" };
+    shell.routeState = { routeId: "chat", renderedSessionKey: session.key };
     shell.activeSessionKey = session.key;
 
     shell.syncDocumentTitle();

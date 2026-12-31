@@ -200,21 +200,34 @@ suite.define(() => {
             expect(await saveScroll(inputOffset)).toBe(inputOffset);
             await page.reload();
             await gateway.waitForRequest("connect");
+            const sidebar = page.locator('aside.sidebar[data-snapshot-state="live"]');
+            await sidebar.locator(".sidebar-recent-session__title-skeleton").waitFor();
+            const row = page.locator(".sidebar-recent-session");
+            expect(await row.count()).toBe(1);
+            expect(await row.getAttribute("data-session-key")).toBe(fixture.selectedSessionKey);
+            expect((await row.textContent())?.trim()).toBe("New session");
+            expect(
+              await sidebar
+                .locator(".session-row-badge, .session-unread-dot, .session-glyph__badge--unread")
+                .count(),
+            ).toBe(0);
+            expect(
+              await evaluateControlUiContext(page, (app) => app.gateway.snapshot.hello),
+            ).toBeNull();
+            await gateway.setMethodDelay("sessions.list", "forever");
+            await gateway.resolveDeferred("connect");
             await page.locator('aside.sidebar[data-snapshot-state="cached"]').waitFor();
             await page.evaluate(() => Reflect.get(window, "__sidebarPresentation").nextFrame());
             expect(
               await page.locator(".sidebar-shell__body").evaluate((element) => element.scrollTop),
             ).toBe(0);
-            expect(
-              await evaluateControlUiContext(page, (app) => app.gateway.snapshot.hello),
-            ).toBeNull();
             const artifact = `${hasTouch ? "coarse" : "fine"}-${face}-${inputOffset}`;
             if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
               await page
                 .locator("aside.sidebar")
                 .screenshot({ path: path.join(suite.artifactDir, `${artifact}-cached.png`) });
             }
-            await gateway.resolveDeferred("connect");
+            await gateway.setMethodDelay("sessions.list", null);
             await page
               .locator('aside.sidebar[data-snapshot-state="live"][data-snapshot-saved="true"]')
               .waitFor();

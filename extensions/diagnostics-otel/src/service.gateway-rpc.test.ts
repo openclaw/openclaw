@@ -64,7 +64,7 @@ function expectRpcPoints(
   );
 }
 
-const healthRpc = { type: "gateway.rpc", method: "health" } as const;
+const chatRpc = { type: "gateway.rpc", method: "chat.send" } as const;
 const completed = { durationMs: 100, outcome: "completed" } as const;
 
 function emitCompletedExec(scope: DiagnosticTraceContext | undefined) {
@@ -96,7 +96,7 @@ async function queuedCopy(probe: DiagnosticTraceContext) {
   return copiedParent!;
 }
 
-test("marks a queued local message parent missing only after eviction", async () => {
+test("marks the local parent of queued messages and exec missing only after eviction", async () => {
   await startOtelService({ traces: true });
   const dispatch = (scope: DiagnosticTraceContext) => {
     const message = { channel: "web", trace: scope };
@@ -108,6 +108,7 @@ test("marks a queued local message parent missing only after eviction", async ()
   const copy = await queuedCopy(parent);
   const child = async () => {
     const scope = structuredClone(createChildDiagnosticTraceContext(copy));
+    emitCompletedExec(copy);
     emit({ type: "message.processed", channel: "hook", trace: scope, ...completed });
     await waitForDiagnosticEventsDrained();
     return finishedSpans().findLast(
@@ -127,6 +128,19 @@ test("marks a queued local message parent missing only after eviction", async ()
   const expired = await child();
   expect(expired.parentSpanContext).toBeUndefined();
   expect(expired.attributes["openclaw.parent_missing"]).toBe(true);
+  const execs = finishedSpansNamed("openclaw.exec");
+  expect(execs.map((span) => span.parentSpanContext?.spanId)).toEqual([
+    original.spanContext().spanId,
+    undefined,
+  ]);
+  expect(execs.map((span) => span.attributes["openclaw.parent_missing"])).toEqual([
+    undefined,
+    true,
+  ]);
+  expect(execs.map((span) => span.attributes["openclaw.exec.root"])).toEqual([
+    undefined,
+    undefined,
+  ]);
 });
 
 test("exports the HTTP server span and resolves its real ID for live and late children", async () => {
@@ -137,7 +151,7 @@ test("exports the HTTP server span and resolves its real ID for live and late ch
         trace: DiagnosticTraceContext,
         method: string,
         scheme: "http" | "https",
-      ) => (statusCode?: number) => void)
+      ) => (statusCode?: number, failed?: boolean, route?: string) => void)
     | undefined;
   let resolve:
     | ((trace: DiagnosticTraceContext, purpose?: "postgres") => DiagnosticTraceContext | undefined)
@@ -194,6 +208,7 @@ test("exports the HTTP server span and resolves its real ID for live and late ch
     status: { code: SpanStatusCode.ERROR },
   });
   expect(live?.spanId).toBe(server?.spanContext().spanId);
+  expect(server?.attributes).not.toHaveProperty("http.route");
   expect(spanNamed(spans, "openclaw.message.processed")?.parentSpanContext?.spanId).toBe(
     live?.spanId,
   );
@@ -212,7 +227,13 @@ test("exports the HTTP server span and resolves its real ID for live and late ch
     httpRequest: true,
     parentSpanId: "1234567890abcdef",
   });
-  start?.(forwarded, "POST", "https")(202);
+  start?.(forwarded, "POST", "https")(202, false, "/hooks/{name}");
+  const accepted = spanNamed(finishedSpans(), "POST /hooks/{name}");
+  expect(accepted).toMatchObject({
+    kind: SpanKind.SERVER,
+    parentSpanContext: { traceId: forwarded.traceId, spanId: forwarded.parentSpanId },
+    attributes: { "http.route": "/hooks/{name}", "http.response.status_code": 202 },
+  });
   const copiedParent = await queuedCopy(probe);
   start?.(probe, "GET", "http")(200);
   expect(resolve?.(probe)).toBeDefined();
@@ -251,6 +272,80 @@ test("exports the HTTP server span and resolves its real ID for live and late ch
     expect(messageSpan.parentSpanContext).toBeUndefined();
     expect(messageSpan.attributes["openclaw.parent_missing"]).toBe(true);
   }
+  const lateEnd = start?.(createDiagnosticTraceContext({ httpRequest: true }), "PUT", "https");
+  await stopStartedOtelServices();
+  lateEnd?.(200, false, "/{pluginRoute}");
+  expect(finishedSpansNamed("PUT")).toHaveLength(1);
+  expect(spanNamed(finishedSpans(), "PUT")?.attributes).not.toHaveProperty("http.route");
+  expect(finishedSpansNamed("PUT /{pluginRoute}")).toHaveLength(0);
+});
+
+test("falls back to the live run when the finished exec tool is evicted", async () => {
+  await startOtelService({ traces: true });
+  const run = { runId: "example-live", trace: createDiagnosticTraceContext() };
+  const tool = {
+    runId: run.runId,
+    toolName: "exec",
+    toolSource: "core" as const,
+    trace: createChildDiagnosticTraceContext(run.trace),
+  };
+  emit({ type: "run.started", ...run });
+  emit({ type: "tool.execution.started", ...tool });
+  emit({ type: "tool.execution.completed", ...tool, durationMs: 10 });
+  await waitForDiagnosticEventsDrained();
+  emitCompletedExec(tool.trace);
+  await waitForDiagnosticEventsDrained();
+  for (let i = 0; i < 1025; i++) {
+    const other = { runId: "other", trace: createDiagnosticTraceContext() };
+    emit({ type: "run.started", ...other });
+    emit({ type: "run.completed", ...other, ...completed });
+  }
+  await waitForDiagnosticEventsDrained();
+  emitCompletedExec(tool.trace);
+  await waitForDiagnosticEventsDrained();
+  emit({ type: "run.completed", ...run, ...completed });
+  await waitForDiagnosticEventsDrained();
+  const execs = finishedSpansNamed("openclaw.exec");
+  const live = finishedSpansNamed("openclaw.run").at(-1)!.spanContext();
+  const cached = finishedSpansNamed("openclaw.tool.execution")[0]!.spanContext();
+  expect(execs.map((s) => s.parentSpanContext?.spanId)).toEqual([cached.spanId, live.spanId]);
+  for (const s of execs) {
+    expect(s.spanContext().traceId).toBe(live.traceId);
+    expect(s.attributes["openclaw.exec.root"]).toBeUndefined();
+    expect(s.attributes["openclaw.parent_missing"]).toBeUndefined();
+  }
+});
+
+test("parents exec to its launching run or finished exec tool", async () => {
+  await startOtelService({ traces: true });
+  const run = { runId: "example", trace: createDiagnosticTraceContext() };
+  const tool = {
+    runId: run.runId,
+    toolName: "exec",
+    toolSource: "core" as const,
+    trace: createChildDiagnosticTraceContext(run.trace),
+  };
+  emit({ type: "run.started", ...run });
+  emitCompletedExec(run.trace);
+  emit({ type: "tool.execution.started", ...tool });
+  emit({ type: "tool.execution.completed", ...tool, durationMs: 10 });
+  emit({ type: "run.completed", ...run, ...completed });
+  await waitForDiagnosticEventsDrained();
+  emitCompletedExec(tool.trace);
+  await waitForDiagnosticEventsDrained();
+
+  const spans = finishedSpans();
+  const runContext = spanNamed(spans, "openclaw.run")!.spanContext();
+  const toolContext = spanNamed(spans, "openclaw.tool.execution")!.spanContext();
+  const execs = finishedSpansNamed("openclaw.exec");
+  expect(execs.map((span) => span.parentSpanContext?.spanId)).toEqual([
+    runContext.spanId,
+    toolContext.spanId,
+  ]);
+  for (const span of execs) {
+    expect(span.spanContext().traceId).toBe(runContext.traceId);
+    expect(span.attributes["openclaw.exec.root"]).toBeUndefined();
+  }
 });
 
 test("marks only unresolved local parents, not intentional roots", async () => {
@@ -276,9 +371,10 @@ test("marks only unresolved local parents, not intentional roots", async () => {
   const runs = finishedSpansNamed("openclaw.run");
   const execs = finishedSpansNamed("openclaw.exec");
   expect(execs.map((span) => span.parentSpanContext)).toEqual([undefined, undefined]);
+  expect(execs.map((span) => span.attributes["openclaw.exec.root"])).toEqual([true, undefined]);
   expect(execs.map((span) => span.attributes["openclaw.parent_missing"])).toEqual([
     undefined,
-    undefined,
+    true,
   ]);
   expect(runs.map((span) => span.parentSpanContext)).toEqual([undefined, undefined]);
   expect(runs.map((span) => span.attributes["openclaw.parent_missing"])).toEqual([undefined, true]);
@@ -486,7 +582,7 @@ test.each([
       { onAuditHealth: (event) => auditSamples.push(event.rows.accepted) },
     );
     emitInternalDiagnosticEventForTest(auditHealthSample(6));
-    emit({ ...healthRpc, phase: "response", outcome: "ok", durationMs: 10 });
+    emit({ ...chatRpc, phase: "response", outcome: "ok", durationMs: 10 });
     emit({ type: "gateway.ws.event", event: "chat", count: 1, bytes: 128 });
     emit({ type: "gateway.ws.connections", operators: 1 });
     emit({ type: "sessions.list.retention", views: 3, refs: 17, estimatedBytes: 3_504 });
@@ -549,16 +645,16 @@ test("keeps parentless Gateway RPC spans out of unrelated ambient OpenTelemetry 
     await waitForDiagnosticEventsDrained();
     const diagnosticRoot = createDiagnosticTraceContext();
     await context.with(trace.setSpan(context.active(), unrelated), async () => {
-      emit({ ...healthRpc, phase: "response", outcome: "ok", durationMs: 10 });
+      emit({ ...chatRpc, phase: "response", outcome: "ok", durationMs: 10 });
       emit({
-        ...healthRpc,
+        ...chatRpc,
         phase: "handler",
         outcome: "returned",
         durationMs: 20,
         admissionMs: 5,
         trace: diagnosticRoot,
       });
-      emit({ ...healthRpc, ...dispatched(25), trace: diagnosticRoot });
+      emit({ ...chatRpc, ...dispatched(25), trace: diagnosticRoot });
       await waitForDiagnosticEventsDrained();
     });
 
@@ -574,6 +670,143 @@ test("keeps parentless Gateway RPC spans out of unrelated ambient OpenTelemetry 
     }
   } finally {
     unrelated.end();
+  }
+});
+
+test("groups each callerless RPC under its own dispatch, including a late response", async () => {
+  await startOtelService({ traces: true });
+  const list = { ...chatRpc, method: "node.pair.list", trace: createDiagnosticTraceContext() };
+  const result = {
+    ...chatRpc,
+    method: "node.invoke.result",
+    trace: createDiagnosticTraceContext(),
+  };
+  const response = { phase: "response", outcome: "ok", durationMs: 10 } as const;
+  const handler = {
+    phase: "handler",
+    outcome: "returned",
+    durationMs: 20,
+    admissionMs: 2,
+  } as const;
+  emit({ ...list, phase: "received" });
+  emit({ ...result, phase: "received" });
+  emitDiagnosticEvent({ ...list, ...handler });
+  emit({ ...list, ...response });
+  emit({ ...list, ...handler });
+  emit({ ...list, ...dispatched(25) });
+  emit({ ...result, ...handler });
+  emit({ ...result, ...dispatched(25), response: "none" });
+  emit({ ...result, ...response, durationMs: 30 });
+  await waitForDiagnosticEventsDrained();
+
+  const traces = [list, result].map(({ method }) => {
+    const spans = finishedSpans().filter(
+      (span) => span.attributes["openclaw.gateway.rpc.method"] === method,
+    );
+    const dispatch = spanNamed(spans, "openclaw.gateway.rpc.dispatch")!;
+    const { traceId, spanId } = dispatch.spanContext();
+    expect(dispatch.parentSpanContext).toBeUndefined();
+    expect(spans.map((span) => span.name).toSorted()).toEqual([
+      "openclaw.gateway.rpc.dispatch",
+      "openclaw.gateway.rpc.handler",
+      "openclaw.gateway.rpc.response",
+    ]);
+    expect(new Set(spans.map((span) => span.spanContext().traceId))).toEqual(new Set([traceId]));
+    for (const span of spans) {
+      if (span !== dispatch) {
+        expect(span.parentSpanContext?.spanId).toBe(spanId);
+      }
+    }
+    return traceId;
+  });
+  expect(traces[0]).not.toBe(traces[1]);
+});
+
+test("keeps callerless node and client traffic in metrics without exporting RPC roots", async () => {
+  const { reader } = installTestMeter();
+  const { service, ctx } = await startOtelService({ traces: true, metrics: true });
+  const methods = ["node.event", "health", "connect", "system-event"];
+  const caller = { traceId: "4bf92f3577b34da6a3ce929d0e0e4736", spanId: "00f067aa0ba902b7" };
+  for (const method of methods) {
+    for (const scope of [
+      createDiagnosticTraceContext(),
+      createChildDiagnosticTraceContext(caller),
+    ]) {
+      const rpc = { type: "gateway.rpc", method, trace: scope } as const;
+      emit({ ...rpc, phase: "received" });
+      emit({ ...rpc, phase: "response", outcome: "ok", durationMs: 10 });
+      emit({ ...rpc, phase: "handler", outcome: "returned", durationMs: 20, admissionMs: 2 });
+      emit({ ...rpc, ...dispatched(25), queueWaitMs: 1 });
+    }
+  }
+  await waitForDiagnosticEventsDrained();
+  const metrics = await collectTestMetrics(reader, "openclaw.gateway.rpc.");
+  await service.stop?.(ctx);
+  for (const method of methods) {
+    const attrs = { "openclaw.gateway.rpc.method": method };
+    expectRpcPoints(metrics, "requests", [[attrs, 2]]);
+    for (const metric of ["first_response_ms", "handler_ms", "admission_ms", "queue_wait_ms"]) {
+      expectRpcPoints(metrics, metric, [[attrs, expect.objectContaining({ count: 2 })]]);
+    }
+    const spans = finishedSpans().filter(
+      (span) => span.attributes["openclaw.gateway.rpc.method"] === method,
+    );
+    expect(spans.map((span) => span.name).toSorted()).toEqual([
+      "openclaw.gateway.rpc.dispatch",
+      "openclaw.gateway.rpc.handler",
+      "openclaw.gateway.rpc.response",
+    ]);
+    for (const span of spans) {
+      expect(span.parentSpanContext).toMatchObject(caller);
+    }
+  }
+});
+
+test("uses the exported node.invoke dispatch as parent for progress and result phases", async () => {
+  let resolve: ((scope: DiagnosticTraceContext) => DiagnosticTraceContext | undefined) | undefined;
+  await startOtelService({
+    traces: true,
+    configure(ctx) {
+      const diagnostics = ctx.internalDiagnostics!;
+      ctx.internalDiagnostics = {
+        ...diagnostics,
+        registerTracePropagationBridge(bridge) {
+          resolve = (scope) => bridge.resolveTraceContext(scope, "node");
+          return diagnostics.registerTracePropagationBridge!(bridge);
+        },
+      };
+    },
+  });
+  const caller = { traceId: "4bf92f3577b34da6a3ce929d0e0e4736", spanId: "00f067aa0ba902b7" };
+  const invoke = {
+    type: "gateway.rpc",
+    method: "node.invoke",
+    trace: createChildDiagnosticTraceContext(caller),
+  } as const;
+  emit({ ...invoke, phase: "received" });
+  const exported = resolve?.(invoke.trace);
+  expect(exported?.traceId).toBe(caller.traceId);
+  for (const method of ["node.invoke.progress", "node.invoke.result"]) {
+    const reply = { ...invoke, method, trace: createChildDiagnosticTraceContext(exported!) };
+    emit({ ...reply, phase: "received" });
+    emit({ ...reply, phase: "response", outcome: "ok", durationMs: 1 });
+    emit({ ...reply, phase: "handler", outcome: "returned", durationMs: 2, admissionMs: 1 });
+    emit({ ...reply, ...dispatched(3) });
+  }
+  emit({ ...invoke, ...dispatched(10) });
+  await waitForDiagnosticEventsDrained();
+  const spans = finishedSpans();
+  const parent = spans.find(
+    (span) => span.attributes["openclaw.gateway.rpc.method"] === "node.invoke",
+  )!;
+  expect(parent.parentSpanContext).toMatchObject(caller);
+  const replies = spans.filter(
+    (span) => span !== parent && span.name.startsWith("openclaw.gateway.rpc."),
+  );
+  expect(replies).toHaveLength(6);
+  for (const reply of replies) {
+    expect(reply.spanContext().traceId).toBe(caller.traceId);
+    expect(reply.parentSpanContext?.spanId).toBe(parent.spanContext().spanId);
   }
 });
 
@@ -1041,8 +1274,7 @@ test.each([false, true])(
   },
 );
 
-const chatSend = (scope: DiagnosticTraceContext) =>
-  ({ ...healthRpc, method: "chat.send", trace: scope }) as const;
+const chatSend = (scope: DiagnosticTraceContext) => ({ ...chatRpc, trace: scope }) as const;
 const processedMessage = {
   type: "message.processed",
   channel: "webchat",
@@ -1140,6 +1372,7 @@ test("nests request phases and SQLite worker requests under the live Gateway RPC
     "openclaw.diagnostic.phase chat.send.dispatch",
     "openclaw.diagnostic.phase chat.send.dispatch",
     "openclaw.diagnostic.phase chat.send.persist",
+    "openclaw.gateway.rpc.handler undefined",
     "openclaw.sqlite.request undefined",
   ]);
   for (const child of children) {
@@ -1536,7 +1769,7 @@ test("keeps dispatch and handler span durations equal to the measured RPC timing
   expect(ms(dispatch.endTime) - ms(dispatch.startTime)).toBeCloseTo(0.6, 3);
   const handler = spanNamed(spans, "openclaw.gateway.rpc.handler")!;
   expect(ms(handler.endTime) - ms(handler.startTime)).toBeCloseTo(7, 3);
-  expect(handler.parentSpanContext).toBeUndefined();
+  expect(handler.parentSpanContext?.spanId).toBe(dispatch.spanContext().spanId);
 });
 
 test("ends the oldest live dispatch span at its start when its completion never arrives", async () => {
@@ -1544,7 +1777,7 @@ test("ends the oldest live dispatch span at its start when its completion never 
   await waitForDiagnosticEventsDrained();
   const requests = Array.from({ length: 4097 }, () => createDiagnosticTraceContext());
   for (const request of requests) {
-    emit({ ...healthRpc, phase: "received", trace: request });
+    emit({ ...chatRpc, phase: "received", trace: request });
   }
   await waitForDiagnosticEventsDrained();
   const ended = finishedSpansNamed("openclaw.gateway.rpc.dispatch");
@@ -1586,7 +1819,7 @@ test("ends a live RPC dispatch span when the exporter stops", async () => {
   const { service, ctx } = await startOtelService({ traces: true });
   await waitForDiagnosticEventsDrained();
   const request = createDiagnosticTraceContext();
-  emit({ ...healthRpc, method: "chat.send", trace: request, phase: "received" });
+  emit({ ...chatRpc, trace: request, phase: "received" });
   await waitForDiagnosticEventsDrained();
   expect(finishedSpansNamed("openclaw.gateway.rpc.dispatch")).toHaveLength(0);
 

@@ -191,6 +191,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   attachmentReadRevision?: number;
   getPendingAttachmentReads?: () => number;
   replyTarget?: ChatReplyTarget | null;
+  channelAvatar?: import("../../../lib/chat/channel-sender-avatar.ts").ChannelSenderAvatarSource;
   userId?: ReplyAuthorProps["userId"];
   userName?: ReplyAuthorProps["userName"];
   assistantAvatar?: ReplyAuthorProps["assistantAvatar"];
@@ -281,6 +282,7 @@ export type ChatComposerState = {
   composerInputIntentKey: string | null;
   pendingClearedSubmittedDraft: ScopedComposerDraft | null;
   presentation: {
+    bootDraft?: ScopedComposerDraft;
     dictationError: string | null;
     goalExpandedId: string | null;
     queuedSubmit: { draft: string; valid?: () => boolean } | null;

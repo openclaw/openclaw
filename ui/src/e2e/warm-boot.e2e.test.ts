@@ -438,6 +438,7 @@ suite.define(() => {
         };
         const timestamp = Date.now();
         const protectedReload = profile.startsWith("trusted-proxy");
+        const authMode = protectedReload ? "trusted-proxy" : "token";
         const differentProfile = profile === "different" || profile === "trusted-proxy-different";
         const bootDraft = "Unidentified startup writer draft";
         const imported = profile === "imported";
@@ -489,12 +490,8 @@ suite.define(() => {
           sessionKey,
           assistantName: "Observatory",
           heldMethods: ["connect"],
-          authMethod: protectedReload
-            ? "trusted-proxy"
-            : profile === "device-token"
-              ? profile
-              : "token",
-          authMode: protectedReload ? "trusted-proxy" : "token",
+          authMethod: profile === "device-token" ? profile : authMode,
+          authMode,
           presenceUsers: [
             {
               id: "profile-a",
