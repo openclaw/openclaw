@@ -20,7 +20,6 @@ import {
   runUtf8CommandWithTimeout,
 } from "openclaw/plugin-sdk/process-runtime";
 import { parse as parseSemver } from "semver";
-import { CodexAppServerStartupError } from "./attempt-timeouts.js";
 import type { CodexAppServerStartOptions, CodexManagedCommandOrder } from "./config.js";
 import { resolveMacOSDesktopCodexAppServerCommandCandidates } from "./desktop-app-paths.js";
 import { CODEX_APP_SERVER_VERSION, MANAGED_CODEX_APP_SERVER_PACKAGE } from "./version.js";
@@ -65,7 +64,8 @@ export type SkippedInstalledCodexAppServer = {
     | "different-major"
     | "managed-requirements"
     | "timed-out"
-    | "unusable";
+    | "missing"
+    | "unknown";
 };
 
 export class InstalledCodexProbeError extends Error {
@@ -177,20 +177,18 @@ async function resolveInstalledCodexAppServer(
   }
 }
 
-export function rejectInstalledCodexAppServer(command: string, error: unknown): boolean {
+export function rejectInstalledCodexAppServer(
+  command: string,
+  error: unknown,
+  reason: "timed-out" | "missing" | "unknown" = "unknown",
+): boolean {
   const selected = installedCodex.selected;
   if (selected?.command !== command) {
     return installedCodex.rejected === command;
   }
   installedCodex.rejected = command;
   installedCodex.selection = Promise.resolve(undefined);
-  installedCodex.skipped = {
-    version: selected.version,
-    reason:
-      error instanceof CodexAppServerStartupError && error.reason === "timed_out"
-        ? "timed-out"
-        : "unusable",
-  };
+  installedCodex.skipped = { version: selected.version, reason };
   delete installedCodex.selected;
   embeddedAgentLog.warn(
     `Codex app-server: installed ${command} ${selected.version} failed to start (${coerceErrorMessage(error)}); using bundled ${CODEX_APP_SERVER_VERSION} until the Gateway restarts`,
@@ -238,11 +236,11 @@ async function decideInstalledCodexAppServer(): Promise<
   if (!launcher) {
     return skipInstalled(
       `installed ${found} is not a native Codex executable or the official ${MANAGED_CODEX_APP_SERVER_PACKAGE} launcher`,
-      "unusable",
+      "unknown",
     );
   }
   if (isManagedCodexDesktopCommand(launcher.command, process.platform)) {
-    return skipInstalled(`installed ${found} belongs to a macOS desktop app`, "unusable");
+    return skipInstalled(`installed ${found} belongs to a macOS desktop app`, "unknown");
   }
   let output: string;
   const versionTimeoutMs = Math.max(0, selectionDeadline - performance.now());
@@ -257,13 +255,13 @@ async function decideInstalledCodexAppServer(): Promise<
   } catch (error) {
     return skipInstalled(
       `installed ${found} --version failed: ${coerceErrorMessage(error)}`,
-      "unusable",
+      "unknown",
     );
   }
   const version = parseCodexVersion(output);
   const parsed = version ? parseSemver(version) : null;
   if (!version || !parsed) {
-    return skipInstalled(`installed ${found} did not report a parseable version`, "unusable");
+    return skipInstalled(`installed ${found} did not report a parseable version`, "unknown");
   }
   const bundled = parseSemver(CODEX_APP_SERVER_VERSION)!;
   if (parsed.compare(bundled) <= 0) {
@@ -294,14 +292,14 @@ async function decideInstalledCodexAppServer(): Promise<
   } catch (error) {
     return skipInstalled(
       `installed ${found} ${version} failed the app-server handshake: ${coerceErrorMessage(error)}`,
-      error instanceof InstalledCodexProbeError ? error.reason : "unusable",
+      error instanceof InstalledCodexProbeError ? error.reason : "unknown",
       version,
     );
   }
   if (handshakeVersion !== version) {
     return skipInstalled(
       `installed ${found} ${version} reported ${handshakeVersion ?? "no version"} from app-server`,
-      "unusable",
+      "unknown",
       version,
     );
   }
@@ -451,7 +449,11 @@ export async function resolveManagedCodexAppServerStartOptions(
     ) {
       commandPaths.push(commandPath);
     } else if (isInstalled) {
-      rejectInstalledCodexAppServer(commandPath, new Error("executable is no longer available"));
+      rejectInstalledCodexAppServer(
+        commandPath,
+        new Error("executable is no longer available"),
+        "missing",
+      );
     }
   }
   const [commandPath, ...managedFallbackCommandPaths] = commandPaths;

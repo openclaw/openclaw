@@ -8,7 +8,6 @@ import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { SemVer } from "semver";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildMigrationProvider } from "../../migration-provider-api.js";
-import { CodexAppServerStartupError } from "./attempt-timeouts.js";
 import type { CodexAppServerClient } from "./client.js";
 import type { CodexAppServerStartOptions as StartOptions } from "./config-contracts.js";
 import { resolveCodexAppServerRuntimeOptions } from "./config-runtime.js";
@@ -450,9 +449,9 @@ describe.skipIf(process.platform === "win32")("installed Codex selection", () =>
       instruction: `OpenClaw didn’t get an answer from your installed Codex ${NEWER} in time during startup. Restart the Gateway to check it again.`,
     },
     {
-      name: "install fault",
+      name: "other failure",
       failure: () => new Error("exited (1) before answering initialize"),
-      instruction: `OpenClaw couldn’t use your installed Codex ${NEWER}, and the Gateway log says why. Repair or reinstall it, then restart the Gateway.`,
+      instruction: `OpenClaw didn’t use your installed Codex ${NEWER}. Check the Gateway log for why.`,
     },
   ])("matches the advice to a handshake $name", async ({ failure, instruction }) => {
     await installNpmCodex();
@@ -469,7 +468,7 @@ describe.skipIf(process.platform === "win32")("installed Codex selection", () =>
 
   it("suggests a restart when the selected Codex times out during startup", async () => {
     const { command } = selectInstalled();
-    rejectInstalled(command, new CodexAppServerStartupError("timed_out"));
+    rejectInstalled(command, new Error("codex app-server initialize timed out"), "timed-out");
     await writePackageLauncher(root);
 
     expect(updateRequiredMessage(await resolveStart())).toBe(
@@ -482,7 +481,7 @@ describe.skipIf(process.platform === "win32")("installed Codex selection", () =>
     await writePackageLauncher(root);
 
     expect(updateRequiredMessage(await resolveStart())).toBe(
-      `${bundledNeedsNewer} OpenClaw couldn’t use your installed Codex ${NEWER}, and the Gateway log says why. Repair or reinstall it, then restart the Gateway. Or choose another model.`,
+      `${bundledNeedsNewer} OpenClaw couldn’t find your installed Codex ${NEWER} anymore. Repair or reinstall it, then restart the Gateway. Or choose another model.`,
     );
   });
 

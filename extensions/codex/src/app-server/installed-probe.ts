@@ -47,6 +47,12 @@ async function assertProbeCanOverrideStorage(timeoutMs: number): Promise<void> {
       ],
       metadataOptions,
     );
+    if (result.termination === "timeout") {
+      throw new InstalledCodexProbeError(
+        "timed-out",
+        "locating managed Codex requirements timed out before the selection probe",
+      );
+    }
     const programData = result.stdout.trim();
     if (
       result.termination !== "exit" ||
@@ -85,16 +91,25 @@ async function assertProbeCanOverrideStorage(timeoutMs: number): Promise<void> {
         result.stderr.includes("does not exist") ||
         result.stderr.includes(`Could not find key '${key}'`) ||
         result.stderr.includes("Domain 'com.openai.codex' not found.");
+      if (result.termination === "timeout") {
+        throw new InstalledCodexProbeError(
+          "timed-out",
+          "reading managed Codex preferences timed out before the selection probe",
+        );
+      }
+      if (result.termination === "exit" && result.code === 0 && !result.outputLimitExceeded) {
+        throw new InstalledCodexProbeError(
+          "managed-requirements",
+          "managed Codex preferences cannot be excluded from the selection probe",
+        );
+      }
       if (
         result.termination !== "exit" ||
         result.code !== 1 ||
         result.outputLimitExceeded ||
         !missing
       ) {
-        throw new InstalledCodexProbeError(
-          "managed-requirements",
-          "managed Codex preferences cannot be excluded from the selection probe",
-        );
+        throw new Error("cannot read managed Codex preferences for an isolated selection probe");
       }
     }
   }
