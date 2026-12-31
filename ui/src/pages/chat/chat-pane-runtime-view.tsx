@@ -485,7 +485,10 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
             const layout = frame();
             const presented = runtime.presented;
             const selected =
-              presented && state && getChatHistoryLoadState(state).phase === "committed"
+              runtime.routeMessageId &&
+              presented &&
+              state &&
+              getChatHistoryLoadState(state).phase === "committed"
                 ? selection()
                 : undefined;
             const followingPassage = selected && runtime.replyNavigationId === selected.id;

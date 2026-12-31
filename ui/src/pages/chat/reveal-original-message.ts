@@ -1,9 +1,7 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { selectShellRouteState } from "../../app/app-host-route-state.ts";
 import { t } from "../../i18n/index.ts";
 import { prepareChatMessageRender } from "../../lib/chat/message-display.ts";
 import { scopedAgentIdForSession } from "../../lib/sessions/navigation.ts";
-import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { requestOlderChatHistoryPage } from "./chat-history-request.ts";
 import type { ChatPaneReplyNavigation } from "./chat-pane-reply-navigation.ts";
@@ -58,35 +56,26 @@ export async function revealOriginalMessage(
   state: ChatPageHost,
   messageId: string,
   route: URL | undefined,
-  ownsNavigation: () => boolean,
+  ownsNavigation: (destination?: URL) => boolean,
   loadOlder: () => Promise<boolean>,
 ) {
   const transcript = route?.searchParams.get("transcript");
   const current = () => {
-    if (
-      !ownsNavigation() ||
-      (route && (!pane.active || !pane.presented || pane.routeMessageId !== messageId))
-    ) {
+    if (!route) {
+      return ownsNavigation();
+    }
+    if (!pane.active || !pane.presented || pane.routeMessageId !== messageId) {
       return false;
     }
-    if (!route || route.href === window.location.href) {
-      return true;
+    if (route.href === window.location.href) {
+      return ownsNavigation();
     }
     const next = new URL(window.location.href);
     if (
       next.hash !== route.hash ||
       next.searchParams.get("message") !== messageId ||
-      next.searchParams.get("transcript") !== transcript
-    ) {
-      return false;
-    }
-    const { committedLocation, committedSessionKey } = selectShellRouteState(
-      pane.context.router.getState(),
-    );
-    if (
-      committedLocation?.pathname !== next.pathname ||
-      committedLocation.search !== next.search ||
-      !areUiSessionKeysEquivalent(committedSessionKey, state.sessionKey)
+      next.searchParams.get("transcript") !== transcript ||
+      !ownsNavigation(next)
     ) {
       return false;
     }
