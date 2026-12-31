@@ -334,47 +334,58 @@ describe("statusAllCommand diagnosis", () => {
   });
 
   it.each([
-    ["lab", "openclaw --profile lab"],
-    ["default", "openclaw --profile default"],
-    [undefined, "openclaw"],
-  ])("reports unavailable diagnostics with retries for profile %s", async (profile, cli) => {
-    const failedProbe = {
-      ok: false as const,
-      error:
-        "Error: diagnostics probe timed out at wss://probe-user:probe-pass@gateway.example/socket?token=probe-secret",
-    };
-    mocks.resolveStatusGatewayDiagnosticsSafe.mockResolvedValueOnce(failedProbe);
-    mocks.resolveStatusGatewayDiagnosticsSafe.mockResolvedValueOnce(failedProbe);
+    ["lab", undefined, undefined, "openclaw --profile lab"],
+    ["default", undefined, undefined, "openclaw --profile default"],
+    [undefined, undefined, undefined, "openclaw"],
+    ["dev", undefined, undefined, "openclaw"],
+    ["dev", " ", undefined, "openclaw"],
+    ["dev", "19001", undefined, "openclaw --profile dev"],
+    ["dev", undefined, "gateway", "openclaw --container gateway"],
+  ])(
+    "reports unavailable diagnostics for profile %s, port %s, container %s",
+    async (profile, port, container, cli) => {
+      const failedProbe = {
+        ok: false as const,
+        error:
+          "Error: diagnostics probe timed out at wss://probe-user:probe-pass@gateway.example/socket?token=probe-secret",
+      };
+      mocks.resolveStatusGatewayDiagnosticsSafe.mockResolvedValueOnce(failedProbe);
+      mocks.resolveStatusGatewayDiagnosticsSafe.mockResolvedValueOnce(failedProbe);
 
-    const output = await withEnvAsync(
-      { OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: undefined },
-      () => reportText(),
-    );
-    expect(
-      output
-        .split("\n")
-        .map((line) => line.trim())
-        .filter((line) => line.startsWith("Retry:")),
-    ).toEqual([
-      `Retry: ${cli} gateway stability --type telemetry.exporter`,
-      `Retry: ${cli} gateway stability`,
-    ]);
-    expectReport(
-      output,
-      [
-        "! Telemetry exporters: unavailable",
-        "Exporter diagnostics failed: Error: diagnostics probe timed out at wss://***:***@gateway.example/socket?token=***",
-        "! Inbound delivery telemetry: unavailable",
-        "Delivery diagnostics failed: Error: diagnostics probe timed out at wss://***:***@gateway.example/socket?token=***",
-      ],
-      [
-        "received 0 · dispatch 0/0 · turns 0 · processed 0",
-        "probe-user",
-        "probe-pass",
-        "probe-secret",
-      ],
-    );
-  });
+      const output = await withEnvAsync(
+        {
+          OPENCLAW_PROFILE: profile,
+          OPENCLAW_GATEWAY_PORT: port,
+          OPENCLAW_CONTAINER_HINT: container,
+        },
+        () => reportText(),
+      );
+      expect(
+        output
+          .split("\n")
+          .map((line) => line.trim())
+          .filter((line) => line.startsWith("Retry:")),
+      ).toEqual([
+        `Retry: ${cli} gateway stability --type telemetry.exporter`,
+        `Retry: ${cli} gateway stability`,
+      ]);
+      expectReport(
+        output,
+        [
+          "! Telemetry exporters: unavailable",
+          "Exporter diagnostics failed: Error: diagnostics probe timed out at wss://***:***@gateway.example/socket?token=***",
+          "! Inbound delivery telemetry: unavailable",
+          "Delivery diagnostics failed: Error: diagnostics probe timed out at wss://***:***@gateway.example/socket?token=***",
+        ],
+        [
+          "received 0 · dispatch 0/0 · turns 0 · processed 0",
+          "probe-user",
+          "probe-pass",
+          "probe-secret",
+        ],
+      );
+    },
+  );
 
   it("avoids unreachable gateway diagnosis in node-only mode", async () => {
     mocks.resolveStatusAllConnectionDetails.mockReturnValueOnce(
