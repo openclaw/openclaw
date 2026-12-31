@@ -16,12 +16,14 @@ final class RootSidebarPresentation {
         set {
             guard self.presented != newValue else { return }
             self.presented = newValue
-            // A resize that turns back stays one; a slide cannot start from the middle of it.
-            let resizesPage = self.runningResizes > 0 || !self.chatPane.canSlide
-            if self.resizesPage != resizesPage { self.resizesPage = resizesPage }
-            self.chatPane.animation = resizesPage ? nil : RootSidebarCardMotion.animation(presenting: newValue)
-            self.chatPane.isSlideCut = false
-            self.chatPane.isInset = newValue
+            if self.chatPane.sidebarWidth > 0 {
+                // A resize that turns back stays one; a slide cannot start from the middle of it.
+                let resizesPage = self.runningResizes > 0 || !self.chatPane.canSlide
+                if self.resizesPage != resizesPage { self.resizesPage = resizesPage }
+                self.chatPane.animation = resizesPage ? nil : RootSidebarCardMotion.animation(presenting: newValue)
+                self.chatPane.isSlideCut = false
+                self.chatPane.isInset = newValue
+            }
             self.withMutation(keyPath: \.isPresented) {}
         }
     }

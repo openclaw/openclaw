@@ -120,6 +120,23 @@ struct RootSidebarShellInvalidationTests {
         #expect(counter.sidebar == initialSidebar)
     }
 
+    @Test func `toggling the drawer does not mutate chat pane or mount anchors without a pane`() {
+        let presentation = RootSidebarPresentation(isPresented: false)
+        var mutations = 0
+        for isPresented in [true, false, true, false] {
+            var changed = false
+            withObservationTracking {
+                _ = presentation.chatPane.isInset
+                _ = presentation.chatPane.animation
+            } onChange: {
+                MainActor.assumeIsolated { changed = true }
+            }
+            presentation.isPresented = isPresented
+            if changed { mutations += 1 }
+        }
+        #expect(mutations == 0)
+    }
+
     @Test func `covering the chat updates its readers without changing the environment`() {
         let log = CoverLog()
         let presentation = RootSidebarPresentation(isPresented: false)

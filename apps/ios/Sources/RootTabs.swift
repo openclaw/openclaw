@@ -301,7 +301,7 @@ struct RootTabs: View {
                         reduceMotion: self.reduceMotion,
                         onOpen: { self.yieldSidebar(to: artifactLayout) },
                         onClose: self.restoreSidebar))
-                    .environment(\.openClawChatPane, self.sidebarPresentation.chatPane)
+                    .environment(\.openClawChatPane, isDrawerLayout ? nil : self.sidebarPresentation.chatPane)
                     .padding(.trailing, -chatTrailingInset)
                     .environment(\.openClawChatStatusBarInset, isDrawerLayout ? proxy.safeAreaInsets.top : 0)
                     .environment(\.openClawChatDrawerTrailingInset, isDrawerLayout ? chatTrailingInset : nil)
