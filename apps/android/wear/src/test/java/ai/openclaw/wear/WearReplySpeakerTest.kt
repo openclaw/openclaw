@@ -64,6 +64,45 @@ class WearReplySpeakerTest {
   }
 
   @Test
+  fun displaySleepCancelsUnstartedSpeechButLetsItsReplacementFinishOnceStarted() {
+    val context = RuntimeEnvironment.getApplication()
+    val audio = shadowOf(context.getSystemService(Context.AUDIO_SERVICE) as AudioManager)
+    val speaker = WearReplySpeaker(context)
+    try {
+      speaker.awaitWork()
+      val engine = shadowOf(speaker.talkTestField("engine") as TextToSpeech)
+      engine.onInitListener.onInit(TextToSpeech.SUCCESS)
+      speaker.speak("Not started")
+      speaker.awaitWork()
+      val first = speaker.talkTestField("activeUtterance") as String
+      val firstFocus = audio.lastAudioFocusRequest.audioFocusRequest
+      speaker.onDisplaySleep()
+      engine.utteranceProgressListener.onStart(first)
+      speaker.awaitWork()
+      assertTrue(engine.isStopped)
+      assertFalse(speaker.isSpeaking.value)
+      assertSame(firstFocus, audio.lastAbandonedAudioFocusRequest)
+
+      speaker.speak("Already playing")
+      speaker.awaitWork()
+      val second = speaker.talkTestField("activeUtterance") as String
+      val secondFocus = audio.lastAudioFocusRequest.audioFocusRequest
+      engine.utteranceProgressListener.onStart(second)
+      speaker.onDisplaySleep()
+      speaker.awaitWork()
+      assertTrue(speaker.isSpeaking.value)
+      assertFalse(engine.isStopped)
+      assertSame(firstFocus, audio.lastAbandonedAudioFocusRequest)
+      engine.utteranceProgressListener.onDone(second)
+      speaker.awaitWork()
+      assertFalse(speaker.isSpeaking.value)
+      assertSame(secondFocus, audio.lastAbandonedAudioFocusRequest)
+    } finally {
+      speaker.shutdownAndJoin()
+    }
+  }
+
+  @Test
   fun speechInterruptedByAnotherAppReleasesItsFocusRequest() {
     val context = RuntimeEnvironment.getApplication()
     val manager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager

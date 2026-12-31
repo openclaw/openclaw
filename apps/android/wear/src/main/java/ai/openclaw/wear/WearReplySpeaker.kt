@@ -133,6 +133,14 @@ internal class WearReplySpeaker(
     audioFocus.abandon()
   }
 
+  fun onDisplaySleep() {
+    handler.post {
+      if (closed || _isSpeaking.value) return@post
+      pendingText = null
+      if (activeUtterance != null) stopSpeaking()
+    }
+  }
+
   fun stop() {
     handler.post {
       if (!closed) stopSpeaking()

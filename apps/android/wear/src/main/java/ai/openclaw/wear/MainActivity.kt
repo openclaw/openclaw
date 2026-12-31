@@ -341,7 +341,11 @@ internal fun OpenClawWearApp(
           viewModel.cancelPendingRealtimeTalkStart()
         }
         if (event == Lifecycle.Event.ON_STOP) {
-          if (view.context.getSystemService(PowerManager::class.java).isInteractive) speaker.stop()
+          if (view.context.getSystemService(PowerManager::class.java).isInteractive) {
+            speaker.stop()
+          } else {
+            speaker.onDisplaySleep()
+          }
           viewModel.suspendRealtimeTalk()
         }
       }

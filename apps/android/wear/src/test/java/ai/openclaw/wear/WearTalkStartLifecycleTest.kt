@@ -3,11 +3,14 @@ package ai.openclaw.wear
 import ai.openclaw.wear.shared.WearRealtimeTalkSnapshot
 import android.Manifest
 import android.content.Intent
+import android.media.AudioManager
 import android.media.AudioRecord
+import android.os.HandlerThread
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
+import androidx.activity.compose.setContent
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import kotlinx.coroutines.CoroutineScope
@@ -18,6 +21,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -29,8 +33,6 @@ import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
-import org.robolectric.shadows.ShadowLooper
-import org.robolectric.shadows.ShadowTextToSpeech
 import java.time.Duration
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.resume
@@ -76,18 +78,44 @@ class WearTalkStartLifecycleTest {
   fun returningBeforeLateStartResultDoesNotRestoreRevokedIntent() = checkLateStartResult(returnBeforeResult = true)
 
   @Test
-  fun readAloudOutlivesTheDisplayButNotLeavingTheApp() =
-    withActivity { controller, _ ->
-      val speechLooper = ShadowLooper.getAllLoopers().last { it.thread.name == "WearReplySpeaker" }
-      shadowOf(speechLooper).idle()
-      val engine = ShadowTextToSpeech.getLastTextToSpeechInstance()
-      val display = shadowOf(controller.get().getSystemService(PowerManager::class.java))
-      engine.speak("Controlled reply", TextToSpeech.QUEUE_FLUSH, null, "reply")
+  fun onlyStartedSpeechSurvivesDisplaySleepAndLeavingTheAppStopsIt() =
+    withActivity { controller, vm ->
+      val activity = controller.get()
+      val speaker = WearReplySpeaker(activity.applicationContext)
+      val settings = WearSettingsStore(activity)
+      activity.setContent { OpenClawWearApp(vm, settings, speaker) }
+      idle()
+      val worker = shadowOf((speaker.talkTestField("worker") as HandlerThread).looper)
+      val display = shadowOf(activity.getSystemService(PowerManager::class.java))
+      val audio = shadowOf(activity.applicationContext.getSystemService(AudioManager::class.java))
+      speaker.speak("Waiting for initialization")
+      worker.idle()
+      val engine = shadowOf(speaker.talkTestField("engine") as TextToSpeech)
+      display.turnScreenOn(false)
+      controller.pause().stop()
+      engine.onInitListener.onInit(TextToSpeech.SUCCESS)
+      worker.idle()
+      assertNull(audio.lastAudioFocusRequest)
+      assertNull(engine.lastSpokenText)
+
+      display.turnScreenOn(true)
+      controller
+        .restart()
+        .start()
+        .resume()
+        .visible()
+      idle()
+      speaker.speak("Controlled reply")
+      worker.idle()
+      assertNotNull(audio.lastAudioFocusRequest)
+      engine.utteranceProgressListener.onStart(speaker.talkTestField("activeUtterance") as String)
+      worker.idle()
+      assertTrue(speaker.isSpeaking.value)
 
       display.turnScreenOn(false)
       controller.pause().stop()
-      shadowOf(speechLooper).idle()
-      assertFalse("Turning the display off must not end read-aloud", shadowOf(engine).isStopped)
+      worker.idle()
+      assertFalse("Turning the display off must not end read-aloud", engine.isStopped)
 
       display.turnScreenOn(true)
       controller
@@ -96,8 +124,8 @@ class WearTalkStartLifecycleTest {
         .resume()
         .pause()
         .stop()
-      shadowOf(speechLooper).idle()
-      assertTrue("Leaving the app must end read-aloud", shadowOf(engine).isStopped)
+      worker.idle()
+      assertTrue("Leaving the app must end read-aloud", engine.isStopped)
     }
 
   private fun checkLateStartResult(returnBeforeResult: Boolean) =
