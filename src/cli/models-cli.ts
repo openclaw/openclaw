@@ -12,6 +12,12 @@ import { formatDocsHelp } from "./help-format.js";
 import { runWithLocalStateOwner } from "./local-state-owner.js";
 import { isModelsStatusJsonOutput } from "./models-output-mode.js";
 import { setCommandJsonMode } from "./program/json-mode.js";
+import {
+  configureModelsAuthListOptions,
+  configureModelsAuthParentOptions,
+  configureModelsParentOptions,
+  hasInheritedModelsJsonOutput,
+} from "./program/shared-cli-options.js";
 
 type ModelsCliRuntime = typeof import("./models-cli.runtime.js");
 type ModelsAuthCommands = typeof import("../commands/models/auth.js");
@@ -221,16 +227,14 @@ async function withGlobalModelsRuntime(
 }
 
 export function registerModelsCli(program: Command) {
-  const models = program
-    .command("models")
-    .description("Model discovery, scanning, and configuration")
-    .option("--json", "Output JSON (alias for `models status --json`)", false)
-    .option("--status-json", "Output JSON (alias for `models status --json`)", false)
-    .option("--status-plain", "Plain output (alias for `models status --plain`)", false)
-    .option("--agent <id>", "Agent id to inspect (overrides OPENCLAW_AGENT_DIR)")
-    .addHelpText("after", () => formatDocsHelp("/cli/models"));
+  const models = configureModelsParentOptions(
+    program
+      .command("models")
+      .description("Model discovery, scanning, and configuration")
+      .addHelpText("after", () => formatDocsHelp("/cli/models")),
+  );
   const hasJsonOutput = (opts?: { json?: boolean }): boolean =>
-    Boolean(opts?.json || models.opts<{ json?: boolean }>().json);
+    hasInheritedModelsJsonOutput(models, opts);
   setCommandJsonMode(models, "output", ({ argv, command }) =>
     isModelsStatusJsonOutput(argv, command),
   );
@@ -568,29 +572,24 @@ export function registerModelsCli(program: Command) {
     });
   });
 
-  const auth = models
-    .command("auth")
-    .description("Manage system/agent credentials on this machine");
-  auth.option("--agent <id>", "Agent id for auth commands");
+  const auth = configureModelsAuthParentOptions(
+    models.command("auth").description("Manage system/agent credentials on this machine"),
+  );
   const mutationAgentHelp =
     "Agent id (default: the only configured agent; required when multiple agents are configured)";
   auth.action(() => {
     auth.help();
   });
 
-  auth
-    .command("list")
-    .description("List saved auth profiles")
-    .option("--provider <id>", "Filter by provider id")
-    .option("--agent <id>", "Agent id (default: configured system agent)")
-    .option("--json", "Output JSON", false)
-    .action((opts: { provider?: string; agent?: string; json?: boolean }, command) =>
-      runAuthModelCommand(
-        command,
-        (agent) => ({ ...opts, agent, json: hasJsonOutput(opts) }),
-        async () => (await import("../commands/models/auth-list.js")).modelsAuthListCommand,
-      ),
-    );
+  configureModelsAuthListOptions(
+    auth.command("list").description("List saved auth profiles"),
+  ).action((opts: { provider?: string; agent?: string; json?: boolean }, command) =>
+    runAuthModelCommand(
+      command,
+      (agent) => ({ ...opts, agent, json: hasJsonOutput(opts) }),
+      async () => (await import("../commands/models/auth-list.js")).modelsAuthListCommand,
+    ),
+  );
 
   auth
     .command("add")

@@ -123,6 +123,18 @@ describe("models cli", () => {
     expectCommandOptions(mocks.modelsAuthListCommand, { provider, json });
   });
 
+  it("preserves help output when auth list --provider is blank", async () => {
+    const program = new Command().enablePositionalOptions().exitOverride();
+    const writeOut = vi.fn();
+    program.configureOutput({ writeOut, writeErr: () => undefined });
+    registerModelsCli(program);
+    await expect(
+      program.parseAsync(["models", "auth", "list", "--provider=", "--help"], { from: "user" }),
+    ).rejects.toMatchObject({ code: "commander.helpDisplayed" });
+    expect(writeOut).toHaveBeenCalledWith(expect.stringContaining("List saved auth profiles"));
+    expect(mocks.modelsAuthListCommand).not.toHaveBeenCalled();
+  });
+
   it("does not declare plain after argv terminator as plain machine output", () => {
     expect(
       isModelsPlainMachineOutput(["node", "openclaw", "models", "list", "--", "--plain"]),

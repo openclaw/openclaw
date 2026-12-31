@@ -5,6 +5,7 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
+import { Command } from "commander";
 import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getCommandPositionalsWithRootOptions } from "../infra/cli-root-options.js";
@@ -19,7 +20,11 @@ import type {
   resolveManifestToolOwner,
 } from "../plugins/manifest-command-aliases.runtime.js";
 import { isRemoteAgentDispatchInvocation, resolveCliArgvInvocation } from "./argv-invocation.js";
-import { isSimpleCommandHelpInvocation, rewriteUpdateFlagArgv } from "./argv.js";
+import {
+  isSimpleCommandHelpInvocation,
+  normalizeRootLogLevelArgv,
+  rewriteUpdateFlagArgv,
+} from "./argv.js";
 import { formatRecoveryCommand } from "./command-format.js";
 import {
   resolveCliCommandPathPolicy,
@@ -31,7 +36,15 @@ import {
   consumeGatewayRunOptionToken,
 } from "./gateway-run-argv.js";
 import { getCoreCliCommandDescriptors } from "./program/core-command-descriptors.js";
+import {
+  configureModelsAuthListOptions,
+  configureModelsAuthParentOptions,
+  configureModelsParentOptions,
+  configureRootCliOptions,
+  hasInheritedModelsJsonOutput,
+} from "./program/shared-cli-options.js";
 import { getSubCliCommandMetadata } from "./program/subcli-command-metadata.js";
+import { normalizeRootNoColorArgvForProgram, resolveRootOptionRole } from "./run-main-options.js";
 import type { BareRootLaunchTarget } from "./run-main.gateway-types.js";
 
 export const formatTuiRequiresTty = () =>
@@ -182,6 +195,45 @@ export function shouldHandleBareRoot(argv: string[]): boolean {
       mode: "command-path",
     })?.length === 0
   );
+}
+
+function createModelsAuthListAdmissionProgram(): {
+  program: Command;
+  models: Command;
+  list: Command;
+} {
+  const program = new Command()
+    .name("openclaw")
+    .enablePositionalOptions()
+    .exitOverride()
+    .configureOutput({ writeOut: () => undefined, writeErr: () => undefined });
+  configureRootCliOptions(program);
+  const models = configureModelsParentOptions(program.command("models"));
+  const auth = configureModelsAuthParentOptions(models.command("auth"));
+  const list = configureModelsAuthListOptions(auth.command("list"));
+  return { program, models, list };
+}
+
+export function resolveBlankModelsAuthListProvider(argv: string[]): { json: boolean } | null {
+  const rewritten = rewriteUpdateFlagArgv(argv);
+  const { program, models, list } = createModelsAuthListAdmissionProgram();
+  const parseArgv = normalizeRootLogLevelArgv(
+    normalizeRootNoColorArgvForProgram(rewritten, program),
+    {
+      shouldPreserveLogLevel: ({ remainingArgs, logLevelIndex }) =>
+        resolveRootOptionRole(program, remainingArgs, logLevelIndex) !== "root",
+    },
+  );
+  try {
+    program.parse(parseArgv);
+  } catch {
+    return null;
+  }
+  const leafOpts = list.opts<{ provider?: string; json?: boolean }>();
+  if (leafOpts.provider !== undefined && !leafOpts.provider.trim()) {
+    return { json: hasInheritedModelsJsonOutput(models, leafOpts) };
+  }
+  return null;
 }
 
 export function shouldStartProxyForCli(argv: string[]): boolean {

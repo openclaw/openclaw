@@ -71,6 +71,7 @@ import {
   isAgentExecInvocation,
   isGatewayRunFastPathArgv,
   loadCliStartupDotEnv,
+  resolveBlankModelsAuthListProvider,
   resolveBareRootLaunchPolicy,
   resolveMissingPluginCommandMessage,
   shouldHandleBareRoot,
@@ -755,6 +756,19 @@ async function runCliWithPreparedOutputMode(
   const offlineSetup = await isOfflineSetupExplanation(normalizedInvocation);
   const loadGlobalEnv = !isGatewayRunInvocation;
   startupTrace.mark("argv");
+  const blankProvider = resolveBlankModelsAuthListProvider(normalizedArgv);
+  if (blankProvider) {
+    const message = "--provider must not be blank";
+    if (blankProvider.json) {
+      process.stdout.write(
+        `${JSON.stringify({ ok: false, error: { type: "cli_error", message } })}\n`,
+      );
+    } else {
+      process.stderr.write(`${message}\n`);
+    }
+    process.exitCode = 1;
+    return;
+  }
 
   const { assertSupportedRuntime, isCurrentRuntimeSupported } =
     await import("../infra/runtime-guard.js");

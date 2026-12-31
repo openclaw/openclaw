@@ -194,8 +194,12 @@ vi.mock("commander", () => {
     enablePositionalOptions = vi.fn(() => this);
     option = vi.fn(() => this);
     exitOverride = vi.fn(() => this);
+    configureOutput = vi.fn(() => this);
+    helpOption = vi.fn(() => this);
     description = vi.fn(() => this);
     command = vi.fn(() => new MockCommand());
+    opts = vi.fn(() => ({}));
+    parse = vi.fn(() => this);
     parseAsync = commanderParseAsyncMock;
   }
 

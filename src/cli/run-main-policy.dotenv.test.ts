@@ -3,7 +3,204 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadCliDotEnv } from "./dotenv.js";
-import { shouldLoadCliDotEnv } from "./run-main-policy.js";
+import { resolveBlankModelsAuthListProvider, shouldLoadCliDotEnv } from "./run-main-policy.js";
+
+describe("resolveBlankModelsAuthListProvider", () => {
+  it.each([
+    { argv: ["node", "openclaw", "models", "auth", "list", "--provider=", "--json"], json: true },
+    {
+      argv: ["node", "openclaw", "models", "auth", "list", "--provider", "   ", "--json"],
+      json: true,
+    },
+    {
+      argv: ["node", "openclaw", "--profile", "ocproof", "models", "auth", "list", "--provider="],
+      json: false,
+    },
+    {
+      argv: [
+        "node",
+        "openclaw",
+        "models",
+        "--status-json",
+        "auth",
+        "list",
+        "--provider=",
+        "--json",
+      ],
+      json: true,
+    },
+    {
+      argv: ["node", "openclaw", "models", "--status-json", "auth", "list", "--provider="],
+      json: false,
+    },
+    {
+      argv: ["node", "openclaw", "models", "--json", "auth", "list", "--provider="],
+      json: true,
+    },
+    {
+      argv: [
+        "node",
+        "openclaw",
+        "models",
+        "auth",
+        "list",
+        "--provider=",
+        "--log-level=debug",
+        "--json",
+      ],
+      json: true,
+    },
+    {
+      argv: [
+        "node",
+        "openclaw",
+        "models",
+        "auth",
+        "list",
+        "--provider=",
+        "--log-level",
+        "debug",
+        "--json",
+      ],
+      json: true,
+    },
+    {
+      argv: [
+        "node",
+        "openclaw",
+        "models",
+        "auth",
+        "list",
+        "--agent",
+        "--provider",
+        "--provider=",
+        "--agent",
+        "main",
+        "--json",
+      ],
+      json: true,
+    },
+    {
+      argv: [
+        "node",
+        "openclaw",
+        "models",
+        "auth",
+        "--agent",
+        "main",
+        "list",
+        "--provider=",
+        "--json",
+      ],
+      json: true,
+    },
+    {
+      argv: [
+        "node",
+        "openclaw",
+        "models",
+        "--agent",
+        "main",
+        "auth",
+        "list",
+        "--provider=",
+        "--json",
+      ],
+      json: true,
+    },
+    {
+      argv: [
+        "node",
+        "openclaw",
+        "models",
+        "auth",
+        "list",
+        "--agent",
+        "--help",
+        "--agent",
+        "main",
+        "--provider=",
+        "--json",
+      ],
+      json: true,
+    },
+    {
+      argv: [
+        "node",
+        "openclaw",
+        "models",
+        "auth",
+        "list",
+        "--agent",
+        "--",
+        "--agent",
+        "main",
+        "--provider=",
+        "--json",
+      ],
+      json: true,
+    },
+  ])("rejects blank --provider for $argv", ({ argv, json }) => {
+    expect(resolveBlankModelsAuthListProvider(argv)).toEqual({ json });
+  });
+
+  it.each([
+    { argv: ["node", "openclaw", "models", "auth", "list", "--json"] },
+    { argv: ["node", "openclaw", "models", "auth", "list", "--provider", "openai", "--json"] },
+    {
+      argv: [
+        "node",
+        "openclaw",
+        "models",
+        "auth",
+        "list",
+        "--provider=",
+        "--provider",
+        "openai",
+        "--json",
+      ],
+    },
+    { argv: ["node", "openclaw", "models", "list", "--provider=", "--json"] },
+    { argv: ["node", "openclaw", "models", "auth", "list", "--help"] },
+    { argv: ["node", "openclaw", "models", "auth", "list", "--provider", "", "--help"] },
+    {
+      argv: [
+        "node",
+        "openclaw",
+        "models",
+        "auth",
+        "order",
+        "get",
+        "--agent",
+        "list",
+        "--provider=",
+        "--provider",
+        "openai",
+        "--json",
+      ],
+    },
+    { argv: ["node", "openclaw", "models", "auth", "list", "--", "--provider="] },
+    { argv: ["node", "openclaw", "models", "auth", "list", "--provider=", "--status-json"] },
+    { argv: ["node", "openclaw", "models", "auth", "list", "--provider=", "--bogus-flag"] },
+    { argv: ["node", "openclaw", "models", "auth", "list", "--provider=", "--log-level=bogus"] },
+    {
+      argv: [
+        "node",
+        "openclaw",
+        "models",
+        "auth",
+        "list",
+        "--agent",
+        "--log-level",
+        "debug",
+        "--provider=",
+        "--json",
+      ],
+    },
+  ])("accepts $argv", ({ argv }) => {
+    expect(resolveBlankModelsAuthListProvider(argv)).toBeNull();
+  });
+});
 
 describe("shouldLoadCliDotEnv gateway.env fallback", () => {
   let root: string;
