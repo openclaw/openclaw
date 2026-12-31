@@ -600,7 +600,7 @@ extension ChatToolRepeats {
             kept.content.removeAll { block in
                 (block.isToolCall || block.isToolResult) && block.id.map(repeats.absorbed.contains) == true
             }
-            return kept.recordsProgressUpdate ? kept : nil
+            return kept.recordsProgressUpdate || kept.recordsSessionSend ? kept : nil
         }, repeats)
         #else
         return (merged, .none)

@@ -829,6 +829,7 @@ extension OpenClawChatViewModel {
     }
 
     func refreshRunStateAfterForeground() async -> RunHistoryRefreshResult {
+        guard !self.isAwaitingSessionOpen else { return .failed }
         if self.usesWebConversation {
             self.loadWebConversationChrome()
             return .failed

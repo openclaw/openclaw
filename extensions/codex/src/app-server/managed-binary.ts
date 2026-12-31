@@ -56,11 +56,32 @@ type InstalledCodexAppServer = {
   version: string;
 };
 
+export type SkippedInstalledCodexAppServer = {
+  version?: string;
+  reason:
+    | "not-newer"
+    | "prerelease"
+    | "different-major"
+    | "managed-requirements"
+    | "timed-out"
+    | "unknown";
+};
+
+export class InstalledCodexProbeError extends Error {
+  constructor(
+    readonly reason: "managed-requirements" | "timed-out",
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
 type InstalledCodexAppServerState = {
   selection?: Promise<InstalledCodexAppServer | undefined>;
   pending?: boolean;
   selected?: InstalledCodexAppServer;
   rejected?: string;
+  skipped?: SkippedInstalledCodexAppServer;
 };
 
 const installedCodex = resolveGlobalSingleton<InstalledCodexAppServerState>(
@@ -71,6 +92,7 @@ const installedCodex = resolveGlobalSingleton<InstalledCodexAppServerState>(
     delete state.selected;
     delete state.pending;
     delete state.rejected;
+    delete state.skipped;
   },
 );
 
@@ -119,6 +141,9 @@ async function resolveInstalledCodexAppServer(
         installedCodex.selected = decision.selected;
         return decision.selected;
       }
+      if (decision.skipped) {
+        installedCodex.skipped = decision.skipped;
+      }
       return undefined;
     });
     installedCodex.selection = selection;
@@ -133,6 +158,7 @@ async function resolveInstalledCodexAppServer(
       () => {
         if (installedCodex.selection === selection) {
           installedCodex.selection = Promise.resolve(undefined);
+          installedCodex.skipped = { reason: "timed-out" };
           delete installedCodex.pending;
           embeddedAgentLog.info(
             `Codex app-server: using bundled ${CODEX_APP_SERVER_VERSION} (installed Codex selection exceeded its startup budget)`,
@@ -150,13 +176,18 @@ async function resolveInstalledCodexAppServer(
   }
 }
 
-export function rejectInstalledCodexAppServer(command: string, error: unknown): boolean {
+export function rejectInstalledCodexAppServer(
+  command: string,
+  error: unknown,
+  reason: "timed-out" | "unknown" = "unknown",
+): boolean {
   const selected = installedCodex.selected;
   if (selected?.command !== command) {
     return installedCodex.rejected === command;
   }
   installedCodex.rejected = command;
   installedCodex.selection = Promise.resolve(undefined);
+  installedCodex.skipped = { version: selected.version, reason };
   delete installedCodex.selected;
   embeddedAgentLog.warn(
     `Codex app-server: installed ${command} ${selected.version} failed to start (${coerceErrorMessage(error)}); using bundled ${CODEX_APP_SERVER_VERSION} until the Gateway restarts`,
@@ -177,6 +208,10 @@ export function assertInstalledCodexAppServerVersion(
   }
 }
 
+export function readSkippedInstalledCodexAppServer(): SkippedInstalledCodexAppServer | undefined {
+  return installedCodex.skipped;
+}
+
 export function readInstalledCodexAppServerStatus(
   command: string,
 ): "selected" | "rejected" | undefined {
@@ -187,7 +222,8 @@ export function readInstalledCodexAppServerStatus(
 }
 
 async function decideInstalledCodexAppServer(): Promise<
-  { found: string; selected: InstalledCodexAppServer } | { reason: string }
+  | { found: string; selected: InstalledCodexAppServer }
+  | { reason: string; skipped?: SkippedInstalledCodexAppServer }
 > {
   const env = process.env;
   const selectionDeadline = performance.now() + INSTALLED_CODEX_PROBE_TIMEOUT_MS;
@@ -197,41 +233,55 @@ async function decideInstalledCodexAppServer(): Promise<
   }
   const launcher = resolveInstalledCodexLauncher(found, process.platform);
   if (!launcher) {
-    return {
-      reason: `installed ${found} is not a native Codex executable or the official ${MANAGED_CODEX_APP_SERVER_PACKAGE} launcher`,
-    };
+    return skipInstalled(
+      `installed ${found} is not a native Codex executable or the official ${MANAGED_CODEX_APP_SERVER_PACKAGE} launcher`,
+      "unknown",
+    );
   }
   if (isManagedCodexDesktopCommand(launcher.command, process.platform)) {
-    return { reason: `installed ${found} belongs to a macOS desktop app` };
+    return skipInstalled(`installed ${found} belongs to a macOS desktop app`, "unknown");
   }
   let output: string;
   const versionTimeoutMs = Math.max(0, selectionDeadline - performance.now());
   if (versionTimeoutMs <= 0) {
-    return { reason: `installed ${found} selection timed out before the version check` };
+    return skipInstalled(
+      `installed ${found} selection timed out before the version check`,
+      "timed-out",
+    );
   }
   try {
     output = await runCodexVersionCommand(launcher.nativeCommand, process.env, versionTimeoutMs);
   } catch (error) {
-    return { reason: `installed ${found} --version failed: ${coerceErrorMessage(error)}` };
+    return skipInstalled(
+      `installed ${found} --version failed: ${coerceErrorMessage(error)}`,
+      "unknown",
+    );
   }
   const version = parseCodexVersion(output);
   const parsed = version ? parseSemver(version) : null;
   if (!version || !parsed) {
-    return { reason: `installed ${found} did not report a parseable version` };
+    return skipInstalled(`installed ${found} did not report a parseable version`, "unknown");
   }
   const bundled = parseSemver(CODEX_APP_SERVER_VERSION)!;
   if (parsed.compare(bundled) <= 0) {
-    return { reason: `installed ${found} ${version} is not newer` };
+    return skipInstalled(`installed ${found} ${version} is not newer`, "not-newer", version);
   }
   if (parsed.prerelease.length > 0) {
-    return { reason: `installed ${found} ${version} is a prerelease` };
+    return skipInstalled(`installed ${found} ${version} is a prerelease`, "prerelease", version);
   }
   if (parsed.major !== bundled.major) {
-    return { reason: `installed ${found} ${version} is a different major version` };
+    return skipInstalled(
+      `installed ${found} ${version} is a different major version`,
+      "different-major",
+      version,
+    );
   }
   const handshakeTimeoutMs = Math.max(0, selectionDeadline - performance.now());
   if (handshakeTimeoutMs <= 0) {
-    return { reason: `installed ${found} selection timed out before the app-server handshake` };
+    return skipInstalled(
+      `installed ${found} selection timed out before the app-server handshake`,
+      "timed-out",
+    );
   }
   let handshakeVersion: string | undefined;
   try {
@@ -239,16 +289,28 @@ async function decideInstalledCodexAppServer(): Promise<
       await import("./installed-probe.js")
     ).probeCodexAppServerHandshake(launcher.command, handshakeTimeoutMs);
   } catch (error) {
-    return {
-      reason: `installed ${found} ${version} failed the app-server handshake: ${coerceErrorMessage(error)}`,
-    };
+    return skipInstalled(
+      `installed ${found} ${version} failed the app-server handshake: ${coerceErrorMessage(error)}`,
+      error instanceof InstalledCodexProbeError ? error.reason : "unknown",
+      version,
+    );
   }
   if (handshakeVersion !== version) {
-    return {
-      reason: `installed ${found} ${version} reported ${handshakeVersion ?? "no version"} from app-server`,
-    };
+    return skipInstalled(
+      `installed ${found} ${version} reported ${handshakeVersion ?? "no version"} from app-server`,
+      "unknown",
+      version,
+    );
   }
   return { found, selected: { ...launcher, version } };
+}
+
+function skipInstalled(
+  reason: string,
+  skipReason: SkippedInstalledCodexAppServer["reason"],
+  version?: string,
+): { reason: string; skipped: SkippedInstalledCodexAppServer } {
+  return { reason, skipped: { ...(version ? { version } : {}), reason: skipReason } };
 }
 
 function resolveInstalledCodexLauncher(
