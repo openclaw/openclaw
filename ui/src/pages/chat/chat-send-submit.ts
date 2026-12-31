@@ -408,25 +408,39 @@ async function submitChat(
         return undefined;
       }
       host.chatRunError = null;
-      const question = extractCompanionCommandQuestion(userMessage);
-      const images = deliveredAttachments.filter((item) => item.mimeType.startsWith("image/"));
-      const submitKey = chatSubmitKey(host, "local", message, images);
+      const text = extractCompanionCommandQuestion(userMessage);
+      const reply = fromComposer ? previousReplyTarget : opts.replyTargetOverride;
+      const keepReply = Boolean(
+        reply && ((!text && !attachments) || !acceptsChatAmbientContext(text)),
+      );
+      const quote = reply && !keepReply ? prependReplyQuote("", reply) : "";
+      if (/(?<!\\)(?:\\\\)*\$[\w:-]*[a-z]/u.test(quote.normalize("NFC"))) {
+        showToast({ severity: "error", message: t("chat.composer.sideChatQuotedSkill") });
+        return undefined;
+      }
+      const question = quote + text;
+      const submitKey = chatSubmitKey(host, "local", message, deliveredAttachments);
       await withChatSubmitGuard(host, submitKey, submitGuardOptions, async () => {
         recordHistory();
-        if (images.length) {
-          const sent = await host.openSessionCompanion?.(question, images);
-          if (!sent || !submitGuardOptions.isCurrent()) {
-            return;
-          }
+        const open = () =>
+          attachments
+            ? host.openSessionCompanion?.(question, attachments)
+            : host.openSessionCompanion?.(question);
+        const waitForOpen = Boolean(attachments) || keepReply;
+        if (waitForOpen && (!(await open()) || !submitGuardOptions.isCurrent())) {
+          return;
+        }
+        const composer = clearComposer("annotations", Boolean(reply && !keepReply));
+        if (keepReply && composer.previousReplyTarget) {
+          host.chatReplyTarget = composer.previousReplyTarget;
+          host.composerDraftChanged?.();
         }
         const recovery = captureChatCommandComposerRecovery(
           host,
           submitGuardOptions.scope,
-          clearComposer(
-            images.length ? { sentIds: new Set(images.map((image) => image.id)) } : "all",
-          ),
+          composer,
         );
-        const opened = images.length > 0 || (await host.openSessionCompanion?.(question));
+        const opened = waitForOpen || (await open());
         settleChatCommandComposer(
           host,
           recovery,

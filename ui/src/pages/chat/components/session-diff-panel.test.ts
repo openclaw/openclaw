@@ -767,9 +767,19 @@ describe("manual code folding", () => {
       folds: [],
     });
     const pairSpy = vi.spyOn(diffSplit, "pairSessionDiffLines");
+    const key = "openclaw.control.sessionDiff.v1";
+    localStorage.setItem(key, JSON.stringify({ mode: "split" }));
     const { panel, update } = mountPanel();
+    localStorage.removeItem(key);
     const paths = ["src/alpha.ts", "src/bravo.ts", "src/charlie.ts"];
-    update({ mobile: false, loader: async () => namedFileResult(paths) });
+    const data = namedFileResult(paths);
+    const patch = [
+      "@@ -1,64 +1,64 @@",
+      ...Array<string>(64).fill("-export const previousValue = 'before';"),
+      ...Array<string>(64).fill("+export const previousValue = 'after';"),
+    ].join("\n");
+    data.files = data.files.map((file) => ({ ...file, patch, additions: 64, deletions: 64 }));
+    update({ mobile: false, loader: async () => data });
     await settlePanel(panel);
     const toggles = () => [
       ...panel.querySelectorAll<HTMLButtonElement>(".session-diff__file-toggle"),
@@ -809,5 +819,8 @@ describe("manual code folding", () => {
     expect(sections()[1]!.querySelector(".session-diff-split__row, .chat-diff__line")).toBe(
       bravoRowBefore,
     );
+    toggles()[0]!.click();
+    await waitForSolid(() => expect(toggles()[0]!.getAttribute("aria-expanded")).toBe("false"));
+    expect(bravoRowBefore?.isConnected).toBe(true);
   });
 });

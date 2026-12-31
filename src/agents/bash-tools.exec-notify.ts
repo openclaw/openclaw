@@ -70,7 +70,7 @@ import {
   resolvePendingInputEndCause,
   resolveStoppedResultEndCause,
 } from "../sessions/user-turn-transcript-processing.js";
-import { openAdmissions, wakeForOwed, type OwedWake } from "../sessions/wake.js";
+import { enqueueOwedTurn, openAdmissions, wakeForOwed, type OwedWake } from "../sessions/wake.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import {
   beginNotifyOnExit,
@@ -535,19 +535,7 @@ async function deliverOnce({ owed, admit, options, diagnosticTrace }: OwedWake, 
     try {
       const target = await admissions.admit(admit);
       stopped?.throwIfAborted();
-      return enqueueSessionEvent(owed.text, {
-        ...options,
-        agentId: owed.to.agentId,
-        sessionKey: owed.to.sessionKey,
-        source: "exec",
-        sourceRunId: owed.originFacts?.sourceRunId,
-        mcpTask: owed.originFacts?.mcpTask,
-        execDelivery: owed.originFacts?.execDelivery,
-        execResultStored: stored,
-        contextKey: owed.id,
-        sourceTurnId: owed.id,
-        expectedTarget: target,
-      });
+      return enqueueOwedTurn({ owed, options }, target, stored);
     } catch (error) {
       const queueFull = stored && error instanceof SystemEventQueueFullError;
       if (!queueFull && !isOperatorAuthorityUnavailable(error)) {

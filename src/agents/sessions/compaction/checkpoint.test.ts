@@ -1688,6 +1688,20 @@ describe("checkpoint compaction", () => {
           timestamp: 2,
         },
       },
+      {
+        type: "message",
+        id: "e2",
+        parentId: "e1",
+        timestamp: "2026-01-01T00:00:00.000Z",
+        message: {
+          role: "toolResult",
+          toolCallId: "call-2",
+          toolName: "browser",
+          content: [{ type: "image", mimeType: "image/png", omitted: true }],
+          isError: false,
+          timestamp: 3,
+        },
+      },
     ] as SessionEntry[];
     let sent: AgentMessage[] = [];
     const streamFn: StreamFn = (model, context) => {
@@ -1728,6 +1742,9 @@ describe("checkpoint compaction", () => {
     });
     expect(sent[1]).toMatchObject({
       content: [{ type: "text", text: "[image omitted, message e1]" }],
+    });
+    expect(sent[2]).toMatchObject({
+      content: [{ type: "text", text: "[image omitted, message e2]" }],
     });
   });
 
