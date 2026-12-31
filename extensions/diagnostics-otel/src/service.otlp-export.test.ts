@@ -1327,6 +1327,7 @@ test.each(["endpoint", "header", "environment", "signal"] as const)(
         } else if (change === "signal") {
           delete ctx.config.diagnostics!.otel!.endpoint;
           ctx.config.diagnostics!.otel!.tracesEndpoint = "";
+          process.env.OTEL_EXPORTER_OTLP_ENDPOINT = "http://127.0.0.1:" + port;
           process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT =
             "http://127.0.0.1:" + port + "/v1/traces";
         }

@@ -49,7 +49,9 @@ export function resolveSignalOtelUrl(params: {
   endpoint?: string;
   path: string;
 }): string | undefined {
-  const signalEndpoint = normalizeOptionalString(params.signalEndpoint ?? params.signalEnvEndpoint);
+  const signalEndpoint =
+    normalizeOptionalString(params.signalEndpoint) ??
+    normalizeOptionalString(params.signalEnvEndpoint);
   const endpoint = signalEndpoint ?? params.endpoint;
   const signalEnvEndpoint = readNonBlankString(params.signalEnvEndpoint);
   const sharedEnvEndpoint = readNonBlankString(params.sharedEnvEndpoint);
@@ -75,7 +77,7 @@ export function resolveSignalOtelUrl(params: {
     }
   }
 
-  return resolvedEndpoint ?? signalEnvEndpoint ?? appendedSharedEnvEndpoint;
+  return resolvedEndpoint ?? appendedSharedEnvEndpoint;
 }
 
 function readOtelEnvFile(params: {
