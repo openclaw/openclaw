@@ -1080,7 +1080,7 @@ impl DesktopState {
             .map_err(|_| "Installer lock is unavailable.".to_string())?;
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
         let (cli, healthy) = {
-            let runtime = bundled_runtime::seed(app)?;
+            let runtime = bundled_runtime::seed_for_install(app)?;
             let cli = match OpenClawCli::discover() {
                 Ok(cli) => cli,
                 Err(CliError::Missing) => {

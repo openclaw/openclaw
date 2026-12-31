@@ -1,5 +1,14 @@
 use super::*;
 
+fn seed_at(
+    source: &Path,
+    prefix: &Path,
+    manifest: &str,
+    probe: &dyn Fn(&Path, &Manifest) -> Result<(), String>,
+) -> RuntimeResult<BundledRuntime> {
+    super::seed_runtime(source, prefix, manifest, false, probe)
+}
+
 struct Fixture {
     root: PathBuf,
     source: PathBuf,
@@ -163,6 +172,51 @@ fn publishes_a_durable_verified_copy_and_reuses_it() {
         runtime.executable.is_file(),
         "the service must survive an AppImage unmount"
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn repair_only_tightens_owned_install_folders() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let mut fixture = Fixture::new();
+    fixture.prefix = fixture.root.join(".openclaw");
+    let runtime = fixture.seed().unwrap();
+    let version = runtime.executable.parent().unwrap().parent().unwrap();
+    let bin = fixture.prefix.join("bin");
+    let shared = fixture.root.join(".config");
+    fs::create_dir(&bin).unwrap();
+    fs::create_dir(&shared).unwrap();
+    let chmod =
+        |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+    chmod(&fixture.root, 0o750);
+    chmod(&shared, 0o775);
+    let folders = [
+        &fixture.prefix,
+        &bin,
+        &fixture.prefix.join("tools"),
+        &fixture.prefix.join("tools/desktop-runtime"),
+        version,
+    ];
+    for folder in folders {
+        chmod(folder, 0o775);
+    }
+    let repair = || repair_install_dirs(&fixture.root, version);
+    repair().unwrap();
+    repair().unwrap();
+    for folder in folders {
+        assert_eq!(mode(folder), 0o700);
+    }
+    assert_eq!(mode(&fixture.root), 0o750);
+    chmod(&fixture.prefix, 0o775);
+    chmod(&bin, 0o2775);
+    assert!(repair().is_err());
+    assert_eq!(mode(&bin), 0o2775);
+    assert_eq!(mode(&fixture.prefix), 0o775);
+    fs::remove_dir(&bin).unwrap();
+    symlink(&shared, &bin).unwrap();
+    assert!(repair().is_err());
+    assert_eq!(mode(&shared), 0o775);
 }
 
 #[cfg(target_os = "macos")]
