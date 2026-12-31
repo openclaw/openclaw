@@ -137,6 +137,7 @@ struct ChatRowSpacing {
     }
 
     func top(_ cell: ChatAssistantListCell) -> CGFloat {
+        if case .row(.sentMessages)? = cell.part { return OpenClawChatView.Layout.messageSpacing + Self.half }
         if cell.joinsAbove { return 0 }
         if self.forwarded(cell)?.showsSource == false { return Self.half }
         if cell.group.runID == nil, case let .row(.message(message))? = cell.part,
@@ -154,7 +155,10 @@ struct ChatRowSpacing {
     }
 
     func bottom(_ cell: ChatAssistantListCell) -> CGFloat {
-        if case .row(.pluginViews)? = cell.part { return OpenClawChatView.Layout.messageSpacing + Self.half }
+        switch cell.part {
+        case .row(.pluginViews)?, .row(.sentMessages)?: return OpenClawChatView.Layout.messageSpacing + Self.half
+        default: break
+        }
         if cell.joinsBelow { return 0 }
         if self.forwarded(cell) != nil {
             let next = cell.position + 1 < self.cells.count ? self.forwarded(self.cells[cell.position + 1]) : nil
