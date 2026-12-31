@@ -82,27 +82,25 @@ export function resolveCliRestartRows(
     }
   }
   const checkpoint = output.sourceReplyCheckpoint;
-  const deliveredText =
+  const confirmed =
     checkpoint &&
-    output.messagingToolSourceReplyPayloads
-      ?.find((receipt) => receipt.idempotencyKey === checkpoint.mirrorKey)
-      ?.text?.trim();
+    output.messagingToolSourceReplyPayloads?.find(
+      (receipt) => receipt.idempotencyKey === checkpoint.mirrorKey,
+    );
+  const deliveredText = confirmed?.text?.trim();
   const boundary =
     checkpoint &&
     output.restartSegments?.findIndex((segment) =>
       segment.ranges.some((range) => range.deliveryResultId === checkpoint.resultId),
     );
-  let delivered: CliReplySegment | undefined;
-  let atDelivery = false;
+  let delivered: { segment: CliReplySegment; start: number; end: number } | undefined;
   const consume = (text: string) => {
     const value = text.trim();
     const matches = receipts.get(value);
     if (!matches) {
       return undefined;
     }
-    const at = matches.findIndex(
-      (receipt) => !delivered || atDelivery || receipt.idempotencyKey !== checkpoint?.mirrorKey,
-    );
+    const at = matches.findIndex((receipt) => !delivered || receipt !== confirmed);
     const receipt = at >= 0 ? matches.splice(at, 1)[0] : undefined;
     if (matches.length === 0) {
       receipts.delete(value);
@@ -134,14 +132,12 @@ export function resolveCliRestartRows(
   }
   const receiptText = (segment: CliReplySegment, start = 0, end = segment.text.length) =>
     applyPluginTextReplacements(segment.text.slice(start, end).trimEnd(), replacements).trim();
-  const matchReceipt = (segment: CliReplySegment, start = 0, end = segment.text.length) => {
-    if (!receipts.size) {
-      return false;
-    }
-    const receipt = consume(receiptText(segment, start, end));
-    if (!receipt) {
-      return false;
-    }
+  const bindReceipt = (
+    receipt: NonNullable<typeof confirmed>,
+    segment: CliReplySegment,
+    start: number,
+    end: number,
+  ) => {
     if (receipt.transcriptOwner && receipt.idempotencyKey) {
       const ids = segment.ranges.flatMap((range) => {
         if (range.start < start || range.end > end) {
@@ -149,7 +145,11 @@ export function resolveCliRestartRows(
         }
         return range.coveredExternalIds ?? (range.externalId ? [range.externalId] : []);
       });
-      const lastId = ids.at(-1);
+      const lastId =
+        ids.at(-1) ??
+        (receipt === confirmed
+          ? segment.ranges.findLast((range) => range.start < end && range.end > start)?.externalId
+          : undefined);
       const last = lastId && replies.get(lastId);
       if (last) {
         rows.push({
@@ -170,6 +170,19 @@ export function resolveCliRestartRows(
         });
       }
     }
+  };
+  const matchReceipt = (segment: CliReplySegment, start = 0, end = segment.text.length) => {
+    if (delivered?.segment === segment && start === delivered.start && end === delivered.end) {
+      return true;
+    }
+    if (!receipts.size) {
+      return false;
+    }
+    const receipt = consume(receiptText(segment, start, end));
+    if (!receipt) {
+      return false;
+    }
+    bindReceipt(receipt, segment, start, end);
     return true;
   };
   const receiptEnd = (
@@ -200,19 +213,34 @@ export function resolveCliRestartRows(
   if (deliveredText && boundary !== undefined && boundary >= 0) {
     const matches = (segment: CliReplySegment, start = 0, end = segment.text.length) =>
       receiptText(segment, start, end) === deliveredText;
-    delivered = output.restartSegments.findLast(
-      (segment, index) =>
-        index <= boundary &&
-        (matches(segment) ||
-          segment.ranges.some(
-            (range, i) => receiptEnd(segment, i, range.start, matches) > range.start,
-          )),
-    );
+    for (let index = boundary; index >= 0 && !delivered; index--) {
+      const segment = output.restartSegments[index]!;
+      if (matches(segment)) {
+        const owner =
+          segment.heldIndex === undefined ? segment : heldAnswers.get(segment.heldIndex)!;
+        delivered = { segment: owner, start: 0, end: owner.text.length };
+        break;
+      }
+      for (let i = segment.ranges.length - 1; i >= 0; i--) {
+        const start = segment.ranges[i]!.start;
+        const end = receiptEnd(segment, i, start, matches);
+        if (end > start) {
+          delivered = { segment, start, end };
+          break;
+        }
+      }
+    }
   }
   let deliveredHeld: number | undefined;
   for (const [index, segment] of output.restartSegments.entries()) {
-    atDelivery = segment === delivered || delivered?.heldIndex === index;
     const answer = heldAnswers.get(index);
+    const atDelivery =
+      delivered && (delivered.segment === segment || delivered.segment === answer)
+        ? delivered
+        : undefined;
+    if (atDelivery && confirmed) {
+      bindReceipt(confirmed, atDelivery.segment, atDelivery.start, atDelivery.end);
+    }
     if (answer && matchReceipt(answer)) {
       deliveredHeld = index;
     }

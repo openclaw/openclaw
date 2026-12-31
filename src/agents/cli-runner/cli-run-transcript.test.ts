@@ -3,6 +3,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, afterEach, expect, it, onTestFinished } from "vitest";
 import { loadTranscriptEvents } from "../../config/sessions/session-accessor.js";
 import { applyAssistantDeliveryDirectives } from "../../config/sessions/transcript-assistant-delivery.js";
+import { appendAssistantMessageToSessionTranscript } from "../../config/sessions/transcript.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { projectChatDisplayMessagesWithState } from "../../gateway/chat-display-projection.js";
 import { sanitizeChatHistoryMessages } from "../../gateway/chat-display-projection.sanitize.js";
@@ -505,6 +506,99 @@ it.each([false, true])(
       },
       { content: [{ text: "Done." }] },
     ]);
+  },
+);
+
+it.each(["partial", "overlap"] as const)(
+  "binds the delivered paragraph checkpoint: %s",
+  async (kind) => {
+    const { target, runParams, persist } = await transcriptFixture("bound-" + kind);
+    const text = "Delivered.";
+    const whole = text + "\n\nWorking.";
+    const receipts = [
+      ...(kind === "overlap"
+        ? [{ text: whole, idempotencyKey: "long", transcriptOwner: true as const }]
+        : []),
+      { text, idempotencyKey: "sent", transcriptOwner: true as const },
+    ];
+    for (const receipt of receipts) {
+      const saved = await appendAssistantMessageToSessionTranscript({
+        ...target,
+        expectedSessionId: target.sessionId,
+        runId: runParams.runId,
+        ...receipt,
+      });
+      expect(saved.ok).toBe(true);
+    }
+    const collector = collectCliNativeReplies(runParams, "fixture-model");
+    const parser = createClaudeParser(collector.callbacks);
+    const native = (uuid: string, value: string) => ({
+      type: "assistant",
+      session_id: "native",
+      uuid,
+      message: {
+        id: uuid,
+        role: "assistant",
+        stop_reason: null,
+        content: [{ type: "text", text: value }],
+      },
+    });
+    const held = (result: string) => ({ type: "result", result, openclaw_interim_result: true });
+    finishCliFrames(
+      parser,
+      native("earlier", text),
+      held(text),
+      ...(kind === "partial"
+        ? [native("later", whole)]
+        : [native("later", text), native("tail", "Working.")]),
+      held(whole),
+      {
+        type: "user",
+        uuid: "result-id",
+        message: {
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: "send", content: "sent" }],
+        },
+      },
+    );
+    const output = parser.getOutput();
+    if (!output) {
+      throw new Error("Expected a restart snapshot");
+    }
+    const rows = resolveCliRestartRows(
+      {
+        ...output,
+        messagingToolSourceReplyPayloads: receipts,
+        sourceReplyCheckpoint: { mirrorKey: "sent", resultId: "result-id" },
+      },
+      collector.replies,
+    );
+    await persist({ ...rows, stopReason: "aborted" });
+    const stored = await transcriptMessages(target);
+    expect(stored).toContainEqual(
+      expect.objectContaining({
+        idempotencyKey: "sent",
+        __openclaw: expect.objectContaining({
+          externalId: "result-id",
+          cliSessionId: "native",
+          cliCoveredExternalIds: kind === "partial" ? [] : ["later"],
+        }),
+      }),
+    );
+    expect(stored).toContainEqual(
+      expect.objectContaining({
+        __openclaw: expect.objectContaining({ externalId: "earlier" }),
+        content: [expect.objectContaining({ text })],
+      }),
+    );
+    if (kind === "partial") {
+      expect(stored).toContainEqual(
+        expect.objectContaining({
+          __openclaw: expect.objectContaining({ externalId: "later" }),
+          content: [expect.objectContaining({ text: "Working." })],
+        }),
+      );
+    }
   },
 );
 
