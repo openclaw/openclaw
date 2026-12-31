@@ -84,7 +84,7 @@ function buildFileContext(
   const mediaType =
     params.mime ??
     (remoteRef && extensionKind === params.capability ? `${params.capability}/*` : extensionMime) ??
-    (remoteRef || !path.extname(params.filePath) ? `${params.capability}/*` : undefined);
+    (remoteRef ? `${params.capability}/*` : undefined);
   return {
     media: [
       remoteRef
@@ -194,6 +194,31 @@ async function runFileInScope(
   });
 
   try {
+    const [attachment] = attachments;
+    if (
+      params.capability === "image" &&
+      attachment?.path &&
+      !attachment.mime &&
+      !path.extname(attachment.path)
+    ) {
+      const entries = resolveModelEntries({ cfg, capability: "image", config, providerRegistry });
+      const maxBytes = entries.length
+        ? Math.max(
+            ...entries.map(({ entry }) =>
+              resolveMaxBytes({ cfg, capability: "image", config, entry }),
+            ),
+          )
+        : resolveMaxBytes({ cfg, capability: "image", config, entry: {} });
+      const media = await cache.getBuffer({
+        attachmentIndex: attachment.index,
+        maxBytes,
+        timeoutMs: resolveMediaRuntimeTimeoutMs(params.timeoutMs),
+        signal: execution?.signal,
+      });
+      if (media.classification.class === "image") {
+        attachment.mime = media.mime;
+      }
+    }
     const result = await runCapability({
       capability: params.capability,
       cfg,
