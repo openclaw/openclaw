@@ -4,7 +4,12 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { operatorStandingGrantPublication } from "../../gateway/operator-approval-store.publication.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
-import { jsonSetPath, jsonValue } from "../../infra/database-engine/json-values.js";
+import {
+  jsonNativeFieldsValid,
+  jsonSetPath,
+  jsonType,
+  jsonValue,
+} from "../../infra/database-engine/json-values.js";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
@@ -245,6 +250,11 @@ export function projectCronJobThroughStorageCodec(job: CronStoredJob): CronStore
   return projected;
 }
 
+type CronJobGenerationReadOptions = {
+  includeGrantDefinitionProjection: true;
+  runningOutside?: ReadonlySet<string>;
+};
+
 export function loadCronRows(
   db: EngineConnection,
   storeKey: string,
@@ -254,13 +264,13 @@ export function loadCronRows(
   db: EngineConnection,
   storeKey: string,
   jobIds: ReadonlySet<string> | undefined,
-  opts: { includeGrantDefinitionProjection: true },
+  opts: CronJobGenerationReadOptions,
 ): CronJobGenerationReadRow[];
 export function loadCronRows(
   db: EngineConnection,
   storeKey: string,
   jobIds?: ReadonlySet<string>,
-  opts?: { includeGrantDefinitionProjection: true },
+  opts?: CronJobGenerationReadOptions,
 ) {
   let query = getCronStoreKysely(db)
     .selectFrom(getCronStoreKysely(db).selectFrom("cron_jobs").selectAll().as("cron_rows"))
@@ -275,6 +285,19 @@ export function loadCronRows(
       ids.length === 1
         ? query.where("job_id", "=", ids[0]!)
         : query.where("job_id", "in", sqliteStringSet(ids));
+  }
+  if (opts?.runningOutside) {
+    query = query
+      .where("job_id", "not in", sqliteStringSet([...opts.runningOutside]))
+      .where((eb) => {
+        const state = eb.ref("state_json");
+        return eb
+          .case()
+          .when(jsonNativeFieldsValid(db, state))
+          .then(eb(jsonType(db, state, ["runningAtMs"]), "is not", null))
+          .else(true)
+          .end();
+      });
   }
   const rows = executeSqliteQuerySync(db, query).rows;
   return jobIds ? rows.filter((row) => jobIds.has(row.job_id)) : rows;

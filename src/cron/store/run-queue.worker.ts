@@ -68,16 +68,10 @@ function query(db: EngineConnection) {
   return getNodeSqliteKysely<CronRunReceiptDatabase>(db);
 }
 
-function loadJobs(db: EngineConnection, storeKey: string, receiptJobIds?: ReadonlySet<string>) {
-  const read = (jobIds?: ReadonlySet<string>) =>
-    loadedCronStoreFromRows(
-      loadCronRows(db, storeKey, jobIds, { includeGrantDefinitionProjection: true }),
-    ).store.jobs;
-  const selected = read(receiptJobIds);
-  const needsStoreWideCheckCount =
-    receiptJobIds &&
-    selected.some((job) => job.trigger !== undefined && job.state.queuedAtMs !== undefined);
-  const jobs = needsStoreWideCheckCount ? read() : selected;
+function loadJobs(db: EngineConnection, storeKey: string, jobIds?: ReadonlySet<string>) {
+  const jobs = loadedCronStoreFromRows(
+    loadCronRows(db, storeKey, jobIds, { includeGrantDefinitionProjection: true }),
+  ).store.jobs;
   const { repairJobIds } = loadCronRuntimeAuthorities({ db, storeKey, jobs });
   if (repairJobIds.length > 0) {
     repairCronRuntimeAuthorityRows({ db, storeKey, jobs, jobIds: repairJobIds });
@@ -403,7 +397,8 @@ function drainCronQueueInDatabase(
       .orderBy("started_at_ms")
       .orderBy("job_id"),
   ).rows;
-  const jobs = batchJobs ?? loadJobs(db, input.storeKey, new Set(rows.map((row) => row.job_id)));
+  const receiptJobIds = batchJobs ? undefined : new Set(rows.map((row) => row.job_id));
+  const jobs = batchJobs ?? loadJobs(db, input.storeKey, receiptJobIds);
   const jobOrder = new Map([...jobs.keys()].map((jobId, index) => [jobId, index]));
   const cancelled = rows
     .filter((row) => row.status === "skipped")
@@ -431,6 +426,18 @@ function drainCronQueueInDatabase(
     skipped: cancelled,
   };
   let checkingCount = [...jobs.values()].filter(isCheckingCondition).length;
+  if (
+    receiptJobIds &&
+    checkingCount < MAX_CONCURRENT_CONDITION_CHECKS &&
+    queued.some((receipt) => jobs.get(receipt.jobId)?.trigger !== undefined)
+  ) {
+    const otherRuns = loadCronRows(db, input.storeKey, undefined, {
+      includeGrantDefinitionProjection: true,
+      runningOutside: receiptJobIds,
+    });
+    checkingCount +=
+      loadedCronStoreFromRows(otherRuns).store.jobs.filter(isCheckingCondition).length;
+  }
   const { hasRunSlot, takeRunSlot, promotedReceiptIds } = createCronRunSlots(
     { ...input, db },
     receipts,

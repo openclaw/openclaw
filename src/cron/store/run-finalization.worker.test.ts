@@ -523,6 +523,20 @@ it("keeps requested occurrences and siblings intact when activation rolls back",
   });
 });
 
+function measureDrain(...[database, input]: Parameters<typeof drainCronQueueInWorker>) {
+  const reads = trackSqliteStatementExecutions(
+    requireNativeSqliteDatabase(database.db),
+    ["jobs"],
+    (sql) => (/^select\b/i.test(sql) && sql.includes('"cron_jobs"') ? "jobs" : null),
+  );
+  try {
+    const result = drainCronQueueInWorker(database, input);
+    return { ...result, jobRows: reads.rowCounts.jobs };
+  } finally {
+    reads.restore();
+  }
+}
+
 it("preserves capacity and cancellation contexts when draining receipts", async () => {
   await withOpenClawTestState({ label: "cron-drain-receipt-reads" }, async (fixture) => {
     const storeKey = fixture.statePath("cron", "local.json");
@@ -541,24 +555,8 @@ it("preserves capacity and cancellation contexts when draining receipts", async 
       const foreign = scheduled(foreignStoreKey, foreignJob, now);
       const request = (key: string, entries: typeof requests) =>
         requestCronRunsInWorker(database, { storeKey: key, nowMs: now, requests: entries });
-      const drain = (contexts: typeof requests, maxConcurrentRuns: number, nowMs = now + 3) => {
-        const reads = trackSqliteStatementExecutions(
-          requireNativeSqliteDatabase(database.db),
-          ["jobs"],
-          (sql) => (/^select\b/i.test(sql) && sql.includes('"cron_jobs"') ? "jobs" : null),
-        );
-        try {
-          const result = drainCronQueueInWorker(database, {
-            storeKey,
-            nowMs,
-            requests: contexts,
-            maxConcurrentRuns,
-          });
-          return { ...result, jobRows: reads.rowCounts.jobs };
-        } finally {
-          reads.restore();
-        }
-      };
+      const drain = (contexts: typeof requests, maxConcurrentRuns: number, nowMs = now + 3) =>
+        measureDrain(database, { storeKey, nowMs, requests: contexts, maxConcurrentRuns });
       request(storeKey, [blocker!]);
       expect(drain([], 1, now + 1).launches.map(({ job }) => job.id)).toEqual(["blocker"]);
       expect(request(storeKey, [second!, cancelled!, omitted!, first!, first!]).rejected).toEqual([
@@ -602,7 +600,7 @@ it("preserves capacity and cancellation contexts when draining receipts", async 
 
 const quiet = { script: "return { fire: false }" };
 
-it("counts condition checks outside the draining receipts", async () => {
+it("counts receiptless checks without reloading queued jobs or reading idle jobs", async () => {
   await withOpenClawTestState({ label: "cron-drain-other-checks" }, async (fixture) => {
     const storeKey = fixture.statePath("cron", "jobs.json");
     const checks = ["a", "b", "c"].map((id) =>
@@ -612,11 +610,26 @@ it("counts condition checks outside the draining receipts", async () => {
       }),
     );
     const next = queueJob("next", now, { trigger: quiet });
-    const queue = await queueStore(storeKey, [...checks, next], now);
-    const requested = await queue.request([scheduled(storeKey, next, now)]);
-    expect(requested.accepted).toHaveLength(1);
-    expect((await queue.drain()).launches).toEqual([]);
-    expect((await queue.read()).jobs.find((job) => job.id === next.id)?.state.queuedAtMs).toBe(now);
+    const jobs = [...checks, next, queueJob("idle", now)];
+    await saveCronStore(storeKey, { version: 1, jobs });
+    await closeOpenClawStateDatabaseAsync();
+    const database = openOpenClawStateDatabase();
+    withWorkerState({ environment: { OPENCLAW_STATE_DIR: fixture.stateDir } }, () => {
+      const requests = [scheduled(storeKey, next, now)];
+      expect(
+        requestCronRunsInWorker(database, { storeKey, nowMs: now, requests }).accepted,
+      ).toHaveLength(1);
+      const result = measureDrain(database, {
+        storeKey,
+        nowMs: now + 1,
+        requests: [],
+        maxConcurrentRuns: 1,
+      });
+      expect(result.launches).toEqual([]);
+      expect(result.jobRows).toBe(checks.length + 1);
+      const saved = loadCronStoreFromDatabase(database.db, storeKey).store.jobs;
+      expect(saved.find((job) => job.id === next.id)?.state.queuedAtMs).toBe(now);
+    });
   });
 });
 
