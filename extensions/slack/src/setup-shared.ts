@@ -1,4 +1,9 @@
 import { describeAccountSnapshot } from "openclaw/plugin-sdk/account-helpers";
+import {
+  DEFAULT_ACCOUNT_ID,
+  normalizeAccountId,
+  resolveAccountKey,
+} from "openclaw/plugin-sdk/account-resolution";
 import type {
   OpenClawConfig,
   SlackAccountConfig,
@@ -169,18 +174,13 @@ export function setSlackChannelAllowlist(
     }),
   );
   const merged = mergeSlackBoundChannelEntries(Object.fromEntries(channels), bindings) ?? {};
-  return patchChannelConfigForAccount({
-    cfg,
-    channel: SLACK_CHANNEL,
-    accountId,
-    patch: {
-      channels: Object.fromEntries(
-        [...channels].map(([key, rule]): [string, SlackChannelConfig] => {
-          const id = bindings.get(key);
-          return [id ?? key, merged[id?.toUpperCase() ?? key] ?? rule];
-        }),
-      ),
-    },
+  return patchSlackChannelAccess(cfg, accountId, {
+    channels: Object.fromEntries(
+      [...channels].map(([key, rule]): [string, SlackChannelConfig] => {
+        const id = bindings.get(key);
+        return [id ?? key, merged[id?.toUpperCase() ?? key] ?? rule];
+      }),
+    ),
   });
 }
 
@@ -189,6 +189,29 @@ export type SlackChannelAllowlist = {
   preserveRules: boolean;
   bindings?: ReadonlyMap<string, string>;
 };
+
+export function patchSlackChannelAccess(
+  cfg: OpenClawConfig,
+  accountId: string,
+  patch: Pick<SlackAccountConfig, "channels" | "groupPolicy">,
+): OpenClawConfig {
+  const accounts = cfg.channels?.slack?.accounts;
+  const accountKey = resolveAccountKey(accounts, accountId);
+  const account = accountKey === undefined ? undefined : accounts?.[accountKey];
+  return patchChannelConfigForAccount({
+    cfg,
+    channel: SLACK_CHANNEL,
+    accountId,
+    patch:
+      normalizeAccountId(accountId) === DEFAULT_ACCOUNT_ID &&
+      accountKey &&
+      account &&
+      (Object.hasOwn(account, "channels") ||
+        Object.keys(patch).every((field) => Object.hasOwn(account, field)))
+        ? { accounts: { ...accounts, [accountKey]: { ...account, ...patch } } }
+        : patch,
+  });
+}
 
 export function describeSlackSetupAccount(account: ResolvedSlackAccount) {
   return describeAccountSnapshot({

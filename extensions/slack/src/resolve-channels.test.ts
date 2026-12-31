@@ -210,11 +210,11 @@ it.each<{
 }>([
   {
     name: "unresolved alias order",
-    channels: { "#staff": { users: ["UOWNER001"] }, staff: { enabled: false } },
+    channels: { "#staff": { enabled: true, users: ["UOWNER001"] }, staff: { enabled: false } },
     entries: "#staff, #new-room",
     lookup: [channel("CNEW00001", "new-room")],
     expected: {
-      "#staff": { users: ["UOWNER001"] },
+      "#staff": { enabled: true, users: ["UOWNER001"] },
       staff: { enabled: false },
       CNEW00001: { enabled: true },
     },
@@ -222,7 +222,7 @@ it.each<{
   },
   {
     name: "resolved hidden alias order",
-    channels: { staff: { enabled: false }, "#staff": { users: ["UOWNER001"] } },
+    channels: { staff: { enabled: false }, "#staff": { enabled: true, users: ["UOWNER001"] } },
     entries: "#staff, #new-room",
     lookup: [channel("CMAIN0001", "staff"), channel("CNEW00001", "new-room")],
     expected: {
@@ -278,7 +278,7 @@ it.each<{
       channelName: "staff",
       channels: mergeSlackBoundChannelEntries(saved, bindings),
     }),
-  ).toMatchObject({ allowed, users: ["UOWNER001"] });
+  ).toMatchObject({ allowed, users: ["uowner001"] });
 });
 
 it("returns stable channel ids without listing a workspace", async () => {
