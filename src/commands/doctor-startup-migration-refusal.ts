@@ -98,7 +98,7 @@ export async function refuseStartupMigrationsForLiveGatewayOwner(
   const activeGateway = await readActiveGatewayLockIdentity({ env });
   if (activeGateway) {
     throwStartupMigrationRefusal(
-      `Another gateway (pid ${activeGateway.pid}) already owns this state directory; refusing to run automatic startup migrations or report the gateway ready. Stop it with "${formatRecoveryCommand("openclaw gateway stop", env)}" (or select a different OPENCLAW_STATE_DIR), then retry startup.`,
+      `Another gateway (pid ${activeGateway.pid}) already owns this state directory; refusing to run automatic startup migrations or report the gateway ready. Stop it with "${formatRecoveryCommand("openclaw gateway stop", env)}" in an interactive terminal, or stop it where you started it. Then retry startup. To run both Gateways, choose a different OPENCLAW_STATE_DIR and port.`,
     );
   }
 }

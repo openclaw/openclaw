@@ -39,7 +39,9 @@ describe("startup refusal handoff", () => {
       await expect(refusal).rejects.toMatchObject({ code: 78 });
       expect(readActiveGatewayLockIdentity).toHaveBeenCalledWith({ env });
       expect(output).toHaveBeenCalledWith(
-        expect.stringContaining(`Stop it with "openclaw --profile ${profile} gateway stop"`),
+        expect.stringContaining(
+          `Stop it with "openclaw --profile ${profile} gateway stop" in an interactive terminal`,
+        ),
       );
     },
   );
