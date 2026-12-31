@@ -104,7 +104,7 @@ function printGatewayBuildIdentity(
     return;
   }
   out.printWarning(
-    terminalText`Restart required: the running Gateway loaded build ${runningBuildId ?? "unknown"}, but the installation on disk is build ${installedBuildId ?? "unknown"}. Imports it has not already loaded will fail until it restarts.`,
+    terminalText`Restart required: the running Gateway loaded build ${runningBuildId ?? "unknown"}, but the installation on disk is build ${installedBuildId ?? "unknown"}. Restart to load the installed build. Replaced files may cause import failures.`,
   );
   // The restart has to reach the same Gateway this status read, and profile selection
   // lives only in this process, so the printed command must carry it forward; pasting a

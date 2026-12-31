@@ -1143,7 +1143,9 @@ describe("printDaemonStatus", () => {
     expect(errors).toContain(
       "Restart required: the running Gateway loaded build build-loaded, but the installation on disk is build build-on-disk.",
     );
-    expect(errors).toContain("Imports it has not already loaded will fail until it restarts.");
+    expect(errors).toContain(
+      "Restart to load the installed build. Replaced files may cause import failures.",
+    );
     expect(errors).toContain(`Restart it with: ${formatCliCommand("openclaw gateway restart")}`);
   });
 

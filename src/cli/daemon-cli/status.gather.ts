@@ -50,6 +50,7 @@ import { withLiveStateReads } from "../../state/artifact-preserving-state-reads.
 import { VERSION } from "../../version.js";
 import { resolveGatewayLocalPortOverride } from "../gateway-port-option.js";
 import { parseTimeoutMsWithFallback } from "../parse-timeout.js";
+import { allListenersOwnedByRuntimePid } from "./restart-port-ownership.js";
 import { formatGatewayServiceInstallationDrift, type GatewayCrashHistory } from "./shared.js";
 import { readDaemonStatusConfig } from "./status.config.js";
 import { resolveGatewayIdentityReport } from "./status.gateway-identity.js";
@@ -523,20 +524,15 @@ async function gatherDaemonStatusImpl(
           (recentCrashes) => ({ recentCrashes }),
           (error: unknown) => ({ crashHistoryError: String(error) }),
         );
-  // Only the registered service's own install says which build a restart would load.
-  // A URL override, an explicit --port, or a separate-process context reaches a Gateway
-  // this service does not own, so comparing its build would name the wrong install; a
-  // stopped service, or one whose runtime PID is not among the port's listeners, leaves
-  // the answering Gateway to some other install. The service's own build id stays
-  // available as a diagnostic under service.layout.
   const runtimePid = runtime?.pid;
   const serviceOwnsListener =
     serviceTargetsProbe &&
     loaded &&
     runtime?.status === "running" &&
-    (runtimePid === undefined ||
-      !portStatus?.listeners.length ||
-      portStatus.listeners.some((listener) => listener.pid === runtimePid));
+    runtimePid !== undefined &&
+    runtimePid > 0 &&
+    portStatus?.status === "busy" &&
+    allListenersOwnedByRuntimePid(portStatus.listeners, runtimePid);
   const gatewayIdentity = opts.probe
     ? resolveGatewayIdentityReport(rpc, {
         installedBuildId: serviceOwnsListener ? serviceLayout?.packageBuildId : undefined,

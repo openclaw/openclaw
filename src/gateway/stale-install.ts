@@ -409,8 +409,6 @@ export function classifyGatewayStaleInstall(error: unknown): {
     settleMissingChunkReplacement(observer);
   }
   const replacement = observer?.replacement;
-  // Report the known running build immediately, without declaring a replacement
-  // before the asynchronous manifest and lifecycle checks settle.
   const diagnostic =
     replacement?.message ??
     (observer

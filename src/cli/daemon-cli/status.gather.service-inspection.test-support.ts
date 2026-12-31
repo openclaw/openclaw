@@ -72,7 +72,7 @@ export function registerServiceInspectionStatusTests(params: {
     mockResolvedValueOnce(command: null | { programArguments: string[] }): unknown;
   };
   serviceReadRuntime: RejectOnce & {
-    mockResolvedValueOnce(runtime: { status: "running"; pid: number }): unknown;
+    mockResolvedValueOnce(runtime: { status: "running"; pid?: number }): unknown;
   };
   inspectGatewayRestart: () => unknown;
   gatherStatus: (
@@ -262,19 +262,22 @@ export function registerServiceInspectionStatusTests(params: {
   }
 
   it.each([
-    { label: "rebuilt under the running Gateway", onDisk: "build-on-disk", restart: true },
-    { label: "matching the loaded build", onDisk: "build-2026.5.6", restart: false },
+    { label: "direct listener", onDisk: "build-on-disk", listener: { pid: 8000 } },
+    { label: "child listener", onDisk: "build-on-disk", listener: { pid: 8001, ppid: 8000 } },
+    { label: "matching build", onDisk: "build-2026.5.6", listener: { pid: 8000 } },
   ])(
-    "compares the loaded build id against the one on disk ($label)",
-    async ({ onDisk, restart }) =>
+    "compares builds for a verified service ($label)",
+    async ({ onDisk, listener }) =>
       await withServiceBuild(onDisk, async () => {
+        params.serviceReadRuntime.mockResolvedValueOnce({ status: "running", pid: 8000 });
+        inspectPortUsages.mockResolvedValueOnce(
+          new Map([[19001, { ...freePort(19001), status: "busy", listeners: [listener] }]]),
+        );
         const status = await params.gatherStatus();
 
-        // The probe reports what the process loaded; the layout reports what a restart
-        // would load. Only their divergence means a restart is required.
         expect(status.gateway?.buildId).toBe("build-2026.5.6");
         expect(status.gateway?.installedBuildId).toBe(onDisk);
-        expect(status.gateway?.restartRequired).toBe(restart ? true : undefined);
+        expect(status.gateway?.restartRequired).toBe(onDisk === "build-on-disk" ? true : undefined);
       }),
   );
 
@@ -296,18 +299,27 @@ export function registerServiceInspectionStatusTests(params: {
       expect(status.gateway?.restartRequired).toBeUndefined();
     }));
 
-  it("keeps a running service's build out of a comparison when another process owns the port", async () =>
-    await withServiceBuild("build-on-disk", async () => {
-      params.serviceReadRuntime.mockResolvedValueOnce({ status: "running", pid: 8000 });
-      inspectPortUsages.mockResolvedValueOnce(
-        new Map([[19001, { ...freePort(19001), status: "busy", listeners: [{ pid: 9000 }] }]]),
-      );
-      const status = await params.gatherStatus();
+  it.each([
+    { label: "foreign listener", pid: 8000, listeners: [{ pid: 9000 }] },
+    { label: "mixed ownership", pid: 8000, listeners: [{ pid: 8000 }, { pid: 9000 }] },
+    { label: "missing service PID", pid: undefined, listeners: [{ pid: 8000 }] },
+    { label: "unattributed port", pid: 8000, listeners: [] },
+    { label: "missing listener PID", pid: 8000, listeners: [{}] },
+  ])(
+    "withholds the comparison for $label",
+    async ({ pid, listeners }) =>
+      await withServiceBuild("build-on-disk", async () => {
+        params.serviceReadRuntime.mockResolvedValueOnce({ status: "running", pid });
+        inspectPortUsages.mockResolvedValueOnce(
+          new Map([[19001, { ...freePort(19001), status: "busy", listeners }]]),
+        );
+        const status = await params.gatherStatus();
 
-      expect(status.service.layout?.packageBuildId).toBe("build-on-disk");
-      expect(status.gateway?.installedBuildId).toBeUndefined();
-      expect(status.gateway?.restartRequired).toBeUndefined();
-    }));
+        expect(status.service.layout?.packageBuildId).toBe("build-on-disk");
+        expect(status.gateway?.installedBuildId).toBeUndefined();
+        expect(status.gateway?.restartRequired).toBeUndefined();
+      }),
+  );
 
   it("keeps the registered service's build out of a comparison it does not target", async () =>
     await withServiceBuild("build-on-disk", async () => {
