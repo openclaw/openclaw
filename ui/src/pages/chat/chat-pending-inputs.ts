@@ -203,15 +203,18 @@ export function describeFailedSteer(
     return { kind: "refused", text: t("chat.pendingInputs.steerUnavailable"), previousOutcome };
   }
   const detail = error === undefined ? "" : formatUiError(error);
-  const describe = (outcome: string) => [outcome, detail].filter(Boolean).join("\n");
-  return error instanceof GatewayRequestError &&
-    (error.gatewayCode === ErrorCodes.FORBIDDEN || error.gatewayCode === ErrorCodes.INVALID_REQUEST)
-    ? {
-        kind: "refused",
-        text: describe(t("chat.pendingInputs.steerRefused")),
-        previousOutcome,
-      }
-    : { kind: "unconfirmed", text: describe(t("chat.pendingInputs.steerUnconfirmed")) };
+  const refused =
+    error instanceof GatewayRequestError &&
+    (error.gatewayCode === ErrorCodes.FORBIDDEN ||
+      error.gatewayCode === ErrorCodes.INVALID_REQUEST);
+  const outcome = refused
+    ? t("chat.pendingInputs.steerRefused")
+    : t("chat.pendingInputs.steerUnconfirmed");
+  return {
+    kind: refused ? "refused" : "unconfirmed",
+    text: [outcome, detail].filter(Boolean).join("\n"),
+    previousOutcome,
+  };
 }
 
 function settleSteerFeedback(
@@ -229,9 +232,10 @@ function settleSteerFeedback(
       (pending.steerNow?.status === "available" || Boolean(pending.steerNow?.tools.length));
     const newerOutcome =
       pending &&
-      (note.kind === "refused"
-        ? !pending.queued || pending.steerOutcome?.reason !== note.previousOutcome?.reason
-        : pending.steerOutcome);
+      ((note.kind === "refused" && !pending.queued) ||
+        (pending.steerOutcome &&
+          (note.kind === "queued" ||
+            pending.steerOutcome.reason !== note.previousOutcome?.reason)));
     const absent =
       !receipt && page && isCompletePendingInputPage(page) && queriedRunIds?.includes(runId);
     if (

@@ -7,7 +7,7 @@ import type { ChatItem, ChatQueueDisplayItem } from "../../lib/chat/chat-types.t
 import { prepareChatMessageRender } from "../../lib/chat/message-display.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { isRealUserInput, normalizeMessage } from "../../lib/chat/message-normalizer.ts";
-import type { ChatSteerFeedback } from "./chat-pending-inputs.types.ts";
+import type { ChatSteerFeedback, ChatSteerNote } from "./chat-pending-inputs.types.ts";
 import { buildMessageItems } from "./chat-thread-item-identity.ts";
 import type { UnreadSteer } from "./chat-unread-steers.ts";
 
@@ -66,6 +66,18 @@ export function queuedSteerNoteKey(reason: QueuedSteerReason) {
   }
 }
 
+function describeSteer(
+  input: UnreadSteer,
+  note: ChatSteerNote | undefined,
+  t: PendingInputPreparation["t"],
+): string | undefined {
+  const recorded = input.steerOutcome && t(queuedSteerNoteKey(input.steerOutcome.reason));
+  if (!note || !recorded || note.kind === "queued") {
+    return note?.text ?? recorded;
+  }
+  return `${note.text}\n${t("chat.pendingInputs.steerRecorded", { outcome: recorded })}`;
+}
+
 export function preparePendingInputQueueItems(
   inputs: readonly UnreadSteer[],
   preparation: PendingInputPreparation,
@@ -99,8 +111,7 @@ export function preparePendingInputQueueItems(
         sendNow: input.sendNow,
         sendError: input.stuck
           ? preparation.t("chat.pendingInputs.stuck")
-          : (steerFeedback?.get(input.runId ?? "")?.text ??
-            (input.steerOutcome && preparation.t(queuedSteerNoteKey(input.steerOutcome.reason)))),
+          : describeSteer(input, steerFeedback?.get(input.runId ?? ""), preparation.t),
         removing: cancelling?.has(input.id),
         cancelled: input.state === "cancelled" ? true : undefined,
         sender: normalizedMessage.sender ?? undefined,

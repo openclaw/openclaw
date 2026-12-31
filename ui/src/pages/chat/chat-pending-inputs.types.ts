@@ -29,11 +29,11 @@ export type PendingInputRequest = {
   connectionEpoch: number;
 };
 
-type SteerOutcome = ChatPendingInputsPage["items"][number]["steerOutcome"];
-
-export type ChatSteerNote =
-  | { kind: "queued" | "unconfirmed"; text: string }
-  | { kind: "refused"; text: string; previousOutcome: SteerOutcome };
+export type ChatSteerNote = {
+  kind: "queued" | "refused" | "unconfirmed";
+  text: string;
+  previousOutcome?: ChatPendingInputsPage["items"][number]["steerOutcome"];
+};
 export type ChatSteerFeedback = ReadonlyMap<string, ChatSteerNote>;
 
 export type ChatPendingInputView = {

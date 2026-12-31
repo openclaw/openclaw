@@ -38,7 +38,8 @@ const catalog = {
         "The current reply can’t take this message, so it waits for the next turn.",
       steerRefused: "Couldn’t steer this message. It remains queued.",
       steerUnavailable:
-        "OpenClaw is temporarily unavailable. The message remains queued. Wait for OpenClaw to resume, then steer it again.",
+        "OpenClaw was restarting or suspended and couldn’t take this message. It remains queued. Steer it again once OpenClaw is available.",
+      steerRecorded: "Last recorded result: {outcome}",
       steerNoActiveRun: "There is no active reply to guide. The message remains queued.",
       steerTargetEnded:
         "The reply ended before the message could join it. The message remains queued.",
