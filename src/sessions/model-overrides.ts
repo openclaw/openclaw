@@ -91,7 +91,6 @@ export function applyModelOverrideToSessionEntry(params: {
   const { entry, selection, profileOverride } = params;
   assertModelSelectionUnlocked(entry);
   const selectionSource = params.selectionSource ?? "user";
-  const previousProfile = entry.authProfileOverride;
   let updated: boolean;
   let selectionUpdated: boolean;
 
@@ -151,12 +150,6 @@ export function applyModelOverrideToSessionEntry(params: {
       }) || updated;
   }
 
-  if (
-    selectionSource === "user" &&
-    (selectionUpdated || entry.authProfileOverride !== previousProfile)
-  ) {
-    delete entry.modelFallback;
-  }
   if (updated) {
     if (selectionUpdated && params.markLiveSwitchPending) {
       entry.liveModelSwitchPending = true;

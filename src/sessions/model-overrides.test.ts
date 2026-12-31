@@ -4,7 +4,6 @@ import type { SessionEntry } from "../config/sessions.js";
 import { contextBudgetStatusFixture } from "../config/sessions/context-budget.test-support.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
-import { createAgentPatchedSessionModelFallback } from "../config/sessions/session-model-fallback.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
   applyModelOverrideToSessionEntry,
@@ -359,18 +358,4 @@ describe("stored model overrides", () => {
       await state.cleanup();
     }
   });
-});
-
-it.each([
-  ["drops", "user", false],
-  ["keeps", "auto", true],
-] as const)("%s a pending rollback on a model change by: %s", (_name, selectionSource, kept) => {
-  const modelFallback = createAgentPatchedSessionModelFallback({ ...openai, entry: {}, ts: 1 });
-  const entry = makeEntry({
-    providerOverride: "anthropic",
-    modelOverride: "claude-opus-4-6",
-    modelFallback,
-  });
-  applyModelOverrideToSessionEntry({ entry, selection: anthropic, selectionSource });
-  expect(entry.modelFallback).toEqual(kept ? modelFallback : undefined);
 });
