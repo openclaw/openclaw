@@ -79,9 +79,15 @@ export function clampMaxTokensToModel(
   model: Model,
   requestedMaxTokens: number | undefined,
 ): number | undefined {
-  return requestedMaxTokens === undefined
-    ? undefined
-    : Math.max(1, Math.min(requestedMaxTokens, model.maxTokens ?? requestedMaxTokens));
+  if (requestedMaxTokens === undefined) {
+    return undefined;
+  }
+  const modelMaxTokens = model.maxTokens;
+  const effectiveModelMaxTokens =
+    typeof modelMaxTokens === "number" && Number.isFinite(modelMaxTokens) && modelMaxTokens > 0
+      ? modelMaxTokens
+      : requestedMaxTokens;
+  return Math.max(1, Math.min(requestedMaxTokens, effectiveModelMaxTokens));
 }
 
 export function clampReasoning(effort: ThinkingLevel): Exclude<ThinkingLevel, "xhigh">;
