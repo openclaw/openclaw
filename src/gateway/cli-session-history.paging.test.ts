@@ -1172,3 +1172,94 @@ it("falls back when a repeated prompt is the only proof inside the native tail",
     });
   });
 });
+
+function stoppedLocal(id: string, parentId: string, text: string, timestamp: number, run: string) {
+  const row = local(id, parentId, text, timestamp);
+  return {
+    ...row,
+    message: {
+      ...row.message,
+      content: [
+        { type: "text", text },
+        { type: "text", text: "[Response interrupted]" },
+      ],
+      openclawDisplayContent: [{ type: "text", text }],
+      openclawAbort: { aborted: true, origin: "rpc", runId: run },
+      idempotencyKey: `${run}:assistant`,
+      provider: "openclaw",
+      model: "gateway-injected",
+    },
+  };
+}
+
+function promptLocal(id: string, parentId: string | null, text: string, at: number, run: string) {
+  const row = local(id, parentId, text, at, "user");
+  return {
+    ...row,
+    message: { ...row.message, __openclaw: { id, idempotencyKey: `${run}:user` } },
+  };
+}
+
+it.each([{}, { incognito: true as const }])(
+  "quotes several stopped replies from one local read with %o",
+  async (incognito) => {
+    await withPagingHistory("cli-stopped-quotes", async (fixture) => {
+      const { scope, entry, readers, filePath, homeDir } = fixture;
+      const long = "word ".repeat(200).trim();
+      const cases = [
+        { native: "Checking orders.", tail: "Example Noo" },
+        { native: long, tail: "After the long part" },
+        { native: "Checking status.", tail: "" },
+        { native: "Checking refunds.", tail: long },
+      ];
+      const events: Record<string, unknown>[] = [];
+      const lines: string[] = [];
+      let parent: string | null = null;
+      for (const [turn, item] of cases.entries()) {
+        const at = 1_000_000 * (turn + 1);
+        const text = [item.native, item.tail].filter(Boolean).join("\n\n");
+        events.push(promptLocal(`prompt-${turn}`, parent, `Question ${turn}`, at, `run-${turn}`));
+        events.push(stoppedLocal(`stop-${turn}`, `prompt-${turn}`, text, at + 3, `run-${turn}`));
+        lines.push(native(`native-prompt-${turn}`, `Question ${turn}`, at + 1, "user"));
+        lines.push(native(`native-reply-${turn}`, item.native, at + 2));
+        parent = `stop-${turn}`;
+      }
+      await fixture.setEvents(events);
+      await fs.writeFile(filePath, lines.join("\n"));
+      await fixture.owner.run(fixture.target.database, async () => {
+        const params = {
+          ...historyParams({ scope, entry }, homeDir),
+          entry: { ...entry, ...incognito },
+        };
+        const readPage = vi.fn(readers.readSessionMessagesPageWithStatsAsync);
+        const readBatch = vi.fn(readers.readSessionMessagesByIdsAsync);
+        const counted = {
+          ...readers,
+          readSessionMessagesPageWithStatsAsync: readPage,
+          readSessionMessagesByIdsAsync: readBatch,
+        };
+        await withCliReader(params, counted, async (cli) => {
+          readPage.mockClear();
+          const quotes = await cli.readers.readSessionMessagesByIdsAsync(scope, {
+            messageIds: cases.map((_item, turn) => `stop-${turn}`),
+            options: { historyVisibility: {} },
+            replyPreview: {},
+          });
+          expect(readBatch).toHaveBeenCalledTimes(1);
+          expect(readPage).not.toHaveBeenCalled();
+          const previews = quotes.map((quote) => asOptionalRecord(quote.message));
+          expect(previews.map((message) => message?.content)).toEqual([
+            [{ type: "text", text: "Example Noo" }],
+            [{ type: "text", text: "After the long part" }],
+            [],
+            [{ type: "text", text: `${long.slice(0, 500)}\n...(truncated)...` }],
+          ]);
+          expect(
+            previews.map((message) => asOptionalRecord(message?.["__openclaw"])?.truncated),
+          ).toEqual([undefined, undefined, undefined, true]);
+          expect(previews.every((message) => message?.openclawAbort)).toBe(true);
+        });
+      });
+    });
+  },
+);

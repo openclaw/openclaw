@@ -500,14 +500,13 @@ export async function prepareCliSessionHistoryReader(
       prepared.readers,
     );
   };
-  const hasUncoveredDisplayText = (messageId: string) => {
-    const ordinal = index.ordinal(messageId);
-    const row = ordinal === undefined ? undefined : index.rows(ordinal, ordinal + 1)[0];
-    return row !== undefined && index.uncoveredText(row.id) !== undefined;
-  };
+  const readImportedMessage: (
+    local: ReadSessionMessageByIdResult,
+    ...args: Parameters<typeof readIndexedMessage>
+  ) => ReadSessionMessageByIdResult | Promise<ReadSessionMessageByIdResult> = (local, ...args) =>
+    local.found ? withUncoveredText(local, index, args[1]) : readIndexedMessage(...args);
   const prepared = {
-    readIndexedMessage,
-    hasUncoveredDisplayText,
+    readImportedMessage,
     dispose: () => {
       if (!cached.database) {
         index.close();
@@ -561,31 +560,19 @@ export async function prepareCliSessionHistoryReader(
       },
     },
   };
-  const readImportedMessage = async (
-    local: ReadSessionMessageByIdResult,
-    ...args: Parameters<typeof readIndexedMessage>
-  ) => {
-    if (!needsImportedMessage(local) || (local.found && !hasUncoveredDisplayText(args[1]))) {
-      return undefined;
-    }
-    const imported = await readIndexedMessage(...args);
-    return imported.found || !local.found ? imported : undefined;
-  };
   prepared.readers.readSessionMessageByIdAsync = async (...args) => {
     const local = await readers.readSessionMessageByIdAsync(...args);
-    return (await readImportedMessage(local, ...args)) ?? local;
+    return needsImportedMessage(local) ? readImportedMessage(local, ...args) : local;
   };
   prepared.readers.readSessionMessagesByIdsAsync = async (readScope, batch, signal) => {
     const results = await readers.readSessionMessagesByIdsAsync(readScope, batch, signal);
     for (const [offset, local] of results.entries()) {
-      const imported = await readImportedMessage(
-        local,
-        readScope,
-        batch.messageIds[offset]!,
-        batch.options,
-      );
-      if (imported) {
-        results[offset] = projectReplyPreview(imported, batch, prepared.readers);
+      if (needsImportedMessage(local)) {
+        results[offset] = projectReplyPreview(
+          await readImportedMessage(local, readScope, batch.messageIds[offset]!, batch.options),
+          batch,
+          prepared.readers,
+        );
       }
     }
     return results;
@@ -598,6 +585,34 @@ function needsImportedMessage(local: ReadSessionMessageByIdResult) {
     !local.historyHidden &&
     (!local.found || (!local.oversized && readStoppedPartialText(local.message) !== undefined))
   );
+}
+
+function withUncoveredText(
+  local: ReadSessionMessageByIdResult,
+  index: CliHistoryIndex,
+  messageId: string,
+): ReadSessionMessageByIdResult {
+  const ordinal = index.ordinal(messageId);
+  const row = ordinal === undefined ? undefined : index.rows(ordinal, ordinal + 1)[0];
+  const uncovered = row && index.uncoveredText(row.id);
+  if (uncovered === undefined) {
+    return local;
+  }
+  const record = asOptionalRecord(local.message)!;
+  const metadata = { ...asOptionalRecord(record["__openclaw"]) };
+  if (metadata.reason === "display-cap") {
+    delete metadata.truncated;
+    delete metadata.reason;
+    delete metadata.truncatedField;
+  }
+  return {
+    ...local,
+    message: {
+      ...record,
+      __openclaw: metadata,
+      [ASSISTANT_DISPLAY_CONTENT_FIELD]: uncovered ? [{ type: "text", text: uncovered }] : [],
+    },
+  };
 }
 
 const BOUNDED_STOPPED_LOCAL_PAGES = 8;
@@ -802,11 +817,7 @@ export async function readChatHistoryMessageFromReaders(
   }
   const cli = await prepareCliSessionHistoryReader(params, readers);
   try {
-    if (!cli || (local.found && !cli.hasUncoveredDisplayText(params.messageId))) {
-      return local;
-    }
-    const imported = await cli.readIndexedMessage(scope, params.messageId, options);
-    return imported.found || !local.found ? imported : local;
+    return cli ? await cli.readImportedMessage(local, scope, params.messageId, options) : local;
   } finally {
     cli?.dispose();
   }
