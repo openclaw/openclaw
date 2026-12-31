@@ -125,7 +125,8 @@ function loadBootstrapPlan(
   } catch {
     return undefined;
   }
-  if (actionOwner && findChannelRegistration(registry, params.channel)?.pluginId !== actionOwner) {
+  const registration = actionOwner ? findChannelRegistration(registry, params.channel) : undefined;
+  if (registration && registration.pluginId !== actionOwner) {
     params.onActionDeclined?.();
     return undefined;
   }

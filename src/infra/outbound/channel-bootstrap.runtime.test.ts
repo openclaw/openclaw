@@ -222,21 +222,30 @@ describe("bootstrapOutboundChannelPlugin", () => {
       });
       const handleAction = vi.fn(async () => jsonResult({ ok: true, messageId: "delivered" }));
       setActivePluginRegistry(createEmptyPluginRegistry());
-      loaderMocks.loadPluginRegistryHandle.mockReturnValue(
-        registry(
-          {
-            ...base,
-            messaging: { targetResolver: { looksLikeId: () => true } },
-            actions: { describeMessageTool: () => ({ actions: ["send"] }), handleAction },
-          },
-          base.id,
-        ),
+      const opsWorkspace = path.resolve("/tmp/openclaw-ops");
+      const active = registry(
+        {
+          ...base,
+          messaging: { targetResolver: { looksLikeId: () => true } },
+          actions: { describeMessageTool: () => ({ actions: ["send"] }), handleAction },
+        },
+        base.id,
+      );
+      loaderMocks.loadPluginRegistryHandle.mockImplementation(
+        ({ workspaceDir }: { workspaceDir?: string }) =>
+          workspaceDir === opsWorkspace ? active : createEmptyPluginRegistry(),
       );
       const result = await runMessageAction({
-        cfg: { channels: { [base.id]: {} } },
+        cfg: {
+          agents: {
+            ...explicitFleetDiscordConfig.agents,
+            defaults: { systemAgent: { agentId: "research" } },
+          },
+          channels: { [base.id]: {} },
+        },
         action: "send",
         params: { message: "hello" },
-        sessionKey: "agent:main:cold-archive:group:42",
+        sessionKey: "agent:ops:cold-archive:group:42",
         sourceReplyDeliveryMode: "message_tool_only",
         toolContext: {
           currentChannelProvider: base.id,
@@ -248,6 +257,9 @@ describe("bootstrapOutboundChannelPlugin", () => {
         enabled
           ? { handledBy: "plugin", channel: base.id, to: "group:42" }
           : { handledBy: "internal-source", channel: "webchat", to: "current-run" },
+      );
+      expect(loaderMocks.loadPluginRegistryHandle).toHaveBeenCalledWith(
+        expect.objectContaining({ workspaceDir: opsWorkspace }),
       );
       expect(handleAction).toHaveBeenCalledTimes(enabled ? 1 : 0);
     },
@@ -379,6 +391,29 @@ describe("bootstrapOutboundChannelPlugin", () => {
       expectedOwners.map((owner) => [expect.objectContaining({ onlyPluginIds: [owner] })]),
     );
     expect(handleAction).not.toHaveBeenCalled();
+  });
+
+  it("keeps the current group fallback when an eligible owner has no runtime registration", async () => {
+    const base = createChannelTestPluginBase({ id: "cold-archive" });
+    const fallback = { ...createChannelTestPluginBase({ id: "fallback" }), outbound };
+    const setup = createTestRegistry([
+      { pluginId: base.id, source: "setup", plugin: base },
+      { pluginId: fallback.id, source: "live", plugin: fallback },
+    ]);
+    loaderMocks.loadPluginRegistryHandle.mockReturnValue(createEmptyPluginRegistry());
+    await expect(
+      withPluginRuntimeRegistryScope(setup, () =>
+        resolveMessageChannelSelection({
+          channel: base.id,
+          cfg: { channels: { [base.id]: {} } },
+          action: "send",
+          fallbackChannel: fallback.id,
+        }),
+      ),
+    ).resolves.toMatchObject({ channel: fallback.id });
+    expect(loaderMocks.loadPluginRegistryHandle).toHaveBeenCalledWith(
+      expect.objectContaining({ onlyPluginIds: [base.id] }),
+    );
   });
 
   it("preserves a cold action refusal before considering the current group", async () => {

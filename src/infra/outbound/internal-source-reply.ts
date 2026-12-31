@@ -13,6 +13,7 @@ import { hasConfiguredMessageAccount, isConfiguredChannel } from "./channel-sele
 
 type InternalSourceReplySinkInput = {
   cfg: OpenClawConfig;
+  agentId?: string;
   action: string;
   toolContext?: ChannelThreadingToolContext;
   sessionKey?: string;
@@ -98,6 +99,7 @@ export async function shouldUseInternalSourceReplySink(
   const plugin = resolveOutboundChannelPlugin({
     channel: provider,
     cfg: input.cfg,
+    agentId: input.agentId,
     allowBootstrap: true,
     action: "send",
   });

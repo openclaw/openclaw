@@ -576,7 +576,7 @@ export async function runMessageAction(
   }
   if (
     await shouldUseInternalSourceReplySink(
-      { ...input, sessionKey: input.sourceReplySessionKey },
+      { ...input, agentId: resolvedAgentId, sessionKey: input.sourceReplySessionKey },
       params,
     )
   ) {

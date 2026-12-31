@@ -154,6 +154,7 @@ export async function isPreparedCliInternalSourceReply(
   return await shouldUseInternalSourceReplySink(
     {
       cfg: context.params.config,
+      agentId: context.params.agentId,
       action: "send",
       sessionKey: context.params.sessionKey,
       sourceReplyDeliveryMode: resolveSourceReplySinkDeliveryMode(
