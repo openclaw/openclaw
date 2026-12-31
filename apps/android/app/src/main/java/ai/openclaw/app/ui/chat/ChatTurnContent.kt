@@ -164,9 +164,6 @@ internal fun ChatBubble(
   // Copy, Select text, Share and Reply act on what the bubble shows, transcript included.
   val actionText = listOfNotNull(messageText.takeIf(String::isNotBlank), transcript).joinToString("\n\n")
   val reactionMessageId = entryId?.takeIf { !live && (isUser || normalizedRole == "assistant") }
-  val canReact = reactionMessageId != null && onReact != null
-  var reactionPickerOpen by remember(reactionMessageId, canReact) { mutableStateOf(false) }
-  val addReaction: (() -> Unit)? = if (canReact) ({ reactionPickerOpen = true }) else null
   val collapsibleUserText = shouldUseUserMessageDisclosure(isUser, displayableContent)
   var userMessageExpanded by rememberSaveable(messageId, messageText) { mutableStateOf(false) }
   val heldPhoto = displayableContent.firstOrNull { it.type == "image" }
@@ -197,7 +194,12 @@ internal fun ChatBubble(
         enabled = !live,
         speechPhase = messageSpeech?.phase,
         onToggleListen = toggleListen,
-        onAddReaction = addReaction,
+        reactions =
+          reactionMessageId?.let { id ->
+            ChatMessageReactionState(reactions, reactionViewerId, onReact?.let { react -> { emoji, remove -> react(id, emoji, remove) } })
+          },
+        user = isUser,
+        peer = peer != null,
         onReadFull = onReadFull,
         modifier = modifier,
         content = body,
@@ -218,14 +220,6 @@ internal fun ChatBubble(
         ChatSpeechControl(
           phase = speech.phase,
           onToggle = { onToggleListen(checkNotNull(messageId), messageText) },
-        )
-      }
-      if (reactionMessageId != null) {
-        ChatMessageReactions(
-          reactions = reactions,
-          viewerId = reactionViewerId,
-          onReact = onReact?.let { react -> { emoji, remove -> react(reactionMessageId, emoji, remove) } },
-          onAddReaction = addReaction,
         )
       }
     },
@@ -335,17 +329,6 @@ internal fun ChatBubble(
       currentPage = currentImagePage,
       lastPage = lastImagePage,
       onPageChange = { imagePage = it },
-    )
-  }
-  if (reactionPickerOpen && canReact) {
-    ChatReactionPicker(
-      reactions = reactions,
-      viewerId = reactionViewerId,
-      onDismiss = { reactionPickerOpen = false },
-      onSelect = { emoji, remove ->
-        onReact(checkNotNull(reactionMessageId), emoji, remove)
-        reactionPickerOpen = false
-      },
     )
   }
 }
