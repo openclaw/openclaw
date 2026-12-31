@@ -243,6 +243,24 @@ it("attributes a coalesced wheel and instant jump to the landing", async () => {
   ]);
 });
 
+it("does not replay a wheel step when Latest lands at the current offset", async () => {
+  const { host, thread, wheel, distance } = await mount();
+  const offsets = observeOffsets(thread);
+  await wheel(-120);
+  await expect.poll(() => offsets.at(-1)?.scrolling).toBe(false);
+  offsets.length = 0;
+  const moved = wheel(120);
+  expect(distance()).toBe(0);
+  host.transcript.scrollToEnd({ behavior: "auto" });
+  expect(offsets).toHaveLength(0);
+  await moved;
+  await expect.poll(() => offsets.at(-1)?.scrolling).toBe(false);
+  expect(offsets.map(({ delta, scrolling }) => [delta, scrolling])).toEqual([
+    [0, true],
+    [0, false],
+  ]);
+});
+
 it("reports reader movement even if layout settles before native scroll delivery", async () => {
   const { host, thread, wheel, distance } = await mount();
   const offsets = observeOffsets(thread);

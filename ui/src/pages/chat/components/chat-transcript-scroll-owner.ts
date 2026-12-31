@@ -372,7 +372,6 @@ export class TranscriptScrollOwner {
     if (this.#hidden) {
       this.#hidden = false;
       this.#write(this.#top);
-      this.#eventTop = this.#top;
     }
     this.#takeBackGrowth(element);
     if (this.gliding) {
@@ -630,9 +629,9 @@ export class TranscriptScrollOwner {
     this.#top = this.#read(element);
     if (this.#top !== before) {
       this.#written = this.#top;
-      const pendingReaderDelta = mode === "relative" ? before - this.#eventTop : 0;
-      this.#eventTop = this.#top - pendingReaderDelta;
     }
+    const pendingReaderDelta = mode === "relative" ? before - this.#eventTop : 0;
+    this.#eventTop = this.#top - pendingReaderDelta;
   }
 
   #setShift(content: HTMLElement, shift: number): void {
