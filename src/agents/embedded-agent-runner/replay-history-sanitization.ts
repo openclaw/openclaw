@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { anthropicSearchRecovery } from "@openclaw/ai/internal/shared";
 import { asFiniteNumber as toFiniteCostNumber } from "@openclaw/normalization-core/number-coercion";
 import {
   asOptionalObjectRecord,
@@ -345,11 +346,21 @@ export function normalizeAssistantReplayContent(
         (completed ??= createCompletedToolCallPredicate(messages))(block),
       complete: (message, content) =>
         message.role === "assistant" ? { ...message, content, stopReason: "toolUse" } : message,
-      recoveryAnchor: (message) =>
-        message.role === "assistant" &&
-        readOpenAIResponsesItemRecoveryAnchor(message.providerReplay) !== undefined
+      recoveryAnchor: (message) => {
+        if (message.role !== "assistant") {
+          return null;
+        }
+        if (message.providerReplay && anthropicSearchRecovery(message)) {
+          return {
+            ...message,
+            content: [],
+            providerReplay: { ...message.providerReplay, data: "[]" },
+          };
+        }
+        return readOpenAIResponsesItemRecoveryAnchor(message.providerReplay) !== undefined
           ? { ...message, content: [] }
-          : null,
+          : null;
+      },
     },
   );
   let step = sequence.next();

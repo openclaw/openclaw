@@ -159,6 +159,25 @@ describe("normalizeAssistantReplayContent", () => {
       expect(normalized).toHaveLength(1);
       expect(normalized[0]).toMatchObject({ content: [], providerReplay: source.providerReplay });
       expect(source.content).toEqual(content);
+      if (kind === "silent") {
+        const providerReplay = {
+          v: 1,
+          type: "anthropic-web-search",
+          id: "discard-prior-search",
+          data: "[]",
+          provider: "anthropic",
+          api: "anthropic-messages",
+          model: "claude",
+        } as const;
+        const silent = {
+          ...source,
+          provider: providerReplay.provider,
+          api: providerReplay.api,
+          model: providerReplay.model,
+          providerReplay,
+        };
+        expect(normalize([silent])).toMatchObject([{ content: [], providerReplay }]);
+      }
     },
   );
 
