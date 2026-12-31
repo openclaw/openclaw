@@ -173,6 +173,7 @@ it.skipIf(process.platform === "win32")(
         };
         await turn("pin-1", "Reply OK");
         const first = requests.length;
+        expect(first).toBeGreaterThan(0);
         await turn("pin-2", "PIN-EDIT the workspace rules");
         const second = requests.length;
         const edits = requests
@@ -182,7 +183,9 @@ it.skipIf(process.platform === "win32")(
         expect(edits.map((message) => wireMessageText(message).trim())).toEqual(["edit-ok"]);
         await turn("pin-3", "Reply OK again");
         const third = requests.length;
+        expect(third).toBeGreaterThan(second);
         await turn("pin-4", "Reply OK once more");
+        expect(requests.length).toBeGreaterThan(third);
         const system = requests[0]!.messages[0];
         expect(wireMessageText(system)).toContain("Be brief.");
         for (const request of requests) {
@@ -200,28 +203,32 @@ it.skipIf(process.platform === "win32")(
             const content = wireMessageText(message);
             return content.includes(header) && content.includes("PIN-RULE");
           });
+        for (const { messages } of requests.slice(0, second)) {
+          expect(ruleUpdates(messages), "no edit before the next turn").toHaveLength(0);
+        }
         const carriers = ruleUpdates(sent);
         expect(carriers, "the edit arrives once").toHaveLength(1);
-        const carrier = wireMessageText(carriers[0]!);
-        expect(carrier).toContain("OpenClaw runtime context:");
-        expect(carrier).toContain("PIN-RULE");
-        expect(carrier, "the update is never merged into user text").not.toContain(
-          "Reply OK again",
-        );
-        const user = sent.findIndex((message) =>
-          wireMessageText(message).includes("Reply OK again"),
-        );
-        expect(
-          sent.filter((message) => wireMessageText(message).includes("Reply OK again")),
-        ).toHaveLength(1);
-        expect(sent.indexOf(carriers[0]!), "the update follows the user prompt").toBeGreaterThan(
-          user,
-        );
-        expect(
-          ruleUpdates(requests.at(-1)!.messages),
-          "a later turn still sees the persisted update",
-        ).toEqual(carriers);
-        expect(requests.at(-1)!.messages.slice(0, sent.length)).toEqual(sent);
+        expect(carriers[0]?.role).toBe("user");
+        const update = wireMessageText(carriers[0]);
+        expect(update).toContain("OpenClaw runtime context:");
+        expect(update).toContain("PIN-RULE");
+        expect(update).not.toContain("Reply OK again");
+        for (const { messages } of requests.slice(second)) {
+          const matches = ruleUpdates(messages);
+          expect(matches, "the update persists exactly once").toEqual(carriers);
+          const authored = messages.filter((message) =>
+            wireMessageText(message).includes("Reply OK again"),
+          );
+          expect(authored).toHaveLength(1);
+          expect(authored[0]?.role).toBe("user");
+          expect(
+            messages.indexOf(matches[0]!),
+            "the update follows the user prompt",
+          ).toBeGreaterThan(messages.indexOf(authored[0]!));
+        }
+        for (const { messages } of requests.slice(third)) {
+          expect(messages.slice(0, sent.length)).toEqual(sent);
+        }
       },
       async () => {
         await node?.stop();
