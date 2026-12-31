@@ -27,6 +27,7 @@ struct ChatMessageMenuSource<Source: View, Actions: View>: View {
         if let selection, self.message.transcriptMessageID != nil {
             self.source
                 .gesture(MessageHold { self.measuring = true })
+                .gesture(MessageSecondaryClick { self.measuring = true })
                 .accessibilityElement(children: .contain)
                 .accessibilityAction(named: Text("Message Actions")) { self.measuring = true }
                 .accessibilityActions(self.actions)
@@ -84,6 +85,21 @@ private struct MessageHold: UIGestureRecognizerRepresentable {
     }
 }
 
+private struct MessageSecondaryClick: UIGestureRecognizerRepresentable {
+    let open: () -> Void
+
+    func makeUIGestureRecognizer(context: Context) -> UITapGestureRecognizer {
+        let click = UITapGestureRecognizer()
+        click.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
+        click.buttonMaskRequired = .secondary
+        return click
+    }
+
+    func handleUIGestureRecognizerAction(_ click: UITapGestureRecognizer, context: Context) {
+        self.open()
+    }
+}
+
 struct ChatMessageMenuPresenter: ViewModifier {
     let viewModel: OpenClawChatViewModel
     let more: (OpenClawChatMessage) -> Void
@@ -126,6 +142,7 @@ private struct ChatMessageMenu: View {
     let more: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.layoutDirection) private var layoutDirection
     @AccessibilityFocusState private var focused: Bool
 
     var body: some View {
@@ -136,7 +153,8 @@ private struct ChatMessageMenu: View {
             let height = proxy.size.height
             let trailing = self.held.trailing
             let alignment: Alignment = trailing ? .topTrailing : .topLeading
-            let edge = trailing ? proxy.size.width - frame.maxX : frame.minX
+            let onRight = trailing == (self.layoutDirection == .leftToRight)
+            let edge = onRight ? proxy.size.width - frame.maxX : frame.minX
             let inset = max(0, min(edge, proxy.size.width - width))
             let canReact = self.viewModel.canReact(to: self.held.message)
             let bar: CGFloat = canReact ? 64 : 0
