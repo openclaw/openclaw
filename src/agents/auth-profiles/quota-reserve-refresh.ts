@@ -111,7 +111,7 @@ type RouteParams = RefreshParams & {
 function createCredentialAdmission(cfg: OpenClawConfig | undefined, route: QuotaProbeRoute = {}) {
   return (provider: string, credential: AuthProfileCredential): boolean => {
     const configured = resolveMergedModelProviderConfig(cfg, provider)?.auth;
-    if (configured === "api-key" || configured === "aws-sdk") {
+    if (configured === "api-key" || configured === "aws-sdk" || configured === "native-command") {
       return false;
     }
     if (route.allowsCredential) {

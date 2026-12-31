@@ -13,6 +13,7 @@ import {
   authStoreMocks,
   createAutomaticSessionEntry,
   resolveSession,
+  resolveSessionSelection,
   withAuthState,
 } from "./session-override.test-support.js";
 import type { AuthProfileStore, OAuthCredential } from "./types.js";
@@ -463,6 +464,42 @@ describe("auth profile quota reserve", () => {
       });
       expect(store.usageStats).toBeUndefined();
     });
+  });
+
+  it("reads no usage for saved accounts when a configured model account serves the turn", async () => {
+    usage.set("primary", { short: 95 });
+    await withAuthState(async (state) => {
+      authStoreMocks.state.hasSource = true;
+      authStoreMocks.state.store = twoAccounts();
+      const sessionEntry = createAutomaticSessionEntry();
+      await expect(
+        resolveSessionSelection({
+          agentDir: state.agentDir(),
+          sessionEntry,
+          cfg: reservePrimary,
+          modelId: "gpt-5.5",
+          configuredProfileId: secondary,
+        }),
+      ).resolves.toMatchObject({ profileId: secondary });
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(sessionEntry.authProfileOverride).toBe(primary);
+    });
+  });
+
+  it("reads no saved-account usage for a native-command provider", async () => {
+    await refreshAuthProfileQuotaReserves({
+      cfg: {
+        ...reservePrimary,
+        models: {
+          providers: {
+            openai: { auth: "native-command", baseUrl: "https://example.test/v1", models: [] },
+          },
+        },
+      },
+      store: twoAccounts(),
+      providers: ["openai"],
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("keeps an account the user chose, even below its reserve", async () => {

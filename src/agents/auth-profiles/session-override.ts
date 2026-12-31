@@ -302,7 +302,7 @@ export async function clearSessionAuthProfileOverride(params: {
 }
 
 async function resolveSessionAuthProfileOverride(
-  params: Omit<Parameters<typeof resolveSessionAuthSelection>[0], "configuredProfileId"> & {
+  params: Parameters<typeof resolveSessionAuthSelection>[0] & {
     acceptedProviderIds?: string[];
   },
 ): Promise<SessionAuthProfileOverrideResult> {
@@ -352,20 +352,6 @@ async function resolveSessionAuthProfileOverride(
   });
   const providers = uniqueProviders(provider, params.acceptedProviderIds);
   const route = { modelId: params.modelId ?? sessionEntry.model, agentId };
-  const usesPickedProfile = (source === "user" || source === "user-link") && Boolean(current);
-  if (!usesPickedProfile) {
-    await refreshAuthProfileQuotaReserves({ cfg, store, agentDir, providers, route });
-  }
-  const orderResolutions = providers.map((candidateProvider) =>
-    resolveAuthProfileOrderWithMetadata({
-      cfg,
-      store,
-      provider: candidateProvider,
-      forModel: route.modelId,
-      enforceQuotaReserve: !usesSharedNativeLogin({ cfg, provider: candidateProvider, ...route }),
-    }),
-  );
-  const order = [...new Set(orderResolutions.flatMap((resolution) => resolution.profileIds))];
   const overrideTarget = {
     agentId,
     sessionEntry,
@@ -433,6 +419,30 @@ async function resolveSessionAuthProfileOverride(
     }
   }
 
+  const usesPickedProfile = (source === "user" || source === "user-link") && Boolean(current);
+  const usesConfiguredProfile =
+    resolveSessionAuthProfilePreference({
+      cfg: params.cfg,
+      agentId,
+      provider,
+      modelId: params.modelId,
+      configuredProfileId: params.configuredProfileId,
+    }) !== undefined;
+  if (!usesPickedProfile && !usesConfiguredProfile) {
+    await refreshAuthProfileQuotaReserves({ cfg, store, agentDir, providers, route });
+  }
+  const orderResolutions = providers.map((candidateProvider) =>
+    resolveAuthProfileOrderWithMetadata({
+      cfg,
+      store,
+      provider: candidateProvider,
+      forModel: route.modelId,
+      enforceQuotaReserve:
+        !usesConfiguredProfile &&
+        !usesSharedNativeLogin({ cfg, provider: candidateProvider, ...route }),
+    }),
+  );
+  const order = [...new Set(orderResolutions.flatMap((resolution) => resolution.profileIds))];
   if (current && order.length > 0 && !order.includes(current)) {
     await clearSessionAuthProfileOverride(overrideTarget);
     current = undefined;

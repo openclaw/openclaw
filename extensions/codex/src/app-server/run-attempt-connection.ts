@@ -349,6 +349,7 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
     ? "native-command"
     : preparedAuthRoute?.authRequirement;
   const nativeAuthOwned = usesSupervisionConnection || workerHostedCloud || nativeCommandAuth;
+  const admitsSavedSubscription = appServerHomeScope !== "user" && !params.resolvedApiKey;
   const resolvedStartupAuthProfileId = nativeCommandAuth
     ? params.authProfileId || params.runtimePlan?.auth.forwardedAuthProfileId
     : nativeAuthOwned
@@ -359,16 +360,18 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
             authProfileId:
               params.runtimePlan?.auth.forwardedAuthProfileId ??
               params.authProfileId ??
-              (await resolveCodexBoundAuthProfileId({
-                authProfileId: startupBinding?.authProfileId,
-                authProfileStore: params.authProfileStore,
-                agentDir,
-                config: params.config,
-              })),
+              (admitsSavedSubscription
+                ? await resolveCodexBoundAuthProfileId({
+                    authProfileId: startupBinding?.authProfileId,
+                    authProfileStore: params.authProfileStore,
+                    agentDir,
+                    config: params.config,
+                  })
+                : startupBinding?.authProfileId),
             authProfileStore: params.authProfileStore,
             agentDir,
             config: params.config,
-            enforceQuotaReserve: true,
+            enforceQuotaReserve: admitsSavedSubscription,
           });
   const authHandoff =
     usesSupervisionConnection || workerHostedCloud

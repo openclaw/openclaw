@@ -485,3 +485,45 @@ it.each(["ordinary", "ordinary-profile"] as const)(
     expect(readHostProfiles).not.toHaveBeenCalled();
   },
 );
+
+it("reads no saved subscription usage when the user home serves the turn", async () => {
+  const fetchMock = vi.fn(async () => new Response(null, { status: 503 }));
+  vi.stubGlobal("fetch", fetchMock);
+  const params = createParams(
+    path.join(tempDir, "user-home.jsonl"),
+    path.join(tempDir, "user-home-workspace"),
+  );
+  const profileId = "openai:reserved";
+  params.runtimePlan = undefined;
+  params.authProfileId = undefined;
+  params.resolvedApiKey = undefined;
+  params.config = {
+    auth: {
+      profiles: { [profileId]: { provider: "openai", mode: "oauth", quotaReservePercent: 20 } },
+    },
+  };
+  params.authProfileStore = {
+    version: 1,
+    profiles: {
+      [profileId]: {
+        type: "oauth",
+        provider: "openai",
+        access: "synthetic-access",
+        refresh: "synthetic-refresh",
+        expires: Date.now() + 3_600_000,
+      },
+    },
+  };
+  const connection = await prepareCodexAttemptConnection({
+    params,
+    options: {
+      bindingStore: testCodexAppServerBindingStore,
+      pluginConfig: { appServer: { transport: "stdio", homeScope: "user" } },
+    },
+  });
+  connection.releaseBindingAuthority();
+  connection.cancellation.dispose();
+  connection.releaseModelExecution();
+  expect(fetchMock).not.toHaveBeenCalled();
+  vi.unstubAllGlobals();
+});
