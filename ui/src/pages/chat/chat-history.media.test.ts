@@ -27,6 +27,24 @@ it("renders safe media-only history and filters empty or metadata-only user rows
   expect(items).toHaveLength(1);
   expect(JSON.stringify(items)).toContain(safeRef);
   expect(JSON.stringify(items)).not.toContain("metadata-only-local.png");
+  const { images } = projectMessageMedia(
+    {
+      role: "user",
+      __openclaw: {
+        media: [
+          { url: safeRef, contentType: "image/png" },
+          { url: "media://inbound/chart.png", contentType: "image/png", fileName: "chart.png" },
+        ],
+        mediaImageLayout: {
+          slots: [{ kind: "inline", factIndex: 1 }],
+          suppressedFactIndexes: [0],
+        },
+      },
+    },
+    [{ type: "image", inlineSlot: true, sources: [{ artifactId: "photo" }] }],
+  );
+  expect(images).toMatchObject([{ url: safeRef }, { artifactId: "photo" }]);
+  expect(transcriptImageName(images[1]!)).toBe("chart.png");
 });
 
 it("carries paste origin and the persisted filename into the attachment card", () => {
@@ -102,8 +120,11 @@ it.each([
   ["data:image/png;base64,AA==", undefined],
   ["/api/chat/media/outgoing/main/attachment-1/full", undefined],
   [`/tmp/media/${UUID}.png`, undefined],
+  [`media://inbound/file_1---${UUID}.jpg`, "file_1.jpg"],
+  [`media://inbound/${UUID}.jpg`, undefined],
 ])("names an image from its source %s only when the basename is readable", (url, name) => {
   expect(transcriptImageName({ url })).toBe(name);
+  expect(transcriptImageName({ artifactId: "photo", inboundOriginal: url })).toBe(name);
 });
 
 it("labels rows by filename but keeps the description and download title searchable", () => {

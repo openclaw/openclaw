@@ -6,10 +6,12 @@ import {
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { AgentRunTerminalOutcome } from "../agent-run-terminal-outcome.types.js";
 import type { RateLimitAccountResets } from "../auth-profiles/usage-state.js";
-import { isProviderRequestSizeCeilingError, isTimeoutErrorMessage } from "./message-patterns.js";
+import {
+  isPlainRequestAbort,
+  isProviderRequestSizeCeilingError,
+  isTimeoutErrorMessage,
+} from "./message-patterns.js";
 import type { FailoverReason } from "./signal.js";
-
-const ABORT_TIMEOUT_RE = /request was aborted|request aborted/i;
 
 export const CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE = "cli_partial_output_rejected";
 export const MODEL_CHAT_UNSUPPORTED_TEXT = "This model doesn't support chat; pick another model.";
@@ -216,11 +218,12 @@ function hasTimeoutHint(err: unknown): boolean {
   if (!err) {
     return false;
   }
-  if (readErrorName(err) === "TimeoutError") {
+  const record = asOptionalObjectRecord(err);
+  if (readErrorName(err) === "TimeoutError" || (record?.status ?? record?.statusCode) === 408) {
     return true;
   }
   const message = getErrorMessage(err);
-  return Boolean(message && isTimeoutErrorMessage(message));
+  return Boolean(message && !isPlainRequestAbort(message) && isTimeoutErrorMessage(message));
 }
 
 export function isTimeoutError(err: unknown): boolean {
@@ -230,13 +233,19 @@ export function isTimeoutError(err: unknown): boolean {
   if (!err || typeof err !== "object" || readErrorName(err) !== "AbortError") {
     return false;
   }
-  const message = getErrorMessage(err);
-  if (message && ABORT_TIMEOUT_RE.test(message)) {
+  if ("abortCause" in err && err.abortCause === "timeout") {
     return true;
   }
   const cause = "cause" in err ? err.cause : undefined;
   const reason = "reason" in err ? err.reason : undefined;
   return hasTimeoutHint(cause) || hasTimeoutHint(reason);
+}
+
+export function isTimeoutFailover(err: unknown): boolean {
+  return (
+    isTimeoutError(err) ||
+    (readErrorName(err) === "AbortError" && isPlainRequestAbort(getErrorMessage(err)))
+  );
 }
 
 export function isSignalTimeoutReason(reason: unknown): boolean {

@@ -246,6 +246,7 @@
   cursor: default;
 }
 
+.chat-workspace-mobile__row[aria-current],
 .chat-workspace-mobile__row:active {
   background: var(--bg-accent);
 }

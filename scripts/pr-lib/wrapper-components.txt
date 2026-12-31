@@ -24,6 +24,7 @@ packages/agent-core/src/harness/compaction/file-operations.ts
 packages/agent-core/src/harness/env/kill-tree.ts
 packages/agent-core/src/harness/messages.ts
 packages/agent-core/src/harness/session/background-result-placement.ts
+packages/agent-core/src/harness/session/image-omission.ts
 packages/agent-core/src/harness/session/tool-pairing-facts.ts
 packages/agent-core/src/harness/session/tool-result-pairing.ts
 packages/agent-core/src/harness/session/transcript-model.ts
@@ -582,6 +583,7 @@ src/auto-reply/commands-registry.shared.ts
 src/auto-reply/group-activation.ts
 src/auto-reply/heartbeat-filter.ts
 src/auto-reply/heartbeat.ts
+src/auto-reply/media-note.ts
 src/auto-reply/reply/commands-slash-parse.ts
 src/auto-reply/reply/delivery-hints.ts
 src/auto-reply/reply/display-text-sanitize.ts
@@ -3036,6 +3038,7 @@ src/config/sessions/session-prior-workspace-boundary.ts
 src/config/sessions/session-actor-memory-fork.ts
 src/config/sessions/session-actor-memory-goals.ts
 src/config/sessions/session-actor-memory-history-anchors.ts
+src/config/sessions/session-actor-memory-history-batch.ts
 src/config/sessions/session-actor-memory-history-context.ts
 src/config/sessions/session-actor-memory-history-facts.ts
 src/config/sessions/session-actor-memory-history-navigation.ts
@@ -3194,6 +3197,7 @@ src/config/sessions/session-actor-memory-message-rewrite.ts
 src/config/sessions/session-actor-memory-visible-delta.ts
 src/config/sessions/session-manual-compact-entry.ts
 src/config/sessions/session-manual-compact-selection.ts
+src/config/sessions/session-touched-file-tools.ts
 src/config/sessions/store-maintenance-plan.ts
 src/config/sessions/store-maintenance-preserve-snapshot.ts
 src/agents/auth-profiles/authorization-lifetime.ts
