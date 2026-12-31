@@ -121,12 +121,12 @@ export function parseCronCommandEnv(values: unknown): Record<string, string> | u
   const env: Record<string, string> = Object.create(null);
   for (const raw of rawValues) {
     if (typeof raw !== "string") {
-      throw new CronCliError("--command-env must be KEY=VALUE");
+      throw new CronCliError("--command-env must be NAME=VALUE");
     }
     const idx = raw.indexOf("=");
     const key = idx > 0 ? raw.slice(0, idx).trim() : "";
     if (!key) {
-      throw new CronCliError("--command-env must be KEY=VALUE");
+      throw new CronCliError("--command-env must be NAME=VALUE");
     }
     env[key] = raw.slice(idx + 1);
   }
@@ -492,7 +492,12 @@ const formatSchedule = (
   }
   if (schedule?.kind === "stream") {
     const cwd = schedule.cwd ? ` @ ${schedule.cwd}` : "";
-    return `stream ${schedule.command.join(" ")}${cwd}${suffix}`;
+    const command = schedule.command.every(
+      (arg) => arg !== "@" && !arg.endsWith("+trigger") && /^[\w./:@%+=,-]+$/u.test(arg),
+    )
+      ? schedule.command.join(" ")
+      : JSON.stringify(schedule.command);
+    return `stream ${command}${cwd}${suffix}`;
   }
   if (schedule?.kind === "event") {
     return `event ${schedule.source}`;

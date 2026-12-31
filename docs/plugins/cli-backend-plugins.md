@@ -194,7 +194,7 @@ smallest static config that matches it.
 | `imageArg` / `imageMode`                                  | Image path flag and how to pass multiple images (`repeat` or `list`)                                   |
 | `imagePathScope`                                          | Where staged image files live before handoff: `temp` or `workspace`                                    |
 | `serialize`                                               | Keep same-backend runs ordered                                                                         |
-| `reseedFromRawTranscriptWhenUncompacted`                  | Opt in to bounded raw-transcript reseed before compaction for safe session resets                      |
+| `reseedFromRawTranscriptWhenUncompacted`                  | Allow bounded raw-transcript reseed before compaction for safe resets and single-use sessions          |
 | `freshSessionRecovery`                                    | Fresh recovery policy after a recoverable resumed-session failure                                      |
 | `reliability.watchdog`                                    | No-output timeout tuning, separate for fresh vs resumed runs. Omit it to inherit the standard profiles |
 
@@ -208,7 +208,7 @@ Code's `terminal_reason` semantics. OpenClaw reports a reply-less `result` with
 - Undefined or `"replace-binding"`: clear the persisted binding and retry with a
   fresh session when the failure is eligible for recovery.
 - `"invalidated-only"`: replace the session only when it is proven dead
-  (`session_expired`). The bundled Anthropic backend uses this.
+  (`session_expired`). Bundled Anthropic and Google backends use this.
 
 ## Advanced backend hooks
 
@@ -230,6 +230,7 @@ Code's `terminal_reason` semantics. OpenClaw reports a reply-less `result` with
 | `bundleMcp` / `bundleMcpMode`      | Opt into OpenClaw's loopback MCP tool bridge                                      |
 | `ownsNativeCompaction`             | Backend owns its own automatic compaction; OpenClaw defers                        |
 | `manualCompaction`                 | Atomic command, transport, and positive-acknowledgement contract                  |
+| `openInputSession`                 | Send image turns over an interactive stdio protocol                               |
 | `subscriptionAuthDispatch`         | Opted-in embedded runs on subscription credentials execute via this backend       |
 | `runtimeArtifact`                  | Bound a script launcher to its complete bundled package tree                      |
 
@@ -245,16 +246,16 @@ Context fields for `prepareExecution(ctx)` and `resolveExecutionArgs(ctx)`:
 ### Transports: `executeV2`
 
 `prepareExecution(ctx)` may return an `executeV2` transport when the backend owns
-the CLI's protocol or SDK integration. Implement `CliBackendExecuteV2` with
+the CLI protocol or SDK. Implement `CliBackendExecuteV2` with
 `CliBackendExecuteContextV2`. It receives the prepared command, arguments,
 optional `argv0`, environment, prompt, session, and tool availability, and yields
 the backend's structured stream records. Preserve the prepared command, `argv0`,
 and interpreter or script prefix in `args`.
 
 The older `execute` method, `CliBackendExecute`, and `CliBackendExecuteContext`
-are deprecated and still run; no removal release has been assigned. `executeV2`
-wins when both are present. Paired-node execution and manual compaction do not use
-your transport; OpenClaw runs the CLI process itself.
+are deprecated, with no removal release yet. `executeV2`
+wins when both are present. Paired-node execution and manual compaction always use
+OpenClaw's own CLI process.
 
 - **Private context:** optional `promptContext.prependContext` and
   `promptContext.appendContext` are separate from `prompt` and may repeat on
@@ -350,6 +351,7 @@ OpenClaw tool names. Declare how the backend enforces it:
 - `toolAvailabilityEnforcement: "prepare-execution"` requires `prepareExecution`.
   The hook must stage an exact per-run policy and return
   `toolAvailabilityEnforced: true`; otherwise launch is blocked.
+  Return `singleUseSession: true` if cleanup deletes the native session.
 
 Runtime caps such as cron `toolsAllow` disable native tools. A backend without a
 complete declared enforcement path fails before execution.

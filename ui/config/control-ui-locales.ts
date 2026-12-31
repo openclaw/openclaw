@@ -166,6 +166,10 @@ function configHintsSource(sourceCatalog: TranslationMap, configHints: Translati
 export default createConfigHints(${values});`;
 }
 
+function inlineJson(value: unknown) {
+  return JSON.stringify(value).replaceAll("<", "\\u003c");
+}
+
 export function controlUiLocaleModulesPlugin(buildInputs?: Set<string>): Plugin {
   let sourceAliases: Alias[] = [];
   let building = false;
@@ -184,12 +188,10 @@ export function controlUiLocaleModulesPlugin(buildInputs?: Set<string>): Plugin 
     transformIndexHtml: {
       order: "post",
       handler(_html, context) {
-        const policy = JSON.stringify([
-          SUPPORTED_LOCALES,
-          LOCALE_MATCH_RULES,
-          RTL_LOCALES,
-          DEFAULT_LOCALE,
-        ]).replaceAll("<", "\\u003c");
+        const rules = LOCALE_MATCH_RULES.map(([pattern, locale]) =>
+          pattern === `^${locale}` ? locale : [pattern, locale],
+        );
+        const policy = inlineJson([SUPPORTED_LOCALES, rules, RTL_LOCALES, DEFAULT_LOCALE]);
         const namespaces = CONTROL_UI_CHAT_LOCALE_PRELOAD_NAMESPACES;
         const files = Object.values(context.bundle ?? {}).map((output) => output.fileName);
         const hashes: Record<string, string> = {};
@@ -215,14 +217,14 @@ export function controlUiLocaleModulesPlugin(buildInputs?: Set<string>): Plugin 
         const keys = files.find((file) => /^assets\/locale-keys-chat-[\w-]{8}\.js$/.test(file));
         const hints =
           helper && keys && Object.keys(hashes).length
-            ? `const base=document.documentElement.getAttribute("data-openclaw-control-ui-base-path")||"";if(locale!==fallback&&(location.pathname===base+"/chat"||location.pathname.startsWith(base+"/chat/"))){const hashes=(${JSON.stringify(hashes)})[locale];if(hashes){for(const file of ["assets/"+locale+"-"+hashes.slice(0,8)+".js",${JSON.stringify(helper)},${JSON.stringify(keys)},...${JSON.stringify(namespaces)}.map(name=>"assets/"+(name==="runtimeErrors"?"locale-errors-"+locale:"locale-namespace-"+locale+"-"+name)+"-"+hashes.slice(8)+".js")]){const link=document.createElement("link");link.rel="modulepreload";link.crossOrigin="";link.href=base+"/"+file;document.head.append(link)}}}`
+            ? `const base=document.documentElement.getAttribute("data-openclaw-control-ui-base-path")||"";if(locale!==fallback&&(location.pathname===base+"/chat"||location.pathname.startsWith(base+"/chat/"))){const hashes=${inlineJson(SUPPORTED_LOCALES.map((locale) => hashes[locale]))}[supported.indexOf(locale)];if(hashes){for(const file of ["assets/"+locale+"-"+hashes.slice(0,8)+".js",${inlineJson(helper)},${inlineJson(keys)},...${inlineJson(namespaces)}.map(name=>"assets/"+(name==="runtimeErrors"?"locale-errors-"+locale:"locale-namespace-"+locale+"-"+name)+"-"+hashes.slice(8)+".js")]){const link=document.createElement("link");link.rel="modulepreload";link.crossOrigin="";link.href=base+"/"+file;document.head.append(link)}}}`
             : "";
         return [
           {
             tag: "script",
             attrs: { "data-cfasync": "false" },
             injectTo: "head-prepend",
-            children: `(()=>{const [supported,rules,rtl,fallback]=${policy};let saved;try{saved=localStorage.getItem("openclaw.i18n.locale")}catch{}const language=(navigator.language||"").toLowerCase();const locale=supported.includes(saved)?saved:(rules.find(([pattern])=>new RegExp(pattern).test(language))?.[1]||fallback);document.documentElement.dir=rtl.includes(locale)?"rtl":"ltr";${hints ? `document.addEventListener("readystatechange",()=>{${hints}},{once:true});` : ""}})();`,
+            children: `(()=>{const [supported,rules,rtl,fallback]=${policy};let saved;try{saved=localStorage.getItem("openclaw.i18n.locale")}catch{}const language=(navigator.language||"").toLowerCase();const locale=supported.includes(saved)?saved:(rules.map(rule=>typeof rule==="string"?["^"+rule,rule]:rule).find(([pattern])=>new RegExp(pattern).test(language))?.[1]||fallback);document.documentElement.dir=rtl.includes(locale)?"rtl":"ltr";${hints ? `document.addEventListener("readystatechange",()=>{${hints}},{once:true});` : ""}})();`,
           },
         ];
       },

@@ -1,7 +1,6 @@
 import { sql, type RawBuilder } from "kysely";
 import { engineIndexHint } from "../../infra/database-engine/index-hint.js";
 import {
-  createSqliteQueryCache,
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   prepareSqliteQuerySync,
@@ -34,6 +33,7 @@ import { isVisibleHistoryNonMessageEvent } from "./session-history-visibility.js
 import { transcriptEventHeaderReadBytesSql } from "./session-transcript-read-bytes.js";
 import { transcriptPredicateSql } from "./transcript-payload.js";
 import { assertTranscriptNavigationValid } from "./transcript-predicate-fields.js";
+import { createTranscriptQueryCache } from "./transcript-v2-reads.js";
 
 type HistoryBoundaryQueryShape = "markers" | "branch" | "reset";
 
@@ -115,7 +115,7 @@ function selectVisibleHistoryBoundaries(
 
 type HistoryCountParameters = { sessionId: string; boundaryActivePosition: number };
 
-const historyCountReaders = createSqliteQueryCache(
+const historyCountReaders = createTranscriptQueryCache(
   () =>
     new Map<
       HistoryBoundaryQueryShape,
@@ -176,7 +176,7 @@ export function resolveVisibleHistoryEventCount(projection: CurrentTranscriptPro
 
 type HistorySequenceParameters = HistoryCountParameters & { beforeActivePosition: number };
 
-const historySequenceReaders = createSqliteQueryCache(
+const historySequenceReaders = createTranscriptQueryCache(
   () =>
     new Map<
       HistoryBoundaryQueryShape,
@@ -228,14 +228,44 @@ type VisibleBoundaryCount = {
 };
 
 const MAX_VISIBLE_BOUNDARY_COUNTS = 512;
-const visibleBoundaryCounts = createSqliteQueryCache(() => new Map<string, VisibleBoundaryCount>());
+const visibleBoundaryCounts = createTranscriptQueryCache(
+  () => new Map<string, VisibleBoundaryCount>(),
+);
+
+export function carryVisibleBoundaryCountAcrossRewrite(
+  db: CurrentTranscriptProjection["database"]["db"],
+  sessionId: string,
+  generations: { previous: string; next: string },
+): void {
+  const counts = visibleBoundaryCounts(db);
+  const cached = counts.get(sessionId);
+  if (cached?.generation !== generations.previous) {
+    return;
+  }
+  const drop = () => {
+    counts.delete(sessionId);
+  };
+  const carry = () => {
+    counts.set(sessionId, { ...cached, generation: generations.next });
+  };
+  if (
+    !stageSqliteTransactionState(db, {
+      stage: carry,
+      commit: () => {},
+      rollback: drop,
+      invalidate: drop,
+    })
+  ) {
+    drop();
+  }
+}
 
 type ActiveEdgeReader = (params: {
   sessionId: string;
   position: number;
 }) => { first_position: number | null; head_event_id: string | null } | undefined;
 
-const activeEdgeReaders = createSqliteQueryCache((): { read?: ActiveEdgeReader } => ({}));
+const activeEdgeReaders = createTranscriptQueryCache((): { read?: ActiveEdgeReader } => ({}));
 
 function readActiveEdges(
   database: CurrentTranscriptProjection["database"],
@@ -310,7 +340,8 @@ function countVisibleBoundaries(
  * rows appended since. The entry is reused only while generation, reset window, first active row
  * and the event at its covered head all match; the path to a head event is unique, so an
  * unchanged head means an unchanged prefix. A count taken inside a write transaction is installed
- * only when that transaction commits. Any mismatch recounts from the window start once.
+ * only when that transaction commits. A rewrite that keeps every event's visibility carries the
+ * entry to its new generation. Any mismatch recounts from the window start once.
  */
 function resolveVisibleBoundaryCountThrough(
   projection: CurrentTranscriptProjection,
@@ -669,7 +700,7 @@ type ActiveTranscriptCoordinateReader = (params: {
   sessionId: string;
   value: number;
 }) => ActiveTranscriptCoordinate | undefined;
-const activeCoordinateReaders = createSqliteQueryCache(
+const activeCoordinateReaders = createTranscriptQueryCache(
   (): Partial<Record<"event_seq" | "active_position", ActiveTranscriptCoordinateReader>> => ({}),
 );
 

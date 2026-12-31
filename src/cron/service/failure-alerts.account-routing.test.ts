@@ -7,17 +7,16 @@ import { updateSessionLastRoute } from "../../config/sessions/session-accessor.j
 import { resolveGatewayCronOriginDeliveryContext } from "../../gateway/server-cron-event-dispatch.js";
 import { createGatewayCronTargetResolver } from "../../gateway/server-cron-targets.js";
 import { assertValidCronUpdatePatch } from "../../gateway/server-methods/cron-input-validation.js";
-import { operatorRecoverySnapshotFixture } from "../../gateway/server/client-fixtures.test-support.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
 } from "../../test-utils/channel-plugins.js";
+import { CronJobConfigRevisionConflictError } from "../config-revision.js";
 import { makeCronJob } from "../delivery.test-helpers.js";
 import { resolveDeliveryTarget } from "../isolated-agent/delivery-target.js";
 import type { CronJob, CronJobPatch } from "../types.js";
 import { resolveFailureAlert } from "./failure-alerts.js";
-import { resolveCronOperatorExecutionRevision } from "./jobs-tool-policy.js";
 import {
   cronNotificationJob,
   resolveCronFailureAlertSessionRoute,
@@ -159,13 +158,6 @@ it("keeps recipient and account inheritance when the optional transport artifact
 it("persists the account for the effective failure alert channel", async () => {
   await withCronGatewayState(async (fixture) => {
     fixture.state.deps.cronConfig = { failureAlert: { channel: "telegram", to: "42" } };
-    const operatorSource = {
-      version: 1,
-      kind: "gateway",
-      agentId: "main",
-      sourceRunId: "alert-edit",
-      snapshot: operatorRecoverySnapshotFixture("owner", "device", { sourceIngress: "control-ui" }),
-    } as const;
     for (const [route, patch, accountId] of [
       [{ channel: "telegram" }, { channel: "slack" }, undefined],
       [{}, { channel: "telegram" }, "tg-ops"],
@@ -181,34 +173,17 @@ it("persists the account for the effective failure alert channel", async () => {
     ] as const) {
       const job = await fixture.cron.add(
         makeCronJob({ id: crypto.randomUUID(), failureAlert: { ...route, accountId: "tg-ops" } }),
-        { operatorSource },
       );
       const expected = { ...route, ...patch, channel: patch.channel ?? undefined, accountId };
-      const revision = resolveCronOperatorExecutionRevision({ ...job, failureAlert: expected });
-      await fixture.cron.update(
-        job.id,
-        { failureAlert: patch },
-        {
-          operatorSource,
-          operatorSourceExecutionRevision: revision,
-        },
-      );
+      await fixture.cron.update(job.id, { failureAlert: patch });
       const stored = await readJob(fixture, job.id);
       expect.soft(stored?.failureAlert).toEqual(expected);
-      expect.soft(stored?.operatorSource?.executionRevision).toBe(revision);
     }
   });
 });
 
 it("persists primary and both failure account changes with the authorized definition", async () => {
   await withCronGatewayState(async (fixture) => {
-    const operatorSource = {
-      version: 1,
-      kind: "gateway",
-      agentId: "main",
-      sourceRunId: "delivery-edit",
-      snapshot: operatorRecoverySnapshotFixture("owner", "device", { sourceIngress: "control-ui" }),
-    } as const;
     for (const [route, patch, accountId] of [
       [{ channel: "telegram", to: "42" }, { channel: "slack", to: "C123" }, undefined],
       [{ channel: "last", to: "tg:42" }, { to: "slack:C123" }, undefined],
@@ -232,7 +207,6 @@ it("persists primary and both failure account changes with the authorized defini
           delivery,
           failureAlert: { channel: "telegram", accountId: "tg-ops" },
         }),
-        { operatorSource },
       );
       const expected = {
         ...delivery,
@@ -241,20 +215,13 @@ it("persists primary and both failure account changes with the authorized defini
         failureDestination: { ...route, ...patch, accountId },
       };
       const failureAlert = { channel: "slack" };
-      const revision = resolveCronOperatorExecutionRevision({
-        ...job,
-        delivery: expected,
+      await fixture.cron.update(job.id, {
+        delivery: { ...patch, failureDestination: patch },
         failureAlert,
       });
-      await fixture.cron.update(
-        job.id,
-        { delivery: { ...patch, failureDestination: patch }, failureAlert },
-        { operatorSource, operatorSourceExecutionRevision: revision },
-      );
       const stored = await readJob(fixture, job.id);
       expect.soft(stored?.delivery).toEqual(expected);
       expect.soft(stored?.failureAlert).toEqual(failureAlert);
-      expect.soft(stored?.operatorSource?.executionRevision).toBe(revision);
     }
   });
 });
@@ -476,6 +443,90 @@ it("clears a retained alert account when a declaration moves the report", async 
       expect((await readJob(fixture, job.id))?.failureAlert).toEqual(expected);
       expect(await fixture.cron.add(next)).toMatchObject({ id: job.id, updated: false });
     }
+  });
+});
+
+it.each([
+  ["Slack to Telegram", "slack", toTelegram.delivery, undefined],
+  ["Slack to Telegram, repeating only the threshold", "slack", toTelegram.delivery, undefined, {}],
+  ["Slack to a pinned Slack chat", "slack", slackReports, "ops"],
+  ["Telegram to a pinned Telegram chat", "telegram", toTelegram.delivery, "ops"],
+] as const)("re-declares a report from its last chat: %s", async (...row) => {
+  const [, chat, delivery, accountId, alert = { accountId: "ops" }] = row;
+  const routes = {
+    "agent:main:slack": slackReports,
+    "agent:main:telegram": { channel: "telegram", to: "7" },
+  };
+  await withLastChats(routes, async (fixture) => {
+    const input = makeCronJob({
+      id: crypto.randomUUID(),
+      agentId: "main",
+      sessionKey: `agent:main:${chat}`,
+      declarationKey: "report",
+      delivery: { mode: "announce", channel: "last" },
+      failureAlert: { after: 4, accountId: "ops" },
+    });
+    const { id } = await fixture.cron.add(input);
+    const moved = {
+      ...input,
+      delivery: { mode: "announce" as const, ...delivery },
+      failureAlert: { after: 4, ...alert },
+    };
+    expect(await fixture.cron.add(moved)).toMatchObject({ id, updated: true });
+    expect((await readJob(fixture, id))?.failureAlert).toEqual({
+      after: 4,
+      ...(accountId ? { accountId } : {}),
+    });
+    expect(await fixture.cron.add(moved)).toMatchObject({ id, updated: false });
+  });
+});
+
+it("keeps the alert account when only the chat that created the report was on another channel", async () => {
+  const routes = {
+    "agent:main:slack": slackReports,
+    "agent:main:telegram": { channel: "telegram", to: "7" },
+  };
+  await withLastChats(routes, async (fixture) => {
+    const input = makeCronJob({
+      id: crypto.randomUUID(),
+      agentId: "main",
+      sessionKey: "agent:main:telegram",
+      declarationKey: "report",
+      delivery: { mode: "announce", channel: "last" },
+      failureAlert: { after: 4, accountId: "ops" },
+    });
+    const sourceConversation = { sessionKey: "agent:main:slack", sessionId: "made" };
+    const { id } = await fixture.cron.add(input, { sourceConversation });
+    const moved = { ...input, delivery: { mode: "announce" as const, ...toTelegram.delivery } };
+    expect(await fixture.cron.add(moved)).toMatchObject({ id, updated: true });
+    expect((await readJob(fixture, id))?.failureAlert).toEqual(input.failureAlert);
+  });
+});
+
+it("refuses a re-declaration when the report is edited while its last chat is read", async () => {
+  await withLastChats({ "agent:main:slack": slackReports }, async (fixture) => {
+    const input = makeCronJob({
+      id: crypto.randomUUID(),
+      agentId: "main",
+      sessionKey: "agent:main:slack",
+      declarationKey: "report",
+      delivery: { mode: "announce", channel: "last" },
+      failureAlert: { after: 4, accountId: "ops" },
+    });
+    const { id } = await fixture.cron.add(input);
+    const read = fixture.state.deps.resolveOriginDeliveryContext;
+    fixture.state.deps.resolveOriginDeliveryContext = async (route) => {
+      fixture.state.deps.resolveOriginDeliveryContext = read;
+      await fixture.cron.update(id, { name: "Peer edit" });
+      return await read?.(route);
+    };
+    const moved = { ...input, delivery: { mode: "announce" as const, ...toTelegram.delivery } };
+    await expect(fixture.cron.add(moved)).rejects.toThrow(CronJobConfigRevisionConflictError);
+    expect(await readJob(fixture, id)).toMatchObject({
+      name: "Peer edit",
+      delivery: { channel: "last" },
+      failureAlert: { accountId: "ops" },
+    });
   });
 });
 

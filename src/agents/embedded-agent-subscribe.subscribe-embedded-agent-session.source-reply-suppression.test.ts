@@ -7,6 +7,7 @@ import {
   createStubSessionHarness,
   emitAssistantTextDelta,
   emitAssistantTextEnd,
+  emitToolRun,
 } from "./embedded-agent-subscribe.e2e-harness.js";
 import { subscribeEmbeddedAgentSession } from "./embedded-agent-subscribe.js";
 
@@ -270,6 +271,74 @@ describe("subscribeEmbeddedAgentSession", () => {
     await Promise.resolve();
 
     expect(onReasoningEnd).not.toHaveBeenCalled();
+  });
+
+  it("keeps the files pending at each input boundary when block replies are off", async () => {
+    const { emit, subscription } = createSubscribedSessionHarness({
+      runId: "pending-voice",
+      builtinToolNames: new Set(["tts"]),
+    });
+    onTestFinished(() => subscription.unsubscribe());
+    const audio = (name: string, audioAsVoice: boolean, toolCallId = name) =>
+      emitToolRun({
+        emit,
+        toolName: "tts",
+        toolCallId,
+        args: {},
+        isError: false,
+        result: { details: { media: { mediaUrl: `/tmp/${name}.opus`, audioAsVoice } } },
+      });
+    audio("first", true);
+    emitAssistantMessageEnd(emit, "Done.\nMEDIA:/tmp/first.opus");
+    emit({ type: "message_end", message: { role: "user", content: "Again", timestamp: 2 } });
+    audio("second", false);
+    await subscription.waitForPendingEvents();
+    expect(subscription.assistantTexts).toEqual(["Done."]);
+    expect(subscription.answerSegments.at(-1)?.followingInputMediaUrls).toEqual(
+      new Set(["/tmp/second.opus"]),
+    );
+    expect(subscription.answerSegments.at(-1)?.pendingToolMedia).toMatchObject({
+      mediaUrls: ["/tmp/first.opus"],
+      audioAsVoice: true,
+    });
+    const { readSubscriptionCompletionEvidence } =
+      await import("./embedded-agent-runner/run/subscription-completion-evidence.js");
+    expect(readSubscriptionCompletionEvidence(subscription)).toMatchObject({
+      toolMediaUrls: ["/tmp/first.opus", "/tmp/second.opus"],
+      toolVoiceMediaUrls: ["/tmp/first.opus"],
+    });
+    audio("first", false, "regenerated");
+    await subscription.waitForPendingEvents();
+    expect(subscription.answerSegments.at(-1)?.pendingToolMedia?.audioAsVoice).toBe(true);
+    expect(readSubscriptionCompletionEvidence(subscription).toolAudioAsVoice).toBeFalsy();
+    expect(readSubscriptionCompletionEvidence(subscription).toolVoiceMediaUrls ?? []).toEqual([]);
+  });
+
+  it("counts only sends after the newest user input for a continuation", async () => {
+    const { emit, subscription } = createBlockReplyHarness("message_end");
+    await emitMessageToolLifecycle(emit, "Earlier status");
+    emitAssistantMessageEnd(emit, "Done");
+    emit({ type: "message_end", message: { role: "user", content: "More details", timestamp: 1 } });
+    await subscription.waitForPendingEvents();
+    const boundary = subscription.answerSegments.at(-1);
+    expect(boundary?.followingInputSends).toMatchObject({ texts: 0, targets: 0, media: 0 });
+    await emitMessageToolLifecycle(emit, "New details", {
+      toolCallId: "followup-send",
+      media: "https://example.test/chart.png",
+      details: {
+        deliveryStatus: "sent",
+        sourceReplySink: "internal-ui",
+        sourceReply: { text: "New details" },
+      },
+    });
+    await subscription.waitForPendingEvents();
+    expect(boundary?.followingInputSends).toMatchObject({
+      texts: 1,
+      targets: 1,
+      media: 1,
+      sourceReplies: 1,
+    });
+    expect(subscription.getMessagingToolSentTexts()).toEqual(["Earlier status", "New details"]);
   });
 
   it("tracks media-only message tool sends as messaging delivery", async () => {

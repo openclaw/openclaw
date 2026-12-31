@@ -69,9 +69,7 @@ interface InsertionInfo {
 function detectInsertion(path: OcPath, kind: OcAst["kind"]): InsertionInfo | null {
   const slot = path.field !== undefined ? "field" : path.item !== undefined ? "item" : "section";
   const segments =
-    (kind === "jsonc" || kind === "yaml") && !path[slot]?.startsWith("+")
-      ? splitOcPathSlots(path[slot])
-      : [path[slot]];
+    kind !== "md" && !path[slot]?.startsWith("+") ? splitOcPathSlots(path[slot]) : [path[slot]];
   const value = segments.pop();
   if (!value?.startsWith("+")) {
     return null;

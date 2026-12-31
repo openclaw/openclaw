@@ -42,6 +42,7 @@ import type {
 import {
   buildSenderName,
   getTelegramTextParts,
+  isTelegramSharedCard,
   joinTelegramTextParts,
   resolveTelegramNonTextBody,
   hasLeadingBotCommandAddressedToOtherBot,
@@ -285,12 +286,12 @@ export async function resolveTelegramInboundBody(params: {
   const historyBody =
     rawBody || formattedStickerDescription || formatMediaPlaceholderText(nativeMediaFacts);
 
-  const mentionMessages = options?.bufferedMessages?.some((message) => message.contact)
+  const mentionMessages = options?.bufferedMessages?.some(isTelegramSharedCard)
     ? options.bufferedMessages
     : undefined;
   const mentionTextParts = mentionMessages
     ? joinTelegramTextParts(
-        mentionMessages.filter((message) => !message.contact),
+        mentionMessages.filter((message) => !isTelegramSharedCard(message)),
         "\n",
       )
     : messageTextParts;
@@ -300,7 +301,7 @@ export async function resolveTelegramInboundBody(params: {
       ? mentionMessages.some((message) => hasBotMention(message, botUsername, primaryCtx.me?.id))
       : hasBotMention(msg, botUsername, primaryCtx.me?.id)
     : false;
-  const mentionText = mentionMessages || !msg.contact ? mentionTextParts.text : "";
+  const mentionText = mentionMessages || !isTelegramSharedCard(msg) ? mentionTextParts.text : "";
   const groupThread = resolveGroupThreadMentionFacts({
     cfg,
     channel: "telegram",

@@ -17,7 +17,10 @@ it("preserves a recovered inspection warning in a fresh preview", async () => {
   const contention = new SqliteReadOnlyInspectionContentionError(
     "SQLite read-only inspection: database is locked",
   );
-  vi.spyOn(channelConfig, "readUpdateChannelConfig").mockRejectedValueOnce(contention);
+  const readChannelConfig = channelConfig.readUpdateChannelConfig;
+  vi.spyOn(channelConfig, "readUpdateChannelConfig")
+    .mockImplementationOnce(readChannelConfig)
+    .mockRejectedValueOnce(contention);
   vi.mocked(packageMetadata.fetchNpmPackageTargetStatus).mockResolvedValue({
     ...targetMetadata,
     schemaVersions: { ...targetMetadata.schemaVersions, state: OPENCLAW_STATE_SCHEMA_VERSION },

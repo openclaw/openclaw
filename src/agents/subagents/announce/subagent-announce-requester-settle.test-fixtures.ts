@@ -164,6 +164,7 @@ export function createRequesterSettleCases() {
       { payloads: [], meta: { terminalReply: { disposition: "silent" } } },
       {
         requireVisibleReply: false,
+        recordsVisibleFinal: false,
         expected: deliveredRequesterFinal,
       },
     ),

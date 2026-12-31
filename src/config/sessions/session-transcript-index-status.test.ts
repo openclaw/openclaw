@@ -12,7 +12,10 @@ import { withSqlitePostCommitPublications } from "../../infra/sqlite-post-commit
 import { admitSqliteSchema } from "../../infra/sqlite-schema-facts.js";
 import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transaction.js";
 import { SqliteWorkerBroker } from "../../infra/sqlite-worker-broker.js";
+import { persistAgentSchemaMetadata } from "../../state/openclaw-agent-db-metadata-write.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "../../state/openclaw-agent-schema.js";
+import { ensureTranscriptV2Schema } from "../../state/openclaw-agent-transcript-v2-schema.js";
+import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../../state/openclaw-schema-versions.js";
 import {
   drainTranscriptIndexStatus,
   resumeTranscriptIndexScan,
@@ -103,14 +106,25 @@ function transaction<T>(db: DatabaseSync, run: () => T): T {
 
 function seedSessions(db: DatabaseSync, prefix: string, count = 300) {
   transaction(db, () => {
-    for (let index = 0; index < count; index++) {
-      seedCleanSession(db, prefix + String(index).padStart(3, "0"));
-    }
+    db.prepare(`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < ?),
+      ids(id) AS (SELECT ? || printf('%03d', i) FROM n)
+      INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at)
+        SELECT 'agent:main:' || id, id, '{}', 1 FROM ids`).run(count, prefix);
+    db.exec(`INSERT INTO session_windows (session_id, session_key, created_at, updated_at)
+        SELECT current_session_id, session_key, 1, 1 FROM session_nodes;
+      INSERT INTO transcript_events (session_id, seq, event_json, created_at)
+        SELECT session_id, 0, '{}', 1 FROM session_windows;
+      INSERT INTO session_transcript_active_events
+        (session_id, active_position, event_seq, context_eligible)
+        SELECT session_id, 0, 0, 1 FROM session_windows;
+      INSERT INTO session_transcript_index_state
+        (session_id, indexed_seq, active_event_count, updated_at)
+        SELECT session_id, 0, 1, 1 FROM session_windows;`);
   });
 }
 
-function settle(db: DatabaseSync) {
-  for (let pass = 0; pass < 30; pass++) {
+function settle(db: DatabaseSync, limit = 30) {
+  for (let pass = 0; pass < limit; pass++) {
     const result = maintain(db);
     if (!result.hasMore) {
       return result;
@@ -230,8 +244,17 @@ it("queues invalid projection positions while leaving healthy, empty, and cold s
   for (const sessionId of ["gap", "overflow", "healthy", "empty", "cold"]) {
     seedCleanSession(db, sessionId);
   }
+  db.exec(`INSERT INTO transcript_events (session_id, seq, event_json, created_at)
+      VALUES ('gap', 1, '{}', 1), ('gap', 2, '{}', 1);
+    INSERT INTO session_transcript_active_events
+      (session_id, active_position, event_seq, context_eligible)
+      VALUES ('gap', 1, 1, 1), ('gap', 2, 2, 1);
+    UPDATE session_transcript_index_state SET indexed_seq = 2, active_event_count = 3
+      WHERE session_id = 'gap';`);
+  expectStatus(settle(db));
   db.exec(`UPDATE session_transcript_index_state SET active_event_count = 0 WHERE session_id = 'overflow';
-    DELETE FROM session_transcript_active_events WHERE session_id IN ('gap', 'cold');
+    DELETE FROM session_transcript_active_events WHERE session_id = 'gap' AND active_position = 1;
+    DELETE FROM session_transcript_active_events WHERE session_id = 'cold';
     DELETE FROM transcript_events WHERE session_id = 'empty';`);
   db.prepare(`INSERT INTO session_transcript_cold_archives
     (session_id, generation, archive_name, archive_sha256, event_count, raw_bytes,
@@ -240,6 +263,40 @@ it("queues invalid projection positions while leaving healthy, empty, and cold s
 
   expect(sessionTranscriptIndexNeedsReconcile(db, "gap")).toBe(false);
   expect(maintain(db).sessionIds).toEqual(["gap", "overflow"]);
+});
+
+it("classifies only locally changed sessions after settling a large account", () => {
+  const db = createDatabase();
+  seedSessions(db, "s-", 16_384);
+  const reads = trackSqliteStatementExecutions(db, ["page", "classify"], (sql) => {
+    if (sql.includes('as "candidates"')) {
+      return "page";
+    }
+    return sql.includes('as "needs_reconcile"') ? "classify" : null;
+  });
+  try {
+    expectStatus(settle(db, 130));
+    expect(reads.rowCounts.page).toBe(16_384);
+    const update = db.prepare(`UPDATE session_windows SET updated_at = updated_at + 1
+      WHERE session_id IN (SELECT session_id FROM session_windows ORDER BY session_id LIMIT ?)`);
+    for (const [dirty, batches] of [
+      [127, 1],
+      [128, 1],
+      [129, 2],
+      [1024, 8],
+    ] as const) {
+      const pages = reads.counts.page;
+      const calls = reads.counts.classify;
+      const visited = reads.rowCounts.classify;
+      update.run(dirty);
+      expectStatus(settle(db, 130));
+      expect(reads.counts.page - pages).toBe(0);
+      expect(reads.counts.classify - calls).toBe(batches);
+      expect(reads.rowCounts.classify - visited).toBe(dirty);
+    }
+  } finally {
+    reads.restore();
+  }
 });
 
 it("bounds admission and detects writes behind its cursor without starving later sessions", () => {
@@ -262,17 +319,12 @@ it("bounds admission and detects writes behind its cursor without starving later
   expect(maintain(db)).toMatchObject({ hasMore: true, traversalComplete: false });
   const requeuePrefix = db.prepare(`UPDATE session_transcript_index_state SET needs_rebuild = 1
     WHERE session_id >= 'z-000' AND session_id < 'z-128'`);
-  let reachedLateSession = false;
-  for (let batch = 0; batch < 8; batch++) {
-    requeuePrefix.run();
-    const result = maintain(db);
-    if (result.traversalComplete) {
-      expect(result.sessionIds).toContain("z-299");
-      reachedLateSession = true;
-      break;
-    }
-  }
-  expect(reachedLateSession).toBe(true);
+  requeuePrefix.run();
+  expect(maintain(db).sessionIds).toContain("z-255");
+  requeuePrefix.run();
+  const tail = maintain(db);
+  expect(tail).toMatchObject({ hasMore: true, traversalComplete: true });
+  expect(tail.sessionIds).toContain("z-299");
   const pending = settle(db);
   expect(pending).toMatchObject({ hasMore: false, traversalComplete: true });
   expect(pending.sessionIds).toHaveLength(300);
@@ -296,6 +348,60 @@ it("bounds admission and detects writes behind its cursor without starving later
     reads.restore();
   }
 });
+
+it("rolls back the pending cursor with a savepoint and wraps to changes behind it", () => {
+  const db = createDatabase();
+  seedSessions(db, "s-", 129);
+  expectStatus(settle(db));
+  db.exec(`UPDATE session_transcript_index_state SET needs_rebuild = session_id = 's-128'`);
+  transaction(db, () => {
+    expect(() =>
+      transaction(db, () => {
+        expectStatus(withoutTraversal(maintainSessionTranscriptIndexStatus(db)), [], true);
+        throw new Error("cancel batch");
+      }),
+    ).toThrow("cancel batch");
+    expectStatus(withoutTraversal(maintainSessionTranscriptIndexStatus(db)), [], true);
+  });
+  db.exec(`UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = 's-000';
+    DELETE FROM session_nodes WHERE session_key = 'agent:main:s-128';`);
+  expectStatus(maintain(db), [], true, true);
+  expectStatus(maintain(db), ["s-000"]);
+});
+
+it.each(["sibling", "schema", "restart", "missing revision"] as const)(
+  "resumes global discovery after a %s invalidates the pending cursor",
+  (cause) => {
+    const { db, other } = pairedDatabases("index-invalidate-");
+    seedSessions(db, "s-");
+    expectStatus(settle(db));
+    db.exec("UPDATE session_transcript_index_state SET needs_rebuild = (session_id = 's-299')");
+    expectStatus(maintain(db), [], true);
+    let writer = db;
+    if (cause === "restart") {
+      db.close();
+      databases.splice(databases.indexOf(db), 1);
+      writer = other;
+      admitSqliteSchema(writer);
+    } else if (cause === "schema") {
+      db.exec("ALTER TABLE transcript_events ADD COLUMN repaired_note TEXT");
+      admitSqliteSchema(db);
+    } else if (cause === "sibling") {
+      other.exec(
+        "UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = 's-000'",
+      );
+    }
+    siblingRevision.unknown = cause === "missing revision";
+    try {
+      const first = transaction(writer, () => maintainSessionTranscriptIndexStatus(writer));
+      expect(first.traversal?.position).toBeDefined();
+      expectStatus(withoutTraversal(first), cause === "sibling" ? ["s-000"] : [], true);
+    } finally {
+      siblingRevision.unknown = false;
+    }
+    expectStatus(settle(writer), cause === "sibling" ? ["s-000", "s-299"] : ["s-299"]);
+  },
+);
 
 it("pages unique session keys without a recursive lookup per row", () => {
   const db = createDatabase();
@@ -553,6 +659,56 @@ it("finishes a long traversal in two writer turns when a reader scans ahead", ()
   const second = turn(scan);
   expectStatus(withoutTraversal(second), ["s-1500", "s-300"]);
   expect(db.prepare("SELECT session_id FROM session_transcript_fts_rows").all()).toEqual([]);
+});
+
+it("pages chats by index once shared history exists and still finds a fork without rows", () => {
+  const { db, other } = pairedDatabases("index-scan-shared-");
+  seedSessions(db, "s-", 600);
+  persistAgentSchemaMetadata(db, "main", OPENCLAW_AGENT_SCHEMA_VERSION);
+  transaction(db, () => {
+    ensureTranscriptV2Schema(db);
+    db.exec(`INSERT INTO transcript_events (session_id, seq, event_json, created_at)
+        VALUES ('s-000', 1, '{}', 1);
+      INSERT INTO session_transcript_active_events
+        (session_id, active_position, event_seq, context_eligible) VALUES ('s-000', 1, 1, 1);
+      UPDATE session_transcript_index_state SET indexed_seq = 1, active_event_count = 2
+        WHERE session_id = 's-000';`);
+    seedCleanSession(db, "t-fork");
+    db.exec(`DELETE FROM transcript_events WHERE session_id = 't-fork';
+      DELETE FROM session_transcript_active_events WHERE session_id = 't-fork';
+      DELETE FROM session_transcript_index_state WHERE session_id = 't-fork';
+      INSERT INTO transcript_v2_heads (session_id) VALUES ('t-fork');
+      INSERT INTO transcript_v2_ranges (session_id, first_seq, end_seq, owner_id)
+        VALUES ('t-fork', 1, 2, 's-000');`);
+  });
+  admitSqliteSchema(db);
+  const pageSql = new Set<string>();
+  const observers = [db, other].map((connection) =>
+    trackSqliteStatementExecutions(connection, ["page"], (sql) => {
+      if (!sql.includes('"session_keys"')) {
+        return null;
+      }
+      pageSql.add(sql);
+      return "page";
+    }),
+  );
+  try {
+    const first = transaction(db, () => maintainSessionTranscriptIndexStatus(db));
+    expect(scanAhead(other, first).sessionIds).toEqual(["t-fork"]);
+    expectStatus(settle(db), ["t-fork"]);
+  } finally {
+    for (const observer of observers) {
+      observer.restore();
+    }
+  }
+  expect(pageSql.size).toBe(3);
+  for (const sql of pageSql) {
+    const plan = db
+      .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+      .all()
+      .map((row) => String(row.detail));
+    expect(plan.filter((detail) => /transcript_v2_|AUTOMATIC/u.test(detail))).toEqual([]);
+  }
 });
 
 it("repeats the traversal when another connection writes behind a finished scan", () => {

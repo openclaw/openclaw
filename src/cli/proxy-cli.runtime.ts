@@ -9,8 +9,13 @@ import { runProxyValidation } from "../infra/net/proxy/proxy-validation.js";
 import { spawnCommand } from "../process/exec-spawn.js";
 import { ensureDebugProxyCa } from "../proxy-capture/ca.js";
 import { buildDebugProxyCoverageReport } from "../proxy-capture/coverage.js";
-import { resolveDebugProxySettings, applyDebugProxyEnv } from "../proxy-capture/env.js";
+import {
+  applyDebugProxyEnv,
+  type DebugProxySettings,
+  resolveDebugProxySettings,
+} from "../proxy-capture/env.js";
 import { startDebugProxyServer } from "../proxy-capture/proxy-server.js";
+import type { DebugProxyCliStore } from "../proxy-capture/store.types.js";
 import type { CaptureQueryPreset } from "../proxy-capture/types.js";
 import { defaultRuntime, writeRuntimeJson } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
@@ -29,35 +34,71 @@ async function finalizeProxyCommand(errors: unknown[], finalizers: Array<() => P
   throwCollectedErrors(errors, "Debug proxy command and capture cleanup failed.");
 }
 
+function withDebugProxyServer(
+  opts: { host?: string; port?: number },
+  command: {
+    createSession(): {
+      settings: DebugProxySettings;
+      mode: "proxy-start" | "proxy-run";
+      proxyUrl: string | undefined;
+    };
+    beforeStart?(settings: DebugProxySettings): Promise<void>;
+    run(context: {
+      server: Awaited<ReturnType<typeof startDebugProxyServer>>;
+      settings: DebugProxySettings;
+      store: DebugProxyCliStore;
+      signal: AbortSignal;
+    }): Promise<void>;
+  },
+) {
+  return withProxyCaptureOwner(async (store, ownerSignal) => {
+    const workSignal = getAsyncWorkSignal();
+    const signal = workSignal ? AbortSignal.any([ownerSignal, workSignal]) : ownerSignal;
+    const { settings, mode, proxyUrl } = command.createSession();
+    const errors: unknown[] = [];
+    const finalizers = [() => store.endSession(settings.sessionId)];
+    try {
+      await store.upsertSession({
+        id: settings.sessionId,
+        startedAt: Date.now(),
+        mode,
+        sourceScope: "openclaw",
+        sourceProcess: "openclaw",
+        proxyUrl,
+      });
+      if (command.beforeStart) {
+        await command.beforeStart(settings);
+      }
+      signal.throwIfAborted();
+      const server = await startDebugProxyServer({
+        host: opts.host,
+        port: opts.port,
+        settings,
+        captureStore: store,
+      });
+      finalizers.unshift(() => server.stop());
+      signal.throwIfAborted();
+      await command.run({ server, settings, store, signal });
+    } catch (error) {
+      errors.push(error);
+    }
+    await finalizeProxyCommand(errors, finalizers);
+  });
+}
+
 export async function runDebugProxyStartCommand(opts: { host?: string; port?: number }) {
   let releaseSignals: (() => void) | undefined;
+  let ca: Awaited<ReturnType<typeof ensureDebugProxyCa>>;
   try {
-    await withProxyCaptureOwner(async (store, ownerSignal) => {
-      const workSignal = getAsyncWorkSignal();
-      const signal = workSignal ? AbortSignal.any([ownerSignal, workSignal]) : ownerSignal;
-      const settings = resolveDebugProxySettings();
-      const errors: unknown[] = [];
-      const finalizers: Array<() => Promise<void>> = [];
-      try {
-        finalizers.unshift(() => store.endSession(settings.sessionId));
-        await store.upsertSession({
-          id: settings.sessionId,
-          startedAt: Date.now(),
-          mode: "proxy-start",
-          sourceScope: "openclaw",
-          sourceProcess: "openclaw",
-          proxyUrl: settings.proxyUrl,
-        });
-        const ca = await ensureDebugProxyCa(settings.certDir);
-        signal.throwIfAborted();
-        const server = await startDebugProxyServer({
-          host: opts.host,
-          port: opts.port,
-          settings,
-          captureStore: store,
-        });
-        finalizers.unshift(() => server.stop());
-        signal.throwIfAborted();
+    await withDebugProxyServer(opts, {
+      createSession() {
+        const settings = resolveDebugProxySettings();
+        return { settings, mode: "proxy-start", proxyUrl: settings.proxyUrl };
+      },
+      async beforeStart(settings) {
+        ca = await ensureDebugProxyCa(settings.certDir);
+      },
+      async run({ server, store, signal }) {
         process.stdout.write(`Debug proxy: ${server.proxyUrl}\n`);
         process.stdout.write(`CA cert: ${ca.certPath}\n`);
         process.stdout.write(`Capture DB: ${store.dbPath}\n`);
@@ -76,10 +117,7 @@ export async function runDebugProxyStartCommand(opts: { host?: string; port?: nu
             onSignal();
           }
         });
-      } catch (error) {
-        errors.push(error);
-      }
-      await finalizeProxyCommand(errors, finalizers);
+      },
     });
   } finally {
     releaseSignals?.();
@@ -96,40 +134,18 @@ export async function runDebugProxyRunCommand(opts: {
   }
   let releaseSignals: (() => void) | undefined;
   try {
-    await withProxyCaptureOwner(async (store, ownerSignal) => {
-      const workSignal = getAsyncWorkSignal();
-      const signal = workSignal ? AbortSignal.any([ownerSignal, workSignal]) : ownerSignal;
-      const sessionId = randomUUID();
-      const baseSettings = resolveDebugProxySettings();
-      const settings = {
-        ...baseSettings,
-        sessionId,
-      };
-      const errors: unknown[] = [];
-      const finalizers = [() => store.endSession(sessionId)];
-      try {
-        await store.upsertSession({
-          id: sessionId,
-          startedAt: Date.now(),
-          mode: "proxy-run",
-          sourceScope: "openclaw",
-          sourceProcess: "openclaw",
-          proxyUrl: undefined,
-        });
-        signal.throwIfAborted();
-        const server = await startDebugProxyServer({
-          host: opts.host,
-          port: opts.port,
-          settings,
-          captureStore: store,
-        });
-        finalizers.unshift(() => server.stop());
-        signal.throwIfAborted();
+    await withDebugProxyServer(opts, {
+      createSession() {
+        const sessionId = randomUUID();
+        const settings = { ...resolveDebugProxySettings(), sessionId };
+        return { settings, mode: "proxy-run", proxyUrl: undefined };
+      },
+      async run({ server, settings, signal }) {
         const [command, ...args] = opts.commandArgs;
         const childEnv = {
           ...applyDebugProxyEnv(process.env, {
             proxyUrl: server.proxyUrl,
-            sessionId,
+            sessionId: settings.sessionId,
             certDir: settings.certDir,
           }),
           ...server.captureEnv,
@@ -167,10 +183,7 @@ export async function runDebugProxyRunCommand(opts: {
         } finally {
           childSettled = true;
         }
-      } catch (error) {
-        errors.push(error);
-      }
-      await finalizeProxyCommand(errors, finalizers);
+      },
     });
   } finally {
     releaseSignals?.();

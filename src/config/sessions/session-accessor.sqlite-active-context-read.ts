@@ -1,10 +1,15 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { sql } from "kysely";
+import { sql, type Kysely } from "kysely";
 import {
   BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
   readBackgroundResultPlacement,
 } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
+import {
+  collectImageOmissions,
+  IMAGE_OMISSION_CUSTOM_TYPE,
+  type ImageOmission,
+} from "../../../packages/agent-core/src/harness/session/image-omission.js";
 import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
 import { jsonNativeFieldsValid, jsonPathValue } from "../../infra/database-engine/json-values.js";
 import {
@@ -15,6 +20,7 @@ import {
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import { SqliteJsonlReadBudgetExceededError } from "../../infra/sqlite-jsonl-budget-error.js";
 import { currentSqliteOperationTiming } from "../../infra/sqlite-reader-lifecycle.js";
+import { chunkItems } from "../../utils/chunk-items.js";
 import {
   readBoundedRetentionRanges,
   transcriptPositionSet,
@@ -25,7 +31,7 @@ import type {
 } from "./session-accessor.sqlite-contract.js";
 import {
   hasForkRowsStoredBeforeParents,
-  iterateForkCodeModeStoreRows,
+  iterateForkCustomRows,
   iterateUnindexedForkRows,
   readLastCompletedForkCut,
 } from "./session-accessor.sqlite-parent-fork-read.js";
@@ -34,6 +40,7 @@ import {
   withBorrowedProjectionSnapshot,
   selectActiveTranscriptIdentityRows,
   selectActiveTranscriptMetadataRows,
+  type ActiveTranscriptDatabase,
   type CurrentTranscriptProjection,
 } from "./session-accessor.sqlite-projection-read.js";
 import {
@@ -61,6 +68,9 @@ import {
   transcriptPredicateSql,
 } from "./transcript-payload.js";
 import { assertTranscriptNavigationValid } from "./transcript-predicate-fields.js";
+import { readTranscriptInOrder } from "./transcript-v2-ranges.js";
+
+const MAX_OLDER_CUSTOM_ENTRIES = 10_000;
 
 function readUnindexedLogicalParents(
   projection: CurrentTranscriptProjection,
@@ -108,6 +118,41 @@ function readUnindexedLogicalParents(
     parents.set(entry.id, typeof parent?.id === "string" ? parent.id : null);
   }
   return parents;
+}
+
+function readOmittedImageBytes(
+  projection: CurrentTranscriptProjection,
+  omissions: ReadonlyMap<string, ImageOmission>,
+): Map<number, number> {
+  const bytes = new Map<number, number>();
+  for (const ids of chunkItems([...omissions.keys()], 500)) {
+    for (const row of iterateSqliteQuerySync(
+      projection.database.db,
+      selectActiveTranscriptIdentityRows(projection.database)
+        .select(["identity.seq", "identity.event_id"])
+        .where("identity.session_id", "=", projection.resolved.sessionId)
+        .where("identity.event_id", "in", ids),
+    )) {
+      bytes.set(row.seq, omissions.get(row.event_id)!.savedBytes);
+    }
+  }
+  return bytes;
+}
+
+function* withoutOmittedImageBytes<T extends { event_seq: number; serialized_bytes: number }>(
+  rows: Iterable<T>,
+  omitted: ReadonlyMap<number, number>,
+): Generator<T & { omitted_image_bytes?: number }> {
+  for (const row of rows) {
+    const saved = omitted.get(row.event_seq);
+    yield saved === undefined
+      ? row
+      : {
+          ...row,
+          serialized_bytes: Math.max(0, row.serialized_bytes - saved),
+          omitted_image_bytes: saved,
+        };
+  }
 }
 
 function createHeldSequenceLookup(
@@ -207,6 +252,9 @@ function readIndexedLogicalParents(
 
 export type SessionTranscriptActiveContextReadOptions = SessionTranscriptContextSelection & {
   maxMaterializedBytes?: number;
+  carryCustomEntries?: boolean;
+  threadFork?: boolean;
+  onOlderOmitted?: (omitted: { reason: string; bytes: number }) => void;
   ignoreReadFence?: boolean;
   held?: HeldTranscriptEntries;
   onEntry?: (event: TranscriptEvent, row: { rawSeq: number; serializedBytes: number }) => void;
@@ -240,7 +288,11 @@ export function createSessionTranscriptActiveContextReader(
           database: projection.database,
           ...projection.resolved,
         });
-    const requiresFullFork = forkFrom !== undefined && hasForkRowsStoredBeforeParents(projection);
+    const requiresFullFork =
+      forkFrom !== undefined &&
+      ((options.threadFork &&
+        (projection.hasUnindexedPrefix || projection.state.leafEventId === null)) ||
+        hasForkRowsStoredBeforeParents(projection));
     const fence =
       (forkFrom === "last-completed" && !requiresFullFork
         ? readLastCompletedForkCut(projection, readFence?.beforeRawSeq)
@@ -287,35 +339,38 @@ export function createSessionTranscriptActiveContextReader(
       return emptySnapshot(requiresFullFork);
     }
     const db = getActiveTranscriptKysely(projection.database);
-    const transcript = db
-      .selectFrom("transcript_events")
-      .where("session_id", "=", projection.resolved.sessionId);
     const covered = limits ? projection.contextMetadata : undefined;
-    const header = covered
-      ? covered.header
-      : executeSqliteQueryTakeFirstSync(
+    const [header] = covered
+      ? [covered.header]
+      : readTranscriptInOrder(
           projection.database.db,
-          transcript
-            .select([
-              "seq",
-              transcriptPredicateSql(projection.database.db, "navigation_valid").as(
-                "navigation_valid",
-              ),
-              /* kysely-allow-raw: reject an oversized header before acquiring its JSON payload. */
-              sql<number>`${transcriptEventHeaderReadBytesSql()} + 1`.as("serialized_bytes"),
-            ])
-            .where((eb) =>
-              eb.or([
-                eb(
-                  transcriptPredicateSql(projection.database.db, "navigation_type"),
-                  "=",
-                  "session",
+          projection.resolved.sessionId,
+          { by: "sequence", limit: 1 },
+          (stored: Kysely<ActiveTranscriptDatabase>, { ownerId, first, last }) =>
+            stored
+              .selectFrom("transcript_events")
+              .where("session_id", "=", ownerId)
+              .where("seq", ">=", first)
+              .where("seq", "<=", last)
+              .select([
+                "seq",
+                transcriptPredicateSql(projection.database.db, "navigation_valid").as(
+                  "navigation_valid",
                 ),
-                eb(transcriptPredicateSql(projection.database.db, "navigation_valid"), "=", 0),
-              ]),
-            )
-            .orderBy("seq", "asc")
-            .limit(1),
+                /* kysely-allow-raw: reject an oversized header before acquiring its JSON payload. */
+                sql<number>`${transcriptEventHeaderReadBytesSql()} + 1`.as("serialized_bytes"),
+              ])
+              .where((eb) =>
+                eb.or([
+                  eb(
+                    transcriptPredicateSql(projection.database.db, "navigation_type"),
+                    "=",
+                    "session",
+                  ),
+                  eb(transcriptPredicateSql(projection.database.db, "navigation_valid"), "=", 0),
+                ]),
+              )
+              .orderBy("seq", "asc"),
         );
     assertTranscriptNavigationValid(header?.navigation_valid);
     const headerBytes = header?.serialized_bytes ?? 0;
@@ -398,66 +453,6 @@ export function createSessionTranscriptActiveContextReader(
         AND ${checkpointField("$.data.restart")}
           <> ${jsonPathValue(projection.database.db, sql.lit('{"value":true}'), sql.lit("$.value"))}
       THEN ${checkpointNavigation} END END`;
-    const boundarySeq = boundary?.seq;
-    const metadata = iterateSqliteQuerySync(
-      projection.database.db,
-      activeMetadata
-        .select(promptCheckpoint.as("prompt_checkpoint"))
-        .where("active.session_id", "=", projection.resolved.sessionId)
-        .$if(fence !== undefined, (query) =>
-          query.where("active.event_seq", "<", fence!.beforeRawSeq),
-        )
-        .where((eb) => {
-          const eligible = eb.and([
-            ...(forkFrom ? [] : [eb("active.context_eligible", "=", 1)]),
-            ...(!limits && startPosition !== undefined
-              ? [eb("active.active_position", ">=", startPosition)]
-              : []),
-          ]);
-          return retainedPositions.length > 0
-            ? eb.or([
-                eligible,
-                eb(
-                  "active.message_position",
-                  "in",
-                  transcriptPositionSet(projection, retainedPositions),
-                ),
-              ])
-            : eligible;
-        })
-        .orderBy("active.active_position", "desc")
-        .$if(limits !== undefined, (query) => query.limit(limits!.maxEvents + 1)),
-    );
-    const selection = selectBoundedContextRows(
-      metadata,
-      headerBytes,
-      limits,
-      boundary && {
-        serialized_bytes: boundary.serialized_bytes,
-        matches: (row) => row.event_seq === boundarySeq,
-      },
-    );
-    const { selectedRows, skippedRows, boundaryReserved } = selection;
-    const timing = currentSqliteOperationTiming();
-    if (timing) {
-      timing.hydrationActiveEvents = projection.state.activeEventCount;
-      timing.hydrationMetadataRows = selectedRows.length + Number(selection.truncated);
-      timing.hydrationMetadataLimit = limits ? limits.maxEvents + 1 : undefined;
-      timing.hydrationExhausted = limits ? Number(!selection.truncated) : undefined;
-      timing.hydrationDependencyRows = undefined;
-    }
-    let { truncated } = selection;
-    const candidateSequences = selectedRows.map((row) => row.event_seq);
-    candidateSequences.sort((left, right) => left - right);
-    let injectedBoundarySeq: number | undefined;
-    if (boundary && !candidateSequences.includes(boundary.seq)) {
-      if (!limits || boundaryReserved) {
-        injectedBoundarySeq = boundary.seq;
-        candidateSequences.unshift(boundary.seq);
-      } else {
-        truncated = true;
-      }
-    }
     const dependencyNavigation =
       /* kysely-allow-raw: fixed materialized navigation column shared by dependency predicates. */ sql.ref<string>(
         "dependency.navigation_json",
@@ -493,20 +488,23 @@ export function createSessionTranscriptActiveContextReader(
                     .whereRef("event.seq", "=", "active.event_seq")} END`.as("navigation_json"),
                 ])
                 .where("active.session_id", "=", projection.resolved.sessionId)
-                .where((eb) =>
-                  eb.or([
-                    eb("active.context_eligible", "=", 0),
-                    eb(
-                      "active.event_seq",
-                      "not in",
-                      db
-                        .selectFrom("transcript_event_identities")
-                        .select("seq")
-                        .where("session_id", "=", projection.resolved.sessionId)
-                        .where("event_type", "not in", ["custom", "reset", "branch_summary"]),
-                    ),
-                  ]),
-                )
+                .where((eb) => {
+                  const indexed = eb
+                    .selectFrom("transcript_event_identities as indexed")
+                    .select("indexed.seq")
+                    .where("indexed.session_id", "=", projection.resolved.sessionId)
+                    .whereRef("indexed.seq", "=", "active.event_seq")
+                    .where("indexed.event_id", "is not", null)
+                    .where("indexed.event_type", "not in", ["custom", "reset", "branch_summary"]);
+                  return eb
+                    .case()
+                    .when("facts.dependency_navigation_json", "=", "{}")
+                    .then(false)
+                    .when("active.context_eligible", "=", 0)
+                    .then(true)
+                    .else(eb.not(eb.exists(indexed)))
+                    .end();
+                })
                 .$if(fence !== undefined, (query) =>
                   query.where("active.event_seq", "<", fence!.beforeRawSeq),
                 ),
@@ -535,7 +533,10 @@ export function createSessionTranscriptActiveContextReader(
               ]),
               eb.and([
                 eb(dependencyField("$.type"), "=", "custom"),
-                eb(dependencyField("$.customType"), "=", BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE),
+                eb(dependencyField("$.customType"), "in", [
+                  BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
+                  IMAGE_OMISSION_CUSTOM_TYPE,
+                ]),
               ]),
               eb(dependencyField("$.type"), "in", ["reset", "branch_summary"]),
             ]),
@@ -549,13 +550,85 @@ export function createSessionTranscriptActiveContextReader(
         event: JSON.parse(row.navigation_json) as unknown,
       }),
     );
+    const omittedImageBytes = readOmittedImageBytes(
+      projection,
+      collectImageOmissions(dependencyCandidates.map((row) => row.event)),
+    );
+    const boundarySeq = boundary?.seq;
+    const metadata = readTranscriptInOrder(
+      projection.database.db,
+      projection.resolved.sessionId,
+      { by: "position", descending: true, limit: limits && limits.maxEvents + 1 },
+      (stored: Kysely<ActiveTranscriptDatabase>, { ownerId, first, last }) =>
+        selectActiveTranscriptMetadataRows(projection.database, stored)
+          .select(promptCheckpoint.as("prompt_checkpoint"))
+          .where("active.session_id", "=", ownerId)
+          .where("active.active_position", ">=", first)
+          .where("active.active_position", "<=", last)
+          .$if(fence !== undefined, (query) =>
+            query.where("active.event_seq", "<", fence!.beforeRawSeq),
+          )
+          .where((eb) => {
+            const eligible = eb.and([
+              ...(forkFrom ? [] : [eb("active.context_eligible", "=", 1)]),
+              ...(!limits && startPosition !== undefined
+                ? [eb("active.active_position", ">=", startPosition)]
+                : []),
+            ]);
+            return retainedPositions.length > 0
+              ? eb.or([
+                  eligible,
+                  eb(
+                    "active.message_position",
+                    "in",
+                    transcriptPositionSet(projection, retainedPositions),
+                  ),
+                ])
+              : eligible;
+          })
+          .orderBy("active.active_position", "desc"),
+    );
+    const selection = selectBoundedContextRows(
+      withoutOmittedImageBytes(metadata, omittedImageBytes),
+      headerBytes,
+      limits,
+      boundary && {
+        serialized_bytes: boundary.serialized_bytes,
+        matches: (row) => row.event_seq === boundarySeq,
+      },
+    );
+    const { selectedRows, skippedRows, boundaryReserved } = selection;
+    const timing = currentSqliteOperationTiming();
+    if (timing) {
+      timing.hydrationActiveEvents = projection.state.activeEventCount;
+      timing.hydrationMetadataRows = selectedRows.length + Number(selection.truncated);
+      timing.hydrationMetadataLimit = limits ? limits.maxEvents + 1 : undefined;
+      timing.hydrationExhausted = limits ? Number(!selection.truncated) : undefined;
+      timing.hydrationDependencyRows = undefined;
+    }
+    let { truncated } = selection;
+    const candidateSequences = selectedRows.map((row) => row.event_seq);
+    candidateSequences.sort((left, right) => left - right);
+    let injectedBoundarySeq: number | undefined;
+    if (boundary && !candidateSequences.includes(boundary.seq)) {
+      if (!limits || boundaryReserved) {
+        injectedBoundarySeq = boundary.seq;
+        candidateSequences.unshift(boundary.seq);
+      } else {
+        truncated = true;
+      }
+    }
     const selectedBySeq = new Map(selectedRows.map((row) => [row.event_seq, row]));
     if (timing) {
       timing.hydrationDependencyRows = dependencyCandidates.length;
     }
     const settings: Array<{ seq: number; serialized_bytes: number; active_position?: number }> = [];
     if (limits || forkFrom) {
-      for (const type of ["model_change", "thinking_level_change"]) {
+      for (const type of [
+        "model_change",
+        "thinking_level_change",
+        ...(options.threadFork ? ["session_info"] : []),
+      ]) {
         const rows =
           forkFrom && projection.hasUnindexedPrefix
             ? iterateUnindexedForkRows(projection, type, fence?.beforeRawSeq)
@@ -599,11 +672,17 @@ export function createSessionTranscriptActiveContextReader(
         }
       }
     }
-    if (forkFrom) {
-      for (const row of iterateForkCodeModeStoreRows(projection, fence?.beforeRawSeq)) {
-        settings.push(row);
-      }
-    }
+    const carryAll = options.carryCustomEntries && !projection.hasUnindexedPrefix;
+    const readCustomRows = (all?: boolean, older?: { beforePosition: number; limit: number }) =>
+      forkFrom ? [...iterateForkCustomRows(projection, fence?.beforeRawSeq, all, older)] : [];
+    const customRows = readCustomRows(carryAll && options.threadFork);
+    const olderRows =
+      carryAll && !options.threadFork && startPosition !== undefined
+        ? readCustomRows(true, {
+            beforePosition: startPosition,
+            limit: MAX_OLDER_CUSTOM_ENTRIES + 1,
+          })
+        : [];
     const firstKeptPosition =
       forkFrom && window?.boundaryType === "reset" ? window.firstKeptActivePosition : undefined;
     const retainedPlacements =
@@ -615,29 +694,43 @@ export function createSessionTranscriptActiveContextReader(
               readBackgroundResultPlacement(row.event),
           )
         : [];
-    const fitted = fitBackgroundResultDependencies(
-      [
-        ...candidateSequences.map((seq) => ({
-          seq,
-          serialized_bytes:
-            seq === boundary?.seq
-              ? boundary.serialized_bytes
-              : selectedBySeq.get(seq)!.serialized_bytes,
-        })),
-        ...retainedPlacements,
-      ],
-      dependencyCandidates,
-      headerBytes,
-      limits?.maxBytes,
-      boundaryReserved ? boundary?.seq : undefined,
-      settings,
-    );
+    const fit = (custom: Iterable<(typeof settings)[number]>) =>
+      fitBackgroundResultDependencies(
+        [
+          ...candidateSequences.map((seq) => ({
+            seq,
+            serialized_bytes:
+              seq === boundary?.seq
+                ? boundary.serialized_bytes
+                : selectedBySeq.get(seq)!.serialized_bytes,
+          })),
+          ...retainedPlacements,
+        ],
+        dependencyCandidates,
+        headerBytes,
+        limits?.maxBytes,
+        boundaryReserved ? boundary?.seq : undefined,
+        [...settings, ...custom],
+      );
+    const countLoadedBytes = ({ rows, serializedBytes: bytes }: ReturnType<typeof fit>) =>
+      rows.reduce((total, row) => total + (omittedImageBytes.get(row.seq) ?? 0), bytes);
+    let fitted = fit([...customRows, ...olderRows]);
+    const tooMany = olderRows.length > MAX_OLDER_CUSTOM_ENTRIES;
+    if (
+      tooMany ||
+      (olderRows.length > 0 &&
+        countLoadedBytes(fitted) > (options.maxMaterializedBytes ?? Infinity))
+    ) {
+      const reason = tooMany ? "over 10,000 entries" : "over 16 MiB";
+      options.onOlderOmitted?.({ reason, bytes: countLoadedBytes(fitted) });
+      fitted = fit(customRows);
+    }
     const contextSequences = fitted.rows.map((row) => row.seq);
     const serializedBytes = fitted.serializedBytes;
     if (
       materializeEvents &&
       options.maxMaterializedBytes !== undefined &&
-      serializedBytes > options.maxMaterializedBytes
+      countLoadedBytes(fitted) > options.maxMaterializedBytes
     ) {
       throw new SqliteJsonlReadBudgetExceededError(
         "Session transcript exceeds the materialized preparation byte limit",
@@ -677,7 +770,9 @@ export function createSessionTranscriptActiveContextReader(
     if (payloadSequences.length > 0) {
       for (const row of iterateSqliteQuerySync(
         projection.database.db,
-        transcript
+        db
+          .selectFrom("transcript_events")
+          .where("session_id", "=", projection.resolved.sessionId)
           .select(["seq", "event_json", "event_zstd", "event_utf8_bytes"])
           .where("seq", "in", transcriptPositionSet(projection, payloadSequences)),
       )) {

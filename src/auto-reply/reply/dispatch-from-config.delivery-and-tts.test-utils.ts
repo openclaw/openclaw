@@ -68,6 +68,7 @@ import {
 } from "./dispatch-from-config.test-support.js";
 import { dispatchTestReply } from "./dispatch-from-config.test-utils.js";
 import { withDispatchProcessedOutcomeSink } from "./dispatch-processed-outcome.js";
+import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { getPreparedReplyDispatchRuntime } from "./prepared-reply-dispatch-context.js";
 import { usesFullReplyRuntime } from "./reply-config-runtime-mode.js";
 import { createReplyDispatcher } from "./reply-dispatcher.js";
@@ -2179,8 +2180,9 @@ describe("dispatchReplyFromConfig", () => {
     const ctx = buildTestCtx({ Provider: "telegram", Surface: "telegram" });
     const replyResolver = async (
       _ctx: MsgContext,
-      opts?: GetReplyOptions,
+      opts?: InternalGetReplyOptions,
     ): Promise<ReplyPayload | undefined> => {
+      expect(opts?.questionPromptsHidden).toBe(true);
       await opts?.onBlockReply?.({ text: "Hello from block streaming." });
       return undefined;
     };

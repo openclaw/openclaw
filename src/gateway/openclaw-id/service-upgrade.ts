@@ -233,12 +233,8 @@ export async function stageUpgrade(params: {
         stateDir,
       );
       const scheduler = params.scheduler();
-      const lineage = {
-        clawId: confirmed.claw_id,
-        rootPub: confirmed.authority!.anchor.root_pub,
-      };
       const storeKey = await scheduler?.prepareStoreKey?.();
-      const inventory = scheduler?.openClawIdResetImpact?.(lineage);
+      const inventory = scheduler?.openClawIdResetImpact?.();
       if (
         !storeKey ||
         !inventory ||
@@ -273,7 +269,7 @@ export async function stageUpgrade(params: {
         () => {
           assertCurrent();
           const currentScheduler = params.scheduler();
-          const jobs = currentScheduler?.openClawIdResetImpact?.(lineage);
+          const jobs = currentScheduler?.openClawIdResetImpact?.();
           if (
             currentScheduler?.getStoreKey?.() !== storeKey ||
             inventory.enabled !== jobs?.enabled ||

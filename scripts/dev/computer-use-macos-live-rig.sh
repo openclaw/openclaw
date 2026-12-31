@@ -360,19 +360,44 @@ run_fixture() {
   [[ "$OPENCLAW_CU_RIG_PLATFORM" == "linux" ]] || fail "fixture is available only for Linux rigs"
   require_linux_x11
   [[ "$DISPLAY" == "$OPENCLAW_CU_RIG_DISPLAY" ]] || fail "DISPLAY does not match rig state"
-  command -v python3 >/dev/null || fail "python3 is required for the Linux proof fixture"
+  command -v gjs >/dev/null || fail "install gjs and the GTK 3 introspection bindings for the Linux proof fixture"
   command -v xmessage >/dev/null || fail "xmessage is required for the Linux proof sentinel"
 
   local target_title="$2"
   local sentinel_title="$3"
   local before_text="$4"
   local target_pid sentinel_pid target_window sentinel_window
-  python3 "$repo_root/scripts/dev/computer-use-linux-x11-fixture.py" \
-    --title "$target_title" --text "$before_text" &
+  # GLib gives CHARSET precedence over LC_CTYPE, but shell arguments use the character locale.
+  CHARSET="" gjs -c '
+    imports.gi.versions.Gtk = "3.0";
+    const { GLib, Gtk } = imports.gi;
+    Gtk.init(null);
+    // GJS treats ARGV as UTF-8. Select the character category independently:
+    // another missing category can make GTK discard an otherwise valid LC_CTYPE.
+    const gettext = imports.gettext;
+    gettext.setlocale(gettext.LocaleCategory.CTYPE, "");
+    const [, localeCharset] = GLib.get_charset();
+    const charset = ["ASCII", "US-ASCII", "ANSI_X3.4-1968"].includes(localeCharset.toUpperCase())
+      ? "UTF-8" : localeCharset;
+    const [, fields] = GLib.file_get_contents("/dev/stdin");
+    const sep = fields.indexOf(0);
+    const title = imports.byteArray.toString(fields.subarray(0, sep), charset);
+    const text = imports.byteArray.toString(fields.subarray(sep + 1), charset);
+    const window = new Gtk.Window({ title, default_width: 520, default_height: 180 });
+    const box = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 12, border_width: 24 });
+    box.pack_start(new Gtk.Label({ label: "Background-edit target", xalign: 0 }), false, false, 0);
+    box.pack_start(new Gtk.Entry({ name: "Editor", text, activates_default: false }), false, false, 0);
+    window.add(box);
+    window.connect("destroy", () => Gtk.main_quit());
+    window.show_all();
+    Gtk.main();
+  ' < <(printf '%s\0%s' "$target_title" "$before_text") &
   target_pid=$!
   xmessage -title "$sentinel_title" "This window must remain frontmost during proof." &
   sentinel_pid=$!
-  trap 'kill "$target_pid" "$sentinel_pid" >/dev/null 2>&1 || true' EXIT INT TERM
+  trap 'kill "$target_pid" "$sentinel_pid" >/dev/null 2>&1 || true' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
 
   for _ in {1..100}; do
     target_window="$(xdotool search --name "$target_title" 2>/dev/null | head -n 1 || true)"
@@ -383,7 +408,12 @@ run_fixture() {
   [[ -n "$target_window" && -n "$sentinel_window" ]] || fail "fixture windows did not appear"
   xdotool windowactivate --sync "$sentinel_window"
   echo "fixture ready: target=$target_window sentinel=$sentinel_window"
-  wait "$target_pid"
+  local status=0
+  wait "$target_pid" || status=$?
+  kill "$sentinel_pid" 2>/dev/null || true
+  wait "$sentinel_pid" 2>/dev/null || true
+  trap - EXIT INT TERM
+  return "$status"
 }
 
 run_nodes() {

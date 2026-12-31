@@ -202,7 +202,7 @@ const completionDeliveryMocks = vi.hoisted(() => ({
 }));
 
 const gatewayMocks = vi.hoisted(() => ({
-  callGateway: vi.fn(async (_opts: CallGatewayOptions) => ({})),
+  callGateway: vi.fn(async (_opts: Pick<CallGatewayOptions, "method">) => ({})),
 }));
 
 const helperMocks = vi.hoisted(() => ({
@@ -360,7 +360,7 @@ function makeRunModeCleanupEntry(
 
 function createLifecycleController(params: Parameters<typeof createLifecycleControllerFixture>[0]) {
   return createLifecycleControllerFixture(params, {
-    callGateway: async <T = Record<string, unknown>>(opts: CallGatewayOptions): Promise<T> =>
+    callGateway: async <T = Record<string, unknown>>(opts: CallGatewayOptions<T>): Promise<T> =>
       (await gatewayMocks.callGateway(opts)) as T,
     cleanupBrowserSessionsForLifecycleEnd:
       browserLifecycleCleanupMocks.cleanupBrowserSessionsForLifecycleEnd,
@@ -4406,6 +4406,27 @@ describe("requester settle wake trigger", () => {
     controller.resumeRequesterSettleWake(entry.runId, entry);
 
     await waitForLifecycleState(() => expect(settleWake).toHaveBeenCalledOnce());
+  });
+
+  it("dispatches an already-yielded timeout batch when the direct announce cannot deliver", async () => {
+    const entry = createPendingYieldedHandoffRun();
+    entry.execution.outcome = { status: "timeout" };
+    const wake = vi.fn(async (params: RequesterSettleWakeParams) => {
+      await completeSettledEntry(params);
+      return true;
+    });
+    const controller = createLifecycleController({
+      entry,
+      maybeWakeRequesterAfterAllChildrenSettled: wake,
+      runSubagentAnnounceFlow: async () => "undelivered",
+    });
+    const join = observeRootWork();
+    expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
+    await join();
+
+    expect(completionDeliveryMocks.settleSubagentCompletionInHistory).not.toHaveBeenCalled();
+    expect(wake).toHaveBeenCalledOnce();
+    expect(readLifecycleRun(entry).requesterSettleWake).toBeUndefined();
   });
 
   it("keeps a yielded completion parked until its requester turn settles", async () => {
