@@ -58,6 +58,28 @@ describe("runPreparedCliAgent interrupted partial output", () => {
       noRecord: true,
       expected: [tail],
     },
+    {
+      name: "a streamed tail after an already delivered reply",
+      reason: createAgentRunRestartAbortError(),
+      pendingNativeText: tail,
+      delivered: true,
+      expected: [tail],
+    },
+    {
+      name: "a tail already delivered by the message tool",
+      reason: createAgentRunRestartAbortError(),
+      pendingNativeText: recorded,
+      delivered: true,
+      expected: [],
+    },
+    {
+      name: "a message-tool-only turn",
+      reason: createAgentRunRestartAbortError(),
+      pendingNativeText: tail,
+      delivered: true,
+      messageOnly: true,
+      expected: [],
+    },
     ...(["rpc", "restart"] as const).map((cause) => ({
       name: `a direct ${cause} abort handled by the Gateway buffer`,
       reason: createAgentRunDirectAbortError(cause),
@@ -66,7 +88,7 @@ describe("runPreparedCliAgent interrupted partial output", () => {
     })),
   ])(
     "saves only restart output for $name",
-    async ({ reason, pendingNativeText, noRecord, expected }) => {
+    async ({ reason, pendingNativeText, noRecord, delivered, messageOnly, expected }) => {
       const target = {
         agentId: "main",
         sessionKey: "agent:main:restart",
@@ -76,6 +98,9 @@ describe("runPreparedCliAgent interrupted partial output", () => {
       const context = buildPreparedCliRunContext({ sessionTarget: target });
       const stop = new AbortController();
       context.params.persistAssistantTranscript = true;
+      if (messageOnly) {
+        context.params.sourceReplyDeliveryMode = "message_tool_only";
+      }
       context.params.abortSignal = stop.signal;
       context.params.assertCurrent = () => stop.signal.throwIfAborted();
       using append = vi
@@ -95,6 +120,11 @@ describe("runPreparedCliAgent interrupted partial output", () => {
         return {
           ...partialOutput("aborted", text),
           pendingNativeText: noRecord ? undefined : pendingNativeText,
+          ...(delivered && {
+            didSendViaMessagingTool: true,
+            didDeliverSourceReplyViaMessageTool: true,
+            messagingToolSourceReplyPayloads: [{ text: recorded, sourceReplyFinal: true }],
+          }),
         };
       });
 

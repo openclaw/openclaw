@@ -78,7 +78,10 @@ import { cliBackendLog } from "./cli-runner/log.js";
 import { createCliRunModelRequestGate } from "./cli-runner/model-request-hook.js";
 import type { ClaudeCliRunDiagnosticLifecycle } from "./cli-runner/run-diagnostics.js";
 import { loadCliSessionHistoryMessages } from "./cli-runner/session-history.js";
-import { prepareCliRunTerminalReply } from "./cli-runner/terminal-reply.js";
+import {
+  prepareCliRunTerminalReply,
+  shouldSuppressCliAutomaticFinal,
+} from "./cli-runner/terminal-reply.js";
 import { settlePreparedCliRunWithTrajectory } from "./cli-runner/trajectory.js";
 import { runWithCliTurn } from "./cli-runner/turn-admission.js";
 import type { PreparedCliRunContext, RunCliAgentParams } from "./cli-runner/types.js";
@@ -538,14 +541,27 @@ async function runPreparedCliAgentOwned(
         !isAgentRunDirectAbortReason(error) &&
         readAgentRunAbortCause(error) === "restart"
       ) {
+        const { sourceReplyMirror } = prepareCliRunTerminalReply(context, output);
+        const rows = resolveCliAssistantRows({
+          output,
+          nativeReplies: nativeReplies.replies.values(),
+          sourceReplyWasDelivered: sourceReplyMirror.delivered,
+        });
+        const tail = output.pendingNativeText;
+        if (
+          sourceReplyMirror.delivered &&
+          tail &&
+          !output.yielded &&
+          !shouldSuppressCliAutomaticFinal(output, params, sourceReplyMirror.delivered) &&
+          !output.messagingToolSourceReplyPayloads?.some(
+            (reply) => reply.text?.trim() === tail.trim(),
+          )
+        ) {
+          rows.text = tail;
+        }
         await persistCliAssistantTranscript({
           runParams: params,
-          ...resolveCliAssistantRows({
-            output,
-            nativeReplies: nativeReplies.replies.values(),
-            sourceReplyWasDelivered: prepareCliRunTerminalReply(context, output).sourceReplyMirror
-              .delivered,
-          }),
+          ...rows,
           modelId: context.modelId,
           stopReason: "aborted",
           tainted: turnTaint.observed,
