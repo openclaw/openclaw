@@ -1,7 +1,11 @@
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it } from "vitest";
-import { ConversationScribeWork } from "../knowledge-conversation-scribe.js";
+import { createTestAdmittedRunContext } from "../admitted-run-context.test-support.js";
+import {
+  ConversationScribeWork,
+  createConversationScribeToolBindings,
+} from "../knowledge-conversation-scribe.js";
 import { scheduledKnowledgeScribeBindings } from "../knowledge-scribe-scope.js";
 import {
   resolveToolResultBudget,
@@ -882,9 +886,10 @@ it("bounds uncheckpointed from-today history reads to start of day and does not 
   });
 });
 
-it.each([false, true])(
-  "assigns each planned chat once and rejects unfinished drafts (abort=%s)",
-  async (abort) => {
+it.each(["complete", "cancel", "unsupported"])(
+  "assigns each planned chat once and rejects unfinished drafts (%s)",
+  async (mode) => {
+    const abort = mode === "cancel";
     const controller = new AbortController();
     const keys = ["agent:main:a", "agent:main:b", "agent:main:c"];
     const work = ConversationScribeWork.fromPrompt(
@@ -906,6 +911,40 @@ it.each([false, true])(
       }),
       { historyAfter: (key, result) => work.historyAfter(key, result) },
     );
+    if (mode === "unsupported") {
+      const bindings = createConversationScribeToolBindings(
+        () => work,
+        () => tool,
+        {
+          runId: "reader",
+          admittedRunContext: createTestAdmittedRunContext("reader"),
+          agentId: "main",
+          provider: "test",
+          modelId: "test",
+          timeoutMs: 10000,
+          config: { cloudWorkers: { requiredProfile: "remote" } },
+          toolBindings: { knowledge_adaptive_read: true },
+        },
+      );
+      expect(
+        await bindings.knowledge_conversation_drafts(
+          plan,
+          () => [],
+          () => {},
+        ),
+      ).toEqual([]);
+      for (const sessionKey of keys) {
+        expect(() => work.publicationWindow(sessionKey, 100)).toThrow();
+        const page = await tool.execute("serial", {
+          sessionKey,
+          offset: 0,
+          conversationOnly: true,
+        });
+        work.observe("sessions_history", page, false);
+        expect(work.publicationWindow(sessionKey, 100)).toBe(200);
+      }
+      return;
+    }
     const pair = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     const seen: unknown[] = [];
