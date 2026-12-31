@@ -2,12 +2,20 @@ import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-
 import type { ApplicationContext } from "../../app/context.ts";
 import { t } from "../../i18n/index.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
+import { parseSlashCommand } from "../../lib/chat/commands.ts";
 import { resolveChatModelSelectValues } from "../../lib/chat/model-select-state.ts";
 import type { SessionMethodAccess } from "../../lib/session-method-access.ts";
-import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
+import {
+  areUiSessionKeysEquivalent,
+  resolveStoredUiConversationIdentity,
+} from "../../lib/sessions/session-key.ts";
 import { cloneChatAttachmentsForIndependentOwner } from "./attachment-payload-store.ts";
 import { setChatError } from "./chat-history-state.ts";
 import { preparePaneSessionHandoff } from "./chat-pane-shared.ts";
+import {
+  captureChatCommandComposerRecovery,
+  settleChatCommandComposer,
+} from "./chat-send-composer.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { canCreateChatSession, selectedChatSessionRow } from "./chat-state-route.ts";
 
@@ -156,14 +164,29 @@ export async function createCapturedChatSession({
     ) {
       return false;
     }
-    state.chatAttachments = [
-      ...state.chatAttachments,
-      ...cloneChatAttachmentsForIndependentOwner(newCommandAttachments),
-    ];
-    state.handleChatDraftChange(newCommandText, []);
-    state.composerDraftChanged?.();
-    if (resetResult === "completed") {
-      await state.handleSendChat();
+    const attachments = cloneChatAttachmentsForIndependentOwner(newCommandAttachments);
+    const recovery = captureChatCommandComposerRecovery(
+      state,
+      resolveStoredUiConversationIdentity(state, previousSessionKey),
+      { previousDraft: newCommandText, previousAttachments: attachments },
+    );
+    let admitted = false;
+    const sent =
+      resetResult === "completed"
+        ? await state.handleSendChat(newCommandText, {
+            attachmentsOverride: attachments,
+            replyTargetOverride: null,
+            onOutboxAdmitted: () => {
+              admitted = true;
+            },
+          })
+        : false;
+    if (
+      !admitted &&
+      state.chatQueue.length === 0 &&
+      (sent === false || (sent === undefined && !parseSlashCommand(newCommandText)))
+    ) {
+      settleChatCommandComposer(state, recovery, false, attachments);
     }
     return true;
   }
