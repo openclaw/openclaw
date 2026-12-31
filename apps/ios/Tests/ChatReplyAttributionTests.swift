@@ -29,13 +29,15 @@ struct ChatReplyAttributionTests {
 
     @Test
     func `in a shared chat the agent's answer names whose message started its turn`() throws {
-        let victor = try self.person("victor", "Victor", "Ship it")
+        let victor = try self.person(
+            "victor", "Victor", "Ship it", extra: #","senderProfileAvatarUrl":"/api/users/victor/avatar?v=3""#)
         let reply = try self.agent("On it.")
         let obviyus = try self.person("obviyus", "obviyus", "Why does the build fail?")
         let answer = try self.agent("The cache key changed.")
         let more = try self.agent("Clearing it fixes the run.")
         let lines = self.lines([victor, reply, obviyus, answer, more])
-        #expect(lines[reply.presentationID] == ChatReplyLine(name: "Victor", targetID: victor.presentationID))
+        #expect(lines[reply.presentationID] == ChatReplyLine(
+            name: "Victor", targetID: victor.presentationID, avatar: .profile(id: "victor", revision: 3)))
         #expect(lines[answer.presentationID] == ChatReplyLine(name: "obviyus", targetID: obviyus.presentationID))
         // One line per turn, over its first answer.
         #expect(lines[more.presentationID] == nil)
@@ -71,12 +73,15 @@ struct ChatReplyAttributionTests {
 
     @Test
     func `an explicit reply names its original and links to it while it is loaded`() throws {
-        let original = try self.person("obviyus", "obviyus", "Check the cache key", messageID: "m-1")
+        let original = try self.person(
+            "obviyus", "obviyus", "Check the cache key", messageID: "m-1",
+            extra: #","senderProfileAvatarUrl":"/api/users/obviyus/avatar?v=7""#)
         let answer = try self.person(
             "victor", "Victor", "Done",
             extra: #","replyToId":"m-1","replyToPreview":{"text":"Check the cache key","senderLabel":"obviyus"}"#)
         let lines = self.lines([original, answer])
-        #expect(lines[answer.presentationID] == ChatReplyLine(name: "obviyus", targetID: original.presentationID))
+        #expect(lines[answer.presentationID] == ChatReplyLine(
+            name: "obviyus", targetID: original.presentationID, avatar: .profile(id: "obviyus", revision: 7)))
     }
 
     @Test
@@ -95,6 +100,8 @@ struct ChatReplyAttributionTests {
             "victor", "Victor", "Done",
             extra: #","replyToId":"gone","replyToPreview":{"text":"Earlier","senderLabel":"josh"}"#)
         #expect(self.lines([reply])[reply.presentationID] == ChatReplyLine(name: "josh", targetID: nil))
+        let agent = try self.agent("Earlier", extra: #","__openclaw":{"id":"gone"}"#)
+        #expect(self.lines([agent, reply])[reply.presentationID]?.avatar == .assistant)
     }
 
     @Test

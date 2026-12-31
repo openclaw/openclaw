@@ -6,6 +6,7 @@ import SwiftUI
 struct ChatReplyLine: Equatable {
     let name: String
     let targetID: UUID?
+    var avatar: ChatReplyAvatarSource?
 }
 
 enum ChatReplyAttribution {
@@ -65,7 +66,8 @@ enum ChatReplyAttribution {
             guard role == "assistant", !answered, ChatMessageVisibleText.hasVisibleText(in: message) else { continue }
             answered = true
             guard !message.isForwardedTurnBoundary, let prompt, let sender = prompt.chatSender else { continue }
-            attach(ChatReplyLine(name: sender.name, targetID: prompt.presentationID), to: message)
+            attach(ChatReplyLine(
+                name: sender.name, targetID: prompt.presentationID, avatar: ChatReplyAvatarSource(prompt)), to: message)
         }
         return lines
     }
@@ -81,7 +83,8 @@ enum ChatReplyAttribution {
     {
         let recorded = ChatPayloadDecoding.trimmedNonEmptyString(message.sourceMetadata?.replyToPreview?.senderLabel)
         guard let name = recorded ?? original?.chatSender?.name else { return nil }
-        return ChatReplyLine(name: name, targetID: original?.presentationID)
+        return ChatReplyLine(
+            name: name, targetID: original?.presentationID, avatar: original.flatMap(ChatReplyAvatarSource.init))
     }
 }
 
@@ -124,11 +127,7 @@ struct ChatReplyAttributionLine: View {
             Image(systemName: "arrow.turn.up.left")
                 .font(.system(size: 11, weight: accent == nil ? .semibold : .regular))
                 .foregroundStyle(accent ?? OpenClawChatTheme.muted)
-            Text(verbatim: String(line.name.prefix(1)).uppercased())
-                .font(OpenClawChatTypography.avatar(size: 9))
-                .foregroundStyle(.white)
-                .frame(width: 16, height: 16)
-                .background(Circle().fill(OpenClawChatTheme.muted))
+            ChatReplyAvatar(source: line.avatar, name: line.name)
             Text(verbatim: line.name)
                 .font(accent == nil ? OpenClawChatTypography.footnoteSemiBold : OpenClawChatTypography.footnote)
                 .foregroundStyle(accent ?? .primary)
@@ -137,6 +136,88 @@ struct ChatReplyAttributionLine: View {
         }
         .padding(.vertical, 2)
         .contentShape(Rectangle())
+    }
+}
+
+struct ChatReplyAvatar: View {
+    let source: ChatReplyAvatarSource?
+    let name: String
+
+    var body: some View {
+        Group {
+            switch self.source {
+            case .assistant:
+                ChatReplyAssistantAvatar(name: self.name)
+            case let .profile(id, revision):
+                ChatReplyProfileAvatar(id: id, revision: revision, name: self.name)
+            case nil:
+                Self.initial(self.name)
+            }
+        }
+        .frame(width: 16, height: 16)
+        .accessibilityHidden(true)
+    }
+
+    static func initial(_ name: String) -> some View {
+        Text(verbatim: String(name.prefix(1)).uppercased())
+            .font(OpenClawChatTypography.avatar(size: 9))
+            .foregroundStyle(.white)
+            .frame(width: 16, height: 16)
+            .background(Circle().fill(OpenClawChatTheme.muted))
+    }
+}
+
+private struct ChatReplyAssistantAvatar: View {
+    @Environment(\.openClawAssistantIdentity) private var identity
+    let name: String
+
+    var body: some View {
+        if self.identity.avatarImage != nil || self.identity.avatarText?.unicodeScalars.contains(where: {
+            $0.value > 127 && $0.properties.isEmoji
+        }) == true {
+            ChatAssistantAvatar(size: 16)
+        } else {
+            ChatReplyAvatar.initial(self.name)
+        }
+    }
+}
+
+private struct ChatReplyProfileAvatar: View {
+    @Environment(\.openClawChatGateway) private var gateway
+    @State private var portrait: (request: Request, image: CGImage)?
+    let id: String
+    let revision: Int
+    let name: String
+
+    private struct Request: Hashable {
+        let owner: ObjectIdentifier?
+        let id: String
+        let revision: Int
+        let ready: Bool
+    }
+
+    var body: some View {
+        let request = Request(
+            owner: self.gateway?.owner,
+            id: self.id,
+            revision: self.revision,
+            ready: self.gateway?.isResolverReady() == true)
+        Group {
+            if let portrait, portrait.request == request {
+                Image(decorative: portrait.image, scale: 1)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 16, height: 16)
+                    .clipShape(Circle())
+            } else {
+                ChatReplyAvatar.initial(self.name)
+            }
+        }
+        .task(id: request) {
+            guard request.ready, let image = await self.gateway?.loadProfileAvatar(self.id, self.revision),
+                  !Task.isCancelled else { return }
+            self.portrait = (request, image)
+        }
     }
 }
 
