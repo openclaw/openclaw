@@ -13,7 +13,6 @@ import {
   retainedCronRunBaseKey,
 } from "../config/sessions/cron-run-retention.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { normalizeCronCompletionText } from "../cron/completion-status.js";
 import { createCronExecutionId } from "../cron/run-id.js";
 import { sanitizeExecApprovalDisplayText } from "../infra/exec-approval-text-sanitize.js";
 import { normalizeWebPushDisplayLabel } from "../infra/push-web-preferences.js";
@@ -128,8 +127,6 @@ function readChatMessageText(message: unknown): string | undefined {
     ? text.slice(-NOTIFICATION_SUMMARY_INPUT_MAX_LENGTH)
     : text || undefined;
 }
-
-export { normalizeCronCompletionText };
 
 type DeletedCronCompletionDestination =
   | { kind: "session"; sessionKey: string }

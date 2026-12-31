@@ -1,5 +1,4 @@
 import { isCronActiveJobMarkerCurrent } from "../active-jobs.js";
-import { normalizeCronCompletionText } from "../completion-status.js";
 import { resolveScheduledRequester } from "../execution-context.js";
 import { cronHostRefusal } from "../host-refusal.js";
 import type { ScheduledOccurrence } from "../scheduled-occurrence.js";
@@ -136,18 +135,12 @@ export async function executeScriptCronJob(
       }
     }
   }
-  const normalizedNotify = normalizeCronCompletionText(notify);
-  const normalizedResultSummary = normalizeCronCompletionText(result.result?.summary);
   return {
     status: "ok" as const,
     ...(notify ? { summary: notify } : {}),
     result: result.result,
     checks: result.checks,
     delivered: result.delivered,
-    hasFinalOutput:
-      result.deliverySuppressionReason === undefined &&
-      result.result?.outcome !== "no_change" &&
-      (normalizedNotify !== undefined || normalizedResultSummary !== undefined),
     deliveryAttempted: result.deliveryAttempted,
     deliveryError: result.deliveryError,
     deliverySuppressionReason: result.deliverySuppressionReason,

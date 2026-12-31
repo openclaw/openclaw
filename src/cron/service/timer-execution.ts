@@ -604,11 +604,9 @@ async function executeDetachedCronJob(
       deliveryState: res.deliveryState,
       summary: res.summary,
       result: res.result,
-      replyDisposition: res.replyDisposition,
       delivered: res.delivered,
       deliveryAttempted: res.deliveryAttempted,
       delivery: res.delivery,
-      hasFinalOutput: res.hasFinalOutput,
       diagnostics: res.diagnostics,
       failureNotificationDetail: res.failureNotificationDetail,
     };

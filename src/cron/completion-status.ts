@@ -23,21 +23,6 @@ function hasRenderableMarkdownImage(text: string): boolean {
   return collectMarkdownImageDestinations(text).some(isRenderableMarkdownImageSrc);
 }
 
-export function hasMarkdownTableBlock(text: string): boolean {
-  return (
-    markdownToIRWithMeta(text, {
-      allowAllLinkSchemes: true,
-      autolink: false,
-      blockquotePrefix: "",
-      enableTaskLists: true,
-      headingStyle: "none",
-      horizontalRuleText: "",
-      linkify: false,
-      tableMode: "block",
-    }).tables.length > 0
-  );
-}
-
 function extractVisibleMarkdownText(text: string): string {
   const { ir, tables } = markdownToIRWithMeta(text, {
     allowAllLinkSchemes: true,

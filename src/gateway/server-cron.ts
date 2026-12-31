@@ -65,7 +65,6 @@ import { runCronHostCommand, withCronHostProcess } from "./cron-host-process.js"
 import { captureCronJobTurnTarget } from "./cron-job-turn-target.js";
 import { assertCronOwnerSignIn } from "./cron-owner-admission.js";
 import { createCronStreamWatchers, resolveStreamStopReason } from "./cron-stream-watchers.js";
-import { normalizeCronCompletionText } from "./notification-intent.js";
 import {
   createScheduledGatewayRunner,
   fenceScheduledGatewayContextResolver,
@@ -555,29 +554,7 @@ export function buildGatewayCronService(params: {
         label: "command",
         traceResolvedFailure: true,
       });
-      const suppressionReason =
-        "deliverySuppressionReason" in completion
-          ? completion.deliverySuppressionReason
-          : undefined;
-      const outputTruncated =
-        result.diagnostics?.entries?.some((entry) => entry.truncated === true) === true;
-      const clippedPreviewSuppressed =
-        outputTruncated &&
-        result.hasFinalOutput === true &&
-        completion.deliveryAttempted === false &&
-        (suppressionReason === "silent" || suppressionReason === "empty");
-      const normalizedResultSummary = normalizeCronCompletionText(result.result?.summary);
-      const hasCommandOutput =
-        result.hasFinalOutput !== undefined
-          ? result.hasFinalOutput
-          : normalizeCronCompletionText(result.summary) !== undefined;
-      const hasFinalOutput =
-        result.status === "ok" &&
-        (!silent || (outputTruncated && result.hasFinalOutput === true)) &&
-        (suppressionReason === undefined || clippedPreviewSuppressed) &&
-        result.result?.outcome !== "no_change" &&
-        (hasCommandOutput || normalizedResultSummary !== undefined);
-      return { ...result, ...completion, hasFinalOutput };
+      return { ...result, ...completion };
     },
     sendCronWebhook: async ({ job, event, abortSignal, onDeliveryState, assertCurrent }) => {
       return await sendGatewayCronWebhook({

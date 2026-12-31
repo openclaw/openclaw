@@ -55,7 +55,7 @@ You need `operator.write` access. **Unsubscribe** stops notifications in this br
 
 Without a signed-in profile, these settings apply only to this browser.
 
-**Agent finished** is sent when an agent replies and its child agents are done. The device that shows the conversation does not get it. Automations do not send **Agent finished**; turn on **Scheduled task finished** for completed runs that deliver a reply or summary (silent runs and `HEARTBEAT_OK` do not notify), or **Scheduled task failed** for errors.
+**Agent finished** is sent when an agent replies and its child agents are done. The device that shows the conversation does not get it. Automations do not send **Agent finished**; turn on **Scheduled task finished** for completed agent and session automations that settle a reply (silent runs, `HEARTBEAT_OK`, and host command or script jobs do not notify), or **Scheduled task failed** for errors.
 
 Selecting a notification opens its approval, question, conversation, or automation run. You always approve or answer in the Control UI.
 

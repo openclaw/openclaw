@@ -2604,29 +2604,50 @@ describe("buildGatewayCronService", () => {
         );
         await state.cron.run(commandJob.id, "force");
 
-        const heartbeatCommandJob = await addCommandJob(
-          state,
-          "heartbeat-command",
-          'console.log("HEARTBEAT_OK")',
-          {
-            agentId: "main",
-            deleteAfterRun: false,
-            delivery: { mode: "none" },
+        const makeSentAnnounce = (text: string, messageId: string) => ({
+          status: "sent" as const,
+          payloads: [{ text }],
+          results: [{ channel: "telegram", messageId }],
+          receipt: {
+            primaryPlatformMessageId: messageId,
+            platformMessageIds: [messageId],
+            parts: [{ platformMessageId: messageId, kind: "text" as const, index: 0 }],
+            sentAt: 0,
           },
-        );
-        await state.cron.run(heartbeatCommandJob.id, "force");
+        });
 
-        const silentCommandJob = await addCommandJob(
+        const announcedOutputCommand = await addCommandJob(
           state,
-          "silent-command",
-          'console.log("NO_REPLY")',
+          "announced-output-command",
+          'console.log("Backup completed")',
           {
             agentId: "main",
             deleteAfterRun: false,
-            delivery: { mode: "none" },
+            delivery: { mode: "announce", channel: "telegram", accountId: "default", to: "42" },
           },
         );
-        await state.cron.run(silentCommandJob.id, "force");
+        mocks.announce.mockResolvedValueOnce(makeSentAnnounce("Backup completed", "cmd-ok-1"));
+        await state.cron.run(announcedOutputCommand.id, "force");
+
+        const announcedOutputScript = await addScriptJob(
+          state,
+          "announced-output-script",
+          'return { notify: "Script digest ready" };',
+          {
+            agentId: "main",
+            deleteAfterRun: false,
+            delivery: { mode: "announce", channel: "telegram", accountId: "default", to: "42" },
+          },
+        );
+        mocks.script.mockResolvedValueOnce({
+          kind: "completed",
+          notify: "Script digest ready",
+          stateChanged: false,
+        });
+        mocks.announce.mockResolvedValueOnce(
+          makeSentAnnounce("Script digest ready", "script-ok-1"),
+        );
+        await state.cron.run(announcedOutputScript.id, "force");
 
         const scratchSkipped = await addAgentTurnJob(state, "empty-scratch", "check", {
           agentId: "main",
@@ -2766,364 +2787,6 @@ describe("buildGatewayCronService", () => {
           },
         });
         await state.cron.run(missingFinalOutputFact.id, "force");
-
-        const makeSentAnnounce = (text: string, messageId: string) => ({
-          status: "sent" as const,
-          payloads: [{ text }],
-          results: [{ channel: "telegram", messageId }],
-          receipt: {
-            primaryPlatformMessageId: messageId,
-            platformMessageIds: [messageId],
-            parts: [{ platformMessageId: messageId, kind: "text" as const, index: 0 }],
-            sentAt: 0,
-          },
-        });
-
-        const announcedHeartbeatCommand = await addCommandJob(
-          state,
-          "announced-heartbeat-command",
-          'console.log("HEARTBEAT_OK")',
-          {
-            agentId: "main",
-            deleteAfterRun: false,
-            delivery: { mode: "announce", channel: "telegram", accountId: "default", to: "42" },
-          },
-        );
-        mocks.announce.mockResolvedValueOnce(makeSentAnnounce("HEARTBEAT_OK", "cmd-hb-1"));
-        await state.cron.run(announcedHeartbeatCommand.id, "force");
-
-        const announcedOutputCommand = await addCommandJob(
-          state,
-          "announced-output-command",
-          'console.log("Backup completed")',
-          {
-            agentId: "main",
-            deleteAfterRun: false,
-            delivery: { mode: "announce", channel: "telegram", accountId: "default", to: "42" },
-          },
-        );
-        mocks.announce.mockResolvedValueOnce(makeSentAnnounce("Backup completed", "cmd-ok-1"));
-        await state.cron.run(announcedOutputCommand.id, "force");
-
-        const announcedHeartbeatScript = await addScriptJob(
-          state,
-          "announced-heartbeat-script",
-          'return { notify: "HEARTBEAT_OK" };',
-          {
-            agentId: "main",
-            deleteAfterRun: false,
-            delivery: { mode: "announce", channel: "telegram", accountId: "default", to: "42" },
-          },
-        );
-        mocks.script.mockResolvedValueOnce({
-          kind: "completed",
-          notify: "HEARTBEAT_OK",
-          stateChanged: false,
-        });
-        mocks.announce.mockResolvedValueOnce(makeSentAnnounce("HEARTBEAT_OK", "script-hb-1"));
-        await state.cron.run(announcedHeartbeatScript.id, "force");
-
-        const announcedOutputScript = await addScriptJob(
-          state,
-          "announced-output-script",
-          'return { notify: "Script digest ready" };',
-          {
-            agentId: "main",
-            deleteAfterRun: false,
-            delivery: { mode: "announce", channel: "telegram", accountId: "default", to: "42" },
-          },
-        );
-        mocks.script.mockResolvedValueOnce({
-          kind: "completed",
-          notify: "Script digest ready",
-          stateChanged: false,
-        });
-        mocks.announce.mockResolvedValueOnce(
-          makeSentAnnounce("Script digest ready", "script-ok-1"),
-        );
-        await state.cron.run(announcedOutputScript.id, "force");
-
-        const dualStreamHeartbeatCommand = await addCommandJob(
-          state,
-          "dual-stream-heartbeat-command",
-          'process.stdout.write("HEARTBEAT_OK\\n"); process.stderr.write("HEARTBEAT_OK\\n");',
-          {
-            agentId: "main",
-            deleteAfterRun: false,
-            delivery: { mode: "none" },
-          },
-        );
-        await state.cron.run(dualStreamHeartbeatCommand.id, "force");
-
-        const dualStreamReportCommand = await addCommandJob(
-          state,
-          "dual-stream-report-command",
-          'process.stdout.write("HEARTBEAT_OK\\n"); process.stderr.write("Backup completed\\n");',
-          {
-            agentId: "main",
-            deleteAfterRun: false,
-            delivery: { mode: "none" },
-          },
-        );
-        await state.cron.run(dualStreamReportCommand.id, "force");
-
-        const clippedWhitespaceCommand = await state.cron.add({
-          name: "clipped-whitespace-command",
-          agentId: "main",
-          enabled: true,
-          deleteAfterRun: false,
-          schedule: { kind: "every", everyMs: 60_000 },
-          sessionTarget: "isolated",
-          wakeMode: "now",
-          payload: {
-            kind: "command",
-            argv: [process.execPath, "-e", 'process.stdout.write(" ".repeat(128))'],
-            outputMaxBytes: 64,
-          },
-          delivery: { mode: "none" },
-        });
-        await state.cron.run(clippedWhitespaceCommand.id, "force");
-
-        const clippedHeartbeatCommand = await state.cron.add({
-          name: "clipped-heartbeat-command",
-          agentId: "main",
-          enabled: true,
-          deleteAfterRun: false,
-          schedule: { kind: "every", everyMs: 60_000 },
-          sessionTarget: "isolated",
-          wakeMode: "now",
-          payload: {
-            kind: "command",
-            argv: [process.execPath, "-e", 'process.stdout.write("HEARTBEAT_OK\\n".repeat(8))'],
-            outputMaxBytes: 64,
-          },
-          delivery: { mode: "none" },
-        });
-        await state.cron.run(clippedHeartbeatCommand.id, "force");
-
-        const clippedBlankLinesTableCommand = await state.cron.add({
-          name: "clipped-blank-lines-heartbeat-table-command",
-          agentId: "main",
-          enabled: true,
-          deleteAfterRun: false,
-          schedule: { kind: "every", everyMs: 60_000 },
-          sessionTarget: "isolated",
-          wakeMode: "now",
-          payload: {
-            kind: "command",
-            argv: [
-              process.execPath,
-              "-e",
-              'process.stdout.write("\\n".repeat(70000) + "| HEARTBEAT_OK |\\n| --- |\\n")',
-            ],
-            outputMaxBytes: 64,
-          },
-          delivery: { mode: "none" },
-        });
-        await state.cron.run(clippedBlankLinesTableCommand.id, "force");
-
-        const clippedForwardRefHeartbeatCommand = await state.cron.add({
-          name: "clipped-forward-ref-heartbeat-command",
-          agentId: "main",
-          enabled: true,
-          deleteAfterRun: false,
-          schedule: { kind: "every", everyMs: 60_000 },
-          sessionTarget: "isolated",
-          wakeMode: "now",
-          payload: {
-            kind: "command",
-            argv: [
-              process.execPath,
-              "-e",
-              'process.stdout.write("[HEARTBEAT_OK][status]\\n\\n[status]: https://example.test/status\\n")',
-            ],
-            outputMaxBytes: 32,
-          },
-          delivery: { mode: "none" },
-        });
-        await state.cron.run(clippedForwardRefHeartbeatCommand.id, "force");
-
-        const clippedReportSilentPreviewNoneCommand = await state.cron.add({
-          name: "clipped-report-silent-preview-none",
-          agentId: "main",
-          enabled: true,
-          deleteAfterRun: false,
-          schedule: { kind: "every", everyMs: 60_000 },
-          sessionTarget: "isolated",
-          wakeMode: "now",
-          payload: {
-            kind: "command",
-            argv: [
-              process.execPath,
-              "-e",
-              'process.stdout.write("Backup complete\\n" + " ".repeat(128) + "\\nNO_REPLY\\n")',
-            ],
-            outputMaxBytes: 24,
-          },
-          delivery: { mode: "none" },
-        });
-        await state.cron.run(clippedReportSilentPreviewNoneCommand.id, "force");
-
-        const announceCallsBeforeSilentPreview = mocks.announce.mock.calls.length;
-        const clippedReportSilentPreviewAnnounceCommand = await state.cron.add({
-          name: "clipped-report-silent-preview-announce",
-          agentId: "main",
-          enabled: true,
-          deleteAfterRun: false,
-          schedule: { kind: "every", everyMs: 60_000 },
-          sessionTarget: "isolated",
-          wakeMode: "now",
-          payload: {
-            kind: "command",
-            argv: [
-              process.execPath,
-              "-e",
-              'process.stdout.write("Backup complete\\n" + " ".repeat(128) + "\\nNO_REPLY\\n")',
-            ],
-            outputMaxBytes: 24,
-          },
-          delivery: { mode: "announce", channel: "telegram", accountId: "default", to: "42" },
-        });
-        await state.cron.run(clippedReportSilentPreviewAnnounceCommand.id, "force");
-        expect(mocks.announce.mock.calls.length).toBe(announceCallsBeforeSilentPreview);
-
-        const clippedLoginRefCommand = await state.cron.add({
-          name: "clipped-login-ref-heartbeat-command",
-          agentId: "main",
-          enabled: true,
-          deleteAfterRun: false,
-          schedule: { kind: "every", everyMs: 60_000 },
-          sessionTarget: "isolated",
-          wakeMode: "now",
-          payload: {
-            kind: "command",
-            argv: [
-              process.execPath,
-              "-e",
-              'process.stdout.write("[HEARTBEAT_OK][auth]\\n\\n[auth]:\\n  https://example.test/login\\n" + " ".repeat(64))',
-            ],
-            outputMaxBytes: 32,
-          },
-          delivery: { mode: "none" },
-        });
-        await state.cron.run(clippedLoginRefCommand.id, "force");
-
-        const directiveOnlyAnnounceCommand = await state.cron.add({
-          name: "directive-only-announce-command",
-          agentId: "main",
-          enabled: true,
-          deleteAfterRun: false,
-          schedule: { kind: "every", everyMs: 60_000 },
-          sessionTarget: "isolated",
-          wakeMode: "now",
-          payload: {
-            kind: "command",
-            argv: [process.execPath, "-e", 'process.stdout.write("[[reply_to_current]]\\n")'],
-          },
-          delivery: { mode: "announce", channel: "telegram", accountId: "default", to: "42" },
-        });
-        await state.cron.run(directiveOnlyAnnounceCommand.id, "force");
-
-        const clippedDirectiveOnlyAnnounceCommand = await state.cron.add({
-          name: "clipped-directive-only-announce-command",
-          agentId: "main",
-          enabled: true,
-          deleteAfterRun: false,
-          schedule: { kind: "every", everyMs: 60_000 },
-          sessionTarget: "isolated",
-          wakeMode: "now",
-          payload: {
-            kind: "command",
-            argv: [
-              process.execPath,
-              "-e",
-              'process.stdout.write(" ".repeat(128) + "\\n[[reply_to_current]]\\n")',
-            ],
-            outputMaxBytes: 24,
-          },
-          delivery: { mode: "announce", channel: "telegram", accountId: "default", to: "42" },
-        });
-        await state.cron.run(clippedDirectiveOnlyAnnounceCommand.id, "force");
-
-        const clippedReportWhitespacePreviewAnnounceCommand = await state.cron.add({
-          name: "clipped-report-whitespace-preview-announce",
-          agentId: "main",
-          enabled: true,
-          deleteAfterRun: false,
-          schedule: { kind: "every", everyMs: 60_000 },
-          sessionTarget: "isolated",
-          wakeMode: "now",
-          payload: {
-            kind: "command",
-            argv: [
-              process.execPath,
-              "-e",
-              'process.stdout.write("Backup complete\\n" + " ".repeat(128))',
-            ],
-            outputMaxBytes: 24,
-          },
-          delivery: { mode: "announce", channel: "telegram", accountId: "default", to: "42" },
-        });
-        await state.cron.run(clippedReportWhitespacePreviewAnnounceCommand.id, "force");
-
-        const directiveOnlyNoneCommand = await state.cron.add({
-          name: "directive-only-none-command",
-          agentId: "main",
-          enabled: true,
-          deleteAfterRun: false,
-          schedule: { kind: "every", everyMs: 60_000 },
-          sessionTarget: "isolated",
-          wakeMode: "now",
-          payload: {
-            kind: "command",
-            argv: [process.execPath, "-e", 'process.stdout.write("[[reply_to_current]]\\n")'],
-          },
-          delivery: { mode: "none" },
-        });
-        await state.cron.run(directiveOnlyNoneCommand.id, "force");
-
-        const clippedReportDirectivePreviewAnnounceCommand = await state.cron.add({
-          name: "clipped-report-directive-preview-announce",
-          agentId: "main",
-          enabled: true,
-          deleteAfterRun: false,
-          schedule: { kind: "every", everyMs: 60_000 },
-          sessionTarget: "isolated",
-          wakeMode: "now",
-          payload: {
-            kind: "command",
-            argv: [
-              process.execPath,
-              "-e",
-              'process.stdout.write("Backup complete\\n" + " ".repeat(128) + "\\n[[reply_to_current]]\\n")',
-            ],
-            outputMaxBytes: 24,
-          },
-          delivery: { mode: "announce", channel: "telegram", accountId: "default", to: "42" },
-        });
-        await state.cron.run(clippedReportDirectivePreviewAnnounceCommand.id, "force");
-
-        const streamedRefOverflowQuietCommand = await state.cron.add({
-          name: "streamed-ref-overflow-quiet-command",
-          agentId: "main",
-          enabled: true,
-          deleteAfterRun: false,
-          schedule: { kind: "every", everyMs: 60_000 },
-          sessionTarget: "isolated",
-          wakeMode: "now",
-          payload: {
-            kind: "command",
-            argv: [
-              process.execPath,
-              "-e",
-              'const defs = Array.from({ length: 64 }, (_, i) => `[d${i}]: https://example.test/${i}`).join("\\n"); process.stdout.write("[HEARTBEAT_OK][target]\\n\\n" + "HEARTBEAT_OK\\n".repeat(25000) + "\\n" + defs + "\\n[target]: https://example.test/target\\n");',
-            ],
-            outputMaxBytes: 32,
-          },
-          delivery: { mode: "none" },
-        });
-        await state.cron.run(streamedRefOverflowQuietCommand.id, "force");
-        expect(mocks.announce.mock.calls.length).toBe(announceCallsBeforeSilentPreview);
       },
       {
         broadcast: (event, payload, opts) => {
@@ -3139,7 +2802,8 @@ describe("buildGatewayCronService", () => {
         entry.payload !== null &&
         (entry.payload as { action?: string }).action === "finished",
     );
-    expect(finished).toHaveLength(31);
+    const { resolveEventNotificationIntent } = await import("./notification-intent.js");
+    expect(finished).toHaveLength(12);
     expect(finished[0]?.payload).not.toHaveProperty("summary");
     expect(finished[0]?.opts).toMatchObject({
       cronNotification: {
@@ -3162,17 +2826,28 @@ describe("buildGatewayCronService", () => {
     ).not.toHaveProperty("replyOrigins");
     expect(finished[2]?.opts).not.toHaveProperty("agentId");
     expect(finished[2]?.opts).toMatchObject({
-      cronNotification: { hasOutput: true, effectiveAgentId: "main" },
+      cronNotification: { suppressed: true },
     });
     expect(
       (finished[2]?.opts as { cronNotification?: Record<string, unknown> })?.cronNotification,
     ).not.toHaveProperty("summary");
+    expect(finished[3]?.payload).toMatchObject({ deliveryStatus: "delivered" });
     expect(finished[3]?.opts).toMatchObject({
       cronNotification: { suppressed: true },
     });
+    expect(finished[4]?.payload).toMatchObject({ deliveryStatus: "delivered" });
     expect(finished[4]?.opts).toMatchObject({
       cronNotification: { suppressed: true },
     });
+    for (const index of [2, 3, 4]) {
+      expect(
+        resolveEventNotificationIntent(
+          "cron",
+          finished[index]?.payload,
+          finished[index]?.opts as import("./server-broadcast-types.js").GatewayBroadcastOpts,
+        ),
+      ).toBeNull();
+    }
     expect(finished[5]?.opts).toMatchObject({
       cronNotification: { runNotStarted: true },
     });
@@ -3207,193 +2882,6 @@ describe("buildGatewayCronService", () => {
     expect(
       (finished[11]?.opts as { cronNotification?: Record<string, unknown> })?.cronNotification,
     ).not.toHaveProperty("replyOrigins");
-    expect(finished[12]?.payload).toMatchObject({ deliveryStatus: "delivered" });
-    expect(finished[12]?.opts).toMatchObject({
-      cronNotification: { suppressed: true },
-    });
-    expect(
-      (finished[12]?.opts as { cronNotification?: Record<string, unknown> })?.cronNotification,
-    ).not.toHaveProperty("hasOutput");
-    expect(finished[13]?.payload).toMatchObject({ deliveryStatus: "delivered" });
-    expect(finished[13]?.opts).toMatchObject({
-      cronNotification: {
-        hasOutput: true,
-        effectiveAgentId: "main",
-        replyOrigins: [{ channel: "telegram", accountId: "default", to: "42" }],
-      },
-    });
-    expect(finished[14]?.payload).toMatchObject({ deliveryStatus: "delivered" });
-    expect(finished[14]?.opts).toMatchObject({
-      cronNotification: { suppressed: true },
-    });
-    expect(
-      (finished[14]?.opts as { cronNotification?: Record<string, unknown> })?.cronNotification,
-    ).not.toHaveProperty("hasOutput");
-    expect(finished[15]?.payload).toMatchObject({ deliveryStatus: "delivered" });
-    expect(finished[15]?.opts).toMatchObject({
-      cronNotification: {
-        hasOutput: true,
-        effectiveAgentId: "main",
-        replyOrigins: [{ channel: "telegram", accountId: "default", to: "42" }],
-      },
-    });
-    expect(finished[16]?.opts).toMatchObject({
-      cronNotification: { suppressed: true },
-    });
-    expect(
-      (finished[16]?.opts as { cronNotification?: Record<string, unknown> })?.cronNotification,
-    ).not.toHaveProperty("hasOutput");
-    expect(finished[17]?.opts).toMatchObject({
-      cronNotification: {
-        hasOutput: true,
-        effectiveAgentId: "main",
-      },
-    });
-    expect(finished[18]?.opts).toMatchObject({
-      cronNotification: { suppressed: true },
-    });
-    expect(
-      (finished[18]?.opts as { cronNotification?: Record<string, unknown> })?.cronNotification,
-    ).not.toHaveProperty("hasOutput");
-    expect(finished[19]?.opts).toMatchObject({
-      cronNotification: { suppressed: true },
-    });
-    expect(
-      (finished[19]?.opts as { cronNotification?: Record<string, unknown> })?.cronNotification,
-    ).not.toHaveProperty("hasOutput");
-    expect(finished[20]?.opts).toMatchObject({
-      cronNotification: { suppressed: true },
-    });
-    expect(
-      (finished[20]?.opts as { cronNotification?: Record<string, unknown> })?.cronNotification,
-    ).not.toHaveProperty("hasOutput");
-    expect(finished[21]?.opts).toMatchObject({
-      cronNotification: { suppressed: true },
-    });
-    expect(
-      (finished[21]?.opts as { cronNotification?: Record<string, unknown> })?.cronNotification,
-    ).not.toHaveProperty("hasOutput");
-    expect(finished[22]?.opts).toMatchObject({
-      cronNotification: { hasOutput: true, effectiveAgentId: "main" },
-    });
-    expect(finished[23]?.payload).toMatchObject({
-      deliveryStatus: "not-delivered",
-      deliverySuppressionReason: "silent",
-      completionStatus: "succeeded",
-    });
-    expect(finished[23]?.opts).toMatchObject({
-      cronNotification: { hasOutput: true, effectiveAgentId: "main" },
-    });
-    const { resolveEventNotificationIntent } = await import("./notification-intent.js");
-    expect(
-      resolveEventNotificationIntent(
-        "cron",
-        finished[21]?.payload,
-        finished[21]?.opts as import("./server-broadcast-types.js").GatewayBroadcastOpts,
-      ),
-    ).toBeNull();
-    expect(
-      resolveEventNotificationIntent(
-        "cron",
-        finished[22]?.payload,
-        finished[22]?.opts as import("./server-broadcast-types.js").GatewayBroadcastOpts,
-      ),
-    ).toMatchObject({ category: "scheduled-task-finished" });
-    expect(
-      resolveEventNotificationIntent(
-        "cron",
-        finished[23]?.payload,
-        finished[23]?.opts as import("./server-broadcast-types.js").GatewayBroadcastOpts,
-      ),
-    ).toMatchObject({ category: "scheduled-task-finished" });
-    expect(finished[24]?.opts).toMatchObject({
-      cronNotification: { suppressed: true },
-    });
-    expect(
-      resolveEventNotificationIntent(
-        "cron",
-        finished[24]?.payload,
-        finished[24]?.opts as import("./server-broadcast-types.js").GatewayBroadcastOpts,
-      ),
-    ).toBeNull();
-    expect(finished[25]?.payload).toMatchObject({
-      deliveryStatus: "not-delivered",
-      deliverySuppressionReason: "empty",
-    });
-    expect(finished[25]?.opts).toMatchObject({
-      cronNotification: { suppressed: true },
-    });
-    expect(
-      resolveEventNotificationIntent(
-        "cron",
-        finished[25]?.payload,
-        finished[25]?.opts as import("./server-broadcast-types.js").GatewayBroadcastOpts,
-      ),
-    ).toBeNull();
-    expect(finished[26]?.payload).toMatchObject({
-      deliveryStatus: "not-delivered",
-      deliverySuppressionReason: "empty",
-    });
-    expect(finished[26]?.opts).toMatchObject({
-      cronNotification: { suppressed: true },
-    });
-    expect(
-      resolveEventNotificationIntent(
-        "cron",
-        finished[26]?.payload,
-        finished[26]?.opts as import("./server-broadcast-types.js").GatewayBroadcastOpts,
-      ),
-    ).toBeNull();
-    expect(finished[27]?.payload).toMatchObject({
-      deliveryStatus: "not-delivered",
-      deliverySuppressionReason: "empty",
-      completionStatus: "succeeded",
-    });
-    expect(finished[27]?.opts).toMatchObject({
-      cronNotification: { hasOutput: true, effectiveAgentId: "main" },
-    });
-    expect(
-      resolveEventNotificationIntent(
-        "cron",
-        finished[27]?.payload,
-        finished[27]?.opts as import("./server-broadcast-types.js").GatewayBroadcastOpts,
-      ),
-    ).toMatchObject({ category: "scheduled-task-finished" });
-    expect(finished[28]?.opts).toMatchObject({
-      cronNotification: { suppressed: true },
-    });
-    expect(
-      resolveEventNotificationIntent(
-        "cron",
-        finished[28]?.payload,
-        finished[28]?.opts as import("./server-broadcast-types.js").GatewayBroadcastOpts,
-      ),
-    ).toBeNull();
-    expect(finished[29]?.payload).toMatchObject({
-      deliveryStatus: "not-delivered",
-      deliverySuppressionReason: "empty",
-      completionStatus: "succeeded",
-    });
-    expect(finished[29]?.opts).toMatchObject({
-      cronNotification: { hasOutput: true, effectiveAgentId: "main" },
-    });
-    expect(
-      resolveEventNotificationIntent(
-        "cron",
-        finished[29]?.payload,
-        finished[29]?.opts as import("./server-broadcast-types.js").GatewayBroadcastOpts,
-      ),
-    ).toMatchObject({ category: "scheduled-task-finished" });
-    expect(finished[30]?.opts).toMatchObject({
-      cronNotification: { suppressed: true },
-    });
-    expect(
-      resolveEventNotificationIntent(
-        "cron",
-        finished[30]?.payload,
-        finished[30]?.opts as import("./server-broadcast-types.js").GatewayBroadcastOpts,
-      ),
-    ).toBeNull();
   });
 
   it("keeps restart-resume history bookkeeping out of cronNotification eligibility", async () => {
