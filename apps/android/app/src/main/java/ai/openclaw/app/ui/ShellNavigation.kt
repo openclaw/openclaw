@@ -48,10 +48,11 @@ internal class ShellNavigation(
     openDetailTab(Tab.Settings)
   }
 
-  /** Opens a settings route from the visible Settings page; Back returns to that page. */
+  /** Opens a settings route from the visible Settings page; Back returns to that page. A page already behind this one is returned to. */
   fun openNestedSettingsRoute(route: SettingsRoute) {
     if (route == settingsRoute) return
-    settingsParents = settingsParents + settingsRoute
+    val opened = settingsParents.indexOf(route)
+    settingsParents = if (opened >= 0) settingsParents.take(opened) else settingsParents + settingsRoute
     settingsRoute = route
   }
 

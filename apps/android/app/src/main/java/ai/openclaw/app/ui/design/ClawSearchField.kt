@@ -24,6 +24,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -59,7 +61,7 @@ internal fun ClawSearchField(
             .fillMaxWidth()
             .heightIn(min = 56.dp)
             .background(containerColor, shape)
-            .clawFocusRing(interactionSource, shape)
+            .then(if (LocalInputModeManager.current.inputMode == InputMode.Keyboard) Modifier.clawFocusRing(interactionSource, shape) else Modifier)
             .padding(start = 18.dp, top = 4.dp, end = 8.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
