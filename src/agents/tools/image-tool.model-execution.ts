@@ -28,10 +28,13 @@ import {
 } from "../admitted-run-context.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import { resolveImageCompressionModelPolicy } from "../image-compression-policy.js";
+import { findModelInCatalog } from "../model-catalog-lookup.js";
 import {
   resolveAllowedImageFallbackCandidates,
   runWithImageModelFallback,
 } from "../model-fallback-image.js";
+import { findNormalizedProviderValue } from "../model-selection.js";
+import { readCapturedPreparedModelRuntimeCatalog } from "../prepared-model-runtime.capture.js";
 import type { PreparedModelRuntimeSnapshot } from "../prepared-model-runtime.js";
 import { resolveConfiguredImageModelRefs, type ImageModelConfig } from "./image-tool.helpers.js";
 import { applyAgentDefaultModelConfig } from "./model-config.helpers.js";
@@ -51,6 +54,7 @@ export function resolveImageModelConfigForOverride(params: {
 }
 
 export async function prepareImageCompressionPolicy(params: {
+  localOnly?: boolean;
   abortSignal?: AbortSignal;
   cfg?: OpenClawConfig;
   imageModelConfig?: ImageModelConfig | null;
@@ -73,6 +77,20 @@ export async function prepareImageCompressionPolicy(params: {
     manifestPlugins: params.preparedModelRuntime?.metadataSnapshot,
   });
   const quality = params.cfg?.agents?.defaults?.imageQuality;
+  if (params.localOnly) {
+    const runtime = params.preparedModelRuntime;
+    const catalog =
+      runtime && (readCapturedPreparedModelRuntimeCatalog(runtime) ?? runtime.modelCatalog);
+    const models = modelCandidates.map(({ provider, model }) => {
+      const configured = findNormalizedProviderValue(
+        params.cfg?.models?.providers,
+        provider,
+      )?.models?.find((entry) => entry.id === model);
+      const prepared = catalog && findModelInCatalog(catalog.entries, provider, model);
+      return { ...prepared?.mediaInput?.image, ...configured?.mediaInput?.image };
+    });
+    return { imageCount: params.imageCount, models, ...(quality ? { quality } : {}) };
+  }
   const models = await Promise.all(
     modelCandidates.map((candidate) =>
       resolveImageCompressionModelPolicy({

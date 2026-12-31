@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, assert, expect, it } from "vitest";
+import { afterEach, assert, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { runWithOperatorToolGatewayAuthority } from "../gateway/operator-tool-gateway-authority.js";
 import { encodePngRgba } from "../media/png-encode.js";
@@ -172,6 +172,35 @@ it.each([false, true])(
     expect(await allowed.notice("model.gif")).toContain('view_image with {"path":"./model.gif"}');
   },
 );
+
+it("uses local limits without starting provider resolution to suggest a GIF", async () => {
+  const root = tempDirs.make("read-local-gif-");
+  const gif = Buffer.from("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==", "base64");
+  await fs.writeFile(path.join(root, "local.gif"), gif);
+  const { withViewer, notice } = imageTools(root, undefined, undefined, { maxBytes: gif.length });
+  finalizeAgentToolAvailability(withViewer);
+  const runtime = await import("./embedded-agent-runner/model.js");
+  using resolve = vi.spyOn(runtime, "resolveModelAsync");
+  expect(await notice("local.gif")).toContain('view_image with {"path":"./local.gif"}');
+  expect(resolve).not.toHaveBeenCalled();
+});
+it("omits a static image hint when no viewer model is allowed", async () => {
+  const root = tempDirs.make("read-denied-png-");
+  await fs.writeFile(path.join(root, "pixel.png"), png);
+  const { withViewer, notice } = imageTools(root, undefined, undefined, { maxBytes: 524288 });
+  finalizeAgentToolAvailability(withViewer);
+  expect(await notice("pixel.png")).toContain("view_image");
+  const operatorRunAuthority = createTestOperatorAuthority({
+    profileId: "text-reader",
+    scopes: ["operator.write"],
+    modelPolicy: { models: [], allows: (candidate) => candidate.model === "text" },
+  });
+  const hint = await runWithOperatorToolGatewayAuthority(
+    { scopes: ["operator.write"], operatorRunAuthority, signal: new AbortController().signal },
+    () => notice("pixel.png"),
+  );
+  expect(hint).not.toContain("view_image");
+});
 
 it("excludes a stricter fallback that the viewer cannot use for this operator", async () => {
   const root = tempDirs.make("read-fallback-");

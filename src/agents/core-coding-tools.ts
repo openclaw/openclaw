@@ -331,18 +331,7 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
       );
     }
     let checkImage: ReturnType<typeof getLocalImageCheck>;
-    const resolveImageViewerPath = async (
-      filePath: string,
-      buffer: Buffer,
-      contentType: string,
-    ) => {
-      try {
-        if (!(await checkImage?.(buffer, contentType))) {
-          return undefined;
-        }
-      } catch {
-        return undefined;
-      }
+    const sharedViewerPath = async (filePath: string) => {
       if (sandbox && sandboxFsBridge) {
         try {
           const root = sandbox.workspaceDir;
@@ -371,6 +360,24 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
       }
       const relative = path.relative(options.codingRoot, filePath);
       return relative.startsWith("@") ? undefined : "./" + relative.split(path.sep).join("/");
+    };
+    const resolveImageViewerPath = async (
+      filePath: string,
+      buffer: Buffer,
+      contentType: string,
+    ) => {
+      if (!checkImage) {
+        return undefined;
+      }
+      const sharedPath = await sharedViewerPath(filePath);
+      if (!sharedPath) {
+        return undefined;
+      }
+      try {
+        return (await checkImage(buffer, contentType)) ? sharedPath : undefined;
+      } catch {
+        return undefined;
+      }
     };
     const read = sandboxRoot
       ? createSandboxedReadTool({

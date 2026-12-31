@@ -329,7 +329,7 @@ export function createImageTool(options?: {
   const prepareRoute = async (
     { operatorAuthority, signal, assertCurrent }: Awaited<ReturnType<typeof captureOperator>>,
     imageCount: number,
-    modelOverride?: string,
+    { modelOverride, localOnly }: { modelOverride?: string; localOnly?: boolean },
   ) => {
     let imageRoute:
       | { kind: "native" }
@@ -348,7 +348,9 @@ export function createImageTool(options?: {
           modelOverride,
         });
       if (!imageModelConfig) {
-        const authStore = await prepareToolAuthProfileStore(options);
+        const authStore = localOnly
+          ? options?.authProfileStore
+          : await prepareToolAuthProfileStore(options);
         assertCurrent();
         imageModelConfig = resolveImageModelConfigForTool({
           cfg: options?.config,
@@ -363,6 +365,7 @@ export function createImageTool(options?: {
         );
       }
       const imageCompression = await prepareImageCompressionPolicy({
+        localOnly,
         abortSignal: signal,
         cfg: options?.config,
         imageModelConfig,
@@ -411,7 +414,7 @@ export function createImageTool(options?: {
           maxBytesMb,
         } = resolveMediaAnalysisParams(record, DEFAULT_PROMPT);
         const maxBytes = byteLimit(maxBytesMb);
-        const imageRoute = await prepareRoute(context, pathInputs.length, modelOverride);
+        const imageRoute = await prepareRoute(context, pathInputs.length, { modelOverride });
         const imageCompression =
           imageRoute.kind === "fallback" ? imageRoute.imageCompression : undefined;
         const sandboxConfig = resolveMediaToolSandboxConfig(
@@ -629,13 +632,12 @@ export function createImageTool(options?: {
     if (buffer.length > media.resolveWebMediaSourceReadCap(maxBytes)) {
       return false;
     }
-    // The viewer can shrink static images. Do not encode a second copy just for a hint.
-    if (!media.passthroughImageType(buffer, contentType)) {
-      return true;
-    }
     return runWithAsyncWorkResources(async (onAcquired) => {
       const context = await captureOperator(onAcquired);
-      const route = await prepareRoute(context, 1);
+      const route = await prepareRoute(context, 1, { localOnly: true });
+      if (!media.passthroughImageType(buffer, contentType)) {
+        return true;
+      }
       const imageCompression = route.kind === "fallback" ? route.imageCompression : undefined;
       await media.optimizeImageBufferForWebMedia({
         buffer,
