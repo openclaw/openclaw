@@ -39,7 +39,7 @@ class RecentRecords {
   private readonly unproven = new Set<LoadedRecord>();
   private readonly stored = new Map<
     string,
-    { path: string; raw: string; record?: LoadedRecord } | undefined
+    { path: string; raw: string | null; record?: LoadedRecord } | undefined
   >();
   private readonly present = new Map<string, LoadedRecord | undefined>();
   private readonly sizes = new Map<string, number>();
@@ -110,7 +110,7 @@ class RecentRecords {
     }
     return true;
   }
-  private isUnchanged(file: string, raw: string): boolean {
+  private isUnchanged(file: string, raw: string | null): boolean {
     try {
       return this.files.read(file) === raw;
     } catch {
@@ -123,12 +123,17 @@ class RecentRecords {
         this.db,
         getNodeSqliteKysely<StorageTables>(this.db)
           .selectFrom("observations")
-          .select(["path", "raw"])
+          .select("path")
+          .select((eb) =>
+            eb.case().when("hash", "=", "").then(null).else(eb.ref("raw")).end().as("raw"),
+          )
           .where("scope", "=", scopeKey(this.scope))
-          .where("id", "=", id)
-          .where("hash", "!=", ""),
+          .where("id", "=", id),
       );
-      this.stored.set(id, row && { ...row, record: this.parse(row.path, row.raw) });
+      this.stored.set(
+        id,
+        row?.raw == null ? row : { ...row, record: this.parse(row.path, row.raw) },
+      );
     }
     return this.stored.get(id);
   }
@@ -147,11 +152,11 @@ class RecentRecords {
       throw new ScanRequired();
     }
     const row = this.read(id);
-    if (row && !this.isUnchanged(`${scopeKey(this.scope)}/${row.path}`, row.raw)) {
+    if (!row || !this.isUnchanged(`${scopeKey(this.scope)}/${row.path}`, row.raw)) {
       throw new ScanRequired();
     }
-    this.present.set(id, row?.record);
-    return row?.record;
+    this.present.set(id, row.record);
+    return row.record;
   }
   private load(id: string): LoadedRecord | undefined {
     if (!this.loaded.has(id)) {
@@ -363,7 +368,11 @@ export function readRecentIndex(
     if (records.full || (claimsDone && pagesDone)) {
       break;
     }
-    const record = records.read(id)?.record;
+    const observed = records.read(id);
+    if (!observed) {
+      continue;
+    }
+    const { record } = observed;
     if (record?.kind === "claim") {
       if (claimsDone || !isRecent(record.metadata.recorded_at, asOf)) {
         continue;

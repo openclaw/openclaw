@@ -192,11 +192,11 @@ it("remembers a withdrawal made in the page file after the file is restored", as
   expect(index).not.toContain("Harbour plan");
 });
 
-it("skips excluded dependencies without a scan and restores the whole chain with its evidence", async () => {
+it("skips unavailable dependencies and recovers restored evidence and pages before another search", async () => {
   const f = await memoryFixture(tempDirs);
   await f.save("Healthy page");
   const saved = await claim(f, "The harbour opens in May.");
-  await f.service.save_page(
+  const project = await f.service.save_page(
     {
       requestId: randomUUID(),
       type: "project",
@@ -223,6 +223,19 @@ it("skips excluded dependencies without a scan and restores the whole chain with
   expect(restored).toContain(FULL);
   expect(restored).toContain("The harbour opens in May.");
   expect(restored).toContain("Ferry service (1 new claims)");
+
+  const page = path.join(f.root, "private", (await f.current(project.id)).path);
+  const contents = await readFile(page);
+  await rm(page);
+  await search(f);
+  const missing = await openChat(f);
+  expect(missing).toContain(RECENT);
+  expect(missing).toContain("Healthy page");
+  expect(missing).not.toContain("Ferry service");
+  expect(missing).not.toContain("The ferry leaves at nine.");
+  await writeFile(page, contents);
+  const recovered = await openChat(f);
+  expect(recovered).toContain("Ferry service (1 new claims)");
 });
 
 it("does not read a very large import again once a search covered it", async () => {
