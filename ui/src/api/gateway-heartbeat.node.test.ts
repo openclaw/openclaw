@@ -190,7 +190,8 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
       await vi.advanceTimersByTimeAsync(20);
       expect(releases()).toMatchObject([original, original]);
       ws.emitMessage(gatewaySuccessFrame(releases()[1].id, {}));
-      await vi.advanceTimersByTimeAsync(0);
+      await advanceWithTicks(ws, 30_000);
+      expect(ws.lastClose).toBeNull();
     } else {
       if (link === "ping" || admission === "adopted-pong" || admission.endsWith("mixed")) {
         await vi.advanceTimersByTimeAsync(link === "ping" ? 2_400 : 0);
@@ -1520,6 +1521,281 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     }
     await vi.advanceTimersByTimeAsync(ms % 4_000);
   }
+
+  it.each([
+    ...["unsubscribe", "sidebar"].flatMap((path) =>
+      ["acknowledged", "unanswered", "rejected", "other request", "replacement"].map((outcome) => [
+        path,
+        outcome,
+        "browser",
+      ]),
+    ),
+    ...["legacy", "ios", "android", "native-auth"].flatMap((host) =>
+      ["unsubscribe", "sidebar"].flatMap((path) =>
+        ["acknowledged", "unanswered"].map((outcome) => [path, outcome, host]),
+      ),
+    ),
+  ])(
+    "settles only acknowledged opening-history cleanup (%s, %s, %s)",
+    async (path, outcome, host) => {
+      vi.stubGlobal("document", Object.assign(new EventTarget(), document));
+      if (host === "ios" || host === "android") {
+        Object.assign(window, {
+          __OPENCLAW_NATIVE_EMBED__: { platform: host, formFactor: "phone" },
+        });
+      }
+      await preloadSessionMessageSubscriptions();
+      const client = createClient({
+        ...(host === "legacy" ? {} : webchat),
+        nativeConnectAuth:
+          host === "native-auth"
+            ? async ({ nonce, signedAt }) => ({
+                client: { id: "openclaw-macos", mode: "ui", platform: "darwin", version: "test" },
+                scopes: ["operator.read"],
+                auth: { deviceToken: "native-device-token" },
+                device: {
+                  id: "native-device",
+                  publicKey: "test",
+                  signature: "test",
+                  nonce,
+                  signedAt,
+                },
+              })
+            : undefined,
+      });
+      const ws = await openChat(client, host === "browser" ? 30 : undefined);
+      expect(client.managesInitialHistoryTimeout).toBe(host === "browser");
+      const { gateway } = harness.createGatewayHarness(client);
+      const { subscribeMessages } = harness.createTestSessionCapability(gateway);
+      if (path === "sidebar") {
+        const sidebar = subscribeMessages("main", { mode: "narration" });
+        await vi.advanceTimersByTimeAsync(0);
+        ws.emitMessage(gatewaySuccessFrame(JSON.parse(ws.sent.at(-1)!).id, { key: "main" }));
+        await sidebar;
+      }
+      const started = Date.now();
+      const history = subscribeMessages("main", openingHistory).catch(asError);
+      await vi.advanceTimersByTimeAsync(0);
+      const opening = JSON.parse(ws.sent.at(-1)!);
+      expect(opening).toMatchObject({ method: subscribeMethod, params: openingHistory });
+      await advanceWithTicks(ws, 4_000);
+      const other =
+        outcome === "other request" &&
+        client.request("sessions.list", {}, { timeoutMs: null }).catch(asError);
+      await advanceWithTicks(ws, 26_000);
+      expect(await history).toMatchObject({ ...sentTimeout, timeoutMs: 30_000 });
+      const cleanup = JSON.parse(ws.sent.at(-1)!);
+      expect(cleanup).toMatchObject({
+        method: path === "sidebar" ? subscribeMethod : "sessions.messages.unsubscribe",
+        params: {
+          key: "main",
+          subscriptionId: opening.params.subscriptionId,
+          ...(path === "sidebar" ? { mode: "narration" } : {}),
+        },
+      });
+      expect(cleanup.params.initialHistory).toBeUndefined();
+      if (outcome === "replacement") {
+        await advanceWithTicks(ws, 1_000);
+        const replacement = client
+          .request(subscribeMethod, opening.params, {
+            initialHistoryResponseWindow: true,
+            timeoutMs: 1_000,
+          })
+          .catch(asError);
+        await advanceWithTicks(ws, 1_000);
+        expect(await replacement).toMatchObject({ ...sentTimeout, timeoutMs: 1_000 });
+      }
+      if (outcome !== "unanswered") {
+        ws.emitMessage(
+          outcome === "rejected"
+            ? gatewayErrorFrame(cleanup.id, { code: "UNAVAILABLE", message: "busy" })
+            : gatewaySuccessFrame(cleanup.id, { key: "main" }),
+        );
+      }
+      const deadline =
+        outcome === "other request" ? 64_000 : outcome === "replacement" ? 91_000 : 60_000;
+      await advanceWithTicks(ws, deadline - (Date.now() - started) - 1);
+      expect(ws.lastClose).toBeNull();
+      if (outcome === "acknowledged") {
+        await advanceWithTicks(ws, 4_001);
+        expect(ws.lastClose).toBeNull();
+      } else {
+        await expectReplacement(ws, "gateway first reply timeout");
+        await other;
+      }
+    },
+  );
+
+  it.each([
+    ...["unsubscribe", "sidebar"].flatMap((path) =>
+      ["retry", "readmission"].map((recovery) => [path, recovery, "acknowledged"]),
+    ),
+    ...["retry", "readmission"].flatMap((recovery) =>
+      [
+        "unanswered",
+        "rejected",
+        "active cleanup",
+        "active history",
+        "settles later",
+        "replacement",
+        "other request",
+      ].map((outcome) => ["sidebar", recovery, outcome]),
+    ),
+  ])("settles expired cleanup after %s %s (%s)", async (path, recovery, outcome) => {
+    const onRequestTiming = vi.fn();
+    const client = createClient({
+      ...webchat,
+      chatTimeouts: { idleMs: 33_000, historyMs: 12_000 },
+      onRequestTiming,
+    });
+    const ws = await openChat(client, 30);
+    const subscriptions = coordinator(client);
+    if (path === "sidebar") {
+      const sidebar = subscriptions.acquire("main", { agentId: "main", mode: "narration" });
+      ws.emitMessage(gatewaySuccessFrame(JSON.parse(ws.sent.at(-1)!).id, { key: "main" }));
+      await sidebar;
+    }
+    let retry: (() => Promise<void>) | undefined;
+    const started = Date.now();
+    const history = subscriptions
+      .acquire("main", {
+        ...openingHistory,
+        agentId: "main",
+        releaseOnTimeout: (cleanup) => {
+          retry = cleanup;
+          return cleanup();
+        },
+      })
+      .catch(asError);
+    await vi.advanceTimersByTimeAsync(0);
+    const opening = JSON.parse(ws.sent.at(-1)!);
+    expect(opening).toMatchObject({ method: subscribeMethod, params: openingHistory });
+    await advanceWithTicks(ws, 12_000);
+    expect(await history).toMatchObject({ ...sentTimeout, timeoutMs: 12_000 });
+    const cleanup = JSON.parse(ws.sent.at(-1)!);
+    expect(cleanup).toMatchObject({
+      method: path === "sidebar" ? subscribeMethod : "sessions.messages.unsubscribe",
+      params: { key: "main", agentId: "main", subscriptionId: opening.params.subscriptionId },
+    });
+    expect(cleanup.params.initialHistory).toBeUndefined();
+    await advanceWithTicks(ws, 1_000);
+    const active = outcome.startsWith("active") || outcome === "settles later";
+    let other =
+      (active || outcome === "other request") &&
+      client
+        .request(
+          outcome === "other request"
+            ? "sessions.list"
+            : outcome === "active history"
+              ? subscribeMethod
+              : cleanup.method,
+          outcome === "active history" ? opening.params : cleanup.params,
+          outcome === "active history"
+            ? { initialHistoryResponseWindow: true, timeoutMs: 30_000 }
+            : { timeoutMs: outcome === "settles later" ? 30_000 : null },
+        )
+        .catch(asError);
+    await advanceWithTicks(ws, 29_000);
+    expect(onRequestTiming).toHaveBeenCalledWith(
+      expect.objectContaining({ id: cleanup.id, ok: false, errorCode: "CLIENT_TIMEOUT" }),
+    );
+    assert(retry);
+    const recovered = (
+      recovery === "retry"
+        ? retry()
+        : subscriptions.acquire("main", { agentId: "main", ...openingHistory })
+    ).catch(asError);
+    await vi.advanceTimersByTimeAsync(0);
+    const confirming = JSON.parse(ws.sent.at(-1)!);
+    expect(confirming.id).not.toBe(cleanup.id);
+    expect(confirming).toMatchObject({
+      method: recovery === "retry" ? cleanup.method : subscribeMethod,
+      params: { key: "main", agentId: "main", subscriptionId: opening.params.subscriptionId },
+    });
+    expect(confirming.params.initialHistory).toEqual(
+      recovery === "retry" ? undefined : openingHistory.initialHistory,
+    );
+    if (outcome === "replacement") {
+      await advanceWithTicks(ws, 1_000);
+      other = client.request(cleanup.method, cleanup.params, { timeoutMs: 1_000 }).catch(asError);
+      await advanceWithTicks(ws, 1_000);
+      expect(await other).toMatchObject({ ...sentTimeout, timeoutMs: 1_000 });
+    } else if (outcome === "settles later") {
+      await advanceWithTicks(ws, 2_000);
+      expect(await other).toMatchObject({ ...sentTimeout, timeoutMs: 30_000 });
+    }
+    if (outcome !== "unanswered") {
+      ws.emitMessage(
+        outcome === "rejected"
+          ? gatewayErrorFrame(confirming.id, { code: "INVALID_REQUEST", message: "rejected" })
+          : gatewaySuccessFrame(confirming.id, {
+              key: "main",
+              ...(recovery === "readmission"
+                ? { initialHistory: { ok: true, payload: { messages: [] } } }
+                : {}),
+            }),
+      );
+      const result = await recovered;
+      if (outcome === "rejected") {
+        expect(result).toMatchObject({ code: "INVALID_REQUEST" });
+      } else if (recovery === "readmission") {
+        expect(result).toMatchObject({
+          initialHistory: { ok: true, payload: { messages: [] } },
+        });
+      }
+    }
+    const deadline =
+      outcome === "unanswered" || outcome === "rejected"
+        ? 60_000
+        : outcome === "replacement"
+          ? 103_000
+          : active || outcome === "other request"
+            ? 73_000
+            : 76_000;
+    await advanceWithTicks(ws, deadline - (Date.now() - started) - 1);
+    expect(ws.lastClose).toBeNull();
+    if (outcome === "active history") {
+      expect(await other).toMatchObject({ ...sentTimeout, timeoutMs: 30_000 });
+    }
+    if (outcome === "acknowledged") {
+      await advanceWithTicks(ws, 4_001);
+      expect(ws.lastClose).toBeNull();
+    } else {
+      await expectReplacement(ws, "gateway first reply timeout");
+      await other;
+      await recovered;
+    }
+  });
+
+  it.each([
+    ["sessions.messages.unsubscribe", "key"],
+    ["sessions.messages.unsubscribe", "agentId"],
+    ["sessions.messages.unsubscribe", "subscriptionId"],
+    [subscribeMethod, "key"],
+    [subscribeMethod, "agentId"],
+    [subscribeMethod, "subscriptionId"],
+  ])("keeps opening-history deadlines for mismatched cleanup (%s, %s)", async (method, field) => {
+    const client = createClient(webchat);
+    const ws = await openChat(client, 30);
+    const identity = { key: "main", agentId: "main", subscriptionId: "opening" };
+    const history = client
+      .request(
+        subscribeMethod,
+        { ...identity, ...openingHistory },
+        {
+          initialHistoryResponseWindow: true,
+          timeoutMs: 1_000,
+        },
+      )
+      .catch(asError);
+    await advanceWithTicks(ws, 1_000);
+    expect(await history).toMatchObject({ ...sentTimeout, timeoutMs: 1_000 });
+    const cleanup = client.request(method, { ...identity, [field]: "other", mode: "narration" });
+    ws.emitMessage(gatewaySuccessFrame(JSON.parse(ws.sent.at(-1)!).id, {}));
+    await cleanup;
+    await advanceWithTicks(ws, 58_999);
+    await expectReplacement(ws, "gateway first reply timeout");
+  });
 
   it.each([
     [false, true],

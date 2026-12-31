@@ -69,6 +69,7 @@ type SessionMessageSubscriptionEntry = {
   cleanupRegistrations?: Set<() => void>;
   release: Promise<void> | null;
   releasing?: GatewaySessionMessageSubscription;
+  abandoned?: Set<GatewaySessionMessageSubscription>;
 };
 
 type SessionMessageSubscriptionOwner = {
@@ -288,7 +289,10 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         : entry.release.catch(() => undefined).then(() => this.#release(entry, subscription));
     }
     const waitForWire = !subscription && entry.wireRequest !== null;
-    const remaining = [...entry.handles].filter((handle) => handle !== subscription);
+    const abandoned = new Set(entry.abandoned);
+    const remaining = [...entry.handles].filter(
+      (handle) => handle !== subscription && !abandoned.has(handle),
+    );
     if (
       this.#retired ||
       (!waitForWire &&
@@ -325,18 +329,25 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         () => {
           this.#finishRelease(entry, subscription);
           if (removeEntry) {
+            for (const handle of abandoned) {
+              this.#finishRelease(entry, handle);
+            }
             this.#clearCleanupRegistrations(entry);
             this.#entries.delete(entry);
+          } else {
+            entry.ready = request;
           }
         },
         (error: unknown) => {
           if (
             !subscription ||
-            (removeEntry &&
-              error instanceof Expiry &&
+            (error instanceof Expiry &&
               error.requestSent &&
               sessionMessageSubscriptionOwners.get(subscription)?.recoverRelease)
           ) {
+            if (subscription) {
+              (entry.abandoned ??= new Set()).add(subscription);
+            }
             entry.admission = "uncertain";
           }
           throw error;
@@ -437,10 +448,11 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       }
       const historyOwner = options.waiter ?? replay?.find((waiter) => waiter.initialHistory);
       const initialHistory = historyOwner?.initialHistory;
-      const abandoned = entry.admission === "uncertain" ? entry.releasing : undefined;
+      const abandoned = new Set(entry.abandoned);
       const includeApprovals =
         replay !== undefined ||
-        (!abandoned &&
+        ((!abandoned.size ||
+          [...entry.handles].some((handle) => !abandoned.has(handle) && handle.includeApprovals)) &&
           entry.includeApprovals &&
           (entry.admission === "active" || entry.handles.size > 0));
       let includeLiveToolOutput = false;
@@ -452,7 +464,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         }
       }
       for (const handle of entry.handles) {
-        if (handle !== options.releasing && handle !== abandoned) {
+        if (handle !== options.releasing && !abandoned.has(handle)) {
           includeLiveToolOutput ||= handle.includeLiveToolOutput === true;
           hasFullOwner ||= handle.mode !== "narration";
         }
@@ -480,7 +492,9 @@ export class GatewaySessionMessageSubscriptionCoordinator {
       const responseKey = response && "key" in response ? response.key : undefined;
       entry.key =
         typeof responseKey === "string" && responseKey.trim() ? responseKey.trim() : entry.key;
-      this.#finishRelease(entry, abandoned);
+      for (const handle of abandoned) {
+        this.#finishRelease(entry, handle);
+      }
       entry.admission = "active";
       this.#clearCleanupRegistrations(entry);
       const responseAgentId = response && "agentId" in response ? response.agentId : undefined;
@@ -564,6 +578,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
     subscription?: GatewaySessionMessageSubscription,
   ): void {
     if (subscription) {
+      entry.abandoned?.delete(subscription);
       sessionMessageSubscriptionOwners.delete(subscription);
       entry.handles.delete(subscription);
     }

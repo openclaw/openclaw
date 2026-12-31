@@ -188,6 +188,8 @@ type Pending = WatchTime & {
   historyMs?: number;
   waitMs?: number;
   statusPings?: Set<string>;
+  observer?: string;
+  done?: boolean;
 };
 type SilenceProbe = {
   idle: boolean;
@@ -456,16 +458,19 @@ export class GatewayBrowserClient {
         this.#inboundSilenceProbe?.sent.delete(id);
         this.#slow ||= method === "connect" && timing.durationMs >= SLOW_RTT_MS;
         const waiting = this.#awaitingReply.get(id);
-        if (waiting && this.#replyParts) {
-          waiting.chat = undefined;
-          waiting.window = undefined;
-          if (errorCode === "CLIENT_ABORTED" && method !== "sessions.messages.subscribe") {
-            this.#awaitingReply.delete(id);
-            this.#armFirstReplyTimer();
-          }
-          if (errorCode === "CLIENT_TIMEOUT" && method === "sessions.describe") {
-            waiting.statusPings = new Set();
-            this.#historyChecks.set(id, waiting);
+        if (waiting) {
+          waiting.done = true;
+          if (this.#replyParts) {
+            waiting.chat = undefined;
+            waiting.window = undefined;
+            if (errorCode === "CLIENT_ABORTED" && method !== "sessions.messages.subscribe") {
+              this.#awaitingReply.delete(id);
+              this.#armFirstReplyTimer();
+            }
+            if (errorCode === "CLIENT_TIMEOUT" && method === "sessions.describe") {
+              waiting.statusPings = new Set();
+              this.#historyChecks.set(id, waiting);
+            }
           }
         }
         if (method === "health.ping") {
@@ -782,7 +787,7 @@ export class GatewayBrowserClient {
     }, INBOUND_SILENCE_CHECK_INTERVAL_MS);
   }
 
-  #trackPing = (id: string) => {
+  #trackPing = (id: string) =>
     this.#awaitingReply.forEach(({ statusPings }, requestId) => {
       if (statusPings) {
         statusPings.add(id);
@@ -791,7 +796,6 @@ export class GatewayBrowserClient {
         }
       }
     });
-  };
 
   #retireReplyDeadline(id: string): void {
     this.#historyChecks.delete(id);
@@ -1283,6 +1287,8 @@ export class GatewayBrowserClient {
     const timeoutMs = options?.timeoutMs;
     const body = isRecord(params) ? params : undefined;
     const query = subscribe && body?.initialHistory;
+    const subscription = subscribe || method === "sessions.messages.unsubscribe";
+    let retiring: Set<Pending> | undefined;
     let sent: Pending;
     let arm: Deadline | undefined, timer: ReturnType<typeof setTimeout> | undefined;
     const requestOptions: GatewayProtocolRequestOptions = {
@@ -1303,6 +1309,15 @@ export class GatewayBrowserClient {
           return;
         }
         const now: Pending = watchTime();
+        if (subscription && body?.subscriptionId) {
+          const observer = JSON.stringify(body, ["subscriptionId", "key", "agentId"]);
+          now.observer = observer;
+          retiring = new Set(
+            [...this.#awaitingReply.values()].filter(
+              (pending) => pending.observer === observer && pending.done,
+            ),
+          );
+        }
         this.#silentSendAt ??= now;
         if (subscribe) {
           this.#replyParts?.track(requestId);
@@ -1463,7 +1478,19 @@ export class GatewayBrowserClient {
       this.#unrepeatable.add(request);
       void request.then(settle, settle);
     }
-    return trackForegroundActivity(arm ? request.finally(arm) : request);
+    const settled = arm ? request.finally(arm) : request;
+    return trackForegroundActivity(
+      subscription
+        ? settled.then((result) => {
+            this.#awaitingReply.forEach((pending, id) => {
+              if (retiring?.delete(pending)) {
+                this.#retireReplyDeadline(id);
+              }
+            });
+            return result;
+          })
+        : settled,
+    );
   }
 
   async requestScopeUpgrade(options: { onPending?: (requestId: string) => void } = {}) {
