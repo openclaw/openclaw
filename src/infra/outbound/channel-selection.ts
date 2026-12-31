@@ -80,7 +80,7 @@ function logChannelSelectionError(
 
 type AccountResolutionMode = "strict" | "read_only";
 
-async function isPluginConfigured(
+export async function hasConfiguredMessageAccount(
   plugin: ChannelPlugin,
   cfg: OpenClawConfig,
   accountResolution: AccountResolutionMode,
@@ -133,7 +133,7 @@ async function listConfiguredMessageChannelPlugins(
     if (
       isAccountEnabled(cfg.channels?.[plugin.id]) &&
       resolveOutboundChannelPlugin({ channel: plugin.id, cfg, action }) &&
-      (await isPluginConfigured(plugin, cfg, accountResolution))
+      (await hasConfiguredMessageAccount(plugin, cfg, accountResolution))
     ) {
       plugins.push(plugin);
     }
@@ -141,13 +141,8 @@ async function listConfiguredMessageChannelPlugins(
   return plugins;
 }
 
-export async function listConfiguredMessageChannels(
-  cfg: OpenClawConfig,
-  action?: ChannelMessageActionName,
-): Promise<string[]> {
-  return (await listConfiguredMessageChannelPlugins(cfg, "strict", action)).map(
-    (plugin) => plugin.id,
-  );
+export async function listConfiguredMessageChannels(cfg: OpenClawConfig): Promise<string[]> {
+  return (await listConfiguredMessageChannelPlugins(cfg)).map((plugin) => plugin.id);
 }
 
 export class NoConfiguredMessageChannelError extends Error {}

@@ -17,6 +17,8 @@ import {
   createChannelTestPluginBase,
   createTestRegistry,
 } from "../../test-utils/channel-plugins.js";
+import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../../utils/message-channel.js";
+import type { OutboundGatewayRequest } from "./message-gateway-options.js";
 
 const loaderMocks = vi.hoisted(() => ({
   loadPluginRegistryHandle: vi.fn(),
@@ -208,6 +210,91 @@ describe("bootstrapOutboundChannelPlugin", () => {
       expect(handleAction).not.toHaveBeenCalled();
     },
   );
+
+  it.each([true, false])(
+    "uses the cold group's own account for implicit replies (enabled=%s)",
+    async (enabled) => {
+      const { runMessageAction } = await import("./message-action-runner.js");
+      const base = createChannelTestPluginBase({
+        id: "cold-archive",
+        capabilities: { chatTypes: ["group"] },
+        config: { resolveAccount: () => ({ enabled }) },
+      });
+      const handleAction = vi.fn(async () => jsonResult({ ok: true, messageId: "delivered" }));
+      setActivePluginRegistry(createEmptyPluginRegistry());
+      loaderMocks.loadPluginRegistryHandle.mockReturnValue(
+        registry(
+          {
+            ...base,
+            messaging: { targetResolver: { looksLikeId: () => true } },
+            actions: { describeMessageTool: () => ({ actions: ["send"] }), handleAction },
+          },
+          base.id,
+        ),
+      );
+      const result = await runMessageAction({
+        cfg: { channels: { [base.id]: {} } },
+        action: "send",
+        params: { message: "hello" },
+        sessionKey: "agent:main:cold-archive:group:42",
+        sourceReplyDeliveryMode: "message_tool_only",
+        toolContext: {
+          currentChannelProvider: base.id,
+          currentChannelId: "42",
+          currentMessagingTarget: "group:42",
+        },
+      });
+      expect(result).toMatchObject(
+        enabled
+          ? { handledBy: "plugin", channel: base.id, to: "group:42" }
+          : { handledBy: "internal-source", channel: "webchat", to: "current-run" },
+      );
+      expect(handleAction).toHaveBeenCalledTimes(enabled ? 1 : 0);
+    },
+  );
+
+  it("leaves a delegated cold read target for the Gateway", async () => {
+    const { runMessageAction } = await import("./message-action-runner.js");
+    const base = createChannelTestPluginBase({ id: "cold-archive" });
+    const looksLikeId = vi.fn(() => true);
+    const handleAction = vi.fn();
+    setActivePluginRegistry(createEmptyPluginRegistry());
+    loaderMocks.loadPluginRegistryHandle.mockReturnValue(
+      registry(
+        {
+          ...base,
+          messaging: { targetResolver: { looksLikeId } },
+          actions: {
+            describeMessageTool: () => ({ actions: ["read"] }),
+            resolveExecutionMode: () => "gateway",
+            handleAction,
+          },
+        },
+        base.id,
+      ),
+    );
+    const calls: OutboundGatewayRequest[] = [];
+    await runMessageAction({
+      cfg: { channels: { [base.id]: {} } },
+      action: "read",
+      params: { channel: base.id, target: "group:42" },
+      conversationReadOrigin: "delegated",
+      gateway: {
+        clientName: GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT,
+        mode: GATEWAY_CLIENT_MODES.BACKEND,
+        request: async <T>(request: OutboundGatewayRequest): Promise<T> => {
+          expect(getPluginRuntimeGatewayRequestScope()?.pluginRegistry).toBeUndefined();
+          calls.push(request);
+          return { ok: true } as T;
+        },
+      },
+    });
+    expect(calls).toMatchObject([
+      { method: "message.action", params: { action: "read", params: { to: "group:42" } } },
+    ]);
+    expect(looksLikeId).not.toHaveBeenCalled();
+    expect(handleAction).not.toHaveBeenCalled();
+  });
 
   it.each(["absent", "scoped setup"])(
     "dispatches with the selected cold action registry when the live plugin is %s",

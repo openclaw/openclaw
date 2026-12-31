@@ -250,21 +250,22 @@ export async function withMessageRoute<T>(
       agentId,
     });
   }
-  const defersExternalTargetResolution =
-    delegatesActionToGateway &&
-    !dryRun &&
-    shouldDeferExternalMessageActionTargetResolution({
-      channel,
-      action,
-      cfg,
-      params: actionParams,
-      accountId: accountId ?? undefined,
-      conversationReadOrigin: normalizeConversationReadInvocationOrigin(
-        input.conversationReadOrigin,
-      ),
-      messageActionAuthorization: input.messageActionAuthorization,
-    });
   const local = !delegatesActionToGateway || dryRun;
+  const defersExternalTargetResolution =
+    !local &&
+    withPluginRuntimeRegistryScope(selection.pluginRegistry, () =>
+      shouldDeferExternalMessageActionTargetResolution({
+        channel,
+        action,
+        cfg,
+        params: actionParams,
+        accountId: accountId ?? undefined,
+        conversationReadOrigin: normalizeConversationReadInvocationOrigin(
+          input.conversationReadOrigin,
+        ),
+        messageActionAuthorization: input.messageActionAuthorization,
+      }),
+    );
   return withPluginRuntimeRegistryScope(local ? selection.pluginRegistry : undefined, async () => {
     let assertReadAuthorityCurrent: (() => void) | undefined;
     let assertTargetAuthorityCurrent: (() => void) | undefined;
