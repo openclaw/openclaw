@@ -1510,6 +1510,125 @@ describe("usage archive identity", () => {
     },
   );
 
+  function reportDeadline(calls: Parameters<typeof setTimeout>[], afterMs: number) {
+    const [expire] = expectDefined(
+      calls.find(([, ms]) => ms !== undefined && ms > afterMs && ms <= 10_000),
+      "usage publication deadline",
+    );
+    if (typeof expire !== "function") {
+      throw new Error("Expected a publication timer");
+    }
+    return () => expire();
+  }
+
+  it("continues an explicit archive retry after the last report times out", async () => {
+    const { manager, sessionId, sessionFile } = await archiveFixture();
+    manager.appendMessage(assistant(29));
+    const newer = await writeArchive(manager, { reason: "deleted", mtime: archiveTime + 1000 });
+    const selector = path.join(state.statePath(), path.basename(sessionFile));
+    const winner = path.join(state.statePath(), path.basename(newer));
+    await fs.rename(sessionFile, selector);
+    await fs.rename(newer, winner);
+    const opened: string[] = [];
+    const refresh = costRefreshLane.pool.run;
+    using _ = vi.spyOn(costRefreshLane.pool, "run").mockImplementation((input, options) =>
+      refresh(input, {
+        ...options,
+        onRequest: async (value, context) => {
+          if (isRecord(value) && value.kind === "refresh-session" && isRecord(value.input)) {
+            const file = value.input.sourcePath ?? value.input.sessionFile;
+            if (file === winner || file === selector) {
+              opened.push(file);
+              if (file === winner) {
+                await fs.unlink(winner);
+              }
+            }
+          }
+          return options.onRequest!(value, context);
+        },
+      }),
+    );
+    const worker = await import("./session-cost-usage-worker-runtime.js");
+    const run = worker.runUsageCostWorker;
+    const batches: (string[] | undefined)[] = [];
+    using timer = vi.spyOn(globalThis, "setTimeout");
+    let report: ReturnType<typeof sessionSummary>;
+    const replies: unknown[] = [];
+    vi.spyOn(worker, "runUsageCostWorker").mockImplementation(async (...args) => {
+      const [, operation] = args;
+      const expire =
+        operation.kind === "refresh" && batches.length === 0
+          ? reportDeadline(timer.mock.calls, 0)
+          : undefined;
+      const result = await run(...args);
+      if (operation.kind === "sessions") {
+        timer.mockClear();
+      }
+      if (operation.kind === "refresh" && result.kind === "refresh") {
+        batches.push(operation.sessionFiles);
+        if (result.disappearedDuringScan?.includes(winner)) {
+          expectDefined(expire, "first publication deadline")();
+          replies.push([result.remainingFiles, await report]);
+        }
+      }
+      return result;
+    });
+    await withWork(async (work) => {
+      report = work.track(() => sessionSummary({ ...usageLookup(selector), sessionId }));
+      await report;
+      await work.runWhenIdle(() => undefined);
+    });
+    expect(replies).toMatchObject([[[{ sessionFile: selector, reselected: true }], null]]);
+    expect(batches).toStrictEqual([[selector], [selector], undefined]);
+    expect(opened).toEqual([winner, selector]);
+  });
+
+  it.for(["kept", "gone"] as const)(
+    "checks the %s winner after a late reader loses the selector",
+    async (retention) => {
+      const { manager, sessionFile } = await archiveFixture();
+      const other = new AsyncWorkScope();
+      onTestFinished(() => other.drain());
+      const target = { ...main, storePath: path.join(state.sessionsDir(), "sessions.json") };
+      const worker = await import("./session-cost-usage-worker-runtime.js");
+      const run = worker.runUsageCostWorker;
+      let winner: string | undefined;
+      let missed: string[] | undefined;
+      vi.spyOn(worker, "runUsageCostWorker").mockImplementation(async (...args) => {
+        if (args[1].kind === "summary" && winner) {
+          await other.runWhenIdle(() => undefined);
+        }
+        const result = await run(...args);
+        if (result.kind === "summary" && !winner) {
+          expect(result.staleSessionFiles).toEqual([sessionFile]);
+          manager.appendMessage(assistant(29));
+          winner = await writeArchive(manager, { reason: "deleted", mtime: archiveTime + 1000 });
+        } else if (result.kind === "refresh") {
+          if (winner && result.archiveSources?.get(sessionFile) === winner) {
+            await fs.unlink(sessionFile);
+            if (retention === "gone") {
+              await fs.unlink(winner);
+            }
+            other.run(() =>
+              requestCostUsageCacheRefresh({ ...target, sessionFiles: [sessionFile] }),
+            );
+          } else if (result.missingTranscripts) {
+            missed = result.missingTranscripts;
+          }
+        }
+        return result;
+      });
+      await withWork(async (work) => {
+        const report = await work.track(() => loadCostUsageSummaryFromCache(usageRange("main")));
+        expect(missed).toEqual([sessionFile]);
+        expect(report).toMatchObject({
+          totals: { totalTokens: retention === "kept" ? 46 : 0 },
+          cacheStatus: { status: retention === "kept" ? "fresh" : "partial" },
+        });
+      });
+    },
+  );
+
   it("bounds a selector retry when retention keeps changing the winner", async () => {
     const { sessionFile, manager } = await archiveFixture();
     const winner = await writeArchive(manager, { reason: "deleted", mtime: archiveTime + 1000 });
@@ -1752,14 +1871,7 @@ describe("usage archive identity", () => {
         ),
       );
       await expectDefined(priced.mock.results[1], "bounded pricing").value;
-      const [callback] = expectDefined(
-        timer.mock.calls.find(([, ms]) => ms !== undefined && ms > 5_000 && ms <= 10_000),
-        "aggregate publication deadline",
-      );
-      if (typeof callback !== "function") {
-        throw new Error("Expected a publication timer");
-      }
-      expire = () => callback();
+      expire = reportDeadline(timer.mock.calls, 5_000);
       const reply = await run(prepared, { ...operation, maxFiles: 1 }, wait);
       await fs.rm(expired);
       return reply;

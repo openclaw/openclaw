@@ -393,15 +393,15 @@ async function flushPendingUsageCostRefresh(
   const selectors = repairFiles ? new Set(repairFiles) : requestedPaths;
   const pending = new Map<UsageCostPublication, AbortSignal | undefined>();
   const lost = losses.missing;
-  const missingArchivePaths = new Map<string, string | undefined>();
+  const archiveCoverage = new Map<string, string | undefined>();
   const clearLoss = (file: string, publication: "pending" | "published", sessionId?: string) => {
     if (publication === "published") {
-      missingArchivePaths.delete(file);
+      archiveCoverage.delete(file);
     }
     for (const name of aliases(file)) {
-      if (name !== file && missingArchivePaths.has(name)) {
+      if (name !== file && (archiveCoverage.has(name) || (!requestedPaths && archives.has(file)))) {
         if (publication === "published") {
-          missingArchivePaths.set(name, file);
+          archiveCoverage.set(name, file);
           if (!requestedPaths) {
             losses.recheckArchives.add(sessionId ?? file);
           }
@@ -422,7 +422,7 @@ async function flushPendingUsageCostRefresh(
     linkArchives,
     resolve(source, file, sessionId) {
       if (file !== undefined) {
-        if (lost.size || missingArchivePaths.size) {
+        if (lost.size || archiveCoverage.size || (!requestedPaths && archives.has(file))) {
           clearLoss(file, "published", sessionId);
         }
         if (archives.has(file)) {
@@ -447,7 +447,7 @@ async function flushPendingUsageCostRefresh(
   ) {
     linkArchives(selected);
     for (const [absent, survivor] of missingPaths ?? []) {
-      missingArchivePaths.set(absent, undefined);
+      archiveCoverage.set(absent, undefined);
       if (requestedPaths?.has(absent)) {
         lost.set(absent, lost.get(absent) ?? "missing");
       }
@@ -457,16 +457,16 @@ async function flushPendingUsageCostRefresh(
       }
     }
     for (const file of files) {
-      const survivor = missingArchivePaths.get(file);
-      if (survivor !== undefined && !unreadable?.has(file) && !missingArchivePaths.has(survivor)) {
+      const survivor = archiveCoverage.get(file);
+      if (survivor !== undefined && !unreadable?.has(file) && !archiveCoverage.has(survivor)) {
         continue;
       }
       if (requestedPaths?.has(file) && archives.has(file) && !unreadable?.has(file)) {
-        missingArchivePaths.set(file, undefined);
+        archiveCoverage.set(file, undefined);
       }
       for (const name of aliases(file)) {
-        if (missingArchivePaths.has(name)) {
-          missingArchivePaths.set(name, undefined);
+        if (archiveCoverage.has(name)) {
+          archiveCoverage.set(name, undefined);
         }
         if ((!selectors || selectors.has(name)) && lost.get(name) !== "unreadable") {
           lost.set(name, unreadable?.has(file) ? "unreadable" : "missing");
@@ -1324,15 +1324,25 @@ async function runQueuedUsageCostRefresh(
           return;
         }
         if (ready()) {
-          const priorityFiles = [...state.readingSessionFiles.keys()];
+          let priorityFiles = [...state.readingSessionFiles.keys()];
+          if (state.fullRefreshRequested && !priorityFiles.length && reselectedArchives.size) {
+            const now = monotonicNow();
+            priorityFiles = [...reselectedArchives].filter(
+              (file) =>
+                state.pendingSessionFiles.has(file) &&
+                usageCostRefreshDelay(state, now, file) === 0,
+            );
+          }
           const fullRefreshRequested = state.fullRefreshRequested && priorityFiles.length === 0;
           partialBatch = !fullRefreshRequested;
           if (fullRefreshRequested) {
             for (const file of state.pendingSessionFiles.keys()) {
-              if (!state.dirtySessionFiles.has(file)) {
+              if (
+                !state.dirtySessionFiles.has(file) &&
+                !deferredArchives.has(file) &&
+                !reselectedArchives.has(file)
+              ) {
                 state.pendingSessionFiles.delete(file);
-                deferredArchives.delete(file);
-                reselectedArchives.delete(file);
               }
             }
           } else {
