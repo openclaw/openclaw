@@ -50,7 +50,10 @@ vi.mock("../../commands/configure.shared.js", async (importOriginal) => ({
 vi.mock("../../wizard/clack-prompter.js", () => ({
   createClackPrompter: mocks.createClackPrompter,
 }));
-vi.mock("../../../packages/terminal-core/src/note.js", () => ({ note: mocks.note }));
+vi.mock("../../../packages/terminal-core/src/note.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../packages/terminal-core/src/note.js")>()),
+  note: mocks.note,
+}));
 vi.mock("../../commands/onboard-helpers.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../commands/onboard-helpers.js")>()),
   probeGatewayReachable: vi.fn(async () => ({ ok: true })),
