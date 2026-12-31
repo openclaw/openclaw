@@ -108,6 +108,7 @@ const rawSqliteAllowPathGroups = {
     "src/state/openclaw-state-db-schema-v40-worker-provision-source.ts",
     "src/state/openclaw-state-db-startup-checkpoint.ts",
     "src/state/openclaw-state-db-table-retirements.ts",
+    "src/state/openclaw-state-db-withdrawn-schema.ts",
     "src/state/openclaw-state-db-fast-path.ts",
     "src/state/openclaw-state-db.ts",
     "src/state/openclaw-state-ownership-operations.ts",

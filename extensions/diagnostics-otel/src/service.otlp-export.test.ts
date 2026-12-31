@@ -24,11 +24,17 @@ import { createChannelPairingChallengeIssuer } from "openclaw/plugin-sdk/channel
 import {
   createChildDiagnosticTraceContext,
   createDiagnosticTraceContext,
+  createDiagnosticTraceContextFromActiveScope,
+  emitDiagnosticEvent,
   emitTrustedDiagnosticEventWithPrivateData,
+  getActiveDiagnosticTraceContext as getExportedTrace,
   parseDiagnosticTraceparent,
   waitForDiagnosticEventsDrained,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
-import { runWithDiagnosticTraceContext } from "openclaw/plugin-sdk/plugin-test-runtime";
+import {
+  registerDiagnosticTracePropagationBridge,
+  runWithDiagnosticTraceContext,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
 import {
   createSubsystemLogger,
   resetLogger,
@@ -36,8 +42,13 @@ import {
 } from "openclaw/plugin-sdk/runtime-env";
 import { expect, onTestFinished, test, vi } from "vitest";
 import {
-  runOtelObserverCompletion,
+  logMessageDispatchStarted,
+  logMessageProcessed,
+  runOtelBackgroundCompletion,
+  runWithDashboardTurnTrace,
+  runWithWorkshopTrace,
   sendOtelCronAnnouncement,
+  startDiagnosticGatewayHttpSpan,
 } from "../../../test/e2e/qa-lab/runtime/otel-background.test-support.js";
 import {
   callStdioTraceProbe,
@@ -718,7 +729,227 @@ test.each(["completed", "error"] as const)(
   30_000,
 );
 
-test("exports independent observer roots and a cron announcement under its ended harness", async () => {
+test.each([0, 1])("keeps caller IDs on warnings at sampleRate %s", async (sampleRate) => {
+  const receiver = startLocalOtlpReceiver();
+  const port = await receiver.listen();
+  onTestFinished(() => receiver.close());
+  releasePreloadedOtelGlobals();
+  const { service, ctx } = await startOtelService({
+    endpoint: "http://127.0.0.1:" + port,
+    traces: true,
+    logs: true,
+    configure(fixture) {
+      fixture.config.diagnostics!.otel!.sampleRate = sampleRate;
+    },
+  });
+  const request = createDiagnosticTraceContext();
+  const warn = async () => {
+    emit({ type: "log.record", level: "WARN", message: "Synthetic completion failed" });
+  };
+  await runWithDiagnosticTraceContext(request, async () => {
+    await runOtelBackgroundCompletion("conversation-label", warn);
+    await runWithWorkshopTrace({}, "skill-diet", warn);
+    await runWithWorkshopTrace({}, "skill-workshop-review", warn);
+  });
+  await waitForDiagnosticEventsDrained();
+  await service.stop?.(ctx);
+  expect(receiver.capturedLogRecords).toHaveLength(3);
+  for (const record of receiver.capturedLogRecords) {
+    expect(record).toMatchObject({ traceId: request.traceId, spanId: request.spanId });
+  }
+  expect(
+    receiver.capturedSpans
+      .filter((span) => !span.parentSpanId)
+      .map((span) => span.name)
+      .toSorted(),
+  ).toEqual(
+    sampleRate === 0
+      ? []
+      : [
+          "openclaw.conversation_label.run",
+          "openclaw.skill_diet.run",
+          "openclaw.skill_workshop_review.run",
+        ],
+  );
+});
+
+test("does not resample attempts after a fractional sampler drops their operation", async () => {
+  const receiver = startLocalOtlpReceiver();
+  const port = await receiver.listen();
+  onTestFinished(() => receiver.close());
+  releasePreloadedOtelGlobals();
+  const { service, ctx } = await startOtelService({
+    endpoint: "http://127.0.0.1:" + port,
+    traces: true,
+    configure(fixture) {
+      fixture.config.diagnostics!.otel!.sampleRate = 0.25;
+    },
+  });
+  const roots = vi
+    .spyOn(TraceIdRatioBasedSampler.prototype, "shouldSample")
+    .mockReturnValue({ decision: SamplingDecision.RECORD_AND_SAMPLED });
+  onTestFinished(() => roots.mockRestore());
+  for (const purpose of [
+    "session-observer",
+    "session-activity-summary",
+    "conversation-label",
+    "skill-diet",
+  ] as const) {
+    roots.mockReturnValueOnce({ decision: SamplingDecision.NOT_RECORD });
+    await runOtelBackgroundCompletion(purpose, undefined, true);
+    await waitForDiagnosticEventsDrained();
+  }
+  const caller = createDiagnosticTraceContext();
+  emit({ type: "run.started", ...runBase, trace: caller });
+  await waitForDiagnosticEventsDrained();
+  roots.mockReturnValueOnce({ decision: SamplingDecision.NOT_RECORD });
+  await runWithDiagnosticTraceContext(caller, () =>
+    runOtelBackgroundCompletion("skill-diet", undefined, true),
+  );
+  emit({ type: "run.completed", ...runBase, ...completed, trace: caller });
+  await waitForDiagnosticEventsDrained();
+  const attemptFlags: Array<string | undefined> = [];
+  const stop = ctx.internalDiagnostics!.onEvent((event) => {
+    if (
+      (event.type === "model.call.started" || event.type === "model.usage") &&
+      event.purpose === "conversation-label"
+    ) {
+      attemptFlags.push(event.trace?.traceFlags);
+    }
+  });
+  onTestFinished(stop);
+  for (const kind of ["run", "harness.run", "message"] as const) {
+    attemptFlags.length = 0;
+    const owner = createDiagnosticTraceContext();
+    const event = { ...runBase, trace: owner, harnessId: "openclaw", channel: "web" };
+    roots.mockReturnValueOnce({ decision: SamplingDecision.NOT_RECORD });
+    if (kind === "message") {
+      emit({ type: "message.processed", ...event, ...completed });
+    } else {
+      emit({ type: kind === "run" ? "run.started" : "harness.run.started", ...event });
+    }
+    await waitForDiagnosticEventsDrained();
+    const label = () =>
+      runWithDiagnosticTraceContext(owner, () =>
+        runOtelBackgroundCompletion("conversation-label", undefined, true),
+      );
+    await label();
+    if (kind !== "message") {
+      emit({
+        type: kind === "run" ? "run.completed" : "harness.run.completed",
+        ...event,
+        ...completed,
+      });
+      await waitForDiagnosticEventsDrained();
+      await label();
+    }
+    await waitForDiagnosticEventsDrained();
+    expect.soft(attemptFlags).toEqual(Array<string>(kind === "message" ? 4 : 8).fill("00"));
+  }
+  roots.mockReturnValueOnce({ decision: SamplingDecision.NOT_RECORD });
+  await runWithWorkshopTrace({}, "skill-workshop-review", async () => {
+    const harness = {
+      ...runBase,
+      harnessId: "openclaw",
+      trace: createDiagnosticTraceContextFromActiveScope(),
+    };
+    emit({ type: "harness.run.started", ...harness });
+    emit({ type: "harness.run.completed", ...harness, ...completed });
+  });
+  await waitForDiagnosticEventsDrained();
+  await runOtelBackgroundCompletion("skill-diet", undefined, true);
+  await waitForDiagnosticEventsDrained();
+  await service.stop?.(ctx);
+  expect.soft(roots).toHaveBeenCalledTimes(11);
+  const spans = receiver.capturedSpans;
+  expect(spans.map((span) => span.name).toSorted()).toEqual([
+    "openclaw.model.call",
+    "openclaw.model.call",
+    "openclaw.model.usage",
+    "openclaw.model.usage",
+    "openclaw.run",
+    "openclaw.skill_diet.run",
+  ]);
+  const diet = spans.find((span) => span.name === "openclaw.skill_diet.run");
+  expect(spans.filter((span) => span.parentSpanId === diet?.spanId)).toHaveLength(4);
+});
+
+test.each(["gateway-first", "exporter-first"] as const)(
+  "preserves observer and recap parents across a %s upgrade",
+  async (order) => {
+    const receiver = startLocalOtlpReceiver();
+    const port = await receiver.listen();
+    onTestFinished(() => receiver.close());
+    releasePreloadedOtelGlobals();
+    let bridge: Parameters<typeof registerDiagnosticTracePropagationBridge>[0] | undefined;
+    const { service, ctx } = await startOtelService({
+      endpoint: "http://127.0.0.1:" + port,
+      traces: true,
+      configure(fixture) {
+        fixture.internalDiagnostics!.registerTracePropagationBridge = (registered) => {
+          bridge = registered;
+          return registerDiagnosticTracePropagationBridge({
+            ...registered,
+            ...(order === "gateway-first" ? { startBackgroundCompletion: undefined } : {}),
+          });
+        };
+      },
+    });
+    for (const purpose of ["session-observer", "session-activity-summary"] as const) {
+      if (order === "gateway-first") {
+        await runOtelBackgroundCompletion(purpose);
+      } else {
+        const operation = createDiagnosticTraceContext();
+        await runWithDiagnosticTraceContext(operation, async () => {
+          const finish = bridge?.startSessionObserver?.(operation, purpose);
+          for (const model of ["primary", "backup"]) {
+            emit({
+              type: "model.usage",
+              ...runBase,
+              purpose,
+              model,
+              usage: { input: 1, output: 1, total: 2 },
+              trace: createDiagnosticTraceContextFromActiveScope(),
+            });
+          }
+          finish?.(false);
+          await waitForDiagnosticEventsDrained();
+        });
+      }
+    }
+    await service.stop?.(ctx);
+    const spans = receiver.capturedSpans;
+    const parents = spans.filter((span) => !span.parentSpanId);
+    expect(parents.map((span) => span.name)).toEqual([
+      "openclaw.session_observer.run",
+      "openclaw.session_observer.run",
+    ]);
+    expect(spans).toHaveLength(6);
+    expect(new Set(parents.map((span) => span.traceId)).size).toBe(2);
+    for (const parent of parents) {
+      expect(spans.filter((span) => span.parentSpanId === parent.spanId)).toEqual([
+        expect.objectContaining({
+          name: "openclaw.model.usage",
+          traceId: parent.traceId,
+          attributes: expect.objectContaining({
+            "openclaw.purpose": parent.attributes["openclaw.purpose"],
+            "openclaw.model": "primary",
+          }),
+        }),
+        expect.objectContaining({
+          name: "openclaw.model.usage",
+          traceId: parent.traceId,
+          attributes: expect.objectContaining({
+            "openclaw.purpose": parent.attributes["openclaw.purpose"],
+            "openclaw.model": "backup",
+          }),
+        }),
+      ]);
+    }
+  },
+);
+
+test("exports background attempts under their run and cron delivery under its ended harness", async () => {
   const receiver = startLocalOtlpReceiver();
   const port = await receiver.listen();
   onTestFinished(() => receiver.close());
@@ -727,9 +958,22 @@ test("exports independent observer roots and a cron announcement under its ended
     endpoint: `http://127.0.0.1:${port}`,
     traces: true,
   });
-  for (const purpose of ["session-observer", "session-activity-summary"] as const) {
-    await runOtelObserverCompletion(purpose);
+  for (const purpose of ["session-observer", "session-activity-summary", "skill-diet"] as const) {
+    await runOtelBackgroundCompletion(purpose);
   }
+  const http = createDiagnosticTraceContext({ httpRequest: true });
+  const end = startDiagnosticGatewayHttpSpan(http, "POST", "https");
+  await runWithDiagnosticTraceContext(http, () =>
+    runOtelBackgroundCompletion("conversation-label"),
+  );
+  end?.(200, false);
+  await runWithDiagnosticTraceContext(createChildDiagnosticTraceContext(http), () =>
+    runOtelBackgroundCompletion("conversation-label"),
+  );
+  const missing = createChildDiagnosticTraceContext(createDiagnosticTraceContext());
+  await runWithDiagnosticTraceContext(missing, () =>
+    runOtelBackgroundCompletion("conversation-label"),
+  );
   expect(await sendOtelCronAnnouncement()).toMatchObject([{ messageId: "msg-test" }]);
   await service.stop?.(ctx);
 
@@ -738,12 +982,18 @@ test("exports independent observer roots and a cron announcement under its ended
   expect
     .soft(roots.map((span) => span.name).toSorted())
     .toEqual([
+      "POST",
+      "openclaw.conversation_label.run",
+      "openclaw.conversation_label.run",
+      "openclaw.conversation_label.run",
       "openclaw.message.processed",
       "openclaw.session_observer.run",
       "openclaw.session_observer.run",
+      "openclaw.skill_diet.run",
     ]);
-  expect(new Set(roots.map((span) => span.traceId)).size).toBe(3);
-  for (const root of roots.filter((span) => span.name === "openclaw.session_observer.run")) {
+  expect.soft(spans.filter((span) => span.attributes["openclaw.parent_missing"])).toEqual([]);
+  expect(new Set(roots.map((span) => span.traceId)).size).toBe(8);
+  for (const root of roots.filter((span) => span.name.endsWith(".run"))) {
     const calls = spans.filter((span) => span.parentSpanId === root.spanId);
     expect(calls).toHaveLength(2);
     expect(new Set(calls.map((span) => span.attributes["openclaw.model"]))).toEqual(
@@ -775,6 +1025,253 @@ test("exports independent observer roots and a cron announcement under its ended
       expect.objectContaining({ traceId: processed?.traceId, parentSpanId: processed?.spanId }),
     ]),
   );
+});
+
+test.each(["internal logger", "public event"] as const)(
+  "groups early, live and deferred Dashboard labels under chat.send (%s)",
+  async (source) => {
+    const receiver = startLocalOtlpReceiver();
+    const port = await receiver.listen();
+    onTestFinished(() => receiver.close());
+    releasePreloadedOtelGlobals();
+    const { service, ctx } = await startOtelService({
+      endpoint: "http://127.0.0.1:" + port,
+      traces: true,
+    });
+    const request = createDiagnosticTraceContext();
+    const rpc = { type: "gateway.rpc", method: "chat.send", trace: request } as const;
+    let liveMessageId: string | undefined;
+    emit({ ...rpc, phase: "received" });
+    await runWithDiagnosticTraceContext(request, () =>
+      runWithDashboardTurnTrace(
+        (runId) => runId === runBase.runId,
+        async () => {
+          const first = {
+            ...runBase,
+            harnessId: "openclaw",
+            trace: createDiagnosticTraceContextFromActiveScope(),
+          };
+          const sibling = {
+            ...first,
+            runId: "other",
+            harnessId: "other",
+            trace: createDiagnosticTraceContextFromActiveScope(),
+          };
+          const proceed = Promise.withResolvers<void>();
+          const started = Promise.withResolvers<void>();
+          const early = runOtelBackgroundCompletion("conversation-label", () => {
+            started.resolve();
+            return proceed.promise;
+          });
+          try {
+            await started.promise;
+            const messageStart = { channel: "webchat", source: "replyResolver" } as const;
+            if (source === "internal logger") {
+              logMessageDispatchStarted(messageStart);
+            } else {
+              emitDiagnosticEvent({ type: "message.dispatch.started", ...messageStart });
+            }
+            await waitForDiagnosticEventsDrained();
+            liveMessageId = getExportedTrace()?.spanId;
+            emit({ type: "harness.run.started", ...first });
+            emit({ type: "harness.run.started", ...sibling });
+            await waitForDiagnosticEventsDrained();
+            await runOtelBackgroundCompletion("conversation-label");
+            await runWithDiagnosticTraceContext(sibling.trace, () =>
+              runOtelBackgroundCompletion("conversation-label"),
+            );
+            emit({ type: "harness.run.completed", ...sibling, ...completed });
+            emit({ type: "harness.run.completed", ...first, ...completed });
+            logMessageProcessed({ channel: "webchat", ...completed });
+            emit({
+              ...rpc,
+              phase: "dispatch",
+              outcome: "returned",
+              response: "sent",
+              durationMs: 100,
+            });
+            await waitForDiagnosticEventsDrained();
+          } finally {
+            proceed.resolve();
+          }
+          await early;
+          await runOtelBackgroundCompletion("conversation-label");
+        },
+      ),
+    );
+    await waitForDiagnosticEventsDrained();
+    await service.stop?.(ctx);
+    const spans = receiver.capturedSpans;
+    const dispatch = spans.find((span) => span.name === "openclaw.gateway.rpc.dispatch");
+    const message = spans.find((span) => span.name === "openclaw.message.processed");
+    const harness = spans.find((span) => span.attributes["openclaw.harness.id"] === "openclaw");
+    const label = spans.find((span) => span.name === "openclaw.conversation_label.run");
+    expect(dispatch?.spanId).toBeDefined();
+    expect(message?.spanId).toBeDefined();
+    expect(harness?.spanId).toBeDefined();
+    expect(label?.spanId).toBeDefined();
+    if (source === "internal logger") {
+      expect(liveMessageId).toBe(message?.spanId);
+      expect(harness?.parentSpanId).toBe(message?.spanId);
+    } else {
+      expect(liveMessageId).toBeUndefined();
+      expect(harness?.parentSpanId).toBe(dispatch?.spanId);
+    }
+    expect.soft(label?.parentSpanId).toBe(dispatch?.spanId);
+    expect.soft(message?.parentSpanId).toBe(dispatch?.spanId);
+    const calls = spans.filter((span) => span.name === "openclaw.model.usage");
+    const sibling = spans.find((span) => span.attributes["openclaw.harness.id"] === "other");
+    expect(sibling?.spanId).toBeDefined();
+    expect(calls).toHaveLength(8);
+    expect(calls.filter((span) => span.parentSpanId === sibling?.spanId)).toHaveLength(2);
+    expect(calls.filter((span) => span.parentSpanId === label?.spanId)).toHaveLength(2);
+    expect(calls.filter((span) => span.parentSpanId === harness?.spanId)).toHaveLength(4);
+    expect(new Set(spans.map((span) => span.traceId))).toEqual(new Set([dispatch?.traceId]));
+  },
+);
+
+test("exports a Workshop review trigger on its parent and harness without using the run ID", async () => {
+  const receiver = startLocalOtlpReceiver();
+  const port = await receiver.listen();
+  onTestFinished(() => receiver.close());
+  releasePreloadedOtelGlobals();
+  const { service, ctx } = await startOtelService({
+    endpoint: "http://127.0.0.1:" + port,
+    traces: true,
+  });
+  await runWithWorkshopTrace({}, "skill-workshop-review", async () => {
+    const harness = {
+      ...runBase,
+      harnessId: "openclaw",
+      trace: createDiagnosticTraceContextFromActiveScope(),
+    };
+    emit({ type: "harness.run.started", ...harness });
+    emit({ type: "harness.run.completed", ...harness, ...completed });
+    const fork = {
+      ...harness,
+      trigger: "subagent",
+      trace: createDiagnosticTraceContextFromActiveScope(),
+    };
+    emit({ type: "harness.run.started", ...fork });
+    emit({ type: "harness.run.completed", ...fork, ...completed });
+    emit({
+      type: "harness.run.completed",
+      ...harness,
+      trace: createDiagnosticTraceContextFromActiveScope(),
+      ...completed,
+    });
+  });
+  await waitForDiagnosticEventsDrained();
+  await service.stop?.(ctx);
+  const spans = receiver.capturedSpans;
+  expect(spans).toHaveLength(4);
+  const root = spans.find((span) => !span.parentSpanId);
+  const attributes = { "openclaw.trigger": "skill-workshop-review" };
+  expect(root).toMatchObject({ name: "openclaw.skill_workshop_review.run", attributes });
+  const harnesses = spans.filter((span) => span.name === "openclaw.harness.run");
+  expect(harnesses).toHaveLength(3);
+  for (const harness of harnesses) {
+    expect
+      .soft(harness)
+      .toMatchObject({ parentSpanId: root?.spanId, traceId: root?.traceId, attributes });
+  }
+});
+
+test("keeps label attempts on the requesting turn even after it ends", async () => {
+  const receiver = startLocalOtlpReceiver();
+  const port = await receiver.listen();
+  onTestFinished(() => receiver.close());
+  releasePreloadedOtelGlobals();
+  const { service, ctx } = await startOtelService({
+    endpoint: `http://127.0.0.1:${port}`,
+    traces: true,
+    logs: true,
+  });
+  const turn = { ...runBase, trace: createDiagnosticTraceContext() };
+  emit({ type: "run.started", ...turn });
+  const expectedWarnings: Array<{ traceId: string; spanId?: string }> = [];
+  const label = (owner = turn.trace) => {
+    expectedWarnings.push({ traceId: owner.traceId, spanId: owner.spanId });
+    return runWithDiagnosticTraceContext(owner, () =>
+      runOtelBackgroundCompletion(
+        "conversation-label",
+        async () => {
+          emit({ type: "log.record", level: "WARN", message: "Synthetic label warning" });
+        },
+        true,
+      ),
+    );
+  };
+  await waitForDiagnosticEventsDrained();
+  await label();
+  await label(createChildDiagnosticTraceContext(turn.trace));
+  emit({ type: "run.completed", ...turn, ...completed });
+  await waitForDiagnosticEventsDrained();
+  await label();
+  const processed = createDiagnosticTraceContext();
+  emit({ type: "message.processed", channel: "web", trace: processed, ...completed });
+  await waitForDiagnosticEventsDrained();
+  await label(processed);
+  const finishedRun = createDiagnosticTraceContext();
+  const finishedHarness = createDiagnosticTraceContext();
+  emit({ type: "run.completed", ...runBase, ...completed, outcome: "error", trace: finishedRun });
+  emit({
+    type: "harness.run.completed",
+    ...runBase,
+    ...completed,
+    harnessId: "openclaw",
+    trace: finishedHarness,
+  });
+  await waitForDiagnosticEventsDrained();
+  await label(finishedRun);
+  await label(finishedHarness);
+  const http = createDiagnosticTraceContext({ httpRequest: true });
+  const end = startDiagnosticGatewayHttpSpan(http, "POST", "https");
+  emit({ type: "message.processed", channel: "web", trace: http, ...completed });
+  await waitForDiagnosticEventsDrained();
+  await label(http);
+  end?.(200, false);
+  await label(createChildDiagnosticTraceContext(http));
+  await waitForDiagnosticEventsDrained();
+  await service.stop?.(ctx);
+  expect(receiver.capturedLogRecords).toMatchObject(expectedWarnings);
+  const spans = receiver.capturedSpans;
+  const roots = spans.filter((span) => !span.parentSpanId);
+  expect(roots.map((span) => span.name).toSorted()).toEqual([
+    "POST",
+    "openclaw.harness.run",
+    "openclaw.message.processed",
+    "openclaw.run",
+    "openclaw.run",
+  ]);
+  const request = roots.find((span) => span.name === "POST");
+  expect(
+    spans.filter((span) => span.parentSpanId === request?.spanId).map((span) => span.name),
+  ).toEqual(["openclaw.message.processed"]);
+  const liveRun = roots.find(
+    (span) => span.name === "openclaw.run" && span.attributes["openclaw.outcome"] === "completed",
+  );
+  expect(liveRun).toBeDefined();
+  for (const root of spans.filter(
+    (span) =>
+      span.name === "openclaw.run" ||
+      span.name === "openclaw.message.processed" ||
+      span.name === "openclaw.harness.run",
+  )) {
+    const calls = spans.filter((span) => span.parentSpanId === root.spanId);
+    const attempts = root === liveRun ? 6 : root.parentSpanId ? 4 : 2;
+    expect(calls.map((call) => call.name).toSorted()).toEqual([
+      ...Array<string>(attempts).fill("openclaw.model.call"),
+      ...Array<string>(attempts).fill("openclaw.model.usage"),
+    ]);
+    for (const call of calls) {
+      expect(call.traceId).toBe(root.traceId);
+      if (call.name === "openclaw.model.usage") {
+        expect(call.attributes["openclaw.purpose"]).toBe("conversation-label");
+      }
+      expect(call.attributes["openclaw.parent_missing"]).toBeUndefined();
+    }
+  }
 });
 
 test("exports cache-write TTL facts without duplicate generic usage", async () => {
