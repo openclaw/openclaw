@@ -13,6 +13,7 @@ import {
   runWithDiagnosticSpanParent,
   type DiagnosticTraceContext,
 } from "./diagnostic-trace-context.js";
+import { isLocalDiagnosticSpan } from "./diagnostic-trace-origin.js";
 
 type McpRequest = {
   serverName: string;
@@ -173,7 +174,9 @@ export async function runWithChannelTurnTrace<T>(
 ): Promise<T> {
   let start = tracePropagationState.activeBridge?.startChannelTurn;
   if (!start) {
-    return run();
+    return origin === "inbound" && !getActiveDiagnosticTraceContext()
+      ? runWithDiagnosticTraceContext(createDiagnosticTraceContextFromActiveScope(), run)
+      : run();
   }
   const active = getActiveDiagnosticTraceContext();
   const prepared = preparedTurn.getStore();
@@ -429,6 +432,9 @@ export function runWithExportedDiagnosticTraceContext<T>(
   run: () => T,
 ): T {
   const bridge = tracePropagationState.activeBridge;
+  if (!bridge && trace?.spanId && isLocalDiagnosticSpan(trace)) {
+    return runWithDiagnosticTraceContext(trace, run);
+  }
   if (trace?.spanId && bridge) {
     let available = Boolean(resolveExportedTraceContext(bridge, trace)?.spanId);
     if (!available) {

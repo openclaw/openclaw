@@ -1111,6 +1111,37 @@ test.each(["resolver", "late"] as const)(
   },
 );
 
+test("links standalone and restored sends to their event-only senders", async () => {
+  await startOtelService({
+    traces: true,
+    configure(fixture) {
+      delete fixture.internalDiagnostics!.registerTracePropagationBridge;
+    },
+  });
+  await sendOtelBufferedReply("discord", false);
+  const run = { ...runBase, trace: createDiagnosticTraceContext() };
+  emit({ type: "run.started", ...run });
+  emit({ type: "run.completed", ...run, ...completed });
+  await waitForDiagnosticEventsDrained();
+  await runWithDiagnosticTraceContext(createDiagnosticTraceContext(), () =>
+    deliverAnnouncement(run.trace),
+  );
+  await waitForDiagnosticEventsDrained();
+  const spans = sdk.exporter.getFinishedSpans();
+  for (const [channel, origin] of [
+    ["discord", "openclaw.message.processed"],
+    ["matrix", "openclaw.run"],
+  ]) {
+    const parent = spans.find((s) => s.name === origin);
+    const delivery = spans.find(
+      (s) => s.name === "openclaw.message.delivery" && s.attributes["openclaw.channel"] === channel,
+    );
+    expect(parent, channel).toBeDefined();
+    expect.soft(delivery?.parentSpanContext?.spanId, channel).toBe(parent?.spanContext().spanId);
+    expect.soft(delivery?.spanContext().traceId, channel).toBe(parent?.spanContext().traceId);
+  }
+});
+
 test("keeps event-only group deliveries on exported processing spans", async () => {
   await startOtelService({
     traces: true,
