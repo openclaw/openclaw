@@ -25,6 +25,7 @@ export type PreparedSlackMessage = {
   relayIdentity?: SlackSendIdentity;
   eventScope?: SlackEventScope;
   turnAdoptionLifecycle?: GetReplyOptions["turnAdoptionLifecycle"];
+  queuedMessage?: NonNullable<GetReplyOptions["turnAdoptionLifecycle"]>["queuedMessage"];
   route: ResolvedAgentRoute;
   channelConfig: SlackChannelConfigResolved | null;
   replyTarget: string;
