@@ -240,7 +240,7 @@ With `requireMention: true`, a captionless clip passes the gate when its transcr
 
 ### Inbound attachments
 
-Files are downloaded with the bot token into the media store. If a download fails, the message is still processed with a file placeholder.
+Files download into the media store using the bot token. Failed downloads leave a placeholder; message processing continues.
 
 The per-file cap is the first value set of `channels.slack.accounts.<id>.mediaMaxMb`, `channels.slack.mediaMaxMb`, `agents.defaults.mediaMaxMb`, then Slack's 1 GB file limit.
 
@@ -250,8 +250,8 @@ SSH sandboxes copy files up to the largest of 50 MiB, `agents.defaults.mediaMaxM
 
 - Text chunks use `channels.slack.textChunkLimit` (default `8000`, capped at Slack's message-length limit).
 - Long captions use the first chunk as the upload comment and send the rest as follow-up messages.
-- Outbound files use `channels.slack.accounts.<id>.mediaMaxMb`, then `channels.slack.mediaMaxMb`, then `agents.defaults.mediaMaxMb` when configured. Otherwise the defaults are 6 MB for images, 16 MB for audio and video, and 100 MB for documents. These are OpenClaw limits, not Slack’s upload limit. An operator can raise `channels.slack.mediaMaxMb`.
-- A generated file rejected as too large is not retried unchanged. While the Gateway stays running, the requester gets a recovery turn with the limit and the setting to raise. After a restart, that recovery explanation is not guaranteed.
+- Outbound account/channel/agent caps override OpenClaw defaults: images 6 MB, audio/video 16 MB, documents 100 MB. Operators can raise `channels.slack.mediaMaxMb`.
+- Oversized generations are not retried. Recovery replies name the cap and setting; restart recovery may remain silent.
 
 ### Delivery targets
 
