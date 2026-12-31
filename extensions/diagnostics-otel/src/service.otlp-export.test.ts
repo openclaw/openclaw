@@ -50,6 +50,7 @@ import {
   sendOtelBufferedReply,
   sendOtelChannelReply,
   deliverTelegramTestVideo,
+  deliverTestPayload,
   sendOtelCronAnnouncement,
   sendReplyWithDiagnosticsOff,
   startDiagnosticGatewayHttpSpan,
@@ -1212,6 +1213,63 @@ test("marks a rejected turn before resolver startup only when processing is unre
   ]);
   expect(turns[4]?.parentSpanId).toBe(turns[3]?.spanId);
   expect(JSON.stringify(receiver.capturedBodyText)).not.toContain(failure.message);
+});
+
+test("distinguishes a failed observer recording from suppressed dispatch", async () => {
+  await startOtelService({ traces: true });
+  const failure = new Error("synthetic recording failure");
+  await expect(
+    sendOtelChannelReply("discord", "observer-skip", {
+      when: "record",
+      run: () => {
+        throw failure;
+      },
+    }),
+  ).rejects.toBe(failure);
+  await expect(sendOtelChannelReply("discord", "observer-skip")).resolves.toMatchObject({
+    dispatchResult: { queuedFinal: false },
+  });
+  const spans = sdk.exporter.getFinishedSpans();
+  expect(spans.some((s) => s.name === "openclaw.message.delivery")).toBe(false);
+  expect(
+    spans.filter((s) => s.name === "openclaw.message.processed").map((s) => s.status.code),
+  ).toEqual([SpanStatusCode.ERROR, SpanStatusCode.UNSET]);
+});
+
+test("resumes a retryable turn when the exporter reloads during recording", async () => {
+  const { service, ctx } = await startOtelService({ traces: true });
+  await sendOtelChannelReply("discord", "retry", { when: "record", run: () => service.start(ctx) });
+  const turns = sdk.exporter
+    .getFinishedSpans()
+    .filter((span) => span.name === "openclaw.message.processed");
+  expect(turns.map((s) => [s.attributes["openclaw.outcome"], s.status.code])).toEqual([
+    [undefined, SpanStatusCode.UNSET],
+    ["completed", SpanStatusCode.UNSET],
+  ]);
+});
+
+test("keeps a deferred delivery under a settled turn across exporter reload", async () => {
+  const { service, ctx } = await startOtelService({ traces: true });
+  const release = Promise.withResolvers<void>();
+  let deferred: Promise<unknown> | undefined;
+  await sendOtelChannelReply("discord", "early", {
+    when: "before",
+    run: () => {
+      deferred = release.promise.then(() => deliverTestPayload("discord"));
+    },
+  });
+  const turn = sdk.exporter.getFinishedSpans().find((s) => s.name === "openclaw.message.processed");
+  expect(turn).toBeDefined();
+  expect(deferred).toBeDefined();
+  await service.start(ctx);
+  release.resolve();
+  await deferred;
+  await waitForDiagnosticEventsDrained();
+  const deliveries = sdk.exporter
+    .getFinishedSpans()
+    .filter((s) => s.name === "openclaw.message.delivery");
+  expect(deliveries).toHaveLength(2);
+  expect(deliveries[1]?.parentSpanContext?.spanId).toBe(turn?.spanContext().spanId);
 });
 
 test("keeps a routed observer retry on one processing span", async () => {

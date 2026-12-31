@@ -39,7 +39,7 @@ const HTTP_METHODS = new Set([
   "TRACE",
 ]);
 
-export type InterruptedChannelTurn = { context?: SpanContext; reported: boolean };
+export type RetainedChannelTurn = { context?: SpanContext; reported: boolean };
 
 export function createDiagnosticsTraceRuntime(
   tracer: Tracer,
@@ -47,7 +47,7 @@ export function createDiagnosticsTraceRuntime(
     captureContent?: boolean;
     sdkPreloaded?: boolean;
     dispatchSpans: RpcDispatchSpans;
-    interruptedChannelTurns: Map<string, InterruptedChannelTurn>;
+    retainedChannelTurns: Map<string, RetainedChannelTurn>;
   },
 ) {
   const activeTrustedSpans = new Map<string, ReturnType<typeof tracer.startSpan>>();
@@ -75,7 +75,16 @@ export function createDiagnosticsTraceRuntime(
     { kind: "turn" | "skill-workshop-review"; trace: DiagnosticTraceContext }
   >();
   const retainedHttpContexts = new Map<string, SpanContext>();
-  const { interruptedChannelTurns } = runtimeOptions;
+  const { retainedChannelTurns } = runtimeOptions;
+  const retainChannelTurn = (
+    key: string,
+    span: ReturnType<typeof tracer.startSpan>,
+    reported: boolean,
+  ) => {
+    const { traceId, spanId, traceFlags } = span.spanContext();
+    retainedChannelTurns.set(key, { context: { traceId, spanId, traceFlags }, reported });
+    pruneMapToMaxSize(retainedChannelTurns, MAX_RETAINED_TRUSTED_SPAN_CONTEXTS);
+  };
   const stopActiveTrustedSpans = () => {
     const stopAt = Date.now();
     retainedTrustedSpanContexts.clear();
@@ -87,12 +96,11 @@ export function createDiagnosticsTraceRuntime(
     ])) {
       const scope = channelTurnSpans.has(span) ? owners.get(span)?.trace : undefined;
       if (scope?.spanId) {
-        const { traceId, spanId, traceFlags } = span.spanContext();
-        interruptedChannelTurns.set(retainedTrustedSpanContextKey(scope.traceId, scope.spanId), {
-          context: { traceId, spanId, traceFlags },
-          reported: Boolean(channelTurnSpans.get(span)),
-        });
-        pruneMapToMaxSize(interruptedChannelTurns, MAX_RETAINED_TRUSTED_SPAN_CONTEXTS);
+        retainChannelTurn(
+          retainedTrustedSpanContextKey(scope.traceId, scope.spanId),
+          span,
+          Boolean(channelTurnSpans.get(span)),
+        );
       }
       endSpan(span, stopAt);
     }
@@ -165,7 +173,7 @@ export function createDiagnosticsTraceRuntime(
         : undefined) ??
       retainedHttpContexts.get(key) ??
       retainedTrustedSpanContexts.get(key) ??
-      interruptedChannelTurns.get(key)?.context
+      retainedChannelTurns.get(key)?.context
     );
   };
   const activeTrustedSpanAlias = (spanId: string, owner: string | undefined) => {
@@ -212,7 +220,7 @@ export function createDiagnosticsTraceRuntime(
     }
     if (
       traceContext.spanId &&
-      interruptedChannelTurns.has(
+      retainedChannelTurns.has(
         retainedTrustedSpanContextKey(traceContext.traceId, traceContext.spanId),
       )
     ) {
@@ -458,11 +466,8 @@ export function createDiagnosticsTraceRuntime(
   ) => {
     if (context?.spanId) {
       const key = retainedTrustedSpanContextKey(context.traceId, context.spanId);
-      const interrupted = interruptedChannelTurns.get(key);
-      if (interrupted) {
-        const { traceId, spanId, traceFlags } = span.spanContext();
-        interrupted.context = { traceId, spanId, traceFlags };
-        interrupted.reported = true;
+      if (channelTurnSpans.has(span) || retainedChannelTurns.has(key)) {
+        retainChannelTurn(key, span, true);
       }
       if (activeTrustedSpans.get(context.spanId) === span) {
         completeTrackedLifecycleSpan(context, span, endTimeMs);
@@ -486,11 +491,9 @@ export function createDiagnosticsTraceRuntime(
     if (!areDiagnosticsEnabledForProcess() || !id) {
       return undefined;
     }
-    const interrupted = interruptedChannelTurns.get(
-      retainedTrustedSpanContextKey(scope.traceId, id),
-    );
+    const retained = retainedChannelTurns.get(retainedTrustedSpanContextKey(scope.traceId, id));
     const active = activeTrustedSpans.get(id);
-    if (interrupted?.reported || (active && !interrupted)) {
+    if (retained?.reported || (active && !retained)) {
       return undefined;
     }
     const span =

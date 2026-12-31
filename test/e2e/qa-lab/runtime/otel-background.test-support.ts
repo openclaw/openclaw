@@ -241,6 +241,7 @@ export async function sendOtelChannelReply(
     | "after-dispatch"
     | "retry"
     | "observer-retry"
+    | "observer-skip"
     | "exhausted"
     | "placeholder"
     | "receipt-only"
@@ -276,7 +277,7 @@ export async function sendOtelChannelReply(
         storePath: ":memory:",
         ctxPayload,
         admission:
-          phase === "observer-retry"
+          phase === "observer-retry" || phase === "observer-skip"
             ? { kind: "observeOnly", reason: "broadcast-observer" }
             : undefined,
         recordInboundSession: async () => {
@@ -452,7 +453,7 @@ function deliverAnnouncement(trace: DiagnosticTraceContext) {
   return runWithExportedDiagnosticTraceContext(trace, () => deliverTestPayload("matrix"));
 }
 
-async function deliverTestPayload(
+export async function deliverTestPayload(
   id: string,
   outcome?: Parameters<typeof sendOtelChannelReply>[1],
 ) {

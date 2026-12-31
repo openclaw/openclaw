@@ -59,7 +59,7 @@ import { createToolAndSystemRecorders } from "./service-recorders-tools.js";
 import { createUsageRecorders } from "./service-recorders-usage.js";
 import { createRpcDispatchSpans } from "./service-rpc-dispatch-spans.js";
 import { resolveTraceOptions } from "./service-trace-options.js";
-import { createDiagnosticsTraceRuntime, type InterruptedChannelTurn } from "./service-traces.js";
+import { createDiagnosticsTraceRuntime, type RetainedChannelTurn } from "./service-traces.js";
 import type { OtelLogsExporter, TelemetryExporterDiagnosticEvent } from "./service-types.js";
 
 const mcpMethods = new Set([
@@ -249,7 +249,7 @@ export function createDiagnosticsOtelService(
   serviceVersion?: string,
 ): OpenClawPluginService {
   let state: DiagnosticsOtelState = {};
-  const interruptedChannelTurns = new Map<string, InterruptedChannelTurn>();
+  const retainedChannelTurns = new Map<string, RetainedChannelTurn>();
   let previousTraceRoute: string | undefined;
   let preserveExporterRoutesOnNextStop = false;
 
@@ -625,7 +625,7 @@ export function createDiagnosticsOtelService(
           ? "external"
           : traceRouteKey(effectiveTraceUrl, headers, clientIdentity);
         if (previousTraceRoute !== traceRoute) {
-          for (const turn of interruptedChannelTurns.values()) {
+          for (const turn of retainedChannelTurns.values()) {
             delete turn.context;
           }
           previousTraceRoute = traceRoute;
@@ -633,7 +633,7 @@ export function createDiagnosticsOtelService(
       }
       const diagnosticsTrace = createDiagnosticsTraceRuntime(tracer, {
         dispatchSpans,
-        interruptedChannelTurns,
+        retainedChannelTurns,
         captureContent,
         sdkPreloaded,
       });

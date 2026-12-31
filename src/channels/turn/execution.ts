@@ -160,9 +160,7 @@ export async function runPreparedChannelTurnCore<
       await params.runDispatchLifecycle?.onDispatchSkipped("botLoopProtection");
       return botLoopDrop;
     }
-    return admission.kind === "observeOnly" && options.suppressObserveOnlyDispatch
-      ? runAdmittedTurn()
-      : runWithChannelTurnTrace(params.channel, "prepared", params.ctxPayload, runAdmittedTurn);
+    return runWithChannelTurnTrace(params.channel, "prepared", params.ctxPayload, runAdmittedTurn);
   });
 
   async function runAdmittedTurn(): Promise<ChannelTurnResult<TDispatchResult>> {

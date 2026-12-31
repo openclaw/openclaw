@@ -140,6 +140,7 @@ export async function runWithChannelTurnTrace<T>(
   const active = getActiveDiagnosticTraceContext();
   const prepared = preparedTurn.getStore();
   if (prepared?.message === message && prepared.trace === active) {
+    prepared.resume();
     return preparedTurn.exit(run);
   }
   const trace =
