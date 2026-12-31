@@ -40,12 +40,12 @@ internal fun gatewayAccessLabel(
     else -> nativeString("Limited")
   }
 
-/** Pairing again only helps when the person's role allows admin access. */
+/** Pairing again only helps when the person's role allows admin access; older Gateways do not report the role. */
 internal fun gatewayLimitedAccessText(roleAllowsAdmin: Boolean?): String =
-  if (roleAllowsAdmin == false) {
-    nativeString("Your role on this Gateway does not include admin access. Ask a Gateway admin to change it.")
-  } else {
-    nativeString("Reconnect with full operator access to change Gateway settings.")
+  when (roleAllowsAdmin) {
+    false -> nativeString("Your role on this Gateway does not include admin access. Ask a Gateway admin to change it.")
+    true -> nativeString("This phone was paired with limited access. On a secure connection, create a full-access setup code in the web app or with openclaw qr, then enter it here.")
+    null -> nativeString("This phone may have been paired with limited access. On a secure connection, create a full-access setup code in the web app or with openclaw qr, then enter it here. If your role is limited, ask a Gateway admin.")
   }
 
 @Composable
@@ -53,6 +53,7 @@ internal fun GatewayAccessScreen(
   viewModel: MainViewModel,
   gatewayName: String,
   onReviewPairing: () -> Unit,
+  onEnterSetupCode: () -> Unit,
   onDiagnostics: () -> Unit,
   onOpenGateway: () -> Unit,
   onBack: () -> Unit,
@@ -78,7 +79,12 @@ internal fun GatewayAccessScreen(
         value = if (nodeConnected) nativeString("Online") else nativeString("Offline"),
       )
     }
-    if (display.isConnected && !adminAvailable) SettingsCopy(gatewayLimitedAccessText(roleAllowsAdmin))
+    if (display.isConnected && !adminAvailable) {
+      SettingsCopy(gatewayLimitedAccessText(roleAllowsAdmin))
+      if (roleAllowsAdmin != false) {
+        SettingsRow(title = nativeString("Enter setup code"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_keyboard), onClick = onEnterSetupCode)
+      }
+    }
     SettingsRow(title = nativeString("Review pairing"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_devices), onClick = onReviewPairing)
     SettingsRow(title = nativeString("Diagnostics"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_troubleshoot), onClick = onDiagnostics)
   }
