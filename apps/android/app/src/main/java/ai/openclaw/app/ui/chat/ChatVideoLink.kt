@@ -193,6 +193,7 @@ internal fun ChatYouTubeCard(
       Box(
         modifier =
           Modifier
+            .padding(top = 4.dp)
             .fillMaxWidth()
             .aspectRatio(16f / 9f)
             .clip(RoundedCornerShape(18.dp))
