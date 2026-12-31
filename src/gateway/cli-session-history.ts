@@ -11,6 +11,7 @@ import type {
 import { SessionTranscriptProjectionUnavailableError } from "../config/sessions/session-transcript-projection-error.js";
 import { registerNodeSqliteDisposeCallback } from "../infra/kysely-sync-cache-state.js";
 import { sqlPublicationAnchor, type EngineConnection } from "../infra/sql-connection.js";
+import { isSqliteFullError } from "../infra/sqlite-error-diagnostics.js";
 import {
   resolveHistoryAnchorPageRange,
   resolveTranscriptPageEnd,
@@ -73,7 +74,9 @@ type CachedIndex = {
 };
 const indexes = new Map<string, CachedIndex>();
 const pendingBuilds = new Map<string, Promise<void>>();
-const MAX_INDEXES = 8;
+const MIN_INDEXES = 8;
+const MAX_INDEXES = 32;
+const MAX_INDEX_FILE_BYTES = 1024 * 1024 * 1024;
 
 function mergedPrefix(index: CliSessionHistoryIndex, count: number) {
   const hash = createHash("sha256");
@@ -182,6 +185,20 @@ export async function prepareCliSessionHistoryReader(
   params: ChatHistoryPageParams,
   readers: Readers,
 ) {
+  try {
+    return await prepareReader(params, readers);
+  } catch (error) {
+    if (params.entry?.incognito || indexes.size <= MIN_INDEXES || !isSqliteFullError(error)) {
+      throw error;
+    }
+    while (indexes.size > MIN_INDEXES) {
+      retire(indexes.keys().next().value!);
+    }
+    return prepareReader(params, readers);
+  }
+}
+
+async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
   if (params.ignoreCliSessionImports) {
     return undefined;
   }
@@ -377,8 +394,17 @@ export async function prepareCliSessionHistoryReader(
           ),
         };
         indexes.set(identity, cached);
-        while (indexes.size > MAX_INDEXES) {
-          retire(indexes.keys().next().value!);
+        let fileBytes = 0;
+        for (const { index: held } of indexes.values()) {
+          fileBytes += held.fileBytes;
+        }
+        while (
+          indexes.size > MIN_INDEXES &&
+          (indexes.size > MAX_INDEXES || fileBytes > MAX_INDEX_FILE_BYTES)
+        ) {
+          const [oldest, { index: held }] = indexes.entries().next().value!;
+          fileBytes -= held.fileBytes;
+          retire(oldest);
         }
       } else {
         cached = {

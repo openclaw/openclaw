@@ -203,6 +203,27 @@ struct ChatOpenRowRefreshTests {
         #expect(await gateway.requests == ["50 all", "5 \(Self.open)"])
     }
 
+    @Test(arguments: [nil, "parentSessionKey", "spawnedBy"])
+    func `a reply in another chat reads the open chat only for a helper`(parent: String?) async throws {
+        let (model, gateway) = try self.model([
+            Self.row(Self.open, model: "atlas"),
+            Self.row(Self.other, model: "atlas"),
+        ])
+        await model.fetchSessions(limit: 50)
+        let link = parent.map { #","\#($0)":"\#(Self.open)"# + "\"" } ?? ""
+        let changed = try JSONDecoder().decode(
+            OpenClawChatSessionEntry.self,
+            from: Data((#"{"key":"\#(Self.other)","model":"atlas","updatedAt":2"# + link + "}").utf8))
+        for phase in ["start", "end"] {
+            await model.handleTransportEvent(.sessionsChanged(.init(
+                sessionKey: Self.other, reason: "lifecycle", phase: phase, runId: "run", session: changed)))?.value
+        }
+
+        let read = "5 \(Self.open)"
+        #expect(await gateway.requests == ["50 all"] + (parent == nil ? [] : [read, read]))
+        #expect(model.sessions.first { $0.key == Self.other }?.updatedAt == 2)
+    }
+
     @Test func `a change to the open chat reads only that chat`() async throws {
         let (model, gateway) = try self.model([
             Self.row(Self.open, model: "atlas"),

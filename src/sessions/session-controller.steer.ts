@@ -347,6 +347,7 @@ export async function sendSessionControllerSteer(
   if (!steer) {
     return queued("unavailable");
   }
+  input.paused = undefined;
   if (
     steer.timing === "after-tool" &&
     steer.requestedAtSequence === undefined &&

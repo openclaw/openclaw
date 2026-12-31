@@ -6,6 +6,7 @@ import {
   isGatewayAvailable,
 } from "../gateway-availability.ts";
 import { listen } from "../reactive/listener.ts";
+import { isUnfinishedSubagent } from "../session-run-state.ts";
 import { createSessionEventRefreshCoordinator } from "./event-refresh-coordinator.ts";
 import { appendSessionResults, preserveCurrentSessionRow } from "./reconcile.ts";
 import { normalizeAgentId } from "./session-key.ts";
@@ -89,7 +90,7 @@ export function createSessionRosterRefresh(
   const scheduleManagedLists = (
     matches: (entry: ManagedSessionList) => boolean,
     excludedKey?: string,
-    options: { foreground?: boolean; readAt?: number } = {},
+    options: { foreground?: boolean; readAt?: number; workingOwners?: readonly unknown[] } = {},
   ) => {
     primaryWindows.retire((entry) => entry.key !== excludedKey && matches(entry));
     for (const entry of managedLists.values()) {
@@ -113,7 +114,21 @@ export function createSessionRosterRefresh(
         ) {
           void refreshManagedList(entry, { append: false, invalidated: true });
         } else {
-          entry.coordinator.schedule();
+          const ownedWork =
+            entry.scope.subagentView === "working" &&
+            entry.scope.spawnedBy !== undefined &&
+            options.workingOwners?.includes(entry.scope.spawnedBy) &&
+            entry.listeners.size > 0 &&
+            isPageActive(entry);
+          entry.coordinator.schedule(
+            ownedWork
+              ? () =>
+                  !entry.snapshot.error &&
+                  entry.snapshot.result?.sessions.some(
+                    (row) => row.status === "queued" || isUnfinishedSubagent(row),
+                  ) === false
+              : undefined,
+          );
         }
       }
     }
@@ -609,6 +624,7 @@ export function createSessionRosterRefresh(
         primarySnapshotApplied?: boolean;
         affectsPrimary?: boolean;
         affectedLists?: ReadonlySet<ManagedSessionList>;
+        workingOwners?: readonly unknown[];
         readAt?: number;
       } = {},
     ) {
@@ -627,6 +643,7 @@ export function createSessionRosterRefresh(
       if (affected) {
         scheduleManagedLists((entry) => affected.has(entry), undefined, {
           readAt: options.readAt,
+          workingOwners: options.workingOwners,
         });
       } else {
         invalidateManagedLists(options.agentId);

@@ -287,17 +287,19 @@ async function recover(
   if (!rows) {
     return refused;
   }
-  const lookup = requestedCheck ?? pending;
-  const receipt =
-    lookup && selectRun() === run
-      ? reconcileRecovery(run, lookup.target, lookup.operation)
+  const readReceipt = (check = requestedCheck ?? pending) => {
+    const current = selectRun();
+    return check && current && isSameSubagentRunOwner(current, run)
+      ? reconcileRecovery(current, check.target, check.operation)
       : undefined;
+  };
+  let receipt = readReceipt();
   if (checking) {
     return receipt ?? { status: "unconfirmed", actions: [] };
   }
   if (run.recovery === "resuming" || run.recovery === "retrying") {
-    return currentClaim && action === currentClaim.operation && selectRun() === run
-      ? reconcileRecovery(run, currentClaim.target, currentClaim.operation)
+    return currentClaim && action === currentClaim.operation
+      ? (readReceipt(currentClaim) ?? refused)
       : refused;
   }
   const prepareOffer = async () => {
@@ -489,8 +491,11 @@ async function recover(
       throw error;
     }
   }
-  if (receipt && (!select(projection, rows) || selectRun() !== run)) {
-    return refused;
+  if (receipt) {
+    receipt = select(projection, rows) && readReceipt();
+    if (!receipt) {
+      return refused;
+    }
   }
   if (!offer) {
     return receipt ?? refused;

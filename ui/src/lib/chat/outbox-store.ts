@@ -704,6 +704,7 @@ export function writeStoredOutboxStore(
   }
   // Invalidate before fallible reads or retirement so a failed commit cannot cache a move.
   projectedStoreByStorage.get(storage)?.delete(target.key);
+  void import("./outbox-mirror.ts").then((mirror) => mirror.mirrorOutboxes(target)).catch(() => {});
   retireStoredIncognitoDrafts(store);
   retireEmptyComposerRecovery(store);
   const previous = storage.getItem(target.key);
