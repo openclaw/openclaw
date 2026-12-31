@@ -130,11 +130,6 @@ private class ChatBranchOpening(
   val selectionGeneration: Long,
 )
 
-private data class ChatBrowserPresentation(
-  val identity: List<String>,
-  val tab: ChatBrowserTab,
-)
-
 /** Full chat surface that wires MainViewModel state to messages, attachments, voice, and composer actions. */
 @Composable
 internal fun ChatScreen(
@@ -166,21 +161,8 @@ internal fun ChatScreen(
   val messageReactions by viewModel.chatMessageReactions.collectAsState()
   val canReact by viewModel.chatCanReact.collectAsState()
   val reactionViewerId by viewModel.chatReactionViewerId.collectAsState()
-  val browserPresentation =
-    remember(messages) {
-      messages.asReversed().firstNotNullOfOrNull { message ->
-        message.content.indices.reversed().firstNotNullOfOrNull { index ->
-          val activity = message.content[index].toolActivity
-          activity?.browserTab?.let { tab ->
-            ChatBrowserPresentation(
-              identity = activity.toolCallId?.let { listOf("tool", it) } ?: listOf("message", message.id, index.toString()),
-              tab = tab,
-            )
-          }
-        }
-      }
-    }
-  val dismissedBrowserPresentations by viewModel.chatBrowserDismissals.collectAsState()
+  val browserTabs = remember(messages) { chatBrowserTabs(messages) }
+  val turnBrowserTabs = remember(messages) { chatTurnBrowserTabs(messages) }
   val controlPage by viewModel.gatewayControlPage.collectAsState()
   val sourcePreviewConfig by viewModel.gatewaySourcePreviewConfig.collectAsState()
   val transcriptAnchor by viewModel.chatTranscriptAnchor.collectAsState()
@@ -547,6 +529,7 @@ internal fun ChatScreen(
     onDispose { pickers.forEach { it.dispose() } }
   }
   var detailsExpanded by rememberSaveable { mutableStateOf(false) }
+  var openBrowserTab by remember(composerOwner, selectionGeneration) { mutableStateOf<ChatBrowserTab?>(null) }
   var sharingPage by remember(composerOwner, selectionGeneration) { mutableStateOf<ChatSharingPage?>(null) }
   var composerFocus by remember(composerOwner, selectionGeneration) { mutableStateOf<ComposerFocus?>(null) }
 
@@ -868,9 +851,7 @@ internal fun ChatScreen(
             add(item("new-chat", nativeString("New chat"), newChatIcon, enabled = newChatEnabled) { startNewChat(false) })
             onOpenSideChat?.let { add(item("side-chat", nativeString("Side Chat"), sideChatIcon, action = it)) }
             add(item("dashboard", nativeString("Dashboard"), dashboardIcon) { onOpenDashboard(sessionKey) })
-            if (browserPresentation != null && composerOwnerReady) {
-              add(item("browser", nativeString("Browser"), browserIcon) { viewModel.reopenChatBrowser(composerOwner) })
-            }
+            if (browserTabs.isNotEmpty() && composerOwnerReady) add(item("browser", nativeString("Browser"), browserIcon) { openBrowserTab = browserTabs.first() })
             if (activeSession != null) add(item("share", nativeString("Share chat"), shareIcon) { sharingPage = ChatSharingPage.Invite })
             addAll(sessionItems)
           }
@@ -1038,23 +1019,8 @@ internal fun ChatScreen(
     tabletopPanes = tabletopPanes,
     features = features,
     conversationStatus = conversationStatus,
-    browser = { availableHeight ->
-      if (composerOwnerReady && dismissedBrowserPresentations[composerOwner] != browserPresentation?.identity) {
-        browserPresentation?.let { presentation ->
-          key(composerOwner, selectionGeneration) {
-            ChatBrowserCard(
-              tab = presentation.tab,
-              sessionKey = sessionKey,
-              page = controlPage,
-              connected = gatewayConnectionDisplay.isConnected,
-              canControl = operatorScopesAllowAdmin(operatorScopes),
-              availableHeight = availableHeight,
-              onClose = { viewModel.dismissChatBrowser(composerOwner, presentation.identity) },
-            )
-          }
-        }
-      }
-    },
+    browserTabs = turnBrowserTabs,
+    onOpenBrowserTab = { openBrowserTab = it },
     header = { onJumpToLatest, compactHeight, tabletop ->
       if ((!compactHeight || tabletop) && !detailsExpanded) headerContent(onJumpToLatest) { detailsExpanded = false }
     },
@@ -1483,6 +1449,18 @@ internal fun ChatScreen(
     }
   }
   sharingPage?.let { page -> ChatSharingSheet(viewModel, page, onDismiss = { sharingPage = null }) }
+  openBrowserTab?.let { tab ->
+    ChatBrowserSheet(
+      tabs = browserTabs,
+      initialTab = tab,
+      sessionKey = sessionKey,
+      page = controlPage,
+      connected = gatewayConnectionDisplay.isConnected,
+      canControl = operatorScopesAllowAdmin(operatorScopes),
+      onReconnect = viewModel::refreshGatewayConnection,
+      onDismiss = { openBrowserTab = null },
+    )
+  }
   reviewDiff.visible?.let { opening ->
     key(opening) {
       SessionDiffSheet(

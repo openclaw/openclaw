@@ -1,5 +1,6 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.chat.ChatBrowserTab
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.chat.ChatHistoryAccess
@@ -68,7 +69,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.window.layout.DisplayFeature
@@ -132,7 +132,8 @@ internal fun ChatMessageList(
   tabletopPanes: TabletopPaneBounds?,
   features: List<DisplayFeature>,
   conversationStatus: @Composable () -> Unit,
-  browser: @Composable (Dp) -> Unit,
+  browserTabs: Map<String, ChatBrowserTab>,
+  onOpenBrowserTab: (ChatBrowserTab) -> Unit,
   header: @Composable ((() -> Unit)?, Boolean, Boolean) -> Unit,
   composer: @Composable ((() -> Unit)?, Boolean, Boolean) -> Unit,
 ) {
@@ -228,7 +229,7 @@ internal fun ChatMessageList(
             key(fullMessageOwner, selectionGeneration, sessionKey) {
               rememberChatCodeReaderForRow(messages, reply, fullMessageOwner, activeRunCount, visibleContent)
             }
-          ChatBrowserLayout(browser = browser, modifier = Modifier.fillMaxSize()) {
+          Box(Modifier.fillMaxSize()) {
             LazyColumn(
               modifier = Modifier.fillMaxSize().nestedScroll(readerScroll.nestedScrollConnection).onGloballyPositioned(readerScroll.navigation.anchors::viewportPlaced),
               state = readerScroll.listState,
@@ -248,7 +249,7 @@ internal fun ChatMessageList(
                 ChatReaderItem(chatTimelineItemKey(item)) {
                   when (item) {
                     is ChatTimelineItem.Message -> {
-                      val messageBubble: @Composable () -> Unit = {
+                      val bubble: @Composable () -> Unit = {
                         ChatBubble(
                           codeReaders = codeReaderFor(item),
                           messageId = item.message.id,
@@ -290,6 +291,17 @@ internal fun ChatMessageList(
                           senderLabel = item.message.senderLabel,
                           disclosure = { disclosure(item.message) },
                         )
+                      }
+                      val browserTab = browserTabs[item.message.id]
+                      val messageBubble: @Composable () -> Unit = {
+                        if (browserTab == null) {
+                          bubble()
+                        } else {
+                          Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                            bubble()
+                            ChatBrowserRow(browserTab, onOpen = { onOpenBrowserTab(browserTab) })
+                          }
+                        }
                       }
                       key(fullMessageOwner, selectionGeneration) {
                         val answer = sideAnswers[item.message.id]

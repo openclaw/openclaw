@@ -7387,6 +7387,21 @@ class NodeRuntime internal constructor(
     return written
   }
 
+  /** One connection for a chat detail, so a reconnect never redirects its answer or its action. */
+  internal fun captureChatRequestLease(gatewayStableId: String): GatewaySession.RequestLease? =
+    when (mode) {
+      NodeRuntimeMode.Live -> {
+        operatorSession.captureRequestLease(gatewayStableId)
+      }
+
+      NodeRuntimeMode.ScreenshotFixture -> {
+        GatewaySession.RequestLease(endpointStableId = AndroidScreenshotFixture.gatewayId) { method, paramsJson, _, withEnqueue ->
+          withEnqueue {}
+          screenshotRequester(method, paramsJson)
+        }
+      }
+    }
+
   /** Loads the bounded uncommitted checkout snapshot for the native Review viewer. */
   suspend fun loadSessionDiff(
     sessionKey: String,
