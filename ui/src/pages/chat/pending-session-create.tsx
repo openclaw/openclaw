@@ -144,7 +144,7 @@ function PendingSessionCreateContent(
       snapshot.client,
       context.sessions.state.result?.sessions,
       draft?.sideChat?.parentSessionKey,
-    );
+    ).filter((candidate) => !context.sessions.archiveVisibility(candidate.key));
     const agentId = parseAgentSessionKey(props.sessionKey)?.agentId ?? "";
     const agent = context.agents.state.agentsList?.agents.find((entry) => entry.id === agentId);
     const creatingAgent =

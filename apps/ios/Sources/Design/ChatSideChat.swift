@@ -11,6 +11,10 @@ enum ChatSideChat {
         return "\(prefix) · \(title)"
     }
 
+    static func canArchive(_ chat: OpenClawChatSessionEntry) -> Bool {
+        !chat.isArchived && chat.sessionId?.trimmedNonEmpty != nil
+    }
+
     static func canCreate(scopes: Set<String>) -> Bool {
         !scopes.isDisjoint(with: ["operator.admin", "operator.write", "operator.sessions.write"])
     }
@@ -172,7 +176,16 @@ struct ChatSideChatLookup {
         guard case let .sessionsChanged(change) = OpenClawChatGatewayPayloadCodec.event(from: frame),
               change.reason == "delete" || change.session?.archived == true,
               let key = change.session?.key ?? change.sessionKey else { return }
+        self.remove(key)
+    }
+
+    mutating func remove(_ key: String) {
         self.chats.removeAll { $0.key == key }
+    }
+
+    mutating func restore(_ chat: OpenClawChatSessionEntry) {
+        self.remove(chat.key)
+        self.chats.append(chat)
     }
 
     /// Rows belong to the Gateway and person that returned them.
@@ -325,6 +338,7 @@ struct ChatSideChatSwitcher {
     let parent: OpenClawChatSessionEntry?
     let select: (String) -> Void
     let startNew: () -> Void
+    let archive: (OpenClawChatSessionEntry) -> Void
 }
 
 extension ChatSideChat {
@@ -428,6 +442,14 @@ struct ChatSideChatSheet: View {
             Picker("Side chats", selection: Binding(get: { current }, set: { switcher.select($0) })) {
                 ForEach(switcher.chats, id: \.key) { chat in
                     Text(verbatim: ChatSideChat.shortTitle(chat)).tag(chat.key)
+                }
+            }
+            if !isNew, let chat = switcher.chats.first(where: { $0.key == current }),
+               ChatSideChat.canArchive(chat)
+            {
+                Section {
+                    Button("Archive this side chat", systemImage: "archivebox") { switcher.archive(chat) }
+                        .accessibilityIdentifier("chat-side-chat-archive")
                 }
             }
         } label: {

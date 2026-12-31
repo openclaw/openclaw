@@ -206,6 +206,21 @@ struct ChatSideChatTests {
                 #"{"type":"event","event":"sessions.changed","payload":\#(payload)}"#.utf8)))
         }
         #expect(found.rows(for: owner).map(\.key) == ["two"])
+        found.remove("two")
+        #expect(found.rows(for: owner).isEmpty)
+        found.restore(rows[1])
+        found.restore(rows[1])
+        #expect(found.rows(for: owner).map(\.key) == ["two"])
+    }
+
+    @Test func `only a saved side chat that is not archived can be archived`() throws {
+        func canArchive(_ json: String) throws -> Bool {
+            try ChatSideChat.canArchive(
+                JSONDecoder().decode(OpenClawChatSessionEntry.self, from: Data(json.utf8)))
+        }
+        #expect(try canArchive(#"{"key":"side","sessionId":"s1"}"#))
+        #expect(try !canArchive(#"{"key":"side"}"#))
+        #expect(try !canArchive(#"{"key":"side","sessionId":"s1","archived":true}"#))
     }
 
     @Test func `a side chat is behind only once the main chat was used after it`() throws {

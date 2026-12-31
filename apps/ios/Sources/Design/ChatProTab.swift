@@ -167,7 +167,34 @@ struct ChatProTab: View {
                 if self.resumeSideChatDraft(parent: target, owner: owner) { return }
                 self.discardSideChatDraft()
                 self.openSideChatDraft(agentID: agentID, parent: model, target: target, owner: owner)
-            })
+            },
+            archive: { self.archiveSideChat($0, parent: model, target: target, owner: owner) })
+    }
+
+    /// Archives right away and returns to the parent chat. Undo restores the side chat, and shows it again only
+    /// if the person is still in that parent chat with no other side chat open.
+    private func archiveSideChat(
+        _ chat: OpenClawChatSessionEntry,
+        parent model: OpenClawChatViewModel,
+        target: OpenClawChatSessionTarget,
+        owner: ChatSideChatOwner)
+    {
+        guard !self.areSessionActionsDisabled else { return }
+        self.foundSideChats?.remove(chat.key)
+        model.setSessionArchived(chat, archived: true)
+        self.sideChat = nil
+        self.appModel.toasts.post(OpenClawToast(
+            String(localized: "Side chat archived"),
+            systemImage: "archivebox",
+            action: .undo {
+                Task { @MainActor in
+                    guard self.sideChatOwner == owner, await model.restoreSession(chat) else { return }
+                    if self.foundSideChats?.owner == owner { self.foundSideChats?.restore(chat) }
+                    guard self.sideChat == nil, self.sideChatRequest == nil, self.sideChatOwner == owner,
+                          self.viewModel === model, model.currentSessionTarget == target else { return }
+                    self.presentSideChat(ChatSideChatVisit(key: chat.key, appModel: self.appModel, incognito: false))
+                }
+            }))
     }
 
     private func sideChats(of parentKey: String, in model: OpenClawChatViewModel) -> [OpenClawChatSessionEntry] {

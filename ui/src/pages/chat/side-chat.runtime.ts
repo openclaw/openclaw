@@ -514,7 +514,11 @@ async function create(
 }
 
 async function findSideChats(host: SideChatHost): Promise<GatewaySessionRow[]> {
-  const loaded = sideChatsOf(host.state.sessionsResult?.sessions, host.parentSessionKey);
+  const reopenable = (rows: GatewaySessionRow[]) =>
+    rows.filter((row) => !host.context.sessions.archiveVisibility(row.key));
+  const loaded = reopenable(
+    sideChatsOf(host.state.sessionsResult?.sessions, host.parentSessionKey),
+  );
   const client = host.state.client;
   if (loaded.length || !client) {
     return loaded;
@@ -525,7 +529,7 @@ async function findSideChats(host: SideChatHost): Promise<GatewaySessionRow[]> {
     limit: 200,
     spawnedBy: host.parentSessionKey,
   });
-  return sideChatsOf(result.sessions, host.parentSessionKey);
+  return reopenable(sideChatsOf(result.sessions, host.parentSessionKey));
 }
 
 export async function openSideChat(

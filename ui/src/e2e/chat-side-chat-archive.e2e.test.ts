@@ -1,0 +1,139 @@
+import type { Page } from "playwright";
+import { expect, it } from "vitest";
+import { controlUiSessionPath, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { sideDraftPane, visibleChats } from "./chat-side-fork.test-support.ts";
+import { openChatSidePanelType } from "./chat-side-panel.test-support.ts";
+import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+
+const suite = createControlUiE2eSuite({ name: "Archive side chats" });
+const now = Date.now();
+const parentKey = "agent:main:main";
+const side = (id: string, label: string, minutesAgo: number) => ({
+  key: `agent:main:dashboard:${id}`,
+  sessionId: `session-${id}`,
+  kind: "direct" as const,
+  label,
+  createdSurface: "side-chat",
+  parentSessionKey: parentKey,
+  createdAt: now - minutesAgo * 60_000,
+  lastInteractionAt: now - minutesAgo * 60_000,
+  updatedAt: now - minutesAgo * 60_000,
+});
+const parent = {
+  key: parentKey,
+  sessionId: "session-main",
+  kind: "direct" as const,
+  lastInteractionAt: now,
+  updatedAt: now,
+};
+const latest = side("latest", "Latest question", 10);
+const older = side("older", "Older question", 20);
+const oldest = side("oldest", "Oldest question", 30);
+const archiveCurrent = (page: Page) => page.locator(".side-chat-switcher__archive:visible").last();
+const openMenu = (page: Page) =>
+  page.locator(".side-chat-switcher__trigger:visible").last().click();
+const rowArchive = (page: Page, title: string) =>
+  page
+    .locator(".side-chat-switcher__archive-item:visible")
+    .and(page.getByLabel(`Archive ${title}`));
+const undo = (page: Page) => page.locator(".app-toast__action:visible").last();
+const dismiss = (page: Page) => page.locator(".app-toast__dismiss:visible").last();
+const titled = (page: Page, title: string) =>
+  page.locator(".chat-pane__session-title:visible", { hasText: title }).first();
+
+suite.define(() => {
+  it("archives the open side chat, brings it back with Undo, and then reopens the next one", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        sessionKey: parentKey,
+        sessions: [parent, latest, older],
+      });
+      await page.goto(`${suite.server.baseUrl}chat`);
+      await openChatSidePanelType(page, "Side chat");
+      await expect.poll(() => page.url()).toContain("latest");
+      await archiveCurrent(page).click();
+      await expect.poll(() => visibleChats(page).count()).toBe(1);
+      expect(page.url()).not.toContain("latest");
+      await undo(page).click();
+      await expect.poll(() => visibleChats(page).count()).toBe(2);
+      await expect.poll(() => page.url()).toContain("latest");
+      expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
+
+      await archiveCurrent(page).click();
+      await expect.poll(() => visibleChats(page).count()).toBe(1);
+      await openChatSidePanelType(page, "Side chat");
+      await expect.poll(() => page.url()).toContain("older");
+      await dismiss(page).click();
+      await expect.poll(async () => (await gateway.getRequests("sessions.patch")).length).toBe(1);
+      expect((await gateway.getRequests("sessions.patch"))[0]?.params).toMatchObject({
+        key: latest.key,
+        archived: true,
+      });
+      expect(page.url()).toContain("older");
+    });
+  });
+
+  it("archives several from the menu without leaving the open side chat", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      await installMockGateway(page, {
+        sessionKey: parentKey,
+        sessions: [parent, latest, older, oldest],
+      });
+      await page.goto(`${suite.server.baseUrl}chat`);
+      await openChatSidePanelType(page, "Side chat");
+      await expect.poll(() => page.url()).toContain("latest");
+      await openMenu(page);
+      await rowArchive(page, "Older question").click();
+      await expect.poll(() => rowArchive(page, "Older question").count()).toBe(0);
+      expect(await rowArchive(page, "Oldest question").count()).toBe(1);
+      expect(await visibleChats(page).count()).toBe(2);
+      expect(page.url()).toContain("latest");
+      await rowArchive(page, "Oldest question").click();
+      await expect.poll(() => rowArchive(page, "Oldest question").count()).toBe(0);
+      expect(page.url()).toContain("latest");
+    });
+  });
+
+  it("starts a new side chat once every one is archived", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      await installMockGateway(page, { sessionKey: parentKey, sessions: [parent, latest] });
+      await page.goto(`${suite.server.baseUrl}chat`);
+      await openChatSidePanelType(page, "Side chat");
+      await expect.poll(() => page.url()).toContain("latest");
+      await archiveCurrent(page).click();
+      await expect.poll(() => visibleChats(page).count()).toBe(1);
+      await openChatSidePanelType(page, "Side chat");
+      await sideDraftPane(page).waitFor();
+    });
+  });
+
+  it("returns to the main chat from a side chat opened on its own", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      await installMockGateway(page, { sessionKey: parentKey, sessions: [parent, latest, older] });
+      await page.goto(new URL(controlUiSessionPath(latest.key), suite.server.baseUrl).href);
+      await archiveCurrent(page).click();
+      await expect.poll(() => page.url()).not.toContain("latest");
+      expect(await visibleChats(page).count()).toBe(1);
+      await undo(page).click();
+      await expect.poll(() => page.url()).toContain("latest");
+      await titled(page, "Latest question").waitFor();
+    });
+  });
+
+  it("does not pull you back when Undo comes after you moved on", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      await installMockGateway(page, { sessionKey: parentKey, sessions: [parent, latest, older] });
+      await page.goto(`${suite.server.baseUrl}chat`);
+      await openChatSidePanelType(page, "Side chat");
+      await expect.poll(() => page.url()).toContain("latest");
+      await archiveCurrent(page).click();
+      await expect.poll(() => visibleChats(page).count()).toBe(1);
+      await openChatSidePanelType(page, "Side chat");
+      await expect.poll(() => page.url()).toContain("older");
+      await undo(page).click();
+      await openMenu(page);
+      await rowArchive(page, "Latest question").waitFor();
+      expect(page.url()).toContain("older");
+    });
+  });
+});
