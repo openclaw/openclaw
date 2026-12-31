@@ -375,27 +375,40 @@ export async function deliverQueuedGeneratedMediaCompletion(params: {
         );
         assertRequesterAdmissionCurrent();
         if (intent?.namespace === "preparing" && intent.status === "failed") {
-          const retained = await appendAssistantMessageToSessionTranscript({
-            agentId,
-            sessionKey: canonicalKey,
-            storePath: params.storePath,
-            expectedSessionId: expectDefined(
-              binding?.sessionId ?? sessionEntry?.sessionId,
-              "queued media requester",
-            ),
-            expectedLifecycleRevision: binding
-              ? binding.lifecycleRevision
-              : (sessionEntry?.cronRunContinuation?.lifecycleRevision ??
-                sessionEntry?.lifecycleRevision ??
-                null),
-            idempotencyKey: `generated-media-retained:${entry.id}`,
-            assertCurrent: assertRequesterAdmissionCurrent,
-            beforeMessageWrite: ({ message }) => ({ ...message, display: false }),
-            content: [{ type: "text", text: SILENT_REPLY_TOKEN }],
-            mediaUrls,
-          });
-          if (!retained.ok) {
-            throw new Error("Failed generated-media preparation could not retain its files");
+          const transcript = await acquireTranscriptLease(
+            sessionGeneration,
+            {
+              sessionId: expectDefined(
+                binding?.sessionId ?? sessionEntry?.sessionId,
+                "queued media requester",
+              ),
+              lifecycleRevision: binding
+                ? binding.lifecycleRevision
+                : (sessionEntry?.cronRunContinuation?.lifecycleRevision ??
+                  sessionEntry?.lifecycleRevision ??
+                  null),
+            },
+            { exact: "lifecycle", env: queueContext.environment },
+          );
+          try {
+            const retained = await appendAssistantMessageToSessionTranscript({
+              agentId,
+              sessionKey: canonicalKey,
+              storePath: params.storePath,
+              idempotencyKey: `generated-media-retained:${entry.id}`,
+              assertCurrent: () => {
+                assertRequesterAdmissionCurrent();
+                transcript.assertCurrent();
+              },
+              beforeMessageWrite: ({ message }) => ({ ...message, display: false }),
+              content: [{ type: "text", text: SILENT_REPLY_TOKEN }],
+              mediaUrls,
+            });
+            if (!retained.ok) {
+              throw new Error("Failed generated-media preparation could not retain its files");
+            }
+          } finally {
+            transcript.release();
           }
           return await deadLetterSessionDelivery(
             entry,
