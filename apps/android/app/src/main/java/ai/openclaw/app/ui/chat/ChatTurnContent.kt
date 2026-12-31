@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
 import java.util.Locale
 
 internal object ChatUserMessageDisclosurePolicy {
@@ -214,6 +215,7 @@ internal fun ChatBubble(
         }
       }
     val groups = remember(orderedContent) { chatMessageContentGroups(orderedContent) }
+    val photoSlots = remember { Semaphore(CHAT_PHOTO_LOAD_LIMIT) }
     var transcriptShown = false
     val firstTextGroup = if (codeReaders == null) -1 else groups.indexOfFirst { parts -> parts.any { it.type == "text" } }
     caption?.let {
@@ -228,6 +230,7 @@ internal fun ChatBubble(
           inboundMediaBasePath = inboundMediaBasePath,
           loadImage = loadImageArtifact,
           loadMedia = loadMediaArtifact,
+          photoSlots = photoSlots,
         )
       } else {
         ChatMessageTextSurface(isUser) {

@@ -70,6 +70,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -376,6 +377,7 @@ internal fun ChatMessageAttachmentGroup(
   inboundMediaBasePath: String?,
   loadImage: suspend (String) -> GatewayLoadedImage?,
   loadMedia: suspend (String, GatewayMediaKind, Boolean) -> GatewayLoadedMedia?,
+  photoSlots: Semaphore,
 ) {
   val runs = remember(parts) { chatAttachmentRuns(parts) }
   Column(
@@ -392,6 +394,7 @@ internal fun ChatMessageAttachmentGroup(
             resolverReady = resolverReady,
             inboundMediaBasePath = inboundMediaBasePath,
             loadImage = loadImage,
+            slots = photoSlots,
           )
         } else {
           Box(Modifier.widthIn(max = 360.dp)) { ChatFileAttachment(content = run.single(), resolverReady = resolverReady, loadMedia = loadMedia) }
