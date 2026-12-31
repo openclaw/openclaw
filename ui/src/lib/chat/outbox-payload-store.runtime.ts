@@ -15,7 +15,7 @@ import {
 } from "./control-ui-database.runtime.ts";
 import { normalizeStoredQueueItem } from "./outbox-store-codec.ts";
 import { storedChatOutboxScopeKey, type StoredChatOutboxScope } from "./outbox-store-scope.ts";
-import { recordingTarget } from "./recording-target.ts";
+import { recordingTarget, saveRecording } from "./recording-target.ts";
 
 export const OUTBOX_PAYLOAD_STORE = "outboxPayloads";
 const MAX_PAYLOAD_BYTES = 25 * 1024 * 1024;
@@ -55,20 +55,40 @@ export function outboxPayloadStorageFailure(error: unknown): {
 
 function readRetainedPayloadUsage(
   store: IDBObjectStore,
-): Promise<{ count: number; bytes: number }> {
+  submission?: { prefix: string; item: ChatQueueItem },
+): Promise<{ count: number; bytes: number; localOnly: boolean }> {
   return new Promise((resolve, reject) => {
     const request = store.openCursor();
     let count = 0;
     let bytes = 0;
+    let localOnly = false;
     // Quota accounting must not retain an array containing every queued attachment.
     listen(request, "success", () => {
       try {
         const cursor = request.result;
         if (!cursor) {
-          resolve({ count, bytes });
+          resolve({ count, bytes, localOnly });
           return;
         }
         const value: unknown = cursor.value;
+        if (
+          submission &&
+          !localOnly &&
+          typeof cursor.key === "string" &&
+          cursor.key.startsWith(submission.prefix) &&
+          isRecord(value) &&
+          isRecord(value.recording) &&
+          value.recording.sendRunId === submission.item.sendRunId
+        ) {
+          const earlier = normalizeStoredQueueItem(value.recording);
+          const previous = recordingTarget(earlier?.attachments);
+          const target = recordingTarget(submission.item.attachments);
+          localOnly =
+            earlier?.savedRecording === "local" ||
+            !previous ||
+            previous.sessionId !== target?.sessionId ||
+            previous.leaf !== target.leaf;
+        }
         count += 1;
         bytes +=
           isRecord(value) &&
@@ -92,7 +112,7 @@ export async function writeOutboxPayload(
   owner: PayloadOwner,
   attachments: StoredAttachment[],
   item?: ChatQueueItem,
-): Promise<PayloadResult<PayloadReference>> {
+): Promise<PayloadResult<PayloadReference> & { localOnly?: boolean }> {
   const bytes = attachments.reduce((total, attachment) => total + attachmentSize(attachment), 0);
   if (bytes > MAX_PAYLOAD_BYTES) {
     return { status: "failed", reason: "capacity" };
@@ -113,25 +133,33 @@ export async function writeOutboxPayload(
     });
     const completed = transactionComplete(transaction);
     const store = transaction.objectStore(OUTBOX_PAYLOAD_STORE);
-    const { count, bytes: retainedBytes } = await readRetainedPayloadUsage(store).catch(
-      async (error: unknown) => {
-        await completed;
-        throw error;
-      },
-    );
+    const submission =
+      item?.sessionKey && item.sendRunId && recordingTarget(item.attachments)
+        ? {
+            prefix: recordingPrefix(owner, { sessionKey: item.sessionKey, agentId: item.agentId }),
+            item,
+          }
+        : undefined;
+    const {
+      count,
+      bytes: retainedBytes,
+      localOnly,
+    } = await readRetainedPayloadUsage(store, submission).catch(async (error: unknown) => {
+      await completed;
+      throw error;
+    });
     if (count >= MAX_RETAINED_PAYLOADS || retainedBytes + bytes > MAX_RETAINED_BYTES) {
       await completed;
       return { status: "failed", reason: "capacity" };
     }
-    const recording = item?.sessionKey && recordingTarget(item.attachments) ? item : undefined;
-    const key = recording?.sessionKey
-      ? recordingPrefix(owner, { sessionKey: recording.sessionKey, agentId: recording.agentId }) +
-        generateUUID()
+    const recording = submission?.item;
+    const key = submission
+      ? submission.prefix + generateUUID()
       : JSON.stringify([owner.gatewayOwner, owner.recoveryScope, owner.queueId, generateUUID()]);
     const payload: StoredPayload = { key, owner, bytes, attachments: stored };
     if (recording) {
       payload.recording = {
-        ...recording,
+        ...(localOnly ? saveRecording(recording, "local") : recording),
         attachments: recording.attachments?.map(
           ({ dataUrl: _data, previewUrl: _preview, ...meta }) => meta,
         ),
@@ -141,6 +169,7 @@ export async function writeOutboxPayload(
     await completed;
     return {
       status: "ready",
+      ...(localOnly ? { localOnly } : {}),
       value: {
         key,
         recoveryScope: owner.recoveryScope,
@@ -207,7 +236,7 @@ export async function recoverClosedRecordings(
   const tabId = await outboxPayloadTab();
   const locks = await globalThis.navigator?.locks?.query?.();
   const active = new Set(locks?.held?.map((lock) => lock.name));
-  const result: ChatQueueItem[] = [];
+  const result = new Map<string, ChatQueueItem>();
   const transaction = database.transaction(OUTBOX_PAYLOAD_STORE, "readwrite");
   const store = transaction.objectStore(OUTBOX_PAYLOAD_STORE);
   const completed = transactionComplete(transaction);
@@ -247,14 +276,22 @@ export async function recoverClosedRecordings(
       store.delete(key);
       continue;
     }
+    const previous = result.get(item.sendRunId);
+    if (previous?.attachmentPayload) {
+      if (item.savedRecording !== "local" || previous.savedRecording === "local") {
+        store.delete(key);
+        continue;
+      }
+      store.delete(previous.attachmentPayload.key);
+    }
     store.put({ ...value, owner: { ...value.owner, tabId } });
-    result.push(item);
+    result.set(item.sendRunId, item);
   }
   await completed;
-  return result;
+  return [...result.values()];
 }
 
-export async function renewCancelledRecording(item: ChatQueueItem, next: string) {
+export async function persistRecordingOutcome(item: ChatQueueItem, next: string | null) {
   const ref = item.attachmentPayload;
   if (!ref) {
     return true;
@@ -276,7 +313,10 @@ export async function renewCancelledRecording(item: ChatQueueItem, next: string)
   ) {
     return false;
   }
-  store.put({ ...value, recording: { ...value.recording, sendRunId: next } });
+  const recording = next
+    ? { ...value.recording, sendRunId: next }
+    : { ...value.recording, sendState: "failed", savedRecording: "local" };
+  store.put({ ...value, recording });
   await transactionComplete(tx);
   return true;
 }

@@ -9,7 +9,7 @@ import {
   type OutboxPayloadFailure,
 } from "../../lib/chat/outbox-payload-store.runtime.ts";
 
-type PayloadUpdate = Pick<ChatQueueItem, "attachments" | "attachmentPayload"> & {
+type PayloadUpdate = Pick<ChatQueueItem, "attachments" | "attachmentPayload" | "savedRecording"> & {
   attachmentStorageError?: undefined;
 };
 export type PayloadResult =

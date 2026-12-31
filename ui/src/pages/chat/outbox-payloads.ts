@@ -117,7 +117,11 @@ async function preparePayload(
   }
   return {
     status: "ready",
-    update: { attachmentPayload: result.value, attachmentStorageError: undefined },
+    update: {
+      attachmentPayload: result.value,
+      attachmentStorageError: undefined,
+      ...(result.localOnly ? { savedRecording: "local" as const } : {}),
+    },
   };
 }
 

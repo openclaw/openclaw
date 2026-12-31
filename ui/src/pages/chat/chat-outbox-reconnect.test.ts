@@ -1,9 +1,14 @@
 /* @vitest-environment jsdom */
 import { GatewayPayloadLimitError } from "@openclaw/gateway-client/browser";
+import { IDBKeyRange } from "fake-indexeddb";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { ChatAttachment, ChatQueueItem } from "../../lib/chat/chat-types.ts";
+import {
+  recoverClosedRecordings,
+  removeOutboxPayloads,
+} from "../../lib/chat/outbox-payload-store.runtime.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { outboxStorageScope } from "../../lib/chat/outbox-store-scope.ts";
 import {
@@ -196,6 +201,48 @@ it.each(["anchor", "later"])(
   },
 );
 
+function recoverInFreshTab(host: ChatHost) {
+  vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+  const admission = captureChatOutboxAdmission(host, host.sessionKey);
+  return recoverClosedRecordings(
+    { gatewayOwner: admission.gatewayOwner, recoveryScope: admission.owner! },
+    admission.scope,
+    () => true,
+    () => false,
+    () => false,
+  );
+}
+
+it("binds a recording on first Send and deletes all closed copies together", async () => {
+  const target = { runId: crypto.randomUUID(), sessionId: "original", leaf: "before-reply" };
+  const { prior, saved } = await saveOfflineRecording(target);
+  expect(saved.attachments?.[0]?.recordingTarget?.leaf).toBe("anchor");
+  expect(prior.chatAttachments).toEqual([]);
+  vi.stubGlobal("sessionStorage", createStorageMock());
+  const other = await saveOfflineRecording(target);
+  expect(other.saved.attachmentPayload?.key).not.toBe(saved.attachmentPayload?.key);
+  const rows = await recoverInFreshTab(prior);
+  expect(rows).toHaveLength(1);
+  expect(rows[0]?.sendRunId).toBe(target.runId);
+  await removeOutboxPayloads([rows[0]!.attachmentPayload!]);
+  expect(await recoverInFreshTab(prior)).toEqual([]);
+});
+
+it("does not retarget a peer tab's interrupted submission on another Send", async () => {
+  const { attachments } = await saveOfflineRecording({
+    runId: crypto.randomUUID(),
+    sessionId: "original",
+    leaf: "anchor",
+  });
+  vi.stubGlobal("sessionStorage", createStorageMock());
+  const peer = makeAnchoredHost({ "chat.send": ack("ok") });
+  peer.chatDisplayedLeafEntryId = "later";
+  peer.chatAttachments = attachments;
+  await handleSendChat(peer);
+  expect(requestCalls(peer.request, "chat.send")).toHaveLength(0);
+  expect(peer.chatQueue[0]).toMatchObject({ savedRecording: "local", sendState: "failed" });
+});
+
 it("keeps a recording playable after an uncertain storage write instead of prompting another send", async () => {
   const { saved, attachments } = await saveOfflineRecording({
     runId: crypto.randomUUID(),
@@ -220,6 +267,9 @@ it("keeps a recording playable after an uncertain storage write instead of promp
     attachments: [{ recordedAudio: true }],
   });
   expect(host.chatError).toBeFalsy();
+  expect(await recoverInFreshTab(host)).toMatchObject([
+    { savedRecording: "local", sendRunId: saved.sendRunId },
+  ]);
   await retryQueuedChatMessage(host, saved.id, { source: "user" });
   expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
 });

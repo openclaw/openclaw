@@ -166,7 +166,7 @@ export async function handleChatSendWithStorage(
   });
   const settleInterruptedPreparation = () => {
     if (activeRunAbort.controller.signal.aborted) {
-      finishAbortedChatSend();
+      finishAbortedChatSend("preparing");
     } else if (sessionRoutingChanged(context.getRuntimeConfig())) {
       admission.rejectSessionRoutingChanged();
     } else {

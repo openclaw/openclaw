@@ -850,8 +850,13 @@ export async function admitChatSend(
       chatSendTraceAttributes,
       assertInitialSkillSelection,
       cleanupAdmittedRun,
-      finishAbortedChatSend: () =>
+      finishAbortedChatSend: (phase?: "preparing") =>
         publishAbortedChatSend({
+          unsubmittedRecording:
+            phase === "preparing" &&
+            !request.p.requireIdle &&
+            !readQueuedChatInputAdmission(clientRunId) &&
+            request.normalizedAttachments.some((attachment) => attachment.type === "native-audio"),
           context,
           respond,
           runId: clientRunId,

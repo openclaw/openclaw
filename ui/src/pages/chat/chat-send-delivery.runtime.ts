@@ -8,7 +8,7 @@ import {
 import { t } from "../../i18n/index.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { trimHumanMentions } from "../../lib/chat/human-mentions.ts";
-import { renewCancelledRecording } from "../../lib/chat/outbox-payload-store.runtime.ts";
+import { persistRecordingOutcome } from "../../lib/chat/outbox-payload-store.runtime.ts";
 import {
   INTERRUPTED_SETTINGS_WAIT_ERROR,
   sameQueuedDeliveryVersion,
@@ -385,6 +385,29 @@ export async function sendPreparedChatQueueItem(
       }
 
       const sendTiming = getControlUiSendTiming(runId);
+      const settleRecording = async (next: string | null): Promise<QueuedChatSendResult> => {
+        const renewed = await persistRecordingOutcome(sendingItem, next).catch(() => false);
+        const current = readQueuedMessageById(host, id);
+        if (
+          !requestConnectionIsCurrent() ||
+          !current ||
+          !sameQueuedDeliveryVersion(current, sendingItem)
+        ) {
+          return "pending";
+        }
+        const retained = updateQueuedSendItem(host, storageMode, id, (entry) =>
+          next && renewed
+            ? {
+                ...saveRecording(entry, "send"),
+                savedRecording: undefined,
+                sendRunId: next,
+                sendAttempts: 0,
+                sendRequestStartedAtMs: undefined,
+              }
+            : saveRecording(entry, "local"),
+        );
+        return retained ? "failed" : storageFailed();
+      };
       try {
         if (options?.canDispatch && !options.canDispatch()) {
           if (!setState("failed", INTERRUPTED_SETTINGS_WAIT_ERROR)) {
@@ -458,6 +481,9 @@ export async function sendPreparedChatQueueItem(
             !options?.retryAbortedAttempt
           ) {
             return setState("waiting-reconnect") ? "pending" : storageFailed();
+          }
+          if (recording && ack.status === "timeout" && sendingItem.offlineTarget !== "guarded") {
+            return await settleRecording(ack.retryAbortedAttempt ? `retry:${runId}` : null);
           }
           const error = formatTerminalChatSendAckError(ack, "chat");
           finishSending();
@@ -644,33 +670,16 @@ export async function sendPreparedChatQueueItem(
         if (!requestConnectionIsCurrent()) {
           return "pending";
         }
+        const details =
+          err instanceof GatewayRequestError ? asOptionalRecord(err.details) : undefined;
         if (
           recording &&
-          err instanceof GatewayRequestError &&
-          asOptionalRecord(err.details)?.reason === "chat-input-cancelled"
+          (details?.reason === "chat-input-cancelled" ||
+            details?.code === "session_actor_reconciliation")
         ) {
-          const next = `retry:${runId}`;
-          const renewed = await renewCancelledRecording(sendingItem, next).catch(() => false);
-          const current = readQueuedMessageById(host, id);
-          if (
-            !requestConnectionIsCurrent() ||
-            !current ||
-            !sameQueuedDeliveryVersion(current, sendingItem)
-          ) {
-            return "pending";
-          }
-          const retained = updateQueuedSendItem(host, storageMode, id, (entry) =>
-            renewed
-              ? {
-                  ...saveRecording(entry, "send"),
-                  savedRecording: undefined,
-                  sendRunId: next,
-                  sendAttempts: 0,
-                  sendRequestStartedAtMs: undefined,
-                }
-              : saveRecording(entry, "local"),
+          return await settleRecording(
+            details.reason === "chat-input-cancelled" ? `retry:${runId}` : null,
           );
-          return retained ? "failed" : storageFailed();
         }
         if (options?.retryAbortedAttempt) {
           const current = readQueuedMessageById(host, id);

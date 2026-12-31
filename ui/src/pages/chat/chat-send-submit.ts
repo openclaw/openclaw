@@ -24,7 +24,7 @@ import { resolveCurrentUserIdentity } from "../../lib/chat/current-user-identity
 import { trimHumanMentions } from "../../lib/chat/human-mentions.ts";
 import { outboxStorageScope } from "../../lib/chat/outbox-store-scope.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
-import { recordingTarget } from "../../lib/chat/recording-target.ts";
+import { recordingTarget, saveRecording } from "../../lib/chat/recording-target.ts";
 import { captureMcpAppContext } from "../../lib/mcp-app-context.ts";
 import { scopedAgentIdForSession, visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import {
@@ -229,6 +229,7 @@ async function submitChat(
   const createdAt = performance.timeOrigin + submittedAtMs;
   const submittedSessionKey = host.sessionKey;
   const submittedSessionId = host.currentSessionId;
+  const submittedLeaf = host.chatDisplayedLeafEntryId;
   const inlineFailures = readChatFailureEvidence(host, submittedSessionKey)?.pending;
   const supersededFailureRunId = recoveryRunId ?? chatFailureRunId(host.chatRunError, review);
   const submittedConnectionIsCurrent = captureChatConnectionOwner(host, false);
@@ -723,6 +724,12 @@ async function submitChat(
     }
     const admission = captureChatOutboxAdmission(host, host.sessionKey, undefined, inlineFailures);
     const target = recordingTarget(attachments);
+    const bindRecording =
+      target &&
+      target.sessionId === submittedSessionId &&
+      submittedLeaf !== undefined &&
+      !requestedEditId &&
+      !recoveryRunId;
     const sender = resolveCurrentUserIdentity(host.hello, host.client?.instanceId, host.selfUser);
     const offlineTarget =
       inlineEdit?.source.offlineTarget === "captured"
@@ -740,7 +747,13 @@ async function submitChat(
       createdAt,
       ...(widgetPrompt ? { widgetPrompt } : {}),
       orderKey: inlineEdit?.orderKey ?? (attachments ? createdAt : undefined),
-      attachments,
+      attachments: bindRecording
+        ? attachments?.map((clip) =>
+            clip.recordingTarget && clip.recordingTarget.sessionId === submittedSessionId
+              ? { ...clip, recordingTarget: { ...clip.recordingTarget, leaf: submittedLeaf } }
+              : clip,
+          )
+        : attachments,
       refreshSessions: Boolean(intent) || isChatResetCommand(message),
       sendAttempts: 0,
       sendRunId,
@@ -805,6 +818,9 @@ async function submitChat(
         (Boolean(intent) || (!keepsOfflineOrder && followUpMode !== "interrupt")),
     );
     queued.sendState = pendingSettings ? "waiting-model" : reconnectSafeQueuedSendState(host);
+    if (queued.savedRecording) {
+      queued = saveRecording(queued, "local");
+    }
     const recovery = {
       ...clearComposer(
         rawParsedCommand ? "annotations" : keepsReference ? "references" : "none",
@@ -868,6 +884,9 @@ async function submitChat(
     }
     retirePrivateChatFailure(host, admission.scope, supersededFailureRunId, inlineFailures);
     setChatError(host, null);
+    if (queued.savedRecording) {
+      return false;
+    }
     registerControlUiSendTiming(sendRunId, submitStartedAtMs);
     host.autoRetryRunId = fromComposer && !rawParsedCommand && !intent ? sendRunId : undefined;
     opts.onOutboxAdmitted?.({ sessionKey: submittedSessionKey, runId: sendRunId });

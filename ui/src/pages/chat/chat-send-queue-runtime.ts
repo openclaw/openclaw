@@ -2,7 +2,6 @@ import {
   GatewayPayloadLimitError,
   GatewayProtocolRequestTimeoutError,
 } from "@openclaw/gateway-client/browser";
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   isGatewayRestartUnavailableError,
   isGatewaySuspendUnavailableError,
@@ -70,12 +69,7 @@ export function settleQueuedChatSendFailure(
   const setState = deliveryStateWriter(host, storageMode, id, queued);
   const rejectionState = queuedChatRejectionState(queued);
   const activeLeafChanged = isActiveLeafChangedError(err);
-  if (
-    recordingTarget(prepared.attachments) &&
-    (activeLeafChanged ||
-      (err instanceof GatewayRequestError &&
-        asOptionalRecord(err.details)?.code === "session_actor_reconciliation"))
-  ) {
+  if (recordingTarget(prepared.attachments) && activeLeafChanged) {
     finishSending();
     return updateQueuedSendItem(host, storageMode, id, (entry) => saveRecording(entry, "local"))
       ? "failed"

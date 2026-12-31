@@ -64,7 +64,10 @@ export async function restoreSavedRecordings(
     ) {
       continue;
     }
-    const saved = saveRecording(item, currentRecordingTarget(host, target) ? "send" : "local");
+    const saved = saveRecording(
+      item,
+      item.savedRecording !== "local" && currentRecordingTarget(host, target) ? "send" : "local",
+    );
     chatOutboxOwner(host).admit(host, admission, saved);
   }
 }
